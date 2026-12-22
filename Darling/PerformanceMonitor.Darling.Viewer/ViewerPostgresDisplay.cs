@@ -1306,7 +1306,13 @@ internal static class PgDisplay
             : row.IsPrimaryKey
                 ? "no - backs the PRIMARY KEY"
                 : blocked
-                    ? (row.IsReplicaIdentity ? "no - is the REPLICA IDENTITY" : "no - backs a constraint")
+                    ? row.IsReplicaIdentity
+                        ? "no - is the REPLICA IDENTITY"
+                        : row.SupportsConstraint
+                            ? "no - backs a constraint"
+                            : row.IsAttached == true
+                                ? "no - attached to the partitioned table's index, only that one can be dropped"
+                                : "no - UNIQUE, dropping it removes the uniqueness it enforces"
                     : row.SampleCount < 2
                         ? "too early to say - only one sample"
                         : row.ScansInWindow > 0

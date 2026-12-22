@@ -436,7 +436,7 @@ public static partial class PgTargetAdvice
                 "so a build that is still running is not reported." + list + more,
             Remediation:
                 "First check pg_stat_progress_create_index (and pg_stat_activity) for a CREATE INDEX CONCURRENTLY that is still running on the table: a live build looks the same " +
-                "and must be left to finish. Otherwise, in each database, drop the index without blocking writes: DROP INDEX CONCURRENTLY <schema>.<index>; then re-run the original " +
+                "and must be left to finish. Otherwise, in each database, drop the index without blocking writes, unless it is attached to a partitioned index: DROP INDEX CONCURRENTLY <schema>.<index>; then re-run the original " +
                 "CREATE INDEX CONCURRENTLY. Counter-objective: DROP INDEX CONCURRENTLY cannot run inside a transaction block and waits for transactions that hold the table open, " +
                 "and the rebuild scans the whole table again and takes a full build's I/O. Confirm nothing is waiting on the index it was meant to become." +
                 (dropTargets.Count > 0 ? " The named indexes: " + string.Join(" ", dropTargets) : string.Empty));

@@ -168,8 +168,11 @@ INSERT INTO public.solo SELECT g FROM generate_series(1, 20000) AS g;");
         }
     }
 
-    [Fact]
-    public async Task ATwoIntegerIndex_IsModelledAtItsRealSize()
+    /* An 8 byte header, then 4 + 4, or 4, 4 of padding, 8, 4 and 4 of padding. */
+    [Theory]
+    [InlineData("a, b", 16)]
+    [InlineData("a, c, b", 32)]
+    public async Task AnIndexOfMixedWidths_IsModelledAtItsRealSize(string columns, long tupleBytes)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
@@ -177,9 +180,9 @@ INSERT INTO public.solo SELECT g FROM generate_series(1, 20000) AS g;");
         await connection.OpenAsync(ct);
 
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
-CREATE TABLE public.two_int (a int NOT NULL, b int NOT NULL);
-INSERT INTO public.two_int SELECT g, g FROM generate_series(1, 100000) AS g;
-CREATE INDEX ix_two_int ON public.two_int (a, b);
+CREATE TABLE public.two_int (a int NOT NULL, b int NOT NULL, c bigint NOT NULL);
+INSERT INTO public.two_int SELECT g, g, g FROM generate_series(1, 100000) AS g;
+CREATE INDEX ix_two_int ON public.two_int (" + columns + @");
 ANALYZE public.two_int;");
 
         await using var command = new NpgsqlCommand(PgIndexBloatCollector.BuildQueryText("pg_catalog.pg_relation_size(c.oid)", string.Empty), connection);
@@ -190,8 +193,7 @@ ANALYZE public.two_int;");
         var pages = reader.GetInt64(reader.GetOrdinal("index_pages"));
         var estimate = reader.GetInt64(reader.GetOrdinal("est_leaf_pages"));
 
-        /* 8 byte header and 8 bytes of data: 20 bytes a row with the line pointer. */
-        Assert.Equal(16, reader.GetInt64(reader.GetOrdinal("est_tuple_bytes")));
+        Assert.Equal(tupleBytes, reader.GetInt64(reader.GetOrdinal("est_tuple_bytes")));
         Assert.False(reader.IsDBNull(reader.GetOrdinal("est_bloat_pct")));
         Assert.InRange(estimate, (long)(pages * 0.95), pages);
     }
