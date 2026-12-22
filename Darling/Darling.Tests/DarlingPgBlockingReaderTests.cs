@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -58,17 +57,6 @@ public class DarlingPgBlockingReaderTests
     {
         Assert.Contains("WHERE NOT EXISTS (", ChainsSql, StringComparison.Ordinal);
         Assert.Contains("upstream.blocked_pid = e.blocking_pid", ChainsSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The chain recursion must be depth-capped. A cycle hanging off a root would otherwise recurse until it exhausted
-    /// memory, and cycles are reachable, since PostgreSQL only resolves them after <c>deadlock_timeout</c> and a capture
-    /// can land inside that window. The cycle read carries no depth, so it ends on its own.
-    /// </summary>
-    [Fact]
-    public void TheChainRecursionIsDepthCapped()
-    {
-        Assert.Contains("depth < 32", ChainsSql, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -535,11 +523,9 @@ public sealed class PgBlockingQueueLivePostgresTests
 
         await ReadAsync(edges, async (postgres, start, end, ct) =>
         {
-            var timer = Stopwatch.StartNew();
             var chain = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingChainsAsync(postgres, ServerId, start, end, 20, ct));
             var deduped = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingChainsDedupedByRootAsync(postgres, ServerId, start, end, 20, ct));
             var cycles = await DarlingPgBlockingReader.GetPgBlockingCyclesAsync(postgres, ServerId, start, end, 20, ct);
-            TestContext.Current.TestOutputHelper?.WriteLine($"KEEP: three queue reads took {timer.ElapsedMilliseconds} ms");
 
             foreach (var row in new[] { chain, deduped })
             {
@@ -570,6 +556,8 @@ public sealed class PgBlockingQueueLivePostgresTests
             (3, 30, 31, "appdb"), (3, 31, 30, "appdb"), (3, 41, 40, "aa_other_db"),
             /* A deadlock through a queue: two rings that share sessions are one set. */
             (4, 51, 50, "appdb"), (4, 52, 50, "appdb"), (4, 52, 51, "appdb"), (4, 50, 52, "appdb"),
+            /* A ring no direct victim is part of: only the depth cap ends the chain recursion here. */
+            (5, 61, 60, "appdb"), (5, 62, 61, "appdb"), (5, 63, 62, "appdb"), (5, 62, 63, "appdb"),
         };
 
         await ReadAsync(edges, async (postgres, start, end, ct) =>
@@ -583,10 +571,14 @@ public sealed class PgBlockingQueueLivePostgresTests
             Assert.Equal((3, 1, 3), (ring.TotalVictims, ring.DirectVictims, ring.MaxDepth));
             Assert.False(ring.ChainMayBeTruncated);
 
+            var deeper = Assert.Single(chains, row => row.RootPid == 60);
+            Assert.Equal((3, 1, 3), (deeper.TotalVictims, deeper.DirectVictims, deeper.MaxDepth));
+            Assert.False(deeper.ChainMayBeTruncated);
+
             var cycles = await DarlingPgBlockingReader.GetPgBlockingCyclesAsync(postgres, ServerId, start, end, 20, ct);
             var byMembers = cycles.ToDictionary(row => string.Join(",", row.Pids));
 
-            Assert.Equal(new[] { "11,12,13", "20,21", "30,31", "50,51,52" }, byMembers.Keys.Order(StringComparer.Ordinal));
+            Assert.Equal(new[] { "11,12,13", "20,21", "30,31", "50,51,52", "62,63" }, byMembers.Keys.Order(StringComparer.Ordinal));
             Assert.Equal("zz_cycle_db", byMembers["20,21"].DatabaseName);
             Assert.Equal(new[] { 22, 23 }, byMembers["20,21"].BlockedBehindPids.Order());
             Assert.Equal(2, byMembers["20,21"].BlockedBehindCount);
