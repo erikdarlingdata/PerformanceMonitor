@@ -501,16 +501,11 @@ public partial class DuckDbInitializer : IDisposable
         if (sentinel is null)
         {
             /* #12596: the file was still held when the failed reset tried to reopen it. */
-            if (_sentinelLeftClosed && s_dbLock.TryEnterWriteLock(TrimLockWaitForTests))
+            if (_sentinelLeftClosed)
             {
-                try
-                {
-                    if (!_disposed) TryReopenSentinel();
-                }
-                finally
-                {
-                    s_dbLock.ExitWriteLock();
-                }
+                using var held = TryEnterWriteLockPollingFirst(
+                    TrimLockWaitForTests, WritePollClockForTests.NowTicks(), nameof(RunMemoryTrimCycle), "DuckDbInitializer.cs");
+                if (held is not null && !_disposed) TryReopenSentinel();
             }
 
             return;
