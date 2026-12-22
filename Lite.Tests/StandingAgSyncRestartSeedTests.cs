@@ -90,7 +90,7 @@ public sealed class StandingAgSyncRestartSeedTests : IClassFixture<SharedDuckDbF
     {
         var e = new AgAlertEvaluator(() => Start);
         e.EvaluateReplicas(7, new[] { ReplicaReading(Replica, "CONNECTED") });
-        return Assert.Single(e.EvaluateReplicas(7, new[] { ReplicaReading(Replica, "DISCONNECTED") })).Detail;
+        return Assert.Single(e.EvaluateReplicas(7, new[] { ReplicaReading(Replica, "DISCONNECTED") })).DetailText;
     }
 
     /* #12592: a replica that came back while Lite was closed, read through the real DuckDB history. */
@@ -102,10 +102,10 @@ public sealed class StandingAgSyncRestartSeedTests : IClassFixture<SharedDuckDbF
 
         var alert = Assert.Single(await ReplicaSweepAsync(new AgAlertEvaluator(() => Start, store), ReplicaReading(Replica, "CONNECTED")));
         Assert.Equal(AgAlertPolicy.ReplicaReconnectedMetric, alert.MetricName);
-        Assert.Contains("when it reconnected is not known", alert.Detail, StringComparison.Ordinal);
+        Assert.Contains("when it reconnected is not known", alert.DetailText, StringComparison.Ordinal);
 
         /* The reconnect's own row answers the disconnect, so the next start says nothing. */
-        await InsertAsync(Start.AddHours(-1), AgAlertPolicy.ReplicaReconnectedMetric, null, alert.Detail);
+        await InsertAsync(Start.AddHours(-1), AgAlertPolicy.ReplicaReconnectedMetric, null, alert.DetailText);
         Assert.Empty(await ReplicaSweepAsync(new AgAlertEvaluator(() => Start, store), ReplicaReading(Replica, "CONNECTED")));
     }
 
