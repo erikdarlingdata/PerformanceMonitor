@@ -49,7 +49,7 @@ public sealed class OversizedPlanSweepFetchLiveTests
 
         /* A plan handle is varbinary(64): "0x" and 128 hex characters. */
         var handles = new[] { "0x" + new string('A', 128), "0x" + new string('B', 128), "0x" + new string('C', 128) };
-        await OversizedPlanBacklogIntake.RecordSightingsAsync(
+        await OversizedPlanBacklogIntake.RecordAsync(
             postgres, 4801, OversizedPlanBacklog.QueryStatsCollectorName,
             Array.ConvertAll(handles, h => new OversizedPlanObservation(h, h, 0, -1, "db", "0x1", 5_000_000)),
             DateTime.UtcNow, null, ct);
