@@ -30,21 +30,17 @@ using WindowsVacuumTick = PerformanceMonitor.Common.WindowsVacuumTick;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The bundled-Postgres bootstrap, the zero-admin default (<c>postgres.managed = true</c>). <see cref="EnsureRunningAsync"/> unpacks the
-/// runtime, runs initdb on first run, starts the server (pg_ctl), creates the <c>darling</c> database and returns the connection string.
-/// <see cref="StopIfStartedByThisProcessAsync"/> never stops a server this process did not start.
+/// The bundled-Postgres bootstrap (<c>postgres.managed = true</c>). <see cref="StopIfStartedByThisProcessAsync"/>
+/// never stops a server this process did not start. Auth is scram-sha-256, never trust (any local loopback client
+/// would be superuser). The password is in a DPAPI-LocalMachine file so the Viewer on the same machine can derive the
+/// connection string.
 ///
-/// <para>Auth is scram-sha-256 with a generated password, never trust (trust gives superuser to any local loopback client). The credential
-/// lives in a DPAPI-LocalMachine file (<c>pg-credential.dpapi</c>) so the Viewer on the same machine can derive the connection string.</para>
+/// <para>The store binds <c>127.0.0.1</c>, forced every start through <c>-o</c> so <c>ALTER SYSTEM</c> cannot change
+/// it. Invalid <c>postgres.network</c> config degrades to loopback with LogCritical, never ssl=off while
+/// exposed.</para>
 ///
-/// <para>The store binds <c>127.0.0.1</c>, forced every start through the <c>-o</c> override so <c>ALTER SYSTEM</c> cannot change it. A
-/// <c>postgres.network</c> block (darling-network-endpoints) adds the bind IP, cert, <c>hostssl</c> pg_hba block and firewall rule. Invalid
-/// config degrades to loopback with LogCritical, never ssl=off while exposed.</para>
-///
-/// <para>The conf append is marker-guarded and re-checked every start, so a crash between initdb and the append heals.</para>
-///
-/// <para>Managed mode is Windows-only (DPAPI, ACLs). The platform annotation sits on the lifecycle members because a member cannot widen a
-/// type-level annotation.</para>
+/// <para>Windows-only. The platform annotation sits on lifecycle members because a member cannot widen a type-level
+/// one.</para>
 /// </summary>
 public sealed partial class DarlingManagedPostgres
 {
@@ -182,124 +178,95 @@ public sealed partial class DarlingManagedPostgres
     public const string ConfMarkerV9 = "# Managed by PerformanceMonitor Darling (v9 session time zone) -- do not remove this block";
 
     /// <summary>
-    /// Marker for the v10 message-locale block (#3053): pins <c>lc_messages</c> so severity labels stay untranslated
-    /// (<c>FEHLER:</c> for <c>ERROR:</c>), which <see cref="StoreLogClassifier"/> anchors on. Adopted or restored data directories need it
-    /// even though <see cref="InitializeClusterAsync"/> passes <c>--locale=C</c>.
-    ///
-    /// <para><c>postgresql.auto.conf</c> wins, and the pin is not forced through <c>-o</c> (diagnostic fidelity, not a security boundary).
-    /// SIGHUP-context: the adopted-listener path in <see cref="EnsureRunningAsync"/> waits for the next service-owned start.</para>
+    /// v10 marker (#3053): pins <c>lc_messages</c> so severity labels stay untranslated (<c>FEHLER:</c> for
+    /// <c>ERROR:</c>), which <see cref="StoreLogClassifier"/> anchors on. Adopted or restored data directories need it
+    /// despite initdb <c>--locale=C</c>. <c>postgresql.auto.conf</c> wins (diagnostic fidelity, not security).
+    /// SIGHUP-context, so an adopted listener waits for the next service-owned start.
     /// </summary>
     public const string ConfMarkerV10 = "# Managed by PerformanceMonitor Darling (v10 message locale) -- do not remove this block";
 
     /// <summary>
-    /// Marker for the v11 job-execution-logging block (#3175): pins <c>timescaledb.enable_job_execution_logging</c> on so
-    /// <c>timescaledb_information.job_history</c> records each run. It has its own marker because <see cref="EnsureConfAppended"/> skips a
-    /// block whose marker it finds, and the setting first shipped in the v1 block (#1681). The v1 block stays frozen
-    /// (<c>ConfV1Block_ContentIsFrozen_ANewSettingNeedsItsOwnMarker</c>) because re-appending it would replace the list-valued
-    /// <c>shared_preload_libraries</c>, re-assert loopback and override a hand-edited <c>port</c>.
+    /// v11 marker (#3175): pins <c>timescaledb.enable_job_execution_logging</c> on so <c>job_history</c> records each
+    /// run. Own marker because <see cref="EnsureConfAppended"/> skips a block it finds (v1 has the setting, #1681),
+    /// and re-appending v1 would replace <c>shared_preload_libraries</c> and override a hand-edited <c>port</c>.
     ///
-    /// <para>SIGHUP-context. On the adopted-listener path in <see cref="EnsureRunningAsync"/> the heal waits for the next service-owned start
-    /// (no reload is issued, since signalling a server this service did not start is like stopping one). <c>postgresql.auto.conf</c> still
-    /// wins, so the read-side check reports the effective value and source.</para>
+    /// <para>SIGHUP-context. An adopted listener is not reloaded, and <c>postgresql.auto.conf</c> still wins.</para>
     /// </summary>
     public const string ConfMarkerV11 = "# Managed by PerformanceMonitor Darling (v11 job execution logging) -- do not remove this block";
 
     /// <summary>
-    /// Marker for the v12 WAL-sizing block (#3802): derives <c>max_wal_size</c> and <c>min_wal_size</c> from the free space on the data
-    /// volume, re-derived on service-owned starts when the <see cref="ConfWalSizingStampPrefix"/> line differs. It supersedes v4's fixed
-    /// <c>max_wal_size</c> (<see cref="BuildWriteThroughputConfAppend"/>) by last occurrence (#3745).
+    /// v12 marker (#3802): derives <c>max_wal_size</c> and <c>min_wal_size</c> from free space on the data volume,
+    /// overriding v4's fixed value by last occurrence (#3745). Re-derived when the
+    /// <see cref="ConfWalSizingStampPrefix"/> line differs.
     ///
-    /// <para><c>max_wal_size = clamp(free / 8, 1 GB, 16 GB)</c> floored to the ladder 1, 2, 4, 8, 16 GB, and
-    /// <c>min_wal_size = max(80 MB, max_wal_size / 4)</c>. The 16 GB ceiling is the maintainer's figure from #3802. Below 32 GB free the
-    /// result lands under v4's 4 GB on purpose. The ladder, not the raw quotient, because free disk moves by gigabytes between starts and
-    /// would append on nearly every start. <see cref="ConfHasCurrentWalSizingStamp"/> compares the last stamp in the file.</para>
+    /// <para><c>max_wal_size = clamp(free / 8, 1 GB, 16 GB)</c> floored to a power-of-two ladder, <c>min_wal_size</c>
+    /// a quarter of it with an 80 MB floor. The ladder stops free-disk drift from appending on nearly every
+    /// start.</para>
     ///
-    /// <para><c>checkpoint_completion_target</c> is pinned at 0.9 only where the default is not already 0.9 (changed in PostgreSQL 14). An
-    /// unreadable <c>PG_VERSION</c> counts as pre-14.</para>
-    ///
-    /// <para><c>postgresql.auto.conf</c> still wins (<see cref="LogWalSizingAutoConfOverrides"/> warns per key). An unreadable data volume
-    /// changes nothing. SIGHUP-context, so the adopted-listener path in <see cref="EnsureRunningAsync"/> waits for the next start.</para>
+    /// <para><c>checkpoint_completion_target</c> is pinned only before PostgreSQL 14 (unreadable <c>PG_VERSION</c>
+    /// counts as older). <c>postgresql.auto.conf</c> still wins. SIGHUP-context.</para>
     /// </summary>
     public const string ConfMarkerV12 = "# Managed by PerformanceMonitor Darling (v12 wal sizing) -- do not remove this block";
 
     /// <summary>
-    /// The v13 marker (#3899): preloads <c>pg_stat_statements</c> so the store keeps per-statement timings.
-    /// <see cref="StoreStatementStats"/> creates the extension and reader function on each start once the preload is live.
+    /// v13 marker (#3899): preloads <c>pg_stat_statements</c> for per-statement timings.
+    /// <c>shared_preload_libraries</c>' last occurrence replaces the list, so the block restates the effective list
+    /// (<see cref="MergePreloadLibraries"/>).
     ///
-    /// <para>A merge, never a literal: <c>shared_preload_libraries</c> is list-valued and the last occurrence replaces the list, so the
-    /// block restates the effective list plus <see cref="StatementStatisticsLibrary"/> (<see cref="MergePreloadLibraries"/>).</para>
+    /// <para><c>track_utility = off</c> is a security setting: utility text keeps literals such as a role password
+    /// (#3910).</para>
     ///
-    /// <para><c>track_utility = off</c> is a security setting: pg_stat_statements keeps utility text with literals, so an
-    /// <c>ALTER ROLE ... PASSWORD '...'</c> would be kept verbatim (#3910).</para>
-    ///
-    /// <para>Postmaster-context, so the adopted-listener path in <see cref="EnsureRunningAsync"/> waits for the next service-owned start.
-    /// An <c>ALTER SYSTEM</c> override or later assignment wins and is logged, never edited
-    /// (<see cref="LogStatementStatisticsPreloadCoverage"/>).</para>
+    /// <para>Postmaster-context. An <c>ALTER SYSTEM</c> override wins and is logged, never edited.</para>
     /// </summary>
     public const string ConfMarkerV13 = "# Managed by PerformanceMonitor Darling (v13 statement statistics) -- do not remove this block";
 
     /// <summary>
-    /// The v14 marker (#3909): a <c>maintenance_work_mem</c> line PostgreSQL 17 accepts, for a data directory still on 17 whose effective
-    /// value exceeds 17's Windows limit of 2097151 kB (18 accepts the 2048 MB the v3/v7/v8 blocks derived, 17 refuses it at startup).
-    /// Keyed on the value, not the marker, because <see cref="HealLegacyMaintenanceWorkMem"/> must run before anything can start the
-    /// cluster. It carries no fingerprint or stamp line, so the v8 and v12 checks never see it.
+    /// v14 marker (#3909): a <c>maintenance_work_mem</c> line for a data directory on PostgreSQL 17, which refuses to
+    /// start above 2097151 kB on Windows. Keyed on the value, not the marker:
+    /// <see cref="HealLegacyMaintenanceWorkMem"/> runs before any start.
     /// </summary>
     public const string ConfMarkerV14 = "# Managed by PerformanceMonitor Darling (v14 PostgreSQL 17 maintenance_work_mem limit) -- do not remove this block";
 
     /// <summary>
-    /// The v15 marker (#4246): <c>wal_compression = lz4</c> only. <c>FPI_FOR_HINT</c> full-page images were most of the WAL bytes (data
-    /// checksums force an image on a page's first hint-bit change). lz4 costs less CPU than zstd for this volume and ships in the bundled
-    /// runtime (<c>default_toast_compression = lz4</c>, v1).
-    ///
-    /// <para>The checkpoint interval ships separately as <see cref="ConfMarkerV16"/>: a longer <c>checkpoint_timeout</c> lengthens each
-    /// sync phase, which risks <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/> (#4037, #3892, #9549). <c>max_wal_size</c> stays
-    /// with <see cref="ConfMarkerV12"/>. A changed value needs a new marker, since this block heals by its marker's absence.</para>
+    /// v15 marker (#4246): <c>wal_compression = lz4</c> only, to shrink full-page images (lz4 costs less CPU than
+    /// zstd). The checkpoint interval is separate (<see cref="ConfMarkerV16"/>) since a longer one lengthens sync
+    /// phases (#4037, #3892, #9549). A changed value needs a new marker, since this block heals by its marker's
+    /// absence.
     /// </summary>
     public const string ConfMarkerV15 = "# Managed by PerformanceMonitor Darling (v15 WAL compression) -- do not remove this block";
 
     /// <summary>
-    /// The v16 marker (#4246): <c>checkpoint_timeout = 15min</c> only, up from the 5-minute default.
-    ///
-    /// <para>A longer interval puts more files into each sync phase. <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/> (#4037)
-    /// is the read deadline that long sync phases killed (#3892). A store that regresses past it needs a shorter interval, not a self-alert
-    /// override. A changed value needs a new marker, since this block heals by its marker's absence.</para>
+    /// v16 marker (#4246): <c>checkpoint_timeout = 15min</c> only. A longer interval lengthens each sync phase, which
+    /// can pass <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/> (#4037, #3892). Then shorten the interval,
+    /// not the alert bar. A changed value needs a new marker, since this block heals by its marker's absence.
     /// </summary>
     public const string ConfMarkerV16 = "# Managed by PerformanceMonitor Darling (v16 checkpoint interval) -- do not remove this block";
 
     /// <summary>
-    /// The v17 marker: <c>log_line_prefix = '%m [%p] %a '</c>, adding <c>application_name</c> (#4486) so the store's log says which
-    /// connection wrote each line. <c>postgresql.auto.conf</c> wins where this prefix is set through <c>ALTER SYSTEM</c>.
-    ///
-    /// <para><c>application_name</c> is client-set free text, empty or containing spaces, brackets, colons or text that looks like a log
-    /// field (<c>LOG:</c>). Every reader of the store log (<see cref="StoreLogClassifier"/>, the start-up log tail, <c>get_store_log</c>,
-    /// <c>PgLogEntryAssembler</c>, <c>PgPlanCaptureCollector</c>) must accept a name between the pid and the severity, including the empty
-    /// one (<c>'%m [%p]  LOG:'</c>). A changed value needs a new marker, since this block heals by its marker's absence.</para>
+    /// v17 marker: <c>log_line_prefix = '%m [%p] %a '</c>, adding <c>application_name</c> (#4486). Client-set free
+    /// text, so every store-log reader must accept any name between pid and severity, including empty
+    /// (<c>'%m [%p]  LOG:'</c>). A changed value needs a new marker, since this block heals by its marker's absence.
     /// </summary>
     public const string ConfMarkerV17 = "# Managed by PerformanceMonitor Darling (v17 log line prefix) -- do not remove this block";
 
     /// <summary>
-    /// The v18 marker (part of #5097): loads <c>auto_explain</c> so a store statement over ten seconds leaves its plan in the store's own log,
-    /// which the log-sweep keeps in redacted form.
-    ///
-    /// <para>A merge, never a literal (the v13 rule): the block restates the effective <c>shared_preload_libraries</c> plus
-    /// <see cref="StatementStatisticsLibrary"/> and <see cref="AutoExplainLibrary"/>, <c>auto_explain</c> last
-    /// (<see cref="MergePreloadLibraryNames(string?, string[])"/>).</para>
+    /// v18 marker (part of #5097): loads <c>auto_explain</c> so slow store statements leave a plan in the store log.
+    /// The block restates <c>shared_preload_libraries</c> with <c>auto_explain</c> last
+    /// (<see cref="MergePreloadLibraryNames(string?, string[])"/>).
     ///
     /// <para>Non-obvious settings:
     /// <list type="bullet">
-    /// <item><description><c>log_analyze = off</c>: on, instrumentation runs on every statement (31% throughput loss at threshold 0).
-    /// <c>log_timing</c> and <c>log_buffers</c> need it, so they are not set.</description></item>
+    /// <item><description><c>log_analyze = off</c>: on, every statement is instrumented and throughput
+    /// drops.</description></item>
     /// <item><description><c>log_format = json</c>: the one form the store-log reader parses and redacts.</description></item>
-    /// <item><description><c>log_verbose = on</c>: prints the query identifier while <c>compute_query_id</c> is active, joining a plan to its
-    /// pg_stat_statements row.</description></item>
-    /// <item><description><c>log_parameter_max_length = 0</c>: load-bearing. The default, -1, writes every bind value into the plan.
-    /// </description></item>
+    /// <item><description><c>log_verbose = on</c>: prints the query identifier, joining a plan to
+    /// pg_stat_statements.</description></item>
+    /// <item><description><c>log_parameter_max_length = 0</c>: the default writes every bind value into the
+    /// plan.</description></item>
     /// </list></para>
     ///
-    /// <para>Postmaster-context: the adopted-listener case waits for the next service-owned start, as for v13. A missing
-    /// <c>lib\auto_explain.dll</c> stops the store at its next start, and the pre-start <c>postgres -C</c> validation returns before preload
-    /// libraries load, so it cannot catch it. The guard is the packaging check in <c>Darling/tools/fetch-pg-runtime.ps1</c>
-    /// (<c>pg_stat_statements</c> has the same dependency).</para>
+    /// <para>Postmaster-context. A missing <c>lib\auto_explain.dll</c> stops the next start and <c>postgres -C</c>
+    /// validation cannot see it, so <c>Darling/tools/fetch-pg-runtime.ps1</c> checks the packaging.</para>
     /// </summary>
     public const string ConfMarkerV18 = "# Managed by PerformanceMonitor Darling (v18 slow-statement plans) -- do not remove this block";
 
@@ -321,10 +288,9 @@ public sealed partial class DarlingManagedPostgres
     public const string ConfHardwareFingerprintPrefix = "# darling-hardware-fingerprint: ";
 
     /// <summary>
-    /// Prefix of the v12 stamp line (#3802): the <c>max_wal_size</c> rung, the <c>min_wal_size</c> that follows, and the PostgreSQL major,
-    /// compared against the last occurrence (<see cref="ConfHasCurrentWalSizingStamp"/>). Neither this nor
-    /// <see cref="ConfHardwareFingerprintPrefix"/> is a substring of the other (a pin holds it), or the v8 check would read the v12 line.
-    /// It records outputs where v8 records inputs, because the raw free-disk figure moves on every start and the rung does not.
+    /// Prefix of the v12 stamp line (#3802): rung, <c>min_wal_size</c> and PostgreSQL major, not raw free disk, which
+    /// moves every start. Must not be a substring of <see cref="ConfHardwareFingerprintPrefix"/> or contain it, or the
+    /// v8 check reads v12's line.
     /// </summary>
     public const string ConfWalSizingStampPrefix = "# darling-wal-sizing: ";
 
@@ -1168,9 +1134,9 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// First-run initdb. The credential is generated and DPAPI-persisted BEFORE initdb runs: reversed, a crash after a successful initdb would
-    /// leave a cluster whose password nobody knows. initdb does not clean up its partial directory when killed, which
-    /// <see cref="RunInitdbWithMarkerAsync"/> and <see cref="DiscardInterruptedInitdb"/> cover (#7191).
+    /// First-run initdb. The password is DPAPI-persisted BEFORE initdb so a crash cannot leave a cluster nobody can
+    /// log into. A killed initdb leaves a partial directory, covered by <see cref="DiscardInterruptedInitdb"/>
+    /// (#7191).
     /// </summary>
     [SupportedOSPlatform("windows")]
     private async Task InitializeClusterAsync(string binDirectory, CancellationToken cancellationToken)
@@ -1626,9 +1592,9 @@ public sealed partial class DarlingManagedPostgres
     internal static readonly AsyncLocal<Func<string, string>?> TestOnlyRenderOverride = new();
 
     /// <summary>
-    /// Detects and, when required, performs the in-place major upgrade of an EXISTING data directory (#1706). The same major does nothing.
-    /// An older one runs the orchestrated pg_upgrade, or on any failure reverts and keeps the old major. A newer one than the bundled runtime
-    /// REFUSES to start, because older binaries cannot open a newer cluster and starting anyway is how a downgrade corrupts a store.
+    /// In-place major upgrade of an existing data directory (#1706). A failed pg_upgrade reverts and keeps the old
+    /// major. A newer data directory than the bundled runtime refuses to start: older binaries starting it anyway
+    /// corrupts the store.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private async Task EnsureDataDirectoryMajorAsync(string binDirectory, Lazy<NetworkPlan> networkPlan, CancellationToken cancellationToken)
@@ -1747,10 +1713,9 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// pg_ctl start, windowed (-w): returns only when the server accepts connections. The <c>-o</c> override carries the port, listen_addresses
-    /// (always <c>127.0.0.1</c>, plus the network IP when exposed: <c>-c</c> outranks postgresql.auto.conf, so this forces loopback even
-    /// against a hand-edited <c>ALTER SYSTEM</c>) and the ssl trio when exposed (darling-network-endpoints). pg_ctl handles a stale
-    /// postmaster.pid itself. A failed start surfaces the server log tail.
+    /// pg_ctl start -w. The <c>-o</c> override carries port, listen_addresses (always includes <c>127.0.0.1</c>, since
+    /// <c>-c</c> outranks postgresql.auto.conf) and the ssl settings when exposed. A failed start surfaces the server
+    /// log tail.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal async Task StartServerAsync(string binDirectory, NetworkPlan networkPlan, CancellationToken cancellationToken)
@@ -1834,10 +1799,9 @@ public sealed partial class DarlingManagedPostgres
     ];
 
     /// <summary>
-    /// Idempotent self-signed server cert for store TLS verify-full (D6): reuse the existing PEM pair ONLY if it loads AND its SAN still
-    /// covers <paramref name="listenIp"/> (delete both to rotate), else generate a ~10-year cert with an iPAddress SAN (for verify-full by IP)
-    /// and a dnsName SAN (the machine hostname, for listen=0.0.0.0 or connecting by name). Regenerating on an UNREADABLE cert avoids failing
-    /// an <c>ssl=on</c> start dead. The private key is unencrypted PKCS#8 PEM (what postgres reads), hardened NON-interactive.
+    /// Self-signed server cert for store TLS verify-full: reuses the pair only if it loads and its SAN covers
+    /// <paramref name="listenIp"/> (delete both to rotate). An unreadable cert is regenerated so <c>ssl=on</c> start
+    /// cannot fail. The key is unencrypted PKCS#8 PEM, which postgres reads.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal void EnsureServerCertificate(IPAddress listenIp, string certPath, string keyPath)
@@ -1927,11 +1891,9 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Reconciles the LIVE server's network access to <paramref name="plan"/> (D5), symmetric and fail-closed: rewrites the pg_hba marked block,
-    /// reloads (exit-checked), verifies the rule took via <c>pg_hba_file_rules</c> (a reload returns 0 for mere SIGHUP delivery even if a
-    /// malformed file is rejected), guards an ADOPTED server whose listen_addresses cannot change without a restart the service will not
-    /// perform, and best-effort (dis)installs the firewall rule. NEVER throws, because a throw would abort the bootstrap, whose contract is
-    /// throw => service exit.
+    /// Reconciles the live server's network access to <paramref name="plan"/>, fail-closed. Verifies the pg_hba rule
+    /// through <c>pg_hba_file_rules</c> because a reload returns 0 even when the file is rejected. NEVER throws: a
+    /// throw exits the service.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private async Task ReconcileNetworkAsync(
@@ -2053,10 +2015,8 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Runs a PowerShell command with captured, interleaved stdout+stderr and a timeout. <c>internal</c> so the elevated
-    /// <c>--configure-firewall</c> verb and the runtime check (<see cref="DarlingFirewallCheck"/>) share it. <paramref name="timeout"/>
-    /// defaults to <see cref="s_statusTimeout"/>. A token already cancelled at the call throws before powershell.exe starts (see
-    /// <see cref="RunToolAsync"/>).
+    /// Runs a PowerShell command with captured output and a timeout (default <see cref="s_statusTimeout"/>). A token
+    /// already cancelled at the call throws before powershell.exe starts (see <see cref="RunToolAsync"/>).
     /// </summary>
     internal static async Task<(int ExitCode, string Output)> RunPowerShellAsync(
         string command, CancellationToken cancellationToken, TimeSpan? timeout = null)
@@ -2122,17 +2082,15 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Runs one PG tool with captured, interleaved stdout+stderr and a hard timeout. The service's stopping token cancels a bootstrap
-    /// mid-flight, and the shutdown stop path passes CancellationToken.None because its token is already cancelled.
+    /// Runs one PG tool with captured, interleaved stdout+stderr and a hard timeout.
     ///
-    /// <para><paramref name="environment"/> carries per-invocation variables such as <c>PGPASSFILE</c> for the store-upgrade path (#1706).
-    /// <c>internal</c> so <see cref="DarlingStoreUpgrade"/> does not grow a second runner.</para>
+    /// <para><paramref name="environment"/> carries per-invocation variables such as <c>PGPASSFILE</c> (#1706).</para>
     ///
-    /// <para>A token already cancelled at the call throws <see cref="OperationCanceledException"/> before anything starts, because the wait on
-    /// an already-exited child does not look at its token. Cleanup that runs while a cancellation unwinds therefore passes
-    /// <c>CancellationToken.None</c> or a fresh timeout token.</para>
+    /// <para>A token already cancelled throws before anything starts, because waiting on an exited child ignores its
+    /// token. Cleanup during cancellation passes <c>CancellationToken.None</c> or a fresh timeout token.</para>
     ///
-    /// <para>After a cancelled or timed-out wait the child's tree is killed through <see cref="KillTreeAfterWait"/>, so a failed kill never
+    /// <para>A cancelled or timed-out wait kills the child's tree through <see cref="KillTreeAfterWait"/>, so a failed
+    /// kill never
     /// replaces the cancellation or timeout (#10880). <paramref name="killTree"/> stands in for it in tests.</para>
     /// </summary>
     internal static async Task<(int ExitCode, string Output)> RunToolAsync(
@@ -2220,14 +2178,10 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Runs the ONE tool whose spawned server outlives it, pg_ctl start, with NO output redirection, waiting on process exit alone.
-    /// Redirecting hangs on SUCCESS: the postmaster inherits the pipe write-ends for its lifetime, and
-    /// <see cref="Process.WaitForExitAsync(CancellationToken)"/> waits for redirected output to drain (dotnet/runtime#42556). The caller
-    /// surfaces the -l server log through <see cref="ReadServerLogTail"/>. initdb and pg_ctl stop/status stay on <see cref="RunToolAsync"/>.
-    ///
-    /// <para>pg_upgrade rides this runner too (#1706), because it starts each cluster's postmaster through pg_ctl. Its diagnostics come from
-    /// the log files it writes under the new data directory. The early cancelled-token check, tree kill and <paramref name="killTree"/>
-    /// stand-in match <see cref="RunToolAsync"/>.</para>
+    /// For pg_ctl start and pg_upgrade (#1706), whose postmaster outlives them: no output redirection. The postmaster
+    /// inherits the pipes, so <see cref="Process.WaitForExitAsync(CancellationToken)"/> would hang
+    /// (dotnet/runtime#42556). Cancellation, tree kill and <paramref name="killTree"/> match
+    /// <see cref="RunToolAsync"/>.
     /// </summary>
     internal static async Task<int> RunDetachingToolAsync(
         string exePath,
