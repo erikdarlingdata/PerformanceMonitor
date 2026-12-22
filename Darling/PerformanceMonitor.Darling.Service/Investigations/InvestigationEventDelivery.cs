@@ -59,33 +59,25 @@ internal sealed class ServiceInvestigationEventSends(
 }
 
 /// <summary>
-/// One pass of the request-event readers' service side (#6003, #5632 Phase C), run after each expiry sweep.
+/// The service side of the request-event readers (#6003), one pass after each expiry sweep. The fallback, the signed POST and both notices
+/// write their once-only mark before sending, so a replay or restart never sends twice.
 ///
-/// <para>Fallback: a request that expired with no agent holding it goes to its agent route's <c>fallback_route_id</c> (an enabled route
-/// with a human channel), else to the agent route's own human channels (email, Teams, Slack), else to the self-monitor alert. The request's
-/// fallback mark is written first and the send made only when this pass wrote it, so a fallback goes out at most once.</para>
+/// <para>Fallback: a request that expired with no agent holding it goes to the agent route's <c>fallback_route_id</c> (enabled, with a human
+/// channel), else that route's own human channels, else the self-monitor alert.</para>
 ///
-/// <para>Signed POST: every event (<see cref="InvestigationEvents.Kinds"/>) journaled in the last <see cref="Lookback"/> without a delivery
-/// mark is posted to its route's own generic URL, signed with that route's keys, with the <c>event_id</c> as <c>webhook-id</c>. The mark is
-/// written first, under the once key <c>delivered:&lt;event_id&gt;</c>, so a replayed event id is never delivered twice. A failed post is logged
-/// and not retried (the receiver can catch up through the MCP long-poll). A route with no generic URL gets the mark with the reason.</para>
+/// <para>Signed POST: each unmarked event in <see cref="Lookback"/> goes to the route's generic URL, signed with the route's keys, with
+/// <c>event_id</c> as <c>webhook-id</c>. A failed post is not retried (the MCP long-poll catches up). No URL: marked with the reason.</para>
 ///
-/// <para>Report notice (#6979): a report made in the last <see cref="ReportNoticeWindow"/> whose route's <c>report_notice</c> is not <c>off</c>
-/// and that has no notice mark goes to the route's Slack and Teams destinations when the setting takes it: <c>all</c> takes every report,
-/// <c>needs_person_or_change</c> a <c>needs_person</c> verdict or a request with an agent change. The mark (<c>report_notice:&lt;request_id&gt;</c>)
-/// is written first and a failed send is not retried. Destinations resolve as an alert's do (<see cref="NotificationRouter"/>, the settings'
-/// own channel when the route has none). A disabled route sends nothing. The root cause and each change's object are masked at <c>mcp.dataDetail</c>.</para>
+/// <para>Report notice (#6979): a recent report goes to the route's Slack and Teams destinations when <c>report_notice</c> is <c>all</c>, or is
+/// <c>needs_person_or_change</c> and the verdict is <c>needs_person</c> or the request has an agent change. A failed send is not retried. A
+/// disabled route sends nothing. The root cause and each change's object are masked at <c>mcp.dataDetail</c>.</para>
 ///
-/// <para>Report correction notice (#10345): after the report notices, each correction made in the last <see cref="ReportNoticeWindow"/> to a
-/// report whose notice was sent goes to the route's current report-notice destinations, oldest first, with its text masked at
-/// <c>mcp.dataDetail</c>. Its own mark (<c>report_correction_notice:&lt;correction_id&gt;</c>) is written first, so a restart never sends it twice.</para>
+/// <para>Correction notice (#10345): after the report notices, a correction to a report whose notice was sent goes to the route's current
+/// report-notice destinations, oldest first, masked at <c>mcp.dataDetail</c>.</para>
 ///
-/// <para>Slack threads (#7656): last, the <see cref="Chat.SlackThreadPass"/> posts each request's new journal rows into its Slack thread on a
-/// route with a bot channel. Its failure is logged, never thrown, so the agent deliveries do not wait on Slack.</para>
+/// <para>Slack threads (#7656): last, <see cref="Chat.SlackThreadPass"/> posts new journal rows. Its failure is logged, never thrown.</para>
 ///
-/// <para>Wake: a pass that found an undelivered event wakes every long-poll waiter, so a <c>resolved</c>, <c>expired</c>,
-/// <c>claims_exhausted</c> or <c>evidence_ready</c> event reaches a waiting agent within one pass. The dispatcher wakes the route at once for
-/// <c>opened</c> and an evented <c>joined</c>.</para>
+/// <para>Wake: a pass that found an undelivered event wakes every long-poll waiter.</para>
 /// </summary>
 public sealed class InvestigationEventDelivery
 {
@@ -592,11 +584,10 @@ public sealed class InvestigationEventDelivery
     }
 
     /// <summary>
-    /// #6979: the Slack and Teams destinations of a report notice. The route's own URL answers first, and the settings' channel
-    /// (<paramref name="defaults"/>, when switched on) is the parent for a route with none, as for an alert. The route is not matched against
-    /// the request's metric, scope or tag again: a route edited, or a server retagged, while the request was open must not send the notice to
-    /// the parent channel instead of the route's own. Nothing for a disabled route or a channel the route turns off
-    /// (<see cref="NotificationRoute.IsOffFor"/>). Email, the generic URL and PagerDuty carry no notice.
+    /// The Slack and Teams destinations of a report notice: the route's own URL, else the settings' channel when on (#6979). The route is
+    /// not re-matched against the request's metric, scope or tag, so a later edit cannot divert the notice to the
+    /// parent channel. Nothing for a disabled route or a channel it turns off
+    /// (<see cref="NotificationRoute.IsOffFor"/>).
     /// </summary>
     internal static IReadOnlyList<(string Channel, string Destination)> ReportNoticeTargets(
         NotificationRoute route, IAlertSettings defaults)

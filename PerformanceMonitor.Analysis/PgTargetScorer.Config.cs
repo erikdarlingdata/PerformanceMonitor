@@ -12,19 +12,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_config</c>: the <c>CONFIG_PG_*</c> setting checks. One SOURCE with four owning families, because the config
-/// snapshot read emits every key and the base-severity seam receives one fact at a time. Owners: knobs (the two knobs
-/// and the convention / meta checks), sessions (the connection-ceiling context keys), vacuum (<c>autovacuum</c> and
-/// <c>maintenance_work_mem</c>) and temp (<c>work_mem</c>). Each arm is labelled with its owner below, and an arm
-/// graded in more than a line delegates to the owner's partial (<c>ScoreConfigWorkMem</c> in
-/// <c>PgTargetScorer.Temp.cs</c>). Pattern: <c>FactScorer.ScoreConfigFact</c>, 0.4 ONLY when the setting is bad, so a
-/// convention check roots an advisory card and never an incident (D5). <see cref="PgTargetFactKeys.ServerMajorVersion"/>
-/// is context and stays 0.
+/// <c>pg_config</c>: the <c>CONFIG_PG_*</c> setting checks. One SOURCE for four owning families, because the snapshot read emits
+/// every key. A bad setting scores <see cref="ConfigAdvisoryBase"/>, so it is an advisory card, never an incident (D5).
 ///
-/// <para>Every bar here is engine-defined: the value PostgreSQL ships (<c>postgresql.conf.sample</c> / <c>initdb</c>), and
-/// the check is "at or below that shipped value", which needs no fleet measurement. No bar judges the RIGHT value, which
-/// is host- and workload-specific, and the advice says so. <c>threshold_lineage</c> is not stamped 0 on these facts,
-/// because that stamp marks an unmeasured bar.</para>
+/// <para>Every bar is engine-defined (at or below the shipped default) and judges no RIGHT value, which depends on the host.
+/// So <c>threshold_lineage</c> is not stamped 0: that stamp marks an unmeasured bar.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -165,14 +157,10 @@ public static partial class PgTargetScorer
     public const string MaintWorkMemBacklogRatioKey = "autovacuum_backlog_ratio";
 
     /// <summary>
-    /// 0.4 when the setting is at or below its shipped default and 0 otherwise (a convention check, D5). Context keys
-    /// (<c>checkpoint_timeout</c>, <c>wal_compression</c>, <c>max_connections</c>, <c>superuser_reserved_connections</c>,
-    /// <c>reserved_connections</c>, the registry major) score 0 here and are read by the advice and the sessions family's
-    /// saturation arm. <c>work_mem</c> is evidence-gated and delegated to <c>ScoreConfigWorkMem</c>
-    /// (<c>PgTargetScorer.Temp.cs</c>). <c>maintenance_work_mem</c> is its vacuum twin (<see cref="ScoreConfigMaintWorkMem"/>:
-    /// 0 without the backlog stamp, the advisory base with it, lifted past the incident line only by the backlog co-fire).
-    /// <c>autovacuum</c> is the vacuum family's posture arm (<see cref="AutovacuumOffPostureSeverity"/>). Both need a base
-    /// here, because <c>FactScorer.ScoreAll</c> skips amplifiers on a base of 0.
+    /// <see cref="ConfigAdvisoryBase"/> when the setting is at or below its shipped default, else 0 (D5). Context keys score 0 and are
+    /// read by the advice and the sessions family. <c>work_mem</c> is evidence-gated (<c>ScoreConfigWorkMem</c>).
+    /// <c>maintenance_work_mem</c> (<see cref="ScoreConfigMaintWorkMem"/>) and <c>autovacuum</c>
+    /// (<see cref="AutovacuumOffPostureSeverity"/>) need a base here: <c>FactScorer.ScoreAll</c> skips amplifiers on a base of 0.
     /// </summary>
     private static partial double ScoreConfigFact(Fact fact)
     {
@@ -303,12 +291,9 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// The D5 arm for <c>CONFIG_PG_MAINT_WORK_MEM</c>, the vacuum twin of <c>ScoreConfigWorkMem</c>: 0 when the collector
-    /// stamped no backlog evidence (the knob is context), the advisory base when the stamped backlog is AT OR PAST the
-    /// table's own trigger line. That base is below the incident line, so alone it roots nothing.
-    /// <c>VacuumConfigCoFireAmplifiers</c>' +0.5 on the backlog having FIRED carries it to 0.6, and the
-    /// <c>PG_AUTOVACUUM_BACKLOG → CONFIG_PG_MAINT_WORK_MEM</c> edge then has a destination that fired. No
-    /// <c>threshold_lineage = 0</c> stamp: the bar is the engine's.
+    /// D5 arm for <c>CONFIG_PG_MAINT_WORK_MEM</c>: 0 with no backlog stamp, the advisory base when the backlog is at or past the
+    /// table's own autovacuum trigger line. Alone it roots nothing. The backlog co-fire amplifier carries it past the incident line,
+    /// which gives the <c>PG_AUTOVACUUM_BACKLOG → CONFIG_PG_MAINT_WORK_MEM</c> edge a destination.
     /// </summary>
     private static double ScoreConfigMaintWorkMem(Fact fact)
     {

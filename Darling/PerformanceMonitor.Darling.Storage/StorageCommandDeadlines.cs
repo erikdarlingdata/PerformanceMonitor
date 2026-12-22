@@ -9,34 +9,19 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The explicit command deadline for the store readers that serve the MCP surface (#2874): the <c>DarlingPg*Reader</c> family,
-/// <c>DarlingPgTrendReader</c> and <c>QueryStoreTrendRouting</c>. Without it those commands inherited Npgsql's undocumented 30 s
-/// default, the defect class behind #2810, #2871 and #2796, where hitting the ceiling looks like a legitimate result.
-///
-/// <para>One constant for this family only: these sites share the budget of an interactive MCP tool call, with no enclosing
-/// <c>CancelAfter</c> and no restart, so a stalled read holds a pooled connection and hangs the tool until the client gives up. The
-/// other <c>.Storage</c> regimes bound themselves with their own constants (<c>PgMigrations.MigrationCommandTimeoutSeconds</c>,
-/// <c>TimescaleSupport.SetupTimeoutSeconds</c> and <c>JobCatalogReadTimeoutSeconds</c>, the startup self-test's per-layer budget,
-/// plan-dim maintenance), and a blanket value would flatten deliberate differences (#2871).</para>
+/// The explicit command deadline for the MCP-facing store readers (#2874): the <c>DarlingPg*Reader</c> family,
+/// <c>DarlingPgTrendReader</c> and <c>QueryStoreTrendRouting</c>. Npgsql's 30 s default would let a ceiling hit look like a
+/// legitimate result (#2810, #2871, #2796).
+/// <para>This family only: an interactive MCP call with no <c>CancelAfter</c>, so a stalled read holds a pooled connection.
+/// Other storage regimes have their own constants, and one blanket value would flatten them (#2871).</para>
 /// </summary>
 public static class StorageCommandDeadlines
 {
     /// <summary>
-    /// Bounded on both sides, from measurement.
-    ///
-    /// <para>ABOVE the worst case: every verified read of the family took 97 to 685 ms on both production stores (the worst being the
-    /// unbounded <c>min(collection_time)</c> class on a 23 GB hypertable, answered by chunk exclusion). A deliberately harder
-    /// superset (the same aggregate unfiltered, fleet-wide, over seven days) took 35.2 s. 30 s leaves 8x headroom over that and
-    /// about 44x over anything observed.</para>
-    ///
-    /// <para>BELOW the point where a hung interactive read is worse than a failed one: with no enclosing budget the deadline is the
-    /// only bound on a stalled read. 60 s is where a read that a 120 s <c>CancelAfter</c> would still rescue sat (#2871), so an
-    /// unbudgeted interactive read must sit under it.</para>
-    ///
-    /// <para>Under the managed store's server-side ceiling on purpose (#4442). #4442 raised the <c>mcp</c>/<c>viewer</c> role ceiling
-    /// to 60 s and the composed web/MCP read's client deadline (<see cref="!:McpCommandDeadlines.ReadSeconds"/>) above it. This family
-    /// was not re-measured against a 60 s ceiling, and raising the deadline without data only widens the window a stalled read holds a
-    /// pooled connection. A caller here sees this client's own timeout, not the store's <c>57014</c>.</para>
+    /// Above the worst measured read of the family with wide headroom (#2874), and below the 60 s where a stalled read with no
+    /// enclosing budget is worse than a failed one (#2871).
+    /// <para>Under the managed store's 60 s <c>mcp</c>/<c>viewer</c> role ceiling on purpose (#4442): the family was not
+    /// re-measured against it, so a caller sees this client's timeout, not the store's <c>57014</c>.</para>
     /// </summary>
     public const int McpReadSeconds = 30;
 

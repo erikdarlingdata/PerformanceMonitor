@@ -13,17 +13,15 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// How many pooled store connections this viewer seat has, as a runtime fact (#3016). The read-deadline family
-/// (<see cref="ViewerCommandDeadlines.FanOutReadSeconds(int)"/>) and the fan-out bound (<see cref="ViewerReadFanOut.MaxConcurrentReads"/>)
-/// price contention against the permit count. <see cref="ViewerSettings.ManagedMaxPoolSize"/> applies only to the managed
-/// connection string. A bring-your-own <c>postgres.connectionString</c> is used verbatim, so its pool is whatever the operator
-/// wrote, or Npgsql's default <see cref="NpgsqlDefaultMaxPoolSize"/>.
-/// <para>Process-wide because a seat opens one <c>NpgsqlDataSource</c> (<c>MainWindow.OnLoaded</c> builds the single
-/// <see cref="ViewerDataService"/>), which publishes the value from its constructor so the creator of the pool reports its size.</para>
-/// <para>Both consumers take a minimum against a width measured at ten, so a pool larger than ten changes nothing and
-/// only a smaller configured pool matters. Reads and writes use <see cref="Volatile"/> because the fleet timer and the UI
-/// thread both read it. <c>Pooling=false</c> removes the permit ceiling and this reports the nominal maximum, which is fine
-/// because <see cref="ViewerReadFanOut.MaxConcurrentReads"/> is then the smaller bound.</para>
+/// This viewer seat's store pool size (#3016), which <see cref="ViewerCommandDeadlines.FanOutReadSeconds(int)"/> and
+/// <see cref="ViewerReadFanOut.MaxConcurrentReads"/> price contention against.
+/// <see cref="ViewerSettings.ManagedMaxPoolSize"/> applies only to the managed string. A bring-your-own string is used
+/// verbatim.
+/// <para>Process-wide because a seat opens one <c>NpgsqlDataSource</c>, published by <see cref="ViewerDataService"/>'s
+/// constructor. Both consumers take a minimum against a fixed width, so only a pool below it matters. <see
+/// cref="Volatile"/> because the fleet
+/// timer and UI thread both read it. <c>Pooling=false</c> reports the nominal maximum, and the fan-out bound then governs.
+/// </para>
 /// </summary>
 public static class ViewerStorePool
 {
@@ -50,16 +48,12 @@ public static class ViewerStorePool
         Volatile.Write(ref s_maxPoolSize, MaxPoolSizeOf(connectionString));
 
     /// <summary>
-    /// The pool size a connection string resolves to: the configured value, else <see cref="NpgsqlDefaultMaxPoolSize"/>, else
+    /// The configured pool size, else <see cref="NpgsqlDefaultMaxPoolSize"/>, else
     /// <see cref="ViewerSettings.ManagedMaxPoolSize"/> when there is no usable string.
-    /// <para>Uses Npgsql's builder, not the base <c>DbConnectionStringBuilder</c>: this needs the effective value (defaults,
-    /// keyword aliases such as <c>Maximum Pool Size</c>, range validation), where <c>ViewerDataService.StoreHostIsLoopback</c> needs
-    /// to know whether a key was present.</para>
-    /// <para>An unusable string falls back instead of throwing, so <c>NpgsqlDataSource.Create</c> (one statement later, in a
-    /// constructor whose call site does not catch) reports the error the operator needs.</para>
-    /// <para>The catch is broad, like <c>ViewerConfigDiagnostics</c>, <c>ViewerCertificateAnchor</c> and
-    /// <c>StoreConnectionSelfTest</c>: Npgsql parse failures are not one type. At 10.0.3 a bad value for a known keyword raises
-    /// <c>ArgumentException</c> but <c>"====="</c> raises <c>KeyNotFoundException</c>. Both are pinned.</para>
+    /// <para>Npgsql's builder, not <c>DbConnectionStringBuilder</c>, for the effective value (defaults, aliases).</para>
+    /// <para>An unusable string does not throw, so <c>NpgsqlDataSource.Create</c> reports the error just after.</para>
+    /// <para>The catch is broad because Npgsql parse failures are not one type: <c>ArgumentException</c> or
+    /// <c>KeyNotFoundException</c>.</para>
     /// </summary>
     public static int MaxPoolSizeOf(string? connectionString)
     {

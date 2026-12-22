@@ -34,11 +34,9 @@ public static partial class TimescaleSupport
     public const string HourlyRefreshScheduleInterval = "1 hour";
 
     /// <summary>
-    /// The <c>end_offset</c> of <see cref="QueryStatsIoHourlyView"/>'s refresh and its sample-count child (#11477). The
-    /// shorter offset lands a bucket an hour sooner, provided the refresh minute
-    /// (<see cref="QueryStatsIoHourlyRefreshMinute"/>) is at or after it.
-    /// <para>Not less than 15: a batch committed after the run leaves the hour's sample count short, which sends the cell
-    /// to raw.</para>
+    /// The <c>end_offset</c> of <see cref="QueryStatsIoHourlyView"/> and its sample-count child (#11477): a bucket lands an hour sooner
+    /// if <see cref="QueryStatsIoHourlyRefreshMinute"/> is at or after it.
+    /// <para>Not less than 15: a late-committed batch leaves the hour's sample count short, which sends the cell to raw.</para>
     /// </summary>
     public const string QueryStatsIoHourlyEndOffset = "15 minutes";
 
@@ -107,11 +105,11 @@ public static partial class TimescaleSupport
     public static int MinutesInHourlyCadence => (int)HourlyRefreshScheduleSpan.TotalMinutes;
 
     /// <summary>
-    /// The hourly refresh grid (#3012, #3174): light refreshes, <see cref="CompressionPhaseGuardMinutes"/> of clear, the
-    /// heaviest refresh's window, the compression band, then refreshes built from another hourly refresh (#8053).
-    /// <para>Widening this step is not possible: <see cref="HeaviestRefreshWindowMinutes"/> must keep the watch line under
-    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> (#3185). See
-    /// <see cref="UnboundedLightRefreshSeparationMinutes"/> for the wider gaps.</para>
+    /// The hourly refresh grid (#3012, #3174): light refreshes, <see cref="CompressionPhaseGuardMinutes"/>, the heaviest refresh's
+    /// window, compression, then refreshes built from another hourly refresh (#8053).
+    /// <para>The step cannot widen: <see cref="HeaviestRefreshWindowMinutes"/> must keep the watch line under
+    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> (#3185). Wider gaps:
+    /// <see cref="UnboundedLightRefreshSeparationMinutes"/>.</para>
     /// </summary>
     public const int LightRefreshStepMinutes = 1;
 
@@ -489,14 +487,13 @@ public static partial class TimescaleSupport
     public const string HeaviestHourlyRefreshView = QueryStoreStatsIntervalHourlyView;
 
     /// <summary>
-    /// The runtime the compression grid is sized against for <see cref="HeaviestHourlyRefreshView"/>: the largest run of
-    /// its refresh policy after the narrowing boundary, with no margin (#3182, #3188).
-    /// <see cref="ClassifyRefreshCeilingFreshness"/> reports a run that overtakes it (#3183). Do not compare it with
-    /// <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> or with a maximum over the whole job history.
+    /// Largest run of the <see cref="HeaviestHourlyRefreshView"/> refresh after the narrowing boundary, no margin (#3182, #3188).
+    /// The compression grid is sized against it, and <see cref="ClassifyRefreshCeilingFreshness"/> reports an overrun (#3183).
+    /// Do not compare it with <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> or a whole-history maximum.
     /// <para>Read it from <c>job_history</c> (needs <c>timescaledb.enable_job_execution_logging</c>, #3175), never from
-    /// <see cref="StoreSelfMetrics.BackgroundJobInsertSql"/>, which has no status column and can carry an aborted run.</para>
-    /// <para>Past <see cref="RefreshPhaseSlotSeconds"/> the grid needs a redesign. A wider step is not available, because
-    /// every step that divides 60 collapses the query_stats trio onto one minute (#3166, #3174, #3653).</para>
+    /// <see cref="StoreSelfMetrics.BackgroundJobInsertSql"/> (no status column, so it can carry an aborted run). Past
+    /// <see cref="RefreshPhaseSlotSeconds"/> the grid needs a redesign. No wider step is available: every step that divides 60 puts the query_stats trio
+    /// on one minute (#3166, #3174, #3653).</para>
     /// </summary>
     public const int HeaviestHourlyRefreshObservedCeilingSeconds = 896;
 
@@ -726,19 +723,18 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// The longest run recorded for any hourly refresh other than <see cref="HeaviestHourlyRefreshView"/>, which
-    /// <see cref="CompressionPhaseGuardMinutes"/>' declared width is checked against (#3188). The width is not derived from
-    /// it, so moving this value is a scheduling decision.
-    /// <para>A maximum from job history after the narrowing boundary, estimated as for
-    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> over a different population, so do not compare the two
-    /// (#3182). <see cref="LogRefreshCeilingStaleness"/> reports a live run that exceeds it.</para>
+    /// Longest job-history run, after the narrowing boundary, of any hourly refresh but <see cref="HeaviestHourlyRefreshView"/>.
+    /// <see cref="CompressionPhaseGuardMinutes"/> is checked against it, not derived from it, so moving it is a scheduling decision
+    /// (#3188).
+    /// Do not compare it with <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> (#3182).
+    /// <see cref="LogRefreshCeilingStaleness"/> reports a live run that exceeds it.
     /// </summary>
     public const double OtherHourlyRefreshObservedCeilingSeconds = 226.8;
 
     /// <summary>
-    /// How long after a light refresh starts a compression policy may be scheduled. A compression lock request that arrives
-    /// while a refresh holds <c>AccessShareLock</c> blocks every later reader and writer (#3012).
-    /// <para>Declared, not measured, because a measurement would depend on the grid it shapes (#3188). It must cover
+    /// How long after a light refresh starts compression may be scheduled: a compression lock request queued behind the refresh's
+    /// <c>AccessShareLock</c> blocks every later reader and writer (#3012).
+    /// <para>Declared, since a measurement would depend on the grid it shapes (#3188). Must cover
     /// <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> and stay within
     /// <see cref="WidestFeasibleCompressionPhaseGuardMinutes"/>.</para>
     /// </summary>
@@ -1130,11 +1126,10 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// The refresh policy for a continuous aggregate. Prefer <see cref="AddHourlyRefreshPolicySql"/> and
-    /// <see cref="AddDailyRefreshPolicySql"/>.
-    /// <para><paramref name="phaseMinutes"/> also sets a fixed schedule, because finish-to-start let a convoy phase-lock a
-    /// family of jobs (#3012). The anchor is computed in UTC: <c>date_trunc</c> in the session time zone lands off-grid on
-    /// half-hour zones. <paramref name="bucketsPerBatch"/>: see <see cref="DailyRefreshBucketsPerBatch"/>.</para>
+    /// A continuous aggregate's refresh policy. Prefer <see cref="AddHourlyRefreshPolicySql"/> and <see cref="AddDailyRefreshPolicySql"/>.
+    /// <para><paramref name="phaseMinutes"/> also fixes the schedule, since finish-to-start let jobs phase-lock (#3012). The anchor is
+    /// UTC: session-zone <c>date_trunc</c> lands off-grid on half-hour zones. <paramref name="bucketsPerBatch"/>: see
+    /// <see cref="DailyRefreshBucketsPerBatch"/>.</para>
     /// </summary>
     public static string AddContinuousAggregatePolicySql(
         string view,
@@ -1287,12 +1282,10 @@ public static partial class TimescaleSupport
         .ToArray();
 
     /// <summary>
-    /// Creates the continuous aggregates and their refresh policies, hourly before daily. A CAGG CREATE cannot run inside a
-    /// transaction. Failure-isolated per aggregate, idempotent, returns the number ready.
-    /// <para>Must run after <see cref="ConvergeContinuousAggregateRefreshAsync"/> (#3012): with <c>if_not_exists</c>, a
-    /// policy with a different window raises <c>22023</c>.</para>
-    /// <para>No history backfill (#1759): aggregates start WITH NO DATA, and <see cref="RetentionTierRouter"/> sends older
-    /// windows to raw.</para>
+    /// Creates the continuous aggregates and refresh policies, hourly before daily, outside a transaction (CAGG CREATE rejects one).
+    /// Failure-isolated per aggregate, idempotent, returns the number ready.
+    /// <para>Must run after <see cref="ConvergeContinuousAggregateRefreshAsync"/>: with <c>if_not_exists</c>, a policy with a different
+    /// window raises <c>22023</c> (#3012). No backfill (#1759): <see cref="RetentionTierRouter"/> sends older windows to raw.</para>
     /// </summary>
     public static async Task<int> EnsureContinuousAggregatesAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
     {
@@ -1607,9 +1600,8 @@ FROM timescaledb_information.jobs AS j
 WHERE j.job_id = $1::integer";
 
     /// <summary>
-    /// Converges hourly refresh policies onto <see cref="HourlyRefreshStartOffset"/> and
-    /// <see cref="RefreshPhaseMinutesFor"/> (#3012). Code wins over a hand-applied value, because without a fixed schedule
-    /// a stagger drifts back into coincidence. Daily policies are left alone.
+    /// Converges hourly refresh policies onto <see cref="HourlyRefreshStartOffset"/> and <see cref="RefreshPhaseMinutesFor"/>, over
+    /// any hand-applied value, since an unfixed stagger drifts back together (#3012). Daily policies are left alone.
     /// <para>The io hourly and its sample-count child also converge <c>end_offset</c> (#11477).</para>
     /// <para>Failure-isolated per job, since a least-privilege login may not own it (#1775). Returns how many it moved.</para>
     /// </summary>

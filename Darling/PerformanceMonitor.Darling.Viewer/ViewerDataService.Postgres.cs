@@ -21,21 +21,18 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's PostgreSQL reader layer (#2530): what the six PostgreSQL inner tabs (<see cref="ViewerPostgresTabs"/>) read.
-/// <para>Every read runs the SAME SQL the MCP surface runs, from <c>DarlingPg*Reader</c> in <c>PerformanceMonitor.Darling.Storage</c>,
-/// so the two front ends cannot diverge.</para>
-/// <para>What is here: the per-collector health read the Overview tab needs, and display projections. Stored rows carry sentinels
-/// and units a grid must not render raw: <c>-1</c> means "not measured", <c>pg_stat_io</c>'s write side is absent on Aurora,
-/// and timestamps are naive UTC that pass through <see cref="ViewerTimeHelper.ForDisplay"/>.</para>
+/// The viewer's PostgreSQL reader layer (#2530) for <see cref="ViewerPostgresTabs"/>. Reads run the SAME SQL as the MCP surface
+/// (<c>DarlingPg*Reader</c>), so they cannot diverge. Display projections keep sentinels out of grids: <c>-1</c> is "not
+/// measured", <c>pg_stat_io</c>'s write side is absent on Aurora, and naive UTC goes through
+/// <see cref="ViewerTimeHelper.ForDisplay"/>.
 /// </summary>
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Per-collector collection facts for one server over the window, the Overview tab's grid.
-    /// <para>Scoped by an explicit collector-name array (the names <see cref="CollectorCatalog"/> lists) rather than a <c>LIKE</c> pattern.
-    /// Cast to <c>text[]</c> explicitly: Npgsql's inference through <c>= ANY($4)</c> fails at runtime.</para>
-    /// <para>A collector this engine can never run has NO row: dispatch filters it out before it writes a <c>collection_log</c> entry.
-    /// <see cref="BuildPostgresCollectorHealth"/> composes this against the catalog so that collector is still shown.</para>
+    /// Per-collector collection facts for one server over the window. The <c>text[]</c> cast is required: Npgsql's inference
+    /// through <c>= ANY($4)</c> fails at runtime.
+    /// <para>A collector this engine can never run writes no <c>collection_log</c> row, so
+    /// <see cref="BuildPostgresCollectorHealth"/> composes against the catalog to still show it.</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 collector names.</para>
     /// </summary>
     public const string PostgresCollectorHealthSql = """
@@ -132,19 +129,11 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Composes the Overview grid from the catalog and the log. Pure, so it is unit-tested without a store.
-    /// <para>Rows come from the PostgreSQL collectors <see cref="CollectorCatalog"/> ships and the log only fills them in, so a collector
-    /// with no log row is still visible with its reason (#2530). On stock PostgreSQL the Aurora-only wait collector reads
-    /// <c>aurora_stat_system_waits()</c>, and <see cref="CollectorEngineCapability.NotCollectedMessage"/> says so in the sentence the MCP
-    /// surface and the web dashboard also print (#12278: <c>pg_statement_stats</c> reads core <c>pg_stat_statements</c> there, #2625).</para>
-    /// <para>Three states stay distinct: a permanent engine gap needs nothing, a collector with no rows in the window is something to chase,
-    /// and a collector that ran and failed carries its error text.</para>
-    /// <para>#8913: <paramref name="extensionsNotOffered"/> is the stored extension list the other panels use. On Aurora, a collector whose
-    /// extension the server does not offer is an engine limit here, as on Collection Health, not a fault with a setup step.</para>
-    /// </summary>
-    /// <summary>
-    /// #8918: the sentence for a collector the target's PostgreSQL version cannot run, or null. Today that is <c>pg_io_stats</c> below
-    /// PostgreSQL 16, from the copy the MCP reads use (<see cref="DarlingPgIoReader.NotCollectedForVersionMessage"/>).
+    /// Composes the Overview grid from <see cref="CollectorCatalog"/>, filled in from the log, so a collector with no row still shows
+    /// with its reason (#2530). Three states stay distinct: a permanent engine gap
+    /// (<see cref="CollectorEngineCapability.NotCollectedMessage"/>), no rows in the window, and a failed run with its error.
+    /// <para>#8913: on Aurora, a collector whose extension is not offered (<paramref name="extensionsNotOffered"/>) is an engine
+    /// limit, as on Collection Health.</para>
     /// </summary>
     internal static string? PostgresVersionGap(DarlingServer server, string collectorName) =>
         string.Equals(collectorName, "pg_io_stats", StringComparison.Ordinal)

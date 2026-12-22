@@ -46,16 +46,10 @@ public sealed record BlockedSessionTrendPoint(DateTime CollectionTime, string Da
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Blocking-incident count per minute, ported from Lite's <c>GetBlockingTrendAsync</c>.
-    /// XE blocked-process reports (<c>v_blocked_process_reports</c>) are the primary source, bucketed on
-    /// <c>event_time</c>. The DMV snapshot (<c>v_dmv_blocking_snapshots</c>) is appended only when the XE source
-    /// has no rows in the window, so both sources never double-count. $1 server_id, $2 window start, $3 window end
-    /// (naive UTC), $4 database filter. $5 is the <see cref="EventWindowFloor"/> for $2, so the planner can skip
-    /// chunks older than the window (#4229) without dropping a row, since an event is collected after it happens.
-    /// <para>A parallel query waiting on itself is not blocking (#6645, #6705): both arms carry
-    /// <see cref="BlockingWaits.NotSelfWaitSql"/>, matching <c>blocked_process_baseline</c> (#6690) and
-    /// <c>PgAnomalyDetector.BlockingWindowSql</c>. The DMV arm is drawn when the FILTERED XE arm is empty.
-    /// <see cref="BlockedProcessReportsInWindowSql"/> takes the same predicate.</para>
+    /// Blocking incidents per minute. XE blocked-process reports are primary, and the DMV snapshot is appended only when the filtered
+    /// XE arm is empty, so nothing double-counts. Both arms and <see cref="BlockedProcessReportsInWindowSql"/> carry
+    /// <see cref="BlockingWaits.NotSelfWaitSql"/> (#6645, #6705, #6690): a parallel query waiting on itself is not blocking.
+    /// $1 server_id, $2/$3 window (naive UTC), $4 database filter, $5 <see cref="EventWindowFloor"/> of $2 to skip chunks (#4229).
     /// </summary>
     public const string BlockingTrendSql = $"""
         WITH bpr AS (
@@ -107,13 +101,10 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// LCK% wait per-second rates, ported from Lite's <c>GetLockWaitTrendAsync</c> and bucketed (#4349).
-    /// Each row uses its stored <c>sample_interval_seconds</c>, falling back to the LAG of the prior collection_time
-    /// per wait type for pre-V127 rows (#3540). A row with no knowable interval is nulled, not filtered, in the
-    /// <c>rated</c> CTE so it still counts toward <c>collection_count</c>. A bucket's rate is summed wait time over
-    /// summed interval-seconds, never an average of per-collection rates, like <c>WaitTrendsSql</c>.
-    /// <c>HAVING COUNT(rated_seconds) &gt; 0</c> drops a bucket with no rated collection.
-    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes.
+    /// LCK% wait rates per second, bucketed (#4349). A row uses <c>sample_interval_seconds</c>, or for pre-V127 rows the LAG of the
+    /// prior collection_time per wait type (#3540). A row with no knowable interval is nulled, not filtered, so it still counts
+    /// toward <c>collection_count</c>. A bucket's rate is summed wait over summed interval, not an average of rates, and a bucket
+    /// with no rated collection is dropped. $1 server_id, $2/$3 window (naive UTC), $4 bucket minutes.
     /// </summary>
     public const string LockWaitTrendSql = $$"""
         WITH raw AS
@@ -159,11 +150,9 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Waiting-task total duration per bucket and wait type, ported from Lite's <c>GetWaitingTaskTrendAsync</c> (#4349).
-    /// Reads the base <c>waiting_tasks</c> table. A snapshot has no delta or sample interval, so every row counts
-    /// as rated and a bucket's total is the SUM of its durations. Grouped on <c>rtrim(wait_type)</c> because
-    /// rows stored before #4884 keep the trailing space the collector now trims.
-    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes.
+    /// Waiting-task total duration per bucket and wait type (#4349). A snapshot has no interval, so every row counts and a bucket is
+    /// the SUM. Grouped on <c>rtrim(wait_type)</c> because rows stored before #4884 keep a trailing space.
+    /// $1 server_id, $2/$3 window (naive UTC), $4 bucket minutes.
     /// </summary>
     public const string WaitingTaskTrendSql = $$"""
         SELECT
@@ -184,13 +173,9 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Blocked-session count per bucket and database, ported from Lite's <c>GetBlockedSessionTrendAsync</c> (#4349).
-    /// Reads the base <c>waiting_tasks</c> table, counting DISTINCT sessions blocked by ANOTHER session
-    /// (<c>blocking_session_id &lt;> session_id</c>, because a parallel query's exchange threads wait on their own session, #7577).
-    /// The count is a per-snapshot gauge, so a bucket's value is the rounded AVERAGE of the per-collection counts
-    /// (#4234), never their SUM, which a wide bucket would multiply. <c>collection_count</c> is the number of distinct
-    /// collections the bucket merged. $1 server_id, $2 window start, $3 window end (naive UTC),
-    /// $4 database filter, $5 bucket width minutes.
+    /// Blocked-session count per bucket and database (#4349), counting DISTINCT sessions blocked by ANOTHER session (a parallel
+    /// query's threads wait on their own session, #7577). It is a gauge, so a bucket is the rounded AVERAGE of the per-collection
+    /// counts (#4234), never their SUM. $1 server_id, $2/$3 window (naive UTC), $4 database filter, $5 bucket minutes.
     /// </summary>
     public const string BlockedSessionTrendSql = $$"""
         WITH per_collection AS

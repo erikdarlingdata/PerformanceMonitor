@@ -14,28 +14,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The chokepoint every rendered text timestamp (grid columns, captions, tooltips) routes through, converting a stored value to the
-/// user's <see cref="TimeDisplayMode"/> (<see cref="ForDisplay"/>). A chart plots the naive-UTC instant as X and draws its labels in
-/// <see cref="CurrentDisplayZone"/> (#4766).
-/// <para>
-/// The store is naive-UTC (<see cref="DateTimeKind.Unspecified"/>). The modes map as:
-/// <list type="bullet">
-///   <item><b>UTC</b>: the stored value.</item>
-///   <item><b>Local</b>: the viewer machine's local time.</item>
-///   <item><b>Server</b>: the monitored server's wall clock through a <see cref="ServerClock"/>. That is its time zone
-///   (<c>server_properties.time_zone_id</c>, SQL Server 2022 and later) where it resolves, so a time across a daylight-saving change
-///   is right (#4766), else UTC plus <c>server_properties.utc_offset_minutes</c> (collected because a headless viewer cannot query the
-///   target live).</item>
-/// </list>
-/// </para>
-/// <para>
-/// Process-wide statics: <see cref="CurrentDisplayMode"/> is the global preference (<see cref="ViewerAppSettings.TimeDisplayMode"/>),
-/// and <see cref="ActiveServerClock"/> is set by the visible <see cref="ViewerServerTab"/> to its server's clock before it renders.
-/// The CSV export writes each point's X in <see cref="CurrentDisplayZone"/> (<c>DisplayZone.ToDisplay</c>) with the UTC offset
-/// in its own column. <see cref="FormatForDisplay(DateTime, string)"/> is the text renderer and <see cref="ForDisplay"/> the
-/// display time under it, neither for a chart's X. <see cref="UiTimeContext.ConvertForDisplay"/> stays at its identity default
-/// in the viewer: chart labels take the zone directly, and wiring it would add a second conversion.
-/// </para>
+/// The one route for rendered text timestamps: converts a stored naive-UTC value to the user's <see cref="TimeDisplayMode"/>
+/// (<see cref="ForDisplay"/>). Server mode uses the server's <see cref="ServerClock"/>, whose time zone is right across a
+/// daylight-saving change (#4766). The visible <see cref="ViewerServerTab"/> sets <see cref="ActiveServerClock"/> before it renders.
+/// Charts plot naive UTC as X and label it in <see cref="CurrentDisplayZone"/>, so
+/// <see cref="UiTimeContext.ConvertForDisplay"/> stays identity: wiring it would convert twice.
 /// </summary>
 public static class ViewerTimeHelper
 {
@@ -71,11 +54,9 @@ public static class ViewerTimeHelper
     public static DateTime ForDisplay(DateTime naiveUtc) => ConvertToDisplay(naiveUtc, CurrentDisplayMode, _serverClock);
 
     /// <summary>
-    /// <paramref name="naiveUtc"/> as text in the current display mode (#4766): <see cref="ForDisplay"/> formatted with
-    /// <paramref name="format"/>, plus the UTC offset when the wall time happens twice in that zone
-    /// (<see cref="DisplayZone.AmbiguousOffsetSuffix"/>), so two rows that both read 01:30 in the repeated autumn hour differ.
-    /// UTC never gets a suffix. Twin of Lite's <c>ServerTimeHelper.FormatServerTime</c>. A parsed label, key or file name, and axis,
-    /// tick and slicer labels, stay on <see cref="ForDisplay"/>.
+    /// <paramref name="naiveUtc"/> formatted with <paramref name="format"/> in the current display mode, plus the UTC offset when that
+    /// wall time happens twice (#4766). Twin of Lite's <c>ServerTimeHelper.FormatServerTime</c>. Parsed labels, keys, file names and
+    /// axis, tick and slicer labels stay on <see cref="ForDisplay"/>.
     /// </summary>
     public static string FormatForDisplay(DateTime naiveUtc, string format) =>
         FormatForDisplay(naiveUtc, CurrentDisplayZone(), format);
@@ -101,10 +82,8 @@ public static class ViewerTimeHelper
         naiveUtc.HasValue ? FormatForDisplay(naiveUtc.Value, format) : "";
 
     /// <summary>
-    /// <paramref name="naiveUtc"/> as text for a row that belongs to the whole fleet and no one server (#6457): a notification route,
-    /// a threshold override, a known pattern's last edit, a service host's start. With no server clock, "Server" mode has nothing to
-    /// apply (the active server's offset showed 10:07 UTC as 03:07). Local reads this machine's zone and every other mode reads UTC.
-    /// The zone's label always follows the time. The invariant culture keeps the text the same on every machine.
+    /// Text for a fleet-wide row that belongs to no one server (#6457), so "Server" mode has no clock to apply: Local reads this
+    /// machine's zone and every other mode reads UTC. The zone label follows the time, in invariant culture.
     /// <see cref="FormatForDisplay(DateTime, string)"/> is the renderer for a one-server row.
     /// </summary>
     public static string FormatFleetWide(DateTime naiveUtc, string format) =>
@@ -148,12 +127,9 @@ public static class ViewerTimeHelper
     };
 
     /// <summary>
-    /// Converts a stored server-clock timestamp, already in the monitored server's own frame (<c>sys.dm_exec_*</c>, msdb Agent job start
-    /// time, ADR cleaner times, blocked-process report attributes), to the current display mode.
-    /// <para>The naive-UTC twin of a server-clock value is <c>serverLocal - offset</c>, so subtracting the offset first and then using
-    /// <see cref="ConvertToDisplay"/>'s arms is the whole difference between the two conversions.</para>
-    /// <para>Lite's <c>ServerTimeHelper.ConvertForDisplay</c> starts from the other frame and adds the offset. Either way there is exactly
-    /// one offset step between the frames, and applying it twice or not at all is #3207.</para>
+    /// Converts a server-clock timestamp (<c>sys.dm_exec_*</c>, msdb job start, ADR cleaner, blocked-process report) to the display
+    /// mode. <c>serverLocal - offset</c> gives naive UTC. Exactly one offset step separates the two frames: applying it twice or not
+    /// at all is #3207. Lite's <c>ServerTimeHelper.ConvertForDisplay</c> starts from the other frame and adds the offset.
     /// </summary>
     public static DateTime ForServerClockDisplay(DateTime serverLocal) =>
         ConvertServerClockToDisplay(serverLocal, CurrentDisplayMode, _serverClock);

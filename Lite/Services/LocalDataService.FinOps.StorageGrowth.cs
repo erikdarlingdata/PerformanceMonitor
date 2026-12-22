@@ -19,27 +19,21 @@ public partial class LocalDataService
     /// <summary>
     /// Per-database size now, 7 days ago and 30 days ago. $1 server_id, $2 the 7-day mark, $3 the 30-day mark.
     ///
-    /// <para>Each baseline is the snapshot NEAREST its mark, and only when it is within one day of it (86400 seconds). Otherwise the baseline is
-    /// NULL and the grid shows n/a with a tooltip saying no sample from that many days ago exists. A farther snapshot would label a 25-day-old
-    /// sample "30d ago" and measure Growth % and the daily rate against it.</para>
+    /// <para>A baseline is the snapshot nearest its mark and only within one day of it, else NULL (n/a), so an old sample is
+    /// never labelled as that age.</para>
     ///
-    /// <para>A file whose row in the latest snapshot has no size is left out of all three sums by one predicate (the <c>NOT EXISTS</c> against
-    /// <c>log_service_files</c>) repeated in each. That file is the log of an Azure SQL Database Hyperscale database
-    /// (<see cref="PerformanceMonitor.Common.HyperscaleLogSize"/>), whose older rows can hold the size sys.database_files reported before the
-    /// collector stored NULL, and summing them on the past side alone reads as a -99% drop. The rule applies at read time, so it covers older
-    /// history without rewriting it. A file gone from the latest snapshot still counts on the past side, as shrinkage.</para>
+    /// <para>A file with no size in the latest snapshot is left out of all three sums (the <c>NOT EXISTS</c> against
+    /// <c>log_service_files</c>): the Azure SQL Database Hyperscale log
+    /// (<see cref="PerformanceMonitor.Common.HyperscaleLogSize"/>), whose older rows can hold a size and would read as a -99%
+    /// drop. A file gone from the latest snapshot still counts on the past side.</para>
     ///
-    /// <para>#5498: a row named "(whole database)" for another database on an Azure SQL Database server comes from an older collector shape
-    /// that read data space only, while the newest snapshot holds data and log files
-    /// (<see cref="PerformanceMonitor.Common.AzureSiblingDatabaseSize"/>). The 7-day and 30-day sums leave EVERY such row out
-    /// (<c>ExcludeAllSiblingRows</c>) so the log does not read as growth. The latest sum leaves out only the old shape that holds no used space
-    /// (<c>ExcludePreFixRows</c>), so an older snapshot still lists the database. A database with no comparable older row shows a blank past
-    /// size and growth n/a (null) until a newer sample is old enough to compare against.</para>
+    /// <para>#5498: an older "(whole database)" row for another database on an Azure SQL Database server is data space only.
+    /// The past sums leave out every such row (<c>ExcludeAllSiblingRows</c>) so the log does not read as growth. The latest
+    /// sum leaves out only the shape with no used space (<c>ExcludePreFixRows</c>), so an older snapshot still lists the
+    /// database. With no comparable older row the past size is blank and growth n/a.</para>
     ///
-    /// <para>The <c>latest</c> CTE flags each database whose size leaves its log out: <c>has_sibling_row</c> (the one row another database on an
-    /// Azure SQL Database server gets, <see cref="PerformanceMonitor.Common.AzureSiblingDatabaseSize.RowPredicate"/>, so its size is data space
-    /// only) and <c>has_log_service_file</c> (a row in <c>log_service_files</c>, the Hyperscale log the sums skip). Both come from the latest
-    /// snapshot only, and the row's <c>Note</c> says which.</para>
+    /// <para><c>latest</c> flags <c>has_sibling_row</c> (<see cref="PerformanceMonitor.Common.AzureSiblingDatabaseSize.RowPredicate"/>)
+    /// and <c>has_log_service_file</c> from the latest snapshot only, and the row's <c>Note</c> says which.</para>
     /// </summary>
     internal const string StorageGrowthSql = @"
 WITH snaps AS (

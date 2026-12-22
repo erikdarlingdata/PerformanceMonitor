@@ -19,13 +19,10 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The connection settings each server was last confirmed with by the Windows user running Lite, kept in that user's own
-/// config folder. servers.json is shared by every user of the computer, while a saved password and the user's sign-in belong
-/// to the user, so Lite connects only when the settings servers.json names are the ones this user saved or confirmed. The
-/// settings kept decide where the sign-in goes and where Lite runs code under it: the host, the Query Store replica, the
-/// sign-in type and client IDs (a credential profile's own when the server uses one), the credential profile, the database,
-/// the utility database, and the encryption and certificate settings. Hosts compare as written (port and instance
-/// included), trimmed and case-insensitively.
+/// The connection settings this Windows user last confirmed for each server, kept in the user's own config folder. servers.json is
+/// shared by every user of the computer but passwords and sign-ins are the user's, so Lite connects only when servers.json matches
+/// what this user saved or confirmed: every setting that decides where the sign-in goes or where Lite runs code under it.
+/// Hosts compare as written (port and instance included), trimmed and case-insensitively.
 /// </summary>
 public sealed class ServerHostBindings
 {
@@ -366,10 +363,9 @@ public sealed class ServerHostBindings
     }
 
     /// <summary>
-    /// Whether this start is the first one, by a build that keeps the record, with a data folder an earlier Lite used
-    /// (<paramref name="databasePath"/> or settings.json exists). Reads only: <see cref="BindOnFirstRun"/> writes
-    /// <see cref="StartedMarkerName"/> once the record is written, so a start that stops before binding leaves no marker and
-    /// the next start works it out again. After the marker every start reads false.
+    /// Whether this is the first start by a record-keeping build over a data folder an earlier Lite used. Reads only:
+    /// <see cref="BindOnFirstRun"/> writes <see cref="StartedMarkerName"/> after the record, so a start that stops before binding
+    /// works it out again. After the marker every start reads false.
     /// </summary>
     /// <param name="databasePath">monitor.duckdb.</param>
     /// <param name="configDirectory">The user's own config folder (settings.json and the record).</param>
@@ -589,17 +585,17 @@ public static class HostConfirmationGate
     };
 
     /// <summary>
-    /// The question to ask, or null when none is needed: the dialog adds a new server, the settings are the confirmed ones,
-    /// or the credential is a password or secret typed in the dialog just now (typing it is the confirmation, as on Save). A
-    /// typed password does not confirm a change to the database, utility database, encryption or certificate check.
+    /// The question to ask, or null when none is needed: Add Server, settings already confirmed, or a password or secret typed in
+    /// the dialog just now (typing it confirms, as on Save). A typed password does not confirm a change to the database, utility
+    /// database, encryption or certificate check.
     /// </summary>
     /// <param name="change">The change between the dialog's settings and this user's record; null when they match.</param>
     /// <param name="isEdit">True for Edit Server, false for Add Server.</param>
     /// <param name="credential">What the connection signs in with, in words ("your Windows sign-in", "the saved password").</param>
     /// <param name="secretTypedNow">True when the connection sends a password or client secret typed in the dialog.</param>
     /// <param name="replica">True for the Query Store replica Test: the question names the replica.</param>
-    /// <param name="confirmedInDialog">True when the user already answered Yes to this server's question in this dialog: the
-    /// replica Test then asks nothing more (#6559).</param>
+    /// <param name="confirmedInDialog">True when the user already answered Yes in this dialog: the replica Test then asks nothing
+    /// more (#6559).</param>
     public static string? Question(ServerHostChange? change, bool isEdit, string credential, bool secretTypedNow, bool replica = false, bool confirmedInDialog = false)
         => QuestionCore(change, isEdit, credential, secretTypedNow, replica, confirmedInDialog);
 

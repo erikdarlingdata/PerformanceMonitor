@@ -21,20 +21,14 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's control-plane writes to <c>config.config_alert_settings</c>, the single-row (id=1) desired state for the shared
-/// alert engine's toggles and thresholds plus the scheduled-analysis cadence. The service's <c>StoreConfigProvider</c> hot-swaps
-/// it into <c>DarlingAlertSettings</c> / <c>AnalysisConfig</c> on each reload beacon, so saving the Settings window's
-/// Notifications and Automated-Analysis sections drives the running service.
-///
-/// <para>Follows <see cref="MonitoredServerUpsertSql"/> / <see cref="GetMuteRulesAsync"/>: public-const SQL (Darling.Tests pin the
-/// dialect and column parity with the service's <c>StoreConfigProvider.ReadAlertSettingsAsync</c> without a live Postgres), every
-/// value bound as a <c>$N</c> parameter, and the write routed through <see cref="ExecuteWriteAsync"/> so a read-only <c>viewer</c>
-/// seat gets <see cref="ViewerReadOnlyException"/> (42501). The row is pinned to <c>id = 1</c> and <c>modified_at</c> is
-/// server-side naive-UTC. The bare table name resolves through the <c>collect,config,public</c> search_path.</para>
-///
-/// <para>cpu_mode: the store carries the SERVICE's vocabulary, <c>"sql"</c> (SQL-process CPU) vs <c>"total"</c> (all non-idle
-/// CPU), compared case-insensitively against <c>"sql"</c>. <see cref="AlertSettingsRow.CpuMode"/> holds that store value and the
-/// Settings window maps its "Total"/"SqlOnly" combo through <see cref="MapCpuModeToStore"/>.</para>
+/// The viewer's writes to the single-row (id=1) <c>config.config_alert_settings</c>: the desired state of the shared alert engine and
+/// the scheduled-analysis cadence, which the service's <c>StoreConfigProvider</c> hot-swaps on each reload beacon.
+/// <para>Follows <see cref="MonitoredServerUpsertSql"/> / <see cref="GetMuteRulesAsync"/>: public-const SQL (Darling.Tests pin dialect
+/// and column parity with <c>StoreConfigProvider.ReadAlertSettingsAsync</c> without a live Postgres), values bound as <c>$N</c>, writes
+/// through <see cref="ExecuteWriteAsync"/> so a read-only <c>viewer</c> seat gets <see cref="ViewerReadOnlyException"/> (42501).
+/// <c>modified_at</c> is server-side naive-UTC. The bare table name resolves through the <c>collect,config,public</c> search_path.</para>
+/// <para>cpu_mode holds the SERVICE's vocabulary, <c>"sql"</c> or <c>"total"</c> (all non-idle CPU), compared case-insensitively against
+/// <c>"sql"</c>. The Settings window maps its combo through <see cref="MapCpuModeToStore"/>.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -643,12 +637,10 @@ ON CONFLICT (id) DO UPDATE SET
 }
 
 /// <summary>
-/// A <c>config.config_alert_settings</c> row (the single id=1 row) as the viewer authors and reads it, the desired-state twin of
-/// the service's <c>AlertsConfig</c> + <c>AnalysisConfig</c>. It carries ONLY columns the store has: delivery mode and per-event
-/// cap (#1141/#1236, V18), the long-running-query read shape (V20) and the connection-change notify toggle (V20). The viewer-only
-/// fields the Settings window also edits (tray minimize, mute-rule default expiration, dismissal logging, analysis re-notify
-/// cooldown) are not service-honored and stay in <see cref="ViewerAppSettings"/>. Defaults mirror the V17/V18/V20 DDL (and
-/// Lite's <c>App.*</c>) so <see cref="Defaults"/> equals a freshly seeded row.
+/// The viewer's desired-state twin of the service's <c>AlertsConfig</c> + <c>AnalysisConfig</c>, carrying ONLY columns the store has.
+/// Tray minimize, mute-rule default expiration, dismissal logging and analysis re-notify cooldown are not service-honored and stay in
+/// <see cref="ViewerAppSettings"/>. Defaults mirror the V17/V18/V20 DDL (and Lite's <c>App.*</c>), so <see cref="Defaults"/> equals a
+/// freshly seeded row.
 /// </summary>
 public sealed class AlertSettingsRow
 {

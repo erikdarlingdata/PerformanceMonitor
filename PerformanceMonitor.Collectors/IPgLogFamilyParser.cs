@@ -12,18 +12,15 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// One log family's parser (#3601). A family is a kind of line PostgreSQL writes (an error, a connection, a lock-wait
-/// report) and its parser recognises that kind and lifts the structure out of it.
+/// One log family's parser (#3601): recognises one kind of PostgreSQL log line and lifts its structure.
 ///
-/// <para>A parser sees a <see cref="PgLogEntry"/> with the prefix read, the zone checked and the companion lines
-/// attached, and returns a <see cref="PgLogEvent"/> through <see cref="PgLogEvent.From"/>, which normalizes the SQL.
-/// It knows nothing of the transport, touches no cursor and cannot store a statement's text. A new family is one class
-/// and one line in <see cref="PgLogEventClassifier.DefaultParsers"/> (#3602, #3603), and lifted structure rides the
-/// same row as nullable columns (<see cref="PgLogEventMetrics"/>, V130).</para>
+/// <para>It gets a <see cref="PgLogEntry"/> and returns a <see cref="PgLogEvent"/> through <see cref="PgLogEvent.From"/>,
+/// which normalizes the SQL. It touches no cursor and cannot store statement text. A new family is one class and one line
+/// in <see cref="PgLogEventClassifier.DefaultParsers"/> (#3602, #3603), with lifted values as nullable columns
+/// (<see cref="PgLogEventMetrics"/>, V130).</para>
 ///
-/// <para>Parsers are consulted in registration order and the first to accept wins. The error family goes first, on
-/// severity, so a <c>FATAL</c> connection failure is an error event carrying its SQLSTATE. The LOG-level families
-/// follow, on message shape.</para>
+/// <para>The first parser to accept wins, in registration order. The error family goes first, on severity, so a
+/// <c>FATAL</c> connection failure is an error event with its SQLSTATE. LOG-level families match message shape.</para>
 /// </summary>
 public interface IPgLogFamilyParser
 {
@@ -39,17 +36,13 @@ public interface IPgLogFamilyParser
 }
 
 /// <summary>
-/// The family vocabulary of <c>collect.pg_log_events</c> (#3601): the closed set the <c>family</c> column takes and
-/// the read's <c>family</c> filter validates against.
+/// The closed set of <c>collect.pg_log_events</c>' <c>family</c> column, which the read's filter validates against (#3601).
 ///
-/// <para><see cref="Error"/>, <see cref="Connection"/>, <see cref="LockWait"/>, <see cref="TempFile"/> (#3602) and
-/// <see cref="Autovacuum"/> (#3603) have parsers. <see cref="Checkpoint"/> is recognised only: stored under its own
-/// name with nothing lifted. <see cref="Other"/> is reserved for an entry a parser accepts without naming a family,
-/// and no parser does.</para>
+/// <para><see cref="Checkpoint"/> is recognised only, with nothing lifted. <see cref="Other"/> is reserved and no parser
+/// uses it.</para>
 ///
-/// <para>An unrecognised LOG / INFO / NOTICE line (for example "database system is ready" outside the lifecycle
-/// family, #12098) is dropped and not stored as <c>other</c>, which would make this table a copy of the log at a
-/// volume its retention was not sized for. A line that matters and is missing is a family to add.</para>
+/// <para>An unrecognised LOG / INFO / NOTICE line is dropped (#12098): storing it would copy the log at a volume retention
+/// was not sized for. A missing line that matters is a family to add.</para>
 /// </summary>
 public static class PgLogFamilies
 {

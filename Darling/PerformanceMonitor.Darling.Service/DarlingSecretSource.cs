@@ -15,13 +15,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Cross-platform secret indirection (#1804): a plaintext secret slot in darling.json (a server's <c>password</c>,
-/// <c>smtp.password</c>, the mcp/web <c>network.token</c>) also accepts <c>env:NAME</c> or <c>file:/path</c>. File contents are
-/// trimmed (compose <c>secrets:</c> mounts end with a newline). A reference does not trip the plaintext warnings and works on
-/// Linux, where DPAPI (<see cref="DarlingSecrets"/>) does not exist.
-///
-/// <para>A literal password that starts with <c>env:</c> or <c>file:</c> cannot be written inline: put it in a file.
-/// Prefixes match case-sensitively at the start only.</para>
+/// Secret indirection (#1804): a secret slot in darling.json (server <c>password</c>, <c>smtp.password</c>, mcp/web
+/// <c>network.token</c>) also takes <c>env:NAME</c> or <c>file:/path</c> (trimmed: compose secret mounts end in a newline). It
+/// avoids plaintext warnings and works on Linux, where DPAPI (<see cref="DarlingSecrets"/>) does not exist.
+/// <para>A literal password starting <c>env:</c> or <c>file:</c> must go in a file. Prefixes match case-sensitively.</para>
 /// </summary>
 public static class DarlingSecretSource
 {
@@ -157,13 +154,10 @@ public static class DarlingSecretSource
     }
 
     /// <summary>
-    /// The refusal for a <c>file:</c> secret that could not be read (#1804, #9793). On Windows: the setting, path and the
-    /// exception's text. On Unix (the platform comes from <see cref="ComposeCredentialDirectoryGuard.UnixModes"/>) a missing file
-    /// says so, and for a compose secret that <c>docker compose up -d</c> mounts it after the compose file is edited and
-    /// <c>docker compose restart</c> does not. A denied file names the service account and the file's owner and mode, never its
-    /// content or length. A non-root service (#8141: the image runs as 1654) also gets the fix: for a compose secret the two upgrade
-    /// lines from docs/darling/security.md, else the path and the user that needs to read it. It runs while the config loads, before
-    /// the credentials-directory refusal, so it has to say both.
+    /// The refusal for an unreadable <c>file:</c> secret (#1804, #9793). On Unix a missing compose secret says
+    /// <c>docker compose up -d</c> mounts it and <c>restart</c> does not. A denied file names the service account and the file's
+    /// owner and mode, never content or length. A non-root service (#8141) also gets the fix from docs/darling/security.md. It runs
+    /// at config load, before the credentials-directory refusal, so it must say both.
     /// </summary>
     internal static string CouldNotRead(string settingName, string path, Exception ex)
     {
@@ -259,16 +253,14 @@ public static class DarlingSecretSource
     }
 
     /// <summary>
-    /// The log line for a network token that could not be resolved (#9793). <c>ResolveToken</c> reads <c>encryptedToken</c> whenever
-    /// it is set and the token reference only when it is not, so the setting read picks the line. An <c>encryptedToken</c> is a DPAPI
-    /// blob that may come from another machine, so its line says to make a new one here. A token reference is no blob, so its line
-    /// names what failed and why, then the caller's consequence.
+    /// The log line for an unresolved network token (#9793). <c>ResolveToken</c> reads <c>encryptedToken</c> when set, else the
+    /// token reference. An <c>encryptedToken</c> may be a DPAPI blob from another machine, so its line says to make a new one.
     /// </summary>
-    /// <param name="tokenName">The token as the log names it, such as "MCP network token" or "Web dashboard token".</param>
+    /// <param name="tokenName">The token as the log names it.</param>
     /// <param name="section">The config section, <c>mcp.network</c> or <c>web.network</c>.</param>
     /// <param name="consequence">What the failure stops, as a sentence.</param>
     /// <param name="detail">The exception's message.</param>
-    /// <param name="encrypted">Whether <c>encryptedToken</c> is set, so it is the setting that was read.</param>
+    /// <param name="encrypted">Whether <c>encryptedToken</c> was the setting read.</param>
     internal static string DescribeTokenReadFailure(string tokenName, string section, string consequence, string detail, bool encrypted)
         => encrypted
             ? $"{tokenName} ({section}.encryptedToken) could not be decrypted ({detail}). {consequence} "

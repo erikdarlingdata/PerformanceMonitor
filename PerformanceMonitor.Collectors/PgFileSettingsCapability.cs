@@ -16,34 +16,29 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Whether a target has granted read access to <c>pg_file_settings</c> (#4251), cached per target for an hour so the grant is not checked on every
-/// <c>pg_server_config</c> cycle.
+/// Whether a target grants read access to <c>pg_file_settings</c> (#4251), cached per target for an hour.
 ///
-/// <para><c>pg_settings.pending_restart</c> is only true on the connection that was open when <c>pg_reload_conf()</c> ran, so the collector's fresh connection
-/// reads <c>false</c> for a setting that is pending a restart. <c>pg_file_settings</c> is read from the file, so a <c>postmaster</c>-context row with error
-/// <c>'setting could not be applied'</c> is pending regardless of the connection.</para>
+/// <para><c>pg_settings.pending_restart</c> is true only on the connection open when <c>pg_reload_conf()</c> ran, so a fresh connection
+/// reads <c>false</c>. <c>pg_file_settings</c> shows a <c>postmaster</c> row with error <c>'setting could not be applied'</c>
+/// regardless.</para>
 ///
-/// <para>Superusers only by default (https://www.postgresql.org/docs/current/view-pg-file-settings.html). <see cref="IsReadableAsync"/> probes
-/// <c>has_table_privilege</c> and <c>has_function_privilege</c> together, because both grants are required and independent: <c>GRANT SELECT ON pg_file_settings</c>
-/// alone still fails with <c>permission denied for function pg_show_all_file_settings</c>, since the view's owner privilege covers tables it reads, not functions it calls.
-/// <see cref="PgServerConfigCollector"/> picks one of its two query texts before either runs, as <see cref="PgReadBinaryFileCapability"/> does.</para>
-///
-/// <para>A <c>GRANT</c> takes effect immediately with no reconnect, so the hour cache (not a connect-time fact) bounds how long a fix goes unnoticed
-/// (<see cref="PgReadBinaryFileCapability.CacheTtl"/>).</para>
+/// <para>Superuser-only by default (https://www.postgresql.org/docs/current/view-pg-file-settings.html). Needs both grants:
+/// <c>SELECT</c> on the view alone fails with <c>permission denied for function pg_show_all_file_settings</c>.
+/// <see cref="PgServerConfigCollector"/> picks its query text first, like <see cref="PgReadBinaryFileCapability"/>. A <c>GRANT</c> applies
+/// at once, so the cache (<see cref="PgReadBinaryFileCapability.CacheTtl"/>) bounds how long a fix goes unnoticed.</para>
 /// </summary>
 public static class PgFileSettingsCapability
 {
     /// <summary>
-    /// Both grants a real <c>SELECT FROM pg_file_settings</c> needs: <c>SELECT</c> on the view and <c>EXECUTE</c> on the function it wraps, checked against the
-    /// calling role independently. Safe to send unconditionally, since both check functions are callable by any role and only the answer can be false.
+    /// Checks both grants a <c>SELECT FROM pg_file_settings</c> needs (view <c>SELECT</c> and function <c>EXECUTE</c>), callable by any
+    /// role.
     ///
-    /// <para><c>to_regclass</c>/<c>to_regprocedure</c> make a target without the view or function answer <c>NULL</c> instead of raising 42P01/42883, and
-    /// <c>coalesce(..., false)</c> reads that as "not readable", so it does not fail every <c>pg_server_config</c> cycle uncached.</para>
+    /// <para><c>to_regclass</c>/<c>to_regprocedure</c> and <c>coalesce(..., false)</c> make a target without them read "not readable"
+    /// rather than raise 42P01/42883 every cycle.</para>
     ///
-    /// <para>A second fact rides in the same round trip, joined with <c>:</c> (as <see cref="PgReadBinaryFileCapability"/> carries an encoding): whether
-    /// <c>pg_catalog.version()</c> matches <see cref="WindowsVacuumTick.WindowsVersionPattern"/>, case-insensitively. PostgreSQL up to 16 reads
-    /// "...compiled by Visual C++ build ...", 17 and later "...on x86_64-windows, compiled by msvc-...". The stale <c>pending_restart</c> only happens on Windows,
-    /// so callers gate the caveat, the log line and the enhanced query on this fact as well as on <see cref="IsReadableAsync"/>.</para>
+    /// <para>Also returns, after <c>:</c>, whether <c>version()</c> matches <see cref="WindowsVacuumTick.WindowsVersionPattern"/>. The
+    /// stale <c>pending_restart</c> happens only on Windows, so callers gate on this and on
+    /// <see cref="IsReadableAsync"/>.</para>
     /// </summary>
     public const string ProbeSql =
         "SELECT coalesce(pg_catalog.has_table_privilege(current_user, "

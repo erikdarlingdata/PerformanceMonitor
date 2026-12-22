@@ -26,21 +26,18 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The custom-alert-rule management tools (#3285): list, read, validate, create, update and delete the rules in
-/// <c>config.custom_alert_rules</c> that <see cref="CustomAlertEvaluator"/> loads and fires on each sweep.
+/// The custom-alert-rule tools (#3285) over <c>config.custom_alert_rules</c>, which <see cref="CustomAlertEvaluator"/> fires.
 ///
-/// <para>Every tool routes through the existing authority. Persistence is <see cref="CustomAlertRuleStore"/> (the web editor's CRUD,
-/// optimistic concurrency and duplicate-name detection). Validation is <see cref="CustomAlertRuleDefinition.TryParse"/>, the evaluator's own
-/// parser, and runs before persistence on create and on an update carrying a new definition, so a stored rule always parses.</para>
+/// <para>Persistence is <see cref="CustomAlertRuleStore"/> (the web editor's CRUD). Validation is
+/// <see cref="CustomAlertRuleDefinition.TryParse"/>, the evaluator's parser, run before a create or a new definition
+/// is saved, so a stored rule parses.</para>
 ///
-/// <para><see cref="TestCustomAlertRule"/> (#3299) reports a rule's current value on each in-scope server and whether it WOULD breach now,
-/// delivering and persisting nothing. It runs the evaluator's scalar seam (<see cref="CustomAlertEvaluator.EvaluateScalarNowAsync"/> and
-/// <see cref="CustomAlertEvaluator.ClassifyTestValue"/>). A one-shot cannot reproduce hysteresis or the per-server streak, so a breach
-/// means "true this instant", not "has fired".</para>
+/// <para><see cref="TestCustomAlertRule"/> (#3299) delivers and persists nothing. A one-shot cannot reproduce hysteresis
+/// or the streak, so a breach means "true this instant", not "has fired".</para>
 ///
-/// <para>The tools connect as the least-privilege <c>mcp</c> role, which holds INSERT/UPDATE/DELETE on only
-/// <c>config.custom_alert_rules</c> (<see cref="DarlingManagedRoles"/>, V116), so a token holder cannot reach the <c>config_command</c>
-/// credential pivot or the carved secret columns. A definition names only <c>collect.*</c> collector tables and carries no secrets.</para>
+/// <para>The tools connect as the least-privilege <c>mcp</c> role, which writes only <c>config.custom_alert_rules</c>
+/// (<see cref="DarlingManagedRoles"/>, V116), so a token holder cannot reach the <c>config_command</c> credential pivot or
+/// the carved secret columns. A definition names only <c>collect.*</c> tables and carries no secrets.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpCustomAlertTools
@@ -179,11 +176,10 @@ public sealed class DarlingMcpCustomAlertTools
     }
 
     /// <summary>
-    /// The <c>invalid</c> answer a save refuses a servers-scoped definition with when an entry is not a registered server's name (the dry run's
-    /// <c>error</c> and <c>unmatched_servers</c>). Null when every entry is one, the rule is not servers-scoped, or the registry read fails (the
-    /// definition then stands on its shape alone, as validate_custom_alert_rule answers). Entries in <paramref name="alreadyInScope"/> (the
-    /// stored scope, on an update) are not judged, so a server removed since never blocks an edit. One check for create, update and the agent
-    /// arm's create, so a save and its dry run agree.
+    /// The <c>invalid</c> answer for a servers-scoped definition with an unregistered entry, or null. Also null when the
+    /// registry read fails (the shape alone decides, as validate_custom_alert_rule answers).
+    /// <paramref name="alreadyInScope"/> entries (the stored scope) are not judged, so a removed server never blocks an edit.
+    /// Create, update and the agent arm's create share it, so a save and its dry run agree.
     /// </summary>
     internal static async Task<string?> ScopeRefusalAsync(
         CustomAlertRuleDefinition parsed, NpgsqlDataSource postgres, IReadOnlyCollection<string>? alreadyInScope = null,
@@ -1240,12 +1236,11 @@ public sealed class DarlingMcpCustomAlertTools
     }
 
     /// <summary>
-    /// The vocabulary for an optional text field on a partial update, shared by every Darling MCP update tool that has one: omitted (null) means
-    /// unchanged, an empty or whitespace-only string means cleared (stored as NULL), anything else is the new value.
+    /// An optional text field on a partial update, shared by every Darling MCP update tool that has one: null means unchanged,
+    /// empty or whitespace means cleared (stored as NULL), else the new value.
     ///
-    /// <para>Over MCP an omitted argument and an explicit JSON <c>null</c> both arrive as C# <c>null</c>, so null can only mean "unchanged", and
-    /// the empty string is the only in-band "clear" (#3541). Internal so <c>update_custom_view</c> calls this method, and a census test pins both
-    /// call sites to it.</para>
+    /// <para>MCP delivers an omitted argument and a JSON <c>null</c> alike, so "" is the only in-band clear (#3541).
+    /// Internal so <c>update_custom_view</c> calls it, and a census test pins both call sites.</para>
     /// </summary>
     internal static string? ResolveOptionalText(string? sent, string? current)
     {

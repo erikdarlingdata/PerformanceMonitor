@@ -776,14 +776,13 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4999: the at-connect run of ONE on-load collector (frequency 0), inline in <see cref="TryConnectAsync"/>. A detached
-    /// scheduled run can outlive its pass, so this takes the (server, collector) slot (<see cref="TryTakeInlineDailySlot"/>) and
-    /// leaves the collector out when the slot is held. The caller still seeds its next due time. Internal so a test can drive it
-    /// with <see cref="RunOneBodyOverride"/>.
+    /// #4999: the at-connect run of ONE on-load collector (frequency 0), inline in <see cref="TryConnectAsync"/>. A detached scheduled
+    /// run can outlive its pass, so this takes the (server, collector) slot (<see cref="TryTakeInlineDailySlot"/>) and leaves the
+    /// collector out when it is held. The caller still seeds its next due time. Internal for tests (<see cref="RunOneBodyOverride"/>).
     /// </summary>
-    /// <param name="serverId">The id the connect captured, which stays valid after a run nulls the server's runtime.</param>
+    /// <param name="serverId">The id the connect captured, still valid after a run nulls the server's runtime.</param>
     /// <param name="effective">The collector's effective schedule, resolved by the caller.</param>
-    /// <returns>True when the collector ran and succeeded; false when its slot was held or the run failed.</returns>
+    /// <returns>True when the collector ran and succeeded, false when its slot was held or the run failed.</returns>
     internal async Task<bool> RunOnLoadAsync(
         ServerLoopState server, DarlingCollectorRunner runner, string collectorName, int serverId, EffectiveSchedule effective,
         CancellationToken cancellationToken, RunOutcome? outcome = null)
@@ -932,12 +931,12 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// #8361: whether the server's role leaves <c>query_store_hints</c> nothing to read: every Query Store database in its newest
-    /// <c>query_store_health</c> capture is a readable secondary, or, with none, its newest <c>ag_replica_role</c> is Secondary.
-    /// Never when a <c>query_store_replica</c> is set. Same store facts as <see cref="DarlingQueryStoreReadableSecondary"/>.
-    /// With the <c>query_store_health</c> collector disabled the capture is frozen (#8402): a PRIMARY or SECONDARY role overrules
-    /// it, otherwise the newest query_store run decides. #8541: the collector's newest run that stored no row keeps the gate
-    /// closed for an hour (a distributed availability group forwarder reads PRIMARY), then one run reads <c>readonly_reason</c>
-    /// again. False when the store cannot answer, so the collector runs.
+    /// <c>query_store_health</c> capture is a readable secondary, or, with none, its newest <c>ag_replica_role</c> is Secondary. Never
+    /// when a <c>query_store_replica</c> is set. Same store facts as <see cref="DarlingQueryStoreReadableSecondary"/>.
+    /// With the <c>query_store_health</c> collector disabled the capture is frozen (#8402): a PRIMARY or SECONDARY role overrules it,
+    /// else the newest query_store run decides. #8541: the collector's newest run that stored no row keeps the gate closed for an hour
+    /// (a distributed AG forwarder reads PRIMARY), then one run reads <c>readonly_reason</c> again.
+    /// False when the store cannot answer, so the collector runs.
     /// </summary>
     internal async Task<bool> QueryStoreHintsStandsDownAsync(ServerLoopState server, ServerRuntime runtime, CancellationToken cancellationToken)
     {
@@ -1625,12 +1624,11 @@ LIMIT 1";
     public const int ActualPlanCaptureTimeoutSeconds = 120;
 
     /// <summary>
-    /// The <c>execute_actual_plan</c> handler: RE-EXECUTES a stored query with SET STATISTICS XML ON to capture its ACTUAL plan.
-    /// Unlike every other worker-delegated command this WRITES to the target (an INSERT/UPDATE/DELETE/MERGE is re-applied),
-    /// so the viewer gates it behind informed consent. The payload is an identifier only (<see cref="ActualPlanRequest"/>): text
-    /// and estimated plan come from the service's own store (<see cref="ResolveStoredQueryForActualPlanSql"/>), so a command
-    /// writer cannot smuggle SQL onto a target. The monitoring login has no SELECT on user tables, so a permission failure or
-    /// timeout is surfaced as an outcome, not a raw SQL exception.
+    /// The <c>execute_actual_plan</c> handler: RE-EXECUTES a stored query with SET STATISTICS XML ON. This WRITES to the target (DML is
+    /// re-applied), so the viewer gates it behind informed consent. The payload is an identifier only (<see cref="ActualPlanRequest"/>):
+    /// text and estimated plan come from the service's own store (<see cref="ResolveStoredQueryForActualPlanSql"/>), so a command writer
+    /// cannot smuggle SQL onto a target. The monitoring login has no SELECT on user tables, so a permission failure or timeout is an
+    /// outcome, not a raw SQL exception.
     /// </summary>
     private async Task<CommandOutcome> RunExecuteActualPlanAsync(
         List<ServerLoopState> servers, int serverId, ActualPlanRequest request, CancellationToken cancellationToken)

@@ -956,12 +956,10 @@ SELECT
         => $"SELECT to_regclass('collect.{view}') IS NOT NULL";
 
     /// <summary>
-    /// The backfill's coverage gate: how far back the source reaches, the aggregate covers, and it is needed.
-    /// <para><c>GREATEST</c> clamps the need to retention. <c>LEAST</c> on coverage would invert the gate.</para>
-    /// <para>The horizon is bound as <c>$1</c>: <c>now()::timestamp</c> renders in the session TimeZone while
-    /// <c>collection_time</c> is naive UTC (#1757).</para>
-    /// <para>Coverage is read off the materialization: a <c>WITH NO DATA</c> aggregate's view reports raw's oldest bucket
-    /// and would skip the backfill (#3653).</para>
+    /// The backfill's coverage gate: how far back the source reaches, the aggregate covers, and it is needed. <c>GREATEST</c> clamps
+    /// the need to retention (<c>LEAST</c> on coverage would invert the gate). The horizon is bound as <c>$1</c>, since
+    /// <c>now()::timestamp</c> renders in the session TimeZone and <c>collection_time</c> is naive UTC (#1757). Coverage reads the
+    /// materialization: a <c>WITH NO DATA</c> view reports raw's oldest bucket and would skip the backfill (#3653).
     /// </summary>
     public static string BaselineBackfillProbeSql(string view, string source)
         => BaselineBackfillProbeSql(view, source, materialization: null);
@@ -1099,10 +1097,6 @@ $do$";
         => DropRetiredBaselineAggregatesAsync(connection, logger, utcNow, AggregateJobQuiesceOptions.Default, cancellationToken);
 
     /// <summary>
-    /// The same sweep with a caller-set wait for running job workers (#5551). A worker that outlasts the cap skips the
-    /// aggregate this pass (<see cref="QuiesceContinuousAggregateJobsAsync"/>).
-    /// </summary>
-    /// <summary>
     /// The relation a superseded legacy is judged against: its named successor while that stands, else the chain followed
     /// forward to the newest registered successor.
     /// </summary>
@@ -1132,6 +1126,10 @@ $do$";
         return current;
     }
 
+    /// <summary>
+    /// The same sweep with a caller-set wait for running job workers (#5551). A worker that outlasts the cap skips the
+    /// aggregate this pass (<see cref="QuiesceContinuousAggregateJobsAsync"/>).
+    /// </summary>
     public static async Task<int> DropRetiredBaselineAggregatesAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, AggregateJobQuiesceOptions quiesce,
         CancellationToken cancellationToken = default)
@@ -1354,14 +1352,13 @@ WHERE a.datname = current_database()
 AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIKE '% [' || id::text || ']')";
 
     /// <summary>
-    /// Makes dropping one continuous aggregate safe from its own jobs (#5551): a worker running when
-    /// <c>DROP MATERIALIZED VIEW ... CASCADE</c> lands fails it with <c>XX000: tuple concurrently deleted</c> (#5416, #5549).
-    /// Stops the jobs, then waits for two looks in a row with no worker, up to <see cref="AggregateJobQuiesceOptions.Cap"/>.
-    /// At the cap the jobs are resumed and <see cref="AggregateJobHold.Skip"/> returned.
-    /// <para>Stopping a job ends its running worker, so the server log and job statistics count one failed run (#3816).</para>
-    /// A plain store, plain view or absent relation returns <see cref="AggregateJobHold.None"/>. A throw after the stop
-    /// resumes the jobs. Once a hold is returned the caller resumes them if the drop fails
-    /// (<see cref="ResumeContinuousAggregateJobsAsync"/>).
+    /// Makes dropping one continuous aggregate safe from its own jobs (#5551): a worker running when <c>DROP MATERIALIZED VIEW ...
+    /// CASCADE</c> lands fails it with <c>XX000: tuple concurrently deleted</c> (#5416, #5549). Stops the jobs, then waits for two
+    /// looks in a row with no worker, up to <see cref="AggregateJobQuiesceOptions.Cap"/>. At the cap it resumes the jobs and returns
+    /// <see cref="AggregateJobHold.Skip"/>.
+    /// <para>Stopping a job ends its running worker, counted as one failed run (#3816). A plain store, plain view or absent relation
+    /// returns <see cref="AggregateJobHold.None"/>. A throw after the stop resumes the jobs. Once a hold is returned, the caller
+    /// resumes them if the drop fails (<see cref="ResumeContinuousAggregateJobsAsync"/>).</para>
     /// </summary>
     internal static async Task<AggregateJobHold> QuiesceContinuousAggregateJobsAsync(
         NpgsqlConnection connection,

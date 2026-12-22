@@ -674,11 +674,9 @@ public sealed class DarlingMcpHeadroomTools
     internal const int StorageFilesShownMost = 25;
 
     /// <summary>
-    /// The most the storage and limits sections take together, in bytes. They are on the page at offset 0 only, with the maintenance, ceilings,
-    /// resize and plan_risk sections (each capped by its own <c>SectionBytes</c>) and the CPU node without its days. At their caps the four
-    /// take 19,456 bytes, so beside them this share would pass the 32,768-byte reply budget (less the room for the marks_note, #10836), and
-    /// get_headroom_projection cuts storage and limits further, down to no entry, until the page of one day or hour fits. The tenants section takes at
-    /// most <see cref="DarlingMcpHeadroomTenants.SectionBytes"/> of what is left. The CPU days and hours page in the rest.
+    /// Byte cap for the storage and limits sections together. They are on the offset 0 page only, beside other capped sections
+    /// that together with this share can pass the reply budget, so get_headroom_projection then cuts storage and limits
+    /// further, to no entry if need be (#10836). Tenants take at most <see cref="DarlingMcpHeadroomTenants.SectionBytes"/> of the rest.
     /// </summary>
     internal const int SectionsBytes = McpResponseBudget.DefaultBytes - (12 * 1024);
 
@@ -951,23 +949,17 @@ public sealed class DarlingMcpHeadroomTools
     }
 
     /// <summary>
-    /// #11404: the reads and sections of <c>get_headroom_projection</c> that need less than the whole CPU read, started where their inputs are
-    /// known instead of at the fan-out:
+    /// #11404: the reads of <c>get_headroom_projection</c> that can start before the whole CPU read is in:
     /// <list type="bullet">
-    /// <item>the rollup coverage probe, at the call's start (<see cref="StartCoverageProbe"/>), shared per store, which the ceilings, plan_risk
-    /// and resize reads then find cached or in flight;</item>
-    /// <item>the engine kind read, plan_risk and, when no tenants are asked, the storage read, when the server resolves
-    /// (<see cref="OnServerResolved"/>). plan_risk's ranking takes the hours holding a CPU sample (<see cref="DarlingHeadroomReader.CpuSampleHoursSql"/>),
-    /// so it is kept only when a counted hour exists, and <see cref="StopAsync"/> ends it otherwise. The call joins the storage series at the
-    /// fan-out, where the engine edition and projection are known;</item>
-    /// <item>the resize read, when the CPU hours are in and one is counted (<see cref="OnCpuHours"/>). The resize section is built once
-    /// <see cref="ReleaseResize"/> hands over the projection and guardrail, so the reply holds the same sections in the same order.</item>
+    /// <item>the rollup coverage probe at call start (<see cref="StartCoverageProbe"/>), shared per store;</item>
+    /// <item>engine kind, plan_risk and, with no tenants asked, storage when the server resolves (<see cref="OnServerResolved"/>).
+    /// plan_risk is kept only when a counted CPU hour exists, else <see cref="StopAsync"/> ends it;</item>
+    /// <item>resize once the CPU hours hold a counted one (<see cref="OnCpuHours"/>). <see cref="ReleaseResize"/> then builds
+    /// its section, so the reply keeps the same sections in the same order.</item>
     /// </list>
-    /// Store connections stay at 8 or fewer at any moment: the CPU read takes 4 (hours, counts and properties or series, load), the clock seed
-    /// read takes the counts and properties reads' place, and the kind read, hour list or ranking, probe and storage read bring the rest to 8.
-    /// A call that asks tenants starts no storage read before them. At the fan-out limits, ceilings, storage and maintenance (4) beside plan_risk
-    /// (3) and resize (1) are 8, and a probe still running holds back every reader of it. <see cref="StopAsync"/> ends and awaits every task still
-    /// running, so no command outlives the call, apart from a probe another read shares, which a caller's token only stops waiting for
+    /// Store connections must stay at 8 or fewer at any moment, the CPU read taking 4. A call that asks tenants starts no
+    /// storage read before them. <see cref="StopAsync"/> ends and awaits every running task, so no command outlives the call,
+    /// except a shared probe, which a caller's token only stops waiting for
     /// (<see cref="ComposeStoreAvailability.GetRollupsAsync(NpgsqlDataSource, CancellationToken)"/>).
     /// </summary>
     private sealed class EarlySections : IDisposable
@@ -1369,11 +1361,9 @@ public sealed class DarlingMcpHeadroomTools
     }
 
     /// <summary>
-    /// #10630: the answer for a window with no counted CPU hour. The status is unavailable, as for the CPU section, and the storage section,
-    /// which reads no CPU, is returned on its own, cut to <see cref="SectionsBytes"/>. The limits section needs the CPU projection's cores, so it
-    /// is not read. Each file carries its problem key and mark as on a full answer (#10531). With <paramref name="tenantsToAdd"/> the tenants are
-    /// read as on a full answer and storage takes them, CPU is not offered them, and tenants_status is answered (#10528). With
-    /// <paramref name="anchored"/> (as_of given) each mark is taken as it stood at the window's end (#10690).
+    /// #10630: the unavailable answer for a window with no counted CPU hour. Storage, which reads no CPU, is still returned, cut
+    /// to <see cref="SectionsBytes"/>. Limits need the CPU projection's cores, so are not read. Files keep problem keys and marks
+    /// (#10531), as of the window's end when <paramref name="anchored"/> (#10690). Tenants go to storage, not CPU (#10528).
     /// </summary>
     private static async Task<string> StorageOnlyAsync(
         NpgsqlDataSource postgres, NoCpuHourAnswer noCpu, string? databaseName, int lookbackDays, int lookaheadDays, int? tenantsToAdd,
@@ -1517,15 +1507,13 @@ public sealed class DarlingMcpHeadroomTools
         return await ComputeResolvedAsync(postgres, resolved, lookback_days, lookahead_days, queries_multiplier, choice, windowEnd, forSave, guardrailSetting, readGuardrail: true, cancellationToken, early);
     }
 
-    /// <summary>#10531: what the rule that raised each kind sees in one server's data as of <paramref name="nowUtc"/>, through the read's own path
-    /// with the read's default inputs: the problem keys raised, and the keys the rules evaluated. The CPU rule evaluates <c>cpu:crossed</c> when the
-    /// CPU section has a verdict (not no_data, no_date or untested) and a counted CPU hour falls in the
-    /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days before now. The storage rule evaluates the key of every data file projected
-    /// with a verdict (not no_date). A file left out of the projection, a file whose name was collected empty, a section with no data, a server whose
-    /// engine edition is not read, a failed storage read and a key no rule makes are not evaluated, so their marks are neither seen nor checked and a
-    /// gap in collection never reads as a resolution. A failed storage read keeps the CPU verdict and names the failure in
-    /// <see cref="PerfCastRaisedProblems.StorageFailure"/>. A CPU read that throws is the caller's to catch. <paramref name="logger"/> takes the
-    /// warning when the storage read's database states snapshot read fails open.</summary>
+    /// <summary>#10531: the problem keys each rule raises and evaluates for one server, through the read's own path and default
+    /// inputs. <c>cpu:crossed</c> is evaluated only with a CPU verdict (not no_data, no_date or untested) and a recent counted
+    /// CPU hour. Storage evaluates every projected data file with a verdict (not no_date). Left-out files, empty file names,
+    /// sections with no data, unread engine editions, failed storage reads and unknown keys are not evaluated, so a gap in
+    /// collection never reads as a resolution. A failed storage read keeps the CPU verdict and names the failure in
+    /// <see cref="PerfCastRaisedProblems.StorageFailure"/>. A throwing CPU read is the caller's to catch.
+    /// <paramref name="logger"/> takes the warning when the database states snapshot read fails open.</summary>
     internal static async Task<PerfCastRaisedProblems> RaisedProblemsAsync(
         NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) server, DateTime nowUtc, CancellationToken cancellationToken,
         ILogger? logger = null)

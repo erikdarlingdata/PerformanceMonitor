@@ -21,27 +21,18 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #8370: builds the closed-day block of <see cref="DailySummaryRangeCache{TRow}"/> for every monitored SQL Server before
-/// a visitor asks. The Overview's Daily Summary tile and Daily Health Calendar read <c>get_daily_summary_range</c> over
-/// <see cref="DaysBack"/> days ending today, and the cache (#4232, #6809) serves the closed days from one block until the next UTC
-/// day boundary plus <see cref="DailySummaryRangeCache{TRow}.ClosedGrace"/>. The block lives in the service process, so otherwise
-/// each start and each new UTC day puts every server's first visitor on a cold read of about thirty compressed days of
-/// <c>wait_stats</c>.
+/// Builds the closed-day block of <see cref="DailySummaryRangeCache{TRow}"/> for every monitored SQL Server before a visitor asks (#8370),
+/// so the first Overview visit after a start or a new UTC day is not a cold read.
 ///
-/// <para><b>Schedule.</b> One pass <see cref="StartDelay"/> after start, then one just after each UTC day boundary
-/// (<see cref="NextPassUtc"/>), when the Overview's key moves to the new day. A pass that straddles midnight is followed by the
-/// new day's pass, since the servers warmed before midnight hold a block under the old key. A pass with a failed server, or one the
-/// heavy-read gate refused, is retried after <see cref="RetryDelayFor"/>, never later than the next due pass. No pass runs while
-/// the service is paused, a materialization repair is rebuilding the rollups, neither the web host nor the MCP host is on, or
-/// <c>dailySummaryWarmerEnabled</c> is off. It rechecks every <see cref="DeferredRecheck"/> and logs one line when it first defers (#8554).</para>
+/// <para>A pass runs <see cref="StartDelay"/> after start, then after each UTC day boundary. A failed or refused pass backs off
+/// (<see cref="RetryDelayFor"/>), never past the next due pass. No pass runs while the service is paused, a repair is rebuilding rollups,
+/// no web or MCP host is on, or <c>dailySummaryWarmerEnabled</c> is off (#8554).</para>
 ///
-/// <para><b>Load.</b> One server at a time, each read under the read-admission gate (<see cref="ReadAdmission"/>) as the
-/// <c>7d+</c> web read it stands in for, so it queues behind a visitor's read. A refusal ends the pass. A warm server costs only the
-/// days before the retention horizon and the trend read (#9039), and a retry pass re-reads only what failed.</para>
+/// <para>One server at a time, under the read-admission gate (<see cref="ReadAdmission"/>) as the <c>7d+</c> web read, so a visitor's read
+/// is ahead. A refusal ends the pass. A pass straddling midnight is followed by the new day's pass.</para>
 ///
-/// <para><b>Refresh (#8824).</b> A pass repeats every <see cref="RefreshInterval"/>, because a block serves the days before the
-/// retention horizon for one hour only. Each repeat re-reads them (<c>refreshSubHorizon</c>) and the 24-hour <c>total_waits</c> trend.
-/// A failed or refused pass backs off 15, 30, 60, then 120 minutes.</para>
+/// <para>A pass repeats every <see cref="RefreshInterval"/>, because days before the retention horizon are served for one hour only
+/// (#8824).</para>
 /// </summary>
 public sealed class DailySummaryWarmer
 {
@@ -81,14 +72,14 @@ public sealed class DailySummaryWarmer
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly Func<CancellationToken, Task<IReadOnlySet<int>>>? _registered;
 
-    /// <param name="servers">The servers to warm, read at each pass so a reconcile shows on the next one.</param>
+    /// <param name="servers">The servers to warm, read at each pass.</param>
     /// <param name="warm">Builds one server's block; <see cref="WarmAsync"/> in the service.</param>
-    /// <param name="enabled">False while no pass should run (paused, repairing, or no host reads the cache).</param>
-    /// <param name="readAdmission">The heavy-read gate, or null for a service without one.</param>
-    /// <param name="clock">UTC now; tests pass one that moves.</param>
-    /// <param name="delay">Waits the given span; tests pass one that records and advances the clock.</param>
-    /// <param name="registered">#9334: the ids of the servers the store's registry holds, read once per pass. A server not in it is
-    /// skipped at Debug and retried on a later pass, because the reads resolve the server through that registry. Null warms every server.</param>
+    /// <param name="enabled">False while no pass should run.</param>
+    /// <param name="readAdmission">The heavy-read gate, or null.</param>
+    /// <param name="clock">UTC now.</param>
+    /// <param name="delay">Waits the given span.</param>
+    /// <param name="registered">The server ids in the store's registry, read once per pass, because the reads resolve a server through it
+    /// (#9334). A server not in it is retried later. Null warms every server.</param>
     public DailySummaryWarmer(
         Func<IReadOnlyList<(int ServerId, string Name)>> servers,
         Func<int, string, CancellationToken, Task> warm,
