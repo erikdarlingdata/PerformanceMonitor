@@ -16,46 +16,21 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Identity-epoch detection for a monitored server's cumulative counters (#3653 A5): the pure comparison, the persisted form,
-/// and the one call a collector definition makes when it has the current identity in hand.
-///
-/// <para>Every delta family subtracts this pass's counter from a baseline cached under the server's <c>server_id</c>. A restarted
-/// instance, a listener or Multi-AZ endpoint that now lands on the other replica, a registration re-pointed at another host, or a
-/// <c>pg_stat_statements_reset()</c> leaves the baseline describing counters from a different instance. The calculator's reset branch
-/// catches readings that FELL, but not ones that ROSE: a failover to a hotter replica stores the new instance's total minus the
-/// old baseline as one interval's work.</para>
-///
-/// <para>An epoch is a pair of facts the target reports that change exactly when its counters restart or belong to another
-/// instance: <c>sys.dm_os_sys_info.sqlserver_start_time</c> and <c>@@SERVERNAME</c> for SQL Server,
-/// <c>pg_stat_statements_info.stats_reset</c> for the PostgreSQL statements family, <c>pg_postmaster_start_time()</c> for
-/// Aurora's wait family. A carrier collector hands the pair to <see cref="ObserveInstance"/>, <see cref="ObserveStatements"/> or
-/// <see cref="ObservePostmaster"/>. The comparison runs against the LAST PERSISTED pair in <c>collector_state</c>
-/// (<see cref="CollectorContext.State"/>), because a host that restarts seeds its baselines from its own store (#3614) and must
-/// catch a target that restarted while it was down. On a change the carrier forgets the affected baselines through its own delta
-/// handle before it subtracts anything, records the change on its <c>collection_log</c> note, persists the new pair and the pair
-/// it replaced, and hands the host one sentence to log.</para>
-///
-/// <para>Unknown is not different. <c>sqlserver_start_time</c> is null without VIEW SERVER STATE and absent on Azure SQL DB, and
-/// <c>stats_reset</c> is absent before pg_stat_statements 1.9. Only a value to DIFFERENT value transition on a component is an
-/// epoch, and a null observation never overwrites a known one (<see cref="Merge"/>).</para>
-///
-/// <para>Two SQL Server carriers. Both hosts run due collectors in <c>CollectorScheduleDefaults.All</c> order and
-/// <c>wait_stats</c> is first, so it carries the pair as a second result set (#3694) and observes before its own
-/// <c>WritePayload</c> subtracts: on the epoch pass EVERY SQL Server delta family re-baselines against nothing.
-/// <c>cpu_utilization</c> keeps carrying the pair because an operator can disable <c>wait_stats</c>. Neither reads it on Azure
-/// SQL DB (#3694).</para>
-///
-/// <para>Two carriers, one forget. Each compares against the pair persisted under its own collector name, so on the epoch pass
-/// both see the change. A second <c>ClearServer</c> would forget baselines the families between the carriers had just
-/// re-established, costing each one more (0, 0) pass. So <see cref="ObserveInstance"/> remembers, per calculator and per server,
-/// the identity it last forgot TO, and a second observer on the same identity forgets nothing and queues no sentence, but still
-/// measures its marker and catches its persisted pair up. The memo is not persisted: after a host restart the first carrier
-/// forgets the #3614-seeded baselines once and the second finds the memo.</para>
-///
-/// <para>Not done: a disabled carrier observes nothing, so with <c>wait_stats</c> off the CPU carrier's order leaves the #3694
-/// residue on that operator's servers, and on a Lite install whose schedule file was hand-reordered. No carrier reads a pass where
-/// neither collector is due. No epoch is rendered: the marker is the <c>collection_log</c> note and the pair in
-/// <c>collector_state</c>.</para>
+/// Identity-epoch detection for a server's cumulative counters (#3653 A5). Delta families subtract from a baseline
+/// cached under <c>server_id</c>. A restart, a failover or re-pointed endpoint, or <c>pg_stat_statements_reset()</c>
+/// leaves it describing another instance, and a counter that ROSE slips past the reset branch.
+/// <para>The epoch pair: <c>sqlserver_start_time</c> and <c>@@SERVERNAME</c>, <c>stats_reset</c> for PostgreSQL
+/// statements, <c>pg_postmaster_start_time()</c> for Aurora waits. It is compared with the LAST PERSISTED pair in
+/// <c>collector_state</c> (#3614), so a restart while the host was down is caught. On a change the carrier forgets
+/// the affected baselines before subtracting.</para>
+/// <para>Unknown is not different: only a value-to-different-value change is an epoch, and null never overwrites a
+/// known value (<see cref="Merge"/>). <c>sqlserver_start_time</c> is null without VIEW SERVER STATE and absent on
+/// Azure SQL DB.</para>
+/// <para>SQL Server carriers: <c>wait_stats</c> runs first and observes before its <c>WritePayload</c> (#3694), and
+/// <c>cpu_utilization</c> covers it being disabled. Neither reads the pair on Azure SQL DB. Each compares under its
+/// own name, so <see cref="ObserveInstance"/> remembers the identity last forgotten to: a second
+/// <c>ClearServer</c> would cost families another (0, 0) pass. The memo is not persisted.</para>
+/// <para>Not done: with <c>wait_stats</c> off, collector order leaves the #3694 residue.</para>
 /// </summary>
 public static class ServerEpoch
 {
@@ -245,13 +220,10 @@ public static class ServerEpoch
     }
 
     /// <summary>
-    /// The instance-identity observation for a SQL Server target. Compares <paramref name="current"/> against the pair persisted
-    /// under <see cref="IdentityStateKey"/> for the CALLING collector. On an epoch it forgets every baseline and pass window for
-    /// <see cref="CollectorContext.ServerId"/> (<see cref="ICollectorDeltaCalculator.ClearServer"/>) with a one-line account for
-    /// the host to log, unless the other carrier already forgot to this identity this pass (the "two carriers, one forget"
-    /// paragraph). It measures <see cref="IdentityChangesMeasurement"/> onto the run's note and persists the replaced pair under
-    /// <see cref="IdentityPreviousStateKey"/>. The merged pair is persisted only when it differs from the store, so an ordinary pass
-    /// writes no state row. Returns true when the persisted pair moved.
+    /// The instance-identity observation for SQL Server, compared with the CALLING collector's
+    /// <see cref="IdentityStateKey"/>. On an epoch it forgets every baseline and pass window
+    /// (<see cref="ICollectorDeltaCalculator.ClearServer"/>) unless the other carrier already did this pass, records
+    /// <see cref="IdentityChangesMeasurement"/> and the replaced pair. Persists only on change. True when the pair moved.
     /// </summary>
     public static bool ObserveInstance(CollectorContext context, Stamp current)
     {
@@ -291,12 +263,9 @@ public static class ServerEpoch
     }
 
     /// <summary>
-    /// The statements-epoch observation for a PostgreSQL target: <paramref name="statsReset"/> is
-    /// <c>pg_stat_statements_info.stats_reset</c> (null before pg_stat_statements 1.9 / PostgreSQL 14). It moves on
-    /// <c>pg_stat_statements_reset()</c>, when saved statistics did not survive a crash, and when the endpoint reaches another
-    /// instance. It says nothing about other counters, so on an epoch only <paramref name="groups"/> are forgotten
-    /// (<see cref="ICollectorDeltaCalculator.ClearGroups"/>). Persists under <see cref="StatementsStateKey"/>. Returns true on an
-    /// epoch.
+    /// The statements-epoch observation: <c>pg_stat_statements_info.stats_reset</c> (null before 1.9 / PG 14), which
+    /// moves on reset, an unsaved crash, or another instance. It says nothing about other counters, so only
+    /// <paramref name="groups"/> are forgotten. Returns true on an epoch.
     /// </summary>
     public static bool ObserveStatements(CollectorContext context, DateTime? statsReset, params string[] groups)
     {
@@ -352,12 +321,9 @@ public static class ServerEpoch
     }
 
     /// <summary>
-    /// The postmaster-epoch observation for Aurora's wait family: <paramref name="postmasterStartTime"/> is
-    /// <c>pg_postmaster_start_time()</c>, which moves on every PostgreSQL restart and when the endpoint reaches another instance.
-    /// <c>aurora_stat_system_waits()</c> starts from zero with the postmaster, while <c>pg_stat_statements_info.stats_reset</c> does
-    /// NOT move on a clean restart, so the statements epoch cannot cover the wait counters. A start-time epoch would be WRONG for the
-    /// statements family, which is why each family forgets only its own groups (#3694). Persists under
-    /// <see cref="PostmasterStateKey"/>. A NULL reading is unknown, never a change. Returns true on an epoch.
+    /// The postmaster-epoch observation for Aurora waits: <c>aurora_stat_system_waits()</c> restarts with the
+    /// postmaster, while <c>stats_reset</c> does NOT move on a clean restart. A start-time epoch would be wrong for
+    /// statements, so each family forgets only its own groups (#3694). NULL is unknown. Returns true on an epoch.
     /// </summary>
     public static bool ObservePostmaster(CollectorContext context, DateTime? postmasterStartTime, params string[] groups)
     {

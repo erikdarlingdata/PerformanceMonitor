@@ -33,11 +33,9 @@ public enum ComposeSourceTier
 }
 
 /// <summary>
-/// The routing decision for one panel: which tier to read and the relation and time column that implies. The raw tier carries no
-/// relation. A CAGG tier names the rollup view, whose time column is always <c>bucket</c>.
-/// <para><paramref name="StitchBoundaryUtc"/> is the instant a stitched <paramref name="CaggFromClause"/> splits at
-/// (<see cref="RollupCoverage.StitchFloor"/>): the superseded rollup is read below it and its successor from it up. Null when the
-/// clause names one relation. It is set where the router builds the clause, so the data-start probe reads the same range as the panel.</para>
+/// Which tier a panel reads, with its relation and time column (CAGG views use <c>bucket</c>, raw has none).
+/// <para><paramref name="StitchBoundaryUtc"/> is where a stitched <paramref name="CaggFromClause"/> splits
+/// (<see cref="RollupCoverage.StitchFloor"/>), null for one relation, so the data-start probe reads the same range.</para>
 /// </summary>
 public sealed record ComposeRoute(ComposeSourceTier Tier, string? CaggRelation, string? CaggFromClause = null, DateTime? StitchBoundaryUtc = null,
     DateTime? EdgeStartUtc = null, DateTime? EdgeEndUtc = null)
@@ -104,17 +102,14 @@ public sealed record ComposeHourlyEdgesCandidate(string SourceTable, string Succ
 /// count proven over the interval hourly never licenses a read of the io hourly. Null means the source's interval hourly.</summary>
 public sealed record ComposeHourlyEdgesVerdict(string SourceTable, DateTime HourStartUtc, DateTime HourEndUtc, IReadOnlyList<string>? Servers, string? RollupView = null);
 
-/// <summary>One raw table's continuous-aggregate coverage: its hourly (and optional daily) rollup view names and the dimensions the
-/// rollups group by. A panel's group-by and filter dimensions must be a subset to route (<c>server</c> always qualifies).
-/// <para><c>LegacyHourlyView</c> and <c>LegacyDailyView</c> are the SUPERSEDED pair, and only query_store_stats has one (#1849). They
-/// materialized <c>sum(execution_count)</c> from un-deduped raw rows, double-counting cumulative snapshots (up to 496x for one
-/// interval). They cannot be dropped and rebuilt: continuous aggregate columns cannot be ALTERed, and a rebuild with retention active
-/// would destroy the retained history (#1759/#1793). Reads prefer the corrected pair wherever it reaches, and past that boundary a
-/// window is still served the inflated numbers.</para>
-/// <para><c>DayGrainDailyView</c> (#1869, only query_store_stats) is a BETTER daily, not a deeper one. <c>DailyView</c> dedups each
-/// interval within a collection hour, so an interval straddling an hour is counted once per hour (1.97x). The day-grain daily dedups
-/// across the day. It starts empty, so it wins only where it has materialized the window, and older windows fall to <c>DailyView</c>,
-/// then <c>LegacyDailyView</c>.</para></summary>
+/// <summary>A raw table's CAGG coverage: hourly (and optional daily) view names and the dimensions they group by. A
+/// panel's group-by and filter dimensions must be a subset (<c>server</c> always qualifies).
+/// <para><c>LegacyHourlyView</c>/<c>LegacyDailyView</c> (query_store_stats only, #1849) summed un-deduped cumulative
+/// snapshots and double count. They cannot be altered or rebuilt without destroying retained history
+/// (#1759/#1793), so reads prefer the corrected pair and older windows still get the inflated numbers.</para>
+/// <para><c>DayGrainDailyView</c> (#1869) dedups across the day, where <c>DailyView</c> counts an interval once per
+/// hour it straddles. It wins only where materialized, older windows fall to <c>DailyView</c>, then
+/// <c>LegacyDailyView</c>.</para></summary>
 public sealed record ComposeCaggInfo(
     string RawTable,
     string HourlyView,
@@ -171,12 +166,10 @@ public static class ComposeCaggCatalog
 }
 
 /// <summary>
-/// Chooses the physical source tier by the AGE of the window's oldest point, never by display grain (an explicit bucket, or Ranked and
-/// Scalar modes with no grain, would route wrong). Retention drops chunks by ACTUAL now, so the age is measured from the caller's
-/// <c>nowUtc</c>, not the window's end: a purely historical window must reach the tier that still retains it.
-/// <para>Thresholds sit a margin BELOW each retention horizon, so a drop lagging the boundary (1-day chunks plus the CAGG refresh
-/// interval) never leaves the chosen tier missing its oldest chunk. A test pins the margin against the retention constants. A window
-/// routes to the single tier its OLDEST point needs, with no cross-tier union. Real-time aggregation stitches the recent edge.</para>
+/// Picks the source tier by the AGE of the window's oldest point, never display grain: retention drops chunks by
+/// actual now, so age is measured from the caller's <c>nowUtc</c>, and a historical window reaches the tier that
+/// still retains it. Thresholds sit a margin below each retention horizon (a test pins it). One tier per window,
+/// no cross-tier union. Real-time aggregation stitches the recent edge.
 /// </summary>
 public static class ComposeSourceRouter
 {
@@ -204,14 +197,11 @@ public static class ComposeSourceRouter
     public static readonly TimeSpan HourlyRouteMaxAge = RetentionTierRouter.HourlyMaxAge;
 
     /// <summary>
-    /// The tier for <paramref name="plan"/> given the window's oldest point (<paramref name="windowStartUtc"/>) relative to
-    /// <paramref name="nowUtc"/>, gated by the rollups the store HAS (<paramref name="rollups"/>, #1665): the CAGGs are runtime
-    /// TimescaleDB setup, so a plain-PostgreSQL store has none. Falls to <see cref="ComposeRoute.Raw"/> when the table has no CAGG, a
-    /// dimension is outside coverage, raw still holds the window, or the age-resolved view is absent (daily falls to hourly, hourly to
-    /// raw, the ladder the viewer's built-in tabs use).
-    /// <para><paramref name="coverage"/> adds the #1759 gate: a rollup created <c>WITH NO DATA</c> over existing history may not have
-    /// materialized the window, so the router drops to a tier measured to reach further back. <see cref="RollupCoverage.Unknown"/>
-    /// keeps the pure age and availability decision.</para>
+    /// The tier for <paramref name="plan"/> at <paramref name="windowStartUtc"/>, gated by the rollups the store has
+    /// (#1665, plain PostgreSQL has none). Falls to <see cref="ComposeRoute.Raw"/> with no CAGG, an uncovered
+    /// dimension, raw still holding the window, or a missing view (daily to hourly to raw).
+    /// <para><paramref name="coverage"/> (#1759): a rollup created <c>WITH NO DATA</c> may not have materialized the
+    /// window, so a tier measured to reach further is used. <see cref="RollupCoverage.Unknown"/> keeps age only.</para>
     /// </summary>
     public static ComposeRoute Resolve(
         PanelPlan plan, DateTime nowUtc, DateTime windowStartUtc, RollupAvailability rollups, RollupCoverage coverage)
@@ -307,13 +297,10 @@ public static class ComposeSourceRouter
     }
 
     /// <summary>
-    /// #1869: at the DAILY tier only, swap in the day-grain daily where it can answer the window. The hour-straddle residual is
-    /// IRREDUCIBLE at the hourly grain (an interval collected across two hours appears in both), so an hourly-age window stays as #1849
-    /// routed it. The daily tier is kept indefinitely, so its numbers are the ones compared year over year.
-    /// <para>The candidate has to prove itself, the reverse of the corrected/legacy step in <see cref="Resolve"/>: both relations are
-    /// corrected here and the newcomer is merely MORE correct but shallower. It wins where it covers the window or measurably reaches
-    /// further back, otherwise the corrected daily keeps the window, trading a bounded ~2x over-count for coverage. With no coverage
-    /// measured (a failed probe) nothing moves: <see cref="TierCoverage"/> treats null as no evidence, and that never wins.</para>
+    /// #1869: at the DAILY tier only, swap in the day-grain daily (the hour-straddle over-count is irreducible at
+    /// hourly grain). Both are corrected (#1849) and it is shallower, so it wins only where it covers the window or
+    /// measurably reaches further. Otherwise the corrected daily keeps it, over-counting for coverage. No measured
+    /// coverage moves nothing.
     /// </summary>
     private static (ComposeRoute Route, DateTime? FloorUtc) PreferDayGrainDaily(
         ComposeCaggInfo cagg, (ComposeRoute Route, DateTime? FloorUtc) resolved,
@@ -411,13 +398,11 @@ public static class ComposeSourceRouter
     }
 
     /// <summary>
-    /// The hourly-raw-edges candidate for a panel, or null. The window may end now or in the past. Null unless every gate holds:
-    /// <see cref="Resolve"/> chose raw, the source is enabled, every measure is a cumulative delta column the successor holds, the
-    /// aggregate is Sum, Max or Min, the mode is Ranked or Scalar or a time series bucketed by hour or day, every grouped or filtered
-    /// dimension is a successor column or a module-join dimension whose fallback column the successor holds, the successor exists,
-    /// reaches the first whole hour and has a measured ceiling, the whole-hour middle is at least an hour, the window does not end after
-    /// now plus a minute, and it spans at least 12 hours.
-    /// <para>The <c>statement</c> dimension qualifies: its expression is <c>COALESCE(m.object_name, f.query_hash)</c>, available to every arm.</para>
+    /// The hourly-raw-edges candidate, or null unless every gate holds: <see cref="Resolve"/> chose raw, the source
+    /// is enabled, measures are cumulative deltas the successor holds (Sum, Max, Min), mode Ranked, Scalar or an
+    /// hour/day series, grouped and filtered dimensions are successor columns or module-join dimensions with a
+    /// fallback, the successor exists with a measured ceiling and reaches the first whole hour, the middle is at
+    /// least an hour, the window ends by now plus a minute and spans at least 12 hours. <c>statement</c> qualifies.
     /// </summary>
     public static ComposeHourlyEdgesCandidate? HourlyRawEdgesCandidate(
         PanelPlan plan, DateTime nowUtc, DateTime windowStartUtc, DateTime windowEndUtc,
@@ -564,12 +549,10 @@ public static class ComposeSourceRouter
     }
 
     /// <summary>
-    /// The relation the hourly-raw-edges route reads its whole-hour middle from (#10226): <paramref name="intervalHourly"/>, or its io
-    /// hourly sibling when <see cref="RollupCoverage.IoHourlyFor"/> prefers it for a middle starting at <paramref name="middleStartUtc"/>
-    /// (it has materialized, reaches as far back, and its ceiling is not in an earlier hour, so the raw edges are never longer) and its
-    /// sample-count child covers the middle (<see cref="RollupCoverage.IoChildCovers"/>). Otherwise the guard would scan the io hourly's own
-    /// rows under its statement cap. The interval hourly is frozen, so its middle ends at the freeze and the raw edge reads from there.
-    /// An io hourly with no measured ceiling is never named. Both hold the same buckets and measures, so the SQL differs by relation name only.
+    /// The relation for the route's whole-hour middle (#10226): <paramref name="intervalHourly"/>, or its io hourly
+    /// sibling when <see cref="RollupCoverage.IoHourlyFor"/> prefers it, its ceiling is measured and
+    /// <see cref="RollupCoverage.IoChildCovers"/> holds (else the guard scans the io rows under its statement cap).
+    /// The interval hourly is frozen, so its middle ends there.
     /// </summary>
     private static string RelationForMiddle(string intervalHourly, DateTime middleStartUtc, RollupCoverage coverage)
     {
