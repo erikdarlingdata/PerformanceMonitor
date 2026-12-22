@@ -38,21 +38,20 @@ public sealed record FileIoLatencyPoint(
     bool InWriteTen = false);
 
 /// <summary>
-/// One point of the Overview timeline's I/O Latency row (#6970): the read latency across the ranked files at one time. See
+/// One point of the Overview timeline's I/O Latency row (#6970):
 /// <see cref="ViewerDataService.GetFileIoOverviewLatencyTrendAsync"/>.
 /// </summary>
 /// <remarks>
-/// #7624: <c>Reads</c> is the reads the latency averages over, summed across the ranked files, and <c>BucketMinutes</c> is the
-/// bucket width. The lane needs both to apply the web strip's read floor before it marks an anomaly.
+/// #7624: <c>Reads</c> (summed across the ranked files) and <c>BucketMinutes</c> drive the read floor before an anomaly mark.
 /// </remarks>
 public sealed record FileIoOverviewLatencyPoint(DateTime CollectionTime, double ReadLatencyMs, long Reads = 0, int BucketMinutes = 0);
 
 /// <summary>
-/// One file's throughput point (MB/s) for the File I/O tab's Throughput sub-tab, mirroring Lite's <c>FileIoThroughputPoint</c>.
-/// <c>file_label</c> is <c>database_name.file_name</c>. Rates are delta bytes over the row's stored
-/// <c>sample_interval_seconds</c>, LAG-derived only for pre-V127 rows that recorded none (#3540).
-/// <para>#4234: <c>CollectionTime</c> is a <c>date_bin</c> bucket start, or the raw collection time when every bucket holds one
-/// collection (<see cref="ViewerDataService.GetFileIoThroughputTrendAsync"/>).</para>
+/// One file's throughput point (MB/s) for the Throughput sub-tab, mirroring Lite's <c>FileIoThroughputPoint</c>.
+/// <c>file_label</c> is <c>database_name.file_name</c>. Rates use <c>sample_interval_seconds</c>, LAG-derived for pre-V127
+/// rows (#3540).
+/// <para>#4234: <c>CollectionTime</c> is a bucket start, or the raw time when every bucket holds one collection
+/// (<see cref="ViewerDataService.GetFileIoThroughputTrendAsync"/>).</para>
 /// </summary>
 public sealed record FileIoThroughputPoint(
     DateTime CollectionTime,
@@ -135,20 +134,14 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The File I/O latency read, bucketed (#4234), from <c>v_file_io_stats</c>. <c>top_files</c> picks the 10 busiest files by
-    /// delta reads and the 10 busiest by delta writes (V9). A bucket's latency is summed stall-ms over summed ops, with the stall
-    /// sums CAST to double precision before division. Queued-stall columns are COALESCE'd to 0 for builds that lack them.
-    /// <para>#3540: a row whose stored <c>sample_interval_seconds</c> is 0 (first sighting, counter reset, a gap past the policy)
-    /// has its deltas nulled in the <c>rated</c> CTE rather than counted as a confident 0. <c>IS DISTINCT FROM 0</c> keeps pre-V127
-    /// rows (NULL). The row stays in the FROM clause so it still counts toward <c>collection_count</c>, and a bucket whose one
-    /// collection was unrated is not mistaken for a singleton. <c>HAVING COUNT(rated_reads) &gt; 0</c> drops a bucket whose rows
-    /// were all unrated (absent, not 0.00 ms). A rated row with 0 ops is a real 0 ms, so the per-metric <c>CASE ... ELSE 0</c>
-    /// stays.</para>
-    /// <para>#4234: <c>first_collection_time</c> (<c>MIN(collection_time)</c>) and <c>collection_count</c> (<c>COUNT(*)</c>) ride
-    /// along over every <c>rated</c> row so the caller can tell a singleton bucket from a merged one, as <c>WaitTrendsSql</c> does.
-    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes, $5 the saved database filter (#5312, a
-    /// text[], NULL = every database), applied inside <c>top_files</c> so the busiest files are those of the chosen databases.
-    /// </para>
+    /// The bucketed File I/O latency read over <c>v_file_io_stats</c> (#4234): the 10 busiest files by reads and 10 by writes.
+    /// Latency is summed stall over summed ops, stalls CAST to double first. Missing queued-stall columns read 0.
+    /// <para>#3540: a row with <c>sample_interval_seconds</c> = 0 has its deltas nulled, not counted as 0, but stays in the FROM
+    /// so it counts in <c>collection_count</c>. <c>IS DISTINCT FROM 0</c> keeps pre-V127 NULLs.
+    /// <c>HAVING COUNT(rated_reads) &gt; 0</c> drops all-unrated buckets. A rated row with 0 ops is a real 0 ms.</para>
+    /// <para><c>first_collection_time</c> and <c>collection_count</c> tell a singleton bucket from a merged one.
+    /// $1 server_id, $2 start, $3 end (naive UTC), $4 bucket minutes, $5 database filter (#5312, text[], NULL = all),
+    /// applied inside <c>top_files</c>.</para>
     /// </summary>
     public const string FileIoLatencyTrendSql = $$"""
         {{FileIoLatencyRatedCtes}}
@@ -184,15 +177,11 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// #6970: the Overview timeline's I/O Latency row draws one ops-weighted read-latency line, so it needs one row per bucket,
-    /// not one per file per bucket. This is <see cref="FileIoLatencyTrendSql"/> with its final SELECT folded to the line: summed
-    /// stall and reads over the file buckets that had reads, as <c>IoLatencyWeighting.Weighted</c> does to the per-file points.
-    /// The stall is summed as a double, the same CAST the per-file average divides. A bucket whose files all had no reads still
-    /// comes back with 0 stall and 0 reads, because the line draws it as 0.
-    /// <para>The groups are (bucket_start, first_collection_time) so the caller can stamp the line as the per-file read does: at
-    /// <c>first_collection_time</c> when <c>max_collection_count</c> is 1 on every row, otherwise at <c>bucket_start</c>, merging
-    /// rows that share one. $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes, $5 the database
-    /// filter (NULL here: the row charts every database).</para>
+    /// #6970: <see cref="FileIoLatencyTrendSql"/> folded to one row per bucket for the Overview's single read-latency line,
+    /// weighted like <c>IoLatencyWeighting.Weighted</c>. A bucket with no reads returns 0 stall and 0 reads.
+    /// <para>Grouped by (bucket_start, first_collection_time) so the caller stamps the raw time when
+    /// <c>max_collection_count</c> is 1 on every row, else the bucket start. $1 server_id, $2 start, $3 end (naive UTC),
+    /// $4 bucket minutes, $5 database filter (NULL here).</para>
     /// </summary>
     public const string FileIoOverviewLatencyTrendSql = $$"""
         {{FileIoLatencyRatedCtes}},
@@ -219,16 +208,12 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The File I/O throughput read, bucketed (#4234). <c>top_files</c> picks the 10 busiest files by delta bytes.
-    /// <c>with_interval</c> takes each row's stored <c>sample_interval_seconds</c>, falling back to the LAG of the prior
-    /// collection_time per server/database/file for pre-V127 rows (#3540), and <c>rated</c> nulls a row's bytes and interval when
-    /// the interval is unknowable. A bucket's MB/s is time-weighted (summed rated bytes over summed rated seconds, over 1 MiB),
-    /// never an average of per-collection rates, as <c>WaitTrendsSql</c> does. <c>HAVING COUNT(rated_seconds) &gt; 0</c> drops a
-    /// bucket with no rated collection (#3653: NULL, never a measured 0.00 MB/s).
-    /// <para><c>first_collection_time</c> and <c>collection_count</c> ride along as in <c>WaitTrendsSql</c>, counted over every
-    /// physical row so an unrated lone collection is not mistaken for a singleton bucket.</para>
-    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes, $5 the saved database filter (#5312, a
-    /// text[], NULL = every database), applied inside <c>top_files</c> so the busiest files are those of the chosen databases.
+    /// The bucketed File I/O throughput read (#4234): the 10 busiest files by delta bytes. The interval is the row's
+    /// <c>sample_interval_seconds</c>, LAG-derived for pre-V127 rows, and unknowable intervals null the row (#3540).
+    /// A bucket's MB/s is rated bytes over rated seconds, never an average of rates. No rated collection, no row (#3653).
+    /// <para><c>first_collection_time</c> and <c>collection_count</c> cover every physical row, so a lone unrated collection is
+    /// not a singleton. $1 server_id, $2 start, $3 end (naive UTC), $4 bucket minutes, $5 database filter (#5312, text[],
+    /// NULL = all), applied inside <c>top_files</c>.</para>
     /// </summary>
     public const string FileIoThroughputTrendSql = $$"""
         WITH top_files AS (
@@ -292,11 +277,9 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Per-file I/O-latency points (top 10 by delta reads and top 10 by delta writes) for one server, for the Latency sub-tab.
-    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget per series (file), like
-    /// <c>GetWaitStatsTrendsByTypesAsync</c>. The window alone sets the width (<c>seriesCount</c> is 1 into
-    /// <see cref="TrendBuckets.AutoMinutes"/>). When every bucket holds one collection, each point is stamped at its raw
-    /// <c>first_collection_time</c> instead of <c>bucket_start</c> (<see cref="FileIoLatencyPoint"/>).</para>
+    /// Per-file latency points (top 10 by reads and by writes) for the Latency sub-tab.
+    /// <para>#4234: bucketed to <see cref="TrendBudget.Chart"/> by window width alone. When every bucket holds one collection,
+    /// points are stamped at <c>first_collection_time</c> (<see cref="FileIoLatencyPoint"/>).</para>
     /// </summary>
     public async Task<List<FileIoLatencyPoint>> GetFileIoLatencyTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)

@@ -15,51 +15,20 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Which sessions hold a transaction open, for how long, and whether that transaction pins the xmin horizon.
-/// <see cref="PgXminHorizonCollector"/> names the class of holder and emits only the single oldest session. This
-/// collector is the session-side counterpart: every session with an open transaction old enough to matter.
-///
-/// <para>Idle in transaction does NOT automatically hold the horizon back. Four shapes were measured:</para>
-/// <list type="table">
-///   <item><description><c>BEGIN; SELECT ...;</c> under READ COMMITTED: <c>backend_xmin</c> and <c>backend_xid</c>
-///   are NULL. Pins nothing, the snapshot was released when the statement ended.</description></item>
-///   <item><description><c>BEGIN; UPDATE ...;</c> that matched zero rows: both NULL. Pins nothing, no xid was
-///   assigned.</description></item>
-///   <item><description><c>BEGIN; UPDATE ...;</c> that matched a row: <c>backend_xmin</c> NULL, <c>backend_xid</c>
-///   set. Pins the horizon via its xid.</description></item>
-///   <item><description><c>BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT ...;</c>: <c>backend_xmin</c> set,
-///   <c>backend_xid</c> NULL. Pins the horizon via its snapshot.</description></item>
-/// </list>
-/// <para><c>horizon_age</c> uses the GREATER of the two ages (as <see cref="PgXminHorizonCollector"/> does), so a
-/// causal claim is made only where the data supports it. It is <c>-1</c>, not <c>0</c>, when the session is a plain
-/// VACUUM or holds neither, because "holds nothing" and "holds the newest xid" are opposite findings. <c>is_horizon_holder</c> marks
-/// the row that should agree with that collector's <c>session</c> row in the same capture window.</para>
-///
-/// <para>This is a sample, like <see cref="PgBlockingCollector"/>: <c>pg_stat_activity</c> is point-in-time, so a
-/// transaction that opens and closes between samples is invisible. A one-minute sample reliably catches the chronic
-/// case, the only one that pins the horizon long enough to matter. The read carries capture counts from
-/// <c>collection_log</c> so "no long transactions" differs from "nobody looked".</para>
-///
-/// <para>No raw query text is stored, unlike <see cref="PgBlockingCollector"/>. <c>pg_stat_activity.query</c> holds
-/// literal parameter values, and this collector fires on a duration floor an ordinary application can cross, so
-/// storing it would routinely accumulate user data. It stores <c>query_id</c> (the key <c>pg_stat_statements</c> uses,
-/// so the read can join to <see cref="PgStatementStatsCollector"/> for text with <c>$1</c> placeholders) and
-/// <c>command_tag</c>, the leading SQL keyword mapped through a fixed whitelist (see the <c>command_tag</c> comment).</para>
-///
-/// <para><c>pg_monitor</c> is load-bearing and fails silently. Without it PostgreSQL returns every row for backends
-/// the login does not own with all but six columns NULL: <c>pid</c>, <c>application_name</c>, <c>datname</c>,
-/// <c>usename</c>, <c>backend_xid</c> and <c>backend_xmin</c>, and <c>query</c> becomes the literal
-/// <c>&lt;insufficient privilege&gt;</c>. The horizon still reads as pinned and nothing says by what.
-/// <c>state_is_redacted</c> is stamped per row off that literal, not off <c>state IS NULL</c>, because background
-/// workers (<c>checkpointer</c>, <c>walwriter</c>, <c>autovacuum launcher</c>) legitimately have a NULL state.</para>
-///
-/// <para>It runs on standbys, like <see cref="PgBlockingCollector"/> and unlike <see cref="PgAutovacuumStatsCollector"/>.
-/// A standby holds its own transactions, and a long query there with <c>hot_standby_feedback</c> on propagates its xmin
-/// to the primary, one of the causes <see cref="PgXminHorizonCollector"/> attributes.</para>
-///
-/// <para>Every column except <c>query_id</c> exists in PostgreSQL 13, the documented floor. <c>query_id</c> arrived in
-/// 14, so below that it is a typed NULL, as <see cref="PgIndexUsageStatsCollector"/> does for <c>last_idx_scan</c>,
-/// keeping the row shape stable across a mixed-version fleet.</para>
+/// Every session with an open transaction old enough to matter, and whether it pins the xmin horizon
+/// (<see cref="PgXminHorizonCollector"/> emits only the oldest holder).
+/// <para>Idle in transaction does not always pin it. A READ COMMITTED read, or an UPDATE matching no rows, sets neither
+/// <c>backend_xmin</c> nor <c>backend_xid</c>. A write sets the xid, a REPEATABLE READ read sets the xmin.</para>
+/// <para><c>horizon_age</c> is the GREATER of the two ages, and <c>-1</c> (not <c>0</c>) for a plain VACUUM or holding
+/// neither. <c>is_horizon_holder</c> should agree with that collector's <c>session</c> row.</para>
+/// <para>A point-in-time sample: the read carries <c>collection_log</c> counts so "none" differs from "nobody looked".</para>
+/// <para>No raw query text is stored, since it holds literal values: only <c>query_id</c> and a whitelisted
+/// <c>command_tag</c>.</para>
+/// <para><c>pg_monitor</c> fails silently: without it other backends read NULL and <c>query</c> is
+/// <c>&lt;insufficient privilege&gt;</c>. <c>state_is_redacted</c> keys off that literal, since background workers have a
+/// NULL state.</para>
+/// <para>Runs on standbys, whose xmin can reach the primary through <c>hot_standby_feedback</c>. <c>query_id</c> is a
+/// typed NULL below PostgreSQL 14.</para>
 /// </summary>
 public sealed class PgSessionStatesCollector : PostgresCollectorDefinitionBase<PgSessionStatesCollector.Row>
 {
