@@ -9,26 +9,14 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store's tables for alerts another service raises through Darling's channels, routes and mute rules (V180, #5654), and the
-/// column that lets a mute rule name such a source. Only the text lives here, and the V180 rung embeds it.
-///
-/// <para>Three tables, written by the store owner and the one function in the provisioning batch. <c>config.external_alert_source</c>
-/// maps a login role to a source name (the function looks the caller up by <c>session_user</c>, so no source can claim another's
-/// name). <c>config.external_alert_pending</c> is the queue the function appends to and the service drains on its 15 s pass.
-/// <c>config.external_alert_state</c> remembers which keys are firing so a clear pairs with its fire. It is keyed on the trimmed,
-/// lower-cased submitted server name (<c>server_label</c>) and keeps the server id, key and display name the fire was sent under, so
-/// the clear closes that incident even if the server was registered, renamed or removed in between. The mute rule's column is
-/// <c>external_source</c>, not <c>source</c>: Lite's alert history view already has a <c>source</c> column meaning live or archive.</para>
-///
-/// <para>Write privileges are revoked where the tables are made. The <c>config</c> schema's default privileges would give the
-/// <c>admin</c> role INSERT, UPDATE and DELETE on new tables, and on a store provisioned with <c>tools/provision-roles.sql</c> those
-/// defaults exist before the rung runs. The last statement of <see cref="CreateSql"/> revokes every write privilege from PUBLIC and the
-/// <c>admin</c>, <c>viewer</c> and <c>mcp</c> roles when they exist (literal statements, because the ladder holds no dynamic SQL).
-/// SELECT stays for the viewer roles. Granting a source role its one EXECUTE and re-asserting the revokes belong to the provisioning
-/// batch that runs on every start, so they also reach a store provisioned before this rung.</para>
-///
-/// <para>The foreign keys cascade, so removing a source removes its queue and firing state. Its history stays in
-/// <c>config.config_alert_log</c>, which has no foreign key to the registry.</para>
+/// Tables for alerts another service raises through Darling's channels, routes and mute rules (V180, #5654). The mute column is
+/// <c>external_source</c>: Lite's history view already has <c>source</c>. A source is looked up by <c>session_user</c>, so none can claim
+/// another's name. Firing state keeps the fire's server id, key and name, so a clear closes it after a rename or removal. Removing a source
+/// cascades its queue and state, not its history.
+/// <para>Only the store owner and one provisioned function write these. Default privileges would give <c>admin</c> writes, so
+/// <see cref="CreateSql"/> ends by revoking them from PUBLIC, <c>admin</c>, <c>viewer</c> and <c>mcp</c> (literal SQL: the ladder holds no
+/// dynamic SQL). SELECT stays for viewers. The provisioning batch, run every start, grants each source its one EXECUTE and re-asserts the
+/// revokes, reaching older stores.</para>
 /// </summary>
 public static class ExternalAlertTables
 {
