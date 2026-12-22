@@ -22,14 +22,12 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// #9195: DuckDB's operator profile of the slow reads, for an install where nobody can run EXPLAIN ANALYZE against the store.
-/// Off by default (settings.json <see cref="SettingsKey"/>). On, a read through <see cref="ExecuteProfiledReaderAsync"/>,
-/// <see cref="ExecuteProfiledScalarAsync"/> or <see cref="ExecuteProfiledNonQueryAsync"/> runs with profiling on, on its own
-/// connection, and writes JSON to <c>duckdb-profiles</c> under the logs folder, one file per statement. Profiling is turned off
-/// straight after the statement so a pooled connection never carries it.
+/// #9195: DuckDB operator profiles of slow reads, for installs where nobody can run EXPLAIN ANALYZE.
+/// Off by default (<see cref="SettingsKey"/>). Profiling runs on the read's own connection, writes JSON to
+/// <c>duckdb-profiles</c> under the logs folder, and is turned off straight after so a pooled connection never
+/// carries it.
 ///
-/// <para>A profile never fails a read: a folder that cannot be written or a setting DuckDB refuses is logged once at Warning
-/// and the statement runs plain.</para>
+/// <para>A profile never fails a read: an unwritable folder or refused setting is logged once at Warning.</para>
 /// </summary>
 internal static class DuckDbReadProfile
 {

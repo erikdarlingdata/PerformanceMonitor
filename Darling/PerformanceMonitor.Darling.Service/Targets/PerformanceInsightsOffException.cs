@@ -11,14 +11,13 @@ using System;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// #11768: Performance Insights is off on the instance, so the CPU and host-memory collector has nothing to read. A setup choice on the
-/// monitored instance, not a monitor fault or a missing IAM grant.
-/// <para><see cref="RdsCpuIngestor"/> raises it before the Performance Insights call when <c>DescribeDBInstances</c> reports
-/// <c>PerformanceInsightsEnabled</c> false, and when Performance Insights answers with <see cref="IsOffAnswer"/>. The worker records either
-/// under <c>EXTENSION_MISSING</c> with <see cref="Sentence"/> as the remedy.</para>
-/// <para>Performance Insights answers an off instance with <c>NotAuthorizedException</c>, the type an IAM refusal also arrives as, so the
-/// message tells them apart: the IAM shapes (<see cref="RdsLogUnavailableException.IsAuthorizationRefusal"/>) name the denied action and
-/// missing policy, and the Performance Insights answer names neither.</para>
+/// #11768: Performance Insights is off on the instance, a setup choice there, not a monitor fault or missing grant.
+/// <para><see cref="RdsCpuIngestor"/> raises it when <c>DescribeDBInstances</c> reports
+/// <c>PerformanceInsightsEnabled</c> false, or when the answer matches <see cref="IsOffAnswer"/>. The worker
+/// records either as <c>EXTENSION_MISSING</c> with <see cref="Sentence"/> as the remedy.</para>
+/// <para>An off instance answers <c>NotAuthorizedException</c>, as an IAM refusal does. IAM messages
+/// (<see cref="RdsLogUnavailableException.IsAuthorizationRefusal"/>) name the denied action and policy, this
+/// one names neither.</para>
 /// </summary>
 public sealed class PerformanceInsightsOffException : Exception
 {

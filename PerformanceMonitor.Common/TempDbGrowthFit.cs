@@ -50,13 +50,12 @@ public sealed class TempDbGrowthFitResult
 }
 
 /// <summary>
-/// The arithmetic behind the TempDB Growth Won't Fit alert (#8882), shared so both stores' reads feed one rule.
-/// <para>A file's next growth is the fixed step, or the percent step on its current size, cut to the room under its
-/// ceiling (zero at the ceiling). A file with no step figure (a row stored before the column, a percent step with no
-/// size) is unknown, not zero.</para>
-/// <para>Per volume, data files that grow together (<see cref="TempDbFileInfo.IsAutogrowAllFiles"/>) need the sum of their
-/// steps. Otherwise the largest single step has to fit. The log file is judged on its own. Each is held against the
-/// volume's free space from the same collection. Files with no readable volume are skipped.</para>
+/// The arithmetic behind the TempDB Growth Won't Fit alert (#8882), shared so both stores feed one rule.
+/// <para>A file's next growth is its step (fixed, or percent of current size) cut to the room under its ceiling.
+/// A file with no step figure is unknown, not zero.</para>
+/// <para>Per volume, data files that grow together (<see cref="TempDbFileInfo.IsAutogrowAllFiles"/>) need the
+/// sum of their steps, else the largest step. The log is judged on its own. Each is compared with the volume's
+/// free space from the same collection. Files with no readable volume are skipped.</para>
 /// </summary>
 public static class TempDbGrowthFit
 {

@@ -1,14 +1,10 @@
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// The header foreground and accent-edge opacity for one Plan Insights card, given whether it has anything to report.
-/// Ported from PerformanceStudio dev (erikdarlingdata/PerformanceStudio@87bad14): a card with nothing to say goes quiet
-/// instead of shouting in its own tint.
+/// The header foreground and accent-edge opacity of one Plan Insights card, by whether it has anything to report: an
+/// empty card goes quiet. Ported from PerformanceStudio (erikdarlingdata/PerformanceStudio@87bad14).
 /// </summary>
-/// <remarks>
-/// This type computes only the quiet/non-quiet state, which changes at runtime. The accent identity is a fixed
-/// theme resource lookup.
-/// </remarks>
+/// <remarks>Computes only the quiet state, which changes at runtime. Accent identity is a fixed theme resource.</remarks>
 public static class InsightCardStyle
 {
     /// <summary>

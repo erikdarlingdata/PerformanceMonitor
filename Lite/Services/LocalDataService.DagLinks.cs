@@ -14,14 +14,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The distributed availability group link read for Lite's AG tab (#12342), the DuckDB half. The projection is
-/// <see cref="DagLinkTopology"/> (PerformanceMonitor.Common), shared with Darling's viewer, so the two grids cannot disagree about a link.
+/// The distributed AG link read for Lite's AG tab (#12342). The projection is <see cref="DagLinkTopology"/>,
+/// shared with Darling's viewer, so the two grids cannot disagree.
 ///
-/// <para>Each server's NEWEST snapshot of <c>dag_link_states</c> and of <c>dag_link_db_states</c>: the rows at that table's own
-/// MAX(collection_time) for the server, not each key's newest row, so a DAG dropped since an earlier sweep does not linger. The two tables
-/// are windowed independently, because their collectors have separate schedules. These read the hot tables, as the ordinary AG reads do:
-/// archival moves only rows older than a week, so a server's newest snapshot is hot, and an empty hot table reads as no link. Zero rows is
-/// the normal result on a server with no distributed AG, and then the database read is skipped.</para>
+/// <para>Reads each table's own newest MAX(collection_time) per server, not each key's newest row, so a dropped
+/// DAG does not linger. The two collectors have separate schedules. Archival moves only rows over a week old, so
+/// hot tables suffice and an empty one reads as no link. With no link rows the database read is skipped.</para>
 /// </summary>
 public partial class LocalDataService
 {

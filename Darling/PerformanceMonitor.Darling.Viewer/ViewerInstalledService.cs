@@ -13,13 +13,10 @@ using Microsoft.Win32;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Finds the folder the installed Darling Windows service runs from (#6473), so a Viewer in its own install folder can read the
-/// service's darling.json.
-///
-/// <para>Reads the registered <c>ImagePath</c> from <c>HKLM\SYSTEM\CurrentControlSet\Services</c>, which an ordinary account can
-/// read, so it needs no elevation and never opens the service through the Service Control Manager.</para>
-///
-/// <para>The Viewer does not reference the service project, so the service name is repeated here. It must change with
+/// The folder the installed Darling service runs from (#6473), so a Viewer in its own folder can read the service's
+/// darling.json. Reads the registered <c>ImagePath</c> from the Services key, which an ordinary account can read, so no
+/// elevation and no Service Control Manager.
+/// <para>The Viewer does not reference the service project: the service name is repeated here and must change with
 /// install-darling.ps1 and <c>DarlingCliCommands.ServiceName</c>.</para>
 /// </summary>
 internal static class ViewerInstalledService
@@ -29,12 +26,10 @@ internal static class ViewerInstalledService
     private const string ServicesKeyPath = @"SYSTEM\CurrentControlSet\Services";
 
     /// <summary>
-    /// The folder of the installed service's executable, or null when no such service is registered, its ImagePath is empty or
-    /// unparseable, or the registry cannot be read. Never throws: a convenience lookup must not stop the Viewer starting.
+    /// The installed service executable's folder, or null when no such service is registered, its ImagePath is empty or
+    /// unparseable, or the registry cannot be read. Never throws: the lookup must not stop the Viewer starting.
     /// </summary>
-    /// <param name="servicesRoot">
-    /// The key that holds one subkey per service. Null means the machine's real Services key.
-    /// </param>
+    /// <param name="servicesRoot">The key with one subkey per service. Null means the real Services key.</param>
     public static string? FindInstallFolder(RegistryKey? servicesRoot = null)
     {
         if (servicesRoot is null && !OperatingSystem.IsWindows())

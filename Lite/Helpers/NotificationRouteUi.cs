@@ -261,15 +261,11 @@ internal static class NotificationRouteUi
         unreadable && string.IsNullOrWhiteSpace(stored) && (boxText ?? "").Trim() == KeepMask;
 
     /// <summary>
-    /// What to save for one destination box. <c>UpdateAsync</c> replaces a route's destinations whole and an empty value removes that channel's credential,
-    /// so "keep" means passing the saved value back in:
-    /// <list type="bullet">
-    /// <item>the box still holds the mask: keep <paramref name="stored"/>;</item>
-    /// <item>the box is empty: remove the destination;</item>
-    /// <item>anything else: that is the new value (a mask the user typed over keeps only what follows it).</item>
-    /// </list>
-    /// An unreadable saved destination has an empty <paramref name="stored"/>, so this returns empty for it.
-    /// <see cref="KeepsUnreadable"/> tells the store to keep that channel's flag instead of removing it.
+    /// What to save for one destination box. <c>UpdateAsync</c> replaces a route's destinations whole and an empty value
+    /// removes that channel's credential, so "keep" passes the saved value back: a box still holding the mask keeps
+    /// <paramref name="stored"/>, an empty box removes the destination, anything else is the new value (a mask typed over
+    /// keeps only what follows it). An unreadable saved destination has an empty <paramref name="stored"/>, so this returns
+    /// empty, and <see cref="KeepsUnreadable"/> tells the store to keep that channel's flag.
     /// </summary>
     internal static string ResolveSecret(string? boxText, string? stored)
     {

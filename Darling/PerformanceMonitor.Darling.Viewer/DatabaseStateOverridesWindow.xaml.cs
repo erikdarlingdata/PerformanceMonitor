@@ -117,13 +117,12 @@ public partial class DatabaseStateOverridesWindow : Window
     /// <summary>
     /// Loads the selected server's database states into the grid.
     ///
-    /// <para>The scope is captured before the read and verified after it (#2924): <see cref="ServerCombo_SelectionChanged"/> has no
-    /// single-flight guard, so two loads can be in flight and the last to complete paints. A mismatching answer is dropped because
-    /// the handler already started the replacement. <see cref="_rows"/> is what <see cref="Save_Click"/> writes from, so rows of
-    /// one server must not be saved against another's selection.</para>
+    /// <para>The scope is captured before the read and checked after it (#2924), because two loads can be in flight.
+    /// <see cref="Save_Click"/> writes from <see cref="_rows"/>, so one server's rows must never be saved against
+    /// another's selection.</para>
     ///
-    /// <para>The read is also ordered by generation (#2933): after server A to B and back to A, an answer in flight for the first
-    /// A load carries the same scope as the third and would land last. Same idiom as Lite's picker charts.</para>
+    /// <para>Also ordered by generation (#2933): after A, B, A, the first A answer carries the same scope as the third
+    /// and could land last. Same idiom as Lite's picker charts.</para>
     /// </summary>
     private async System.Threading.Tasks.Task LoadAsync()
     {

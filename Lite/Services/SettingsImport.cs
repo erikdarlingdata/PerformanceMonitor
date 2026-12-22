@@ -13,14 +13,12 @@ using System.Text.Json;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// What Import Settings copies from a previous install's folder into this one, as named lists a test can read.
-/// <see cref="InstallIdStore.FileName"/> is never on them (#4961): the previous install may still run, and two installs
-/// sharing an id would share Extended Events session names and drop each other's sessions. Servers and credential profiles
-/// are imported through <see cref="ServerManager"/> and <see cref="ProfileManager"/>.
+/// What Import Settings copies from a previous install's folder, as named lists a test can read.
+/// <see cref="InstallIdStore.FileName"/> is never on them (#4961): two installs sharing an id would share Extended
+/// Events session names and drop each other's sessions.
 ///
-/// <para>The MCP settings that loosen who can use the MCP server are never brought in: the imported <c>settings.json</c>
-/// loses them so this user's value stays. The import folder can be written by other people, and a copied file must not turn
-/// the MCP token check off or the write tools on.</para>
+/// <para>MCP settings that loosen access are never imported: the import folder can be written by other people, and
+/// a copied file must not turn the token check off or the write tools on.</para>
 /// </summary>
 internal static class SettingsImport
 {

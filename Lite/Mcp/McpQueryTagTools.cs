@@ -24,13 +24,12 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The query-tag tools (#5991): Lite's twin of Darling's query-tag and query-tag-rule tools (#5981, #5982), with the same names,
-/// parameters, refusal codes and result shapes. The eight writes are served only with <c>mcp_allow_writes</c>
+/// The query-tag tools (#5991), Lite's twin of Darling's query-tag and query-tag-rule tools (#5981, #5982), with the same
+/// names, parameters, refusal codes and result shapes. The eight writes are served only with <c>mcp_allow_writes</c>
 /// (<see cref="McpWritePolicy"/>). The three reads are ordinary reads.
-///
-/// <para>Thin over <c>LocalDataService.QueryTags</c> (#5989): the name, colour, depth, duplicate, cycle and rule checks are the
-/// shared <see cref="TagTreeRules"/> and <see cref="QueryTagRuleValidator"/>, run in the store. <c>test_query_tag_rule</c> uses
-/// the shared <see cref="QueryTagResolver"/>. A write bumps <c>rules_version</c> and the tag map's next pass picks it up.</para>
+/// <para>Thin over <c>LocalDataService.QueryTags</c> (#5989): validation is the shared <see cref="TagTreeRules"/> and
+/// <see cref="QueryTagRuleValidator"/>, run in the store, and <c>test_query_tag_rule</c> uses the shared
+/// <see cref="QueryTagResolver"/>. A write bumps <c>rules_version</c> for the tag map's next pass.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class McpQueryTagTools

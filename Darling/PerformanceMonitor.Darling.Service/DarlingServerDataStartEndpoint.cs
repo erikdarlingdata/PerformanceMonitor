@@ -25,15 +25,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #7386: <c>GET /api/server-data-start?server=&lt;route key&gt;</c>, when one server was first collected, answered as
-/// <c>{ "server": "...", "data_start_utc": "2026-11-03T08:56:24.123Z" }</c> (null when the server has no row yet). The server
-/// page calls it once on open and keeps the answer ten minutes, so a chart over a range longer than the history starts its time
-/// axis where the data starts.
-///
-/// <para>A separate route because the fleet read is a roll-up across servers. The statement is <see cref="ServerDataStart"/>,
-/// shared with the desktop viewer: the oldest <c>wait_stats</c> row for SQL Server, the oldest <c>pg_database_stats</c> row for
-/// PostgreSQL. It runs on the viewer-role pool. The answer carries no collected text. An unknown server gets the usual 400 and a
-/// failed read the fixed failure body, which the page treats as "no claim".</para>
+/// #7386: <c>GET /api/server-data-start?server=&lt;route key&gt;</c>, when one server was first collected, as
+/// <c>{ "server": "...", "data_start_utc": "2026-11-03T08:56:24.123Z" }</c> (null when it has no row yet), so a chart
+/// longer than the history starts its axis where the data starts.
+/// <para>A separate route because the fleet read is a roll-up across servers. The statement is
+/// <see cref="ServerDataStart"/>, shared with the desktop viewer (SQL Server: oldest <c>wait_stats</c> row, PostgreSQL:
+/// oldest <c>pg_database_stats</c>). It runs on the viewer-role pool and carries no collected text. An unknown server
+/// gets the usual 400 and a failed read the fixed failure body, which the page treats as "no claim".</para>
 /// </summary>
 internal static class DarlingServerDataStartEndpoint
 {

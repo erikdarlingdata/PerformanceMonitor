@@ -13,14 +13,12 @@ using System.Linq;
 namespace PerformanceMonitorLite.Helpers;
 
 /// <summary>
-/// Defers and coalesces a picker list refresh out of the checkbox toggle event. A picker checkbox sits INSIDE the list its handler re-sorts,
-/// so rebuilding the ItemsSource in the event tears down the container that raised it mid tree walk
-/// ("Cannot modify the Visual children for this node because a tree walk is in progress").
-/// <see cref="Request"/> posts ONE pending callback however many toggles arrive before it runs, and the guard clears when it starts,
-/// so a toggle during the refresh posts a follow-up. The refresh reads the checkbox state when it RUNS.
-/// The post delegate carries the dispatcher, which keeps this type free of WPF.
-/// <para>The optional selection signature makes the callback idempotent: a regenerated checkbox container can raise <c>Checked</c> when its binding
-/// first sets <c>IsChecked</c>, which would request another refresh that regenerates the containers again. With the gate the follow-up finds nothing changed and stops.</para>
+/// Defers and coalesces a picker list refresh out of the checkbox toggle event. The checkbox sits INSIDE the list its
+/// handler re-sorts, so rebuilding ItemsSource in the event tears down the raising container mid tree walk and throws.
+/// <see cref="Request"/> posts ONE pending callback, the guard clears when it starts (so a toggle during the refresh posts
+/// a follow-up), and the refresh reads checkbox state when it RUNS. The post delegate keeps this type free of WPF.
+/// <para>The optional selection signature stops a loop: a regenerated checkbox can raise <c>Checked</c> when its binding
+/// first sets <c>IsChecked</c>, requesting another refresh.</para>
 /// </summary>
 internal sealed class PickerRefreshCoalescer
 {

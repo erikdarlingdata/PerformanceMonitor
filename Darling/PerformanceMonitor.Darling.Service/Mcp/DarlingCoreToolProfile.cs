@@ -14,14 +14,13 @@ using ModelContextProtocol.Server;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The <c>/core</c> URL-path profile (#3898 D6/D7): Darling-only and a real subset. A <c>tools/call</c> for a tool outside
-/// this set fails on <c>/core</c> as an unknown tool does (see <c>DarlingMcpHostService</c>'s <c>ConfigureSessionOptions</c>).
-/// The default <c>/</c> path serves every tool.
+/// The <c>/core</c> URL-path profile (#3898): Darling-only, a real subset. A <c>tools/call</c> outside it fails
+/// like an unknown tool (<c>DarlingMcpHostService</c>'s <c>ConfigureSessionOptions</c>). <c>/</c> serves all.
 ///
-/// <para>The closure: the entry tools (<see cref="EntryTools"/>) plus every tool name a <c>next_tools</c> recommendation can
-/// point at, computed from the tables that build them (<see cref="ToolRecommendations.AllToolNames"/>,
-/// <see cref="PgTargetToolRecommendations.AllToolNames"/>, <see cref="DarlingMcpQueryStoreClutterTools.FixedNextToolNames"/>).
-/// <c>DarlingCoreToolProfileTests</c> pins the set and its count. Ship <c>/core</c> only while the count sits inside [70, 90].</para>
+/// <para>The set is <see cref="EntryTools"/> plus every name <c>next_tools</c> can point at
+/// (<see cref="ToolRecommendations.AllToolNames"/>, <see cref="PgTargetToolRecommendations.AllToolNames"/>,
+/// <see cref="DarlingMcpQueryStoreClutterTools.FixedNextToolNames"/>). <c>DarlingCoreToolProfileTests</c> pins
+/// set and count. Ship <c>/core</c> only while the count is inside [70, 90].</para>
 /// </summary>
 internal static class DarlingCoreToolProfile
 {

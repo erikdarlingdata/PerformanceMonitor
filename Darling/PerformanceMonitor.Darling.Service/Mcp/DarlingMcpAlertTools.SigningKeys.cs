@@ -26,14 +26,14 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>generate_webhook_signing_key</c> and <c>remove_webhook_signing_key</c> (#6394): the generic webhook signing key of the default
-/// destination (Settings > Notifications) or of one route. A key is made in the service with <see cref="WebhookSigning.NewKey"/>, sealed for
-/// the saved URL and proxy as the Viewer does, and stored through <c>config.set_webhook_signing_key</c>, because the <c>mcp</c> login
-/// holds no access to a key column. The saved URL and proxy are read through <see cref="StoreOwnerSource"/> so the <c>mcp</c> role
-/// has no function that returns the destination.
-/// A generate answers with the new key once, only over TLS or to a local caller. A second generate inside the 7 day changeover of the
-/// first needs <c>replace_pending_rotation</c>. A remove clears the key, the previous key and the window.
-/// Both tools are in <see cref="DarlingMcpWritePolicy.WriteTools"/> and <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>.
+/// <c>generate_webhook_signing_key</c> and <c>remove_webhook_signing_key</c> (#6394): the generic webhook signing key of
+/// the default destination or of one route. The service makes it (<see cref="WebhookSigning.NewKey"/>), seals it for the
+/// saved URL and proxy, and stores it through <c>config.set_webhook_signing_key</c>, because the <c>mcp</c> login has no
+/// key-column access. URL and proxy are read through <see cref="StoreOwnerSource"/>, so the <c>mcp</c> role has no
+/// function that returns the destination.
+/// A generate answers with the new key once, only over TLS or to a local caller. A second generate inside the first's
+/// 7 day changeover needs <c>replace_pending_rotation</c>. A remove clears the key, previous key and window.
+/// Both are in <see cref="DarlingMcpWritePolicy.WriteTools"/> and <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>.
 /// </summary>
 public sealed partial class DarlingMcpAlertTools
 {

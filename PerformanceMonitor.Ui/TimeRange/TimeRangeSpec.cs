@@ -59,14 +59,12 @@ public enum CalendarPeriod
 public sealed record TimeRangeError(string Code, string Message);
 
 /// <summary>
-/// A time range the way a person names it, not yet tied to a clock (#5562): "past 4 hours", "Previous Week",
-/// "Oct 1 to Oct 2". <see cref="TryResolve"/> gives the instants for a now and display zone. Pure: nothing reads the
-/// machine's clock or zone. Every DateTime is naive UTC (Kind Unspecified), the frame the stores keep.
-///
-/// <para>Relative lengths are real elapsed time. Calendar periods use the display zone's wall-clock boundaries, a boundary
-/// being the earliest instant labelled at or after the wall midnight, so consecutive periods tile with no gap or overlap.
-/// No typed or relative range is shorter than <see cref="MinimumSpan"/> (a calendar period is exempt: Today at 00:02 reads
-/// 00:00 to now). There is no upper cap here.</para>
+/// A time range as a person names it, not yet tied to a clock (#5562): "past 4 hours", "Previous Week", "Oct 1 to Oct 2".
+/// <see cref="TryResolve"/> gives the instants for a now and display zone. Pure: nothing reads the machine's clock or zone.
+/// Every DateTime is naive UTC (Kind Unspecified), the stores' frame.
+/// <para>Relative lengths are elapsed time. Calendar periods use the display zone's wall-clock boundaries, each the
+/// earliest instant at or after the wall midnight, so periods tile with no gap or overlap. No typed or relative range is
+/// shorter than <see cref="MinimumSpan"/> (calendar periods are exempt: Today at 00:02). No upper cap here.</para>
 /// </summary>
 public sealed class TimeRangeSpec : IEquatable<TimeRangeSpec>
 {

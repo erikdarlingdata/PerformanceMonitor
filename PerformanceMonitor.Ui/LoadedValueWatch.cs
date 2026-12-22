@@ -41,9 +41,7 @@ public sealed class LoadedValueWatch
     /// <param name="property">The watched dependency property.</param>
     /// <param name="sourceType">The type of <paramref name="source"/> the property is read through.</param>
     /// <param name="changed">What to run on a change.</param>
-    /// <param name="runAtLoad">
-    /// True to run <paramref name="changed"/> at each load as well. A change made while the owner is unloaded is not seen.
-    /// </param>
+    /// <param name="runAtLoad">True to also run at each load: a change made while the owner is unloaded is not seen.</param>
     public static LoadedValueWatch Attach(
         FrameworkElement owner,
         DependencyObject source,
