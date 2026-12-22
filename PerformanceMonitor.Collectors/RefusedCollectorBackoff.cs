@@ -12,13 +12,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #6186: the retry schedule for a collector that fails the same way on every run, shared by Darling's scheduler and
-/// Lite's. A refusal from the monitored server (a PERMISSIONS run) or a statement that times out under one fixed answer,
-/// <see cref="TimedOutAnswer"/> (#8891), is a standing condition. The first <see cref="FreeRefusals"/> run at the normal
-/// interval (a grant being applied can look like one), then each identical one doubles the wait up to
-/// <see cref="MaxDelay"/>, or the collector's own interval when that is longer. The collector is never stopped, so a
-/// granted permission is picked up at the next try. A run that ends another way, or with a different answer, goes back
-/// to the normal interval.
+/// #6186: the retry schedule for a collector that fails the same way every run, shared by Darling's scheduler
+/// and Lite's. A PERMISSIONS refusal, or a statement timing out under <see cref="TimedOutAnswer"/> (#8891), is a
+/// standing condition. The first <see cref="FreeRefusals"/> run at the normal interval (a grant being applied
+/// can look like one), then each identical one doubles the wait up to <see cref="MaxDelay"/>, or the collector's
+/// interval if longer. It is never stopped. Any other outcome or answer restores the normal interval.
 /// </summary>
 public sealed class RefusedCollectorBackoff
 {

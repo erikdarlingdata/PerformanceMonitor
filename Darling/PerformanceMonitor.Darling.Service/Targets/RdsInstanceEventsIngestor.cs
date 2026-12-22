@@ -20,15 +20,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Stores the control-plane events of an Aurora or RDS PostgreSQL target (#12056) into <c>collect.pg_instance_events</c>
-/// via <see cref="RdsEventsReader"/>.
-///
-/// <para>A run asks from the watermark less a day (<see cref="RdsEventsReader.StartFor"/>, #12119) and skips every event
-/// already stored, matched by event time, source id and message, because the table has no unique key and AWS can publish
-/// an event late or stamp two in one millisecond. An Aurora cluster writer also reads its member instances' events.</para>
-///
-/// <para>A refused call raises <see cref="RdsControlPlaneUnavailableException"/> with its authorization flag set, and the
-/// worker stores PERMISSIONS naming the IAM action. An endpoint check failure is wrapped the same way.</para>
+/// Stores an Aurora or RDS PostgreSQL target's control-plane events (#12056) into <c>collect.pg_instance_events</c> via
+/// <see cref="RdsEventsReader"/>.
+/// <para>A run asks from the watermark less a day (<see cref="RdsEventsReader.StartFor"/>, #12119) and skips events
+/// already stored by event time, source id and message: the table has no unique key and AWS can publish late or stamp
+/// two in one millisecond. An Aurora cluster writer also reads its member instances' events.</para>
+/// <para>A refused call raises <see cref="RdsControlPlaneUnavailableException"/> with its authorization flag set, and
+/// the worker stores PERMISSIONS naming the IAM action. An endpoint check failure is wrapped the same way.</para>
 /// </summary>
 public sealed class RdsInstanceEventsIngestor
 {

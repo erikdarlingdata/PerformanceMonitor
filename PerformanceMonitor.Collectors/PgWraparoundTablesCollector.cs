@@ -15,14 +15,12 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The relations that hold each database's wraparound floor (#12133). <c>pg_wraparound_stats</c> gives the oldest unfrozen
-/// id but not which table holds it. This reads <c>pg_class</c> per database and keeps the 20 relations with the oldest
-/// <c>age(relfrozenxid)</c> and the 20 with the oldest <c>mxid_age(relminmxid)</c> (one in both is kept once): tables,
-/// TOAST relations (with the owning table) and materialized views.
-/// <para><c>is_temp</c> (<c>relpersistence = 't'</c>, covering a temp table's TOAST relation) flags the orphaned temp table
-/// of a crashed session, which autovacuum cannot vacuum.</para>
-/// <para>Per-database because the catalogs describe the connected database only. <c>mxid_age</c> exists from 9.5. A standby
-/// reports the primary's frozen ids aged against what it has replayed.</para>
+/// The relations holding each database's wraparound floor (#12133): the oldest by <c>age(relfrozenxid)</c> and by
+/// <c>mxid_age(relminmxid)</c> (one in both kept once): tables, TOAST relations and materialized views.
+/// <para><c>is_temp</c> (<c>relpersistence = 't'</c>) flags the orphaned temp table of a crashed session, which
+/// autovacuum cannot vacuum.</para>
+/// <para>Per-database because the catalogs describe the connected database only. <c>mxid_age</c> exists from 9.5.
+/// A standby reports the primary's frozen ids aged against what it has replayed.</para>
 /// </summary>
 public sealed class PgWraparoundTablesCollector : PostgresCollectorDefinitionBase<PgWraparoundTablesCollector.Row>
 {

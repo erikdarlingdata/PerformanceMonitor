@@ -246,13 +246,14 @@ WHERE timeouts_rise OR errors_rise";
             .ToList();
 
     /// <summary>
-    /// Reads one window's failures (#6267) as <see cref="ReadPlanRegressionByDatabaseAsync{T}"/> reads the cost: it lists the databases that hold
-    /// a non-Regular row, then runs the statement over slices of them, each under its own hold of the store's read lock sized from the hold
-    /// before it (<paramref name="holdTarget"/>, the one-window cost read's target when null) (#11484). A database predicate skips no part of
-    /// the archive, so each slice scans the whole window: a window's own read takes <see cref="ReadPlanRegressionFailuresInSlicesAsync"/> (#11656),
-    /// and this read is the reference for its rows. <paramref name="inFirstHold"/> runs inside the first hold (the one that lists the databases)
-    /// before its first statement, <paramref name="inSlice"/> inside each slice's hold, and <paramref name="betweenSlices"/> before each hold
-    /// after the first slice, holding no lock. A window with no such row runs one statement over every database, which returns no row.
+    /// One window's failures (#6267), read as <see cref="ReadPlanRegressionByDatabaseAsync{T}"/> reads the cost: list
+    /// the databases with a non-Regular row, then run slices of them, each under its own hold of the store read lock
+    /// sized from the previous hold (<paramref name="holdTarget"/>) (#11484). A database predicate skips no part of the archive,
+    /// so each slice scans the whole window. A window's own read takes
+    /// <see cref="ReadPlanRegressionFailuresInSlicesAsync"/> (#11656), and this read is the reference for its rows.
+    /// <paramref name="inFirstHold"/> runs in the first hold before its first statement,
+    /// <paramref name="inSlice"/> inside each slice's hold, and <paramref name="betweenSlices"/> before each later
+    /// hold with no lock. With no such row, one statement over every database returns nothing.
     /// </summary>
     internal static async Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionFailuresByDatabaseAsync(
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan, TimeSpan? holdTarget, Action? betweenSlices, Action? inFirstHold,

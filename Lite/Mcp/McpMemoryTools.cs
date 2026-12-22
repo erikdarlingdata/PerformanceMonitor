@@ -45,13 +45,13 @@ public sealed class McpMemoryTools
     }
 
     /// <summary>
-    /// The <c>get_memory_stats</c> payload for one snapshot and the one engine edition the tool read for this answer
-    /// (<see cref="CollectorEngineCapability.UnknownEngineEdition"/> when the store has none).
+    /// The <c>get_memory_stats</c> payload for one snapshot and the engine edition the tool read
+    /// (<see cref="CollectorEngineCapability.UnknownEngineEdition"/> if none). Darling's tool emits the same shape
+    /// and words.
     ///
-    /// <para>On an Azure SQL Database (edition 5) <c>total_physical_memory_mb</c> is the database's memory limit, not the host's RAM,
-    /// so the payload gains a last <c>memory_note</c>. The collector stores the constant "Available" as the memory state there, so
-    /// <c>system_memory_state</c> is null and <c>system_memory_state_note</c> says why (<see cref="ServerHardwareScope.MemoryStateOrNull"/>).
-    /// Darling's tool emits the same shape in the same words.</para>
+    /// <para>On Azure SQL Database (edition 5) <c>total_physical_memory_mb</c> is the database's memory limit, so a
+    /// last <c>memory_note</c> is added. The stored memory state there is a constant "Available", so
+    /// <c>system_memory_state</c> is null with a note (<see cref="ServerHardwareScope.MemoryStateOrNull"/>).</para>
     /// </summary>
     internal static string MemoryStatsPayload(string serverName, MemoryStatsRow stats, int engineEdition)
     {

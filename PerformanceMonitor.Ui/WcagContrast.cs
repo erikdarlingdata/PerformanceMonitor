@@ -29,13 +29,9 @@ public enum ContrastBand
 }
 
 /// <summary>
-/// WCAG 2.x relative luminance and contrast ratio, as pure functions over WPF <see cref="Color"/>s (#3577). The tests pin
-/// them to published numbers (2.71:1 and 5.39:1 for the Cool Breeze tab, 1.99 to 7.52 for Dark's).
-///
-/// <para>The formula is WCAG 2.1 section 1.4.3: each sRGB channel is linearised (c/12.92 below 0.03928, else
-/// ((c+0.055)/1.055)^2.4), the luminance is the 0.2126 / 0.7152 / 0.0722 weighted sum, and the ratio is
-/// (L1 + 0.05) / (L2 + 0.05) with the lighter color on top. Alpha is ignored, since the ratio is defined for opaque colors
-/// and every key the Settings readout exposes is opaque.</para>
+/// WCAG 2.x relative luminance and contrast ratio, pure functions over WPF <see cref="Color"/>s (#3577), pinned by tests
+/// to published numbers. Formula: WCAG 2.1 section 1.4.3. Alpha is ignored: the ratio is for opaque colors, and every
+/// key the Settings readout exposes is opaque.
 /// </summary>
 public static class WcagContrast
 {

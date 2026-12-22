@@ -17,13 +17,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The standalone Plan Viewer surface for the top tab strip (<c>MainTabs</c>), ported from Lite's
-/// <c>MainWindow.PlanViewer.cs</c>: a hidden-until-used, closable "Plan Viewer" tab (<c>MainWindowPlanViewerTab</c>) hosting
-/// the shared <see cref="PlanViewerControl"/> as closable sub-tabs. It reads no store data and needs no server connection:
-/// the user opens a .sqlplan or plan-XML file, pastes XML or drags a file in.
-///
-/// Tab management is the shared <see cref="StandalonePlanViewerController"/>. This file keeps the outer-container
-/// reveal and close (<c>MainTabs</c> vs the no-servers empty state) and forwards the XAML-wired drag, drop and key handlers.
+/// The standalone Plan Viewer on the top tab strip (<c>MainTabs</c>), ported from Lite's
+/// <c>MainWindow.PlanViewer.cs</c>: a closable tab hosting <see cref="PlanViewerControl"/> as sub-tabs. It reads no
+/// store data and needs no server connection. Tab management is the shared <see cref="StandalonePlanViewerController"/>.
 /// </summary>
 public partial class MainWindow
 {

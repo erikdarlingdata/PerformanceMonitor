@@ -15,14 +15,13 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// A PostgreSQL SCRAM-SHA-256 password verifier, computed client-side (#3910), so role provisioning sends
-/// <c>PASSWORD 'SCRAM-SHA-256$...'</c> and the password never appears in any statement text (server log, <c>log_statement</c>,
-/// <c>auto_explain</c>, <c>pg_stat_statements</c>). PostgreSQL stores a string already in that format as-is, whatever
-/// <c>password_encryption</c> says.
+/// A PostgreSQL SCRAM-SHA-256 verifier computed client-side (#3910), so role provisioning never puts the password
+/// in statement text (server log, <c>auto_explain</c>, <c>pg_stat_statements</c>). PostgreSQL stores an
+/// already-formatted string as-is, whatever <c>password_encryption</c> says.
 ///
-/// <para>The format and derivation are RFC 5802 / RFC 7677 as PostgreSQL implements them (<c>scram_build_secret</c>):
-/// <c>SCRAM-SHA-256$&lt;iterations&gt;:&lt;salt&gt;$&lt;StoredKey&gt;:&lt;ServerKey&gt;</c>, base64 with padding. PostgreSQL applies
-/// SASLprep first, which is the identity on the ASCII alphanumerics this is given
+/// <para>Format (RFC 5802 / RFC 7677, as <c>scram_build_secret</c>):
+/// <c>SCRAM-SHA-256$&lt;iterations&gt;:&lt;salt&gt;$&lt;StoredKey&gt;:&lt;ServerKey&gt;</c>, base64 with padding.
+/// SASLprep is the identity on the ASCII alphanumerics given here
 /// (<see cref="DarlingManagedPostgres.GeneratePassword"/>).</para>
 /// </summary>
 internal static class ScramSha256Verifier

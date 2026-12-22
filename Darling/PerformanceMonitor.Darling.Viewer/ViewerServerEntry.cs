@@ -15,14 +15,12 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One monitored-server definition in the viewer's registry, the analog of Lite's
-/// <see cref="T:PerformanceMonitorLite.Models.ServerConnection"/>, persisted by <see cref="ViewerServerStore"/> to
-/// viewer-servers.json. A declarative record: the viewer never connects to monitored SQL Servers, so there is no
-/// connection-string builder. The service reads darling.json, so honoring an edited server there is separate wiring.
-/// Favorites are the one field the viewer acts on (sidebar stars and pins).
+/// One monitored-server definition in the viewer's registry (analog of Lite's
+/// <see cref="T:PerformanceMonitorLite.Models.ServerConnection"/>), saved to viewer-servers.json. The viewer never
+/// connects to monitored servers, and the service reads darling.json, not this. The viewer acts on Favorites only.
 ///
-/// <para>Secrets (the SQL password, the service-principal client secret) go to Windows Credential Manager keyed by
-/// <see cref="Id"/> via <see cref="ViewerServerStore"/>. The optional Entra UPN is a non-secret hint persisted here.</para>
+/// <para>Secrets (SQL password, client secret) go to Windows Credential Manager keyed by <see cref="Id"/> via
+/// <see cref="ViewerServerStore"/>. The Entra UPN is a non-secret hint saved here.</para>
 /// </summary>
 public sealed class ViewerServerEntry
 {
