@@ -211,7 +211,7 @@ FROM
                 using var connection = await OpenConnectionAsync();
                 using (var span = connection.CreateCommand())
                 {
-                    span.CommandText = ObjectUsageThroughSqlFor(ObjectUsageExecutionSpanSql, plan.UsesSums ? null : throughUtc, slices[i]);
+                    span.CommandText = ObjectUsageThroughSqlFor(ObjectUsageExecutionSpanSql, throughUtc, slices[i]);
                     span.Parameters.Add(new DuckDBParameter { Value = serverId });
                     span.Parameters.Add(new DuckDBParameter { Value = databaseName });
                     span.Parameters.Add(new DuckDBParameter { Value = start });
