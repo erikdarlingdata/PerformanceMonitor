@@ -39,12 +39,12 @@ public static class PasswordKeyTables
     public const string OwnerOnlySqlState = "PW010";
 
     /// <summary>
-    /// The tables, the one-row marker, the owner-only trigger function and its triggers, as the V165 rung runs them. Idempotent.
-    /// The rung embeds this text: add a new rung, never edit this one. <c>PasswordKeyRungTests</c> pins the shape.
-    ///
-    /// <para>The function names the owner by <c>session_user</c> against the owner of the table it fires on, with every catalog relation schema-qualified and <c>pg_temp</c> last in the function's search path,
-    /// so a session's own temporary objects are never consulted. It is not <c>SECURITY DEFINER</c>, and no other function may write these tables on a caller's behalf.
-    /// A session user whose membership in the owner role cannot be told (a NULL answer) is refused. Every trigger is <c>ENABLE ALWAYS</c>, so it also fires when <c>session_replication_role</c> is <c>replica</c>.</para>
+    /// Tables, one-row marker, owner-only trigger function and triggers, as the V165 rung runs them. Idempotent. The rung
+    /// embeds this text: add a new rung, never edit this one (<c>PasswordKeyRungTests</c>).
+    /// <para>The function compares <c>session_user</c> with the table's owner, schema-qualifies catalog relations and puts
+    /// <c>pg_temp</c> last in search_path, so temporary objects are never consulted. It is not <c>SECURITY DEFINER</c>, and no
+    /// other function may write these tables on a caller's behalf. A NULL membership answer is refused. Triggers are
+    /// <c>ENABLE ALWAYS</c>, so they fire under <c>session_replication_role = replica</c>.</para>
     /// </summary>
     public const string CreateSql = @"
 CREATE TABLE IF NOT EXISTS config.password_key

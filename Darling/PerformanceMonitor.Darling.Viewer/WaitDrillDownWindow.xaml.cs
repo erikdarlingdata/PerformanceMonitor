@@ -22,12 +22,9 @@ using static PerformanceMonitor.Ui.WaitDrillDownHelper;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Wait Stats "Show Queries With &lt;wait&gt;" drill-down window, from Lite's <c>Windows/WaitDrillDownWindow.xaml.cs</c>.
-/// <see cref="WaitDrillDownHelper.Classify"/> picks a correlated or uncapturable view (all queries active in the window, by the most
-/// correlated metric), a lock-chain view (head blockers via <see cref="WaitDrillDownHelper.WalkBlockingChains"/>) or a direct
-/// wait-type filter. Rows are correlated query snapshots from Postgres (<see cref="ViewerDataService.GetQuerySnapshotsByWaitTypeAsync"/>
-/// and <see cref="ViewerDataService.GetLatestQuerySnapshotsAsync"/>). "View Plan" shows the stored plan in a shared
-/// <see cref="PlanViewerControl"/>. The live "Get Actual Plan" is not offered because the viewer never opens a SqlClient.
+/// The "Show Queries With &lt;wait&gt;" drill-down, twin of Lite's <c>Windows/WaitDrillDownWindow.xaml.cs</c>.
+/// <see cref="WaitDrillDownHelper.Classify"/> picks a correlated or uncapturable view, a lock-chain view or a direct
+/// wait-type filter. The live "Get Actual Plan" is not offered because the viewer never opens a SqlClient.
 /// </summary>
 public partial class WaitDrillDownWindow : Window
 {

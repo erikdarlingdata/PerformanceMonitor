@@ -14,12 +14,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Classifies a finished read into a <see cref="ReadOutcome"/> (#4442 scope 2) with <see cref="CollectorFaultCancelOrigin"/>'s
-/// SQLSTATE-plus-wording rule. A 57014 naming the store's own <c>statement_timeout</c> is <see cref="ReadOutcome.Timeout"/>.
-/// Any other 57014 (an external <c>pg_cancel_backend()</c>, or unproven wording) is <see cref="ReadOutcome.Cancelled"/>. A 53400
-/// <c>configuration_limit_exceeded</c> (#4605, the viewer/mcp role's <c>temp_file_limit</c> refusing an on-disk spill) is
-/// <see cref="ReadOutcome.Limit"/>, a deliberate refusal. The caller's own token going away is
-/// <see cref="ReadOutcome.Cancelled"/> whatever the exception looked like.
+/// Classifies a finished read into a <see cref="ReadOutcome"/> (#4442) by <see cref="CollectorFaultCancelOrigin"/>'s
+/// SQLSTATE-plus-wording rule. A 57014 naming the store's <c>statement_timeout</c> is <see cref="ReadOutcome.Timeout"/>.
+/// Any other 57014 (<c>pg_cancel_backend()</c> or unproven wording) is <see cref="ReadOutcome.Cancelled"/>. A 53400 (the
+/// viewer/mcp <c>temp_file_limit</c>, #4605) is <see cref="ReadOutcome.Limit"/>. The caller's token going away is
+/// <see cref="ReadOutcome.Cancelled"/> whatever the exception.
 /// </summary>
 public static class ReadOutcomeClassifier
 {

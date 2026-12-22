@@ -22,12 +22,9 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #8551: the web sidebar's alert badge read, <c>get_alert_badge_summary</c>. Web only, with no MCP tool behind it (see
-/// <see cref="DarlingWebEndpoints.WebOnlyReadNames"/>). One entry per server: the actionable alerts in the last 24 hours, whether any
-/// fired Critical, and the newest alert's time. The grouping runs in the store (<see cref="DarlingAlertReader.AlertBadgeGroupsSql"/>)
-/// so no row cap undercounts the window.
-/// <para>"Actionable" means not muted, not dismissed and not a resolution (<see cref="AlertHistoryRowSeverity.DescribeFired"/>).
-/// The server grant is <see cref="DarlingServerResolver.WebAllowedServerIds"/>, as for <c>get_alert_history</c>.</para>
+/// The web sidebar's alert badge read, <c>get_alert_badge_summary</c> (#8551), web only with no MCP tool. Grouped in the
+/// store (<see cref="DarlingAlertReader.AlertBadgeGroupsSql"/>) so no row cap undercounts. "Actionable" means not muted,
+/// dismissed or a resolution. The server grant is <see cref="DarlingServerResolver.WebAllowedServerIds"/>.
 /// </summary>
 internal static class DarlingWebAlertBadgeSummary
 {

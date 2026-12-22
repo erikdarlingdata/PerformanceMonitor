@@ -20,12 +20,9 @@ using static PerformanceMonitor.Ui.DataGridHelpers;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Blocking inner tab, on Lite's sub-tab structure: Trends (lock-wait rate, blocking incidents, deadlocks), Current Waits
-/// (waiting-task duration by wait type, blocked sessions by database), the Blocked Process Reports grid (widened, slicer,
-/// block-chain viewer) and Deadlocks (deadlock-graph viewer). Chart bodies are copies of Lite's <c>ServerTab.Charts.cs</c>
-/// Update* methods on <see cref="ViewerDataService"/>. Deviations: the time axis plots the naive-UTC instant labelled in
-/// <see cref="ViewerTimeHelper.CurrentDisplayZone"/> rather than Lite's per-server <c>UtcOffsetMinutes</c> shift, and the
-/// toolbar window supplies the X range. Chart drill-downs are not implemented.
+/// The Blocking inner tab, on Lite's sub-tab structure. Chart bodies copy Lite's <c>ServerTab.Charts.cs</c>. Deviations:
+/// the time axis plots the naive-UTC instant labelled in <see cref="ViewerTimeHelper.CurrentDisplayZone"/> rather than
+/// Lite's per-server <c>UtcOffsetMinutes</c> shift, and the toolbar window supplies the X range. No chart drill-downs.
 /// </summary>
 public partial class ViewerServerTab
 {

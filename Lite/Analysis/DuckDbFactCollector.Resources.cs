@@ -80,12 +80,9 @@ SELECT total_runnable_tasks_count, runnable_tasks_warning
 FROM newest";
 
     /// <summary>
-    /// Collects the RUNNABLE_TASKS context fact (Source "cpu", never scored or rooted) from cpu_scheduler_stats.
-    /// The THREADPOOL amplifier reads its warning flag. Absent on Azure SQL DB, where the amplifier no-ops.
-    /// The read is bounded below by TimeRangeStart so a lapsed collection surfaces no stale snapshot.
-    /// #5710: the newest <c>collection_time</c> is found first, then ALL of its rows are combined into one
-    /// (<see cref="PerformanceMonitor.Common.CpuSchedulerCollectionSql"/>), because a collection can be split
-    /// across several rows that each cover some schedulers. Darling's twin is PgFactCollector.Resources.RunnableTaskStatsSql.
+    /// Collects the RUNNABLE_TASKS context fact (never scored or rooted), whose warning flag the THREADPOOL amplifier reads.
+    /// Absent on Azure SQL DB. Bounded below by TimeRangeStart so a lapsed collection surfaces no stale snapshot. ALL rows of
+    /// the newest collection are combined, because one can split across rows (#5710). Darling twin: RunnableTaskStatsSql.
     /// </summary>
     private async Task CollectRunnableTaskFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -444,13 +441,9 @@ FROM latest WHERE rn = 1";
         }
     }
 
-    /// <summary>
-    /// Collects the plan-cache single-use bloat signal from the newest plan_cache_stats snapshot within
-    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896).
-    /// Mirrors the Dashboard's report.plan_cache_bloat. DENSE_RANK() picks every row of the newest collection
-    /// because QUALIFY is DuckDB-only and banned in the shared PG dialect. Figures cover COMPILED plans only
-    /// (#7445, <see cref="PlanCacheBloatRule"/>). The FactScorer applies the bloat tiers and the single_use_size_mb noise guard.
-    /// </summary>
+    /// <summary>Plan-cache single-use bloat from the newest plan_cache_stats snapshot within the collector's lookback of the
+    /// window end (#3896). DENSE_RANK() because QUALIFY is DuckDB-only and banned in the shared PG dialect. Figures cover
+    /// COMPILED plans only (#7445, <see cref="PlanCacheBloatRule"/>).</summary>
     private async Task CollectPlanCacheFactsAsync(AnalysisContext context, List<Fact> facts)
     {
         try

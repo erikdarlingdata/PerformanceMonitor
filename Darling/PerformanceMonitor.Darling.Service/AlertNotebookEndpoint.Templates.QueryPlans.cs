@@ -24,14 +24,10 @@ internal static partial class AlertNotebookEndpoint
     /// <summary>Forced Plan Failing template version (#4223). Bumped only if this template's SHAPE changes.</summary>
     internal const int ForcedPlanFailingTemplateVersion = 1;
 
-    /// <summary>Long-Running Query (#4223): header, status, <c>get_active_queries</c> (limit 25), a note that the still-running
-    /// session's plan is one click away in that row (<c>get_plan_xml</c> needs a <c>query_hash</c>, which neither
-    /// <see cref="AlertIncident"/> nor the history row carries: <see cref="AlertContextBuilders.LongRunningQueryIncidents"/> hashes
-    /// it into the dedup key), a completion-duration timeline, then <c>get_long_query_completions</c> over 24h. Then the engine's
-    /// cells (#8584, <see cref="AuthoredContext.EngineKind"/>): on PostgreSQL (Aurora included) <c>get_pg_session_states</c>, the table
-    /// <c>EvaluatePgLongRunningQueryAsync</c> reads, and no SQL Server cell, because PostgreSQL has no completed-query log and the
-    /// completions cells would say "does not apply" about a query the service caught. With no engine, the SQL Server cells then the
-    /// PostgreSQL one.</summary>
+    /// <summary>Long-Running Query cells (#4223). The still-running plan is a click away in the active-queries row:
+    /// <c>get_plan_xml</c> needs a <c>query_hash</c> the incident and history row do not carry. Engine cells (#8584):
+    /// PostgreSQL gets <c>get_pg_session_states</c> and no SQL Server cell, having no completed-query log. With no engine,
+    /// SQL Server cells then the PostgreSQL one.</summary>
     private static JsonArray BuildLongRunningQueryCells(
         string? metric, string? serverName, string? asOf, DateTime windowStart, DateTime windowEnd,
         AlertIncident? incident, DarlingAlertReader.AlertHistoryReadRow? row, string status, AuthoredContext context)

@@ -12,12 +12,11 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The failure half of the PLAN_REGRESSION fact (#6267), shared by Lite's and Darling's collectors: a query whose Aborted
-/// (timeout) or Exception (error) runs rose. The cost read counts Regular runs only, so it misses plans that regress into failures.
-/// <para>A group rises when its per-hour rate in the recent window is at least <see cref="RateMultiple"/> times the baseline's
-/// (or any at all where the baseline had none) with at least <see cref="MinRecentRuns"/> runs in the recent window.
-/// The recent window is the last <see cref="RecentHours"/> hours of the pass, the baseline the rest. The gate constants come from
-/// <c>PerformanceMonitor.Common.QueryStoreRegressionRules</c> (#6260), shared with the regressions reads.</para>
+/// The failure half of PLAN_REGRESSION (#6267), shared by Lite and Darling: a query whose Aborted (timeout) or
+/// Exception (error) runs rose, which the Regular-runs-only cost read misses. Rising means the recent per-hour rate is at
+/// least <see cref="RateMultiple"/> times the baseline's (any at all if the baseline had none) with at least
+/// <see cref="MinRecentRuns"/> recent runs. Recent is the last <see cref="RecentHours"/> hours of the pass, the baseline
+/// the rest. Gates come from <c>QueryStoreRegressionRules</c> (#6260), shared with the regressions reads.
 /// </summary>
 public static class PlanRegressionFailureRule
 {

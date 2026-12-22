@@ -23,12 +23,9 @@ using PerformanceMonitor.Darling.Storage.FinOps;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The FinOps top-level aggregate tab, a copy of Lite's cross-server FinOps tab with reads rewired to
-/// <see cref="ViewerDataService"/>. It has its own server selector, independent of the sidebar. The per-server sub-tabs
-/// scope to the selected server (<c>_server.ServerId</c>), Server Inventory stays cross-server, and cost attribution
-/// comes from <c>servers.monthly_cost_usd</c> (0 hides the cost affordances). Index Analysis (#1387) and
-/// Recommendations run over the collected store, not a live target. This partial holds the sub-tab dispatch, the
-/// filter-manager wiring and the simple grid loaders.
+/// The FinOps tab, a copy of Lite's with reads through <see cref="ViewerDataService"/> and its own server selector.
+/// Per-server sub-tabs scope to the selected server, Server Inventory is cross-server, and a
+/// <c>servers.monthly_cost_usd</c> of 0 hides cost. Index Analysis (#1387) and Recommendations read the collected store.
 /// </summary>
 public partial class FinOpsTab
 {

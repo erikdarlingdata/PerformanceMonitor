@@ -270,14 +270,9 @@ GROUP BY clerk_type, 2
 ORDER BY clerk_type, 2";
     }
 
-    /// <summary>
-    /// Fetches the trend for all selected clerk types in one query, grouped by clerk type.
-    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget per series (<c>seriesCount</c> always 1 into
-    /// <see cref="TrendBuckets.AutoMinutes"/>). A clerk's memory is a gauge, so a bucket is the plain average of its collections
-    /// and no <c>HAVING</c> drops a bucket. When every bucket the call returned holds exactly one collection, each point is
-    /// stamped at its raw <c>first_collection_time</c>, else at <c>bucket_start</c>, as <see cref="WaitTrendsSql"/> and
-    /// <c>PerfmonTrendsSql</c> do.</para>
-    /// </summary>
+    /// <summary>Trend for all selected clerk types in one query, bucketed to <see cref="TrendBudget.Chart"/> per series
+    /// (#4234). Memory is a gauge, so a bucket is the average of its collections and none is dropped. When every bucket holds
+    /// one collection, points are stamped at the raw time, else at <c>bucket_start</c>, as <see cref="WaitTrendsSql"/> does.</summary>
     public async Task<Dictionary<string, List<MemoryClerkTrendPoint>>> GetMemoryClerkTrendsByTypesAsync(int serverId, List<string> clerkTypes, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null)
     {
         using var _q = TimeQuery("GetMemoryClerkTrendsByTypesAsync", "v_memory_clerks trends batched by type, bucketed");
