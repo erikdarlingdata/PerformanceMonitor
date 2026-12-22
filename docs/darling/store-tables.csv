@@ -102,6 +102,7 @@ pg_io_stats,collected,yes,
 pg_io_stats_hourly,derived,derived,hourly rollup of pg_io_stats
 pg_io_stats_hourly_state,internal,no,rollup progress
 pg_kernel_stats,collected,yes,
+pg_connection_stats,collected,yes,
 pg_lock_stats,collected,yes,
 pg_log_events,collected,yes,
 pg_plan_capture,collected,yes,

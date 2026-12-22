@@ -76,7 +76,7 @@ public class OptionalTablesTests
         // pg_predicate_stats, pg_plan_capture) bring the total from 71 to 84. resource_governor_stats makes 54 and 85.
         Assert.Equal(54, OptionalTables.ByGroup("7a").Count);
         Assert.Single(OptionalTables.ByGroup("7b"));
-        Assert.Equal(85, OptionalTables.All.Count);
+        Assert.Equal(86, OptionalTables.All.Count);
     }
 
     // ---- the owner-approved 2026-11-26 tables ---------------------------------------------------
@@ -221,7 +221,7 @@ public class OptionalTablesTests
     [
         "pg_autovacuum_stats", "pg_blocking_edges", "pg_buffer_usage", "pg_column_stats", "pg_cpu_utilization",
         "pg_database_size_stats", "pg_database_stats", "pg_deadlocks", "pg_extension_availability",
-        "pg_index_bloat", "pg_index_usage_stats", "pg_io_stats", "pg_lock_stats", "pg_log_events",
+        "pg_index_bloat", "pg_index_usage_stats", "pg_io_stats", "pg_connection_stats", "pg_lock_stats", "pg_log_events",
         "pg_plan_capture_readiness", "pg_replication_slot_stats", "pg_replication_stats",
         "pg_server_config", "pg_session_states", "pg_statement_stats", "pg_table_bloat_stats",
         "pg_wait_stats", "pg_wraparound_stats", "pg_write_stats", "pg_xmin_horizon",
@@ -229,11 +229,11 @@ public class OptionalTablesTests
     ];
 
     [Fact]
-    public void ByGroup_7c_has_29_window_entries_plus_the_dimension()
+    public void ByGroup_7c_has_30_window_entries_plus_the_dimension()
     {
         var group7c = OptionalTables.ByGroup("7c");
-        Assert.Equal(30, group7c.Count);
-        Assert.Equal(29, group7c.Count(t => t.Kind == OptionalTableKind.Window));
+        Assert.Equal(31, group7c.Count);
+        Assert.Equal(30, group7c.Count(t => t.Kind == OptionalTableKind.Window));
     }
 
     // name, status, time column (null = no time column), group

@@ -1,0 +1,219 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#12769: what <c>pg_connection_stats</c> collects from real sessions, and what its reads make of stored captures.</summary>
+[Collection("live-postgres")]
+public sealed class PgConnectionStatsLiveTests
+{
+    private const string SkipReason = "Set DARLING_TEST_PG to a Postgres connection string to run the connection stats tests.";
+    private const int Server = -12769;
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    [Fact]
+    public async Task IdleAndIdleInTransactionSessions_AreCountedInTheirOwnGroups_AndPastTheCapTheStateTotalsStillMatch()
+    {
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(ConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var collector = await OpenAsync(scratch.ConnectionString, "pm12769_collector", ct);
+        await using var idleOne = await OpenAsync(scratch.ConnectionString, "pm12769_idle", ct);
+        await using var idleTwo = await OpenAsync(scratch.ConnectionString, "pm12769_idle", ct);
+        await using var holder = await OpenAsync(scratch.ConnectionString, "pm12769_txn", ct);
+        await ExecAsync(holder, "BEGIN; SELECT 1", ct);
+        try
+        {
+            var rows = await CollectAsync(collector, PgConnectionStatsCollector.BuildQueryText(0), ct);
+
+            var idle = Assert.Single(rows, r => r.ApplicationName == "pm12769_idle");
+            Assert.Equal(("idle", 2L, 2L, 0L), (idle.State, idle.Connections!.Value, idle.NewConnections!.Value, idle.LongIdleConnections!.Value));
+            var inTransaction = Assert.Single(rows, r => r.ApplicationName == "pm12769_txn");
+            Assert.Equal(("idle in transaction", 1L), (inTransaction.State, inTransaction.Connections!.Value));
+            /* The collecting session uses a slot, so it counts. */
+            Assert.Equal(1, Assert.Single(rows, r => r.ApplicationName == "pm12769_collector").Connections);
+            var total = Assert.Single(rows, r => r.IsTotal);
+            Assert.Equal(rows.Where(r => !r.IsTotal).Sum(r => r.Connections), total.TotalConnections);
+            Assert.False(total.StateIsRedacted);
+
+            var capped = await CollectAsync(collector, PgConnectionStatsCollector.BuildQueryText(0, maxGroups: 1), ct);
+
+            Assert.Single(capped, r => !r.IsTotal && !r.IsOther);
+            var cappedTotal = Assert.Single(capped, r => r.IsTotal);
+            Assert.True(cappedTotal.GroupsTotal >= 3);
+            Assert.Equal(capped.Where(r => !r.IsTotal).Sum(r => r.Connections), cappedTotal.TotalConnections);
+            Assert.All(capped.Where(r => r.IsOther), r => Assert.Null(r.DatabaseName ?? r.Username ?? r.ApplicationName ?? r.ClientAddr));
+            Assert.Equal(capped.Count(r => r.IsOther), capped.Where(r => r.IsOther).Select(r => r.State).Distinct().Count());
+        }
+        finally
+        {
+            await ExecAsync(holder, "ROLLBACK", CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task TheSessionCounter_IsReadFromVersion14AndWhenTheVersionIsNotKnown()
+    {
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(ConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var source = await OpenAsync(ConnectionString!, "pm12769_versions", ct);
+        await using var version = new NpgsqlCommand("SELECT current_setting('server_version_num')::int / 10000", source);
+        Assert.SkipWhen((int)(await version.ExecuteScalarAsync(ct))! < 14, "pg_stat_database.sessions needs PostgreSQL 14.");
+
+        foreach (var (major, counted) in new[] { (0, true), (13, false), (14, true) })
+        {
+            var rows = await CollectAsync(source, PgConnectionStatsCollector.BuildQueryText(major), ct);
+            Assert.Equal(counted, Assert.Single(rows, r => r.IsTotal).SessionsEstablished is > 0);
+        }
+    }
+
+    [Fact]
+    public async Task ALoginWithoutReadAllStats_SeesOtherLoginsAsHidden_WithTheirUserCounted()
+    {
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(ConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var role = "pm12769_" + Guid.NewGuid().ToString("N")[..12];
+        await using var admin = await OpenAsync(ConnectionString!, "pm12769_owner", ct);
+        await ExecAsync(admin, $"CREATE ROLE {role} LOGIN NOSUPERUSER PASSWORD '{role}'", ct);
+        try
+        {
+            var builder = new NpgsqlConnectionStringBuilder(ConnectionString!) { Username = role, Password = role };
+            await using var limited = await OpenAsync(builder.ConnectionString, "pm12769_limited", ct);
+            var owner = new NpgsqlConnectionStringBuilder(ConnectionString!).Username;
+
+            var rows = await CollectAsync(limited, PgConnectionStatsCollector.BuildQueryText(0), ct);
+
+            var hidden = Assert.Single(rows, r => r.ApplicationName == "pm12769_owner");
+            Assert.Equal((PgConnectionStatsCollector.HiddenState, owner, 1L), (hidden.State, hidden.Username, hidden.Connections!.Value));
+            Assert.Null(hidden.ClientAddr);
+            /* The login still sees its own session. */
+            Assert.Equal("active", Assert.Single(rows, r => r.ApplicationName == "pm12769_limited").State);
+            Assert.True(Assert.Single(rows, r => r.IsTotal).StateIsRedacted);
+        }
+        finally
+        {
+            await ExecAsync(admin, $"DROP ROLE IF EXISTS {role}", CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task TheBreakdown_ReadsLatestAndPeak_AndKeepsALocalSocketApartFromAHiddenClient()
+    {
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(ConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var first = new DateTime(2031, 6, 10, 12, 0, 0, DateTimeKind.Utc);
+        var second = first.AddMinutes(1);
+        await GroupAsync(store, first, "idle", null, 7, ct);
+        await TotalAsync(store, first, 7, null, ct);
+        await GroupAsync(store, second, "idle", null, 2, ct);
+        await GroupAsync(store, second, "(hidden)", null, 3, ct);
+        await GroupAsync(store, second, "idle", "10.0.0.1", 1, ct);
+        await GroupAsync(store, second, "idle", null, 4, ct, isOther: true);
+        await TotalAsync(store, second, 10, null, ct);
+
+        var totals = await DarlingPgConnectionStatsReader.GetTotalsAsync(store, Server, first.AddHours(-1), second, ct);
+        var clients = await DarlingPgConnectionStatsReader.GetBreakdownAsync(store, Server, first.AddHours(-1), second, "client", 25, ct);
+
+        Assert.Equal((10L, 10L, second), (totals!.LatestTotal, totals.PeakTotal, totals.PeakTimeUtc));
+        Assert.Equal(
+            new[] { ("(others)", 4L, 4L), ("(hidden)", 3L, 3L), ("(local socket)", 2L, 7L), ("10.0.0.1", 1L, 1L) },
+            clients.Select(c => (c.Name, c.Connections, c.PeakConnections)).ToArray());
+        Assert.Null(await DarlingPgConnectionStatsReader.GetCeilingAsync(store, Server, ct));
+    }
+
+    [Fact]
+    public async Task TheTrend_GivesNoRateForAFallenCounterOrAGap()
+    {
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(ConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var start = new DateTime(2031, 6, 10, 12, 0, 0, DateTimeKind.Utc);
+        /* Minute, counter: a rise of 30, a reset, a rise of 12, then a 10 minute gap with a large rise. */
+        foreach (var (minute, counter) in new[] { (0, 1000L), (1, 1030L), (2, 5L), (3, 17L), (13, 900L) })
+        {
+            await GroupAsync(store, start.AddMinutes(minute), "active", null, 2, ct);
+            await TotalAsync(store, start.AddMinutes(minute), 2, counter, ct);
+        }
+
+        var points = await DarlingPgConnectionStatsReader.GetTrendAsync(store, Server, start.AddHours(-1), start.AddHours(1), 1, ct);
+
+        Assert.Equal(new double?[] { null, 30, null, 12, null }, points.Select(p => p.NewSessionsPerMinute).ToArray());
+        Assert.All(points, p => Assert.Equal((2L, 2L), (p.Total, p.Active)));
+    }
+
+    private static Task GroupAsync(
+        NpgsqlDataSource store, DateTime at, string state, string? client, long connections, CancellationToken ct, bool isOther = false) =>
+        InsertAsync(store, at, "false, $5, $3, 'db', 'app_user', 'app', $4, $6, 0, 0, 1, NULL, NULL, NULL, NULL", ct,
+            state, (object?)client ?? DBNull.Value, isOther, connections);
+
+    private static Task TotalAsync(NpgsqlDataSource store, DateTime at, long total, long? sessions, CancellationToken ct) =>
+        InsertAsync(store, at, "true, false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, $3, 1, $4, false", ct,
+            total, (object?)sessions ?? DBNull.Value);
+
+    private static async Task InsertAsync(NpgsqlDataSource store, DateTime at, string payload, CancellationToken ct, params object[] values)
+    {
+        await using var command = store.CreateCommand(
+            "INSERT INTO pg_connection_stats (collection_id, collection_time, server_id, server_name, is_total, is_other, state, database_name, "
+            + "username, application_name, client_addr, connections, new_connections, long_idle_connections, max_state_seconds, "
+            + "total_connections, groups_total, sessions_established, state_is_redacted) "
+            + $"VALUES (1, $1, $2, 'pm12769', {payload})");
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(at, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(Server);
+        foreach (var value in values)
+        {
+            command.Parameters.AddWithValue(value);
+        }
+
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task<List<PgConnectionStatsCollector.Row>> CollectAsync(NpgsqlConnection source, string sql, CancellationToken ct)
+    {
+        var context = new CollectorContext
+        {
+            ServerId = Server,
+            ServerName = "pm12769",
+            CollectionTime = new DateTime(2031, 6, 10, 12, 0, 0, DateTimeKind.Unspecified),
+            Deltas = new CollectorDeltaCalculator(),
+            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql },
+        };
+
+        await using var command = new NpgsqlCommand(sql, source);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        return await PgConnectionStatsCollector.Instance.ReadAsync(reader, context, ct);
+    }
+
+    private static async Task<NpgsqlConnection> OpenAsync(string connectionString, string applicationName, CancellationToken ct)
+    {
+        var builder = new NpgsqlConnectionStringBuilder(connectionString) { ApplicationName = applicationName, Pooling = false };
+        var connection = new NpgsqlConnection(builder.ConnectionString);
+        await connection.OpenAsync(ct);
+        return connection;
+    }
+
+    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+}

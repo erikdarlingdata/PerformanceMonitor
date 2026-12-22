@@ -106,6 +106,8 @@ public sealed class ServerPageTabsTests
         ["get_pg_buffer_usage"] = "pg_buffer_usage",
         ["get_pg_extensions"] = "pg_extension_availability",
         ["get_pg_lock_stats"] = "pg_lock_stats",
+        ["get_pg_connections"] = "pg_connection_stats",
+        ["get_pg_connection_trend"] = "pg_connection_stats",
         ["get_pg_write_stats"] = "pg_write_stats",
         ["get_pg_server_config"] = "pg_server_config",
         ["get_pg_deadlocks"] = "pg_deadlocks",

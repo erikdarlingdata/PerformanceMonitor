@@ -392,6 +392,7 @@ internal static class DarlingTriageEndpoint
             /* #12274: the sessions that hold the connections. */
             ["PostgreSQL Connection Saturation"] = new[]
             {
+                S("Connections", "get_pg_connections", ("hours", "1"), ("limit", "25")),
                 S("Session states", "get_pg_session_states", ("hours", "1"), ("limit", "25")),
             },
             ["PostgreSQL Low Storage"] = new[]

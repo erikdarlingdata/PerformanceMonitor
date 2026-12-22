@@ -113,6 +113,8 @@ public static partial class CustomViewValidation
             ["get_pg_buffer_usage"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_pg_extensions"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("database_name", false), new("as_of", false) },
             ["get_pg_lock_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
+            ["get_pg_connections"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("group_by", false), new("limit", false), new("as_of", false) },
+            ["get_pg_connection_trend"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
             ["get_pg_host_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
             ["get_pg_write_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
             ["get_pg_server_config"] = new ReadPanelParam[] { new("server", false), new("limit", false), new("include_defaults", false) },

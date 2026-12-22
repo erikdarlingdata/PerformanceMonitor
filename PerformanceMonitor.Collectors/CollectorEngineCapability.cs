@@ -145,6 +145,7 @@ public static class CollectorEngineCapability
             ["pg_buffer_usage"] = "the pg_buffercache extension's shared buffer pool contents",
             ["pg_extension_availability"] = "the per-database extension inventory",
             ["pg_lock_stats"] = "the sampled pg_locks activity",
+            ["pg_connection_stats"] = "the sampled client connections in pg_stat_activity",
             ["pg_write_stats"] = "the checkpoint and WAL write counters",
             ["pg_server_config"] = "the server's pg_settings configuration snapshot",
             ["pg_deadlocks"] = "the deadlock reports PostgreSQL writes to its server log",

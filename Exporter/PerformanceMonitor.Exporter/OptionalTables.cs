@@ -532,6 +532,11 @@ public static class OptionalTables
             Grain = ExportGrain.Hourly,
             RollupName = "pg_io_stats_hourly",
         },
+        new("pg_connection_stats", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
+            "Connection counts per state, database, user, application and client; every column is exported, including username and client_addr as pg_session_states does.")
+        {
+            MinDarlingSchemaVersion = 400,
+        },
         new("pg_lock_stats", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
             "Numeric/state only, small. A one-hour read uses the collection_time index."),
         new("pg_log_events", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
