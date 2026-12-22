@@ -40,8 +40,12 @@ internal static class RdsCsvlogCarry
         public static CsvCarry Empty => new(string.Empty, false);
     }
 
-    /// <summary>What one csvlog portion parses to, and the carry for the next portion (#4053 part c1).</summary>
-    internal readonly record struct CsvPortion(List<PgLogEntry> Entries, int RecordsDiscarded, CsvCarry Next);
+    /// <summary>What one csvlog portion parses to, and the carry for the next portion (#4053 part c1). <see cref="Discards"/> counts what
+    /// the portion dropped by cause (#12603), and <see cref="RecordsDiscarded"/> is their total.</summary>
+    internal readonly record struct CsvPortion(List<PgLogEntry> Entries, CsvDiscardCounts Discards, CsvCarry Next)
+    {
+        public int RecordsDiscarded => Discards.Total;
+    }
 
     /// <summary>
     /// One csvlog portion through the parser, with the carry (#4053 part c1). A pure step, so the carry rules are testable without a store.
@@ -71,7 +75,8 @@ internal static class RdsCsvlogCarry
                 ? StepForward(carry.Partial, text)
                 : StepUnknownStart(carry.Partial, text, additionalDataPending);
 
-            return new CsvPortion(parsed.Entries, parsed.RecordsDiscarded + 1, CsvCarry.Empty);
+            return new CsvPortion(
+                parsed.Entries, parsed.Discards with { TruncationNotice = parsed.Discards.TruncationNotice + 1 }, CsvCarry.Empty);
         }
 
         if (carry.StartKnown)
@@ -92,17 +97,17 @@ internal static class RdsCsvlogCarry
         var body = (carriedPartial ?? string.Empty) + (text ?? string.Empty);
         if (body.Length == 0)
         {
-            return new CsvPortion(new List<PgLogEntry>(), 0, CsvCarry.Empty);
+            return new CsvPortion(new List<PgLogEntry>(), default, CsvCarry.Empty);
         }
 
-        var entries = PgServerLogCsvParser.Parse(
+        var entries = PgServerLogCsvParser.ParseCounted(
             body, PgServerLogCsvParser.CsvBodyEdges.StartsOnRecordBoundary, out var discarded, out var consumedLength);
 
         var partial = body[consumedLength..];
 
         if (partial.Length > MaxCarryLength)
         {
-            return new CsvPortion(entries, discarded + 1, CsvCarry.Empty);
+            return new CsvPortion(entries, discarded with { CarryOverBound = 1 }, CsvCarry.Empty);
         }
 
         return new CsvPortion(entries, discarded, new CsvCarry(partial, false));
@@ -117,7 +122,7 @@ internal static class RdsCsvlogCarry
         var body = (carriedPartial ?? string.Empty) + (text ?? string.Empty);
         if (body.Length == 0)
         {
-            return new CsvPortion(new List<PgLogEntry>(), 0, CsvCarry.Empty);
+            return new CsvPortion(new List<PgLogEntry>(), default, CsvCarry.Empty);
         }
 
         var endsInNewline = body.Length > 0 && body[^1] == '\n';
@@ -125,7 +130,7 @@ internal static class RdsCsvlogCarry
             ? PgServerLogCsvParser.CsvBodyEdges.EndsOnRecordBoundary
             : PgServerLogCsvParser.CsvBodyEdges.None;
 
-        var entries = PgServerLogCsvParser.Parse(body, edges, out var discarded, out var consumedLength);
+        var entries = PgServerLogCsvParser.ParseCounted(body, edges, out var discarded, out var consumedLength);
 
         if (!additionalDataPending)
         {
@@ -133,13 +138,13 @@ internal static class RdsCsvlogCarry
                follows the winning hypothesis's last mark, still guessed, still not a known start. */
             if (consumedLength == 0)
             {
-                discarded = 0;
+                discarded = default;
             }
 
             var tail = body[consumedLength..];
             if (tail.Length > MaxCarryLength)
             {
-                return new CsvPortion(entries, discarded + 1, CsvCarry.Empty);
+                return new CsvPortion(entries, discarded with { CarryOverBound = 1 }, CsvCarry.Empty);
             }
 
             return new CsvPortion(entries, discarded, new CsvCarry(tail, false));
@@ -147,13 +152,13 @@ internal static class RdsCsvlogCarry
 
         if (consumedLength == 0)
         {
-            discarded = 0;
+            discarded = default;
         }
 
         var partial = body[consumedLength..];
         if (partial.Length > MaxCarryLength)
         {
-            return new CsvPortion(entries, discarded + 1, CsvCarry.Empty);
+            return new CsvPortion(entries, discarded with { CarryOverBound = 1 }, CsvCarry.Empty);
         }
 
         return new CsvPortion(entries, discarded, new CsvCarry(partial, false));
@@ -256,7 +261,7 @@ internal sealed class RdsCsvlogCarryBook
     /// <param name="currentFileName">The file name <see cref="CarryFor"/> returned for this chunk.</param>
     /// <param name="nextCarry">The carry <see cref="RdsCsvlogCarry.ParseCsvPortion"/> handed back.</param>
     /// <param name="droppedByRotation">The rotation discard <see cref="CarryFor"/> returned for this chunk.</param>
-    /// <returns>The total csvlog records discarded this cycle: the parser's own count plus the rotation discard.</returns>
+    /// <returns>The rotation discard to count with the portion's own discards. The caller counts neither unless this commit runs (#12603).</returns>
     public int Commit(string? carryKey, string? currentFileName, RdsCsvlogCarry.CsvCarry nextCarry, int droppedByRotation)
     {
         if (carryKey is null)

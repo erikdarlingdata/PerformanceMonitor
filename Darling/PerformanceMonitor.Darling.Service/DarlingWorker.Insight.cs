@@ -210,8 +210,8 @@ public sealed partial class DarlingWorker
         var started = Stopwatch.GetTimestamp();
         var result = await RunAnalysisPassAsync(
             runtime.ServerId, runtime.StorageName, server.Config.DisplayName,
-            planFetcher, notificationService, notifyFindings, postPassHook, stoppingToken,
-            AnalysisSeparatelyMonitoredDatabases(runtime), (service, task) => (passService, passTask) = (service, task));
+            planFetcher, notificationService, notifyFindings, postPassHook,
+            AnalysisSeparatelyMonitoredDatabases(runtime), stoppingToken, (service, task) => (passService, passTask) = (service, task));
         var elapsedMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
 
         if (stoppingToken.IsCancellationRequested)
@@ -289,8 +289,8 @@ public sealed partial class DarlingWorker
         AnalysisNotificationService notificationService,
         bool notifyFindings,
         Func<IReadOnlyList<AnalysisFinding>, Task>? postPassHook,
+        IReadOnlyList<string>? separatelyMonitoredDatabases, // no default: a caller that leaves the list out does not compile
         CancellationToken stoppingToken,
-        IReadOnlyList<string>? separatelyMonitoredDatabases = null,
         Action<DarlingAnalysisService, Task>? onPassStarted = null)
     {
         if (!_analysisInFlight.TryAdd(serverId, new AnalysisPassState(DateTime.UtcNow)))
@@ -578,8 +578,8 @@ public sealed partial class DarlingWorker
            not be the one analysis entry point that can page through a mute. */
         var result = await RunAnalysisPassAsync(
             serverId, server.Config.StorageName, server.Config.DisplayName,
-            planFetcher, notificationService, ShouldNotifyAnalysisFindings(config), postPassHook: null, cancellationToken,
-            AnalysisSeparatelyMonitoredDatabases(server.Runtime));
+            planFetcher, notificationService, ShouldNotifyAnalysisFindings(config), postPassHook: null,
+            AnalysisSeparatelyMonitoredDatabases(server.Runtime), cancellationToken);
 
         return result.Status switch
         {

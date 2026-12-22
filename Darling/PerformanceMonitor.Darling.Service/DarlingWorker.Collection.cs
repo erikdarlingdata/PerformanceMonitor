@@ -745,12 +745,9 @@ public sealed partial class DarlingWorker
                disabled in the store while the service was down shows disabled even though it never connects
                (never upserts) this run. */
             await DarlingObservability.SyncServerEnabledStatesAsync(postgres, _logger, stoppingToken);
-            /* Post-seed the store carries darling.json's servers; fall back to the file only if the store
-               read is empty (a partially-seeded store), so the service never starts up monitoring nothing. */
-            if (initialView.EnabledServers.Count > 0)
-            {
-                initialServers = initialView.EnabledServers;
-            }
+            /* #12597: the store's list, even when it is empty, once the first-run import is recorded: removed or disabled servers
+               stay that way. The file is the fallback only for a store whose seed never finished. */
+            initialServers = initialView.StartupServers(config.Servers);
 
             /* #8978: the trigram index options as the store resolves them, so get_store_metrics follows the store before the first pass. */
             ConfigureTrigramIndexTrackers(config);

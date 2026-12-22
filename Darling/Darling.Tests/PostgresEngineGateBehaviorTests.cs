@@ -12,9 +12,6 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
-using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Collectors;
@@ -80,6 +77,7 @@ public sealed class PostgresEngineGateBehaviorTests
     /// <summary>The one collector both snapshot arms leave enabled: SQL-Server-only, so the engine gate is
     /// the ONLY thing that can decide whether it is dispatched.</summary>
     private const string SnapshotCollector = "wait_stats";
+    private const string RdsSnapshotHost = "rds-snapshot-gate-behavior-2579.invalid";
 
     /// <summary>
     /// Derived through the SAME helper the worker uses, so the test cannot drift from the lookup.
@@ -372,6 +370,43 @@ public sealed class PostgresEngineGateBehaviorTests
         }
     }
 
+    /// <summary>
+    /// #2579: the within-engine gate holds on SQL Server too, not on PostgreSQL alone. An RDS target has no
+    /// <c>agent_status</c>, so the snapshot dispatches nothing and logs no SUCCESS for a collector that did not run.
+    /// </summary>
+    [Fact]
+    public async Task SnapshotNow_AgainstAnRdsSqlServerTarget_DispatchesNoCollectorGatedOffRds()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the snapshot_now engine-gate test.");
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var serverId = ServerIdFor(RdsSnapshotHost);
+
+        var bodySucceeded = false;
+        try
+        {
+            var (collectorsRun, _) = await InvokeSnapshotAsync(
+                postgres,
+                NewLoopState(
+                    new MonitoredServer { Name = "rds-snapshot-gate", Host = RdsSnapshotHost },
+                    SnapshotRuntime(RdsSnapshotHost, serverId, CollectorTargetEngine.SqlServer, isAwsRds: true)),
+                serverId,
+                "agent_status");
+
+            Assert.Equal(0, collectorsRun);
+            Assert.Empty(await ReadLoggedCollectorsAsync(postgres, serverId));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, (cleanup, cleanupCt) =>
+                DeleteCollectionLogAsync(cleanup, cleanupCt, serverId));
+        }
+    }
+
     /// <summary>A PostgreSQL runtime whose connection string is the PostgreSQL shape that <c>SqlConnection</c>
     /// cannot parse — the combination that produced the field failure.</summary>
     private static ServerRuntime PostgresRuntime(
@@ -383,64 +418,6 @@ public sealed class PostgresEngineGateBehaviorTests
         StorageName = PgHost,
         ServerId = ServerIdFor(PgHost, "postgres"),
     };
-
-    /// <summary>
-    /// #2579: the within-engine pre-dispatch skip covers EVERY engine, not just PostgreSQL.
-    ///
-    /// <para>It was scoped to PostgreSQL when it landed, deliberately, because dropping it on SQL Server
-    /// changes a shipping SKU's log semantics for the Azure-gated collectors — left as "its own decision".
-    /// This is that decision. What settled it: on an AWS RDS fleet the SQL Server gates are not a handful.
-    /// 84 instances x <c>agent_status</c> and <c>running_jobs</c> x a 5-minute cadence is ~24,000
-    /// <c>collection_log</c> rows a day reporting SUCCESS for collectors that deliberately do not run.</para>
-    ///
-    /// <para>And a gated-off run recorded as SUCCESS is byte-identical to a real one — same status, zero
-    /// rows, no note — so nothing downstream can tell them apart. That is the shape the miss vocabulary
-    /// exists to prevent, and it convincingly read as evidence of working collection: it produced a filed
-    /// issue and an opened PR before the 0ms durations gave it away.</para>
-    ///
-    /// <para>Asserted against the shipped source rather than by running a sweep, because the condition is
-    /// one line inside the dispatch loop and the alternative is standing up a whole worker. The pin is that
-    /// the engine discriminator is GONE from this gate — if it comes back, SQL Server silently resumes
-    /// logging fake successes.</para>
-    /// </summary>
-    [Fact]
-    public void ThePreDispatchGate_AppliesToEveryEngine_NotOnlyPostgres()
-    {
-        var source = RepoFile.ReadRepoFile(Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-
-        /* THREE dispatch loops carry this gate — the scheduled sweep, the on-load loop that runs on every
-           connect and reconnect, and snapshot_now. The first draft of this pin matched only the scheduled
-           sweep's standalone form and would have passed while the other two still logged fake successes on
-           every reconnect and every operator-triggered snapshot; a reviewer caught that. Counting the gates
-           is what makes the pin cover all of them without naming each site's exact spelling. */
-        var gates = Regex.Matches(source, @"!CollectorCatalog\.AppliesTo\(name, (?:server\.Runtime\.Target|runtime\.Target)\)");
-        Assert.True(gates.Count >= 3, $"expected the pre-dispatch AppliesTo gate at all three dispatch loops, found {gates.Count} (#2579)");
-
-        /* And NONE of them may be conditioned on the engine. This is the regression that matters: the gate
-           existing but scoped back to PostgreSQL is exactly the state this change removed, and it reads as
-           correct at a glance. */
-        Assert.DoesNotMatch(
-            new Regex(@"CollectorTargetEngine\.PostgreSql\s*\r?\n?\s*&&\s*!CollectorCatalog\.AppliesTo"),
-            source);
-
-        /* The wrong-DIALECT drop is a separate gate and must survive at every site. */
-        Assert.True(
-            Regex.Matches(source, @"!CollectorCatalog\.EngineMatches\(name, (?:server\.Runtime\.Target|runtime\.Target)\)").Count >= 3,
-            "the wrong-dialect drop is missing from a dispatch loop — that gate is not what #2579 changed");
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln")) && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 
     private static void SetField(DarlingWorker worker, string name, object value) =>
         typeof(DarlingWorker)
@@ -629,7 +606,7 @@ VALUES ($1, $2, $3, $4, 'appdb', 1000, 10, 100, 9000, 0, 0, 0, NULL)");
     /// nothing outside the runner; resolving a <c>.invalid</c> name instead makes the timing a property of
     /// CI's resolver, which is not a thing this test should be measuring.</para>
     /// </summary>
-    private static ServerRuntime SnapshotRuntime(string host, int serverId, CollectorTargetEngine engine) => new()
+    private static ServerRuntime SnapshotRuntime(string host, int serverId, CollectorTargetEngine engine, bool isAwsRds = false) => new()
     {
         Config = new MonitoredServer { Name = host, Host = host },
         ConnectionString = engine == CollectorTargetEngine.PostgreSql
@@ -637,22 +614,22 @@ VALUES ($1, $2, $3, $4, 'appdb', 1000, 10, 100, 9000, 0, 0, 0, NULL)");
             /* SQL auth rather than integrated: the failure under test is the connect, and integrated auth on
                a Linux runner fails for a platform reason instead, which is a different thing to assert on. */
             : "Server=127.0.0.1,1;User ID=x;Password=x;Connect Timeout=1;Encrypt=false",
-        Target = new CollectorTargetInfo { Engine = engine },
+        Target = new CollectorTargetInfo { Engine = engine, IsAwsRds = isAwsRds },
         StorageName = host,
         ServerId = serverId,
     };
 
     /// <summary>
-    /// Every collector disabled except <see cref="SnapshotCollector"/>, as per-server overrides. This is what
+    /// Every collector disabled except the named one, as per-server overrides. This is what
     /// keeps the two arms to a single dispatch decision — and it goes through the shipped
     /// <see cref="StoreConfigProvider.ResolveSchedule"/>, which the loop consults, rather than reaching past
     /// it.
     /// </summary>
-    private static IReadOnlyList<ScheduleOverride> SingleEnabledCollectorOverrides(int serverId) =>
+    private static IReadOnlyList<ScheduleOverride> SingleEnabledCollectorOverrides(int serverId, string collector) =>
         CollectorScheduleDefaults.All.Keys
             .Select(name => new ScheduleOverride(
                 serverId, name, null, null,
-                Enabled: string.Equals(name, SnapshotCollector, StringComparison.OrdinalIgnoreCase)))
+                Enabled: string.Equals(name, collector, StringComparison.OrdinalIgnoreCase)))
             .ToList();
 
     /// <summary>
@@ -662,14 +639,14 @@ VALUES ($1, $2, $3, $4, 'appdb', 1000, 10, 100, 9000, 0, 0, 0, NULL)");
     /// the real path.
     /// </summary>
     private static async Task<(int CollectorsRun, bool Success)> InvokeSnapshotAsync(
-        NpgsqlDataSource postgres, object loopState, int serverId)
+        NpgsqlDataSource postgres, object loopState, int serverId, string collector = SnapshotCollector)
     {
         var worker = (DarlingWorker)System.Runtime.CompilerServices.RuntimeHelpers
             .GetUninitializedObject(typeof(DarlingWorker));
         SetField(worker, "_serversLock", new object());
         SetField(worker, "_logger", NullLogger<DarlingWorker>.Instance);
         SetField(worker, "_postgres", postgres);
-        SetField(worker, "_scheduleOverrides", SingleEnabledCollectorOverrides(serverId));
+        SetField(worker, "_scheduleOverrides", SingleEnabledCollectorOverrides(serverId, collector));
         /* A collector that fails here lands in RunOneAsync's general arm, which records the first failure of each
            kind in this log. An uninitialized worker skips the field initializer, so the log is set here. */
         SetField(worker, "_collectorFaultStacks", new CollectorFaultStackLog());

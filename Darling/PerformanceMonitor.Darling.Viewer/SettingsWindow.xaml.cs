@@ -894,7 +894,7 @@ public partial class SettingsWindow : Window
 
     /// <summary>Seeds the STORE-backed alert + analysis controls from a <see cref="AlertSettingsRow"/> (the
     /// store's authoritative values, or defaults before the store read completes).</summary>
-    private void SeedAlertControlsFrom(AlertSettingsRow r)
+    internal void SeedAlertControlsFrom(AlertSettingsRow r)
     {
         AlertsEnabledCheckBox.IsChecked = r.Enabled;
         /* V20: connection-change notify is store-backed now (the service gates the connect edge on it). */
@@ -971,20 +971,17 @@ public partial class SettingsWindow : Window
         AlertCollectionStaleMinutesBox.Text = r.CollectionStaleMinutes.ToString(CultureInfo.InvariantCulture);
         AlertCollectionFailureThresholdBox.Text = r.CollectionFailureThreshold.ToString(CultureInfo.InvariantCulture);
         AlertStoreJobCadenceWarnPercentBox.Text = r.StoreJobCadenceWarnPercent.ToString(CultureInfo.InvariantCulture);
-        /* #3297: one decimal, matching how the alert itself renders the ratio ("held at 4.5x"), so the box
-           and the alert text agree about what the number looks like. */
-        AlertRetentionHoldWarnRatioBox.Text = r.RetentionHoldWarnRatio.ToString("0.0", CultureInfo.InvariantCulture);
-        AlertRetentionHoldCriticalRatioBox.Text = r.RetentionHoldCriticalRatio.ToString("0.0", CultureInfo.InvariantCulture);
-        /* #3368: one decimal, matching how both cards render the rate beside the count, so the box and the
-           card agree about what the number looks like. */
-        BandDeadlockWarnPerHourBox.Text = r.DeadlockWarnPerHour.ToString("0.0", CultureInfo.InvariantCulture);
-        BandDeadlockCriticalPerHourBox.Text = r.DeadlockCriticalPerHour.ToString("0.0", CultureInfo.InvariantCulture);
-        BandBlockingWarnPerHourBox.Text = r.BlockingWarnPerHour.ToString("0.0", CultureInfo.InvariantCulture);
-        BandBlockingCriticalPerHourBox.Text = r.BlockingCriticalPerHour.ToString("0.0", CultureInfo.InvariantCulture);
-        BandBlockingWarnWaitSecondsBox.Text = r.BlockingWarnWaitSeconds.ToString("0.0", CultureInfo.InvariantCulture);
-        BandBlockingCriticalWaitSecondsBox.Text = r.BlockingCriticalWaitSeconds.ToString("0.0", CultureInfo.InvariantCulture);
-        BandBlockingWarnSnapshotWaitSecondsBox.Text = r.BlockingWarnSnapshotWaitSeconds.ToString("0.0", CultureInfo.InvariantCulture);
-        BandBlockingCriticalSnapshotWaitSecondsBox.Text = r.BlockingCriticalSnapshotWaitSeconds.ToString("0.0", CultureInfo.InvariantCulture);
+        /* #12646: every double box below shows the whole stored value, because Save parses the box back. */
+        AlertRetentionHoldWarnRatioBox.Text = SettingsNumberText.Format(r.RetentionHoldWarnRatio);
+        AlertRetentionHoldCriticalRatioBox.Text = SettingsNumberText.Format(r.RetentionHoldCriticalRatio);
+        BandDeadlockWarnPerHourBox.Text = SettingsNumberText.Format(r.DeadlockWarnPerHour);
+        BandDeadlockCriticalPerHourBox.Text = SettingsNumberText.Format(r.DeadlockCriticalPerHour);
+        BandBlockingWarnPerHourBox.Text = SettingsNumberText.Format(r.BlockingWarnPerHour);
+        BandBlockingCriticalPerHourBox.Text = SettingsNumberText.Format(r.BlockingCriticalPerHour);
+        BandBlockingWarnWaitSecondsBox.Text = SettingsNumberText.Format(r.BlockingWarnWaitSeconds);
+        BandBlockingCriticalWaitSecondsBox.Text = SettingsNumberText.Format(r.BlockingCriticalWaitSeconds);
+        BandBlockingWarnSnapshotWaitSecondsBox.Text = SettingsNumberText.Format(r.BlockingWarnSnapshotWaitSeconds);
+        BandBlockingCriticalSnapshotWaitSecondsBox.Text = SettingsNumberText.Format(r.BlockingCriticalSnapshotWaitSeconds);
         AlertPvsCheckBox.IsChecked = r.PvsEnabled;
         AlertPvsThresholdPercentBox.Text = r.PvsThresholdPercent.ToString(CultureInfo.InvariantCulture);
         AlertPvsFloorGbBox.Text = r.PvsFloorGb.ToString(CultureInfo.InvariantCulture);
@@ -1016,7 +1013,7 @@ public partial class SettingsWindow : Window
         AnalysisEnabledCheckBox.IsChecked = r.AnalysisEnabled;
         AnalysisIntervalBox.Text = r.AnalysisIntervalMinutes.ToString(CultureInfo.InvariantCulture);
         AnalysisNotificationsCheckBox.IsChecked = r.AnalysisNotificationsEnabled;
-        AnalysisNotifySeverityBox.Text = r.AnalysisNotifySeverity.ToString("0.0", CultureInfo.InvariantCulture);
+        AnalysisNotifySeverityBox.Text = SettingsNumberText.Format(r.AnalysisNotifySeverity);
         AnalysisNotifyCooldownBox.Text = r.AnalysisNotifyCooldownMinutes.ToString(CultureInfo.InvariantCulture);
         /* #3712 (V137): the route knob's store half, a tri-state -- the combo's Tag is the stored wire spelling
            ('digest' / 'page') or empty for NULL ("use the service's darling.json value"), which is what every store
@@ -1546,23 +1543,23 @@ public partial class SettingsWindow : Window
         /* #3297: derived for the reason one line up — this button writes the row when the boxes do not
            parse, so a frozen literal here is the value an operator would be handed back. */
         AlertRetentionHoldWarnRatioBox.Text =
-            TimescaleSupport.RetentionHoldWarnRatioDefault.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(TimescaleSupport.RetentionHoldWarnRatioDefault);
         AlertRetentionHoldCriticalRatioBox.Text =
-            TimescaleSupport.RetentionHoldCriticalRatioDefault.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(TimescaleSupport.RetentionHoldCriticalRatioDefault);
         /* #3368: derived for the reason one line up — this button writes the row when the boxes do not
            parse, so a frozen literal here is the value an operator would be handed back. */
         BandDeadlockWarnPerHourBox.Text =
-            ServerHealthThresholds.DeadlockWarnPerHourDefault.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(ServerHealthThresholds.DeadlockWarnPerHourDefault);
         BandDeadlockCriticalPerHourBox.Text =
-            ServerHealthThresholds.DeadlockCriticalPerHourDefault.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(ServerHealthThresholds.DeadlockCriticalPerHourDefault);
         BandBlockingWarnPerHourBox.Text =
-            ServerHealthThresholds.BlockingWarnPerHour.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(ServerHealthThresholds.BlockingWarnPerHour);
         BandBlockingCriticalPerHourBox.Text =
-            ServerHealthThresholds.BlockingCriticalPerHour.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(ServerHealthThresholds.BlockingCriticalPerHour);
         BandBlockingWarnWaitSecondsBox.Text =
-            ServerHealthThresholds.BlockingWarnWaitSeconds.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(ServerHealthThresholds.BlockingWarnWaitSeconds);
         BandBlockingCriticalWaitSecondsBox.Text =
-            ServerHealthThresholds.BlockingCriticalWaitSeconds.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(ServerHealthThresholds.BlockingCriticalWaitSeconds);
         /* #7028: both snapshot tiers default to 0, which is off. */
         BandBlockingWarnSnapshotWaitSecondsBox.Text = "0.0";
         BandBlockingCriticalSnapshotWaitSecondsBox.Text = "0.0";

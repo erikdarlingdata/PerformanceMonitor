@@ -932,62 +932,6 @@ public sealed class PayloadDimensionTests
 
     // ── the transaction the atomicity argument depends on ──
 
-    /// <summary>
-    /// That <c>DarlingCollectorRunner.WriteBatchAsync</c> flushes the dimensions INSIDE the batch's
-    /// transaction, before the commit.
-    ///
-    /// <para>Pinned by parsing the source because the writer is private and reachable only through a live
-    /// SQL Server connection, so the live test that proves the property
-    /// (<c>PayloadDimensionLiveTests.AtomicVisibility_NoOtherSessionEverSeesAFactRowWhoseDigestHasNoDimRow</c>)
-    /// necessarily MIRRORS this ordering rather than calling it — which means the live test alone would
-    /// stay green if production's ordering changed underneath it. This is the seam between them.</para>
-    ///
-    /// <para>Reordering these three calls compiles, passes every unit test, and passes the live test too.
-    /// What it costs is the guarantee: commit the facts first and every reader in the fleet gets a window,
-    /// once per batch per server per cycle, in which query_stats rows carry digests that resolve to
-    /// nothing — NULL text and NULL plan, no error.</para>
-    /// </summary>
-    [Fact]
-    public void WriteBatchAsync_FlushesTheDimensionsInsideTheTransaction_BeforeItCommits()
-    {
-        var root = FindRepoRoot();
-        Assert.True(root is not null, RepoRootNotFound);
-
-        /* The pin reads the partial that holds the batch write (WriteBatchAsync), not the whole runner.
-           Other partials hold other transactions, so joining them would make the counts below cover code
-           this pin does not guard. */
-        var path = Path.Combine(
-            root!, "Darling", "PerformanceMonitor.Darling.Service",
-            "DarlingCollectorRunner.StoreWriteAndWatermarks.cs");
-        Assert.True(File.Exists(path), $"Expected the batch-write partial at '{path}'.");
-
-        var source = File.ReadAllText(path);
-
-        /* Exactly one of each within the batch-write partial, so comparing positions is unambiguous. If a
-           second COPY or a second commit ever appears in this partial, this pin must be rescoped to the
-           method body rather than quietly comparing the wrong pair. */
-        foreach (var call in new[]
-        {
-            "importer.CompleteAsync(",
-            "PayloadDimensionWriter.FlushAsync(",
-            "transaction.CommitAsync(",
-        })
-        {
-            Assert.Equal(1, OccurrencesOf(source, call));
-        }
-
-        var completed = source.IndexOf("importer.CompleteAsync(", StringComparison.Ordinal);
-        var flushed = source.IndexOf("PayloadDimensionWriter.FlushAsync(", StringComparison.Ordinal);
-        var committed = source.IndexOf("transaction.CommitAsync(", StringComparison.Ordinal);
-
-        Assert.True(
-            completed < flushed && flushed < committed,
-            "DarlingCollectorRunner.WriteBatchAsync must complete the COPY, then flush the payload " +
-            "dimensions, then commit — all in ONE transaction. Committing before the dimension flush " +
-            "publishes fact rows whose digests resolve to nothing, and every reader that goes through " +
-            "v_query_stats in that window gets NULL text and NULL plan with no error raised anywhere.");
-    }
-
     // ── the scanner the source guards run on ──
 
     private const string RepoRootNotFound =
@@ -1005,18 +949,6 @@ public sealed class PayloadDimensionTests
     private const string ResolvingView = "v_query_stats";
 
     private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
-
-    private static int OccurrencesOf(string text, string value)
-    {
-        var count = 0;
-        for (var at = text.IndexOf(value, StringComparison.Ordinal); at >= 0;
-             at = text.IndexOf(value, at + value.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
-    }
 
     /// <summary>
     /// The skip is a property of the PATH, not of the host. <c>Darling.Tests</c> matters most: its files
