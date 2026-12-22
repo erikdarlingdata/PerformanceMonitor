@@ -571,6 +571,13 @@ public sealed class DarlingMcpServerAdminToolsSurfaceTests
         Assert.Equal("exact", root.GetProperty("matched_by").GetString());
         Assert.True(root.GetProperty("ever_connected").GetBoolean());
 
+        var row = new DarlingMcpServerAdminTools.ServerEditRow(
+            1, "sql-01", "sql-01", 0, null, false, "sqlserver", "Windows", null, "Mandatory", false, false, 0m, DateTime.UtcNow);
+        using var withRow = JsonDocument.Parse(DarlingMcpServerAdminTools.RemovedAnswer(definitions[0], "exact", row));
+        var undoNote = withRow.RootElement.GetProperty("undo_note").GetString();
+        Assert.Contains("Extended Events session database list", undoNote, StringComparison.Ordinal);
+        Assert.Contains("hypothetical index logins", undoNote, StringComparison.Ordinal);
+
         using var perDatabase = JsonDocument.Parse(DarlingMcpServerAdminTools.RemovedAnswer(definitions[3], "exact"));
         Assert.Equal("sql-01:AppDb:RO", perDatabase.RootElement.GetProperty("server").GetString());
         Assert.Equal("per-database, read-only", perDatabase.RootElement.GetProperty("kind").GetString());

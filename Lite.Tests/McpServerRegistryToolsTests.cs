@@ -72,6 +72,49 @@ public sealed class McpServerRegistryToolsTests : IDisposable
         "[{\"host\":\"sql01\",\"display_name\":\"Primary\",\"auth\":\"sql\",\"username\":\"monitor\",\"password\":\"" + Secret + "\",\"encrypt_mode\":\"Optional\"}]";
 
     [Fact]
+    public async Task RemoveServer_Undo_BringsBackEverySettingAddServersTakes()
+    {
+        var manager = NewManager();
+        var hooks = new Hooks();
+        var service = new ServerConnection
+        {
+            ServerName = "sql05", DisplayName = "Principal", AuthenticationType = AuthenticationTypes.ServicePrincipal,
+            AzureClientId = "client-id", AzureTenantId = "tenant-id", IsEnabled = false, MonthlyCostUsd = 125.5m,
+            QueryStoreReplica = "sql05-replica", ExcludedDatabases = ["scratch", "archive_*"],
+        };
+        manager.AddServer(service, "client-id", Secret);
+        var identity = new ServerConnection
+        {
+            ServerName = "sql06", DisplayName = "Identity", AuthenticationType = AuthenticationTypes.ManagedIdentity, ManagedIdentityClientId = "identity-id",
+        };
+        manager.AddServer(identity);
+
+        foreach (var name in new[] { "Principal", "Identity" })
+        {
+            var removed = Parse(await McpServerRegistryTools.RemoveServerCore(manager, hooks.For(manager), name));
+            Assert.Contains("favorite", removed.GetProperty("undo_note").GetString(), StringComparison.Ordinal);
+            var servers = Parse(removed.GetProperty("undo").GetString()!).GetProperty("servers_json").GetString()!
+                .Replace("\\u003Cpassword\\u003E", Secret, StringComparison.Ordinal).Replace("<password>", Secret, StringComparison.Ordinal);
+
+            var added = await McpServerRegistryTools.AddServersCore(manager, hooks.For(manager), servers, Reachable);
+
+            Assert.Equal("ok", Parse(added).GetProperty("status").GetString());
+            Assert.DoesNotContain("ignored_keys", added, StringComparison.Ordinal);
+        }
+
+        var saved = NewManager().GetAllServers();
+        var principal = saved.Single(s => s.DisplayName == "Principal");
+        Assert.False(principal.IsEnabled);
+        Assert.Equal("tenant-id", principal.AzureTenantId);
+        Assert.Equal(125.5m, principal.MonthlyCostUsd);
+        Assert.Equal("sql05-replica", principal.QueryStoreReplica);
+        Assert.Equal(["scratch", "archive_*"], principal.ExcludedDatabases);
+        var managed = saved.Single(s => s.DisplayName == "Identity");
+        Assert.True(managed.IsEnabled);
+        Assert.Equal("identity-id", managed.ManagedIdentityClientId);
+    }
+
+    [Fact]
     public async Task AddServers_SavesTheServerAndItsLogin_WhereTheWindowsReadThem_AndRefreshesTheList()
     {
         var manager = NewManager();

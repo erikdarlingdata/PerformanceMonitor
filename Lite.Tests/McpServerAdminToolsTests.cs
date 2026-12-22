@@ -95,6 +95,52 @@ public sealed class McpServerAdminToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task Edit_ThatChangesTheId_SaysHistoryAndTagsStayBehind_AndTellsTheWindow()
+    {
+        var manager = Seeded();
+        var changes = 0;
+        var hooks = new McpServerAdminHooks { ServersChanged = () => changes++ };
+        Task<string> Call(string server, string json) => McpServerAdminTools.EditAsync(manager, server, json, new Probe().RunAsync, CancellationToken.None, hooks);
+
+        var rename = Parse(await Call("Billing", "{\"display_name\":\"Invoices\"}"));
+        Assert.Equal("updated", rename["status"]!.GetValue<string>());
+        Assert.Null(rename["note"]);
+        Assert.Equal(1, changes);
+
+        var moved = Parse(await Call("Invoices", "{\"database\":\"Ledger\"}"));
+        Assert.Equal("updated", moved["status"]!.GetValue<string>());
+        Assert.Contains("no history and no tags", moved["note"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal(2, changes);
+    }
+
+    [Fact]
+    public void SetExcluded_TellsTheWindow_OnlyWhenTheListChanged()
+    {
+        var manager = Seeded();
+        var changes = 0;
+        var hooks = new McpServerAdminHooks { ServersChanged = () => changes++ };
+
+        McpServerAdminTools.SetExcluded(manager, "Billing", new[] { "db1" }, hooks);
+        McpServerAdminTools.SetExcluded(manager, "Billing", new[] { "db1" }, hooks);
+
+        Assert.Equal(1, changes);
+    }
+
+    [Fact]
+    public void EntraMfa_SavedUserName_ReachesTheConnectionString_AsTheAccountHint()
+    {
+        var manager = Manager();
+        var server = new ServerConnection { ServerName = "sql03", DisplayName = "Cloud", AuthenticationType = AuthenticationTypes.EntraMFA };
+        manager.AddServer(server, "someone@example.com");
+
+        var built = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(
+            ServerConnection.ResolveConnectionString(server, manager.CredentialService, null));
+
+        Assert.Equal("someone@example.com", built.UserID);
+        Assert.Equal(string.Empty, built.Password);
+    }
+
+    [Fact]
     public async Task Edit_RefusesAndChangesNothing_WhenTwoEntriesShareTheStorageName()
     {
         var manager = SeededRaw(

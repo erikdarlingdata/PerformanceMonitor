@@ -81,8 +81,9 @@ public sealed class McpServerRegistryTools
         "Darling instead saves the entries that pass. If a save fails, the entries before it stay saved, the answer names them (remove_server removes one) and the failed entry changes nothing. " +
         "Each object: host (REQUIRED); display_name (defaults to host); database; auth (\"Windows\" default, \"SQL\", \"ServicePrincipal\" (username is the " +
         "client id, password the secret), \"ManagedIdentity\" or \"EntraDefault\"); username and password (REQUIRED for \"SQL\" and \"ServicePrincipal\"); " +
-        "encrypt_mode (\"Optional\"|\"Mandatory\"|\"Strict\"); trust_server_certificate, read_only_intent, multi_subnet_failover (booleans); engine, " +
-        "only \"sqlserver\" (Lite monitors SQL Server only, so Darling's port, aws_role_arn, aws_external_id and query_store_replica are not read). " +
+        "encrypt_mode (\"Optional\"|\"Mandatory\"|\"Strict\"); trust_server_certificate, read_only_intent, multi_subnet_failover, is_enabled (booleans); " +
+        "excluded_databases (array of names, the whole list); managed_identity_client_id (\"ManagedIdentity\"); azure_tenant_id (\"ServicePrincipal\"); query_store_replica; monthly_cost_usd; " +
+        "engine, only \"sqlserver\" (Lite monitors SQL Server only, so Darling's port, aws_role_arn and aws_external_id are not read). A setting left out takes the default for a new server and keeps the value of a listed one. " +
         "The password travels to this endpoint in the request. Returns {status:\"ok\", requested, added, updated, results:[{server, host, database, " +
         "status:\"added\"|\"updated\"}]}, or {status:\"refused\", message, requested, added, updated} (added and updated count what stayed saved, and are 0 when nothing was). " +
         "An entry key this tool does not read (name for display_name, a misspelt key, or one of Darling's) is dropped and the entry is still processed: a saved row adds " +
@@ -324,7 +325,12 @@ public sealed class McpServerRegistryTools
             previous = previous,
             undo = undoText,
             undo_note = "The undo re-adds the server with a fresh connection test. A SQL or service-principal row needs the real password in place of <password>. " +
-                "Collected history stays in the store and is shown again once the server is added back. Alert and tag state the removal dropped is not brought back."
+                "Collected history stays in the store and is shown again once the server is added back. Alert and tag state the removal dropped is not brought back. " +
+                "Also not brought back: the favorite mark, the description, the utility database, the alert delivery mode, the Extended Events session database list " +
+                "and the view database filter."
+                + (string.IsNullOrEmpty(target.CredentialProfileId)
+                    ? ""
+                    : " This server signs in with a credential profile, which add_servers does not take, so do not replay this undo as it is: add the server again in the Add Server window and choose the profile.")
                 + (target.AuthenticationType is AuthenticationTypes.EntraMFA or AuthenticationTypes.EntraDeviceCode
                     ? " This server signs in with Microsoft Entra MFA or device code, which add_servers does not take, so this undo cannot be replayed: add the server again in the Add Server window."
                     : ""),
@@ -363,6 +369,34 @@ public sealed class McpServerRegistryTools
         row["trust_server_certificate"] = server.TrustServerCertificate;
         row["read_only_intent"] = server.ReadOnlyIntent;
         row["multi_subnet_failover"] = server.MultiSubnetFailover;
+
+        /* #12595: every other setting add_servers takes, so the undo keeps it. None of them is a secret. */
+        row["is_enabled"] = server.IsEnabled;
+        if (server.ExcludedDatabases is { Count: > 0 } excluded)
+        {
+            row["excluded_databases"] = new JsonArray(excluded.Select(n => (JsonNode?)JsonValue.Create(n)).ToArray());
+        }
+
+        if (server.AuthenticationType == AuthenticationTypes.ManagedIdentity && !string.IsNullOrWhiteSpace(server.ManagedIdentityClientId))
+        {
+            row["managed_identity_client_id"] = server.ManagedIdentityClientId;
+        }
+
+        if (server.AuthenticationType == AuthenticationTypes.ServicePrincipal && !string.IsNullOrWhiteSpace(server.AzureTenantId))
+        {
+            row["azure_tenant_id"] = server.AzureTenantId;
+        }
+
+        if (!string.IsNullOrWhiteSpace(server.QueryStoreReplica))
+        {
+            row["query_store_replica"] = server.QueryStoreReplica;
+        }
+
+        if (server.MonthlyCostUsd > 0)
+        {
+            row["monthly_cost_usd"] = server.MonthlyCostUsd;
+        }
+
         return row;
     }
 }

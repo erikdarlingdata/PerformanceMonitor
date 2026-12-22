@@ -716,7 +716,8 @@ public sealed partial class DarlingMcpServerAdminTools
     internal const string RemoveUndoNote =
         "The undo re-adds the definition, but its password is a placeholder (the stored one cannot be read back) and the add probes the connection first, so replace the placeholder before running it. " +
         "A re-add does not bring back this server's tag assignments, query-tag assignments and rules, collector schedule overrides and run times, " +
-        "monthly cost, excluded databases, or an AWS external ID; the server comes back enabled. " +
+        "monthly cost, excluded databases, Extended Events session database list, plan forcing switch, stored server action and hypothetical index logins, " +
+        "or an AWS external ID; the server comes back enabled. " +
         "Collected history and the connected-servers registry row were never deleted and reattach by the server id.";
 
     /// <summary>The removed definition without its password and AWS external ID, in the keys add_servers takes, so it is also the undo's one entry.</summary>
