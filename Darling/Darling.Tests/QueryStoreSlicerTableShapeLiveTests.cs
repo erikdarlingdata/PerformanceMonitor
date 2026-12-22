@@ -192,10 +192,11 @@ public sealed class QueryStoreSlicerTableShapeLiveTests
             /* The hour with no query_id: a bar with no queries and the work of its two rows (4 x 11 + 3 x 21 microseconds, in milliseconds). */
             var noIdHour = Assert.Single(current, l => l.StartsWith("2026-09-20T05:00:00", StringComparison.Ordinal));
             Assert.StartsWith("2026-09-20T05:00:00.0000000|0|0.107|", noIdHour, StringComparison.Ordinal);
-            /* The last bar is the hour before the window's end: the 473 queries with an id (477, less the 4 without one). The hour that starts on the end
+            /* The last bar is the hour before the window's end: 476 queries, the 473 of 477 with an id, plus query ids 2, 3 and 5, which db1 holds as well
+               as their own database. The hour that starts on the end
                is not a bar, with its 464 queries, the one row on the end, the row a microsecond past it, and the 9 rows with no interval start (placed by
                collection time, 3 minutes past the end). */
-            Assert.StartsWith("2026-10-14T23:00:00.0000000|473|", current[^1], StringComparison.Ordinal);
+            Assert.StartsWith("2026-10-14T23:00:00.0000000|476|", current[^1], StringComparison.Ordinal);
 
             var previousTemp = await TempBlocksWrittenAsync(connection, PreviousSlicerTableSql, ct);
             var currentTemp = await TempBlocksWrittenAsync(connection, ViewerDataService.QueryStoreSlicerTableSql, ct);
