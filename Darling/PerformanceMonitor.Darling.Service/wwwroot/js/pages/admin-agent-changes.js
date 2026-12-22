@@ -33,8 +33,7 @@ export const AGENT_CHANGE_COLUMNS = [
 
 const listOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "this page lists agent changes only", "To undo a change or switch agent changes off", adminWritesOff);
 const CAN_DECIDE =
-  "Agent changes, newest first. Undo restores what the setting was before the agent's change, but only if nobody has changed it since; " +
-  "otherwise it says so and leaves the setting alone. Undo works for 365 days. An evicted plan has no undo. The next run compiles a new plan. A killed session has no undo.";
+  "Undo restores the earlier setting unless it has changed since. It works for 365 days. Evicted plans and killed sessions have no undo.";
 
 /** The Kind column's words. The Level 2 kinds read as the journal names them; a plan force on a monitored server (#5632) says so in plain words. */
 export function agentKindText(kind) {
@@ -195,8 +194,8 @@ function switchBar(enabled, canDecide, ctx) {
 }
 
 const SWITCH_ON_WARNING =
-  "With agent changes on, an agent whose route is at Act (Level 2) or Act on servers (Level 3) can change settings and run server actions on " +
-  "every server its route covers, within the route's limits and approval and each server's action switches. Every change is journaled here and can be undone.";
+  "Agents at Act or Act on servers will change settings and run server actions on every server their route covers, " +
+  "within route limits, approval and server switches. Changes are journaled and can be undone where possible.";
 
 /** Turning the switch ON asks first (#7954): what it lets agents do across the fleet. The write goes only from the panel's button. */
 function askSwitch(ctx) {

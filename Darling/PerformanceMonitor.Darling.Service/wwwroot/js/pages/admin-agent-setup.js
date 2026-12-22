@@ -50,27 +50,24 @@ export const slackChannelIdOk = (text) => String(text ?? "").trim() === "" || SL
 
 /** #7656: the bot setup text shown under the Slack bot channel box, one paragraph each, in the order a person does the work. */
 export const SLACK_BOT_SETUP_TEXT = [
-  "The bot posts one Slack thread per investigation request into this channel, as the bot, not through the alert webhook. Leave the box blank and this route opens no threads.",
-  "Requests that opened before you set the channel get no thread. A post not sent within 7 days of its event is never sent.",
-  "Make one Slack app and install it once with every scope it needs, so nobody reinstalls it later. Bot token scopes: chat:write, app_mentions:read, channels:history and groups:history. App-level token scope: connections:write. Save the bot token and the app-level token in the Slack bot tokens form under the routes here, or in the desktop Settings window.",
-  "Invite the bot to the channel. The bot posts only in channels it belongs to; a post to a channel it is not in fails with not_in_channel. A private channel works once the bot is invited.",
-  "Store the channel id, not the channel name. Names change; ids do not. An id starts with C or G and is shown in the channel's details in Slack.",
-  "Use a channel of its own for the bot. During an alert storm the alert webhook posts in bursts of 40 to 86 messages a minute, and request threads are hard to follow next to them. A shared channel still works.",
-  "After the app is reinstalled with new scopes, check every alert webhook still posts.",
-  "The data detail setting decides what the thread shows. Full, the default, posts literals such as names and values into the thread, and every member of the channel can read them.",
-  "One Slack app per store for buttons and mentions: Socket Mode hands each event to one of the app's open connections, so two stores listening on one app acknowledge and lose each other's events, and Slack never retries an acknowledged event. On a shared app, set the app-level token on one store only; the other stores post threads, with no buttons or mentions. A store still acts only on events from channels set on its own routes, and warns when events keep arriving for channels it does not own.",
-  "The app-level token turns the listener on: saved, the service holds two Socket Mode connections and hears presses and mentions in its channels; blank, it does not listen. Generate it on the app's Basic Information page under App-Level Tokens with the connections:write scope, and save it only here or in the desktop Settings window, never through an agent or an MCP call, where it would sit in the agent's transcript. The app manifest and the full setup are in docs/darling/slack-bot.md.",
+  "One Slack thread per investigation request, posted by the bot. Blank means no threads.",
+  "Requests opened before the channel was set get no thread. A post not sent within 7 days is never sent.",
+  "Bot token scopes: chat:write, app_mentions:read, channels:history and groups:history. App-level token scope: connections:write. Save both tokens in the Slack bot tokens form below or in the desktop Settings window.",
+  "Invite the bot to the channel, or posts fail with not_in_channel.",
+  "Give the bot its own channel. Alert bursts bury request threads.",
+  "After reinstalling the app with new scopes, check that alert webhooks still post.",
+  "With data detail Full, the default, everyone in the channel can read literals such as names and values.",
+  "Use one Slack app per store. Two stores listening on one app lose each other's events. On a shared app, set the app-level token on one store only.",
+  "The app-level token turns on buttons and mentions. Save it only here or in the desktop Settings window, never through an agent or MCP, where it stays in the transcript. Setup: docs/darling/slack-bot.md.",
 ];
 
 export const routesListOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "routes are listed only", "To add, edit or delete a route", adminWritesOff);
 export const ROUTES_EDITING_NOTE =
-  "Add, edit and delete a route's agent channel, match, scope and destinations here. A webhook URL or key is sealed when saved and never " +
-  "shown again: a box left blank keeps the saved one, and Remove deletes it. Email recipients are shown and edited as plain text.";
+  "Saved webhook URLs and keys are never shown again. A blank box keeps the saved one. Email recipients show as plain text.";
 
 /** #7949: shown above the scope picker when the server list or the tag list could not be read as the tab painted. */
 export const SCOPES_UNREAD_NOTE =
-  "The list of servers or tags could not be read, so a server or tag may be missing from the scope list. A route or profile that already has " +
-  "a scope keeps it when saved. Reload the tab to read the lists again.";
+  "The server or tag list could not be read, so some scopes may be missing. Saved scopes are kept. Reload the tab.";
 
 /** The webhook destinations a route can carry: the body field, the label, the box key and the name configured_channels uses. */
 export const WEBHOOK_DESTINATIONS = [
@@ -429,8 +426,7 @@ export async function readAgentSetupAccess(session) {
 
 export const profilesListOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "profiles are listed only", "To change one", adminWritesOff);
 export const PROFILES_NOTE =
-  "An environment profile is free text every agent brief carries for its scope: the fleet, one server or one tag. Write the server's role, " +
-  "business hours, owners, read limits and patterns known to be noisy. Saving blank text removes the scope's profile. Every change is journaled.";
+  "Text that agent briefs carry for the fleet, a server or a tag: role, business hours, owners, limits, noisy patterns. Blank removes the profile.";
 
 export const PROFILE_COLUMNS = [
   { key: "scope", label: "Scope" },

@@ -644,9 +644,9 @@ export function buildEditBody(original, values, token, password, externalId) {
   return body;
 }
 
-const QS_REPLICA_NOTE = "Optional. A readable secondary (host or host,port) or an availability group listener to read Query Store from instead of this server. Same login and password; blank = off. Not used on Azure SQL Database. Changing it needs the password again.";
+const QS_REPLICA_NOTE = "Optional: a readable secondary or listener to read Query Store from. Changing it needs the password.";
 
-const UNEXPECTED_ANSWER = "The service gave an answer this page does not understand, so it is not known whether anything was saved. Your entries are kept; check the server list before saving again.";
+const UNEXPECTED_ANSWER = "Unexpected answer from the service, so it may or may not have saved. Your entries are kept. Check the server list before saving again.";
 
 /** What one answer to the edit means, from the HTTP status, the parsed body and (for status 0) the transport's own
     message: { kind, close, reread, banner?, notice?, current? }. `close` drops the form, `reread` reads the list again,
@@ -677,7 +677,7 @@ export function interpretEdit(status, body, message, expired) {
     const replica = typeof b.query_store_replica_test === "string" && b.query_store_replica_test ? " " + b.query_store_replica_test : "";
     return { kind: "updated", close: true, reread: true, notice: (name ? 'Saved "' + name + '".' : "Saved.") + note + tested + replica };
   }
-  if (status === 200 && word === "unchanged") return { kind: "unchanged", close: true, reread: false, notice: "No change was needed; nothing was written." };
+  if (status === 200 && word === "unchanged") return { kind: "unchanged", close: true, reread: false, notice: "No change was needed." };
   return { kind: "failed", close: false, reread: false, banner: sentence };
 }
 
@@ -808,9 +808,9 @@ function failure(res, emptyPrefix) {
 
 /* The Servers tab's note, by what the session probe said (#5240). A probe that failed is not the same as a read-only
    seat: reloading fixes the first and never the second, so each gets its own words. */
-const NOTE_READ_ONLY = "Every configured server, enabled or disabled. This sign-in is read-only. Add, edit and remove stay in the desktop Manage Servers window.";
-const NOTE_EDITING = "Every configured server, enabled or disabled. Edit changes a server in place. Add, remove, enable or disable, and excluded databases stay in the desktop Manage Servers window.";
-const NOTE_PROBE_FAILED = "Every configured server, enabled or disabled. Could not check whether this sign-in can make changes. Reload the page to try again.";
+const NOTE_READ_ONLY = "This sign-in is read-only. Add, edit and remove servers in the desktop Manage Servers window.";
+const NOTE_EDITING = "Add, remove, enable or disable, and excluded databases are in the desktop Manage Servers window.";
+const NOTE_PROBE_FAILED = "Could not check whether this sign-in can make changes. Reload the page.";
 
 function serversNote(session) {
   if (session.probe_failed === true) return NOTE_PROBE_FAILED;
@@ -927,19 +927,22 @@ async function buildServers(body, generation) {
 /* The desktop dialog's sentences (Darling.Viewer AddServerDialog.xaml and .xaml.cs), with the dashes and arrows of
    the originals written out as plain punctuation. */
 const ENGINE_TEXT = { sqlserver: "SQL Server", postgres: "PostgreSQL" };
-const ENGINE_LOCKED = "The engine is part of what this server is: its collected history is keyed to it, so an edit cannot change it. To move a host between engines, add it as a new server and remove this one.";
-const POSTGRES_NOTE = "PostgreSQL targets connect with username and password authentication. The Database box below is optional: blank connects to the maintenance database ('postgres'), which the cluster-wide collectors read from. Encryption maps to sslmode: Optional is prefer, and Mandatory or Strict is verify-full, or require when 'Trust server certificate' is checked (typically needed for Aurora).";
-const MANAGED_IDENTITY_NOTE = "Managed Identity only works when the Darling service runs on an Azure VM / resource that has a managed identity assigned.";
+const ENGINE_LOCKED = "The engine cannot be changed. Add it as a new server and remove this one.";
+const POSTGRES_NOTE = "PostgreSQL targets use username and password. A blank Database connects to 'postgres'.";
+const POSTGRES_ENCRYPTION_TIP = "The maintenance database is read by the cluster-wide collectors. Encryption maps to sslmode: Optional is prefer. Mandatory or Strict is verify-full, or require when 'Trust server certificate' is checked, typically needed for Aurora.";
+/* The info mark that holds the longer text, reachable by keyboard. */
+const infoTip = (text) => el("span", { class: "info-tip", tabindex: "0", role: "img", title: text, "aria-label": text, text: " \u24d8" });
+const MANAGED_IDENTITY_NOTE = "Needs the Darling service on an Azure resource with a managed identity.";
 const AUTH_LABELS = {
   Windows: "Windows Authentication",
   SQL: "SQL Server Authentication",
   ServicePrincipal: "Azure Service Principal",
   ManagedIdentity: "Azure Managed Identity",
 };
-const USERNAME_LABELS = { SQL: "Username", ServicePrincipal: "Client (Application) ID", ManagedIdentity: "User-Assigned Identity Client ID (optional)" };
+const USERNAME_LABELS = { SQL: "Username", ServicePrincipal: "Client (Application) ID", ManagedIdentity: "User-Assigned Identity Client ID, optional" };
 const PASSWORD_LABELS = { SQL: "Password", ServicePrincipal: "Client Secret" };
-const PASSWORD_REQUIRED = "(required for this change)";
-const PASSWORD_KEPT = "(leave blank to keep the stored one)";
+const PASSWORD_REQUIRED = "required for this change";
+const PASSWORD_KEPT = "blank keeps the stored one";
 
 /* The username and password boxes hold the SERVER's login, not this site's. autocomplete="new-password" (and "off" for the
    username) stops a browser filling in the saved sign-in, and these data attributes ask the common password managers (1Password,
@@ -1025,7 +1028,7 @@ function formNode(f) {
   const secretRow = el("label", { class: "tag-field", "data-row": "password" }, [secretCaption, secret]);
   /* #5452: the AWS external ID box, write-only like the password: read once when Save is pressed, never copied into f.values. */
   const externalIdInput = el("input", { type: "password", class: "tag-input", "data-field": "aws_external_id", autocomplete: "new-password", ...KEEP_FROM_PASSWORD_MANAGERS });
-  const externalIdCaption = el("span", { class: "mute-label", text: "AWS external ID (write-only):" });
+  const externalIdCaption = el("span", { class: "mute-label", text: "AWS external ID, write-only" });
   const externalIdRow = el("label", { class: "tag-field", "data-row": "aws_external_id" }, [externalIdCaption, externalIdInput]);
   f.heading = heading;
   f.passwordInput = secret;
@@ -1048,19 +1051,19 @@ function formNode(f) {
     setShown(username.row, auth !== "Windows");
     setShown(managedNote, auth === "ManagedIdentity");
     setShown(secretRow, auth === "SQL" || auth === "ServicePrincipal");
-    externalIdCaption.textContent = "AWS external ID (write-only): " + (f.original.aws_external_id_set ? "one is stored; leave blank to keep it." : "none is stored.");
-    secretCaption.textContent = (PASSWORD_LABELS[auth] || PASSWORD_LABELS.SQL) + " " + (passwordRequired(f.original, f.values) ? PASSWORD_REQUIRED : PASSWORD_KEPT);
+    externalIdCaption.textContent = "AWS external ID, write-only: " + (f.original.aws_external_id_set ? "blank keeps the stored one" : "none is stored");
+    secretCaption.textContent = (PASSWORD_LABELS[auth] || PASSWORD_LABELS.SQL) + ", " + (passwordRequired(f.original, f.values) ? PASSWORD_REQUIRED : PASSWORD_KEPT);
   };
   const rows = [
     el("div", { class: "tag-field", "data-row": "engine" }, [
       el("span", { class: "mute-label", text: "Database Engine" }),
       el("div", { "data-field": "engine", text: ENGINE_TEXT[f.original.engine] }),
-      el("div", { class: "muted", text: ENGINE_LOCKED }),
+      el("div", { class: "muted", text: ENGINE_LOCKED }, [infoTip("The collected history is keyed to the engine.")]),
     ]),
     host.row,
     name.row,
   ];
-  if (postgres) rows.push(port.row, el("div", { class: "muted", text: "blank = 5432, the default" }), el("div", { class: "muted", text: POSTGRES_NOTE }));
+  if (postgres) rows.push(port.row, el("div", { class: "muted", text: "blank = 5432, the default" }), el("div", { class: "muted", text: POSTGRES_NOTE }, [infoTip(POSTGRES_ENCRYPTION_TIP)]));
   else rows.push(authRows(f));
   rows.push(
     username.row,
@@ -1068,15 +1071,15 @@ function formNode(f) {
     secretRow,
     el("h4", { class: "section-title", text: "Connection Options" }),
     encryptRow(f),
-    checkRow(f, "trust_server_certificate", "Trust server certificate (skip certificate validation)"),
+    checkRow(f, "trust_server_certificate", "Trust server certificate, skips validation"),
     textRow(f, "database", "Database:").row,
   );
   if (!postgres) {
     rows.push(
-      checkRow(f, "read_only_intent", "Read-only intent (for AG listeners and readable replicas)"),
-      checkRow(f, "multi_subnet_failover", "Multi-subnet failover (for AG listeners and FCIs)"),
+      checkRow(f, "read_only_intent", "Read-only intent, for AG listeners and readable replicas"),
+      checkRow(f, "multi_subnet_failover", "Multi-subnet failover, for AG listeners and FCIs"),
       textRow(f, "query_store_replica", "QS replica:", { autocomplete: "off", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
-      el("div", { class: "muted", text: QS_REPLICA_NOTE }),
+      el("div", { class: "muted", text: QS_REPLICA_NOTE }, [infoTip("A host or host,port. Same login and password. Blank is off. Not used on Azure SQL Database.")]),
     );
   }
   rows.push(
@@ -1084,13 +1087,13 @@ function formNode(f) {
   );
   if (postgres) {
     rows.push(
-      el("h4", { class: "section-title", text: "Amazon RDS or Aurora (optional)" }),
+      el("h4", { class: "section-title", text: "Amazon RDS or Aurora, optional" }),
       textRow(f, "aws_role_arn", "AWS role ARN: blank keeps the stored role", { autocomplete: "off", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
       checkRow(f, "aws_remove_role", "Remove AWS role"),
       externalIdRow,
       checkRow(f, "aws_clear_external_id", "Clear external ID"),
       /* #12299: the box buildEditBody already reads. A cleared box over a stored id sends null. */
-      el("h4", { class: "section-title", text: "Azure Database for PostgreSQL (optional)" }),
+      el("h4", { class: "section-title", text: "Azure Database for PostgreSQL, optional" }),
       textRow(f, "azure_resource_id", "Azure resource id: blank removes the stored id", { autocomplete: "off", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
     );
   }
@@ -1297,9 +1300,7 @@ async function submitEdit() {
   if (out.reread || (late && out.kind === "unchanged")) await reloadServers();
 }
 
-const ROUTES_NOTE =
-  "Destinations (webhook URLs, keys) are never reported by the service; only the names of the channels a " +
-  "route sets are shown. Testing a destination stays in the desktop Settings window.";
+const ROUTES_NOTE = "Webhook URLs and keys are not shown. Test destinations in the desktop Settings window.";
 
 /* #5998: the signing status of the generic webhook, in sentences. GET /api/webhook-signing answers presence and dates only (never a
    key): whether a key is set, whether a rotation is in its window and when it ends, and when the last rotation began. The store
@@ -1310,7 +1311,7 @@ export function signingStatusLines(data) {
     if (d && d.open_failed === true) return label + ": the signing key could not be opened, so posts to this destination are not sent. Generate a new key in the desktop Settings window, or remove it.";
     if (!d || d.key_set !== true) return label + ": no signing key. Posts are not signed.";
     let t = label + ": signing key set. Posts are signed.";
-    if (d.rotating === true && d.rotation_ends_utc) t += " A rotation is in its window: both keys sign until " + d.rotation_ends_utc + ".";
+    if (d.rotating === true && d.rotation_ends_utc) t += " Both keys sign until " + d.rotation_ends_utc + ".";
     else if (d.last_rotated_utc) t += " The last rotation began " + d.last_rotated_utc + ".";
     return t;
   };
@@ -1388,8 +1389,8 @@ const buildProfilesTab = (body, generation) => buildProfiles(body, generation, {
 });
 
 const SETTINGS_NOTE =
-  "Read only, except the Database Protection overdue ages and the Daily Health Report, which a signed-in admin can change here. When changes from the web are turned off, this page is read only. Delivery credentials (SMTP, webhooks) are not shown on this page. The data-collection flags " +
-  "(plan capture and similar) are not carried by it either; they stay in the desktop Settings window.";
+  "Only the Database Protection overdue ages and the Daily Health Report can be changed here. " +
+  "Delivery credentials and data-collection flags are set in the desktop Settings window.";
 
 /** #7410: a store with no saved alert settings yet says so in one plain sentence; the tool's text (it talks of rows and the store)
     stays behind "More detail". Null for any other reply. */
@@ -1447,10 +1448,8 @@ export const FEEDBACK_CORRECTIONS = [
 ];
 
 export const FEEDBACK_NOTE =
-  "Say whether each report was right, partly right or wrong, and what the agent missed. The counts show how often each alert " +
-  "family's investigations end as a false positive once your corrections are applied. A request's settled verdict is the corrected " +
-  "verdict of the newest feedback that gave one, so a later feedback that gives no corrected verdict does not displace an earlier " +
-  "one that did. A second feedback from the same person replaces their first. Reports are listed newest first.";
+  "Mark each report right, partly right or wrong. A second mark from the same person replaces the first. " +
+  "The newest corrected verdict counts. Newest reports first.";
 
 /* Shown instead of the form when the store says this dashboard's login may not record (can_record false). */
 export const feedbackListOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "this page is list-only", "To record feedback", adminWritesOff);
@@ -1610,10 +1609,8 @@ async function buildFeedback(body, generation) {
    GET /api/investigation-practice-scores. The score is advisory and turns no route on or off. A seat that can make changes also
    gets the Start form (#6265). */
 const PRACTICE_NOTE =
-  "A practice request replays a case somebody gave feedback on, without its answers, and scores the agent's report against that " +
-  "feedback. A corrected verdict is the answer; otherwise right makes the report's verdict the answer, partly counts half, and wrong " +
-  "with no correction has no answer. Scores are advisory and turn no route on or off. A sign-in that can make changes can start a practice " +
-  "request here for a judged case, as the desktop Viewer can.";
+  "A practice request replays a judged case without its answers and scores the report against the feedback. " +
+  "Scores are advisory.";
 
 /* #6265: start a practice request for one judged case (a reported request somebody gave feedback on, from the Report Feedback list).
    The service refuses what the Viewer refuses: an unknown case, a practice request, no report, no feedback, or a case whose practice
@@ -1651,7 +1648,7 @@ function practiceStartForm(cases) {
   });
   return el("section", { class: "feedback-card", "data-practice-start": "1" }, [
     el("h4", { text: "Start a practice request" }),
-    el("p", { class: "mute-label", text: "Replays a judged case without its answers. An agent on the case's route can claim it, and its report is scored against the feedback." }),
+    el("p", { class: "mute-label", text: "An agent on the case's route can claim it." }),
     cases.length ? el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Judged case" }), select]) : emptyStrip("No report has feedback in the last week, so there is no case to replay."),
     cases.length ? start : null,
     status,
@@ -1726,13 +1723,11 @@ export const NOTE_COLUMNS = [
 ];
 
 const NOTES_NOTE_EDITING =
-  "Notes an agent proposed that nobody has decided. An approved note goes into the briefs for its server; a rejected note " +
-  "is kept, marked rejected, and never goes into a brief. The text cannot be edited here.";
-const NOTES_NOTE_LISTED = "Notes an agent proposed that nobody has decided.";
-const NOTES_NOTE_READ_ONLY = "Notes an agent proposed that nobody has decided. This sign-in is read-only, so it cannot approve or reject them.";
-const NOTES_NOTE_UNCONFIRMED = "Notes an agent proposed that nobody has decided. Could not check whether this sign-in can approve or reject them. Reload the page to try again.";
-const NOTES_NOTE_EXPIRY =
-  " A note stops reaching briefs when it expires (the Expires column), and an expired note is not listed.";
+  "Proposed notes awaiting a decision. Approved notes go into agent briefs. Rejected notes never do.";
+const NOTES_NOTE_LISTED = "Proposed notes awaiting a decision.";
+const NOTES_NOTE_READ_ONLY = "Proposed notes awaiting a decision. This sign-in is read-only.";
+const NOTES_NOTE_UNCONFIRMED = "Proposed notes awaiting a decision. Could not check whether this sign-in can decide them. Reload the page.";
+const NOTES_NOTE_EXPIRY = " Expired notes are not listed.";
 const NOTE_NOT_PENDING = "That note is not pending: it was already decided, or it is gone.";
 const NOTE_PAST = { approve: "approved", reject: "rejected" };
 
@@ -1897,7 +1892,7 @@ function noteWriteForm(servers) {
   });
   return el("section", { class: "feedback-card", "data-note-write": "1" }, [
     el("h4", { text: "Write a note" }),
-    el("p", { class: "mute-label", text: "Tell agents something about a server or the fleet. It is approved as written and goes into their briefs until it expires." }),
+    el("p", { class: "mute-label", text: "Approved as written. It goes into agent briefs until it expires." }),
     field("About", server),
     field("Metric", metric),
     field("Note (" + NOTE_MAX_LENGTH + " characters at most)", text),
@@ -1961,12 +1956,12 @@ export const OVERRIDE_COLUMNS = [
 ];
 
 const OVERRIDES_NOTE_EDITING =
-  "This list shows each threshold that differs from the global value, for one server, one database or a server tag (every server under the tag and the tags below it). " +
-  "A database override wins over a server override, then the deepest tag the server is under, then the global value. A change applies within the alert engine's reload interval. To silence an alert, mute it.";
+  "Thresholds that differ from the global value. Database beats server, server beats tag, deepest tag first. " +
+  "To silence an alert, mute it.";
 const overridesNoteReadOnly = (managed, adminWritesOff) =>
-  "This list shows each threshold that differs from the global value, for one server, one database or a server tag. " +
+  "Thresholds that differ from the global value. " +
   adminListOnlyNote(managed, "this page lists them only", "To change an override", adminWritesOff);
-const OVERRIDES_NOTE_UNCONFIRMED = "This list shows each threshold that differs from the global value, for one server, one database or a server tag. Could not check whether this sign-in can change them. Reload the page to try again.";
+const OVERRIDES_NOTE_UNCONFIRMED = "Thresholds that differ from the global value. Could not check whether this sign-in can change them. Reload the page.";
 
 /** The rows of the overrides grid from the list read's body. `database` and `server_id` stay on the row for Edit and Remove. */
 export function overrideRows(data) {

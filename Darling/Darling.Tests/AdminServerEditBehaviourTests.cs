@@ -447,7 +447,7 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal(lead, results[2].GetProperty("notice").GetString());
     }
 
-    private const string UnexpectedAnswer = "The service gave an answer this page does not understand, so it is not known whether anything was saved. Your entries are kept; check the server list before saving again.";
+    private const string UnexpectedAnswer = "Unexpected answer from the service, so it may or may not have saved. Your entries are kept. Check the server list before saving again.";
 
     [Fact]
     public void OnlyTheTransportsExpiredFlag_OrA401_ClosesTheFormAsAnExpiredSession()
@@ -522,7 +522,7 @@ public sealed class AdminServerEditBehaviourTests
             """{"status":"updated","display_name":"Orders","tested":false,"note":"Done.","message":"connection_failed"}""", null,
             """{"kind":"updated","close":true,"reread":true,"notice":"Saved \"Orders\". Done."}"""),
         ("an unchanged edit closes the form and writes nothing", 200, """{"status":"unchanged","message":"Nothing to change."}""", null,
-            """{"kind":"unchanged","close":true,"reread":false,"notice":"No change was needed; nothing was written."}"""),
+            """{"kind":"unchanged","close":true,"reread":false,"notice":"No change was needed."}"""),
     ];
 
     [Theory]
@@ -781,7 +781,6 @@ public sealed class AdminServerEditBehaviourTests
 
     // ------------------------------------------------------------------ the page: Edit column, notes, opening and closing the form
 
-    private const string NoteStart = "Every configured server, enabled or disabled. ";
 
     private static string[] Strings(JsonElement array) => array.EnumerateArray().Select(e => e.GetString()!).ToArray();
 
@@ -796,7 +795,7 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal(0, page.GetProperty("editButtons").GetInt32());
         // The session probe and the list are the only requests: no by-id read and no PATCH.
         Assert.Equal(new[] { "GET /api/session", "GET /api/admin/servers" }, Strings(page.GetProperty("requests")));
-        Assert.Equal("3 servers. " + NoteStart + "This sign-in is read-only. Add, edit and remove stay in the desktop Manage Servers window.", Assert.Single(Strings(page.GetProperty("notice"))));
+        Assert.Equal("3 servers. This sign-in is read-only. Add, edit and remove servers in the desktop Manage Servers window.", Assert.Single(Strings(page.GetProperty("notice"))));
         Assert.False(page.GetProperty("form").GetBoolean());
     }
 
@@ -810,7 +809,7 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal(0, page.GetProperty("editHeaders").GetInt32());
         Assert.Equal(0, page.GetProperty("editButtons").GetInt32());
         Assert.Equal(
-            "3 servers. " + NoteStart + "Could not check whether this sign-in can make changes. Reload the page to try again.",
+            "3 servers. Could not check whether this sign-in can make changes. Reload the page.",
             Assert.Single(Strings(page.GetProperty("notice"))));
         Assert.DoesNotContain("read-only", Assert.Single(Strings(page.GetProperty("notice"))), StringComparison.Ordinal);
     }
@@ -826,7 +825,7 @@ public sealed class AdminServerEditBehaviourTests
         // Echo is listed without a server_id, so it has no button.
         Assert.Equal(new[] { "Alpha", "Bravo", "Echo" }, Strings(page.GetProperty("rows")));
         Assert.Equal(
-            "3 servers. " + NoteStart + "Edit changes a server in place. Add, remove, enable or disable, and excluded databases stay in the desktop Manage Servers window.",
+            "3 servers. Add, remove, enable or disable, and excluded databases are in the desktop Manage Servers window.",
             Assert.Single(Strings(page.GetProperty("notice"))));
     }
 
@@ -891,7 +890,7 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal("pgmon", form.GetProperty("values").GetProperty("username").GetString());
         var notes = Strings(form.GetProperty("muted"));
         Assert.Contains("blank = 5432, the default", notes);
-        Assert.Contains(notes, n => n.StartsWith("PostgreSQL targets connect with username and password authentication.", StringComparison.Ordinal));
+        Assert.Contains(notes, n => n.StartsWith("PostgreSQL targets use username and password.", StringComparison.Ordinal));
         Assert.DoesNotContain(notes, n => n.Contains('—') || n.Contains('→'));
     }
 
@@ -1010,17 +1009,17 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal("Username", sql.GetProperty("username").GetProperty("label").GetString());
         Assert.Equal("sa-new", sql.GetProperty("usernameValue").GetString());
         Assert.False(Hidden(sql.GetProperty("password")));
-        Assert.Equal("Password (required for this change)", sql.GetProperty("password").GetProperty("label").GetString());
+        Assert.Equal("Password, required for this change", sql.GetProperty("password").GetProperty("label").GetString());
 
         // The username typed under SQL does not become a client id: each mode has its own box contents.
         var principal = Step("serviceprincipal");
         Assert.Equal("Client (Application) ID", principal.GetProperty("username").GetProperty("label").GetString());
         Assert.Equal("", principal.GetProperty("usernameValue").GetString());
-        Assert.Equal("Client Secret (required for this change)", principal.GetProperty("password").GetProperty("label").GetString());
+        Assert.Equal("Client Secret, required for this change", principal.GetProperty("password").GetProperty("label").GetString());
         Assert.Equal("sa-new", Step("sql again").GetProperty("usernameValue").GetString());
 
         var managed = Step("managed identity");
-        Assert.Equal("User-Assigned Identity Client ID (optional)", managed.GetProperty("username").GetProperty("label").GetString());
+        Assert.Equal("User-Assigned Identity Client ID, optional", managed.GetProperty("username").GetProperty("label").GetString());
         Assert.False(Hidden(managed.GetProperty("username")));
         Assert.True(Hidden(managed.GetProperty("password")));
         Assert.False(Hidden(managed.GetProperty("note")));
@@ -1032,7 +1031,7 @@ public sealed class AdminServerEditBehaviourTests
 
         // A SQL login's password is asked for again only once its host changes, and not once the host is put back.
         Assert.Equal(
-            new[] { "Password (leave blank to keep the stored one)", "Password (required for this change)", "Password (leave blank to keep the stored one)" },
+            new[] { "Password, blank keeps the stored one", "Password, required for this change", "Password, blank keeps the stored one" },
             Strings(page.GetProperty("suffixes")));
     }
 
@@ -1271,7 +1270,7 @@ public sealed class AdminServerEditBehaviourTests
     {
         var after = Run("save:unchanged").GetProperty("after");
 
-        Assert.Equal("No change was needed; nothing was written.", Notice(after));
+        Assert.Equal("No change was needed.", Notice(after));
         Assert.Equal(0, after.GetProperty("forms").GetInt32());
         Assert.Equal(1, after.GetProperty("listReads").GetInt32());
     }
@@ -1737,7 +1736,7 @@ public sealed class AdminServerEditBehaviourTests
         var page = Flow(kind, edits, password);
         var after = page.GetProperty("after");
 
-        Assert.EndsWith(required ? "(required for this change)" : "(leave blank to keep the stored one)", page.GetProperty("label").GetString(), StringComparison.Ordinal);
+        Assert.EndsWith(required ? "required for this change" : "blank keeps the stored one", page.GetProperty("label").GetString(), StringComparison.Ordinal);
         if (sentence is null)
         {
             var body = Assert.Single(Patches(after)).GetProperty("body");

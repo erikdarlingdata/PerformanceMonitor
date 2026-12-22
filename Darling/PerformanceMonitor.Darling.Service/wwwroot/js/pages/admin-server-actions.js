@@ -44,12 +44,10 @@ const ENGINE_CANNOT_RUN =
 
 const listOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "this page lists the switches only", "To turn one on or off", adminWritesOff);
 const NOT_SIGNED_IN =
-  "Sign in to the dashboard as an admin to turn a switch on or off; this page lists the switches only. A dashboard with no sign-in configured " +
-  "never changes them. Or use the Viewer app.";
+  "Sign in as a dashboard admin, or use the Viewer app, to change a switch.";
 const CAN_DECIDE =
-  "Each server's agent action switches. Every switch is off until a person turns it on. A switch that is on lets agents change that server, " +
-  "and it also needs the remediation login and its grants (see the Darling README). Every agent change is journaled and can be undone where that is possible. " +
-  "Turning a switch on or off is recorded with your name.";
+  "A switch lets agents change that server, and is off until a person turns it on. It also needs the remediation login and grants, " +
+  "see the Darling README. Changes are journaled and recorded with your name.";
 
 /** An action in plain words. */
 export function serverActionLabel(action) {
