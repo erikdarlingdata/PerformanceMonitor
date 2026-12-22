@@ -16,12 +16,12 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>One referenced id's probe verdict: does the store resolve it, and is the stored hash stale.</summary>
 /// <param name="Id">plan_id for the plan probe, query_id for the text probe.</param>
-/// <param name="Resolved">A store row exists, including the plan side's NULL-digest content-less markers, which must read as known
-/// or they ride every cycle's fetch list forever.</param>
-/// <param name="HashStale">The stored hash and the batch's live hash both exist and DIFFER (an in-place plan rewrite or a post-reset
-/// text renumbering). Stale ids refetch even though they resolve.</param>
-/// <param name="StampedAtUtc">The <c>last_seen</c> the touch's table holds for the row after the touch: the batch time when the touch
-/// fired, the stored stamp when the guard left the row alone. Null for an id the store does not hold.</param>
+/// <param name="Resolved">A store row exists, including the plan side's NULL-digest markers, which must read as known or they are
+/// refetched every cycle.</param>
+/// <param name="HashStale">Stored and live hash both exist and DIFFER (in-place plan rewrite or post-reset text renumbering). Stale
+/// ids refetch even though they resolve.</param>
+/// <param name="StampedAtUtc">The row's <c>last_seen</c> after the touch (the stored stamp when the guard left it). Null if not
+/// held.</param>
 public readonly record struct FetchProbeVerdict(long Id, bool Resolved, bool HashStale, DateTime? StampedAtUtc = null)
 {
     /// <summary>
@@ -34,12 +34,8 @@ public readonly record struct FetchProbeVerdict(long Id, bool Resolved, bool Has
 }
 
 /// <summary>
-/// Executes the two touch-and-probes for one database's cycle (#2312): the liveness refresh the dimension GC depends on and the
-/// missing-set answer the activity-driven fetch runs on, one round trip each. What comes back is the fetch list,
-/// <c>!Resolved || HashStale</c>, since the store IS the watermark.
-///
-/// <para>The plan side is one statement. The text side is three, sent as one batch
-/// (<see cref="TouchAndProbeTextsAsync"/>).</para>
+/// Executes the touch-and-probes for one database's cycle (#2312): the liveness refresh the dimension GC depends on and the fetch
+/// list, <c>!Resolved || HashStale</c>, since the store IS the watermark.
 /// </summary>
 public static class QueryStoreFetchProbe
 {
@@ -54,11 +50,9 @@ public static class QueryStoreFetchProbe
         => ExecuteAsync(connection, QueryStorePlanMap.TouchAndProbeSql, serverId, databaseName, references, collectionTimeUtc, commandTimeoutSeconds, cancellationToken);
 
     /// <summary>
-    /// The text side's touch and probe (#9043): <see cref="QueryStoreTextStore.RefreshTextRowSql"/>, then
-    /// <see cref="QueryStoreTextStore.TouchSeenSql"/>, then <see cref="QueryStoreTextStore.ProbeSql"/>, whose rows are the verdicts.
-    ///
-    /// <para>One <see cref="NpgsqlBatch"/> runs as one transaction in this order, text rows first and seen rows second, the lock order
-    /// every writer of these two tables keeps. A caller already inside a transaction keeps it.</para>
+    /// The text side's touch and probe (#9043): refresh, touch seen, then probe, whose rows are the verdicts. One
+    /// <see cref="NpgsqlBatch"/> is one transaction writing text rows before seen rows, the lock order every writer of these two tables
+    /// keeps. A caller already inside a transaction keeps it.
     /// </summary>
     public static Task<List<FetchProbeVerdict>> TouchAndProbeTextsAsync(
         NpgsqlConnection connection,

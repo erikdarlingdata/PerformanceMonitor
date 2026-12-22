@@ -18,20 +18,17 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// V365 (#11493): <c>collect.query_store_comparison_daily</c>, the whole-UTC-day sum of <c>collect.query_store_comparison_hourly</c>
-/// that the Viewer's statement comparison reads for the whole days inside a window, its <c>(day, server_id)</c> index, the ledger
-/// <c>collect.query_store_comparison_daily_built</c> and the failure record <c>collect.query_store_comparison_daily_failures</c>.
-/// This class builds and removes the days, and the Viewer asks the ledger which days it may read.
+/// that the Viewer's statement comparison reads, plus its build ledger and failure record. This class builds and removes the days.
 ///
-/// <para><b>The validity rule</b> is <see cref="QueryStoreHashDaily"/>'s with <c>cmp_built_seq</c> in place of <c>hash_built_seq</c>.
-/// A (server, day) row set may be read only when, in the reader's own snapshot: (1) all 24 hours are in
-/// <c>query_store_compose_stamp_hours</c>, (2) every pair of that server in the day has <c>cmp_built_seq = late_seq</c> (NULL never
-/// does), and (3) the server's pairs still have the count and sum of <c>cmp_built_seq</c> the day was built from (no ledger row reads
-/// as 0 and 0). A pair's <c>cmp_built_seq</c> only grows and its rows change only on a rebuild that writes a larger one, so equal
-/// count and sum mean no summed hourly row was rewritten. The ledger also keeps the day's <c>fe_min</c> and <c>fe_max</c>, which the
-/// reader tests against the window's first-execution bounds as it tests an hour's own.</para>
+/// <para><b>Validity rule</b> (as <see cref="QueryStoreHashDaily"/>'s, with <c>cmp_built_seq</c>). A (server, day) row set may be read
+/// only when, in the reader's own snapshot: (1) all 24 hours are in <c>query_store_compose_stamp_hours</c>, (2) every pair of that
+/// server in the day has <c>cmp_built_seq = late_seq</c> (NULL never does), and (3) the pairs still have the count and sum of
+/// <c>cmp_built_seq</c> the day was built from (no ledger row reads as 0 and 0). <c>cmp_built_seq</c> only grows, so equal count and
+/// sum mean no summed hourly row was rewritten. The ledger's <c>fe_min</c> and <c>fe_max</c> bound the first execution.</para>
 ///
-/// <para>The day build reads the ledger fingerprint and the hourly rows in ONE statement (one snapshot). It runs in the compose tick
-/// after the hash days, under its own lock key, cap and failure back-off. <b>No Lite twin:</b> Lite has no such rollup.</para>
+/// <para>The day build reads the ledger fingerprint and the hourly rows in ONE statement (one snapshot), in the compose tick after
+/// the hash days, under its own lock key, cap and failure back-off. <b>No Lite twin:</b> Lite has
+/// no such rollup.</para>
 /// </summary>
 public static class QueryStoreComparisonDaily
 {
@@ -112,10 +109,9 @@ WHERE h.hour >= $1 AND h.hour < $1 + interval '1 day';";
 
     /// <summary>
     /// Builds one day for the servers whose ledger fingerprint changed: $1 the day start, $2 built_at. ONE statement, as
-    /// <see cref="QueryStoreHashDaily.BuildDaySql"/>, with <c>cmp_built_seq</c>: <c>fp</c> keeps only a server whose pairs ALL have
-    /// <c>cmp_built_seq = late_seq</c>. A <c>chg</c> or <c>gone</c> server loses its day rows (<c>gone</c> also its ledger row), and a
-    /// <c>chg</c> server's rows are inserted in server order so a server's day is contiguous. Returns the day rows written, ledger rows
-    /// written, day rows removed, ledger rows removed and servers left alone.
+    /// <see cref="QueryStoreHashDaily.BuildDaySql"/>: <c>fp</c> keeps only a server whose pairs ALL have <c>cmp_built_seq = late_seq</c>.
+    /// A <c>chg</c> or <c>gone</c> server loses its day rows (<c>gone</c> also its ledger row). <c>chg</c> rows are inserted in server
+    /// order so a server's day is contiguous.
     /// </summary>
     public const string BuildDaySql = @"
 WITH fp AS
@@ -257,11 +253,9 @@ DELETE FROM collect.query_store_comparison_daily_failures
 WHERE day <= $1 - interval '1 day';";
 
     /// <summary>
-    /// The whole UTC days of <c>[$2, $3)</c> a reader may take from the day table for server <c>$1</c>, for a window whose
-    /// first-execution bounds are <c>$4 - margin</c> and <c>$5 + slack</c> (#11493). Run it in the SAME snapshot as the read of the day
-    /// rows, because validity is a fact about the ledger at a moment. A day is returned when its 24 hours are in the hours table, every
-    /// pair has <c>cmp_built_seq = late_seq</c>, the pairs still have the count and sum the day was built from, and its
-    /// first-execution range is inside the bounds (a NULL bound passes).
+    /// The whole UTC days of <c>[$2, $3)</c> a reader may take from the day table for server <c>$1</c> (#11493). Run it in the SAME
+    /// snapshot as the read of the day rows: validity is a fact about the ledger at a moment. A day must pass the class's validity rule
+    /// and have its first-execution range inside <c>$4 - margin</c> and <c>$5 + slack</c> (a NULL bound passes).
     /// </summary>
     public static string ValidDaysSql(TimeSpan edgeMargin) => $@"
 WITH full_days AS

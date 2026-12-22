@@ -197,23 +197,22 @@ FROM v_database_size_stats
 WHERE server_id = $1";
 
 
-    /// <summary>Per-database storage growth vs 7d/30d ago (Storage Growth parent grid). #4245: all three snapshot times are resolved before this runs
-    /// (<c>latest</c> from <see cref="GetLatestDatabaseSizeSnapshotAsync"/>, <c>past_7d</c> and <c>past_30d</c> from the upper-bounded
-    /// <see cref="GetDatabaseSizeSnapshotAtOrBeforeAsync"/>), so the statement binds three literal <c>collection_time</c> values and never scans bound-free chunks.
-    /// A cutoff with no qualifying snapshot binds SQL NULL, which the CTE's equality turns into zero rows, read by the LEFT JOIN as "no prior snapshot".
+    /// <summary>Per-database storage growth vs 7d/30d ago (Storage Growth parent grid). #4245: the three snapshot times are resolved
+    /// first (<see cref="GetLatestDatabaseSizeSnapshotAsync"/>, <see cref="GetDatabaseSizeSnapshotAtOrBeforeAsync"/>) and bound as
+    /// literal <c>collection_time</c> values, so no chunk scan is bound-free. A cutoff with no snapshot binds NULL: "no prior snapshot".
     /// $1 server_id, $2 latest collection_time, $3 at or before 7d ago, $4 at or before 30d ago (either may be null).
-    /// <para>A file whose row in the latest snapshot has no size is left out of all three sums by one predicate (<c>NOT EXISTS</c> against <c>log_service_files</c>)
-    /// repeated in each. That file is the log of an Azure SQL Database Hyperscale database (<see cref="HyperscaleLogSize"/>), and its older rows can hold the ~1 TB
-    /// that sys.database_files once reported, which on the past side alone read as a -99% drop. Applying it at read time covers history without a rewrite.
-    /// A file gone from the latest snapshot still counts on the past side, as shrinkage. <c>log_service_files</c> binds the same literal <c>$2</c> as the latest CTE,
-    /// keeping the #4245 plan shape. Lite's <c>LocalDataService.StorageGrowthSql</c> is the twin.</para>
-    /// <para>A row stored before the allocated/used fix for another database on an Azure SQL Database server holds that database's USED space as its total,
-    /// where later rows hold the ALLOCATED size (<see cref="AzureSiblingDatabaseSize"/>).</para>
-    /// <para>#5498: a "(whole database)" row for another database on an Azure SQL Database server holds data space only, where the newest snapshot holds data and log.
-    /// The 7-day and 30-day sums leave EVERY such row out (<c>ExcludeAllSiblingRows</c>), so the log does not read as growth. The latest sum leaves out only the old shape
-    /// with no used space (<c>ExcludePreFixRows</c>). A database with no comparable older row shows a blank past size and growth n/a (null).</para>
-    /// <para>The <c>latest</c> CTE flags each database whose size leaves its log out: <c>has_sibling_row</c> (the one row another database on an Azure SQL Database server gets,
-    /// <see cref="AzureSiblingDatabaseSize.RowPredicate"/>) and <c>has_log_service_file</c> (a row in <c>log_service_files</c>, which reads the same <c>$2</c> snapshot). The row's <c>Note</c> says which.</para></summary>
+    /// <para>A file with no size in the latest snapshot is left out of all three sums (<c>NOT EXISTS</c> against
+    /// <c>log_service_files</c>, which binds the same <c>$2</c>). That is the log of an Azure SQL Database Hyperscale database
+    /// (<see cref="HyperscaleLogSize"/>), whose older rows can hold a bogus size. A file gone from the latest snapshot still counts on
+    /// the past side, as shrinkage. Lite's <c>LocalDataService.StorageGrowthSql</c> is the twin.</para>
+    /// <para>Older rows for another database on an Azure SQL Database server hold its USED space as total, later rows the ALLOCATED
+    /// size (<see cref="AzureSiblingDatabaseSize"/>).</para>
+    /// <para>#5498: a "(whole database)" row for such a database holds data only, where the newest snapshot holds data and log. The
+    /// 7-day and 30-day sums leave EVERY such row out (<c>ExcludeAllSiblingRows</c>). The latest sum leaves out only the old shape with
+    /// no used space (<c>ExcludePreFixRows</c>). With no comparable older row the past size is blank and growth n/a (null).</para>
+    /// <para>The <c>latest</c> CTE flags databases whose size leaves the log out: <c>has_sibling_row</c>
+    /// (<see cref="AzureSiblingDatabaseSize.RowPredicate"/>) and <c>has_log_service_file</c>. The row's <c>Note</c> says
+    /// which.</para></summary>
     public const string StorageGrowthSql = @"
 WITH log_service_files AS (
     SELECT

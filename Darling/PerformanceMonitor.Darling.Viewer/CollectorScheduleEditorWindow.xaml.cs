@@ -21,21 +21,18 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's collector-schedule editor, a port of Lite's <c>CollectorScheduleEditorWindow</c> onto the control-plane
-/// store. It edits the fleet-wide default schedule (<c>server_id</c> NULL) or a single server's override, overlays the
-/// store's sparse <c>config.config_collector_schedules</c> rows on the <see cref="CollectorSchedulePresets.BuildDefaultSchedule"/>
-/// baseline, and writes the result through <see cref="ViewerDataService.SaveCollectorScheduleAsync"/>.
-/// The Aggressive, Balanced and Low-Impact presets change frequencies and turn the default-on collectors back on only when
-/// every collector is off. Off turns every collector off and keeps frequencies, run times and retention (#9569), as in Lite.
-/// A read-only seat shows a banner and disables the writes.
+/// The viewer's collector-schedule editor over the fleet default (<c>server_id</c> NULL) or one server's override, overlaying the
+/// sparse <c>config.config_collector_schedules</c> rows on <see cref="CollectorSchedulePresets.BuildDefaultSchedule"/>.
+/// The Aggressive, Balanced and Low-Impact presets change frequencies and turn default-on collectors back on only when every
+/// collector is off. Off turns every collector off and keeps frequencies, run times and retention (#9569), as in Lite. A read-only
+/// seat shows a banner and disables the writes.
 ///
-/// <para>The Run at column (#4938) lives in <c>config.config_collector_run_times</c>, a table of its own, because the
-/// schedule Save deletes a scope's schedule rows and inserts them again and would clear a run time kept on them. Save
-/// writes the run-time changes and the schedule rows in ONE call and ONE transaction
-/// (<see cref="ViewerDataService.SaveCollectorScheduleAsync"/>), so a failed Save leaves neither written.</para>
+/// <para>Run at (#4938) lives in its own table <c>config.config_collector_run_times</c>, because the schedule Save deletes and
+/// reinserts the schedule rows. Save writes both in ONE call and ONE transaction
+/// (<see cref="ViewerDataService.SaveCollectorScheduleAsync"/>), so a failed Save writes neither.</para>
 ///
-/// <para>A schedule Reset also deletes that scope's run times in the same transaction, because the shipped defaults have no
-/// fixed time. "Apply Default to All Servers" deletes every server's schedule rows and run times in one call.</para>
+/// <para>Reset also deletes that scope's run times in the same transaction (defaults have no fixed time). "Apply Default to All
+/// Servers" deletes every server's schedule rows and run times in one call.</para>
 /// </summary>
 public partial class CollectorScheduleEditorWindow : Window
 {
