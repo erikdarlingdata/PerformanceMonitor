@@ -617,6 +617,8 @@ public sealed class ServerIdentityLockLiveTests
         config.Servers.Add(new MonitoredServer { Name = "seed-a", Host = "seed-a.example.test", Auth = "integrated" });
         config.Servers.Add(new MonitoredServer { Name = "seed-k", Host = AddressK, Auth = "integrated" });
         var provider = new StoreConfigProvider(rig.Owner);
+        /* #12597: the server import runs only on a store that has not recorded one, and the rig's service row records it. */
+        await ExecAsync(rig.Owner, "DELETE FROM config_service", ct);
 
         var holder = new NpgsqlConnection(rig.OwnerString);
         NpgsqlTransaction? held = null;
