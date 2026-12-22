@@ -16,16 +16,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-database state (<c>sys.databases.state_desc</c>) captured as a TIME SERIES, unlike the load-time
-/// <see cref="DatabaseConfigCollector"/> snapshot: a database going OFFLINE / SUSPECT / RECOVERY_PENDING / RESTORING after a
-/// server is added would not show in the snapshot, and the "database offline / unhealthy state" alert needs a periodic feed.
-/// <c>is_in_standby</c> separates a read-only log-shipping secondary (permanently RESTORING) from a stuck restore.
-///
-/// <para>Unfiltered at collection time: a SUSPECT <c>msdb</c> or <c>model</c> is what the alert exists to catch, and the engine
-/// re-applies the excluded-database list client-side.</para>
-///
-/// <para>Uses the default time-series prefix columns (<c>collection_id</c> / <c>collection_time</c>) because each cycle is a
-/// point-in-time observation. Not collected on Azure SQL DB (see <see cref="AppliesTo"/>).</para>
+/// Per-database state (<c>sys.databases.state_desc</c>) as a time series, which the load-time
+/// <see cref="DatabaseConfigCollector"/> snapshot is not, so the offline or unhealthy database alert can see changes.
+/// <c>is_in_standby</c> separates a log-shipping secondary (permanently RESTORING) from a stuck restore.
+/// <para>Unfiltered, so a SUSPECT <c>msdb</c> or <c>model</c> is caught. The engine applies the excluded list
+/// client-side. Not collected on Azure SQL DB (see <see cref="AppliesTo"/>).</para>
 /// </summary>
 public sealed class DatabaseStateCollector : CollectorDefinitionBase<DatabaseStateCollector.Row>
 {

@@ -15,16 +15,14 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the vacuum family: dead/threshold ratio and slope per table, the wraparound counter against its own
-/// setting with the time-to-wall arithmetic and its "not computable" branch, and the xmin holder named per
-/// <c>holder_source</c>. The four causes of a held horizon look identical by symptom and need different fixes.
+/// Advice for the vacuum family: dead tuple ratios, wraparound headroom and the xmin holder per
+/// <c>holder_source</c>. The causes of a held horizon look alike and need different fixes.
 /// </summary>
 /// <remarks>
-/// Every number is read from the fact and every recommendation names its counter-objective. Autovacuum is never to be
-/// switched off, and the text says so. The wraparound block separates routine from emergency: past
-/// <c>autovacuum_freeze_max_age</c> the engine is already defending itself, and past <c>vacuum_failsafe_age</c> or twice
-/// the setting it is a manual VACUUM now. No <c>CREATE INDEX</c>. The per-table <c>ALTER TABLE … SET (…)</c> statements
-/// ride in the prose, not in <see cref="AdviceBlock.RemediationTsql"/>, which the viewer renders as copy-paste T-SQL.
+/// Every number comes from the fact and every recommendation names its counter-objective. Never advise switching
+/// autovacuum off. Past <c>autovacuum_freeze_max_age</c> the engine is defending itself, and past
+/// <c>vacuum_failsafe_age</c> or twice the setting it is a manual VACUUM now. No <c>CREATE INDEX</c>. Per-table
+/// <c>ALTER TABLE</c> stays in the prose, since the viewer renders <see cref="AdviceBlock.RemediationTsql"/> as T-SQL.
 /// </remarks>
 public static partial class PgTargetAdvice
 {

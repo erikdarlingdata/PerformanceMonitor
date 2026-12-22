@@ -40,16 +40,12 @@ public sealed record QueryTagFilter(IReadOnlyList<int> TagIds, bool Untagged, bo
 }
 
 /// <summary>
-/// The join the Darling query reads use to carry a query tag and to filter by it (#5984). A row's tag comes from
-/// <c>config.query_tag_map</c> by (server, key kind, key): <c>query_hash</c> for a <c>hash</c> row, <c>database.schema.name</c>
-/// for an <c>object</c> row. The map holds at most one tag per key (#5985). A read never builds or writes the map.
-///
-/// <para>The filter is in the statement, before the cap. A SQL text carries <c>/*TAG:hash:query_hash*/</c> (or
-/// <c>/*TAG:object:database_name,schema_name,object_name*/</c>) where its database filter sits, and <see cref="Apply"/> turns it into
-/// an <c>EXISTS</c> (<c>NOT EXISTS</c> for <c>untagged</c>) test, so a filtered read returns that tag's top rows. With no filter the
-/// tokens stay comments. The ids are integers from the store, so no caller text reaches the statement.</para>
-///
-/// <para>The row's tag is a second page-sized read (<see cref="LookupAsync"/>): a key with no map row carries no <c>tag</c> key.</para>
+/// The join Darling query reads use to carry and filter by a query tag (#5984), from <c>config.query_tag_map</c> by
+/// (server, key kind, key), at most one tag per key (#5985). A read never writes the map.
+/// <para>The filter is applied before the cap: <see cref="Apply"/> turns a <c>/*TAG:...*/</c> token in the SQL into
+/// <c>EXISTS</c> (<c>NOT EXISTS</c> for <c>untagged</c>). With no filter it stays a comment. Ids are integers from the
+/// store, so no caller text reaches the statement.</para>
+/// <para>The row's tag is a second page-sized read (<see cref="LookupAsync"/>).</para>
 /// </summary>
 public static class QueryTagReadJoin
 {

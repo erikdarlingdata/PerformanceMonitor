@@ -1440,15 +1440,13 @@ OPTION(RECOMPILE);',
     }
 
     /// <summary>
-    /// Query Store duration trend, each interval's work placed at the time it ran (#1841).
-    /// <para>Rows are cumulative per-interval snapshots, so a row is deduped per interval and placed at <c>interval_start_time_utc</c>
-    /// (UTC at collection, the same clock as collection_time). Dedup alone would collapse a 60-minute interval's snapshots onto one point.
-    /// Resolution is Query Store's own interval length.</para>
-    /// <para>Rows with no interval start (<c>interval_start_time_utc IS NULL</c>) stay un-deduped and placed at collection_time.
-    /// The two arms partition the rows with no overlap and no gap.</para>
-    /// <para>The first placed interval carries NULL rates, not 0 (#3541 A12, see <see cref="GetQueryDurationTrendAsync"/>).</para>
-    /// <para>The rate divides by the interval's own length, <c>interval_end_time_utc</c> minus start (#4765, v66), because Query Store stores
-    /// no row for an interval with no executions. A row with no stored end falls back to LAG over <c>point_time</c> (#3540).</para>
+    /// Query Store duration trend, each interval's work placed when it ran (#1841).
+    /// <para>Rows are cumulative per-interval snapshots, deduped per interval and placed at
+    /// <c>interval_start_time_utc</c>. Rows with no start stay un-deduped at collection_time. The two arms partition
+    /// the rows.</para>
+    /// <para>The first placed interval has NULL rates, not 0 (#3541, see <see cref="GetQueryDurationTrendAsync"/>).</para>
+    /// <para>The rate divides by the interval's length from <c>interval_end_time_utc</c> (#4765), since Query Store stores
+    /// no row for an idle interval. A row with no end falls back to LAG over <c>point_time</c> (#3540).</para>
     /// </summary>
     public async Task<List<QueryTrendPoint>> GetQueryStoreDurationTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {

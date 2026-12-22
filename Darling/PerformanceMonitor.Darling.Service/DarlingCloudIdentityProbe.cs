@@ -26,17 +26,13 @@ internal readonly record struct CloudIdentity(string? Provider, string? Instance
 }
 
 /// <summary>
-/// Probes the link-local instance metadata endpoint for the cloud instance type or VM size (#4214 part 2b). Called only
-/// from <see cref="DarlingStoreHostProfile.GatherAsync"/>, never from startup, so a host with no metadata endpoint never
-/// pays the probe on each collection cycle.
-///
-/// <para><b>Safety.</b> <see cref="CreateHandler"/> builds a handler used for nothing else: no proxy and no redirects,
-/// so a request cannot leave the link-local address. Every request targets the IP literal <see cref="MetadataHost"/>,
-/// so no DNS name is resolved. The whole probe shares ONE <see cref="ProbeBudget"/> from a single cancellation source,
-/// so a slow first hop cannot spend it twice. A body is read only up to <see cref="MaxResponseBytes"/>, and the final
-/// value must match <see cref="ValuePattern"/>. Any failure the probe causes itself returns <see cref="CloudIdentity.None"/>
-/// rather than throwing. The caller's own cancellation still throws <see cref="OperationCanceledException"/>, so
-/// <see cref="StoreHostProfileCache"/>'s single-flight gather never caches a wrong "not found".</para>
+/// Probes the link-local metadata endpoint for the cloud instance type or VM size (#4214). Only
+/// <see cref="DarlingStoreHostProfile.GatherAsync"/> calls it, never startup.
+/// <para>Safety: <see cref="CreateHandler"/> allows no proxy and no redirects, and requests target the IP literal
+/// <see cref="MetadataHost"/>, so no DNS lookup. One <see cref="ProbeBudget"/> covers the whole probe, bodies are
+/// capped at <see cref="MaxResponseBytes"/> and the value must match <see cref="ValuePattern"/>.</para>
+/// <para>Its own failures return <see cref="CloudIdentity.None"/>. Caller cancellation throws, so
+/// <see cref="StoreHostProfileCache"/> never caches a wrong "not found".</para>
 /// </summary>
 internal static class DarlingCloudIdentityProbe
 {
