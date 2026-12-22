@@ -1697,8 +1697,10 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         Assert.Equal((0, false), await SlowPassAsync(resetPoint: new HotStoreResetLimit(0.000001, "test")));
     }
 
-    [Fact]
-    public async Task APassAWriterWaitsBehind_DoesNotAskToRunAgain()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APassAWriterWaitsBehind_DoesNotAskToRunAgain(bool writerHasATimeout)
     {
         await SeedServersWithClosedDaysAsync(days: 3);
         using var release = new ManualResetEventSlim();
@@ -1722,9 +1724,9 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             });
             reader.Start();
             reading.Wait();
-            writer = new Thread(() => { using var held = _store!.AcquireWriteLock(TimeSpan.FromSeconds(30)); });
+            writer = new Thread(() => { using var held = writerHasATimeout ? _store!.AcquireWriteLock(TimeSpan.FromSeconds(30)) : _store!.AcquireWriteLock(); });
             writer.Start();
-            SpinWait.SpinUntil(() => _store!.WriterIsWaiting);
+            SpinWait.SpinUntil(() => _store!.WriterIsWaiting, TimeSpan.FromSeconds(10));
         });
         release.Set();
         reader!.Join();
