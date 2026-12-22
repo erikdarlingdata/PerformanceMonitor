@@ -442,15 +442,23 @@ AND   c.day < CAST($3 AS DATE)";
 
         private double _taken;
 
-        /// <summary>Whether a new day of <paramref name="rows"/> source rows fits beside what the pass took. With no size to project from, a pass tries one new day.</summary>
-        internal bool TakeNew(long rows, int newDaysTried)
+        /// <summary>Whether a new day of <paramref name="rows"/> source rows fits beside what the pass took. With no size to project from, a pass tries one new day.
+        /// <paramref name="capped"/> tells that the day was refused for the cap on new days alone, which is not a stop at the bound.</summary>
+        internal bool TakeNew(long rows, int newDaysTried, int newCap, out bool capped)
         {
+            capped = false;
             if (closed || used > target)
             {
                 return false;
             }
 
-            return perRow is { } bytes ? Take(bytes * rows) : newDaysTried == 0;
+            if (perRow is not { } bytes)
+            {
+                return newDaysTried == 0;
+            }
+
+            capped = newDaysTried >= newCap;
+            return !capped && Take(bytes * rows);
         }
 
         /// <summary>Whether a rebuild whose source rows grew by <paramref name="growth"/> fits. A rebuild whose rows did not grow, or with no size to project from, replaces its own sums.</summary>
@@ -610,16 +618,12 @@ AND   c.day < CAST($3 AS DATE)";
                only while they equal its rows. A rebuild counts only its rows' growth; a day cataloged unusable has no sums, so it is new. */
             var isNew = !cataloged.TryGetValue((serverId, day), out var catalogedRows);
 
-            /* A pass tries no more new days than the catalog holds usable days (one from empty sums), so a low bytes per row cannot build
-               many days before a measure corrects it (#12575). A day the cap leaves is due at the next pass. */
-            if (bounded && isNew && newTried >= newCap)
+            /* A pass tries no more new days than the catalog holds usable days, and one with no size to project from, so a low bytes per row
+               cannot build many days before a measure corrects it (#12575). A day the cap alone leaves is due at the next pass and is no stop. */
+            var capped = false;
+            if (bounded && !(isNew ? bound.TakeNew(dayRows, newTried, newCap, out capped) : bound.TakeRebuild(dayRows - catalogedRows)))
             {
-                continue;
-            }
-
-            if (bounded && !(isNew ? bound.TakeNew(dayRows, newTried) : bound.TakeRebuild(dayRows - catalogedRows)))
-            {
-                heldBack = true;
+                heldBack |= !capped;
                 continue;
             }
 
