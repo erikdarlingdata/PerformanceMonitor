@@ -60,9 +60,10 @@ public sealed class PgCapacityForecastTests
         IReadOnlyList<R.CloudDay>? cloud = null,
         IReadOnlyList<DarlingPgWraparoundReader.PgWraparoundRow>? wraparound = null,
         IReadOnlyList<R.AgeDay>? ages = null,
-        IReadOnlyList<R.ConnectionDay>? connections = null) =>
+        IReadOnlyList<R.ConnectionDay>? connections = null,
+        int limitDaysAgo = 0) =>
         new(engine,
-            new([], null), new(cloud ?? [], null), new([], null), new(connections ?? [], null), new([new R.ConnectionSettings("203", "3", null)], null),
+            new([], null), new(cloud ?? [], null), new([], null), new(connections ?? [], null), new([new R.ConnectionSettings("203", "3", null, AsOf.AddDays(-limitDaysAgo))], null),
             new(wraparound ?? [], null), new(ages ?? [], null), new([], null));
 
     /// <summary>One database over 8 days: its age rises a million ids a day and half of that on the as-of day so far, with a freeze <paramref name="freezeDaysAgo"/> days back.</summary>
@@ -110,6 +111,20 @@ public sealed class PgCapacityForecastTests
             .Select(d => new R.ConnectionDay(d.At, d.Day % 7 is 2 or 3 ? 50 : 100 + d.Day * perDay)).ToList();
 
         Assert.Equal(expected, PgCapacityForecast.Build(Data(connections: days), AsOf).Connections.Reason);
+    }
+
+    [Theory]
+    [InlineData(3, PgCapacityReasons.Dated)]
+    [InlineData(4, PgCapacityReasons.Stale)]
+    public void AConnectionLimitOlderThanThreeDays_GivesNoDate(int limitDaysAgo, string expected)
+    {
+        var days = Enumerable.Range(0, 30).Select(i => new R.ConnectionDay(AsOf.Date.AddDays(i - 30), 100 + i)).ToList();
+
+        var forecast = PgCapacityForecast.Build(Data(connections: days, limitDaysAgo: limitDaysAgo), AsOf);
+
+        Assert.Equal(expected, forecast.Connections.Reason);
+        Assert.Equal(expected == PgCapacityReasons.Dated, forecast.Soonest is not null);
+        Assert.Equal(AsOf.AddDays(-limitDaysAgo), forecast.Connections.LimitAtUtc);
     }
 
     [Fact]

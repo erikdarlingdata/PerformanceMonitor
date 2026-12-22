@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -42,7 +43,8 @@ public static class DarlingPgCapacityForecastReader
 
     public sealed record AgeDay(string DatabaseName, DateTime DayUtc, long? XidAge, long? MultiXidAge);
 
-    public sealed record ConnectionSettings(string? MaxConnections, string? SuperuserReserved, string? Reserved);
+    /// <param name="AtUtc">The snapshot the settings come from. Null when none was collected.</param>
+    public sealed record ConnectionSettings(string? MaxConnections, string? SuperuserReserved, string? Reserved, DateTime? AtUtc);
 
     public sealed record Data(
         string? EngineKind,
@@ -53,7 +55,8 @@ public static class DarlingPgCapacityForecastReader
         Section<ConnectionSettings> Settings,
         Section<DarlingPgWraparoundReader.PgWraparoundRow> Wraparound,
         Section<AgeDay> Ages,
-        Section<DarlingPgSequenceCapacityReader.PgSequenceRow> Sequences);
+        Section<DarlingPgSequenceCapacityReader.PgSequenceRow> Sequences,
+        string? EngineError = null);
 
     /* $1 server_id, $2 window start, $3 as-of (naive UTC). The last row of each day. */
     public const string HostSql = """
@@ -112,7 +115,8 @@ public static class DarlingPgCapacityForecastReader
         SELECT
             max(c.setting) FILTER (WHERE c.name = 'max_connections'),
             max(c.setting) FILTER (WHERE c.name = 'superuser_reserved_connections'),
-            max(c.setting) FILTER (WHERE c.name = 'reserved_connections')
+            max(c.setting) FILTER (WHERE c.name = 'reserved_connections'),
+            max(c.collection_time)
         FROM pg_server_config AS c
         WHERE c.server_id = $1
         AND   c.collection_time =
@@ -147,11 +151,11 @@ public static class DarlingPgCapacityForecastReader
         var ct = cancellationToken;
         var today = asOfUtc.Date;
 
-        string? engine = null;
-        await using (var command = Command(postgres, EngineSql, serverId))
+        var engine = await GuardAsync<string?>(async () =>
         {
-            engine = await command.ExecuteScalarAsync(ct) as string;
-        }
+            await using var command = Command(postgres, EngineSql, serverId);
+            return [await command.ExecuteScalarAsync(ct) as string];
+        }, ct);
 
         var host = await ReadSectionAsync(postgres, HostSql, serverId, asOfUtc.AddDays(-DiskDays), asOfUtc,
             r => new HostDay(Utc(r.GetDateTime(0)), Text(r, 1), Number(r, 2), Number(r, 3), Text(r, 4)), ct);
@@ -162,7 +166,7 @@ public static class DarlingPgCapacityForecastReader
         var connections = await ReadSectionAsync(postgres, ConnectionSql, serverId, today.AddDays(-ConnectionDays), today,
             r => new ConnectionDay(Utc(r.GetDateTime(0)), r.GetInt64(1)), ct);
         var settings = await ReadSectionAsync(postgres, SettingsSql, serverId, asOfUtc, null,
-            r => new ConnectionSettings(Text(r, 0), Text(r, 1), Text(r, 2)), ct);
+            r => new ConnectionSettings(Text(r, 0), Text(r, 1), Text(r, 2), r.IsDBNull(3) ? null : Utc(r.GetDateTime(3))), ct);
         var ages = await ReadSectionAsync(postgres, AgeSql, serverId, today.AddDays(-WraparoundRiseDays - 1), asOfUtc,
             r => new AgeDay(r.GetString(0), Utc(r.GetDateTime(1)), Long(r, 2), Long(r, 3)), ct);
         var wraparound = await GuardAsync(() => DarlingPgWraparoundReader.GetPgWraparoundAsync(
@@ -170,7 +174,7 @@ public static class DarlingPgCapacityForecastReader
         var sequences = await GuardAsync(() => DarlingPgSequenceCapacityReader.ReadAsync(
             postgres, serverId, asOfUtc.AddHours(-SequenceWindowHours), asOfUtc, null, ct), ct);
 
-        return new Data(engine, host, cloud, sizes, connections, settings, wraparound, ages, sequences);
+        return new Data(engine.Rows.FirstOrDefault(), host, cloud, sizes, connections, settings, wraparound, ages, sequences, engine.Error);
     }
 
     private static NpgsqlCommand Command(NpgsqlDataSource postgres, string sql, int serverId)

@@ -68,7 +68,7 @@ public sealed class PgCapacityForecastReaderLiveTests
         var data = await DarlingPgCapacityForecastReader.ReadAsync(source, serverId, asOf, ct);
         var forecast = PgCapacityForecast.Build(data, asOf);
 
-        Assert.All(new[] { data.Host.Error, data.Cloud.Error, data.Sizes.Error, data.Connections.Error, data.Settings.Error, data.Ages.Error, data.Wraparound.Error, data.Sequences.Error }, Assert.Null);
+        Assert.All(new[] { data.Host.Error, data.Cloud.Error, data.Sizes.Error, data.Connections.Error, data.Settings.Error, data.Ages.Error, data.Wraparound.Error, data.Sequences.Error, data.EngineError }, Assert.Null);
         Assert.Equal(30, data.Host.Rows.Count);
         Assert.Equal(30, data.Sizes.Rows.Count);
         /* The as-of day is unfinished, so it gives no peak. */
@@ -76,6 +76,7 @@ public sealed class PgCapacityForecastReaderLiveTests
         Assert.Equal(30 + 28 + 1, data.Connections.Rows[^1].Peak);
         Assert.Equal(PgCapacityReasons.Dated, forecast.Disk.Volumes.Single().Reason);
         Assert.Equal(PgCapacityReasons.Dated, forecast.Connections.Reason);
+        Assert.Equal(asOf.AddHours(-1), forecast.Connections.LimitAtUtc);
         Assert.NotNull(forecast.Soonest);
         Assert.Equal(PgCapacityReasons.NoData, forecast.TransactionIds.Reason);
     }

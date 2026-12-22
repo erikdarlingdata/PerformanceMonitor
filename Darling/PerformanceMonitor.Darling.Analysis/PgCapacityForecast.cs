@@ -45,9 +45,10 @@ public static class PgCapacityReasons
 /// <param name="DateUtc">The UTC day the series reaches the limit, only with <c>dated</c> or <c>at_limit</c>.</param>
 /// <param name="DaysLeft">Days from as-of to that day, at least 0.</param>
 /// <param name="GrowthPerDay">The short line's slope, null with no short line.</param>
+/// <param name="LimitAtUtc">When the connection limit was collected. Null for disk, whose limit comes with each sample.</param>
 public sealed record PgSeriesForecast(
     string Name, string Reason, string Sentence, DateTime? DateUtc, double? DaysLeft,
-    double? Used, double? Limit, double? GrowthPerDay, DateTime? LatestSampleUtc);
+    double? Used, double? Limit, double? GrowthPerDay, DateTime? LatestSampleUtc, DateTime? LimitAtUtc = null);
 
 /// <param name="Volumes">Soonest date first, at most <see cref="PgCapacityForecast.MaxListed"/>.</param>
 public sealed record PgDiskForecast(string Reason, string Sentence, IReadOnlyList<PgSeriesForecast> Volumes, int VolumesLeftOut);
@@ -226,7 +227,7 @@ public static class PgCapacityForecast
         {
             return NoDisk(PgCapacityReasons.AuroraStorageGrows, "Aurora storage grows by itself, so there is no disk date.");
         }
-        if ((data.Cloud.Error ?? data.Host.Error) is { } error)
+        if ((data.EngineError ?? data.Cloud.Error ?? data.Host.Error) is { } error)
         {
             return NoDisk(PgCapacityReasons.ReadFailed, $"The disk read failed: {error}");
         }
@@ -497,9 +498,16 @@ public static class PgCapacityForecast
             return Nothing(PgCapacityReasons.LimitNotCollected, "max_connections and superuser_reserved_connections have not been collected.");
         }
 
+        /* An old limit gives no date: max_connections can have changed since. */
+        if (settings!.AtUtc is not { } limitAt || (asOfUtc - limitAt).TotalDays > RecentSampleDays)
+        {
+            return Nothing(PgCapacityReasons.Stale, $"The newest max_connections setting is older than {RecentSampleDays} days.") with { LimitAtUtc = settings.AtUtc };
+        }
+
         /* reserved_connections is PostgreSQL 16 and later, where 0 is its default. */
-        _ = long.TryParse(settings?.Reserved, NumberStyles.Integer, CultureInfo.InvariantCulture, out var reserved);
-        return Project(Name, "connections", WeeklyPeaks(data.Connections.Rows), max - superuser - reserved, ConnectionWindows, FlatConnectionsPerDay, asOfUtc);
+        _ = long.TryParse(settings.Reserved, NumberStyles.Integer, CultureInfo.InvariantCulture, out var reserved);
+        return Project(Name, "connections", WeeklyPeaks(data.Connections.Rows), max - superuser - reserved, ConnectionWindows, FlatConnectionsPerDay, asOfUtc)
+            with { LimitAtUtc = limitAt };
     }
 
     /// <summary>Each day's value is the highest daily peak of the 7 days that end on it, so quiet weekends are neither a fall that starts the
