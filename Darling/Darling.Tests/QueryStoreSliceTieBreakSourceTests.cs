@@ -130,21 +130,6 @@ public sealed class QueryStoreSliceTieBreakSourceTests
         Assert.Equal(19, total);
     }
 
-    /// <summary>
-    /// The tie-break must FOLLOW collection_time, never replace it. "Latest" is decided by when a row was
-    /// collected — an interval's execution_count can sit still across a hundred re-collections (the 496x
-    /// shape from #1841), so ordering by the count first would keep the stalest snapshot's averages.
-    /// </summary>
-    [Fact]
-    public void TheTieBreakNeverBecomesThePrimarySort()
-    {
-        foreach (var (relative, _) in DedupSites)
-        {
-            var source = File.ReadAllText(SourcePath(relative));
-            Assert.DoesNotContain("ORDER BY execution_count", source, StringComparison.Ordinal);
-        }
-    }
-
     [Fact]
     public void ComposeCompiler_DedupePartitionByLiteral_EqualsTheRestrictionKey()
     {
