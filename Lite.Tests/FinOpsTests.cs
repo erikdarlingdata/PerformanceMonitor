@@ -51,12 +51,11 @@ public class FinOpsTests : IClassFixture<SharedDuckDbFixture>
     [Fact]
     public async Task OverProvisionedEnterprise_VmRightSizingPrescribesTargets()
     {
-        var recs = await RunRecommendationsAsync(s => s.SeedOverProvisionedEnterpriseAsync());
+        var recs = await RunRecommendationsAsync(WithADayOfCpuHistory(s => s.SeedOverProvisionedEnterpriseAsync()));
         PrintRecommendations("OVER-PROVISIONED ENTERPRISE (VM)", recs);
 
-        var hwRecs = recs.Where(r => r.Category == "Hardware").ToList();
-        Assert.True(hwRecs.Count > 0 || recs.Any(r => r.Finding.Contains("reduce", StringComparison.OrdinalIgnoreCase)),
-            "Should have prescriptive hardware or compute recommendations");
+        var hardware = Assert.Single(recs, r => r.Category == "Hardware");
+        Assert.StartsWith("CPU: reduce from 32 to 8 logical CPUs", hardware.Finding, StringComparison.Ordinal);
     }
 
     /* ── Right-sizing advice needs a measurement, and a server whose hardware is its own ── */
@@ -496,14 +495,14 @@ public class FinOpsTests : IClassFixture<SharedDuckDbFixture>
     [Fact]
     public async Task VmRightSizing_PrescribesSpecificTargets()
     {
-        var recs = await RunRecommendationsAsync(s => s.SeedVmRightSizingTargetAsync());
+        var recs = await RunRecommendationsAsync(WithADayOfCpuHistory(s => s.SeedVmRightSizingTargetAsync()));
         PrintRecommendations("VM RIGHT-SIZING", recs);
 
-        var hwRecs = recs.Where(r => r.Category == "Hardware").ToList();
-        Assert.True(hwRecs.Count > 0, "Should produce hardware recommendations");
-        // Should mention specific numbers like core counts or GB values
-        Assert.True(hwRecs.Any(r => r.Detail.Contains("8") || r.Detail.Contains("64") || r.Detail.Contains("reduce", StringComparison.OrdinalIgnoreCase)),
-            "Should prescribe specific reduction targets");
+        var hardware = Assert.Single(recs, r => r.Category == "Hardware");
+        Assert.StartsWith("CPU: reduce from 32 to 8 logical CPUs", hardware.Finding, StringComparison.Ordinal);
+        // The memory target is twice the 50 GB P95, above a quarter of the RAM, so both rules say 100 GB and one row stays.
+        var memory = Assert.Single(recs, r => r.Finding.StartsWith("Memory", StringComparison.Ordinal));
+        Assert.Contains("Consider reducing to ~100GB", memory.Detail, StringComparison.Ordinal);
     }
 
     /* ── Low IO Latency — Storage Tier ── */
