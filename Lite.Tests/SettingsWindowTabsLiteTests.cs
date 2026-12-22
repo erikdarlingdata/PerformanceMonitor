@@ -113,7 +113,7 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
         bool value => !value,
         int value => value + 1,
         long value => value + 1,
-        double value => value - 0.25,
+        double value => value - 0.5,   // the severity box holds one decimal
         Enum value => Enum.GetValues(value.GetType()).Cast<object>().First(other => !other.Equals(value)),
         List<string> => new List<string> { setting.Name == nameof(App.AlertExcludedVolumes) ? "T:\\" : "kept_" + setting.Name },
         string when setting.Name == nameof(App.MuteRuleDefaultExpiration) => "7 days",
