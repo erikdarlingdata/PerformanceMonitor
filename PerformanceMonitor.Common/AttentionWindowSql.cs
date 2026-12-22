@@ -359,8 +359,8 @@ matched AS (
     /// Successful run times, newest first. Column 0 = collection_time.
     /// <para>The attention collector runs per database on Azure SQL Database, but both runners write one blended
     /// <c>collection_log</c> row per run, so the run list is one time per cycle. Per-database rows would differ by the loop's
-    /// seconds, <c>AttentionEvaluator.OldestTaken</c> would collapse the span to those seconds, and the rate would inflate
-    /// (<c>AttentionRunLogCardinalityPinTests</c> pins it on both runners).</para>
+    /// seconds, <c>AttentionEvaluator.OldestTaken</c> would collapse the span to those seconds, and the rate would inflate.
+    /// So a per-database loop writes no <c>collection_log</c> row of its own; the finished run is logged once.</para>
     /// <para>The DISTINCT guards against two rows stamped with the exact same time.</para>
     /// </summary>
     public static string Runs(string logRelation, bool bounded = false) => $"""

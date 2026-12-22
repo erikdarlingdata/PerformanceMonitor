@@ -7,9 +7,16 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using Darling.Tests;
+using PerformanceMonitor.Ui;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Models;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Services;
@@ -25,11 +32,21 @@ namespace PerformanceMonitorLite.Tests;
 /// <c>GetComparisonRange()</c>, and ServerTab.Refresh.cs's <c>cStart</c>/<c>cEnd</c>) and a slicer drag
 /// (ServerTab.Slicers.cs's <c>fromServer</c>/<c>toServer</c>). On a server not on UTC, that shifted the
 /// comparison window by the server's offset. Pins <see cref="ServerTab.ShiftComparisonRange"/>'s pure day-shift
-/// arithmetic directly, and the call sites via source scan (the handlers are UI-bound, same approach
-/// QueryWindowTruncationTests took for #4279/#4231).
+/// arithmetic directly, and the call sites by running the grids' own loads on a tab that is never shown.
 /// </summary>
-public sealed class ComparisonWindowUtcTests
+[Collection("application-theme")]
+[InMemoryCredentials]
+public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture>
 {
+    private readonly DuckDbInitializer _duckDb;
+    private long _nextId = 4284000;
+
+    public ComparisonWindowUtcTests(SharedDuckDbFixture fixture)
+    {
+        fixture.ResetData();
+        _duckDb = fixture.DuckDb;
+    }
+
     /// <summary>
     /// #4284 ruling item 2/6: the shift is a fixed duration (1 or 7 days), so it commutes with whatever UTC
     /// offset built the "current" window -- a server at UTC+5 and one at UTC-7 both get a baseline that is
@@ -90,66 +107,116 @@ public sealed class ComparisonWindowUtcTests
     }
 
     /// <summary>
-    /// #4284 ruling item 6's source pin: every Refresh...ComparisonAsync call site passes a UTC bound -- never
-    /// the server-local fromServer/toServer a slicer drag produces, nor a cStart built from fromDate in
-    /// ServerTab.Refresh.cs. Confirmed by checking out ServerTab.Comparison.cs, ServerTab.Refresh.cs and
-    /// ServerTab.Slicers.cs from origin/dev at 80948a66 (pre-#4284) and re-running this test: every assertion
-    /// below failed against that pre-fix source.
+    /// #4284: the comparison reads compare their bounds with UTC collection_time, so every Queries grid (the refresh pass and the time
+    /// strip) hands them the UTC window its own rows were read over, never a server-local one. The tab, never shown, watches a
+    /// server 7 hours behind UTC. The only baseline row sits in the UTC window one day back, which a window moved by the offset misses.
     /// </summary>
     [Fact]
-    public void ComparisonCallSites_TakeUtcBounds_NotServerLocalOnes()
+    public void TheQueriesGridsComparisons_ReadTheBaselineOverTheUtcWindow()
     {
-        var comparisonSource = File.ReadAllText(ControlsFile("ServerTab.Comparison.cs"));
-        var refreshSource = File.ReadAllText(ControlsFile("ServerTab.Refresh.cs"));
-        var slicersSource = File.ReadAllText(ControlsFile("ServerTab.Slicers.cs"));
-        var combinedSource = comparisonSource + "\n" + refreshSource + "\n" + slicersSource;
+        var server = new ServerConnection
+        {
+            Id = Guid.NewGuid().ToString(), ServerName = "comparison-tab-test", DisplayName = "comparison-tab-test", IsEnabled = true,
+        };
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        var now = DateTime.UtcNow;
+        var to = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Unspecified).AddHours(-1);
+        var from = to.AddHours(-2);
 
-        // No caller anywhere still calls the old parameterless GetComparisonRange() -- it now requires the
-        // caller's own current UTC window as an argument.
-        Assert.False(Regex.IsMatch(combinedSource, @"GetComparisonRange\(\)"),
-            "a caller still invokes the parameterless GetComparisonRange() (#4284) -- it now takes the " +
-            "caller's current UTC window as an argument.");
+        StaTestThread.Run(async () =>
+        {
+            await SeedAsync(serverId, from.AddHours(1), executions: 10);
+            await SeedAsync(serverId, from.AddHours(1).AddDays(-1), executions: 7);
 
-        // Slicer handlers: comparisons take e.StartUtc/e.EndUtc, never the server-local fromServer/toServer
-        // the grid read beside them uses.
-        var slicerComparisonCallsOnUtc = Regex.Matches(slicersSource,
-            @"Refresh(?:QueryStats|ProcStats|QueryStore)ComparisonAsync\(e\.StartUtc,\s*e\.EndUtc\)").Count;
-        Assert.True(slicerComparisonCallsOnUtc == 3,
-            $"expected all 3 OnXSlicerChanged comparison calls to pass e.StartUtc, e.EndUtc (found {slicerComparisonCallsOnUtc}) " +
-            "-- fromServer/toServer are server-local and the comparison reads compare straight against UTC " +
-            "collection_time (#4284).");
-        Assert.False(Regex.IsMatch(slicersSource, @"Refresh(?:QueryStats|ProcStats|QueryStore)ComparisonAsync\([^)]*fromServer,\s*toServer\)"),
-            "a slicer comparison call still passes server-local fromServer/toServer (#4284).");
+            var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            ResourceDictionary? added = null;
+            if (!app.Resources.Contains("NumericCell"))
+            {
+                added = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") };
+                app.Resources.MergedDictionaries.Add(added);
+            }
 
-        // ServerTab.Refresh.cs: no comparison call site builds its own cStart from fromDate any more.
-        Assert.False(Regex.IsMatch(refreshSource, @"var\s+cStart\d?\s*="),
-            "a comparison call site in ServerTab.Refresh.cs still builds a server-local cStart from fromDate (#4284).");
+            var clockBefore = ServerTimeHelper.ActiveServerClock;   // the tab sets it
+            var tab = new ServerTab(server, _duckDb, new CredentialResolver(new CredentialService(), null), utcOffsetMinutes: -420);
+            try
+            {
+                typeof(ServerTab).GetField("_suppressRangeRefresh", Private)!.SetValue(tab, true);
+                var subTabs = (TabControl)tab.FindName("QueriesSubTabControl");
+                var compare = (ComboBox)tab.FindName("CompareToCombo");
 
-        // Every Refresh.cs comparison call shares the IDENTICAL windowStart/windowEnd tuple the banner call right
-        // beside them uses -- computed once, handed to both (ruling item 1). How many such calls there are is not
-        // the rule, so the scan only has to reach at least one and leave none out.
-        var comparisonCalls = Regex.Matches(refreshSource,
-            @"Refresh(?:QueryStats|ProcStats|QueryStore)ComparisonAsync\(").Count;
-        var pairedCalls = Regex.Matches(refreshSource,
-            @"Refresh(?:QueryStats|ProcStats|QueryStore)ComparisonAsync\((windowStart\d?),\s*(windowEnd\d?)\)(?:;\s*await |,\s*\(\) => )" +
-            @"RefreshWindowTruncatedBannerAsync\(QueryWindowRelation\.\w+,\s*\w+,\s*\1,\s*\2(?:,\s*ct: ct)?\)[;,]");
-        Assert.True(comparisonCalls > 0, "found no comparison call in ServerTab.Refresh.cs -- the scan reached nothing.");
-        Assert.True(pairedCalls.Count == comparisonCalls,
-            $"{comparisonCalls - pairedCalls.Count} of the {comparisonCalls} ServerTab.Refresh.cs comparison calls do not share the SAME " +
-            "windowStart/windowEnd tuple the adjacent banner call uses -- a divergent tuple means the comparison " +
-            "and the banner could disagree about the window again (#4284).");
+                foreach (var (subTab, grid) in new[] { (2, "QueryStatsComparisonGrid"), (3, "ProcStatsComparisonGrid"), (4, "QueryStoreComparisonGrid") })
+                {
+                    subTabs.SelectedIndex = subTab;
+                    compare.SelectedIndex = 1; // Yesterday
+                    var comparison = (DataGrid)tab.FindName(grid);
 
-        // #5371: CompareToCombo_SelectionChanged no longer builds a window of its own: it asks the refresh
-        // coordinator for the visible tab, whose reads are the Refresh.cs calls pinned above (the SAME
-        // GetQueriesTabWindowUtc tuple as the grid beside each). So nothing in the handler may call a comparison
-        // read with a window it made up (a bare DateTime.UtcNow/fromDate pair).
-        Assert.False(Regex.IsMatch(comparisonSource, @"Refresh(?:QueryStats|ProcStats|QueryStore)ComparisonAsync\((?!DateTime currentStart)"),
-            "ServerTab.Comparison.cs calls a comparison read directly (#5371): it must go through the coordinator's pass, " +
-            "which reads each comparison over the grid's own UTC window (#4284).");
+                    comparison.ItemsSource = null;
+                    await (subTab == 4
+                        ? Call(tab, "RefreshQueryStoreByDurationAsync", 24, from, to, CancellationToken.None)
+                        : Call(tab, "RefreshQueriesAsync", 24, from, to));
+                    AssertBaselineRead(comparison, grid + " after a refresh");
+
+                    comparison.ItemsSource = null;
+                    var handler = subTab == 2 ? "OnQueryStatsSlicerChanged" : subTab == 3 ? "OnProcStatsSlicerChanged" : "OnQueryStoreSlicerChanged";
+                    typeof(ServerTab).GetMethod(handler, Private)!.Invoke(tab, new object?[] { null, new SlicerRangeEventArgs(from, to) });
+                    for (var wait = 0; wait < 300 && comparison.ItemsSource is null; wait++)
+                    {
+                        await Task.Delay(50);
+                    }
+
+                    AssertBaselineRead(comparison, grid + " after a time strip pick");
+                }
+            }
+            finally
+            {
+                tab.StopRefresh();
+                ServerTimeHelper.ActiveServerClock = clockBefore;
+                if (added is not null)
+                {
+                    app.Resources.MergedDictionaries.Remove(added);
+                }
+            }
+        });
     }
 
-    private static string ControlsFile(string name) => Path.Combine(ControlsDir(), name);
+    private static void AssertBaselineRead(DataGrid grid, string step)
+    {
+        Assert.True(grid.ItemsSource is not null, $"{step}: the comparison grid was not filled");
+        var row = Assert.Single(grid.ItemsSource!.Cast<ComparisonItemBase>());
+        Assert.True((10, 7) == (row.ExecutionCount, row.BaselineExecutionCount),
+            $"{step}: expected 10 executions against a baseline of 7, got {row.ExecutionCount} against {row.BaselineExecutionCount}");
+    }
 
-    private static string ControlsDir([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls"));
+    private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    private static Task Call(ServerTab tab, string method, params object?[] args) =>
+        (Task)typeof(ServerTab).GetMethod(method, Private)!.Invoke(tab, args)!;
+
+    /// <summary>One query, procedure and Query Store interval collected at <paramref name="at"/> (UTC).</summary>
+    private async Task SeedAsync(int serverId, DateTime at, int executions)
+    {
+        var time = $"TIMESTAMP '{at:yyyy-MM-dd HH:mm:ss}'";
+        var began = $"TIMESTAMP '{at.AddMinutes(-10):yyyy-MM-dd HH:mm:ss}'";
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        foreach (var sql in new[]
+        {
+            $@"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
+                   last_execution_time, delta_execution_count, delta_worker_time, delta_elapsed_time, max_dop, query_text)
+               VALUES ({++_nextId}, {time}, {serverId}, 'S', 'Db', '0x11', '0x11', {time}, {executions}, 100, 200, 1, 'SELECT 1')",
+            $@"INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name,
+                   object_type, last_execution_time, delta_execution_count, delta_worker_time, delta_elapsed_time)
+               VALUES ({++_nextId}, {time}, {serverId}, 'S', 'Db', 'dbo', 'usp_Compare', 'SQL_STORED_PROCEDURE', {time}, {executions}, 100, 200)",
+            $@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
+                   execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us,
+                   avg_duration_us, avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads, runtime_stats_interval_id, interval_start_time_utc)
+               VALUES ({++_nextId}, {time}, {serverId}, 'S', 'Db', 11, 22, 'Regular', {began}, {time}, 'SELECT 1', '0x0000000000000011',
+                   {executions}, 100, 200, 1, 1, 1, {at.Ticks / TimeSpan.TicksPerHour}, {began})",
+        })
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            await command.ExecuteNonQueryAsync();
+        }
+    }
 }

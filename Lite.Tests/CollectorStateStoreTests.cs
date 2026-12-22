@@ -6,13 +6,17 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
+using System.Data;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Lite.Tests.Helpers;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Tests;
 using Xunit;
@@ -37,11 +41,13 @@ public sealed class CollectorStateStoreTests : IClassFixture<SharedDuckDbFixture
     private const string Collector = "default_trace_events";
     private const string Key = DefaultTraceEventsCollector.LastTraceFilePathStateKey;
 
+    private readonly DuckDbInitializer _duckDb;
     private readonly StateStore _store;
 
     public CollectorStateStoreTests(SharedDuckDbFixture fixture)
     {
         fixture.ResetData();
+        _duckDb = fixture.DuckDb;
         _store = new StateStore(fixture.DuckDb);
     }
 
@@ -58,6 +64,44 @@ public sealed class CollectorStateStoreTests : IClassFixture<SharedDuckDbFixture
 
     private static Dictionary<string, string> Path(string value) =>
         new() { [Key] = value };
+
+    [Fact]
+    public async Task TheRunner_SavesWhatACollectorSets_AndHandsItToTheNextRun()
+    {
+        const string trace = @"S:\Log\log_766.trc";
+        var ct = TestContext.Current.CancellationToken;
+        var configDir = Directory.CreateTempSubdirectory("LiteTests_").FullName;
+        try
+        {
+            var servers = new ServerManager(configDir);
+            var server = new ServerConnection { ServerName = "state-host", DisplayName = "state-host" };
+            servers.AddServer(server);
+            var service = new RemoteCollectorService(_duckDb, servers, new ScheduleManager(configDir));
+
+            var boundPaths = new List<object?>();
+            service.ServerReaderOverrideForTests = query =>
+            {
+                boundPaths.Add(query.Parameters.Single(p => p.Name == "@last_trace_path").Value);
+
+                /* No events, then the trailing row that names the running trace file. */
+                var results = new DataSet();
+                results.Tables.Add().Columns.Add("event_time", typeof(DateTime));
+                var tail = results.Tables.Add();
+                tail.Columns.Add("path", typeof(string));
+                tail.Rows.Add(trace);
+                return results.CreateDataReader();
+            };
+
+            await service.RunCollectorDefinitionAsync(DefaultTraceEventsCollector.Instance, server, ct);
+            await service.RunCollectorDefinitionAsync(DefaultTraceEventsCollector.Instance, server, ct);
+
+            Assert.Equal(new object?[] { null, trace }, boundPaths);
+        }
+        finally
+        {
+            Directory.Delete(configDir, recursive: true);
+        }
+    }
 
     [Fact]
     public async Task NoStoredState_ReadsEmpty_WhichIsTheFallbackTrigger()

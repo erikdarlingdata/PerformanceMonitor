@@ -1273,7 +1273,6 @@
     "Darling.Tests.DeltaGapPolicyTests": 0,
     "Darling.Tests.DeltaSeriesAgeTests": 0,
     "Darling.Tests.DesktopDatabaseFilterLiveTests": 0.75,
-    "Darling.Tests.DesktopDatabaseFilterSourcePinTests": 0,
     "Darling.Tests.DetachedByNameShutdownDrainTests": 0.27,
     "Darling.Tests.DetachedByNameWatchdogTests": 0.02,
     "Darling.Tests.DiagnosticsBundleAliasHardeningTests": 0.01,
