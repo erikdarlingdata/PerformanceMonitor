@@ -220,7 +220,9 @@ public static partial class DarlingCliCommands
             return 1;
         }
 
-        var step = tlsKeyFilesOnly ? tlsKeyFilesStep ?? HardenTlsKeyFilesOnly : fullStep ?? HardenFiles;
+        var step = tlsKeyFilesOnly
+            ? tlsKeyFilesStep ?? ((path, o, e) => HardenTlsKeyFilesOnly(path, o, e))
+            : fullStep ?? ((path, o, e) => HardenFiles(path, o, e));
         return step(configPath, output, error);
     }
 
