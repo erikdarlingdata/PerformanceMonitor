@@ -76,11 +76,21 @@ public static class MinimapLayout
         double maxX = double.MinValue, maxY = double.MinValue;
         CollectSubtreeBounds(rootChild, ref minX, ref minY, ref maxX, ref maxY);
 
-        var width = (maxX - minX + PlanLayoutEngine.NodeWidth) * scale + 4;
-        var height = (maxY - minY + PlanLayoutEngine.GetNodeHeight(rootChild)) * scale + 4;
+        // A node's box is at least 4px each way (GetNodeRect), and the area covers it. maxY is already the lowest
+        // operator's bottom.
+        var width = (maxX - minX) * scale + Math.Max(4, PlanLayoutEngine.NodeWidth * scale) + 4;
+        var height = Math.Max((maxY - minY) * scale, (LowestTop(rootChild) - minY) * scale + 4) + 4;
         var x = minX * scale - 2;
         var y = minY * scale - 2;
         return (x, y, width, height);
+    }
+
+    private static double LowestTop(PlanNode node)
+    {
+        var top = node.Y;
+        foreach (var child in node.Children)
+            top = Math.Max(top, LowestTop(child));
+        return top;
     }
 
     /// <summary>

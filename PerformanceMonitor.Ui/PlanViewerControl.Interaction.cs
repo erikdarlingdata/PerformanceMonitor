@@ -281,6 +281,13 @@ public partial class PlanViewerControl
     {
         if (!_isPanning) return;
 
+        // The release can be missed, such as one outside the window, so a move with the button up ends the pan.
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            EndPan();
+            return;
+        }
+
         var current = e.GetPosition(PlanScrollViewer);
         var dx = current.X - _panStart.X;
         var dy = current.Y - _panStart.Y;
@@ -293,10 +300,21 @@ public partial class PlanViewerControl
     private void PlanScrollViewer_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (!_isPanning) return;
+        EndPan();
+        e.Handled = true;
+    }
+
+    // Capture can go away without a release (Alt+Tab, a dialog). The event also bubbles up from children.
+    private void PlanScrollViewer_LostMouseCapture(object sender, MouseEventArgs e)
+    {
+        if (_isPanning && !PlanScrollViewer.IsMouseCaptured) EndPan();
+    }
+
+    private void EndPan()
+    {
         _isPanning = false;
         PlanScrollViewer.Cursor = Cursors.Arrow;
         PlanScrollViewer.ReleaseMouseCapture();
-        e.Handled = true;
     }
 
     /// <summary>Check if the mouse event originated from a ScrollBar.</summary>
