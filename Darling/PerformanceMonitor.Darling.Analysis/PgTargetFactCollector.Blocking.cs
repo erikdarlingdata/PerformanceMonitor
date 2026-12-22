@@ -565,7 +565,7 @@ LIMIT 25";
     /// the deepest chain, the peak blocked count, the head with the most sessions behind it summed over its captures (the
     /// named head, <see cref="Fact.ObjectName"/> <c>application as role</c> and <see cref="Fact.DatabaseName"/>), and the
     /// most captures any head was root of (the persistence witness, since the chronic head need not be the most-blocked
-    /// one). <see cref="Fact.Value"/> is the longest blocked statement in seconds and
+    /// one). <see cref="Fact.Value"/> is the longest blocked wait in seconds and
     /// <see cref="PgTargetScorer.BlockingMaxBlockedQueryMsKey"/> is what grades. No edge in the window gives no fact. The
     /// fact carries <c>captures_total</c> from <c>collection_log</c> beside <c>captures_with_blocking</c>, so "blocking in
     /// 3 captures" reads as 3 of 240 looks, never three events.

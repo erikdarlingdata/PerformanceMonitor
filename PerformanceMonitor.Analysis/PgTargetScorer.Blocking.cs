@@ -171,7 +171,7 @@ public static partial class PgTargetScorer
     public const double DeadlockTimeoutDefaultMs = 1_000;
 
     /// <summary>
-    /// Layer-1 base severity for the <c>pg_blocking</c> source: the chain on its longest blocked statement, the events on
+    /// Layer-1 base severity for the <c>pg_blocking</c> source: the chain on its longest blocked wait, the events on
     /// their longest written wait (the same two bars), the long runner on its longest active statement. Each is ZERO below
     /// its warning bar, so a fired blocking fact always means a wait past the bar and a sibling predicate can ask presence.
     /// An <c>unavailable</c> or <c>no_events</c> event fact makes no claim and scores 0 with its stamp. Every fact stamps
