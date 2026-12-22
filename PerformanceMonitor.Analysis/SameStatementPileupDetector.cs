@@ -16,48 +16,24 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Detects a same-statement pileup in one active-query snapshot: N concurrent sessions on one statement in one database, all
-/// past an elapsed floor, at least one suspended on an IO-class wait, where the statement's recent snapshots in that database
-/// show sub-second in-flight observations. That combination is the live signature of a parameterized plan flipping to an
-/// IO-heavy shape: every caller shares the plan, so every tenant inherits it at once and the copies pile up on PAGEIOLATCH
-/// (#3467). The database is part of the predicate because a compiled-plan cache entry is keyed per database, so "every caller
-/// shares one flipped plan" holds only within one (#3474, see <see cref="Evaluate"/>).
-///
-/// <para><b>Why a detector and not a scheduled-analysis fact.</b> The episode self-clears in about 90 seconds, while the
-/// scheduled pass runs minutes later with anomalies capped below notify_severity, and PLAN_REGRESSION keys off query_store data
-/// that lands later still (#3467). This detector runs against the snapshot the collectors already wrote while the incident is
-/// alive, so it is evaluated per collection sweep (Darling: the 30-second alert sweep, Lite: the one-minute collection loop).</para>
-///
-/// <para><b>Query Store independence is a requirement.</b> Query Store readers are deliberately disabled on some stores (#2296),
-/// so anything keyed on query_store identity is blind there. The trigger, baseline, statement identity and incident fingerprint
-/// come from the active-query snapshot alone (<c>query_snapshots</c>, from sys.dm_exec_requests), whose <c>query_hash</c> is the
-/// DMV's own statement hash. Query-store-derived findings (PLAN_REGRESSION, the #2138 force-plan bot) stay follow-on enrichment,
-/// never the trigger. <c>SameStatementPileupSourceCensusTests</c> pins this from source.</para>
-///
-/// <para><b>Thresholds.</b> Each constant states its derivation in the unit the gate compares (#3463), and
-/// <c>SameStatementPileupDetectorTests</c> pins the calibration. The per-database grouping (#3474) partitions the earlier
-/// server-wide groups and never widens them, so every gate is strictly harder to pass and the server-wide derivation stays
-/// conservative.</para>
-///
-/// <para><b>What this cannot see: an episode whose own onset poisons its baseline.</b> If the first sample of an episode lands
-/// while the sessions are between the sub-second ceiling and the elapsed floor (1 to 10 s in), that instant correctly produces
-/// nothing, and its rows then sit in the lookback as multi-second priors. Every later instant of the episode fails the
-/// sub-second ceiling against them, so the episode never fires. The failure is quiet (a missed page, never a false one) and
-/// depends on sampling phase. Both repairs (excluding the episode's own onset rows from the baseline, pricing the pack on the
-/// qualifying subset) are gate changes with edges of their own, so neither ships ahead of a measured miss. A statement whose
-/// trail holds fired episodes beside snapshot-visible pileups with no finding is the shape to reopen on.
-/// <c>SameStatementPileupDetectorTests</c> pins the poisoned sequence as accepted behavior.</para>
+/// Detects a same-statement pileup in one active-query snapshot: N sessions on one statement in one database, past an
+/// elapsed floor, at least one on an IO wait, where recent snapshots show it running sub-second. That is the signature of a
+/// parameterized plan flipping to an IO-heavy shape (#3467). The database is in the key because plan cache entries are
+/// per database (#3474).
+/// <para>A detector, not a scheduled-analysis fact: the episode self-clears before the scheduled pass runs (#3467), so it is
+/// evaluated on each collection sweep. It must not depend on Query Store, which some stores disable (#2296): everything
+/// comes from <c>query_snapshots</c>. <c>SameStatementPileupSourceCensusTests</c> pins this.</para>
+/// <para>Thresholds carry their derivation (#3463), pinned by <c>SameStatementPileupDetectorTests</c>.</para>
+/// <para>Blind spot: if an episode's first sample lands between the sub-second ceiling and the elapsed floor, its rows poison
+/// the baseline and it never fires (missed page, never a false one). The tests pin this as accepted behavior.</para>
 /// </summary>
 public static class SameStatementPileupDetector
 {
     /// <summary>
-    /// One active-query snapshot row, as both SKUs' readers project it from <c>query_snapshots</c>. <paramref name="ElapsedMs"/> is
-    /// the row's <c>total_elapsed_time_ms</c>, the in-flight elapsed at the snapshot instant, which both the pileup floor and the
-    /// sub-second baseline compare (an observation, not a completed duration). <paramref name="PreviewText"/> (#5320) is the
-    /// statement text the finding prints: the reader judged the whole statement with the sensitive-statement filter, then cut it.
-    /// It is required so a reader cannot forget it. <paramref name="QueryText"/> is the reader's raw cut, only hashed (the null-hash
-    /// surrogate) or searched (the sp_server_diagnostics noise filter), never shown. A null <paramref name="PreviewText"/> prints
-    /// nothing: the finding fails closed.
+    /// One active-query snapshot row from <c>query_snapshots</c>. <paramref name="ElapsedMs"/> is in-flight elapsed, not a
+    /// completed duration. <paramref name="PreviewText"/> (#5320) is the printed statement, judged by the sensitive-statement
+    /// filter before cutting, and required so a reader cannot forget it. <paramref name="QueryText"/> is only hashed or
+    /// searched, never shown. A null <paramref name="PreviewText"/> prints nothing: fail closed.
     /// </summary>
     public sealed record SnapshotRow(
         DateTime CollectionTime,
@@ -137,12 +113,8 @@ public static class SameStatementPileupDetector
     public const int MinBaselineObservations = 1;
 
     /// <summary>
-    /// Severity divisor, in session-seconds per severity point. Severity is (sessions x min-elapsed-seconds) / divisor, capped at
-    /// <see cref="SeverityCap"/>: magnitude, not presence (#3462), priced in the unit the notify gate compares (0 to 2 band, gate
-    /// 1.5, #3463). The measured incident (3 sessions x 27.703 s = 83.109 session-seconds) scores 2.0777 before the cap, so it
-    /// clears the gate even with two sessions discounted to the 10-second floor. The minimum firing shape (3 x 10 s) scores 0.75: a
-    /// persisted finding that does not page. Notify-eligibility begins at 60 session-seconds (3 x 20 s, 4 x 15 s, 6 x 10 s). Past
-    /// the cap the operator response does not change. <c>SameStatementPileupDetectorTests</c> pins every point.
+    /// Severity divisor in session-seconds per point: (sessions x min elapsed seconds) / divisor, capped at
+    /// <see cref="SeverityCap"/>, so the minimal firing shape persists without paging (#3462, #3463). The tests pin each point.
     /// </summary>
     public const double SessionSecondsPerSeverityPoint = 40.0;
 
@@ -164,11 +136,9 @@ public static class SameStatementPileupDetector
     public const int WindowRowCap = 50_000;
 
     /// <summary>
-    /// Whether <paramref name="rows"/> reach back from their newest instant past the baseline floor <see cref="Evaluate"/> draws,
-    /// <see cref="BaselineLookbackMinutes"/> behind it. A reader that filled its row cap asks this first (#8157): a capped read that
-    /// stopped short of the floor would have the finding state a baseline it never read, so the sweep skips the evaluation. The
-    /// floor is strict: a cap over newest-first rows cuts mid-snapshot, so rows whose oldest sits exactly on the floor may be a
-    /// partial snapshot, and only a row past the floor proves every baseline instant was read whole. No rows reach nothing.
+    /// Whether <paramref name="rows"/> reach strictly past the baseline floor <see cref="Evaluate"/> draws. A reader that filled
+    /// its row cap asks first (#8157) and skips if not: a cap cuts mid-snapshot, so only a row past the floor proves every
+    /// baseline instant was read whole.
     /// </summary>
     public static bool ReachesBaselineFloor(IReadOnlyList<SnapshotRow> rows)
     {
@@ -187,18 +157,10 @@ public static class SameStatementPileupDetector
     private const int StatementPreviewChars = 300;
 
     /// <summary>
-    /// Evaluates the newest snapshot instant in <paramref name="rows"/> against the pileup predicate. <paramref name="rows"/> must
-    /// cover the newest instant plus the baseline lookback behind it. Returns one detection per piled-up statement (almost always
-    /// zero or one). Pure and clock-driven by <paramref name="utcNow"/> so tests replay incidents.
-    /// <para>Rows are grouped by (database, statement identity): <see cref="DatabaseScope"/> with <see cref="StatementIdentity"/>,
-    /// <c>query_hash</c> (shared across sessions running the same parameterized statement) with a text-hash surrogate for the rare
-    /// null-hash row. The database is in the key because a compiled-plan cache entry is keyed per database, so identical SQL in two
-    /// tenant databases shares a query_hash and no plan, and a cross-database group would count sessions that never touched the
-    /// plan the finding blames (#3474).</para>
-    /// <para><b>Clock basis</b>: <c>CollectionTime</c> arrives as naive UTC (both SKUs' collector runners stamp a batch with
-    /// <c>DateTime.UtcNow</c> into an offset-less column) and is compared directly against <paramref name="utcNow"/>, as the
-    /// long-running-query alert does. Every row in one batch carries the identical stamp, so equality on <c>CollectionTime</c>
-    /// defines one snapshot instant without a tolerance window.</para>
+    /// Evaluates the newest snapshot instant in <paramref name="rows"/>, which must also cover the baseline lookback. Grouped by
+    /// (database, statement identity) (#3474).
+    /// <para><b>Clock basis</b>: <c>CollectionTime</c> is naive UTC, compared directly with <paramref name="utcNow"/>. A batch
+    /// shares one stamp, so equality defines an instant.</para>
     /// </summary>
     public static List<Detection> Evaluate(
         string serverName, IReadOnlyList<SnapshotRow> rows, DateTime utcNow)
@@ -339,32 +301,18 @@ public static class SameStatementPileupDetector
     }
 
     /// <summary>
-    /// The database half of the group key: the row's <c>database_name</c> as the DMV reported it, trimmed, with null and whitespace
-    /// folded to one empty scope (a request the DMV could not attribute still groups with its identity-mates). No case folding or
-    /// aliasing beyond the trim, which would be a second spelling of the value <see cref="ComputeIncidentId"/> folds on.
-    /// <para><b>The tempdb rule.</b> A row the DMV attributes to tempdb scopes to tempdb: its own (tempdb, statement) group, with its
-    /// baseline drawn only from tempdb-attributed history (#3474). The DMV's database_id is the session's execution context, and
-    /// joining a #temp table does not move it. Compiled-plan cache entries are keyed by the context database's dbid, so tempdb-context
-    /// copies share a tempdb-keyed plan among themselves. Reattributing such a row to the tenant database whose tables it read is
-    /// deliberately not attempted: it would blame a plan that is not the one convoying, and plant multi-second rows in the tenant's
-    /// history, poisoning its per-database baseline and quietly suppressing that database's next real pileup. A pileup split between
-    /// tempdb and tenant context fires only if one partition clears the session floor alone, and those partitions really run
-    /// different plans.</para>
+    /// The database half of the group key: <c>database_name</c> trimmed, null and whitespace folded to empty. No case folding,
+    /// or it would differ from what <see cref="ComputeIncidentId"/> folds on.
+    /// <para>A tempdb row stays scoped to tempdb (#3474): the session's plan is keyed by its context database, and
+    /// reattributing it to a tenant would blame the wrong plan and poison that database's baseline.</para>
     /// </summary>
     public static string DatabaseScope(SnapshotRow row) =>
         string.IsNullOrWhiteSpace(row.DatabaseName) ? string.Empty : row.DatabaseName.Trim();
 
     /// <summary>
-    /// The statement identity a pileup groups and fingerprints on: the row's <c>query_hash</c> when usable (the sys.dm_exec_requests
-    /// statement hash, identical across sessions running the same parameterized statement, independent of Query Store), else a
-    /// text-hash surrogate over the whitespace-normalized statement prefix. Readers cap the projected text, so two distinct giant
-    /// statements sharing a prefix could collide, and the conjunction of gates (elapsed floor, IO gate, sub-second baseline) keeps
-    /// that from mattering.
-    /// <para>#4348 / #5711 / #5758: the rule has one definition, <c>QueryHashIdentity.Identity</c> in PerformanceMonitor.Common,
-    /// which this method calls. It returns null (and <see cref="Evaluate"/> leaves the row out) for a null-hash row whose text is the
-    /// withheld marker, which would pool every withheld statement into one group, and for a row with no text. An all-zero hash
-    /// (<c>0x0000000000000000</c>) means the engine did not say (BACKUP, DBCC, some maintenance commands) and takes the null-hash
-    /// path.</para>
+    /// The statement identity: <c>query_hash</c> when usable, else a hash of the whitespace-normalized text prefix.
+    /// <para>#4348 / #5711 / #5758: defined once, <c>QueryHashIdentity.Identity</c>. Null (row left out) for a null hash with
+    /// withheld or no text, which would pool unrelated statements. An all-zero hash (BACKUP, DBCC) takes the null-hash path.</para>
     /// </summary>
     public static string? StatementIdentity(SnapshotRow row) =>
         QueryHashIdentity.Identity(row.QueryHash, row.QueryText);
