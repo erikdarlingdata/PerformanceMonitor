@@ -378,6 +378,12 @@ public class ServerConnection : INotifyPropertyChanged
                     }
                 }
             }
+            else if (AuthenticationType == AuthenticationTypes.EntraMFA && ServerCredentialIds.Allows(Id, DisplayName)
+                && credentialService.TryReadCredential(Id, out var saved, out _) == CredentialReadOutcome.Found && saved.HasValue)
+            {
+                /* #12595: the saved user name is the sign-in window's account hint. Entra MFA saves no password, and none is read. */
+                username = saved.Value.Username;
+            }
             // ManagedIdentity fetches no credential (no secret).
 
             return new ResolvedAuth(AuthenticationType, username, password, AzureClientId, ManagedIdentityClientId);
