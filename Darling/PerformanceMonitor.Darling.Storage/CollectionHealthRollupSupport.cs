@@ -18,11 +18,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The #3893 guard and composer for a 7-day fleet collection-health read (#4226). The service and the WPF viewer read
-/// <c>collect.collection_health_hourly</c> through this one implementation so they cannot drift (#2530): the viewer has no route to the
-/// service's <c>Mcp/</c> folder and runs its statements in process.
-/// <para><c>DarlingFleetReader</c> keeps its member names as thin wrappers over this class.
-/// <c>FreshStoreWatermarkTests</c> scans this file for the guard's catch clause.</para>
+/// The #3893 guard and composer for a 7-day fleet collection-health read over <c>collect.collection_health_hourly</c>
+/// (#4226), shared by the service and the WPF viewer so they cannot drift (#2530). <c>DarlingFleetReader</c> wraps it.
+/// <c>FreshStoreWatermarkTests</c> scans this file for the guard's catch clause.
 /// </summary>
 public static class CollectionHealthRollupSupport
 {
@@ -176,23 +174,21 @@ public static class CollectionHealthRollupSupport
     }
 
     /// <summary>
-    /// The fleet collection-health raw read, in two levels (#8570), shared by the service's <c>DarlingFleetReader.FleetCollectionHealthSql</c> and
-    /// the viewer's <c>FleetCollectionHealthByServerSql</c>, and the source <see cref="InsertHeadBound"/>, <see cref="InsertHoleBound"/> and
-    /// <see cref="ComposeFleetSql(string)"/> derive their slices from. One row per (server, collector) of <c>v_collection_log</c> from <c>$1</c>,
-    /// excluding the <c>server_id = 0</c> sentinel and cycle rows (<see cref="CollectionCycleRow.NotCycleRowSql"/>): fourteen columns, <c>server_id</c> first.
-    /// <para>Two levels because the one-level form ran about thirteen <c>status</c> text comparisons per row, again for every aggregate. The inner
-    /// query groups by what the aggregates test so each per-row test runs once. The outer query runs the same aggregates of
-    /// <see cref="TimescaleSupport.CreateCollectionHealthHourlySql"/> over the group rows: COUNT becomes SUM of the counts (cast back to bigint), MAX
-    /// stays MAX. Both are lossless.</para>
-    /// <para>Aggregate reasons shared with the hourly rollup's CREATE. #2926: SUCCESS excludes a run abandoned before #2803 gave abandonment its own
-    /// status, so Success and Abandoned never count one run twice. #2804, #3240, #4812: abandoned_count, extension_missing_count and latest_run_note
-    /// let the fleet band through the same classifier as the per-server grid. #3819, #3885: last_non_skip_time, last_productive_time and
-    /// last_zero_row_streak_break_time are plain aggregates, with no window function over a week of the log. A NULL status counts as a non-skip.
-    /// The note keeps only the newest run's partial-failure note, and only when that run is the newest of any status, with plain aggregates (an
-    /// ordered aggregate would replace the hash aggregate with a sort).</para>
-    /// <para>The boolean keys <c>rows_collected &gt; 0</c> and <c>rows_collected = 0</c> keep positive, zero, negative and NULL apart. They are
-    /// booleans rather than <c>sign()</c> because the planner guesses two hundred values for an expression, and that steered the plan to a serial
-    /// sort of the whole window.</para>
+    /// The fleet collection-health raw read (#8570), shared by <c>DarlingFleetReader.FleetCollectionHealthSql</c> and the
+    /// viewer's <c>FleetCollectionHealthByServerSql</c>, and the source <see cref="InsertHeadBound"/>,
+    /// <see cref="InsertHoleBound"/> and <see cref="ComposeFleetSql(string)"/> slice. One row per (server, collector)
+    /// of <c>v_collection_log</c> from <c>$1</c>, without the <c>server_id = 0</c> sentinel and cycle rows: fourteen
+    /// columns, <c>server_id</c> first.
+    /// <para>Two levels so each per-row <c>status</c> test runs once: the inner query groups by what the aggregates of
+    /// <see cref="TimescaleSupport.CreateCollectionHealthHourlySql"/> test, the outer sums counts and keeps MAXes,
+    /// losslessly.</para>
+    /// <para>SUCCESS excludes a run abandoned before #2803 gave abandonment its own status (#2926).
+    /// abandoned_count, extension_missing_count and latest_run_note let the fleet band like the per-server grid
+    /// (#2804, #3240, #4812). The last_* times are plain aggregates, no window function (#3819, #3885). A NULL status
+    /// is a non-skip. The note comes from the newest run only, via plain aggregates (an ordered one would force a
+    /// sort).</para>
+    /// <para><c>rows_collected &gt; 0</c> and <c>= 0</c> are boolean keys, not <c>sign()</c>: the planner guesses 200
+    /// values for an expression, which led to a serial sort of the window.</para>
     /// <para>Contains <c>WHERE collection_time &gt;= $1</c> exactly once, the anchor the slice composers replace.</para>
     /// </summary>
     public const string FleetCollectionHealthRawSql = $@"
@@ -293,12 +289,10 @@ AND   ca.user_view_name = '" + TimescaleSupport.CollectionHealthHourlyView + @"'
 AND   has_table_privilege(format('%I.%I', h.schema_name, h.table_name), 'SELECT')";
 
     /// <summary>
-    /// <see cref="MissingHoursSql"/> answered from <paramref name="materialization"/> (the name <see cref="MaterializationNameSql"/> returned)
-    /// instead of the aggregate (#6969). The aggregate is a <c>UNION ALL</c> of its materialization and a real-time arm over <c>collection_log</c>,
-    /// so <c>h.bucket = gs</c> per hour read all of its roughly 68,000 rows into a hash anti join (about 30 ms and 1,400 buffers on a 9-server
-    /// store). Every hour asked about is below the watermark, so the materialization holds exactly the buckets the aggregate would answer with. A
-    /// distinct over its <c>bucket</c> index is a TimescaleDB SkipScan, one probe per hour (1.2 ms). <c>NOT EXISTS</c> rather than <c>NOT IN</c>
-    /// so a NULL bucket could never hide every hole.
+    /// <see cref="MissingHoursSql"/> answered from the materialization (<see cref="MaterializationNameSql"/>) instead of
+    /// the aggregate (#6969), whose real-time arm forces a full read. Every hour asked about is below the watermark, so
+    /// the buckets match, and a distinct over the <c>bucket</c> index is a TimescaleDB SkipScan. <c>NOT EXISTS</c>, not
+    /// <c>NOT IN</c>, so a NULL bucket cannot hide every hole.
     /// </summary>
     public static string MissingHoursFromMaterializationSql(string materialization)
     {
@@ -363,12 +357,11 @@ ORDER BY gs";
     }
 
     /// <summary>
-    /// Composes <paramref name="rawSql"/> with <c>collect.collection_health_hourly</c>: every WHOLE hour bucket from $2 (the ceiling hour) UNION ALL
-    /// the raw head slice [$1, $2) (<see cref="InsertHeadBound"/>), re-aggregated per (server, collector) with COUNT by SUM, SUM by SUM, MAX by MAX
-    /// and the newest run's note (#4812) via <see cref="LatestRunNoteComposedSql"/>.
-    /// <paramref name="rawSql"/> must select exactly the fourteen columns of <see cref="FleetCollectionHealthRawSql"/> in that order, GROUPed BY
-    /// <c>server_id, collector_name</c>. The SUMs cast back to bigint, so a positional reader cannot tell which statement it ran. The aggregate is
-    /// <c>materialized_only = false</c>: buckets above its watermark are computed real-time from raw.
+    /// Composes <paramref name="rawSql"/> with <c>collect.collection_health_hourly</c>: whole hour buckets from $2 (the
+    /// ceiling hour) UNION ALL the raw head [$1, $2) (<see cref="InsertHeadBound"/>), re-aggregated per (server,
+    /// collector), the note via <see cref="LatestRunNoteComposedSql"/>. <paramref name="rawSql"/> must select the columns
+    /// of <see cref="FleetCollectionHealthRawSql"/> in order, grouped by <c>server_id, collector_name</c>. SUMs cast to
+    /// bigint so a positional reader sees one shape. The aggregate is <c>materialized_only = false</c>.
     /// </summary>
     public static string ComposeFleetSql(string rawSql) => ComposeFleetSql(rawSql, Array.Empty<DateTime>());
 

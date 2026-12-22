@@ -18,30 +18,23 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The hourly Query Store clutter rollups (#9173): <see cref="QueryStoreClosedDayRollup"/>'s two clutter rollups of raw
-/// <c>collect.query_store_stats</c> at hourly grain, so a 24-hour read is served from whole hours and reads raw only for its edges.
-/// <c>query_store_clutter_plan_hourly</c> holds one row per (server, hour, database, query, plan) with the plan's first and last
-/// <c>collection_time</c>, <c>query_store_clutter_collections_hourly</c> one per (server, hour, database) with the distinct
-/// <c>collection_time</c> count, and <c>query_store_clutter_hour_built</c> says which (server, hour) both hold.
+/// The hourly Query Store clutter rollups (#9173) of raw <c>collect.query_store_stats</c>, so a 24-hour read takes whole
+/// hours and reads raw only at its edges. The built table records which (server, hour) both rollups hold.
 ///
-/// <para><b>The job.</b> The closed-day tick (<see cref="QueryStoreClosedDayRollup.RunTickAsync(NpgsqlDataSource, DateTime, int, int?, ILogger, CancellationToken)"/>)
-/// runs it. An hour is closed once it has ended and <see cref="Grace"/> has passed. A build takes the hour's built row first, clears
-/// the hour and refills it, newest hours first.</para>
+/// <para><see cref="QueryStoreClosedDayRollup.RunTickAsync(NpgsqlDataSource, DateTime, int, int?, ILogger, CancellationToken)"/>
+/// runs it on hours closed past <see cref="Grace"/>, newest first; a build locks the built row, clears and refills.</para>
 ///
-/// <para><b>Late rows.</b> A raw batch in an already closed hour marks it for rebuild in the batch's transaction
-/// (<see cref="TryMarkLateHourAsync"/>), and the reader leaves a marked hour to raw. The mark and the build take the same built row.</para>
+/// <para>A raw batch in a closed hour marks it for rebuild in its own transaction (<see cref="TryMarkLateHourAsync"/>),
+/// and the reader leaves marked hours to raw.</para>
 ///
-/// <para><b>Heartbeat.</b> <c>hour_ticked_at</c> on <c>query_store_closed_day_tick</c>. A build that predates these tables (V285 to
-/// V287) marks no hour, so hours are served only while the hour heartbeat is fresh. The first tick after a gap marks the built hours
-/// holding a row collected since the last heartbeat.</para>
+/// <para>Builds predating these tables (V285 to V287) mark no hour, so hours are served only while
+/// <c>hour_ticked_at</c> is fresh, and the first tick after a gap marks hours collected since.</para>
 ///
-/// <para><b>Retention.</b> Raw's, per <see cref="RawHeldDaysAsync"/>. Where raw <c>query_store_stats</c> is a TimescaleDB hypertable
-/// only the gated raw purge drops it, at <see cref="TimescaleSupport.RawRetentionSpan"/>, so that span is the horizon (#9690). A tick
-/// removes the hours before the first whole hour inside the horizon from all three tables, oldest first, <see cref="PruneSliceHours"/>
-/// per transaction, and stops at <see cref="MaxPruneDuration"/>.</para>
+/// <para>Retention is raw's (<see cref="RawHeldDaysAsync"/>): on a hypertable, <see cref="TimescaleSupport.RawRetentionSpan"/>
+/// (#9690). A tick prunes older hours, <see cref="PruneSliceHours"/> per transaction, up to <see cref="MaxPruneDuration"/>.</para>
 ///
-/// <para><b>Raw floor (#9383).</b> No hour before the first whole hour at or after a server's oldest raw row is built, since raw
-/// holds nothing there and the route would serve "no plans". A tick also removes the stamp of such an hour when it holds no row.</para>
+/// <para>Raw floor (#9383): no hour before a server's oldest raw row is built, or the route would serve "no plans"; a tick
+/// removes an empty stamp there.</para>
 /// </summary>
 public static class QueryStoreClutterHourly
 {
@@ -564,12 +557,10 @@ ORDER BY b.hour_utc;";
     }
 
     /// <summary>
-    /// #9690: removes the hours before the first whole hour inside <paramref name="horizonDays"/> (<see cref="RawHeldDaysAsync"/>'s
-    /// answer) from the three tables, oldest first, <paramref name="sliceHours"/> per transaction, and returns the rows removed. A
-    /// slice's rows and stamps go in one transaction. No slice starts once <paramref name="elapsed"/> reaches
-    /// <see cref="MaxPruneDuration"/>. After each commit the slice's WAL goes to the pacer <paramref name="pacerFactory"/> builds
-    /// (null runs unpaced). A failed slice rolls back, is logged and ends this prune without stopping the hourly builds after it, and
-    /// <paramref name="onSliceFailed"/> receives its hours and error as one line.
+    /// #9690: removes hours before the first whole hour inside <paramref name="horizonDays"/> from the three tables, oldest
+    /// first, <paramref name="sliceHours"/> per transaction, returning rows removed. No slice starts past
+    /// <see cref="MaxPruneDuration"/>. Each commit's WAL goes to <paramref name="pacerFactory"/>'s pacer (null is unpaced).
+    /// A failed slice is logged, reported to <paramref name="onSliceFailed"/> and ends the prune, not the hourly builds.
     /// </summary>
     public static async Task<long> PruneAsync(
         NpgsqlConnection connection, DateTime nowUtc, int horizonDays, int sliceHours, Func<TimeSpan> elapsed,

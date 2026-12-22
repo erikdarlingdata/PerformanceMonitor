@@ -29,32 +29,20 @@ public sealed record NotificationRouteScopeInputs(
     bool TagsReadable = true);
 
 /// <summary>
-/// DuckDB-backed store for the scoped notification routes (#5750) over <c>notification_routes</c>, with the
-/// destinations kept in Windows Credential Manager.
-/// <para><b>Secrets.</b> A route's Teams, Slack and Generic URLs and its PagerDuty key never reach DuckDB. Each goes to
-/// Credential Manager under <c>NotificationRoute_&lt;routeId&gt;_&lt;Teams|Slack|Generic|PagerDuty&gt;_&lt;gen&gt;</c>
-/// (Lite's <c>CredentialService</c> adds the <c>PerformanceMonitorLite_</c> prefix) through a
-/// <see cref="RouteSecretAccess"/>, so a test passes an in-memory fake.</para>
-/// <para><b>Generations (#5775).</b> The row cannot change in the same step as Credential Manager, so a token ties them,
-/// not write order. Each channel's nullable <c>*_secret_gen</c> column holds the token of the key the row reads. Every
-/// value write goes to a NEW random token and only the row's one UPDATE moves the route to it, so a crash leaves the row
-/// and the key it points at in agreement. Keys the row does not point at are leftovers that
-/// <see cref="SweepOrphanedSecretsAsync"/> removes at start, and a random token means a reused route id never inherits
-/// one. Order: (1) write each changed value under a new token and read it back, (2) one UPDATE (or INSERT) of scope,
-/// flags and tokens, (3) delete the old tokens' keys, leniently. A channel left alone because it was unreadable keeps
-/// its token and its missing key.</para>
-/// <para>The table keeps a has-value flag per channel. A flag saying "saved" with no readable credential turns that
-/// channel OFF for the route (<see cref="NotificationRoute.OffChannels"/>, #5366), because falling through to the
-/// app-wide URL would send the alert somewhere it was not configured to go. SMTP recipients are not secrets and live in
-/// the table. Generic headers and the body template stay app-wide.</para>
-/// <para><b>Validation</b> runs in the store as well as in the table's CHECKs: a route with both scopes, or the <c>*</c>
-/// match without a scope, is refused with an <see cref="ArgumentException"/> so the caller gets a message instead of a
-/// constraint error.</para>
-/// <para><b>Locks</b> follow <see cref="DuckDbMuteRuleStore"/> (#2463, <c>DuckDbInitializer.s_dbLock</c>): every write
-/// takes the write lock, holds it across the secret writes and the sweep, and refuses while a restore of the table is
-/// pending. Every read, the secret reads of a load included, takes the read lock. Ids are max + 1 under that lock, like
-/// <c>server_tags</c>.</para>
-/// <para>Every write calls <see cref="NotificationRouteCache.Invalidate"/>, as do the tag and server writers.</para>
+/// DuckDB store for the scoped notification routes (#5750), with destinations in Windows Credential Manager.
+/// <para><b>Secrets.</b> Teams, Slack and Generic URLs and the PagerDuty key never reach DuckDB. Through a <see cref="RouteSecretAccess"/>
+/// each goes to <c>NotificationRoute_&lt;routeId&gt;_&lt;Teams|Slack|Generic|PagerDuty&gt;_&lt;gen&gt;</c>.</para>
+/// <para><b>Generations (#5775).</b> Every value write goes to a new random token and only the row's one UPDATE moves the route to it,
+/// so a crash leaves row and key in agreement and a reused route id inherits no key. Order: (1) write each changed value under a new
+/// token and read it back, (2) one UPDATE (or INSERT) of scope, flags and tokens, (3) delete the old keys, leniently.
+/// <see cref="SweepOrphanedSecretsAsync"/> removes unreferenced keys at start. An unreadable channel left alone keeps its token.</para>
+/// <para>A flag saying "saved" with no readable credential turns that channel OFF for the route
+/// (<see cref="NotificationRoute.OffChannels"/>,
+/// #5366), because falling through to the app-wide URL would send the alert where it was not configured to go.</para>
+/// <para>The store validates what the table's CHECKs do, so a caller gets a message instead of a constraint error.</para>
+/// <para><b>Locks</b> follow <see cref="DuckDbMuteRuleStore"/> (#2463): every write holds the write lock across the secret writes and the
+/// sweep and refuses while a restore of the table is pending. Reads, secret reads included, take the read lock. Ids are max + 1.</para>
+/// <para>Every write calls <see cref="NotificationRouteCache.Invalidate"/>.</para>
 /// </summary>
 public sealed class DuckDbNotificationRouteStore
 {
@@ -326,15 +314,14 @@ public sealed class DuckDbNotificationRouteStore
         return id;
     }
 
-    /// <summary>Replaces a route's match, scope, destinations and enabled flag. An empty destination removes that
-    /// channel's credential, except a channel in <see cref="NotificationRoute.OffChannels"/> whose saved flag is still set:
-    /// it was unreadable at load, so it keeps its flag and generation (#5366) instead of an untouched save clearing it into
-    /// the fleet-wide route or the app-wide URL. Returns false when no such route exists. A destination Credential Manager
-    /// refuses throws <see cref="RouteSecretException"/> and the route is unchanged.
-    /// <para>Order (#5775): (1) write every CHANGED destination under a new generation and read it back (a failure removes
-    /// the new keys and throws, row and old keys untouched), (2) one UPDATE of scope, flags and generations (if it throws,
-    /// the row is read again: new generations mean it committed, otherwise the new keys are removed and the exception is
-    /// rethrown), (3) delete the old generations of changed and cleared channels, leniently.</para></summary>
+    /// <summary>Replaces a route's match, scope, destinations and enabled flag. An empty destination removes that channel's credential,
+    /// except an <see cref="NotificationRoute.OffChannels"/> channel whose saved flag is still set: unreadable at load, it keeps its flag
+    /// and generation (#5366), so an untouched save cannot clear it into the fleet-wide route or app-wide URL. False
+    /// when no such route exists. A refused destination throws <see cref="RouteSecretException"/> and the route is
+    /// unchanged.
+    /// <para>Order (#5775): (1) write each changed destination under a new generation and read it back (a failure removes the new keys and
+    /// throws), (2) one UPDATE (if it throws, re-read the row: new generations mean it committed, else remove the new keys and rethrow),
+    /// (3) delete the old generations of changed and cleared channels, leniently.</para></summary>
     public async Task<bool> UpdateAsync(NotificationRoute route)
     {
         var normalized = Validate(route);
@@ -612,11 +599,9 @@ public sealed class DuckDbNotificationRouteStore
     }
 
     /// <summary>
-    /// Makes a signing key for a route's own generic URL, or rotates it (#6012, Darling's #5998 D2 and D3): the current
-    /// key becomes the previous one for <see cref="WebhookSigning.RotationOverlap"/>. Returns the new key, to be shown
-    /// once, or a sentence saying why not. The key goes only to Credential Manager and the row keeps the flag and the
-    /// rotation's end. A URL change keeps the key, since Credential Manager does not bind a key to the URL text as
-    /// Darling's seal does.
+    /// Makes or rotates the signing key of a route's own generic URL (#6012, #5998). The current key becomes the previous one for
+    /// <see cref="WebhookSigning.RotationOverlap"/>. Returns the new key, to be shown once, or why not. The key goes only to Credential
+    /// Manager. A URL change keeps the key, since Credential Manager does not bind it to the URL.
     /// </summary>
     public async Task<(string? Key, string? Error)> GenerateSigningKeyAsync(int routeId)
     {

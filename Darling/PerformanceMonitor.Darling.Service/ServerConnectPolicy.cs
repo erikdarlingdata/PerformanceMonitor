@@ -176,13 +176,10 @@ internal static class FirstConnectHold
 }
 
 /// <summary>
-/// Decides whether a collector fault means the server's runtime should be dropped and reconnected (#4710). A command timeout
-/// (SqlException number -2, class 11) does NOT mean the connection is dead, and dropping on every timeout made a stressed
-/// server lose the reconnect's Extended Events setup and on-load snapshots on top of the slowness. A pre-login timeout on a
-/// hung server is also number -2, so a timeout is settled by a probe on a fresh connection with a short timeout: the runtime is
-/// dropped only when the probe fails. One verdict serves every timeout within <see cref="LivenessProbeMemo.ReuseSeconds"/>
-/// (<see cref="LivenessProbeMemo"/>). A probe whose own login times out (<see cref="LivenessProbeOutcome.TimedOut"/>) counts
-/// the server alive, but only <see cref="LivenessProbeMemo.MaxTimedOutProbesInARow"/> times in a row.
+/// Whether a collector fault drops and reconnects the server's runtime (#4710). A command timeout (number -2) does not mean a dead
+/// connection, and reconnecting a stressed server adds Extended Events setup and on-load snapshots to its load. A pre-login timeout on
+/// a hung server is also -2, so a fresh short-timeout probe decides. <see cref="LivenessProbeMemo"/> reuses one verdict and bounds how
+/// many timed-out probes in a row count as alive.
 /// </summary>
 internal static class ConnectionFaultDisposition
 {
@@ -286,12 +283,9 @@ internal enum LivenessProbeOutcome
     LoggedIn,
 
     /// <summary>
-    /// The login, or SELECT 1, timed out (number -2) inside <see cref="ConnectionFaultDisposition.ProbeSeconds"/>. A server under
-    /// CPU or thread-pool pressure does this while its open sessions keep answering, and dropping the runtime would add the
-    /// reconnect's Extended Events setup and on-load snapshots to that pressure. A hung server, or one whose network drops every
-    /// packet, times out the same way and never reaches a transport fault. The memo's bound
-    /// (<see cref="LivenessProbeMemo.MaxTimedOutProbesInARow"/>) tells them apart: a server under pressure completes a run or
-    /// answers a probe between its timeouts, and a dead one does not.
+    /// The probe's login or SELECT 1 timed out (-2) inside <see cref="ConnectionFaultDisposition.ProbeSeconds"/>. A server under CPU or
+    /// thread-pool pressure does this while open sessions answer, and so does a hung or black-holed one. The streak bound
+    /// (<see cref="LivenessProbeMemo.MaxTimedOutProbesInARow"/>) tells them apart, since a live server answers between timeouts.
     /// </summary>
     TimedOut,
 
@@ -307,13 +301,10 @@ internal sealed record LivenessVerdict(DateTime ProbedUtc, LivenessProbeOutcome 
 internal readonly record struct LivenessProbeResult(bool Alive, LivenessProbeOutcome Outcome, bool Stale, int TimedOutInARow);
 
 /// <summary>
-/// One server's memory of its last liveness probe. A server under CPU or thread-pool pressure times out many collectors close
-/// together, and each timeout is settled by <see cref="ConnectionFaultDisposition.ShouldDropRuntimeAsync"/> with a fresh
-/// unpooled login against a server that is already struggling. One verdict serves every timeout within
-/// <see cref="ReuseSeconds"/> (two sweep ticks), short enough that a server that died is probed again on the first timeout
-/// past it. It also counts the probes in a row whose own login timed out, and past <see cref="MaxTimedOutProbesInARow"/> a
-/// timed-out probe is a dead verdict. It lives on the server's loop state and is cleared when the runtime is dropped. The
-/// verdict is a reference, so a reader on another thread sees a whole one or none.
+/// A server's memory of its last liveness probe. Many collectors time out together on a struggling server, so one verdict serves them
+/// for <see cref="ReuseSeconds"/> instead of a fresh unpooled login each. Past <see cref="MaxTimedOutProbesInARow"/> consecutive
+/// timed-out probes the verdict is dead. Cleared when the runtime is dropped. The verdict is a reference, so another thread reads a
+/// whole one or none.
 /// </summary>
 internal sealed class LivenessProbeMemo
 {
@@ -371,13 +362,10 @@ internal sealed class LivenessProbeMemo
         nowUtc >= verdict.ProbedUtc && nowUtc - verdict.ProbedUtc < TimeSpan.FromSeconds(ReuseSeconds);
 
     /// <summary>
-    /// The held verdict when it is fresh, else <paramref name="probe"/>'s answer, remembered as of <paramref name="nowUtc"/>:
-    /// a login counts the server alive and ends the timed-out streak, a timeout counts it alive while the streak is within
-    /// <see cref="MaxTimedOutProbesInARow"/> and dead past it, and any other fault counts it dead. Two timeouts that arrive
-    /// together with no verdict held may both probe, and the later answer is kept. A probe that returns after
-    /// <see cref="Clear"/> ran answers its own caller but writes neither the streak nor a verdict, because it is about the
-    /// connection that was let go (#7851). The probe runs outside the lock, and the generation compare and both writes run
-    /// under it.
+    /// The fresh held verdict, else <paramref name="probe"/>'s, remembered at <paramref name="nowUtc"/>. A login counts alive and ends the
+    /// timed-out streak, a timeout counts alive within <see cref="MaxTimedOutProbesInARow"/>, and any other fault counts dead. Concurrent
+    /// timeouts may both probe, and the later answer is kept. A probe returning after <see cref="Clear"/> answers its caller but writes
+    /// nothing, as it is about the dropped connection (#7851). The probe runs outside the lock, the generation compare and writes under it.
     /// </summary>
     internal async Task<bool> ProbeAsync(
         ServerRuntime runtime,

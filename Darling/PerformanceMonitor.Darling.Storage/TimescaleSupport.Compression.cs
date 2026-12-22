@@ -407,12 +407,10 @@ public static partial class TimescaleSupport
             logger, what, cancellationToken, streaks: streaks);
 
     /// <summary>
-    /// The list overload of <c>TryRunBoundedDdlAsync</c> with a <paramref name="body"/> that can use a statement's result
-    /// (#5574), in the same transaction and lock timeout.
+    /// The list overload of <c>TryRunBoundedDdlAsync</c> with a <paramref name="body"/> that can use a statement's result,
+    /// in the same transaction and lock timeout (#5574).
     /// </summary>
-    /// <param name="streaks">
-    /// Test seam for the busy streak (#5672). Null shares <see cref="BusyStreaks"/>.
-    /// </param>
+    /// <param name="streaks">Test seam for the busy streak (#5672). Null shares <see cref="BusyStreaks"/>.</param>
     internal static async Task<BoundedDdlOutcome> TryRunBoundedDdlAsync(
         NpgsqlConnection connection, Func<NpgsqlTransaction, Task> body, ILogger? logger, string what, CancellationToken cancellationToken,
         bool recordBusyStreak = true, bool distinguishTimeoutAndMissing = false, string? lockTimeoutOverride = null,
@@ -494,11 +492,10 @@ public static partial class TimescaleSupport
             || (ex is PostgresException { SqlState: PostgresErrorCodes.QueryCanceled }));
 
     /// <summary>
-    /// Enables compression and adds the background policy on every collector table, failure-isolated per table. Returns the
-    /// number of tables with a policy.
-    /// <para>The ALTER takes AccessExclusiveLock, so it is bounded (<see cref="TryRunBoundedDdlAsync"/>). When the settings
-    /// read fails, the start path issues every ALTER, and the <paramref name="hourly"/> pass, which runs beside collection,
-    /// skips them.</para>
+    /// Enables compression and adds the background policy on every collector table, failure-isolated per table. Returns
+    /// the number of tables with a policy.
+    /// <para>The ALTER is bounded (<see cref="TryRunBoundedDdlAsync"/>) for its AccessExclusiveLock. When the settings read
+    /// fails, the start path issues every ALTER and the <paramref name="hourly"/> pass, beside collection, skips them.</para>
     /// </summary>
     public static Task<int> ApplyCompressionPolicyAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default) =>
         ApplyCompressionPolicyAsync(connection, logger, hourly: false, cancellationToken);
@@ -799,12 +796,11 @@ WHERE h.hypertable_schema = 'collect'";
     }
 
     /// <summary>
-    /// Every compression-policy job's cadence, fixed-schedule flag and start minute. Unfiltered, with staleness decided in
-    /// C#, because the wanted minute is per hypertable (#3035). The cadence is also read as seconds so <c>01:00:00</c> and
-    /// <c>1 hour</c> compare equal (#1778).
-    /// <para><c>fixed_schedule</c> and <c>initial_start</c> are missing on older TimescaleDB, where the caller falls back to
-    /// <see cref="CompressionCadenceOnlyStateSql"/>. The minute is converted to UTC, because a bare <c>EXTRACT</c> reads the
-    /// session time zone. <c>hypertable_schema</c> gates the phase only, so a foreign <c>wait_stats</c> gets no minute.</para>
+    /// Every compression-policy job's cadence (also in seconds, #1778), fixed-schedule flag and start minute. Unfiltered:
+    /// the wanted minute is per hypertable, so C# decides staleness (#3035). Older TimescaleDB lacks <c>fixed_schedule</c>
+    /// and <c>initial_start</c> (<see cref="CompressionCadenceOnlyStateSql"/>). The minute is converted to UTC because a
+    /// bare <c>EXTRACT</c> reads the session time zone. <c>hypertable_schema</c> gates only the phase, so a foreign
+    /// <c>wait_stats</c> gets no minute.
     /// </summary>
     public const string CompressionPolicyStateSql = @"
 SELECT
@@ -869,10 +865,8 @@ WHERE j.job_id = $1::integer";
 
     /// <summary>
     /// Converges existing compression policies onto <see cref="CompressScheduleInterval"/> (#1778) and the phase grid
-    /// (#3035), in one <c>alter_job</c>. Returns how many jobs it moved.
-    /// <para><c>add_compression_policy</c> with <c>if_not_exists</c> leaves an existing policy's parameters untouched, so
-    /// the create path reaches fresh installs only. Foreign hypertables get the cadence but no phase. Failure-isolated per
-    /// job (#1775).</para>
+    /// (#3035), because <c>add_compression_policy</c> with <c>if_not_exists</c> leaves an existing policy untouched.
+    /// Foreign hypertables get the cadence but no phase. Failure-isolated per job (#1775). Returns the jobs moved.
     /// </summary>
     public static Task<int> ConvergeCompressionScheduleAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -1139,10 +1133,10 @@ WHERE d.hypertable_schema = 'collect' AND d.dimension_type = 'Time'",
     public const string CollectionLogTimeColumn = "collection_time";
 
     /// <summary>
-    /// Converts and compresses <c>collection_log</c>, which is outside the collector catalog. Migrations run before
-    /// <c>CREATE EXTENSION</c>, so a fresh store's V23 guard skips the conversion and this heals it. Idempotent.
-    /// <para>V23 adds no compression policy (#8275) and segments by <c>server_id</c> alone, so this adds the policy and
-    /// converges the setting (#4951). Changing settings with compressed chunks needs TimescaleDB
+    /// Converts and compresses <c>collection_log</c>, which is outside the collector catalog. Idempotent. Migrations run
+    /// before <c>CREATE EXTENSION</c>, so a fresh store's V23 guard skips the conversion and this heals it.
+    /// <para>V23 adds no policy (#8275) and segments by <c>server_id</c> alone, so this adds the policy and converges the
+    /// setting (#4951). That change with compressed chunks needs TimescaleDB
     /// <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/>.</para>
     /// <para>A failed step returns <c>false</c> and the next pass retries. A busy lock ends the pass before the policy step,
     /// which could queue behind the same lock.</para>
@@ -1247,10 +1241,9 @@ AND   (j.config ->> 'maxchunks_to_compress') IS DISTINCT FROM $1::int::text";
 
     /// <summary>
     /// Compression settings and policy for <c>collect.attention_events</c> (#9216). It declares
-    /// <see cref="ICollectorSchemaInfo.CompressionOffGrid"/>, so the grid sweep skips it and it takes no phase slot.
-    /// <para>The ALTER takes ACCESS EXCLUSIVE even when nothing changes (#3817), so it runs only when settings differ
-    /// (#4951). The delayed first run and the chunk cap spread a backlog over several runs (#9267).</para>
-    /// <para>Returns true only when the table is a hypertable with the settings and the policy in place.</para>
+    /// <see cref="ICollectorSchemaInfo.CompressionOffGrid"/>, so the grid sweep skips it. The ALTER takes ACCESS EXCLUSIVE
+    /// even when nothing changes (#3817), so it runs only when settings differ (#4951). The delayed first run and chunk cap
+    /// spread a backlog over several runs (#9267). True only when hypertable, settings and policy are all in place.
     /// </summary>
     public static async Task<bool> EnsureAttentionEventsCompressionAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
     {
@@ -1759,14 +1752,13 @@ ORDER BY c.range_start DESC";
     }
 
     /// <summary>
-    /// Re-groups one perfmon_stats chunk compressed by <c>server_id</c> alone, because the segment-by change
-    /// (<see cref="PerfmonStatsSegmentBy"/>) reaches only chunks compressed after it (#5574).
+    /// Re-groups one perfmon_stats chunk compressed by <c>server_id</c> alone: a segment-by change
+    /// (<see cref="PerfmonStatsSegmentBy"/>) reaches only chunks compressed after it (#5574). Throws only for cancellation.
     /// <para>Two transactions: <c>decompress_chunk</c> takes ACCESS EXCLUSIVE only at its end, so in one transaction reads
     /// would wait through the whole compress. A crash between them leaves an uncompressed chunk for the compression policy.
-    /// It needs room for the chunk uncompressed plus indexes, and writes it to the WAL.</para>
-    /// <para>The decompress transaction writes a <c>collect.collector_state</c> marker that the compress transaction deletes,
-    /// so the next start finds a chunk left uncompressed (#10046, <see cref="ReadLeftUncompressedChunksAsync"/>).</para>
-    /// <para>Never throws, except for cancellation.</para>
+    /// Needs disk room for the uncompressed chunk plus indexes, and writes it to the WAL.</para>
+    /// <para>The decompress writes a <c>collect.collector_state</c> marker that the compress deletes, so the next start finds
+    /// a chunk left uncompressed (#10046, <see cref="ReadLeftUncompressedChunksAsync"/>).</para>
     /// </summary>
     internal static async Task<PerfmonRegroupChunkOutcome> RegroupPerfmonChunkAsync(
         NpgsqlConnection connection, ILogger? logger, PerfmonRegroupCandidate candidate, CancellationToken cancellationToken,
@@ -1911,12 +1903,11 @@ WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
 
     /// <summary>
     /// The compress half of a chunk's re-group (#5574). Only a busy lock (55P03) is retried, <paramref name="attempts"/>
-    /// times <paramref name="retryDelay"/> apart, because any other retry is another whole compression. The lock timeout is
+    /// times <paramref name="retryDelay"/> apart, as any other retry is another whole compression. Lock timeout is
     /// <see cref="HourlyDdlLockTimeout"/> unless <paramref name="lockTimeoutOverride"/>. Busy tries are not fed to
-    /// <see cref="BusyStreaks"/>.
-    /// <para><paramref name="extraTry"/> (#10046) is the drain's single attempt on a chunk left uncompressed: busy logs
-    /// Debug, and other failures return <see cref="PerfmonRegroupChunkResult.Failed"/> so they are not repeated.</para>
-    /// <para>The chunk's marker (<see cref="LeftUncompressedMarkerOwner"/>) is deleted in the compress transaction.</para>
+    /// <see cref="BusyStreaks"/>. The marker (<see cref="LeftUncompressedMarkerOwner"/>) is deleted in the same transaction.
+    /// <para><paramref name="extraTry"/> (#10046) is the drain's one attempt on a chunk left uncompressed: busy logs Debug,
+    /// and other failures return <see cref="PerfmonRegroupChunkResult.Failed"/> so they are not repeated.</para>
     /// </summary>
     internal static async Task<PerfmonRegroupChunkResult> CompressRegroupedChunkAsync(
         NpgsqlConnection connection, ILogger? logger, string chunk, int attempts, TimeSpan retryDelay, CancellationToken cancellationToken,
@@ -2025,9 +2016,9 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
     /// <summary>
     /// Compressed chunks of reordered aggregates whose per-chunk settings differ from the current ones, newest first: $1
     /// reach in days, $2 the clock (<c>timestamptz</c>), $3 retention margin in days
-    /// (<see cref="AggregateRecompressRetentionMarginDays"/>). A chunk with no settings row is a candidate.
-    /// <para><c>jobs</c> lists a continuous aggregate's jobs under the view name (#3610). A decompressed chunk is left for
-    /// the compression policy, so the reader leaves out an aggregate without a scheduled one.</para>
+    /// (<see cref="AggregateRecompressRetentionMarginDays"/>). A chunk with no settings row is a candidate. <c>jobs</c> lists
+    /// a continuous aggregate's jobs under the view name (#3610). A decompressed chunk is left for the compression policy,
+    /// so an aggregate without a scheduled one is left out.
     /// </summary>
     private const string AggregateRecompressCandidatesSql = @"
 WITH applied AS (

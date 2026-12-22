@@ -9,17 +9,13 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// SQL for the hourly rollup of <c>collect.pg_io_stats</c> (#5495, V170): per (server, hour, backend_type, object_type,
-/// context), the window differences <c>get_pg_io_stats</c> would sum over that hour. The builder and the read's fallback are
-/// <see cref="PgIoStatsHourlyBuilder"/> and <see cref="DarlingPgIoReader"/>.
+/// SQL for the hourly rollup of <c>collect.pg_io_stats</c> (#5495, V170): the differences <c>get_pg_io_stats</c> sums.
 ///
-/// <para>Not a continuous aggregate (#5329/#5472): the read sums <c>GREATEST(x - LAG(x), 0)</c> per combination, and a continuous
-/// aggregate cannot hold a window function.</para>
+/// <para>Not a continuous aggregate (#5329/#5472): it cannot hold the <c>LAG</c> window function.</para>
 ///
-/// <para>Row columns, so the stitch is exact: <c>i_*</c> sums the differences between rows inside the hour. <c>b_*</c> is the
-/// hour's FIRST row against the combination's previous row (with that row's <c>prev_ct</c>), added only when <c>prev_ct</c> is
-/// inside the read window. <c>l_*</c> is the hour's last row, the previous row for the tail edge's first raw row. A counter reset
-/// is a negative difference that <c>GREATEST(..., 0)</c> flattens to 0.</para>
+/// <para>For an exact stitch, <c>i_*</c> sums differences inside the hour, <c>b_*</c> is the hour's first row against the
+/// previous one (added only when <c>prev_ct</c> is in the read window), and <c>l_*</c> is the last row, the tail edge's
+/// previous. A counter reset flattens to 0.</para>
 /// </summary>
 public static class PgIoStatsHourly
 {
@@ -59,13 +55,11 @@ CREATE TABLE IF NOT EXISTS collect.pg_io_stats_hourly_state (server_id integer P
 """;
 
     /// <summary>
-    /// Builds one (server, hour): $1 server_id, $2 the hour start (naive UTC timestamp); returns the rows inserted. The caller
-    /// deletes the hour's rows first, in the same transaction. Seeds each combination from the newest EARLIER rollup row
-    /// (its <c>l_*</c>), so hours must be built in order from <c>first_hour</c>.
+    /// Builds one (server, hour): $1 server_id, $2 hour start (naive UTC). The caller deletes the hour's rows first, in the same
+    /// transaction. Seeds from the newest earlier rollup row, so hours must be built in order from <c>first_hour</c>.
     ///
-    /// <para>The three key columns are nullable and a NULL must match a NULL, which <c>IS NOT DISTINCT FROM</c> does but no index can
-    /// serve (the seed scanned every earlier row). Array equality on <c>ARRAY[backend_type, object_type, context]</c> treats NULLs as
-    /// equal and is btree-indexable. The unique index is NULLS NOT DISTINCT, so each hour has one row per combination.</para>
+    /// <para>The key columns are nullable. <c>ARRAY[...]</c> equality treats NULLs as equal and is btree-indexable, which
+    /// <c>IS NOT DISTINCT FROM</c> is not. The unique index is NULLS NOT DISTINCT.</para>
     /// </summary>
     public const string BuildHourSql = """
         WITH hr AS (
@@ -154,16 +148,11 @@ CREATE TABLE IF NOT EXISTS collect.pg_io_stats_hourly_state (server_id integer P
 """;
 
     /// <summary>
-    /// The count guard: $1 server_id, $2/$3 the window. Returns (h1, h2), the whole-hour span the rollup may serve, or no row.
-    /// h1 is the window start rounded up, h2 the end rounded down and capped at the built watermark. The span must be 6 hours or
-    /// more, h1 must be after the server's first built hour, and every hour's raw row count must equal the rollup's
-    /// <c>sum(row_count)</c> for [h1, h2) AND for the hour just before h1.
+    /// The count guard: $1 server_id, $2/$3 window. Returns the whole-hour span (h1, h2) the rollup may serve, or no row. Every
+    /// hour's raw row count must equal the rollup's for [h1, h2) and for the hour before h1: a row arriving there after the
+    /// build would be differenced by the raw head edge yet missing from the stale <c>b_*</c>, a double count.
     ///
-    /// <para>The hour before h1: the first rollup hour's <c>b_*</c> was taken against that hour's last row. A row arriving there
-    /// after the build would be differenced by the raw head edge and also missing from the stale <c>b_*</c>, a double count.</para>
-    ///
-    /// <para>The raw count is also bounded on $2 (less the extra hour) and $3: the exact hour bounds come out of a CTE column and cannot
-    /// exclude hypertable chunks, so without them the count read every compressed chunk.</para>
+    /// <para>The raw count is also bounded on $2 (less that hour) and $3, or no hypertable chunk can be excluded.</para>
     /// </summary>
     public const string GuardSql = """
         WITH st AS (

@@ -175,15 +175,14 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Settles which folder is the store folder. A real folder is itself. A junction or symbolic link is the real folder it points to, but
-    /// only when the link's own owner is trusted (read without following the link), the folder holding the link grants Users, Everyone and
-    /// Authenticated Users no right to remove or replace an entry or change permissions, the link points straight at a directory (not
-    /// another link, not a drive root) and that directory's owner is trusted. Anything else is refused with the reason. A link store logs one
-    /// warning that the supported way to place the store elsewhere is the data directory in <c>darling.json</c>. Every later check and
-    /// permission write runs on the returned folder, never on the link.
+    /// Settles which folder is the store folder. A junction or symbolic link resolves to its target only when the link's
+    /// owner is trusted (read without following it), its parent grants Users, Everyone and Authenticated Users no right to
+    /// remove or replace an entry or change permissions, and it points straight at a directory (not a link or drive root)
+    /// with a trusted owner. Anything else is refused. A link store logs one warning that <c>darling.json</c>'s data
+    /// directory is the supported way. Later checks and permission writes run on the returned folder, never the link.
     /// </summary>
-    /// <returns>Null when the store may be used, with <paramref name="effectiveFolder"/> the folder to judge and
-    /// restrict; otherwise why not.</returns>
+    /// <returns>Null when the store may be used (<paramref name="effectiveFolder"/> is the folder to judge and restrict),
+    /// otherwise why not.</returns>
     [SupportedOSPlatform("windows")]
     internal static string? ResolveStoreFolder(string storeFolder, ILogger? logger, out string effectiveFolder)
     {
@@ -352,11 +351,10 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The one command sequence that makes a whole store folder acceptable to <see cref="StoreContentsProblem"/> at once (#7267), one command
-    /// per line. The service cannot rewrite an item that Administrators own and that grants it nothing, so one-item advice would make each
-    /// start name the next item. The sequence: Administrators own everything, the folder is cleared of its own and inherited access,
-    /// protected and granted to SYSTEM, Administrators and the service account, and everything below resets to inherit that. Principals are
-    /// SIDs except the service account.
+    /// The one command sequence that fixes a whole store folder for <see cref="StoreContentsProblem"/> at once (#7267), one
+    /// per line, because the service cannot rewrite an item Administrators own that grants it nothing. Administrators take
+    /// ownership, the folder drops its own and inherited access, is protected and granted to SYSTEM, Administrators and the
+    /// service account, and everything below resets to inherit it. Principals are SIDs except the service account.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static string StoreRepairCommands(string storeFolder)
@@ -371,21 +369,21 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Why the managed store must not be initialized or started under <paramref name="storeFolder"/>, or null when it may. Judges what the
-    /// service writes into the folder and opens on every start: the data directory, its settings files (<see cref="StoreConfFileNames"/>),
-    /// <c>pg.log</c>, <c>server.key</c>, <c>server.crt</c> and the service log folder. Each existing one must not be a junction or link and
-    /// must be owned by SYSTEM, Administrators, TrustedInstaller, the service account or this service's own account
-    /// (<c>NT SERVICE\&lt;service name&gt;</c>, which still owns files after a Log On change). The data directory's own entries must be owned
-    /// the same way, because initdb, pg_ctl and the key writers open these names without asking who made them and PostgreSQL does not check
-    /// data directory ownership on Windows. An item that cannot be opened, listed or read is reported, never skipped as empty.
-    ///
-    /// <para>An item readable by Users, Authenticated Users, Everyone or INTERACTIVE, or a directory writable by anyone beyond the trusted
-    /// accounts, is not refused outright. The service owns or can restore it, so it is given the protected ACL through a handle opened without
-    /// following links and judged again, and refused only when that fails or the second look still finds the access. Unlike
-    /// <see cref="StoreFolderProblem"/> this judges an existing store too.</para>
+    /// Why the managed store must not be initialized or started under <paramref name="storeFolder"/>, or null when it may.
+    /// Judges what the service writes and opens each start: the data directory, its settings files
+    /// (<see cref="StoreConfFileNames"/>), <c>pg.log</c>, <c>server.key</c>, <c>server.crt</c> and the service log folder.
+    /// Each must be owned by SYSTEM, Administrators, TrustedInstaller, the service account or this service's own
+    /// (<c>NT SERVICE\&lt;service name&gt;</c>, which keeps files after a Log On change) and, settings files aside, must not
+    /// be a link. The data directory's other entries need a trusted owner too, and a link there is allowed when its own
+    /// owner is trusted, because initdb, pg_ctl and the key writers open names without asking who made them and PostgreSQL
+    /// does not check data directory ownership on Windows. An item that cannot be opened, listed or read is reported,
+    /// never skipped as empty.
+    /// <para>An item readable by Users, Authenticated Users, Everyone or INTERACTIVE, or a directory writable beyond the
+    /// trusted accounts, gets the protected ACL through a handle that follows no links and is judged again. It is refused
+    /// only if that fails or the access remains. Unlike <see cref="StoreFolderProblem"/> this judges an existing store too.</para>
     /// </summary>
-    /// <param name="tightenItem">Gives <paramref name="path"/> (a file or directory under the store folder) the
-    /// protected ACL; null on success, otherwise why not. A seam: production uses
+    /// <param name="tightenItem">Gives <paramref name="path"/> (a file or directory under the store folder) the protected
+    /// ACL, returning null on success, otherwise why not. A test seam: production uses
     /// <see cref="DarlingFileSecurity.HardenWithoutFollowingLinks"/>.</param>
     [SupportedOSPlatform("windows")]
     internal static string? StoreContentsProblem(
@@ -685,13 +683,13 @@ public sealed partial class DarlingManagedPostgres
             runtimeCheckMs, storeFolderLockMs, storeFolderLockOutcome, storeContentsCheckMs, retainedCopySweepMs, installDirectoryReportMs);
 
     /// <summary>
-    /// Locks the store folder, except a drive root (#7363): the lock drops inherited access and writes entries every file below inherits, so
-    /// on a drive root it would rewrite the whole drive's access on every start. An existing store goes on and logs an error, because the data
-    /// directory, pg.log, server.key and each credential file are still restricted one by one at every start, and a major upgrade's new
-    /// cluster as soon as initdb has made it (<c>DarlingStoreUpgrade.InitializeNewClusterAsync</c>). A new store under a drive root is refused
-    /// before initdb by <see cref="RefuseInitdbOnUnlockedStoreFolder"/>.
+    /// Locks the store folder, except a drive root (#7363): the lock drops inherited access and writes entries every file
+    /// below inherits, so on a drive root it would rewrite the whole drive's access. An existing store there goes on and logs
+    /// an error, as the data directory, pg.log, server.key and each credential file are still restricted one by one at every
+    /// start, and an upgrade's new cluster after initdb (<c>DarlingStoreUpgrade.InitializeNewClusterAsync</c>). A new store
+    /// under a drive root is refused before initdb (<see cref="RefuseInitdbOnUnlockedStoreFolder"/>).
     /// </summary>
-    /// <param name="harden">Locks one folder (<see cref="TryHardenDirectory"/> in production); never called for a drive root.</param>
+    /// <param name="harden">Locks one folder (<see cref="TryHardenDirectory"/> in production), never called for a drive root.</param>
     /// <returns>Whether the folder was locked.</returns>
     internal static bool LockStoreFolder(string storeFolder, bool viaLink, string dataDirectory, ILogger logger, Func<string, bool, bool> harden)
     {

@@ -13,14 +13,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The sequencing of one Job History load (#5703), shared by the Darling viewer's tab and Lite's. Pure, no WPF, so a test
-/// drives it with tasks it completes by hand.
-/// <para><b>The rows bind with no await after the last supersede check.</b> An <c>await</c> between the check and the bind
-/// lets a load that was current when it checked be superseded while it waits, then bind its older rows over the newer load's.
-/// <see cref="BindWhenCurrentAsync{T}"/> is the one place the check and the bind sit together.</para>
-/// <para><b>The grid never waits on the choices.</b> The choices that do not depend on the runs come from reads of their own.
-/// The grid binds first, <see cref="ApplyWhenCurrentAsync{T}"/> takes the choices when they arrive, and only a load that is
-/// still current applies them (a stale load's choices may be for another window).</para>
+/// The sequencing of one Job History load (#5703), shared by the Darling viewer and Lite. Pure, so tests can drive it.
+/// <para>Rows bind with no await after the last supersede check, or a superseded load binds older rows over newer ones
+/// (<see cref="BindWhenCurrentAsync{T}"/>).</para>
+/// <para>The grid never waits on the choices: it binds first, and <see cref="ApplyWhenCurrentAsync{T}"/> applies them only
+/// if the load is still current.</para>
 /// </summary>
 public static class JobHistoryLoadSteps
 {
@@ -104,19 +101,13 @@ public sealed class ChoicesFailureLogGate<TKey> where TKey : notnull
 }
 
 /// <summary>
-/// What identifies the window and server the Job History choices were read for (#5703). The choices read is an uncapped DISTINCT
-/// over the fleet, so the tab reads it once per window and again only after a lifetime. The key stays the same across refreshes
-/// of one window and changes when the window or the server changes:
-/// <list type="bullet">
-/// <item>A <b>relative</b> preset ("Past 24 hours") slides its start with now, so its identity is its length.</item>
-/// <item>A window with a <b>fixed start</b> (Today, Month to Date, "since X") is identified by that start. Its end is part of the
-/// key only when the window is not live: a live window's end is now, and keying on it would make the key new on every load.</item>
-/// <item>The <b>server</b> picked in the Server drop-down is part of the key: the Category read is that server's.</item>
-/// </list>
+/// The window and server the Job History choices were read for (#5703), so the uncapped fleet DISTINCT runs once per window.
+/// A relative preset is identified by its length, since its start slides. A fixed start is identified by that start, plus the
+/// end only once the window has ended (a live end changes every load). The server is in the key: the Category read is its.
 /// </summary>
-/// <param name="StartUtc">The window's start, for a window whose start is fixed; null for a relative preset.</param>
-/// <param name="Span">The window's length, for a relative preset; null otherwise.</param>
-/// <param name="FixedEndUtc">The window's end, for a window that has ended; null for a live window.</param>
+/// <param name="StartUtc">The fixed start; null for a relative preset.</param>
+/// <param name="Span">A relative preset's length; null otherwise.</param>
+/// <param name="FixedEndUtc">The end of a window that has ended; null when live.</param>
 /// <param name="ServerId">The picked server, or null at All Servers.</param>
 public readonly record struct JobHistoryChoicesKey(DateTime? StartUtc, TimeSpan? Span, DateTime? FixedEndUtc, int? ServerId)
 {
@@ -158,16 +149,10 @@ public sealed class JobHistoryChoicesFreshness
 }
 
 /// <summary>
-/// The Job History tab's category list, remembered per window and server for the session, with one read in flight per key (#8549).
-/// <para>The category read is the slowest statement on a large store, and <see cref="JobHistoryChoicesFreshness"/> is told a read
-/// succeeded only by a load still current when the read arrives. A load superseded while the read ran (a Status pick, a Refresh
-/// click, a range change), or going back to a window already read, would start the same read again. This cache keeps the answer
-/// for every key it has seen and hands every caller of a running key the same task, so the store runs the read once per key
-/// per <c>lifetime</c>.</para>
-/// <para>A category that appears after the read is still added to the drop-down by the merge of the runs the grid just read
-/// (<see cref="JobHistoryFilterChoices.MergeCategories"/>). A cached list can hold a category whose last run has left the
-/// window, which costs an empty grid for that pick.</para>
-/// <para>A read that failed is never kept: the next caller reads again.</para>
+/// The Job History category list, cached per window and server with one read in flight per key (#8549): the read is slow and
+/// a superseded load would otherwise start it again. Later categories still reach the drop-down through
+/// <see cref="JobHistoryFilterChoices.MergeCategories"/>. A cached one with no runs left in the window gives an empty grid.
+/// A failed read is never kept.
 /// </summary>
 public sealed class JobHistoryCategoryCache
 {

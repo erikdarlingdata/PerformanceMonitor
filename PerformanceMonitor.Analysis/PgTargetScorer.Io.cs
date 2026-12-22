@@ -12,31 +12,23 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_io</c>: data-file I/O latency. <c>PG_IO_READ_LATENCY_MS</c> and <c>PG_IO_WRITE_LATENCY_MS</c> are composed from
-/// the reset-aware <c>pg_io_stats</c> counter differences (<c>pg_stat_io</c>, PostgreSQL 16+, absent below).
-/// <see cref="Fact.Value"/> is milliseconds PER OPERATION over the window (Δ<c>read_time_ms</c> ÷ Δ<c>reads</c>, summed
-/// over every (backend_type, context) identity of the <c>relation</c> object type first), never a total, because a total
-/// scales with <c>hours_back</c> (#3538 A7).
+/// <c>pg_io</c>: data-file I/O latency from <c>pg_stat_io</c> (PostgreSQL 16+). <see cref="Fact.Value"/> is ms PER
+/// OPERATION (Δ<c>read_time_ms</c> ÷ Δ<c>reads</c>, summed over every (backend_type, context) of the <c>relation</c>
+/// object type), never a total, which would scale with <c>hours_back</c> (#3538 A7).
 ///
-/// <para>Trackedness comes before any number (#3541 A8). <c>pg_stat_io</c>'s timing columns fill only under
-/// <c>track_io_timing = on</c>. With it off the engine reports <c>read_time = 0</c> for every read, so a naive quotient is
-/// a fabricated 0.000 ms. The collector emits three shapes and this scorer grades one:
-/// <see cref="IoLatencyMeasuredKey"/> = 1 (timing on, the value is a measurement), <see cref="IoUnavailableKey"/> = 1 with
-/// a reason flag (<see cref="IoReasonTrackIoTimingOffKey"/> or <see cref="IoReasonPgStatIoAbsentKey"/>), whose
-/// <see cref="Fact.Value"/> 0 is a placeholder the advice never renders, and <see cref="IoInsufficientOpsKey"/> = 1
-/// (timing on but under <see cref="IoMinimumOps"/> operations, so the quotient is stated and not graded). Write latency
-/// is NEVER graded: on the measured population (Aurora) the write side of <c>pg_stat_io</c> is NULL, and no bar exists
-/// for the stock write path.</para>
+/// <para>With <c>track_io_timing</c> off the engine reports <c>read_time = 0</c>, so the collector emits one of three
+/// shapes and only the first is graded (#3541 A8): <see cref="IoLatencyMeasuredKey"/> = 1,
+/// <see cref="IoUnavailableKey"/> = 1 with a reason flag (<see cref="IoReasonTrackIoTimingOffKey"/> or
+/// <see cref="IoReasonPgStatIoAbsentKey"/>, value 0 is a placeholder), or <see cref="IoInsufficientOpsKey"/> = 1 (under
+/// <see cref="IoMinimumOps"/> operations). Write latency is never graded: Aurora reports it NULL and no stock bar
+/// exists.</para>
 ///
-/// <para>Lineage: both read bars are measured by the #3691 calibration (measurements-3691.md §B1) on Aurora PostgreSQL.
-/// WARNING sits near the fleet p90 of per-server p99 and CRITICAL near the fleet max. The quantity is engine-neutral but
-/// the POPULATION is Aurora storage, and stock PostgreSQL on local NVMe or network block storage reads differently, so the
-/// advice says so. The facts carry <c>threshold_lineage = 1</c> because the bars ARE measured.</para>
+/// <para>Both read bars are measured on Aurora PostgreSQL (#3691, measurements-3691.md §B1), hence
+/// <c>threshold_lineage = 1</c>. Stock storage reads differently, and the advice says so.</para>
 ///
-/// <para>Self-gating below the warning bar, as the session and CPU families do: <see cref="FactScorer.ApplyThresholdFormula"/>
-/// grades any positive value below the concerning bar as a fraction of it, and the graph's predicates, the anomaly's fold
-/// and the wait chain's edge all ask <c>BaseSeverity &gt; 0</c>. A fired latency fact always means the window's storage was
-/// slow by the measured population's own standard.</para>
+/// <para>Below the warning bar <see cref="FactScorer.ApplyThresholdFormula"/> still grades a positive value as a
+/// fraction of it, and graph predicates, the anomaly fold and the wait chain edge all ask
+/// <c>BaseSeverity &gt; 0</c>.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -97,18 +89,11 @@ public static partial class PgTargetScorer
     public const double IoMinimumOps = 1000.0;
 
     /// <summary>
-    /// The reads floor a FIFTEEN-MINUTE sample must clear to enter the <c>pg_io_read_latency</c> baseline or to be rated by
-    /// the detector (#3691). At the hour grain a 30-day window holds four or five samples per hour-of-week bucket, under
-    /// <c>BaselineMath.RestoreThreshold</c>, so every I/O anomaly was judged on the hour-of-day collapse (0.85 confidence).
-    /// Four samples an hour fills the hour-of-week bucket. The ms-per-read quotient is a ratio of two sums, so it survives
-    /// re-bucketing, and the floor keeps the low-reads tail from entering as noise at the finer grain. Lineage: the restore
-    /// threshold it serves is engine-defined, and the floor itself is <b>measured</b> as an admission floor (§C5,
-    /// <c>pg_io_stats</c>, Aurora population). Many buckets fall under it, so about half the fleet's I/O baselines are the
-    /// hour-of-day collapse by construction, which the fact states on <c>baseline_tier</c>. It is a sample-ADMISSION floor,
-    /// not a grading bar. The anomaly's fire bars (<c>PgIoLatencyFloorMs</c>, <c>PgIoLatencyFallbackMs</c>) are measured
-    /// (§B1), and the floor is published beside them as <c>bucket_reads_floor</c> so <c>get_analysis_facts</c> shows which
-    /// reads counted. The baseline and detector SQL carry the same literal beside a comment naming this constant, and
-    /// <c>PgTargetIoTests</c> pins the two equal.
+    /// The reads floor a FIFTEEN-MINUTE sample must clear to enter the <c>pg_io_read_latency</c> baseline or be rated
+    /// by the detector (#3691). At the hour grain a 30-day window is too thin per hour-of-week bucket
+    /// (<c>BaselineMath.RestoreThreshold</c>), and a ratio of sums survives re-bucketing. A sample-ADMISSION floor,
+    /// not a grading bar (measured, §C5), published as <c>bucket_reads_floor</c>. The baseline and detector SQL carry
+    /// the same literal, and <c>PgTargetIoTests</c> pins the two equal.
     /// </summary>
     public const double IoBaselineBucketMinimumReads = 250.0;
 
@@ -151,11 +136,9 @@ public static partial class PgTargetScorer
     public const double IoCorroborationBoost = 0.3;
 
     /// <summary>
-    /// The I/O chain's Layer-2 amplifiers, on the read fact only. Every predicate reads a sibling's
-    /// <see cref="Fact.BaseSeverity"/>, never its amplified <see cref="Fact.Severity"/>, which would depend on emission
-    /// order. The IO wait predicate accepts the <c>IO</c> type rollup OR any named <c>IO:</c> standout, because
-    /// <c>PgTargetScorer.Waits.cs</c> grades one wait once and exactly one of them can be the fired one. The write fact has
-    /// no base to amplify.
+    /// Layer-2 amplifiers, on the read fact only. Predicates read a sibling's <see cref="Fact.BaseSeverity"/>, never
+    /// <see cref="Fact.Severity"/>, which depends on emission order. The IO wait predicate accepts the <c>IO</c> rollup
+    /// OR any named <c>IO:</c> standout, because <c>PgTargetScorer.Waits.cs</c> grades one wait once.
     /// </summary>
     private static partial List<AmplifierDefinition> IoAmplifiers(string key)
     {

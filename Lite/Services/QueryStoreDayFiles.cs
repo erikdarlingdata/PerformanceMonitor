@@ -23,23 +23,14 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The day-sum files (#11484): for each closed UTC day of <c>first_execution_time</c>, one Parquet file with the plan sums of that day's
-/// intervals, so a compare reads a day as one small file instead of its intervals. An interval is in exactly one day, so a day's sums
-/// are the sums of its own intervals, whichever derived files hold them. A reader merges them with the sums of the days it read as
-/// intervals (<c>BucketPartial</c>, <c>MergeInto</c>).
-/// <para><c>archive/qs_plan_days/{yyyyMMdd}.{hash}.v1.parquet</c>, one file per day, every server in it. Like
-/// <see cref="QueryStoreDerivedFiles"/>' folder, the subfolder is in no view, compaction batch, retention pass, import or archive listing,
-/// because each reads the archive's top level only.</para>
-/// <para>The name is the validity check. <c>hash</c> covers the names of every derived file that holds rows of the day, and those names
-/// carry each source's length and write time. A changed source, or a source that adds rows of the day, changes the name, so
-/// <see cref="CurrentDays"/> does not list the file and no path is ever overwritten in place.</para>
-/// <para>A source with no derived file leaves it unknown which days its rows are of (its file name is its export time, not its intervals'
-/// time), and a day's name made without it would look current. While any source has none, <see cref="CurrentDays"/> lists nothing and a
-/// pass writes nothing.</para>
-/// <para>One interval can be in two sources, so a day's build takes each interval's newest row over every derived file that holds the day
-/// before it sums.</para>
-/// <para>A build reads derived files on a private in-memory connection and takes one slot of the shared <see cref="ArchiveReadLimiter"/>
-/// per day, with no store lock, so collection and reads get in between days.</para>
+/// The day-sum files (#11484): one Parquet file of plan sums per closed UTC day of <c>first_execution_time</c>, so a
+/// compare reads a day without its intervals: <c>archive/qs_plan_days/{yyyyMMdd}.{hash}.v1.parquet</c>, a subfolder no
+/// view, compaction, retention, import or listing reads.
+/// <para>The name is the validity check: <c>hash</c> covers the names of the derived files holding the day, which carry
+/// source length and write time, so no file is overwritten in place. While any source has no derived file its days are
+/// unknown: <see cref="CurrentDays"/> lists nothing and a pass writes nothing.</para>
+/// <para>One interval can be in two sources, so a build takes each interval's newest row before summing. A build takes
+/// one <see cref="ArchiveReadLimiter"/> slot per day and no store lock.</para>
 /// </summary>
 internal static class QueryStoreDayFiles
 {
@@ -196,11 +187,10 @@ GROUP BY filename";
     internal static string FolderFor(string archivePath) => Path.Combine(archivePath, DirectoryName);
 
     /// <summary>
-    /// The days that have a day file whose name matches the archive's derived files now, newest first, with the file's path. Empty while a
-    /// source has no derived file or a derived file has no kept day map (<see cref="QueryStoreDayMap"/>), since a day's name made without
-    /// it would look current. A day file with any other name is not listed.
-    /// <paramref name="hotFingerprints"/> (#9994) are the days the hot table holds Regular rows of, each with the fingerprint of those rows
-    /// (<see cref="QueryStoreHotDayFiles"/>): such a day is listed only under the name that carries its fingerprint.
+    /// The days whose file name matches the current derived files, newest first. Empty while a source has no derived file
+    /// or a derived file has no kept day map (<see cref="QueryStoreDayMap"/>).
+    /// <paramref name="hotFingerprints"/> (#9994): a day the hot table holds Regular rows of is listed only under the name
+    /// carrying that fingerprint.
     /// </summary>
     internal static IReadOnlyList<(DateOnly Day, string Path)> CurrentDays(string archivePath, IReadOnlyDictionary<DateOnly, string>? hotFingerprints = null)
     {
@@ -335,12 +325,10 @@ GROUP BY filename";
         fileName.Length >= 8 && DateOnly.TryParseExact(fileName[..8], "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) ? day : null;
 
     /// <summary>
-    /// Makes the day files match the derived files: builds the file of each of the newest <see cref="MaxDays"/> closed days (before
-    /// <paramref name="today"/>, UTC) that has none under its current name, newest first, and sweeps the files no current name matches.
-    /// Call it under the derived files' folder gate, after they are current (<see cref="QueryStoreDerivedFiles.ReconcileAsync"/> does),
-    /// since a second pass would sweep the first one's in-flight temp. A day's old file is deleted once its new file is in place, and a
-    /// failed day is logged once and leaves no temp. It throws only for a cancellation, taken between days.
-    /// <paramref name="beforeMoveForTests"/> (tests only) is called with the temp path after a day's build wrote it and before it moves.
+    /// Builds the missing files of the newest <see cref="MaxDays"/> closed days before <paramref name="today"/> (UTC) and
+    /// sweeps files no current name matches. Call it under the derived files' folder gate, after they are current: a
+    /// second pass would sweep the first one's in-flight temp. A day's old file is deleted only after its new one is in
+    /// place. Throws only for cancellation. <paramref name="beforeMoveForTests"/> gets the temp path before the move.
     /// </summary>
     internal static async Task<PassResult> ReconcileAsync(
         string archivePath, ILogger? logger, CancellationToken cancellationToken, ArchiveReadLimiter? limiter = null,
@@ -589,12 +577,10 @@ GROUP BY filename";
     }
 
     /// <summary>
-    /// The COPY that writes one day's rows to <paramref name="outputPath"/>. The inner step takes each interval's newest Regular row over
-    /// every file in <paramref name="derivedPaths"/> (the struct max of <see cref="QueryStoreIntervalNewestSql.NewestIntervalRowSql"/>)
-    /// and its bounds (the earliest <c>last_execution_time</c>, NULL when any is NULL, and the newest). The filters are those of the read
-    /// by day. The outer step sums each plan key, the grain of <c>DayPartialSelectSql</c> with <c>server_id</c> in front, under the names
-    /// of its merge table. <c>min_let</c> is NULL when any interval's is, <c>max_let</c> is the newest <c>last_execution_time</c> of any
-    /// row and <c>max_ct</c> the newest <c>collection_time</c>. The rows are sorted by server, database and query id.
+    /// The COPY that writes one day to <paramref name="outputPath"/>: each interval's newest Regular row over every file in
+    /// <paramref name="derivedPaths"/> (<see cref="QueryStoreIntervalNewestSql.NewestIntervalRowSql"/>), summed per plan
+    /// key with <c>server_id</c> in front, the grain of <c>DayPartialSelectSql</c>. <c>min_let</c> is NULL when any
+    /// interval's is.
     /// </summary>
     internal static string BuildCopySql(DateOnly day, IReadOnlyList<string> derivedPaths, string outputPath) =>
         BuildCopySql(day, $"read_parquet([{DerivedFileList(derivedPaths)}])", outputPath);

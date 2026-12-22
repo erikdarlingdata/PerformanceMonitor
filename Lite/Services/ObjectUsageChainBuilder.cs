@@ -27,8 +27,9 @@ namespace PerformanceMonitorLite.Services;
 /// trimmed since the app started. Otherwise it resumes after the watermark.</para>
 /// <para>One snapshot is one read and one write transaction under the store's READ lock. This class is the only writer of
 /// the three chain tables, its gate allows one pass at a time, and the read lock keeps out archival and a size reset. A
-/// write lock would shut out every collector. The post-collection CHECKPOINT takes the write lock (#12041), so it waits
-/// for a step. A stopped or failed pass leaves a chain ending at the last whole snapshot.</para>
+/// write lock would shut out every collector. The post-collection CHECKPOINT takes the write lock (#12041), and the pass
+/// yields to a polling writer between its holds (#12738), so that writer waits for one hold at most. A stopped or failed
+/// pass leaves a chain ending at the last whole snapshot.</para>
 /// <para>Only the housekeeping loop of <see cref="CollectionBackgroundService"/> runs it, never a request path. A database
 /// is listed when its newest hot snapshot is ahead of its chain (the newest is always hot). One whose snapshots are all
 /// archived is not listed, and <c>get_object_usage</c> folds it.</para>
@@ -274,7 +275,9 @@ internal sealed class ObjectUsageChainBuilder
             _capHit = null;
             var notes = new List<string>();
             AddNote(notes, await EnforceCapAsync(cancellationToken));
-            foreach (var (serverId, databaseName) in await ReadPendingPairsAsync(cancellationToken))
+            var pending = await ReadPendingPairsAsync(cancellationToken);
+            await YieldBetweenHoldsAsync(cancellationToken);
+            foreach (var (serverId, databaseName) in pending)
             {
                 if (built >= maxSteps || DateTime.UtcNow - started >= MaxPassDuration || _capHit is not null)
                 {
@@ -284,6 +287,7 @@ internal sealed class ObjectUsageChainBuilder
                 if (_stopped.TryGetValue((serverId, databaseName), out var need))
                 {
                     var (deltas, other) = await CountChainRowsAsync(cancellationToken);
+                    await YieldBetweenHoldsAsync(cancellationToken);
                     if (deltas + other + need > (long)(CapRows * TrimTargetShare))
                     {
                         continue;
@@ -331,6 +335,9 @@ internal sealed class ObjectUsageChainBuilder
         }
     }
 
+    /* #12738: a writer that polls for the store lock takes it in the gap a pass leaves between two holds. */
+    private Task YieldBetweenHoldsAsync(CancellationToken cancellationToken) => _duckDb.YieldToPollingWriterAsync(cancellationToken);
+
     private async Task<List<(int ServerId, string DatabaseName)>> ReadPendingPairsAsync(CancellationToken cancellationToken)
     {
         var pairs = new List<(int, string)>();
@@ -360,6 +367,7 @@ internal sealed class ObjectUsageChainBuilder
         }
 
         var chain = await ReadChainRowsAsync(serverId, databaseName, cancellationToken);
+        await YieldBetweenHoldsAsync(cancellationToken);
         var rebuild = chain.Rows.Count == 0 || chain.Versions.Any(v => v < ObjectUsageChainVersion.Current);
         var stepper = new ObjectUsageStepper();
         var open = new Dictionary<(int ObjectId, int IndexId), RunIdentity>();
@@ -388,7 +396,9 @@ internal sealed class ObjectUsageChainBuilder
             }
         }
 
+        await YieldBetweenHoldsAsync(cancellationToken);
         var times = await ReadTimesAsync(serverId, databaseName, watermark, _trimFloor, cancellationToken);
+        await YieldBetweenHoldsAsync(cancellationToken);
 
         /* #9596: only a snapshot whose collection run has finished. The collector appends a database's rows through one appender with no explicit
            transaction, which may flush part of a snapshot before the rest lands, and a snapshot folded short would never be folded again. A run's
@@ -396,6 +406,7 @@ internal sealed class ObjectUsageChainBuilder
            some row of the log ends at or after it: its own, or a later run's when its own was never written (a crash). A server with no log row
            for the collector has no whole snapshot yet. */
         var horizon = await ReadRunHorizonAsync(serverId, cancellationToken);
+        await YieldBetweenHoldsAsync(cancellationToken);
         times = horizon is { } whole ? times.FindAll(t => t <= whole) : [];
         var steps = 0;
         foreach (var time in times)
@@ -407,12 +418,15 @@ internal sealed class ObjectUsageChainBuilder
 
             cancellationToken.ThrowIfCancellationRequested();
             var rows = await ReadRawAsync(serverId, databaseName, [time], cancellationToken);
+            await YieldBetweenHoldsAsync(cancellationToken);
             if (rows.Count == 0)
             {
                 continue;
             }
 
-            if (!await StepAsync(serverId, databaseName, stepper, open, time, rows, watermark, cancellationToken))
+            var stepped = await StepAsync(serverId, databaseName, stepper, open, time, rows, watermark, cancellationToken);
+            await YieldBetweenHoldsAsync(cancellationToken);
+            if (!stepped)
             {
                 AppLogger.Info("ObjectUsage", $"The object usage chain of server {serverId} database '{databaseName}' changed under the pass (a size reset cleared it), so the pass stopped on it. The next pass starts again from what the store holds.");
                 break;
@@ -425,7 +439,9 @@ internal sealed class ObjectUsageChainBuilder
                 await stepCompleted(time);
             }
 
-            if (await CountChainRowsAsync(cancellationToken) is var chainRows && chainRows.Deltas + chainRows.Other >= CapRows)
+            var chainRows = await CountChainRowsAsync(cancellationToken);
+            await YieldBetweenHoldsAsync(cancellationToken);
+            if (chainRows.Deltas + chainRows.Other >= CapRows)
             {
                 _capHit = (serverId, databaseName);
                 break;
@@ -722,6 +738,7 @@ internal sealed class ObjectUsageChainBuilder
         }
 
         var raw = await ReadRawAsync(serverId, databaseName, last.Values.Select(r => r.Time).Distinct().ToList(), cancellationToken);
+        await YieldBetweenHoldsAsync(cancellationToken);
         var byTime = raw.GroupBy(r => r.CollectionTime).ToDictionary(g => g.Key, g => ObjectUsageCounterStep.Dedupe(g.ToList()));
 
         var nodes = last.Select(kv => (
@@ -838,12 +855,14 @@ internal sealed class ObjectUsageChainBuilder
         while (true)
         {
             var (deltas, other) = await CountChainRowsAsync(cancellationToken);
+            await YieldBetweenHoldsAsync(cancellationToken);
             if (deltas + other <= capRows)
             {
                 break;
             }
 
             var days = await ReadDeltaDaysAsync(cancellationToken);
+            await YieldBetweenHoldsAsync(cancellationToken);
             var budget = (long)(capRows * TrimTargetShare) - other;
             long kept = 0;
             DateTime? cutoff = null;
@@ -861,12 +880,14 @@ internal sealed class ObjectUsageChainBuilder
             if (cutoff is { } from && days.Count > 0 && (days[0].Day - from).TotalDays >= MinKeptDays - 1)
             {
                 await PurgeAsync(from, cancellationToken);
+                await YieldBetweenHoldsAsync(cancellationToken);
                 trimmedFrom = from;
                 _trimFloor = from;
                 break;
             }
 
             var spans = await ReadMinimumSpanRowsAsync(cancellationToken);
+            await YieldBetweenHoldsAsync(cancellationToken);
             if (spans.Count == 0)
             {
                 break;
@@ -875,6 +896,7 @@ internal sealed class ObjectUsageChainBuilder
             var victim = spans.FindIndex(s => preferred is { } hit && s.Pair == hit) is var at and >= 0 ? spans[at] : spans[0];
             preferred = null;
             await DeletePairAsync(victim.Pair.ServerId, victim.Pair.DatabaseName, cancellationToken);
+            await YieldBetweenHoldsAsync(cancellationToken);
             _stopped[victim.Pair] = Math.Max(victim.Rows, _stopped.GetValueOrDefault(victim.Pair));
             dropped.Add(victim.Pair);
         }
@@ -1014,14 +1036,19 @@ internal sealed class ObjectUsageChainBuilder
 
         try
         {
-            using var readLock = _duckDb.AcquireReadLock(cancellationToken);
-            using var connection = _duckDb.CreateConnection();
-            await connection.OpenAsync(cancellationToken);
-            foreach (var statement in statements)
+            for (var i = 0; i < statements.Length; i++)
             {
+                if (i > 0)
+                {
+                    await YieldBetweenHoldsAsync(cancellationToken);
+                }
+
+                using var readLock = _duckDb.AcquireReadLock(cancellationToken);
+                using var connection = _duckDb.CreateConnection();
+                await connection.OpenAsync(cancellationToken);
                 using var command = connection.CreateCommand();
-                command.CommandText = statement;
-                if (statement.Contains("$1", StringComparison.Ordinal))
+                command.CommandText = statements[i];
+                if (statements[i].Contains("$1", StringComparison.Ordinal))
                 {
                     command.Parameters.Add(new DuckDBParameter { Value = Naive(cutoff) });
                 }

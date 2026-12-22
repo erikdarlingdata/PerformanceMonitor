@@ -64,13 +64,10 @@ public interface IAlertSettings
     bool GenericSigningKeyUnreadable => false;
 
     /// <summary>
-    /// The JSON request body, with <c>{{metric}}</c>, <c>{{server}}</c>, <c>{{value}}</c>, <c>{{threshold}}</c>, <c>{{severity}}</c>,
-    /// <c>{{context}}</c> and <c>{{timestamp}}</c> substituted per alert, plus the #2302 automation tokens
-    /// <c>{{context_json}}</c> and <c>{{incidents_json}}</c> (raw JSON, substituted unquoted) and <c>{{dedup_key}}</c> (the PagerDuty
-    /// correlation key), the #2710 tags <c>{{resource_name}}</c> and <c>{{database}}</c>, <c>{{triage_url}}</c> (empty when
-    /// <see cref="TriageBaseUrl"/> is unset), and #5821 <c>{{investigation_json}}</c> (Darling and, from #5820, Lite: the
-    /// investigation request the alert opened or joined, empty when none). Empty falls back to
-    /// <see cref="WebhookAlertService.DefaultGenericBodyTemplate"/>.
+    /// The JSON request body, with per-alert substitutions such as <c>{{metric}}</c> and <c>{{server}}</c>. The #2302 tokens
+    /// <c>{{context_json}}</c> and <c>{{incidents_json}}</c> are raw JSON, substituted unquoted. <c>{{triage_url}}</c> is empty
+    /// when <see cref="TriageBaseUrl"/> is unset, and <c>{{investigation_json}}</c> (#5821, #5820) when there is none. Empty
+    /// falls back to <see cref="WebhookAlertService.DefaultGenericBodyTemplate"/>.
     /// </summary>
     string GenericWebhookBodyTemplate { get; }
 
@@ -91,14 +88,9 @@ public interface IAlertSettings
     string PagerDutyProxyAddress { get; }
 
     /// <summary>
-    /// Opt-in, PagerDuty-only: when true, the closing edge of an edge-type alert pair (<see cref="AlertFamily.RecoveryPairs"/>, such
-    /// as "Server Restored") is sent as a <c>resolve</c> event on the same dedup_key its firing edge's trigger opened. Default false:
-    /// the closing edge is an info-severity <c>trigger</c> on its own key, correlated into the open incident only when the flag is on
-    /// (see <see cref="WebhookAlertService.DerivePagerDutyDedupKey"/>). Teams, Slack and the generic webhook share PagerDuty's
-    /// cooldown, so while PagerDuty is routed for a pair, a delivered close re-arms the next outage on them too (#12577).
-    ///
-    /// <para>Defaulted on the interface, like <see cref="UncorroboratedFindingRoute"/>: the default is the shipped behaviour. Darling
-    /// reads it from the store (<c>config_notification.pagerduty_auto_resolve</c>), Lite from its settings file.</para>
+    /// Opt-in, PagerDuty-only: the closing edge of an alert pair (<see cref="AlertFamily.RecoveryPairs"/>) is a <c>resolve</c> on
+    /// the firing edge's dedup_key instead of an info <c>trigger</c> (see <see cref="WebhookAlertService.DerivePagerDutyDedupKey"/>).
+    /// Teams, Slack and the generic webhook share PagerDuty's cooldown, so a delivered close re-arms them too (#12577).
     /// </summary>
     bool PagerDutyAutoResolve => false;
 
@@ -115,34 +107,23 @@ public interface IAlertSettings
     int    AnalysisPageCap { get; }
 
     /// <summary>
-    /// Where an uncorroborated analysis finding goes (#3712), <c>analysis.uncorroborated_route</c>: a lone fact with no second fact in
-    /// its chain and no matched co-fire check. <see cref="FindingRoute.Digest"/> (shipped) keeps it off the paging channels and puts
-    /// it in the daily digest and the web and MCP surfaces. <see cref="FindingRoute.Page"/> pages every notify-worthy finding.
-    /// A corroborated finding pages under either value. See
-    /// <see cref="FindingRouting.Classify(PerformanceMonitor.Analysis.AnalysisFinding, FindingRoute, double)"/>.
-    ///
-    /// <para>Defaulted on the interface, like <see cref="NotificationRoutes"/>: the default is the shipped behaviour. Darling reads it
-    /// from darling.json (<c>analysis.uncorroboratedRoute</c>), Lite from its settings file.</para>
+    /// Where an uncorroborated analysis finding goes (#3712), <c>analysis.uncorroborated_route</c>: a lone fact with no second
+    /// fact in its chain and no co-fire match. <see cref="FindingRoute.Digest"/> (shipped) keeps it off paging channels, in the
+    /// digest, web and MCP. <see cref="FindingRoute.Page"/> pages every notify-worthy finding. Corroborated findings always page.
     /// </summary>
     FindingRoute UncorroboratedFindingRoute => FindingRoute.Digest;
 
     /// <summary>
-    /// The externally reachable base URL of the app's own web dashboard (#2710), e.g. <c>http://10.0.0.5:5153</c>, used only to
-    /// build the per-alert triage-page link (<see cref="TriageLink.Build"/>). Empty means no link, and alerts must never fail
-    /// because it is unset. The service cannot discover it (its bind address is not necessarily reachable by recipients), so Darling
-    /// reads <c>web.publicBaseUrl</c> from darling.json: deployment plumbing, deliberately not a store column. Lite serves no web
-    /// page and returns empty.
+    /// The externally reachable base URL of the web dashboard (#2710), only for the triage link. Empty means no link, and alerts
+    /// must never fail for it. The service cannot discover it (its bind address may be unreachable), so Darling reads
+    /// <c>web.publicBaseUrl</c> from darling.json. Lite returns empty.
     /// </summary>
     string TriageBaseUrl { get; }
 
     /// <summary>
-    /// The sparse notification routes layered over the per-channel destinations above (#3598): a family or exact-metric match with a
-    /// destination per channel type, empty meaning "inherit the member above". Resolved by <see cref="NotificationRouter.Resolve"/>
-    /// once per firing, after the cooldown decision, in both the email path and the webhook fan-out. A live read, so a reload that
-    /// swaps the list is honored on the next firing.
-    ///
-    /// <para>Defaults to empty, which resolves every channel to the parent default. Both store-backed adapters override it (Darling
-    /// from its routes table, Lite from the expanded-routes cache, #5750). An adapter that takes the default serves no routes.</para>
+    /// The sparse notification routes over the per-channel destinations above (#3598): a family or exact-metric match, empty
+    /// meaning "inherit". A live read, so a reload applies on the next firing. Empty by default, which resolves every channel to
+    /// the parent. Both store-backed adapters override it (#5750).
     /// </summary>
     System.Collections.Generic.IReadOnlyList<NotificationRoute> NotificationRoutes => System.Array.Empty<NotificationRoute>();
 

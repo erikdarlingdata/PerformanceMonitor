@@ -19,27 +19,20 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// Gets CPU utilization data for charting. <c>sample_time</c> is server local time (SYSDATETIME()), not UTC. In the default
-    /// <see cref="CpuTimeFrame.ServerLocal"/> frame the projected <c>SampleTime</c> stays that way. The WPF charts ask for
+    /// CPU utilization for charting. <c>sample_time</c> is server local time, not UTC. WPF charts ask for
     /// <see cref="CpuTimeFrame.Utc"/> and plot <c>SampleTimeUtc</c>.
     ///
-    /// <para>Window (v63, #3653 item 13): a row with <c>sample_time_utc</c> is compared on it against the UTC bounds. A row without it has no
-    /// recorded offset, so it is compared on <c>sample_time</c> against the server-local bounds (<c>GetTimeRangeServerLocal</c>, each bound the
-    /// server's clock at its own instant). A window spanning a daylight saving change then selects both kinds of row correctly (#4766).
-    /// Known limit (#4766): a row without <c>sample_time_utc</c> stamped in the repeated autumn hour names two instants, so a window bound inside
-    /// that hour compares on the wall time alone. MCP <c>get_cpu_utilization</c> reads the same window through <c>GetCpuBucketsAsync</c>
-    /// in the server-local frame.</para>
+    /// <para>A row with <c>sample_time_utc</c> is windowed on it, one without on <c>sample_time</c> against server-local bounds,
+    /// so a window across a DST change selects both (#3653, #4766). Known limit: an old row in the repeated autumn hour names
+    /// two instants, so a bound there compares wall time only.</para>
     ///
-    /// <para>Frame (#4766): <paramref name="frame"/> picks the clock the buckets are cut on. <see cref="CpuTimeFrame.ServerLocal"/> buckets on
-    /// <c>sample_time</c>, so the two readings of a repeated autumn hour share a bucket and return ONE point. <see cref="CpuTimeFrame.Utc"/>
-    /// buckets a row with <c>sample_time_utc</c> on it, so they are TWO points at their own instants, and a row without it is bucketed on its
-    /// wall time and never merged into a post-v63 bucket. Points return in instant order. A window narrow enough that no bucket merged two
-    /// collections stamps each point at its sample's own clock.</para>
+    /// <para><paramref name="frame"/> (#4766) picks the bucket clock. ServerLocal merges a repeated hour's two readings into one
+    /// point, Utc keeps two, and never merges a row lacking <c>sample_time_utc</c> with rows that have it. Points return in
+    /// instant order. MCP <c>get_cpu_utilization</c> reads this window through <c>GetCpuBucketsAsync</c>.</para>
     /// </summary>
     /// <param name="serverClock">
-    /// <paramref name="serverId"/>'s OWN clock, in which the server-local window is expressed. <c>null</c> uses the desktop UI's selected-tab clock
-    /// (<see cref="ServerTimeHelper.ActiveServerClock"/>), correct only for the WPF tab that set it. Any caller that picks its own
-    /// <paramref name="serverId"/> (every MCP tool does) must pass that server's clock, or the window comes back shifted or empty with no error.
+    /// <paramref name="serverId"/>'s own clock. <c>null</c> uses the selected tab's, right only for that WPF tab. Any caller
+    /// that picks its own server (every MCP tool) must pass it, or the window comes back shifted or empty with no error.
     /// </param>
     /// <param name="frame">The clock the points are bucketed on (#4766).</param>
     public async Task<List<CpuUtilizationRow>> GetCpuUtilizationAsync(int serverId, int hoursBack = 4, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null, ServerClock? serverClock = null, CpuTimeFrame frame = CpuTimeFrame.ServerLocal)
@@ -150,15 +143,13 @@ public partial class LocalDataService
     internal static string CpuUtilizationTrendSql => CpuUtilizationTrendSqlFor(CpuTimeFrame.ServerLocal);
 
     /// <summary>
-    /// The bucketed CPU trend statement text (#4234), separate from <see cref="GetCpuUtilizationAsync"/> so its shape is checkable without a
-    /// live DuckDB. $1 server_id, $2/$3 the UTC window, $4/$5 the server-local window (for a row with no <c>sample_time_utc</c>; $4 also clamps
-    /// the grid line so the first bucket never starts before the window), $6 the bucket width in minutes. A NULL reading counts as 0 in the
-    /// average. <see cref="TrendBuckets.OriginSql"/> aligns the grid so a width that does not divide a day still bins consistently.
+    /// The bucketed CPU trend SQL (#4234), separate so its shape is testable without DuckDB. $1 server_id, $2/$3 UTC window,
+    /// $4/$5 server-local window (for rows with no <c>sample_time_utc</c>; $4 also clamps the first bucket to the window),
+    /// $6 bucket minutes. A NULL reading counts as 0.
     ///
-    /// <para>The frame (#4766) changes only the bucket expression, the first-sample column, the grouping and one extra column, never the WHERE.
-    /// <see cref="CpuTimeFrame.Utc"/> buckets a row with <c>sample_time_utc</c> on it (grid line clamped to $2) and a row without on
-    /// <c>sample_time</c> (clamped to $4), grouping on that choice. It returns the choice as <c>bucket_is_server_local</c>, because
-    /// <c>bucket_start</c> and <c>first_sample_time</c> are UTC where it is false. A window over the collector upgrade can split one bucket in two.</para>
+    /// <para>The frame (#4766) never changes the WHERE. Under <see cref="CpuTimeFrame.Utc"/>, rows with <c>sample_time_utc</c>
+    /// bucket on it, others on <c>sample_time</c>, and <c>bucket_is_server_local</c> says which. A window over the collector
+    /// upgrade can split a bucket in two.</para>
     /// </summary>
     internal static string CpuUtilizationTrendSqlFor(CpuTimeFrame frame)
     {

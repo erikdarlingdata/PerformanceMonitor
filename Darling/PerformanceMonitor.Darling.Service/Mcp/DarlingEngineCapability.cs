@@ -18,27 +18,19 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store half of the #2511 engine-capability answer: when the collector serving a read cannot run on this server's engine,
-/// returns the <c>not_collected</c> envelope both SKUs emit. The decision and the words come from
-/// <see cref="CollectorEngineCapability"/>, shared with Lite's <c>McpEngineCapability</c>.
+/// #2511: the <c>not_collected</c> envelope when a read's collector cannot run on this engine, decided by
+/// <see cref="CollectorEngineCapability"/> (shared with Lite). Not <c>unavailable</c>, which sends an operator to restart a
+/// collector over a permanent gap.
 ///
-/// <para><c>not_collected</c> and not <c>unavailable</c>: the gap is final on this engine, and <c>unavailable</c> sends an
-/// operator to restart a collector (the defect #2511 was filed about).</para>
-///
-/// <para>Call sites check capability only after their read came back empty, so a server whose registry row says one engine while
-/// its rows say another still gets its data. Exceptions run BEFORE the read: <see cref="PostgresTargetSqlServerReadStatusAsync"/>
-/// (#7159), because a PostgreSQL target has collection rows and <c>get_server_summary</c>, <c>get_daily_summary</c> and
-/// <c>get_daily_summary_range</c> would answer zeros as Healthy, and <see cref="PostgresTargetNotCollectedStatusAsync"/> (#10565) for
-/// <c>get_query_store_aborts</c>. Both decide by the engine kind alone.</para>
+/// <para>Call sites check after an empty read, so a server whose registry engine disagrees with its rows still gets data.
+/// Two checks run BEFORE the read, by engine kind alone: <see cref="PostgresTargetSqlServerReadStatusAsync"/> (#7159, the
+/// summaries would answer zeros as Healthy) and <see cref="PostgresTargetNotCollectedStatusAsync"/> (#10565, <c>get_query_store_aborts</c>).</para>
 /// </summary>
 internal static class DarlingEngineCapability
 {
     /// <summary>
-    /// The engine facts the registration upsert stamps on every connect (<see cref="DarlingObservability"/>): the probed
-    /// <c>SERVERPROPERTY('EngineEdition')</c>, the engine KIND (#2530), whether the target is Amazon RDS for SQL Server (#6894), and
-    /// whether that RDS instance is Web or Express (#6893). A const so Darling.Tests can pin it. $1 server_id.
-    ///
-    /// <para>One round trip, so the kind axis and the edition or RDS axis never come from different copies of a row.</para>
+    /// The engine facts the registration upsert stamps on every connect (<see cref="DarlingObservability"/>). One round trip, so
+    /// kind, edition and RDS come from the same row. $1 server_id.
     /// </summary>
     public const string ServerEngineSql = @"
 SELECT sql_engine_edition, engine_kind, is_aws_rds, is_aws_rds_web_or_express, sql_major_version, postgres_major_version
@@ -478,13 +470,9 @@ ORDER BY server_name";
     }
 
     /// <summary>
-    /// The server's probed engine edition, engine kind and Amazon RDS kind, defaulting to
-    /// <see cref="CollectorEngineCapability.UnknownEngineEdition"/>, <c>null</c> and <see cref="AwsRdsKind.None"/> for no row or a NULL.
-    /// The RDS facts (V225, V226) ride the same row so a message never mixes two states of one server. The edition stays the real
-    /// <c>SERVERPROPERTY('EngineEdition')</c> even for an RDS Web or Express instance (#6893).
-    ///
-    /// <para>A PostgreSQL target always has edition 0 (<c>SERVERPROPERTY</c> does not exist there), so the KIND carries the fact. A NULL
-    /// kind is a row no connect has stamped since V82 (#2530) and makes no claim on that axis.</para>
+    /// The server's engine edition, kind and RDS kind; unknown, <c>null</c> and None for no row or NULL. The edition stays the
+    /// real <c>SERVERPROPERTY</c> value even on RDS Web or Express (#6893). A PostgreSQL target has edition 0, so the KIND
+    /// carries the fact, and a NULL kind (#2530) makes no claim.
     /// </summary>
     internal static async Task<(int EngineEdition, string? EngineKind, AwsRdsKind AwsRdsKind, int SqlMajorVersion)> ReadServerEngineAsync(
         NpgsqlDataSource postgres,
@@ -568,15 +556,9 @@ FROM servers
 WHERE server_id = $1";
 
     /// <summary>
-    /// The target's probed PostgreSQL major and its engine KIND token, each <c>null</c> when the registry makes no claim: no row, a server
-    /// no connect has stamped since the column landed, or a SQL Server target. Decode the token through <see cref="MonitoredEngineKind"/>.
-    ///
-    /// <para>Neither null is an error. A null major must not render as a version, and a null kind must not read as "not Aurora"
-    /// (<see cref="MonitoredEngineKind.IsAurora"/> answers false for null). With no claim, callers say nothing, since a wrong version or
-    /// engine in an explanation is worse than an unexplained NULL.</para>
-    ///
-    /// <para>A failed registry read answers both nulls, as <see cref="NotCollectedStatusAsync"/> does: this runs on a path that already has
-    /// its data.</para>
+    /// The probed PostgreSQL major and engine kind, each <c>null</c> when the registry makes no claim or the read failed. A
+    /// null major must not render as a version, and a null kind must not read as "not Aurora"
+    /// (<see cref="MonitoredEngineKind.IsAurora"/> answers false for null). Callers then say nothing.
     /// </summary>
     public static async Task<(int? PostgresMajorVersion, string? EngineKind)> PostgresTargetFactsAsync(
         NpgsqlDataSource postgres,

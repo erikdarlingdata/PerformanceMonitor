@@ -265,22 +265,21 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// What the load does once its reads are in (#4966): the two grids, then the chart and caveats, then the Collection Log's
-    /// "Showing since" note LAST, because it awaits the data-start probe (<see cref="ShowCollectionLogDataStartAsync"/>) and a slow
-    /// probe must not hold back the chart. A step of its own, with the drawing handed in, so a test drives the order on real controls.
+    /// Draws the reads (#4966): grids, chart and caveats, then the "Showing since" note LAST, since it awaits the data-start
+    /// probe. The drawing is handed in so a test can drive the order.
     /// </summary>
     /// <param name="health">The Health Summary rows.</param>
     /// <param name="log">The Collection Log grid's page.</param>
-    /// <param name="trend">The Duration Trends chart's buckets (empty when its read failed, <see cref="ReadOrEmptyAsync{T}"/>).</param>
+    /// <param name="trend">The Duration Trends buckets (empty when its read failed).</param>
     /// <param name="caveats">The analysis caveats.</param>
-    /// <param name="probe">The data-start probe the tab started beside its reads.</param>
-    /// <param name="startUtc">The start of the range the grid just drew.</param>
+    /// <param name="probe">The data-start probe.</param>
+    /// <param name="startUtc">The start of the range the grid drew.</param>
     /// <param name="banner">The Collection Log grid's banner.</param>
-    /// <param name="showHealth">Gives the Health Summary grid its rows.</param>
-    /// <param name="showLog">Gives the Collection Log grid its page.</param>
+    /// <param name="showHealth">Fills the Health Summary grid.</param>
+    /// <param name="showLog">Fills the Collection Log grid.</param>
     /// <param name="drawChart">Draws the Duration Trends chart.</param>
     /// <param name="showCaveats">Shows the caveats section.</param>
-    /// <param name="warn">Takes the log source and message of a failed probe; <see cref="ViewerLogger.Warn"/> by default.</param>
+    /// <param name="warn">Takes a failed probe's log source and message; <see cref="ViewerLogger.Warn"/> by default.</param>
     internal static async Task ShowCollectionHealthAsync(
         List<CollectorHealthRow> health, List<CollectionLogRow> log, List<CollectorDurationBucket> trend, List<CollectionCaveatRow> caveats,
         Task<DateTime?> probe, DateTime startUtc, TextBlock banner,
@@ -305,8 +304,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// A read whose failure costs only what it feeds: the failure is logged and the read answers an empty list, so the reads
-    /// beside it in the same join still draw. A cancelled read is not a failure and still throws.
+    /// A failed read is logged and returns an empty list, so the reads beside it still draw. Cancellation still throws.
     /// </summary>
     /// <param name="read">The read, started by the call.</param>
     /// <param name="surface">The part of the tab the read feeds, for the log line.</param>
@@ -327,16 +325,15 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The Collection Log grid's "Showing since" note (#4966). A full page (<see cref="ViewerDataService.CollectionLogRowCap"/>)
-    /// names its oldest run. A page under the cap names the earlier of the probe's answer and its earliest run.
-    /// <para>A full page does not wait for the probe (<see cref="ViewerEventDataStart.Of"/>), but the probe is still watched, so a
-    /// failure is logged (<see cref="DataStartAnswerAsync"/>).</para>
+    /// The Collection Log's "Showing since" note (#4966). A full page (<see cref="ViewerDataService.CollectionLogRowCap"/>)
+    /// names its oldest run without waiting for the probe, which is still watched so a failure is logged. A page under the
+    /// cap names the earlier of the probe's answer and its earliest run.
     /// </summary>
     /// <param name="banner">The grid's banner.</param>
-    /// <param name="probe">The data-start probe the tab started beside its read.</param>
-    /// <param name="startUtc">The start of the range the grid just drew.</param>
+    /// <param name="probe">The data-start probe.</param>
+    /// <param name="startUtc">The start of the range the grid drew.</param>
     /// <param name="shown">The runs the read returned.</param>
-    /// <param name="warn">Takes the log source and message of a failed probe; <see cref="ViewerLogger.Warn"/> by default.</param>
+    /// <param name="warn">Takes a failed probe's log source and message; <see cref="ViewerLogger.Warn"/> by default.</param>
     internal static Task ShowCollectionLogDataStartAsync(
         TextBlock banner, Task<DateTime?> probe, DateTime startUtc, IEnumerable<CollectionLogRow> shown, Action<string, string>? warn = null)
     {
@@ -351,11 +348,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// "Purge Now": after a confirm, runs the fleet-wide <c>purge_now</c> command, which deletes data older than the retention
-    /// horizons across ALL monitored servers. A read-only seat cannot enqueue commands: the button is off (#8103) and the check here
-    /// is the backstop. #4825: a current service answers at once with its start time and the tab watches the collection log for the
-    /// totals (<see cref="StartPurgeWatch"/>), then reloads. "Already running" starts no watch. An older service purges inline and
-    /// answers with its totals.
+    /// "Purge Now": after a confirm, <c>purge_now</c> deletes data past retention across ALL monitored servers. A read-only
+    /// seat's button is off (#8103) and the check here is the backstop. #4825: a current service answers at once and the tab
+    /// watches the collection log (<see cref="StartPurgeWatch"/>). "Already running" starts no watch. An older service purges
+    /// inline and answers with its totals.
     /// </summary>
     private async void PurgeNow_Click(object sender, RoutedEventArgs e)
     {
@@ -642,11 +638,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// One success-duration line per collector (SUCCESS runs with a duration, at least two points), cycling the shared palette.
-    /// X is the naive-UTC instant drawn in <see cref="ViewerTimeHelper.CurrentDisplayZone"/>. The feed (#4966) is the buckets of
-    /// <see cref="ViewerDataService.GetCollectorDurationTrendAsync"/> over the whole range. A point draws its bucket's MAXIMUM so a
-    /// slow run shows however wide the bucket is, and its hover adds the run count and average
-    /// (<see cref="CollectorDurationSeries.DetailsByX"/>). Drawn by <see cref="PlotCollectorDurationSeries"/>.
+    /// One success-duration line per collector with at least two points, X in <see cref="ViewerTimeHelper.CurrentDisplayZone"/>.
+    /// A point draws its bucket's MAXIMUM (#4966) so a slow run shows however wide the bucket is.
     /// </summary>
     private void RenderCollectorDurationChart(List<CollectorDurationBucket> data)
     {
@@ -686,14 +679,12 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Draws the series on <paramref name="chart"/> (lines only: axes, legend and refresh stay with the render) and registers each
-    /// with <paramref name="hover"/> when there is one, with its detail line (<see cref="CollectorDurationSeries.DetailsByX"/>, #4966).
-    /// Details are keyed by X because the line breaks at every collection gap with a point of its own, so a hover counted by
-    /// position would name the next bucket's runs. <c>internal static</c> so tests draw real lines and ask the hover.
+    /// Draws the series' lines and registers each with <paramref name="hover"/>. Details are keyed by X because the line
+    /// breaks at every collection gap with a point of its own, so a hover counted by position would name the wrong bucket (#4966).
     /// </summary>
     /// <param name="chart">The Duration Trends chart.</param>
-    /// <param name="hover">The chart's hover helper; null draws the lines without a hover.</param>
-    /// <param name="series">The lines, one per collector, in collector order (which sets the palette).</param>
+    /// <param name="hover">The chart's hover helper; null draws without a hover.</param>
+    /// <param name="series">One line per collector, in collector order (which sets the palette).</param>
     internal static void PlotCollectorDurationSeries(ScottPlot.WPF.WpfPlot chart, ChartHoverHelper? hover, IReadOnlyList<CollectorDurationSeries> series)
     {
         int colorIdx = 0;

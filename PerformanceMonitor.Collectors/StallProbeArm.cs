@@ -13,19 +13,15 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Arms exactly one out-of-band wait sample against a server-scoped read that is still in flight (#2880), and disarms when the
-/// read ends.
+/// Arms one out-of-band wait sample against a server-scoped read still in flight (#2880), disarmed when the read ends.
 ///
-/// <para>One timer, one evaluation, one probe, never a loop: the arm waits <see cref="StallWaitProbePolicy.TriggerElapsedFor"/>
-/// once and asks <see cref="StallWaitProbePolicy.Decide"/> once. A polling loop would put a second query on a struggling target
-/// every cycle. <c>StallWaitProbePolicyTests.TheArm_WaitsOnce_FiresOnce_AndNeverRetries</c> counts the delays and fires.</para>
+/// <para>One wait (<see cref="StallWaitProbePolicy.TriggerElapsedFor"/>), one
+/// <see cref="StallWaitProbePolicy.Decide"/>, one probe, never a loop, which would query a struggling target every
+/// cycle.</para>
 ///
-/// <para>The read never awaits the probe: <see cref="Start"/> hands <paramref name="fire"/> a task it does not join, and the arm's
-/// own task is not joined either. The sample is stored on its own row rather than on the stalled run's <c>collection_log</c> row
-/// because a run that waited for its own watchdog would carry the wait in <c>duration_ms</c> and delay the next collector.</para>
-///
-/// <para>Disposal cancels the arm, never the probe. A fired probe has its own budget (<see cref="StallWaitProbePolicy.HardBudget"/>)
-/// and must survive the read ending, which IS the abandon the sample explains.</para>
+/// <para>Neither the read nor anyone joins the probe's task, and the sample gets its own row, so it cannot inflate
+/// <c>duration_ms</c> or delay the next collector. Disposal cancels the arm, never a fired probe, which has its own
+/// <see cref="StallWaitProbePolicy.HardBudget"/> and must outlive the read.</para>
 /// </summary>
 public sealed class StallProbeArm : IDisposable
 {
@@ -46,28 +42,19 @@ public sealed class StallProbeArm : IDisposable
     public int Fires => Volatile.Read(ref _fires);
 
     /// <summary>
-    /// Arms a read. Always returns a non-null arm to dispose when the read ends, and <see cref="Delays"/> says whether a timer was
-    /// ever started.
+    /// Arms a read. Always returns a non-null arm to dispose; <see cref="Delays"/> says whether a timer started.
     /// </summary>
-    /// <param name="engine">The target's engine; only SQL Server is armed. See <see cref="StallWaitProbePolicy.Decide"/>.</param>
-    /// <param name="wallClockBudget">
-    /// The collector's <c>PerItemWallClockBudget</c>. Null leaves the arm inert, which is every collector but the four that declare
-    /// one.
-    /// </param>
+    /// <param name="engine">The target's engine; only SQL Server is armed.</param>
+    /// <param name="wallClockBudget">The collector's <c>PerItemWallClockBudget</c>; null leaves the arm inert.</param>
     /// <param name="observe">
-    /// Reads the live client-side state at the trigger instant. Called at most once, from the arm's own task, so it must be safe to
-    /// call while the drain is reading.
+    /// Reads live client state at the trigger, once, from the arm's task, so it must be safe while the drain reads.
     /// </param>
     /// <param name="fire">
-    /// Dispatches the probe. Its task is NOT awaited, so it must handle its own failures. Anything it throws synchronously is
-    /// swallowed here.
+    /// Dispatches the probe. Not awaited, so it handles its own failures; synchronous throws are swallowed.
     /// </param>
-    /// <param name="onDecision">
-    /// Optional: told every decision, fired or not, with the policy's reason. Keeps the arm free of a logger dependency.
-    /// </param>
+    /// <param name="onDecision">Optional: told every decision with the policy's reason, so the arm needs no logger.</param>
     /// <param name="delay">
-    /// Optional: how the arm waits. Defaults to <see cref="Task.Delay(TimeSpan, CancellationToken)"/>. Injectable so a test can
-    /// drive the trigger and count the waits.
+    /// Optional: how the arm waits, default <see cref="Task.Delay(TimeSpan, CancellationToken)"/>; injectable for tests.
     /// </param>
     public static StallProbeArm Start(
         CollectorTargetEngine engine,

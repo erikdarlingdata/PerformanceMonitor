@@ -20,38 +20,28 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One-time removal of exact duplicate rows already stored in <c>collect.deadlocks</c>: an Azure SQL Database registered at
-/// master could store one deadlock twice, from the database's own session and from the server's telemetry. The write path
-/// drops the second copy as it arrives. This removes the copies already stored. It is a background job with its own marker
-/// row, the mirror of <see cref="PgStatementTextScrub"/>.
+/// One-time removal of exact duplicate rows in <c>collect.deadlocks</c>: an Azure SQL Database registered at master could
+/// store one deadlock twice (own session and server telemetry). The write path drops new copies. A background job with its
+/// own marker row, mirroring <see cref="PgStatementTextScrub"/>.
 ///
-/// <para>This is a DELETE path, so the identity is narrow. A row goes only when an earlier row on the same server has the
-/// same <c>deadlock_time</c> and the byte-for-byte same <c>deadlock_graph_xml</c> (no hash, so a collision cannot delete
-/// anything). The earliest <c>collection_time</c> stays, the lowest <c>deadlock_id</c> breaking a tie. A row with a NULL
-/// <c>deadlock_time</c>, or a NULL or empty graph, is never a candidate and never a keeper.</para>
+/// <para>A DELETE path, so identity is narrow: a row goes only when an earlier row on the server has the same
+/// <c>deadlock_time</c> and byte-for-byte <c>deadlock_graph_xml</c> (no hash). Earliest <c>collection_time</c> stays,
+/// lowest <c>deadlock_id</c> breaks ties. A NULL time or NULL or empty graph is never candidate or keeper.</para>
 ///
-/// <para>Batches are one (server, day). The groups come from <c>timescaledb_information.chunks</c> range metadata, never a
-/// scan of the hypertable, with a bounded per-server range as the fallback without TimescaleDB. Each (server, day) first
-/// runs a read-only candidate select. A day with no duplicate issues no delete and lifts no limit, so a compressed chunk
-/// stays compressed. A day with candidates deletes exactly the listed rows in small keyed batches, each its own transaction
-/// that first lifts the decompress-tuple limit. The read reaches back one day so a keeper stored before midnight is seen,
-/// and the delete is confined to the target day.</para>
+/// <para>Batches are one (server, day), from chunk range metadata (a bounded per-server range without TimescaleDB). Each
+/// selects candidates first, so a duplicate-free chunk stays compressed; then deletes the listed rows in small keyed
+/// transactions that lift the decompress-tuple limit. The read reaches back a day for the keeper; deletes stay in the day.</para>
 ///
-/// <para>Progress survives a restart. The last completed (server, day) is stored in this cleanup's own
-/// <c>collector_state</c> rows and the next start resumes after it. Progress stops at the first failure and is cleared when
-/// the marker is written. The days that lost rows are stored the same way, so the <c>deadlock_baseline</c> continuous
-/// aggregate is refreshed once over those days after the deletes, outside every delete transaction because a refresh cannot
-/// run in one. A store without TimescaleDB or the aggregate skips that.</para>
+/// <para>The last completed (server, day) is kept in <c>collector_state</c> and resumed from; progress stops at the first
+/// failure and clears with the marker. Days that lost rows are stored likewise and <c>deadlock_baseline</c> is refreshed
+/// once over them, outside any transaction, when TimescaleDB and the aggregate exist.</para>
 ///
-/// <para>A retention delete running at the same time is safe: it removes only whole old rows, and a row already gone matches
-/// nothing in the keyed delete.</para>
+/// <para>Concurrent retention deletes are safe. There is no primary key and <c>deadlock_id</c> comes from a process-wide
+/// counter, so rows are addressed by <c>(collection_time, deadlock_id)</c> plus identity; a non-unique pair is left
+/// alone.</para>
 ///
-/// <para>No primary key here. <c>deadlock_id</c> is stamped per row by <c>CollectionIdGenerator</c>, a process-wide counter,
-/// so a row is addressed by <c>(collection_time, deadlock_id)</c>. The join also repeats the identity (time and graph), and
-/// a pair that is not unique in the window is left alone.</para>
-///
-/// <para>A per-batch catch logs the server id and SQLSTATE only, never the exception text. The marker is written only when
-/// every batch succeeded.</para>
+/// <para>Catches log server id and SQLSTATE only, never exception text. The marker is written only when every batch
+/// succeeds.</para>
 /// </summary>
 public static class DeadlockDuplicateCleanup
 {

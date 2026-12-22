@@ -15,22 +15,10 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitorLite.Analysis.Recommendations;
 
 /// <summary>
-/// The data layer for the Lite Recommendations surface. Reads the engine findings a server persisted to DuckDB (via
-/// <see cref="FindingStore.GetRecentFindingsAsync"/>) and maps each to a <see cref="LiteRecommendationItem"/>. Mirrors the
-/// Dashboard's <c>RecommendationsReader</c> (engine severity banding, latest batch only). Lite has no legacy critical_issues
-/// store and no de-dupe across producers.
-///
-/// <para>
-/// Advice prose comes from the shared <see cref="FactAdvice"/> table keyed on the finding's root fact key. The copy-paste T-SQL
-/// comes from the finding's persisted <see cref="PerformanceMonitor.Analysis.RemediationAction"/> (<c>remediation_action_json</c>)
-/// rendered by <see cref="FactRemediation.RenderCopyPasteCommand"/>, the source the Darling viewer's Copy-fix uses, so both
-/// produce byte-identical commands. <see cref="FactRemediation.GenerateForFinding"/> is the fallback for a finding still
-/// carrying its ephemeral drill-down. A finding with no execution shape renders advise-only.
-/// </para>
-///
-/// <para>
-/// The per-row mappers are <c>internal static</c> so the finding to card mapping can be tested without a database or UI.
-/// </para>
+/// Reads a server's persisted findings from DuckDB (<see cref="FindingStore.GetRecentFindingsAsync"/>) and maps each to a
+/// <see cref="LiteRecommendationItem"/>, mirroring the Dashboard's <c>RecommendationsReader</c> (severity banding, latest batch only).
+/// Commands render through <see cref="FactRemediation.RenderCopyPasteCommand"/>, as the Darling viewer's Copy-fix does,
+/// so both are byte-identical.
 /// </summary>
 public sealed class LiteRecommendationsReader
 {
@@ -58,10 +46,9 @@ public sealed class LiteRecommendationsReader
     }
 
     /// <summary>
-    /// Reads the forcing state behind the shown batch's force-plan targets once, and maps the findings to cards over it (#8542),
-    /// so a card gives no force statement for a plan the store blocks. A failed read withholds nothing and its reason rides to
-    /// the card, whose command then opens by saying no target was checked. Both the stored load
-    /// (<see cref="GetRecommendationsAsync"/>) and Generate now go through here.
+    /// Reads the force-plan targets' forcing state once and maps the findings over it (#8542), so no card gives a force statement for a
+    /// plan the store blocks. A failed read withholds nothing, and its reason reaches the card, whose command then says
+    /// no target was checked.
     /// </summary>
     /// <param name="readForcePlanStates">The state read for a set of findings: the dictionary and a null
     /// reason, or null and why the read failed.</param>
@@ -127,16 +114,13 @@ public sealed class LiteRecommendationsReader
     }
 
     /// <summary>
-    /// Maps one engine <see cref="AnalysisFinding"/> to a <see cref="LiteRecommendationItem"/>. Advice comes from
-    /// <see cref="FactAdvice"/> for the root fact key. The copy-paste command comes from the persisted
-    /// <see cref="AnalysisFinding.Remediation"/> via <see cref="BuildCopyPasteSql"/>, falling back to
-    /// <see cref="FactRemediation.GenerateForFinding"/> for a finding still carrying its drill-down. Null renders advise-only.
+    /// Maps one <see cref="AnalysisFinding"/> to a <see cref="LiteRecommendationItem"/>: advice from <see cref="FactAdvice"/>, command from
+    /// the persisted <see cref="AnalysisFinding.Remediation"/> (<see cref="BuildCopyPasteSql"/>), else
+    /// <see cref="FactRemediation.GenerateForFinding"/>. Null renders advise-only.
     /// </summary>
-    /// <param name="lens">#3712: the notify floor and routing knob to judge the not-paged marker by. Null computes no marker.</param>
-    /// <param name="forcePlanStates">#8542: the read-time forcing state of the finding's force-plan targets.
-    /// Null withholds no statement.</param>
-    /// <param name="forcePlanStateUnavailableReason">Why that state could not be read, when it could not: the
-    /// command then opens by saying no target was checked.</param>
+    /// <param name="lens">#3712: the notify floor and routing knob for the not-paged marker, or null for no marker.</param>
+    /// <param name="forcePlanStates">#8542: the read-time forcing state of the force-plan targets, or null to withhold nothing.</param>
+    /// <param name="forcePlanStateUnavailableReason">Why that state could not be read. The command then says no target was checked.</param>
     internal static LiteRecommendationItem MapFinding(
         AnalysisFinding finding, string serverName, FindingRoutingLens? lens = null,
         IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? forcePlanStates = null,

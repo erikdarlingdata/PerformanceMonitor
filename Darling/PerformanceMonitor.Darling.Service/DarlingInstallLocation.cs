@@ -34,31 +34,23 @@ internal enum InstallLocationVerdict
 }
 
 /// <summary>
-/// Says at service start that the install directory is one the service account can never read (#2185), before the bundled
-/// PostgreSQL bootstrap turns it into an unreadable exit code. A zip extracted to a profile folder produced
-/// <c>initdb failed (exit code -1073741515)</c> and a misleading <c>pg-admin-credential.dpapi</c> message (see #2186, #2197).
-/// <c>install-darling.ps1</c> refuses the location (#2187), but a manual <c>sc create</c> bypasses it, so the service reaches the
-/// conclusion itself.
-/// <para>The service runs as the virtual account <c>NT SERVICE\PerformanceMonitor Darling</c>, never LocalSystem, because the bundled
-/// PostgreSQL refuses administrative privileges (#2187). A directory under a profile inherits only <c>SYSTEM</c>, <c>Administrators</c>
-/// and the owner, with no <c>BUILTIN\Users</c>. A directory under <c>C:\</c> inherits <c>BUILTIN\Users:(RX)</c> from the volume root.</para>
-/// <para>It diagnoses and does not refuse to start, matching the installer: an operator may have granted the tree read and execute
-/// by hand (#2187), and stranding a working deployment is worse. It states the cause before the failure it predicts and goes on.</para>
-/// <para>The decision table is the same one <c>install-darling.ps1</c> applies: profile root from <c>ProfileList\ProfilesDirectory</c>
-/// plus <c>%USERPROFILE%</c>, UNC, and a network drive letter, all after stripping any <c>\\?\</c> prefix (#2348).
-/// <c>DarlingInstallLocationTests</c> runs both over one shared table and fails if they disagree.</para>
+/// Logs at service start that the install directory is one the service account can never read (#2185), before the
+/// bundled PostgreSQL bootstrap turns it into an unreadable exit code (#2186, #2197).
+/// <para>The service runs as <c>NT SERVICE\PerformanceMonitor Darling</c>, never LocalSystem: bundled PostgreSQL
+/// refuses administrative privileges (#2187). A profile directory inherits no <c>BUILTIN\Users</c>.</para>
+/// <para>It does not refuse to start, since an operator may have granted access by hand (#2187).</para>
+/// <para>Same decision table as <c>install-darling.ps1</c> (#2348): <c>DarlingInstallLocationTests</c> runs both and
+/// fails if they disagree.</para>
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class DarlingInstallLocation
 {
     /// <summary>
-    /// The one message, logged critical, when <paramref name="installDirectory"/> is somewhere the service account cannot read.
-    /// Never throws.
+    /// Logs one critical message when the service account cannot read <paramref name="installDirectory"/>. Never throws.
     /// </summary>
     /// <param name="installDirectory">Normally <c>AppContext.BaseDirectory</c>.</param>
     /// <param name="runningAsWindowsService">
-    /// <see langword="false"/> silences this: a console run from a Desktop folder is supported (the README suggests it), and
-    /// runs as the profile owner, who can read the tree.
+    /// <see langword="false"/> silences this: a console run from a profile folder is supported.
     /// </param>
     internal static void Report(string installDirectory, bool runningAsWindowsService, ILogger logger)
     {
@@ -91,13 +83,12 @@ internal static class DarlingInstallLocation
     }
 
     /// <summary>
-    /// The decision, with every environment lookup passed in so a test can drive the table. The profile answer wins over the
-    /// network answer when a path is both, matching the installer.
+    /// The decision, with environment lookups passed in for tests. A profile answer beats a network answer, as in the
+    /// installer.
     /// </summary>
     /// <param name="profilesDirectory">The machine's profile root, e.g. <c>C:\Users</c>.</param>
     /// <param name="userProfileDirectory">
-    /// The current identity's own profile, checked because a redirected profile can sit outside <c>ProfilesDirectory</c>.
-    /// Under a service it rarely fires, and it stays so the definition matches the installer's.
+    /// The current identity's profile, since a redirected one can sit outside <c>ProfilesDirectory</c>.
     /// </param>
     /// <param name="isNetworkDrive">Given a qualifier such as <c>Z:</c>, whether it maps to a share.</param>
     internal static InstallLocationVerdict Classify(
@@ -275,11 +266,9 @@ internal static class DarlingInstallLocation
     }
 
     /// <summary>
-    /// The machine's profile root, read from where Windows keeps it, since <c>ProfilesDirectory</c> is relocatable.
-    /// Read from the same registry value the installer reads, not from <c>%PUBLIC%</c>'s parent: <c>ProfilesDirectory</c> and
-    /// <c>Public</c> are independent <c>REG_EXPAND_SZ</c> values, so relocating profiles to <c>D:\Profiles</c> leaves
-    /// <c>%PUBLIC%</c> at <c>C:\Users\Public</c> and the check would pass silently (#2185).
-    /// Falls back to <c>%SystemDrive%\Users</c> like the installer.
+    /// The profile root from the <c>ProfilesDirectory</c> registry value the installer reads. Not <c>%PUBLIC%</c>'s
+    /// parent: relocating profiles leaves <c>%PUBLIC%</c> behind and the check would pass silently (#2185). Falls back to
+    /// <c>%SystemDrive%\Users</c>.
     /// </summary>
     internal static string MachineProfileRoot()
     {
