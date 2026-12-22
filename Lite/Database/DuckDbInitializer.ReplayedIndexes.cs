@@ -25,37 +25,19 @@ public partial class DuckDbInitializer
     internal Action<DuckDBConnection>? BeforeOpenCheckpointForTests { get; set; }
 
     /// <summary>
-    /// Makes every explicit index hold every row of its table, at each open (startup and the reopen after a fatal error), before
-    /// anything can delete or update an indexed row.
-    ///
-    /// <para>duckdb#26106: on the DuckDB releases Lite ships, rows that WAL replay restores when a file opens after an unclean close
-    /// are lost from the ART indexes on their table by the next automatic or shutdown checkpoint. The rows stay in the table, index
-    /// lookups miss them, and a later DELETE over them fails with a FATAL error that invalidates the database. Two steps, in order:</para>
-    ///
-    /// <para>1. An explicit CHECKPOINT right after the open writes the replayed rows' index entries correctly. It is the precondition
-    /// of step 2: when it fails, the file cannot take a write now, so no index is dropped.</para>
-    ///
-    /// <para>2. Every explicit index is dropped and created again from its own definition, which builds it from the table's rows and
-    /// repairs an index an earlier session's checkpoint damaged.</para>
-    ///
-    /// <para>Each DROP and each CREATE commits on its own. Never put them in one transaction: a transaction that drops and re-creates
-    /// an index loaded from the file fails at COMMIT when written to the WAL, and DuckDB.NET dies with a native access violation no
-    /// catch can stop. Lite's checkpoint_threshold=1GB sends every such commit to the WAL. Nothing else writes between a DROP and its
-    /// CREATE: the open holds the write lock, no collection has started at startup, and a reopen also holds the collection gate
-    /// (<see cref="ReopenAfterFatalErrorAsync"/>).</para>
-    ///
-    /// <para>The rebuild covers every explicit index in the file, since an index an older build created can hold the same damage. If a
-    /// CREATE fails, that index stays dropped. The schema's CREATE INDEX IF NOT EXISTS statements run after this and retry an index
-    /// Lite declares, logging an ERROR with its full definition if that fails too (<see cref="CreateDeclaredIndexAsync"/>). The cost
-    /// is speed only: a missing index cannot be inconsistent, and Lite has no unique index.</para>
-    ///
-    /// <para>An ordinary failure of either step is logged and the open carries on. A FATAL error invalidates the database, so the step
-    /// throws an error that names it, and a reopen counts it as a failed attempt.</para>
-    ///
-    /// <para>Both steps run on every open, a clean one included, because earlier damage cannot be told from a healthy index without
-    /// reading it. The size-triggered archive and reset (<c>HotStoreResetSetting</c>) bounds the file, so the rebuild stays short.</para>
-    ///
-    /// <para>Remove both steps when Lite ships a DuckDB release that fixes duckdb#26106 on the shutdown and automatic checkpoint.</para>
+    /// Makes every explicit index hold every row, at each open, before anything can delete or update an indexed row.
+    /// <para>duckdb#26106: rows that WAL replay restores after an unclean close are lost from ART indexes at the next checkpoint,
+    /// and a later DELETE over them is a FATAL error that invalidates the database. Two steps:</para>
+    /// <para>1. CHECKPOINT right after the open, which writes the replayed index entries. If it fails, drop no index.</para>
+    /// <para>2. DROP and re-CREATE every explicit index from its definition, which also repairs earlier damage.</para>
+    /// <para>Each DROP and CREATE commits on its own. Never put them in one transaction: it fails at COMMIT to the WAL and
+    /// DuckDB.NET dies with a native access violation no catch can stop. Nothing else writes in between: the open holds the write
+    /// lock, and a reopen also the collection gate (<see cref="ReopenAfterFatalErrorAsync"/>).</para>
+    /// <para>A failed CREATE leaves that index dropped. The schema's CREATE INDEX IF NOT EXISTS retries a declared one
+    /// (<see cref="CreateDeclaredIndexAsync"/>), and the cost is only speed: Lite has no unique index. An ordinary failure is
+    /// logged and the open continues. A FATAL error throws, and a reopen counts it as a failed attempt.</para>
+    /// <para>Runs on clean opens too, since damage cannot be seen without reading it. Remove both steps when Lite ships a DuckDB
+    /// release that fixes duckdb#26106.</para>
     /// </summary>
     private async Task CheckpointAndRebuildIndexesAsync(DuckDBConnection connection)
     {
@@ -141,13 +123,10 @@ ORDER BY schema_name, index_name";
     }
 
     /// <summary>
-    /// Runs one of the schema's CREATE INDEX IF NOT EXISTS statements. On a fresh file a failure throws: a declared index that cannot
-    /// be built on an empty table is a bug for the tests to catch. On an existing file a failure logs one ERROR and the start carries
-    /// on, so the next start tries again (the #4727 pattern), because a lasting cause such as an index too large for the memory limit
-    /// would otherwise stop every start and reopen. A FATAL error still throws, since the database is invalidated.
-    ///
-    /// <para><paramref name="existingFile"/> is <see cref="_openedExistingFile"/>: whether the file existed before the open, not
-    /// whether a schema version was read, since a failed version read reads as 0.</para>
+    /// Runs one schema CREATE INDEX IF NOT EXISTS. On a fresh file a failure throws (a bug). On an existing file it logs one ERROR
+    /// and the start continues (#4727), or a lasting cause would stop every start. A FATAL error still throws.
+    /// <para><paramref name="existingFile"/> is <see cref="_openedExistingFile"/>, not a schema version read, since a failed read
+    /// reads as 0.</para>
     /// </summary>
     private async Task CreateDeclaredIndexAsync(DuckDBConnection connection, string statement, bool existingFile)
     {

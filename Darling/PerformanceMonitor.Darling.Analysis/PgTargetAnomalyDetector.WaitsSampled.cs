@@ -21,20 +21,12 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetAnomalyDetector
 {
     /// <summary>
-    /// The window's stock SAMPLED all-types wait rate per collection: <c>delta sample_count x profile_period_ms</c> summed over the collection's
-    /// series (the reader's reset rule: a count that went backwards is taken whole. A series is differenced from its newest row at or before the
-    /// window's first collection, within the lookback, and one with no such row is credited its whole count when it was not in the profile then
-    /// and nothing at its first row otherwise, #12055 and #12233, <c>DarlingPgWaitSamplingReader.PrevCountSql</c>, whose rows before the window
-    /// only supply bases), CPU/Running excluded, over the milliseconds that collection's sampler was WATCHING (<c>sampled_ms</c>, V133, NULL =
-    /// the whole <c>LAG</c> interval). Then PEAK, MEAN, total, the count of rated collections, the observed and wall seconds, and how many rated
-    /// collections had to be read as their whole interval. Same rows, differencing and denominator as the <c>pg_sampled_wait_ms_per_sec</c>
-    /// baseline arm (<c>PgTargetBaselineProvider.WaitsSampled.cs</c>) and the wait partial's stock read, so peak, mean and bucket are in one unit.
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC, the fact reads' closed shape).
-    ///
-    /// <para><b><c>exact_collections</c> is the other source's count over the same window</b>, <c>pg_wait_stats</c>'s distinct collections. Above
-    /// zero, the engine's measured deltas exist for this window and the sampled profile is a second, coarser reading of the same seconds: the
-    /// detector sits out and the exact profile (<c>ANOMALY_PG_WAIT_PROFILE</c>) fires, as the wait partial withholds the sampled FACTS and stamps
-    /// <c>sampled_suppressed_by_exact</c> on the exact ones. One index probe.</para>
+    /// The window's stock SAMPLED all-types wait rate per collection: delta <c>sample_count x profile_period_ms</c> (the reset and
+    /// base rules of <c>DarlingPgWaitSamplingReader.PrevCountSql</c>, #12055, #12233), CPU/Running excluded, over the sampler's
+    /// watched <c>sampled_ms</c> (NULL = the whole interval). Same rows and denominator as the <c>pg_sampled_wait_ms_per_sec</c>
+    /// baseline arm and the stock wait read, so peak, mean and bucket share a unit. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window.
+    /// <para><c>exact_collections</c> counts <c>pg_wait_stats</c> collections in the window. Above zero the detector sits out, and
+    /// the exact profile fires.</para>
     /// </summary>
     public const string SampledWaitRateWindowSql = @"
 WITH " + DarlingPgWaitSamplingReader.FirstSnapshotCte + @",
@@ -84,12 +76,9 @@ SELECT MAX(total_wait_ms / observed_sec)                       AS peak_ms_per_se
 FROM rated";
 
     /// <summary>
-    /// #3653 A8 option B: <see cref="SampledWaitRateWindowSql"/>'s tile twin for the ROBUST arm only (only the trusted-robust arm moves onto
-    /// tiles, and the ratio and no-baseline arms stay whole-window, fed from <c>WindowTiles.WholeWindow</c>). Keeps the
-    /// <c>series</c>/<c>per_collection</c>/<c>rated</c> CTEs (<c>rated</c> already exposes <c>collection_time</c> under that name) and groups the
-    /// outer select by target-local hour. <c>exact_collections</c> stays a WINDOW scalar (summed over tiles), read separately from the
-    /// whole-window read. Column order per tile: 0 local_hour, 1 peak_ms_per_sec, 2 mean_ms_per_sec, 3 total_wait_ms, 4 sample_count, 5 peak_time.
-    /// Binds <c>$4..$6</c> from the analysis window's clock.
+    /// #3653: the tile twin of <see cref="SampledWaitRateWindowSql"/> for the trusted-robust arm only, grouped by target-local hour.
+    /// <c>exact_collections</c> stays a WINDOW scalar (summed over tiles). Columns: 0 local_hour, 1 peak_ms_per_sec,
+    /// 2 mean_ms_per_sec, 3 total_wait_ms, 4 sample_count, 5 peak_time. <c>$4..$6</c> are the analysis window's clock.
     /// </summary>
     public const string SampledWaitRateTileWindowSql = @"
 WITH " + DarlingPgWaitSamplingReader.FirstSnapshotCte + @",
@@ -175,34 +164,21 @@ ORDER BY total_ms DESC
 LIMIT 6";
 
     /// <summary>
-    /// <see cref="PgTargetFactKeys.AnomalySampledWaitProfile"/> (stock PostgreSQL only): the window's stock SAMPLED all-types wait rate, per
-    /// second the sampler was WATCHING with CPU/Running excluded, against the <c>pg_sampled_wait_ms_per_sec</c> bucket. It is the Aurora wait-profile
-    /// detector (<c>DetectWaitProfileAnomalies</c>) with the instrument swapped, and with the #3653 peak-AND-mean gate (#3724): every DEVIATION
-    /// clause is asked of the window PEAK and the window MEAN alike, so one hot five-minute collection is not a profile shift and a 24-hour
-    /// anchored pass does not fire more often than the 4-hour one. Robust bucket: modified z at the heavy-tail cutoff
-    /// (<see cref="AnomalyThresholds.HeavyTailModifiedZThreshold"/>, the SQL Server fleet's calibrated robust statistic, by reference) on both
-    /// statistics AND the magnitude bar on the peak. Classical bucket: the ratio at <see cref="AnomalyThresholds.PgRatioAnomalyThreshold"/> on both
-    /// AND the bar on the peak. Untrustworthy: the bar alone on the PEAK, <c>is_new</c>, no sentinel ratio. That is the one arm NOT pair-gated: a
-    /// first occurrence has no baseline to judge either statistic against, so asking the mean to clear an absolute bar would be a second magnitude
-    /// bar, not the #3724 rule (a deviation must hold across the window). The Aurora twin (#3780) and the SQL Server wait profile (#3773) gate
-    /// <c>is_new</c> on the peak alone too (#3741). Lineage: unmeasured, since no <c>pg_wait_sampling</c> cluster existed on the dogfood fleet as of
-    /// 2026-09-20. The bar is <see cref="AnomalyThresholds.PgSampledWaitProfileFallbackMsPerSec"/>, the Aurora figure restated on its own
-    /// (unmeasured) lineage and NOT an alias, so the two instruments calibrate apart. Every fact carries <c>threshold_lineage = 0</c>.
+    /// <see cref="PgTargetFactKeys.AnomalySampledWaitProfile"/> (stock PostgreSQL only): the sampled wait rate against the
+    /// <c>pg_sampled_wait_ms_per_sec</c> bucket. Deviation clauses are asked of the window PEAK and MEAN alike (#3724), so one hot
+    /// collection is not a profile shift. Robust bucket: modified z on both and the bar on the peak. Classical: the ratio on both
+    /// and the bar on the peak. Untrustworthy: the bar on the peak alone, <c>is_new</c>, since there is no baseline (#3741).
+    /// The bar is not an alias of the Aurora figure, so the two calibrate apart. Every fact has <c>threshold_lineage = 0</c>.
     ///
-    /// <para><b>Why its own key, metric and detector.</b> The sampled series is a per-backend-sample count quantised at <c>profile_period_ms</c>:
-    /// it cannot see a wait shorter than the period, rounds a continuous wait to +-1 period per backend-sample, and on the service-sampler arm
-    /// watches a tenth of the clock. Its noise distribution is not the measured microsecond sum's, so a bucket that pooled the two, or a bar tuned
-    /// on one and applied to the other, is the unit error #3689 section 5 refused. The two profiles share a SHAPE (ratio / modified-z metadata,
-    /// <c>contrib_Type:event</c>, the same extremity escape and co-fires) through <c>PgTargetFactKeys.IsWaitProfileAnomaly</c>, and nothing else.</para>
+    /// <para>Its own key and metric: sample counts quantised at <c>profile_period_ms</c> have a different noise distribution from
+    /// measured microseconds, so pooling buckets or bars is a unit error (#3689). The shape is shared through
+    /// <c>IsWaitProfileAnomaly</c>.</para>
     ///
-    /// <para><b>The honest denominator, and what a straddling window reads.</b> <c>sampled_ms</c> arrived in V133 and every earlier row is NULL,
-    /// read as its whole interval (a ~10x understatement on the sampler arm), never a guessed 30 s. A window or bucket that straddles the install
-    /// mixes the two readings. The fact states <c>sampled_ms_known</c> (0 when any rated collection was read the old way) and the advice says the
-    /// estimate is from sampling. The bucket is built the same way, so the first passes after installing V133 compare an honest window against a
-    /// mostly-blind baseline and can fire on the arithmetic change alone, a first-month reading to expect.</para>
+    /// <para>Rows before V133 have NULL <c>sampled_ms</c>, read as the whole interval (an understatement). A window straddling it
+    /// mixes readings, so <c>sampled_ms_known</c> is 0 and a new install can fire on that alone.</para>
     ///
-    /// <para><b>Sits out</b> when <c>pg_wait_sampling</c> has no rows in the window, when <c>pg_wait_stats</c> ALSO has rows (the exact profile
-    /// fires, and the wait partial withholds the sampled facts the same way), when no collection was rated, or when the bucket is empty.</para>
+    /// <para>Sits out with no <c>pg_wait_sampling</c> rows, with <c>pg_wait_stats</c> rows, with no rated collection or an empty
+    /// bucket.</para>
     /// </summary>
     private async partial Task DetectSampledWaitProfileAnomalies(AnalysisContext context, List<Fact> anomalies)
     {
