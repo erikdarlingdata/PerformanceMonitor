@@ -382,7 +382,7 @@ public static class DarlingPgSessionStatesReader
     /// <item><b>Non-client backends</b> (unconditional): <c>backend_type &lt;&gt; 'client backend'</c> (autovacuum workers, walsenders, logical replication
     /// workers, background workers), as SQL Server's <c>session_id &gt; 50</c>. NULL-safe in the INCLUDING direction: <c>backend_type</c> is a privileged
     /// column that is NULL without <c>pg_monitor</c>, and dropping those rows would keep the alert from firing where the collector stamped <c>state_is_redacted</c>.</item>
-    /// <item><b>Maintenance statements</b> (unconditional): <c>command_tag</c> in <c>VACUUM</c>, <c>ANALYZE</c>, <c>REINDEX</c>, <c>CLUSTER</c>. A manual vacuum
+    /// <item><b>Maintenance statements</b> (unconditional): <c>command_tag</c> in <c>VACUUM</c>, <c>ANALYZE</c> (or <c>ANALYSE</c>), <c>REINDEX</c>, <c>CLUSTER</c>. A manual vacuum
     /// runs an hour by design. The tag is the only handle here, so the exclusion lives in the read. <c>CREATE</c> is NOT in the list: the tag cannot tell
     /// <c>CREATE INDEX CONCURRENTLY</c> from <c>CREATE TABLE AS SELECT</c>, so the read reports and the incident line shows the tag.</item>
     /// <item><b>Dump and restore utilities</b> (the <c>{0}</c> placeholder, on the SHARED <c>longRunningQueryExcludeBackups</c> switch): <c>application_name</c>
@@ -445,7 +445,7 @@ public static class DarlingPgSessionStatesReader
             AND   s.query_duration_ms >= $2
             AND   s.is_idle_in_transaction = false
             AND   coalesce(s.backend_type, 'client backend') = 'client backend'
-            AND   coalesce(s.command_tag, '') NOT IN ('VACUUM', 'ANALYZE', 'REINDEX', 'CLUSTER')
+            AND   coalesce(s.command_tag, '') NOT IN ('VACUUM', 'ANALYZE', 'ANALYSE', 'REINDEX', 'CLUSTER')
             AND   s.database_name IS DISTINCT FROM '{4}'
             {0}
         )

@@ -127,6 +127,10 @@ public sealed class PgSessionStatesCollector : PostgresCollectorDefinitionBase<P
     internal const string QueryTailSql = @"CASE WHEN a.backend_type = 'client backend' AND coalesce(a.query, '') <> '<insufficient privilege>' AND strpos(a.query, '/' || '*') > 0
              THEN CASE WHEN length(a.query) > 2048 THEN right(a.query, 1024) END END";
 
+    /* #12643: the leading letters after white space and comments. A line comment has to reach its line end, or the match could
+       stop inside it and take a word from the comment. */
+    private const string LeadingKeywordSql = @"upper(substring(a.query FROM '^(?:\s|--[^\r\n]*[\r\n]|/\*(?:[^*]|\*+[^*\/])*\*+\/)*([A-Za-z]+)'))";
+
     /* The synthetic backend identity is the same construction pg_blocking uses, for the same reason: a pid is
        reused, so on a busy instance a history keyed on pid alone silently merges two different backends
        inside one retention window. backend_start disambiguates. Sharing the construction is the point — the
@@ -204,13 +208,13 @@ WITH activity AS
         CASE
             WHEN coalesce(a.query, '') = '<insufficient privilege>' THEN '(redacted)'
             WHEN coalesce(btrim(a.query), '') = '' THEN '(idle)'
-            WHEN upper(split_part(btrim(a.query), ' ', 1)) IN
+            WHEN {LeadingKeywordSql} IN
                  ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'BEGIN', 'START', 'COMMIT', 'ROLLBACK',
                   'SAVEPOINT', 'RELEASE', 'DECLARE', 'FETCH', 'MOVE', 'CLOSE', 'COPY', 'CREATE', 'ALTER',
-                  'DROP', 'TRUNCATE', 'GRANT', 'REVOKE', 'VACUUM', 'ANALYZE', 'REINDEX', 'CLUSTER',
+                  'DROP', 'TRUNCATE', 'GRANT', 'REVOKE', 'VACUUM', 'ANALYZE', 'ANALYSE', 'REINDEX', 'CLUSTER',
                   'REFRESH', 'LOCK', 'CALL', 'DO', 'EXECUTE', 'PREPARE', 'EXPLAIN', 'SET', 'RESET', 'SHOW',
                   'LISTEN', 'NOTIFY', 'UNLISTEN', 'CHECKPOINT', 'WITH', 'VALUES', 'TABLE')
-                THEN upper(split_part(btrim(a.query), ' ', 1))
+                THEN {LeadingKeywordSql}
             ELSE '(other)'
         END                                                     AS command_tag,
         (extract(epoch FROM (clock_timestamp() - a.state_change)) * 1000)::bigint  AS state_duration_ms,
@@ -228,6 +232,10 @@ WITH activity AS
            opposite finding from 'holding nothing', and an idle-in-transaction session holding nothing is
            the common healthy case rather than an edge one. */ $@"
         CASE
+            " + /* #12643: PostgreSQL skips a running plain VACUUM or autovacuum when it works out what cleanup may remove
+               (PROC_IN_VACUUM). pg_stat_progress_vacuum lists those only: VACUUM FULL and a vacuum's ANALYZE are not in it. */ $@"
+            WHEN a.pid IN (SELECT v.pid FROM pg_stat_progress_vacuum AS v)
+                THEN -1::bigint
             WHEN a.backend_xmin IS NULL
              AND a.backend_xid IS NULL
                 THEN -1::bigint
