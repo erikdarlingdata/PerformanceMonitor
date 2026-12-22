@@ -1207,13 +1207,9 @@ AND   xmin = $4::xid";
     }
 
     /// <summary>
-    /// Examines one block range of stored analysis findings and rewrites the ones whose deadlock exemplars predate #4005
-    /// (#4012, #5625). <paramref name="afterCursor"/> is the first block to read (null for the start) and the returned
-    /// cursor the next, null once the last block is behind it. It moves by <see cref="FindingBlocksPerPass"/> blocks
-    /// whether or not anything matched. A cancel inside a slice leaves the cursor at the slice's start, and the rows it
-    /// rewrote are stamped, so the next tick reads them no more. <paramref name="rowDone"/> gets a null cursor for that
-    /// reason. <paramref name="walk"/> carries the table's file across slices (#5625): when a table rewrite replaced the
-    /// file, the slice reads nothing and returns block 0, and <see cref="FindingWalk.Restarted"/> marks the walk unclean.
+    /// Rewrites one block range of findings whose deadlock exemplars predate #4005 (#4012, #5625). The cursor is the next
+    /// block (null at the end) and a cancel leaves it at the slice's start, so <paramref name="rowDone"/> gets a null one.
+    /// A table rewrite seen through <paramref name="walk"/> restarts at block 0 and marks the walk unclean.
     /// </summary>
     public static Task<(long? NextCursor, int Examined, int Rewritten, int Raced)> RemaskStoredFindingsAsync(
         NpgsqlConnection connection, long? afterCursor, Action<long?, RowOutcome>? rowDone,
@@ -1326,20 +1322,14 @@ AND   xmin = $4::xid";
     public static string FindingAlertExemplarsHeading => FindingMessageFormatter.DrillDownHeading(PgTargetDrillDownCollector.DeadlockExemplarsSection);
 
     /// <summary>
-    /// One slice of analysis finding alerts of ONE server (<c>$1</c>) and ONE metric (<c>$2</c>), in <c>alert_time</c>
-    /// order after <c>$3</c> (null for the pair's first row): the first <c>$4</c> rows recorded since
-    /// <see cref="FindingAlertSectionSince"/> and every row tied with the last (#4036: not physical order, which a
-    /// dismissal's new row copy can land behind). Server and metric are equalities and the time a range, so the read is one
-    /// range of <c>idx_config_alert_log_time</c> (#5625), and an older row's context is never detoasted. Every row read
-    /// comes back, with <c>needs</c> saying whether its context holds a deadlock exemplar section flattened before #4005,
-    /// so the cursor moves over rows that need nothing. Only rows that need work carry <c>ctid</c>, context and finding.
-    /// A finding alert flattens its drill-down into <c>context_json</c> (<c>FindingMessageFormatter.BuildContext</c>): the
-    /// <c>exemplars</c> as a 300-character JSON prefix holding the raw <c>deadlock_hash</c>, a <c>note</c> naming the raw
-    /// victim fingerprint, and the advice. The alert names its finding by server, category and the first eight characters
-    /// of its story hash (<c>FindingMessageFormatter.MetricName</c>), the metric the slice reads. The finding is the newest
-    /// such one analysed before the alert, within a day. A section with a <c>Sql Normalized</c> field, or already rewritten
-    /// or withheld, needs nothing. <c>Analysis: </c> metrics come from the walk's loose scan
-    /// (<see cref="AlertPairNextSql"/>), not a range on <c>metric_name</c>, which another collation could not be shown to match.
+    /// One slice of finding alerts of one server (<c>$1</c>) and metric (<c>$2</c>) after <c>$3</c>, <c>$4</c> rows plus
+    /// ties, in <c>alert_time</c> order (#4036: a dismissal's row copy can land behind a physical cursor). It is one index
+    /// range (#5625), so rows before <see cref="FindingAlertSectionSince"/> are never detoasted. Every row returns with
+    /// <c>needs</c>, and only rows needing work carry <c>ctid</c>, context and finding.
+    /// <para>A finding alert flattens its drill-down into <c>context_json</c> (<c>FindingMessageFormatter.BuildContext</c>).
+    /// The finding is matched by server, category and story hash prefix (<c>FindingMessageFormatter.MetricName</c>).
+    /// <c>Analysis: </c> metrics come from <see cref="AlertPairNextSql"/>, since a range on <c>metric_name</c> could not be
+    /// shown to match under another collation.</para>
     /// </summary>
     public static readonly string FindingAlertPageSql = $@"
 WITH cand AS MATERIALIZED
@@ -1431,17 +1421,10 @@ AND   xmin = $3::xid";
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// One stored finding alert's deadlock exemplar section brought to #4005's rules, or null when it has none to rewrite
-    /// (#4012). When its finding is still stored (<paramref name="findingDrillDownJson"/>), the section's fields become
-    /// what the live alert flattens from that finding once normalized
-    /// (<see cref="PgTargetDrillDownCollector.NormalizeStoredDeadlockExemplars"/>), stamped <c>Sql Normalized</c>, but only
-    /// when every other field the alert stored reads the same there, which proves it is the same finding. Otherwise the
-    /// fields that carry SQL (<c>Exemplars</c>, <c>Note</c>) are withheld (<see cref="WithheldBefore4005"/>). The victim the
-    /// advice prose names is replaced by the normalized fingerprint, or withheld. Pure.
-    /// <para>The other fields are counts and fixed text, so another stored run of the same story would pass that test and
-    /// overwrite the alert's exemplars (#4036). The alert's Diagnosis must also read what
-    /// <paramref name="findingDiagnosis"/> says (severity, confidence and window as
-    /// <c>FindingMessageFormatter.BuildContext</c> rendered them), otherwise the SQL is withheld.</para>
+    /// One finding alert's deadlock exemplar section brought to #4005's rules, or null when none needs it (#4012). The
+    /// fields are rebuilt from the finding only when every other stored field and the Diagnosis
+    /// (<paramref name="findingDiagnosis"/>) match it, since another run of the same story matches the fields alone (#4036).
+    /// Otherwise the SQL fields are withheld (<see cref="WithheldBefore4005"/>). Pure.
     /// </summary>
     public static string? RemaskFindingAlert(
         string contextJson, string? findingDrillDownJson, string? findingStoryText, FindingDiagnosis? findingDiagnosis,
@@ -1595,12 +1578,9 @@ AND   xmin = $3::xid";
     }
 
     /// <summary>
-    /// Examines one slice of stored finding alerts and rewrites the ones whose deadlock exemplar section was flattened
-    /// before #4005 (#4012). Returns the cursor to resume from (null at the log's end), how many alerts were examined, and
-    /// how many rows changed between read and write. For each server and <c>Analysis: </c> metric (a loose scan,
-    /// <see cref="AlertPairNextSql"/>) it makes one range read of <see cref="FindingAlertPageSql"/>, until
-    /// <see cref="MaxFindingAlertRowsPerPass"/> alerts are examined or the log ends (#5625). Alerts count whether or not
-    /// they need work, so the cursor moves on a slice that rewrites nothing.
+    /// Rewrites one slice of finding alerts with pre-#4005 exemplar sections (#4012, #5625). Returns the resume cursor
+    /// (null at the end), the examined count and the rows that moved between read and write. Rows needing nothing count
+    /// too, so the cursor still moves.
     /// </summary>
     public static Task<(AlertLogCursor? NextCursor, int Examined, int Rewritten, int Raced)> RemaskStoredFindingAlertsAsync(
         NpgsqlConnection connection, AlertLogCursor? afterCursor, Action<AlertLogCursor?, RowOutcome>? rowDone,
@@ -1956,29 +1936,14 @@ AND   xmin = $3::xid";
     }
 
     /// <summary>
-    /// One tick of the re-mask (#4012): page after page until <paramref name="cancellationToken"/> ends the tick (the
-    /// caller's <see cref="SliceBudget"/>) or every stage is done. A cancel keeps each walk's cursor at the last row it
-    /// finished, so the next tick resumes there.
-    ///
-    /// <para>Order is alerts, reports, findings, finding alerts. An alert is found through its report's raw hash, which the
-    /// report stage replaces, so the alerts go first. The reports start once the alerts are done, by a clean walk or by
-    /// giving up (#4036), never while the alerts only wait out a failure. Findings and finding alerts need nothing before
-    /// them, and go last so a slow findings read cannot hold the reports back (<see cref="MaxConsecutiveStageFailures"/>).
-    /// Once every report is rewritten by a clean walk, the alerts are walked once more
-    /// (<see cref="RemaskProgress.AlertKeys"/>): an alert the first walk missed takes a keyed key
-    /// (<see cref="RemaskAlert"/>). Not earlier: while a report is raw, an alert already carrying its new identity finds no
-    /// report either, and keying it would cut it from its report.</para>
-    ///
-    /// <para>Without a log-hash key (<paramref name="key"/> null: the key file's directory or ACL is not trusted, it
-    /// cannot be read, or DPAPI cannot open it) every stage runs but the alert keys, which wait for one and never count as
-    /// done (#4012). The other stages do not need the key, and skipping them would leave literals for their retention.</para>
-    ///
-    /// <para>A stage is done only after a whole walk, over all its slices, that counted no rewrite, left nothing, and had no
-    /// failure or cut inside a batch (#4012). A cut after a finished batch interrupts nothing
-    /// (<see cref="StageProgress.CutBySlice"/>, also followed by <see cref="RunRepairAsync"/>). A walk that rewrote rows is
-    /// followed by another, which catches a row an UPDATE moved behind the cursor. One that rewrote nothing but left rows
-    /// or was cut short counts toward <see cref="MaxRescansPerProcess"/>. A stage that gave up is tried again from its start
-    /// <see cref="RetryGivenUpAfter"/> later.</para>
+    /// One tick of the re-mask (#4012), until <paramref name="cancellationToken"/> ends it or every stage is done.
+    /// <para>Alerts go before reports, because an alert is found through the report's raw hash (#4036). Findings and
+    /// finding alerts go last so a slow findings read cannot hold the reports back. The alerts are walked again after a
+    /// clean report walk, since keying an unmatched alert while reports are raw would cut it from its report.</para>
+    /// <para>Without <paramref name="key"/> only the alert keys wait, never counting as done.</para>
+    /// <para>A stage is done only after a clean whole walk that rewrote nothing and left nothing, because an UPDATE can move a row
+    /// behind the cursor. Walks that leave rows or are cut count toward <see cref="MaxRescansPerProcess"/>, and a stage
+    /// that gave up retries after <see cref="RetryGivenUpAfter"/>.</para>
     /// </summary>
     public static async Task RunAsync(
         NpgsqlConnection connection, RemaskProgress progress, PgLogHashKey? key, ILogger logger,
@@ -2166,12 +2131,9 @@ AND   xmin = $3::xid";
     }
 
     /// <summary>
-    /// One tick of the repair (<see cref="RulesVersion"/>), run by the worker after <see cref="RunAsync"/>. It reads the
-    /// store's marker once, and when the store is not at this version walks the statements of the reports in #4005's form,
-    /// the alerts built from them (an incident keyed <c>hk-</c> or <c>at-</c> has its statement withheld), the stamped
-    /// findings and the stamped finding alerts. It does not wait for the stages of <see cref="RunAsync"/>: it skips rows
-    /// those own (a raw report) and writes the same text they do for the rest. Failures and retry follow
-    /// <see cref="RunAsync"/>'s rules. Once every stage has finished a clean walk the marker is written.
+    /// One tick of the repair (<see cref="RulesVersion"/>), run after <see cref="RunAsync"/> without waiting for its
+    /// stages: it skips rows those own (raw reports). An incident keyed <c>hk-</c> or <c>at-</c> has its statement
+    /// withheld. The store marker is written once every stage finishes a clean walk.
     /// </summary>
     public static async Task RunRepairAsync(
         NpgsqlConnection connection, RemaskProgress progress, ILogger logger, CancellationToken cancellationToken,

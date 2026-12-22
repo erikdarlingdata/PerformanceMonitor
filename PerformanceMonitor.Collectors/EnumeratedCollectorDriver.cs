@@ -20,21 +20,35 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-run outcome of the enumeration driver. <see cref="SqlMs"/> is the slice, the sum of each item's watermark
-/// plus read stopwatch, both of which can touch the HOST STORE (#3192). The failure account rides the result so a
-/// run where every item threw is not recorded as SUCCESS (#3754, #2623).
+/// Per-run outcome of the enumeration driver: rows written, the summed SQL/storage slice times, and (#3754) the per-item FAILURE
+/// account the run's collection_log row is classified from.
+///
+/// <para><see cref="SqlMs"/> is the SLICE, not a target-side total (#3192): the sum of each item's stopwatch around
+/// <c>perItemWatermark</c> plus <c>readItem</c>, both of which can touch the HOST STORE. See <c>RunAsync</c>'s <c>readItem</c>
+/// parameter and the <see cref="CollectorContext"/> stamps that let a host attribute it.</para>
+///
+/// <para>The failure account rides the result (#3754) because the driver owns the per-item catch and no host code runs there. Hosts'
+/// <c>onItemError</c> closures only logged, so a collector whose every item threw returned <see cref="Rows"/> = 0 and was recorded
+/// as <c>SUCCESS</c> (<c>database_scoped_config</c> on Azure SQL DB read HEALTHY that way). The Azure per-database loop already had
+/// the attempted/failed count, partial-failure note and all-failed rethrow (#2623). Keeping the account here means hosts cannot
+/// forget to count or disagree on what "all failed" means. <c>onItemError</c> still fires per item for the host log line and
+/// query_store's adaptive-shrink stamp.</para>
 /// </summary>
 /// <param name="Rows">Rows written across every item whose read AND flush succeeded.</param>
-/// <param name="SqlMs">Summed per-item read slices, see the type remarks.</param>
+/// <param name="SqlMs">Summed per-item read slices, see the type remarks for what that includes.</param>
 /// <param name="StorageMs">Summed per-item flush slices.</param>
-/// <param name="Attempted">Items the loop reached.</param>
-/// <param name="Failed">Items whose read faulted and were skipped (#2150 budget expiry included). OOM and
-/// cancellation propagate and are not counted.</param>
-/// <param name="FailedItems">Those items by name, in loop order.</param>
-/// <param name="FirstError">First failed item's exception, kept whole so the all-failed rethrow classifies it.
-/// Null when nothing failed.</param>
-/// <param name="StoppedAfter">Last item started when <see cref="PassBudget"/> ended the loop early, else null. The host
-/// hands it to the next pass's <see cref="PassBudget.ResumeOrder"/>.</param>
+/// <param name="Attempted">Items the loop reached. Equal to the item list's count unless cancellation
+/// stopped the sweep, in which case the run is already propagating an exception and nothing reads this.</param>
+/// <param name="Failed">Items whose read faulted and were skipped: the routine per-item catch AND the #2150
+/// budget-expiry catch. OOM and cancellation propagate and are not counted: they end the run.</param>
+/// <param name="FailedItems">Those items by name, in loop order, which <see cref="PartialFailureNote"/>
+/// spells out (capped) so an operator can see WHICH database was lost.</param>
+/// <param name="FirstError">The first failed item's exception, kept whole so the all-failed host rethrow
+/// (<see cref="AllItemsFailed"/>) surfaces the original type and stack for classification (a SqlException
+/// classifies PERMISSIONS on its number, a TimeoutException reads as a timeout). Null when nothing failed.</param>
+/// <param name="StoppedAfter">The last item the loop started when the pass budget (<see cref="PassBudget"/>) ended it
+/// before the list was done. Null when the loop covered every item. The host keeps it and hands it to the next
+/// pass's <see cref="PassBudget.ResumeOrder"/>.</param>
 /// <param name="Total">The item list's count, so the stop note can say how many were left.</param>
 public readonly record struct EnumeratedRunResult(
     int Rows,
@@ -48,14 +62,16 @@ public readonly record struct EnumeratedRunResult(
     int Total = 0)
 {
     /// <summary>
-    /// True when every item reached faulted, so the run must not land as SUCCESS (#3754). Each host rethrows
-    /// <see cref="FirstError"/>. The null clause keeps a host from rethrowing null.
+    /// True when the loop reached at least one item and EVERY item it reached faulted, so the run stored nothing because it could read
+    /// nothing, which must not land as <c>SUCCESS</c> (#3754). Each host rethrows <see cref="FirstError"/> on this so the run is
+    /// classified from the real exception. The <c>FirstError is not null</c> clause keeps a host from rethrowing null.
     /// </summary>
     public bool AllItemsFailed => Attempted > 0 && Failed == Attempted && FirstError is not null;
 
     /// <summary>
-    /// The #2623 partial-failure note, null when nothing or everything failed. Composed here so the enumerated and
-    /// Azure per-database fan-outs word a loss alike.
+    /// The #2623 partial-failure note for this run, <see cref="EnumeratedCollectorDriver.PartialDatabaseFailureNoteFormat"/> composed
+    /// from this result's own counts. Null when nothing failed or when EVERYTHING did (the all-failed case rethrows and an ERROR row
+    /// carries the message). Composed here so the enumerated fan-out and the Azure per-database fan-out word a loss alike.
     /// </summary>
     public string? PartialFailureNote =>
         EnumeratedCollectorDriver.BuildPartialFailureNote(
@@ -63,16 +79,28 @@ public readonly record struct EnumeratedRunResult(
 }
 
 /// <summary>
-/// Cost of a per-database fan-out: item count, dearest item and its time (#2472, #2468).
-/// Read <c>SlowestItemMs / duration_ms</c> for width versus concentration, the other ratio only shows evenness (#3502).
+/// What a per-database fan-out cost, rolled up to what a blended <c>collection_log</c> row cannot say: how many items it covered,
+/// which one was dearest, and what that one cost (#2472).
+///
+/// <para>The point is the DERIVED figures. <c>SlowestItemMs * ItemCount / duration_ms</c> is 1.0 for a perfectly even fan-out and
+/// rises with concentration, which <c>max_duration_ms</c> and <c>p95_duration_ms</c> cannot show because they aggregate over RUNS.
+/// The read side derives <c>SlowestItemMs / duration_ms</c>, the slowest item's share of the pass, and THAT carries the
+/// width-versus-concentration verdict (#3502): the ratio's ceiling is <c>ItemCount</c>, so on a wide fan-out it reads high with no
+/// concentration behind it, and it stays published as the evenness reading only.</para>
+///
+/// <para>A rollup and not a distribution: the full per-item series would need its own retained hypertable, while this rides three
+/// nullable columns on a row that is written anyway (#2468).</para>
 /// </summary>
-/// <param name="ItemCount">Items that completed a read, empty batch or not, matching the blended total's denominator.</param>
-/// <param name="SlowestItem">The dearest item's name.</param>
+/// <param name="ItemCount">Items whose cost was counted: every item that completed a read, empty batch or not,
+/// because their SQL slices are in the blended total too and the ratio has to be against the same denominator.</param>
+/// <param name="SlowestItem">The dearest item's name (a database, for every fan-out that exists today).</param>
 /// <param name="SlowestItemMs">That item's SQL plus storage milliseconds.</param>
 public readonly record struct FanoutCost(int ItemCount, string SlowestItem, int SlowestItemMs);
 
 /// <summary>
-/// Accumulates per-item costs into one <see cref="FanoutCost"/>, shared by both SKUs and both fan-out shapes.
+/// Accumulates a fan-out's per-item costs into one <see cref="FanoutCost"/>. Shared by both SKUs and both fan-out shapes (the
+/// enumeration driver's <c>onItemComplete</c> hook and the Azure per-database connection loop) so they agree on what a slow
+/// database is.
 /// </summary>
 public sealed class FanoutCostAccumulator
 {
@@ -105,8 +133,9 @@ public sealed class FanoutCostAccumulator
 }
 
 /// <summary>
-/// An item the enumeration query could not PROBE (#1837), before it reaches the driver. Per-item collection
-/// failures go to <c>onItemError</c> instead.
+/// One item the enumeration query could not PROBE (#1837): the per-item eligibility check failed (a database mid-restore, a login
+/// that cannot enter it, a cross-database reference the target rejected). Distinct from a per-item COLLECTION failure, which
+/// <c>onItemError</c> reports: this one happens before the item reaches the driver.
 /// </summary>
 public readonly record struct EnumerationProbeFailure(string Item, string Error);
 
@@ -120,16 +149,24 @@ public sealed record EnumerationOutcome(
     string? Note);
 
 /// <summary>
-/// The payload-path twin of <see cref="EnumerationOutcome"/> (#1851): probe failures and note, with no item list
-/// because the result set is the payload.
+/// What the shared PAYLOAD-path probe-failure read produced (#1851): the items the collector's own internal enumeration could not
+/// probe, and the collection-log note (null on the ordinary path). The payload twin of <see cref="EnumerationOutcome"/>, minus the
+/// item list, since the result set the host consumed IS the payload.
 /// </summary>
 public sealed record ProbeFailureOutcome(
     IReadOnlyList<EnumerationProbeFailure> ProbeFailures,
     string? Note);
 
 /// <summary>
-/// Accumulates payload probe failures across one per-database cycle (#1875), so the run gets one note and one
-/// capped log burst. <see cref="Add"/> deliberately discards each read's <see cref="ProbeFailureOutcome.Note"/>.
+/// Accumulates payload probe failures across the databases of ONE per-database cycle (#1875) into one note on one collection_log
+/// row and one capped burst of app-log lines.
+///
+/// <para>The plain path reads a collector's trailing failure set once. The per-database path reads it once per monitored database,
+/// so single-shot note assignments would keep only the LAST database's, and the host's capped logger would give a 200-database
+/// Azure server 200 bursts instead of one. Accumulating here, beside the read, avoids re-deriving it in each runner's loop body.</para>
+///
+/// <para><see cref="Add"/> takes the whole <see cref="ProbeFailureOutcome"/> so that discarding the per-read
+/// <see cref="ProbeFailureOutcome.Note"/> (wrong on this path) is one documented step.</para>
 /// </summary>
 public sealed class CycleProbeFailures
 {
@@ -163,20 +200,29 @@ public sealed class CycleProbeFailures
 }
 
 /// <summary>
-/// Control flow for the enumeration collectors' per-item loop (#1556). It flushes each item's batch before reading
-/// the next, so peak memory is one database's rows. SQL, storage and log text belong to the caller's delegates.
+/// The shared control-flow driver for the enumeration collectors' per-item loop (#1556). Both hosts (Lite to DuckDB, Darling to
+/// Postgres) accumulated EVERY database's rows into one list before a single write, which let one 24-server query_store cycle
+/// balloon to 13GB. The driver FLUSHES each item's batch before reading the next, so peak memory is one database's rows.
+///
+/// <para>The driver owns only the control flow: iteration, cancellation, the per-item catch SHAPE and failure ACCOUNT (#3754, see
+/// <see cref="EnumeratedRunResult"/>), the per-item flush, and the interleaved SQL/storage timing. The caller's delegates own
+/// everything app-specific: the SQL connection and per-item query (readItem), the storage engine (writeBatch), the host store's
+/// per-database watermark read and catch-up clamp (perItemWatermark), and the log text (onItemComplete / onItemError).</para>
 /// </summary>
 public static class EnumeratedCollectorDriver
 {
     /// <summary>
-    /// collection_log message when enumeration returns no items. The run records SUCCESS with 0 rows, so this
-    /// fixed, greppable text says why (#1837). Shared by both hosts.
+    /// What both hosts put on the collection_log row when an enumerated collector's enumeration query returned NO items, so the driver
+    /// never runs. That cycle records SUCCESS with 0 rows, which looks like a healthy collector whose databases were quiet. The status
+    /// stays SUCCESS (not a failure, and #1837's health-banding is the larger fix) and this fixed, greppable message says WHY the row
+    /// is empty. Shared so the two runners use the same wording.
     /// </summary>
     public const string EmptyEnumerationMessage = "enumeration yielded 0 items - nothing to collect this cycle";
 
     /// <summary>
-    /// collection_log note for probe failures (#1837), <c>{0}</c> = "1 item" or "3 items". A count and pointer only,
-    /// per-item text goes to the app log (capped at <see cref="MaxLoggedProbeFailures"/>).
+    /// The collection-log note for an enumeration that reported PROBE failures (#1837), <c>{0}</c> = how many items failed, as "1 item"
+    /// or "3 items". A count and a pointer, because the note column is a one-line summary and one server can fail to probe hundreds of
+    /// databases. The per-item text goes to the app log (capped at <see cref="MaxLoggedProbeFailures"/> lines).
     /// </summary>
     public const string ProbeFailureNoteFormat = "{0} failed the enumeration probe - see the app log for the per-item errors";
 
@@ -201,21 +247,26 @@ public static class EnumeratedCollectorDriver
         "{Collector} on '{Server}': {Total} item(s) failed their enumeration probe; {Suppressed} beyond the first {Shown} not logged.";
 
     /// <summary>
-    /// Item name reported when the probe-failure set itself cannot be read (wrong shape or faulted reader). It is not
-    /// a database name, so it cannot collide.
+    /// The item name reported when the probe-failure result set itself could not be read as (item_name, error_text): the wrong SHAPE
+    /// (see <see cref="ReadEnumerationAsync"/>) or a reader that faulted advancing to it (see <see cref="ReadPayloadProbeFailuresAsync"/>).
+    /// Not a database name, so it cannot collide with one.
     /// </summary>
     public const string ContractViolationItem = "(enumeration)";
 
     /// <summary>
-    /// Reported for a probe-failure set of the wrong shape, as a failure rather than a throw, so a working cycle
-    /// survives. Names the set by ROLE: an enumeration's second set and a payload's trailing one (#1837, #1851).
+    /// What a probe-failure result set with the wrong shape reports. It becomes a probe failure rather than a throw, so a bad
+    /// enumeration surfaces as a Collection Health note plus an app-log line instead of failing an otherwise working cycle.
+    ///
+    /// <para>Names the set by its ROLE, because it is an enumeration's SECOND result set (#1837) and a payload collector's TRAILING
+    /// one (#1851).</para>
     /// </summary>
     public const string ContractViolationError =
         "the probe-failure result set must be (item_name, error_text); probe failures were not read";
 
     /// <summary>
-    /// Unreadable trailing probe-failure set on the payload path (#1851), <c>{0}</c> = the reader's message. Reported
-    /// as a probe failure because the payload rows already read are good.
+    /// What an UNREADABLE trailing probe-failure set reports on the payload path (#1851), <c>{0}</c> = the reader's own message.
+    /// Reached when advancing past the payload throws, as when a batch raised an error after emitting its rows. Reported AS a probe
+    /// failure because the payload rows already read are good, and failing the cycle to announce a diagnostics fault would be worse.
     /// </summary>
     public const string UnreadableFailureSetErrorFormat =
         "the trailing probe-failure result set could not be read - {0}";
@@ -224,7 +275,9 @@ public static class EnumeratedCollectorDriver
     public const string NoErrorText = "(no error text)";
 
     /// <summary>
-    /// A genuine probe failure with a NULL item name, kept distinct from <see cref="ContractViolationItem"/>.
+    /// Stand-in for a GENUINE probe failure whose item-name column came back NULL. Distinct from <see cref="ContractViolationItem"/>,
+    /// so a real failure the enumeration failed to name does not look like a malformed-result-set diagnostic. No shipped enumeration
+    /// produces it (query_store takes the name from sys.databases).
     /// </summary>
     public const string UnnamedItem = "(unnamed item)";
 
@@ -237,10 +290,24 @@ public static class EnumeratedCollectorDriver
         + "collected and will be re-read next cycle (the watermark did not advance)";
 
     /// <summary>
-    /// collection_log status for a cycle the #2673 whole-server budget abandoned. SUCCESS would read as fresh, ERROR
-    /// would page on a working guard. Every status read buckets by explicit list, so a new word is safe.
-    /// <para>Baked into <c>collect.collection_health_hourly</c>: changing it needs the aggregate dropped and rebuilt
-    /// (#3893, #3698).</para>
+    /// The collection_log status for a cycle the #2673 whole-server wall-clock budget abandoned, shared so both hosts write the same value.
+    ///
+    /// <para>Its own status, because every alternative says something false. <c>SUCCESS</c> would count the run, which shipped nothing and
+    /// advanced no watermark, as the newest success in <c>ReadCollectionSignalsAsync</c>'s <c>status IN ('SUCCESS', 'SKIPPED')</c>, so a
+    /// collector abandoning every cycle would read as perpetually fresh. <c>ERROR</c> would page on a guard doing its job.
+    /// <c>YIELDED</c> is the 1s LOCK_TIMEOUT guard and reads as lock contention on the TARGET. <c>SKIPPED</c> is a healthy no-op, while
+    /// this is work attempted that shipped nothing.</para>
+    ///
+    /// <para>Safe to add because every read buckets by explicit list (<c>IN ('ERROR', 'PERMISSIONS')</c>, <c>= 'YIELDED'</c>,
+    /// <c>IN ('SUCCESS', 'SKIPPED')</c>), never by complement, and <c>collection_log.status</c> has no CHECK constraint. The self-alert's
+    /// consecutive-failure fast path is server-scoped across every collector, so one abandoning collector cannot empty its success
+    /// window.</para>
+    ///
+    /// <para>FROZEN INTO A MATERIALIZED AGGREGATE (#3893): this status word (through <see cref="AbandonedRunPredicateSql"/>) is baked into
+    /// <c>collect.collection_health_hourly</c> (<c>TimescaleSupport.CreateCollectionHealthHourlySql</c>). Changing it requires dropping and
+    /// rebuilding the aggregate, because <c>CREATE ... IF NOT EXISTS</c> keeps the OLD meaning in already-materialized buckets (#3698).
+    /// <c>FleetCollectionHealthRawReadLiveTests</c> proves the composed read equals the raw read
+    /// (<c>DarlingFleetReader.FleetCollectionHealthSql</c>), not the buckets on disk.</para>
     /// </summary>
     public const string AbandonedStatus = "ABANDONED";
 
@@ -252,17 +319,37 @@ public static class EnumeratedCollectorDriver
         "wall-clock budget ({0}s) reached; cycle abandoned";
 
     /// <summary>
-    /// <see cref="WholeCycleBudgetNoteFormat"/> as a SQL <c>LIKE</c> pattern, since the budget differs per collector.
-    /// <para>Baked into <c>collect.collection_health_hourly</c>: changing it needs the aggregate dropped and rebuilt
-    /// (#3893, #3698).</para>
+    /// <see cref="WholeCycleBudgetNoteFormat"/> as a SQL <c>LIKE</c> pattern, the budget replaced by <c>%</c> so ONE pattern matches
+    /// every budget. Pinned equal to the format with <c>{0}</c> substituted, so re-wording the note cannot leave reads matching a
+    /// sentence nothing writes.
+    ///
+    /// <para>The budget differs per collector (<c>procedure_stats</c>, <c>query_stats</c> and <c>plan_correction</c> use 120 s,
+    /// <c>query_store</c> uses <c>QueryStoreCollector.PerDatabaseWallClockBudget</c>), so equality against one rendered sentence would
+    /// miss the rest.</para>
+    ///
+    /// <para>FROZEN INTO A MATERIALIZED AGGREGATE (#3893): this pattern (through <see cref="AbandonedByNotePredicateSql"/>) is baked into
+    /// <c>collect.collection_health_hourly</c> (<c>TimescaleSupport.CreateCollectionHealthHourlySql</c>). Changing it requires dropping
+    /// and rebuilding the aggregate (#3698). <c>FleetCollectionHealthRawReadLiveTests</c> proves the composed read equals the raw read
+    /// (<c>DarlingFleetReader.FleetCollectionHealthSql</c>), not the buckets on disk.</para>
     /// </summary>
     public const string WholeCycleBudgetNoteSqlPattern = "wall-clock budget (%s) reached; cycle abandoned";
 
     /// <summary>
-    /// Recognises an abandonment from the row: nothing stored plus its note. A stored row can carry SUCCESS
-    /// status instead (#2803, #2926). <c>COALESCE</c> because <c>NULL LIKE</c> is NULL, and under <c>NOT</c> drops ordinary empty runs.
-    /// <para>Baked into <c>collect.collection_health_hourly</c>: changing it needs the aggregate dropped and rebuilt
-    /// (#3893, #3698).</para>
+    /// How a read recognises a whole-cycle #2673 abandonment from the ROW rather than from its status: nothing stored, and the
+    /// abandonment's own note. Both hold for every abandonment ever written, which <see cref="AbandonedStatus"/> does not.
+    ///
+    /// <para><c>collection_log</c> is an append-only hypertable, so rows written before #2803 gave abandonment its own status carry
+    /// <c>status = 'SUCCESS'</c> beside <c>rows_collected = 0</c> and this note (#2926). A count keyed on the status alone reads them as
+    /// zero abandonments AND as successes, under-reporting in the direction that looks healthy.</para>
+    ///
+    /// <para><c>COALESCE</c> rather than a bare <c>LIKE</c>: <c>NULL LIKE</c> is NULL, and under a <c>NOT</c> a NULL would drop an
+    /// ordinary empty run out of the success count.</para>
+    ///
+    /// <para>FROZEN INTO A MATERIALIZED AGGREGATE (#3893): this predicate (success_count, abandoned_count and
+    /// last_zero_row_streak_break_time) is baked into <c>collect.collection_health_hourly</c>
+    /// (<c>TimescaleSupport.CreateCollectionHealthHourlySql</c>). Changing it requires dropping and rebuilding the aggregate (#3698).
+    /// <c>FleetCollectionHealthRawReadLiveTests</c> proves the composed read equals the raw read
+    /// (<c>DarlingFleetReader.FleetCollectionHealthSql</c>), not the buckets on disk.</para>
     /// </summary>
     public const string AbandonedByNotePredicateSql =
         "(rows_collected = 0 AND " + AbandonedNoteMatchSql + ")";
@@ -275,22 +362,41 @@ public static class EnumeratedCollectorDriver
         "COALESCE(error_message, '') LIKE '" + WholeCycleBudgetNoteSqlPattern + "'";
 
     /// <summary>
-    /// Abandonment key the Collection-Health reads count on: the status or <see cref="AbandonedByNotePredicateSql"/>
-    /// (#2926). Interpolated as a constant so a copy cannot drift.
-    /// <para>Baked into <c>collect.collection_health_hourly</c>: changing it needs the aggregate dropped and rebuilt
-    /// (#3893, #3698).</para>
+    /// The era-invariant abandonment key the five Collection-Health reads count on (#2926): this status, or
+    /// <see cref="AbandonedByNotePredicateSql"/> for the rows that predate it.
+    ///
+    /// <para>SQL text, because the five reads are <c>const</c> strings in three projects against two engines. Each interpolates this
+    /// constant as a constant interpolated string, so a drifted copy is a build error. The pins carry what no compiler can state: every
+    /// banding read selects the count, and none hand-rolls a status-only bucket beside the shared one.</para>
+    ///
+    /// <para>FROZEN INTO A MATERIALIZED AGGREGATE (#3893): this predicate (abandoned_count) is baked into
+    /// <c>collect.collection_health_hourly</c> (<c>TimescaleSupport.CreateCollectionHealthHourlySql</c>). Changing it requires dropping
+    /// and rebuilding the aggregate (#3698). <c>FleetCollectionHealthRawReadLiveTests</c> proves the composed read equals the raw read
+    /// (<c>DarlingFleetReader.FleetCollectionHealthSql</c>), not the buckets on disk.</para>
     /// </summary>
     public const string AbandonedRunPredicateSql =
         "(status = '" + AbandonedStatus + "' OR " + AbandonedByNotePredicateSql + ")";
 
     /// <summary>
-    /// Statuses the freshness reads count as a collection. Named so <see cref="AbandonedStatus"/>'s absence is testable.
+    /// The statuses the freshness reads count as a collection having happened:
+    /// <c>DarlingSelfAlertEvaluator.ReadCollectionSignalsAsync</c>'s <c>last_success</c> and <c>recent_success</c>, and the health
+    /// reads' <c>last_success_time</c>. Named so that <see cref="AbandonedStatus"/> not being one of them is assertable.
     /// </summary>
     public static readonly IReadOnlyList<string> FreshnessSuccessStatuses = new[] { "SUCCESS", "SKIPPED" };
 
     /// <summary>
-    /// The closed set of <c>collection_log.status</c> values a log filter may name (#3869), ordered successes, guards,
-    /// faults. <c>WARNING</c> comes from the fleet maintenance passes under the reserved <c>(fleet)</c> server name.
+    /// Every value <c>collection_log.status</c> can carry, as the CLOSED SET a caller filtering the log may name (#3869). The writers
+    /// are <see cref="ClassifyReturnedRun"/>, <see cref="AbandonedStatus"/>, Lite's <c>RemoteCollectorService</c>,
+    /// <c>DarlingWorker.PostgresFaultOutcome</c> and its sibling catch arms, <see cref="CollectorRuntimePrecondition.ExtensionMissingStatus"/>,
+    /// and the two fleet-maintenance passes (<c>DarlingRetention</c>, <c>OversizedPlanBacklogSweep</c>), whose partial-failure rollup writes
+    /// <c>WARNING</c>. Those rows are reachable through the reserved <c>(fleet)</c> server name, so omitting it would refuse a value the
+    /// log carries.
+    ///
+    /// <para>Ordered by what a triage caller reaches for: successes, then guards, then faults. A refusal prints this order and is read by
+    /// someone hunting failures.</para>
+    ///
+    /// <para>Declared here, beside the statuses this type owns, because both SKUs' readers link this assembly and neither can hold a
+    /// private copy.</para>
     /// </summary>
     public static readonly IReadOnlyList<string> CollectionLogStatuses = new[]
     {
@@ -299,18 +405,29 @@ public static class EnumeratedCollectorDriver
     };
 
     /// <summary>
-    /// Status of a run that returned, shared by both hosts so a hardcoded SUCCESS cannot hide an abandonment.
+    /// How a run that RETURNED (rather than threw) becomes a collection_log status, shared by both hosts so a hardcoded <c>"SUCCESS"</c>
+    /// cannot hide a whole-cycle abandonment.
     /// </summary>
     /// <param name="abandoned">
-    /// Set only where the #2673 whole-server budget gave up, storing nothing and advancing no watermark.
+    /// <c>CollectorRunResult.Abandoned</c> / <c>RunTelemetry.Abandoned</c>, set only where the #2673 whole-server wall-clock budget gave
+    /// up, having stored nothing and advanced no watermark.
     /// </param>
     public static string ClassifyReturnedRun(bool abandoned) =>
         abandoned ? AbandonedStatus : "SUCCESS";
 
     /// <summary>
-    /// Note for a per-database cycle where only SOME databases failed (#2623, #2622). <c>{0}</c> failed,
-    /// <c>{1}</c> attempted, <c>{2}</c> up to <see cref="MaxNamedFailedDatabases"/> names, <c>{3}</c> first error.
-    /// The text lives in <see cref="PartialDatabaseFailureNote.Format"/> beside the reader that parses it (#4748).
+    /// The collection-log note for a per-database cycle where SOME databases failed and the rest succeeded (#2623). <c>{0}</c> = how many
+    /// failed, <c>{1}</c> = how many were attempted, <c>{2}</c> = up to <see cref="MaxNamedFailedDatabases"/> of their names, <c>{3}</c> =
+    /// the first error's message.
+    ///
+    /// <para>Tolerating the failure is right, but a cycle that recorded only SUCCESS looks like a target with nothing to report when the
+    /// failing database is the only one with data (#2622).</para>
+    ///
+    /// <para>Names, unlike <see cref="ProbeFailureNoteFormat"/>: a probe failure is usually one login problem repeated across databases,
+    /// while this is usually a few specific databases and the name is the lead. Capped for the case where it is not.</para>
+    ///
+    /// <para>The text lives in <see cref="PartialDatabaseFailureNote.Format"/> (#4748), beside the reader the health band uses to find the
+    /// counts again.</para>
     /// </summary>
     public const string PartialDatabaseFailureNoteFormat = PartialDatabaseFailureNote.Format;
 
@@ -343,8 +460,12 @@ public static class EnumeratedCollectorDriver
         string.Format(CultureInfo.InvariantCulture, s_wholeCycleBudgetNote, budgetSeconds);
 
     /// <summary>
-    /// Reads the item list, then an OPTIONAL second result set of (item_name, error_text) probe failures (#1837).
-    /// Failures cannot ride the first set because it is the database list itself.
+    /// Reads an enumeration query's result: the item list, then the OPTIONAL SECOND RESULT SET of (item_name, error_text) rows describing
+    /// items the enumeration could not probe (#1837).
+    ///
+    /// <para>Probe failures cannot ride the first result set, because it IS the item list both runners consume as database names. An
+    /// enumeration with ONE result set has no probe failures, no note and nothing logged. Shared between the hosts so the item read, the
+    /// failure read and the note wording cannot drift.</para>
     /// </summary>
     /// <param name="reader">An open reader positioned on the enumeration's first result set.</param>
     public static async Task<EnumerationOutcome> ReadEnumerationAsync(DbDataReader reader, CancellationToken cancellationToken, bool awsRds = false)
@@ -362,10 +483,17 @@ public static class EnumeratedCollectorDriver
     }
 
     /// <summary>
-    /// Reads a payload collector's optional trailing (item_name, error_text) failure set (#1851, #1837). Call only
-    /// after <see cref="ICollectorDefinition{TRow}.ReadAsync"/> drained the payload and only when the definition
-    /// declares <see cref="ICollectorDefinition{TRow}.EmitsProbeFailures"/>: <c>tempdb_stats</c> reads two sets of its
-    /// own. No trailing set means zero failures, since some targets never emit one.
+    /// The PAYLOAD path's half of the probe-failure contract (#1851). A collector whose one result set IS the payload (such as
+    /// <c>database_size_stats</c>'s server-side cursor) may return an OPTIONAL result set of (item_name, error_text) AFTER its payload,
+    /// which the host reads here through the same reader, composer, templates and log cap as the enumeration path (#1837).
+    ///
+    /// <para>Call this AFTER <see cref="ICollectorDefinition{TRow}.ReadAsync"/> has drained the payload and only when the definition
+    /// declares <see cref="ICollectorDefinition{TRow}.EmitsProbeFailures"/>. A payload reader may hold result sets its own
+    /// <c>ReadAsync</c> chose to consume or ignore (<c>tempdb_stats</c> reads two), and this read must never reinterpret one as failures.</para>
+    ///
+    /// <para>A declaring collector that returns NO trailing set reads as zero failures and no note. That lets one definition declare the
+    /// contract for a shape only some targets produce: <c>database_size_stats</c> emits the set from its on-prem cursor and has no cursor
+    /// on Azure SQL DB.</para>
     /// </summary>
     /// <param name="reader">The payload reader, already drained by the definition's own read.</param>
     public static async Task<ProbeFailureOutcome> ReadPayloadProbeFailuresAsync(
@@ -430,8 +558,9 @@ public static class EnumeratedCollectorDriver
     }
 
     /// <summary>
-    /// Composes <see cref="PartialDatabaseFailureNoteFormat"/>. Null when nothing or everything failed, since the
-    /// all-failed case rethrows and is classified as an error.
+    /// Composes <see cref="PartialDatabaseFailureNoteFormat"/> for a per-database cycle that lost SOME databases but not all. Null when
+    /// nothing failed, and null when EVERYTHING failed: that case rethrows the first failure so the run is classified as an error, and a
+    /// note would compete with the error message.
     /// </summary>
     public static string? BuildPartialFailureNote(
         int failed, int attempted, IReadOnlyList<string> failedDatabases, string? firstError)
@@ -512,29 +641,45 @@ public static class EnumeratedCollectorDriver
     }
 
     /// <summary>
-    /// Runs the per-item loop: refresh the watermark, read, surface the cap warning, then flush before the next item.
+    /// Runs the per-item loop: for each item, (optionally) refresh its per-database watermark, read its rows, surface the
+    /// cap/byte-budget WARNING, then flush that batch before moving on.
     /// </summary>
     /// <param name="items">The enumerated items (database names), already listed by the caller.</param>
     /// <param name="perItemWatermark">
-    /// Refreshes <see cref="CollectorContext.Watermark"/> for this item. Null when there is no per-database watermark.
+    /// Refreshes <see cref="CollectorContext.Watermark"/> for this item before its query is built: the per-database watermark read
+    /// plus its clamp. Null when the definition has no per-database watermark.
     /// </param>
     /// <param name="readItem">
-    /// The SQL phase, returning a non-null batch. All its time, host-store work included, is billed to
-    /// <see cref="EnumeratedRunResult.SqlMs"/> (#3192), so hosts subtract <see cref="CollectorContext"/> phase stamps.
+    /// The SQL phase: builds the per-item query, runs it, and materializes the batch. Returns a non-null (possibly empty) list. Its wall
+    /// time is summed into <see cref="EnumeratedRunResult.SqlMs"/>.
+    ///
+    /// <para>Whatever this closure does is billed to <see cref="EnumeratedRunResult.SqlMs"/>, including work against the HOST STORE
+    /// (#3192). <c>query_store</c>'s closure calls the deferred plan-XML and statement-text fetches, each of which round-trips the
+    /// store, so most of its <c>SqlMs</c> is store time. The same holds for <paramref name="perItemWatermark"/>.
+    /// <see cref="CollectorContext"/> carries the phase stamps that let a host attribute it (<c>PerItemWatermarkMs</c>,
+    /// <c>PerItemPlan/TextProbeMs</c>, <c>PerItemPlan/TextWriteMs</c> are the store terms), and a host that persists <c>SqlMs</c> as
+    /// target-side without them publishes the wrong number.</para>
     /// </param>
     /// <param name="writeBatch">
-    /// Flushes one item's batch, skipped when empty. A failure propagates, and batches already flushed stay committed.
+    /// The storage phase: writes ONE item's batch to the host store. Skipped for an empty batch. Its wall time is summed into
+    /// <see cref="EnumeratedRunResult.StorageMs"/>. A flush failure PROPAGATES, because storage failure is systemic, and batches already
+    /// flushed stay committed.
     /// </param>
-    /// <param name="onItemComplete">Called after a successful read AND flush (#1565). The truncation warning context
-    /// persists until the next item's read resets it.</param>
+    /// <param name="onItemComplete">Per-item completion hook (item, batch count, SQL ms, storage ms), invoked after a successful read
+    /// AND its flush (#1565: the hosts log a per-database line from this, and surface the row-cap / byte-budget warning, whose context
+    /// truncation signal persists until the next item's read resets it).</param>
     /// <param name="onItemError">Per-item skip log, invoked when one item fails (offline DB, timeout, permissions).</param>
     /// <param name="perItemBudget">
-    /// Wall-clock ceiling for one item's watermark plus read (#2150), from <c>ICollectorDefinition.PerItemWallClockBudget</c>.
-    /// Expiry skips that item. The write is outside it, so a flush is never left partially written.
+    /// Wall-clock ceiling for one item's watermark refresh plus its read (#2150), from <c>ICollectorDefinition.PerItemWallClockBudget</c>.
+    /// Null for a collector that declares none.
+    ///
+    /// <para>Several definitions declare a budget (<c>CollectorCatalog.HasWallClockBudget</c>), and some of them also enumerate (such as
+    /// <c>plan_correction</c>), so this is stated relationally and not by name. Exceeding it abandons THAT item as a per-item failure and
+    /// continues. The WRITE is outside the budget, because abandoning a flush underway would leave a partially-written batch.</para>
     /// </param>
     /// <param name="passBudget">
-    /// Whole-pass ceiling (#6875), from <c>ICollectorDefinition.PassWallClockBudget</c>. Null is unbounded. Once spent,
-    /// no item starts and <see cref="EnumeratedRunResult.StoppedAfter"/> names the last one.
+    /// The whole pass's ceiling (#6875), from <c>ICollectorDefinition.PassWallClockBudget</c>. Null leaves the loop unbounded. Once spent,
+    /// no further item starts and <see cref="EnumeratedRunResult.StoppedAfter"/> names the last one started.
     /// </param>
     public static async Task<EnumeratedRunResult> RunAsync<TRow>(
         IReadOnlyList<string> items,
@@ -690,8 +835,11 @@ public static class EnumeratedCollectorDriver
     }
 
     /// <summary>
-    /// Starts one item's budget (#2150), or null when none is declared. Linked to the outer token so host shutdown
-    /// still cancels. Callers pass its token to the work and dispose it.
+    /// Starts one item's wall-clock budget (#2150), or returns null when the definition declares none, so the unbounded path is
+    /// unchanged. See <c>RunAsync</c>'s <c>perItemBudget</c> parameter.
+    ///
+    /// <para>A LINKED source, so host shutdown still cancels the item promptly. Callers must pass
+    /// <see cref="CancellationTokenSource.Token"/> to the work and dispose the source when the item ends.</para>
     /// </summary>
     public static CancellationTokenSource? StartItemBudget(TimeSpan? budget, CancellationToken outer)
     {
@@ -706,9 +854,15 @@ public static class EnumeratedCollectorDriver
     }
 
     /// <summary>
-    /// True when this item's budget fired rather than a host shutdown, which wins if both are cancelled.
-    /// Classifies on tokens: cancelling a SqlClient command often surfaces as a provider exception, not
-    /// <see cref="OperationCanceledException"/>.
+    /// Did THIS item's budget fire, as opposed to the host shutting down?
+    ///
+    /// <para>A budget expiry is a per-item fault to report and skip, while shutdown must propagate and stop the sweep. Shutdown WINS
+    /// the ambiguous case: if both are cancelled this returns false, because misreading a shutdown as a per-item skip would keep the
+    /// loop collecting through it.</para>
+    ///
+    /// <para>Classifies on the TOKENS and not the exception type: cancelling a SqlClient command mid-execute does not reliably surface as
+    /// <see cref="OperationCanceledException"/> and commonly arrives as a provider exception ("Operation cancelled by user"),
+    /// depending on whether the cancellation landed during the open or the drain.</para>
     /// </summary>
     public static bool ItemBudgetExpired(CancellationTokenSource? itemBudget, CancellationToken outer) =>
         itemBudget is not null

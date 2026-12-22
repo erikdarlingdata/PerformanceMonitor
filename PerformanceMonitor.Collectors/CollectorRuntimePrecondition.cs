@@ -15,43 +15,85 @@ using System.Linq;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The "precondition" answer (#2546): a read is empty because a runtime precondition on the monitored server is unmet
-/// (session stopped, missing extension, denied grant, Query Store off). Unlike engine gaps it can be fixed, so it is
-/// answered at read time from <c>collection_log</c> and <c>query_store_health</c>, not by an <c>AppliesTo</c> gate.
-/// Remedy text is the server's own stored error. Call order: capability, precondition, then the read's own miss,
-/// all after the read, so rows that exist are still returned (#2511).
+/// The third kind of nothing (#2546): a read whose surface is absent because a runtime precondition on the monitored
+/// server is unsatisfied (a capture session not running, a source object or extension never created, a refused grant,
+/// Query Store off), with the one sentence both SKUs return for it.
+///
+/// <para>Engine edition (#2511) and kind (#2536) are fixed for a connection and mean "can never run here". A
+/// precondition is mutable and actionable: an operator can start the session or issue the GRANT while the service runs.
+/// An <c>AppliesTo</c> gate decided at connect time would ignore the fix we recommended, so it is answered at read time,
+/// from <c>collection_log</c>'s classified status and the hourly <c>query_store_health</c> snapshot. No new probe hits a
+/// monitored server.</para>
+///
+/// <para>The remedy text is framed here, not authored here. For a degraded run the runners already write the actionable
+/// sentence into <c>collection_log.error_message</c> (SQLSTATE 42P01 says <c>CREATE EXTENSION</c>, the Azure
+/// service-objective hint explains an error 300). This class quotes what the server said.</para>
+///
+/// <para>Order at a call site: capability, then precondition, then the read's own miss. A permanent engine gap wins, since a
+/// precondition message on an engine that has no session is the defect #2511 was filed about. Both are asked after the
+/// read, never before, for the reason <c>DarlingEngineCapability</c> documents: a server whose recorded state disagrees with
+/// its rows still gets its data.</para>
 /// </summary>
 public static class CollectorRuntimePrecondition
 {
     /// <summary>
-    /// The miss word. Not <c>empty</c>, <c>unavailable</c> or <c>not_collected</c>: the collector runs and this is fixable.
+    /// The miss word. Not <c>empty</c> (we looked and found nothing, which is false here), not <c>unavailable</c> (it sends
+    /// someone to collection health, where the collector is running fine), and not <c>not_collected</c> (the permanent answer,
+    /// while this one can be fixed).
     /// </summary>
     public const string StatusWord = "precondition";
 
     /// <summary>
-    /// collection_log status meaning the collector's Extended Events session is absent or stopped.
-    /// <para>Baked into <c>collect.collection_health_hourly</c> through <see cref="NamedSkipStatusSqlList"/>: changing it
-    /// needs the aggregate dropped and rebuilt (#3893, #3698).</para>
+    /// The <c>collection_log</c> status meaning the Extended Events session a collector reads is absent or stopped on the
+    /// monitored server, so the tolerant reader came back with nothing to say.
+    ///
+    /// <para>Frozen into a materialized aggregate (#3893). This word (through <see cref="NamedSkipStatusSqlList"/>,
+    /// last_non_skip_time) is baked into <c>collect.collection_health_hourly</c>
+    /// (<c>TimescaleSupport.CreateCollectionHealthHourlySql</c>), which serves the fleet collection-health read. Changing it
+    /// leaves a week of materialized buckets on the old meaning, so the aggregate must be dropped and rebuilt (<c>CREATE ...
+    /// IF NOT EXISTS</c> will not redefine it) or the fleet card bands under the old predicate (#3698).
+    /// <c>CollectionHealthAggregateTests</c> pins the CREATE's expressions to <c>DarlingFleetReader.FleetCollectionHealthSql</c>'s,
+    /// not the buckets on disk.</para>
     /// </summary>
     public const string CaptureSessionMissingStatus = "SESSION_MISSING";
 
     /// <summary>
-    /// collection_log status for every non-fatal degradation (grant, missing object, platform feature). The stored
-    /// error explains it. A missing declared extension has <see cref="ExtensionMissingStatus"/> instead (#3240).
-    /// <para>Baked into <c>collect.collection_health_hourly</c>, as with <see cref="CaptureSessionMissingStatus"/> (#3893).</para>
+    /// The <c>collection_log</c> status the runners use for every non-fatal degradation: a denied grant, a missing source
+    /// object, a feature the platform lacks or a parameter group switched off. One bucket with several meanings, so the message
+    /// quotes the stored explanation. A missing extension a collector declares has its own status
+    /// (<see cref="ExtensionMissingStatus"/>) because its remedy is never a grant (#3240).
+    ///
+    /// <para>Frozen into <c>collect.collection_health_hourly</c> like <see cref="CaptureSessionMissingStatus"/> (#3893),
+    /// through <see cref="NamedSkipStatusSqlList"/> and as the literal permission_denied_count counts. Changing it needs the
+    /// aggregate dropped and rebuilt.</para>
     /// </summary>
     public const string DegradedStatus = "PERMISSIONS";
 
     /// <summary>
-    /// collection_log status meaning a declared PostgreSQL extension is not installed (#3240). The only remedy is
-    /// <c>CREATE EXTENSION</c>, so it is split from <see cref="DegradedStatus"/> and its pg_monitor hint.
-    /// <para>Baked into <c>collect.collection_health_hourly</c>: changing it needs the aggregate rebuilt (#3893).</para>
+    /// The <c>collection_log</c> status meaning a PostgreSQL extension the collector declares
+    /// (<c>ICollectorSchemaInfo.RequiredPgExtensions</c>) is not installed where it connects, so the run degraded to a named
+    /// non-fatal skip (#3240). Split from <see cref="DegradedStatus"/> because those rows banded <c>NO_PERMISSIONS</c> and hinted
+    /// at <c>pg_monitor</c>, while the only remedy is <c>CREATE EXTENSION</c> (after <c>shared_preload_libraries</c> where the
+    /// declaration says so), and an optional extension left uninstalled is a legitimate resting state. The stored message names the
+    /// extension.
+    ///
+    /// <para>Frozen into <c>collect.collection_health_hourly</c> like <see cref="CaptureSessionMissingStatus"/> (#3893),
+    /// through <see cref="NamedSkipStatusSqlList"/> and as the literal extension_missing_count counts. Changing it needs the
+    /// aggregate dropped and rebuilt.</para>
     /// </summary>
     public const string ExtensionMissingStatus = "EXTENSION_MISSING";
 
     /// <summary>
-    /// Statuses meaning the run stood down because a runtime precondition was unmet. Built from the constants so a
-    /// rename moves it. ERROR, YIELDED and ABANDONED are out: the operator cannot fix them on the monitored server.
+    /// The named skip vocabulary: every <c>collection_log</c> status meaning the run was neither a result nor a fault, but a
+    /// deliberate stand-down because a runtime precondition on the monitored server was unsatisfied.
+    ///
+    /// <para>Each entry is the constant, not the word, so renaming a status moves the set and
+    /// <see cref="NamedSkipStatusSqlList"/> with it. A hand-listed copy would read the next split-out status as an ordinary
+    /// outcome.</para>
+    ///
+    /// <para><c>ERROR</c>, <c>YIELDED</c> and <c>ABANDONED</c> are out: an ERROR is a monitoring fault, a YIELDED is the
+    /// lock-timeout guard firing on a contended target (transient), and an ABANDONED is the wall-clock budget giving up, with its
+    /// own count and WARNING band. An operator cannot satisfy any of them on the monitored server.</para>
     /// </summary>
     public static readonly IReadOnlySet<string> NamedSkipStatuses =
         new HashSet<string>(StringComparer.Ordinal)
@@ -62,10 +104,16 @@ public static class CollectorRuntimePrecondition
         };
 
     /// <summary>
-    /// <see cref="NamedSkipStatuses"/> as a SQL <c>IN</c> list, a <c>const</c> because its consumers are const
-    /// interpolated strings (#3819).
-    /// <para>Baked into <c>collect.collection_health_hourly</c>: changing it or adding a status needs the aggregate
-    /// rebuilt (#3893).</para>
+    /// <see cref="NamedSkipStatuses"/> as a quoted, comma-separated SQL <c>IN</c> list for the health reads that ask the
+    /// store the same question (#3819).
+    ///
+    /// <para>A <c>const</c> built from the three constants, because its consumers are <c>const</c> interpolated strings (the
+    /// shape <c>EnumeratedCollectorDriver.AbandonedRunPredicateSql</c> is consumed in). The SQL cannot carry a word this class
+    /// does not declare. Ordered as declared, not sorted, so the text does not depend on a collation. A pin holds this string and
+    /// <see cref="NamedSkipStatuses"/> to the same membership.</para>
+    ///
+    /// <para>Frozen into <c>collect.collection_health_hourly</c> like <see cref="CaptureSessionMissingStatus"/> (#3893), as is
+    /// adding a fourth status to <see cref="NamedSkipStatuses"/>. Changing it needs the aggregate dropped and rebuilt.</para>
     /// </summary>
     public const string NamedSkipStatusSqlList =
         "'" + ExtensionMissingStatus + "', '" + DegradedStatus + "', '" + CaptureSessionMissingStatus + "'";
@@ -78,8 +126,12 @@ public static class CollectorRuntimePrecondition
         status is not null && NamedSkipStatuses.Contains(status);
 
     /// <summary>
-    /// Hours without any run, against the server's latest collection, before <see cref="GatedOffMessage"/> calls a gate
-    /// off. Must equal <c>CollectorHealthClassifier.FailingThresholdHours</c> (this assembly references nothing).
+    /// How long a collector has to have gone dark (no run of any kind, measured against the server's own most recent collection)
+    /// before <see cref="GatedOffMessage"/> calls its gate off.
+    ///
+    /// <para>The same cutoff <c>CollectorHealthClassifier.FailingThresholdHours</c> yields for this collector, so the
+    /// <c>STOPPED</c> band and this sentence agree about every server between two cutoffs. Held here because this assembly
+    /// references nothing, and a test pins the two equal.</para>
     /// </summary>
     public const double GoneDarkHours = 24.0;
 
@@ -99,8 +151,9 @@ public static class CollectorRuntimePrecondition
         "collector: it runs and reports a permission error instead, and a grant takes effect on its next run.";
 
     /// <summary>
-    /// Possible causes for agent_alerts, as <c>get_agent_alerts</c> words them (#6874). Azure SQL Database and Managed
-    /// Instance answer <c>not_collected</c> first, leaving AWS RDS, which reports an ordinary edition.
+    /// What could stop the agent_alerts collector, as <c>get_agent_alerts</c> words it (#6874). The engine edition is answered
+    /// first (Azure SQL Database and Managed Instance are <c>not_collected</c>), leaving AWS RDS, which reports an ordinary
+    /// edition and so looks like plain SQL Server.
     /// </summary>
     public const string AgentAlertsPossibleCauses =
         "Possible cause: this is an AWS RDS instance, where this collector does not run. A login without msdb access " +
@@ -117,9 +170,12 @@ public static class CollectorRuntimePrecondition
         "this read starts answering from, with nothing to restart on the monitoring side.";
 
     /// <summary>
-    /// Epilogue for a precondition whose fact is read once at connect and cached, where
-    /// <see cref="PreconditionEpilogue"/>'s "nothing to restart" is false. <c>SESSION_MISSING</c> uses the latter,
-    /// since the app recreates the session.
+    /// The epilogue for a precondition whose fact is read once when the server connects and cached for that connection's life,
+    /// so the collector cannot re-derive it every cycle.
+    ///
+    /// <para><see cref="PreconditionEpilogue"/> promises "nothing to restart on the monitoring side", which is false for these
+    /// arms. The <c>SESSION_MISSING</c> arm is not one of them: the app recreates a missing capture session within the hour, so it
+    /// ends on <see cref="PreconditionEpilogue"/>.</para>
     /// </summary>
     private const string ConnectScopedEpilogue =
         "This is a runtime PRECONDITION, not a permanent engine capability gap and not a collection outage: " +
@@ -130,8 +186,15 @@ public static class CollectorRuntimePrecondition
         "collection resumes. Retrying this read before that will return exactly this answer again.";
 
     /// <summary>
-    /// The precondition explanation from the collector's latest run, or null. Only the latest run counts, since a
-    /// precondition is current state. SUCCESS, ERROR and YIELDED answer null.
+    /// The precondition explanation for a read whose collector's most recent run recorded one, or <c>null</c> so the caller falls
+    /// through to its own miss vocabulary.
+    ///
+    /// <para>Only the latest run is consulted: a precondition is a current state, and a <c>SESSION_MISSING</c> from three days
+    /// ago on a collector that has succeeded since is a stale gate.</para>
+    ///
+    /// <para>Every other status answers null. <c>SUCCESS</c> is the read's <c>empty</c>, <c>ERROR</c> is collection health's
+    /// business and belongs in <c>unavailable</c>, and <c>YIELDED</c> is the lock-timeout guard on a contended server, a transient
+    /// skip nobody sets or clears.</para>
     /// </summary>
     /// <param name="serverName">The server as the caller named it.</param>
     /// <param name="collectorName">The collector serving the read that missed.</param>
@@ -147,8 +210,9 @@ public static class CollectorRuntimePrecondition
         BuildCollectionOutcome(serverName, collectorName, status, errorMessage, observedUtc, forReader: false);
 
     /// <summary>
-    /// Closing sentence of the DEGRADED answer for MCP clients only (#6869). The reader variant and
-    /// <c>runtimePreconditionText</c> in plain-text.js leave it out.
+    /// The sentence the DEGRADED answer closes on for an MCP client (#6869): it tells a caller what to do with the stored
+    /// sentence. <see cref="CollectionOutcomeReaderMessage"/> leaves it out, and so does <c>runtimePreconditionText</c> in
+    /// plain-text.js.
     /// </summary>
     public const string DegradedClientSentence =
         "Act on that sentence: it is what the monitored server itself answered, and it distinguishes the states this " +
@@ -222,8 +286,10 @@ public static class CollectorRuntimePrecondition
     }
 
     /// <summary>
-    /// <see cref="CollectionOutcomeMessage"/> for a person (#6861, #6764): no PRECONDITION epilogue and no
-    /// <see cref="DegradedClientSentence"/> (#6869). plain-text.js cuts the MCP answer the same way.
+    /// <see cref="CollectionOutcomeMessage"/> as a person reading a desktop panel or the web page should see it (#6861, #6764):
+    /// the same classification, without the closing paragraph that labels itself a runtime PRECONDITION and without
+    /// <see cref="DegradedClientSentence"/> (#6869), which only an MCP client can use. The web page cuts the MCP answer the same
+    /// way (<c>runtimePreconditionText</c> in plain-text.js). Null where <see cref="CollectionOutcomeMessage"/> is null.
     /// </summary>
     public static string? CollectionOutcomeReaderMessage(
         string serverName,
@@ -240,20 +306,43 @@ public static class CollectorRuntimePrecondition
     }
 
     /// <summary>
-    /// The explanation when a collector is not being invoked on a server that is collecting, else null (see
-    /// <see cref="ClassifyGatedOff"/>). An off <c>AppliesTo</c> gate writes no row, so the read would claim
-    /// <c>empty</c>. Uses recency, not existence, since a store can hold SUCCESS rows for gated
-    /// cycles (#2580). Measured against the server's last collection, so a stopped service is not read as gates off.
+    /// The explanation for a read whose collector is not being invoked on a server that is collecting other things, or null so the
+    /// caller falls through to its own miss vocabulary. One answer for each case <see cref="ClassifyGatedOff"/> finds: gone dark
+    /// (no run of any kind for longer than <see cref="GoneDarkHours"/>), never ran (no run at all once due), and not due yet
+    /// (no run inside the first-run grace).
+    ///
+    /// <para>This arm exists because <see cref="CollectionOutcomeMessage"/> reports what a last run recorded, and a collector whose
+    /// <c>AppliesTo</c> gate is off never runs and the runner writes nothing for it (a per-cycle row was thousands a day of
+    /// noise). The read would fall through to <c>empty</c> and assert "No running SQL Agent jobs found" about a server we were
+    /// never permitted to look at.</para>
+    ///
+    /// <para>The inference is recency, not existence. A collector with no run inside the window where the server kept collecting
+    /// is not being invoked, and a gate is the only thing that does that. A <c>collection_log</c> row is not proof of a run: a
+    /// store written before #2580 holds a zero-duration, zero-row <c>SUCCESS</c> for every cycle of these collectors, and a genuine
+    /// gate flip leaves real pre-flip runs. An existence probe counts both and suppresses the declaration. Recency decays.</para>
+    ///
+    /// <para>Measured against the server's last collection, not the wall clock. A service that stopped collecting a server days ago
+    /// leaves every collector equally stale, and a wall-clock comparison would call every gate off. That case is a collection
+    /// outage and belongs in <c>unavailable</c>. A server that collected nothing at all answers null.</para>
+    ///
+    /// <para>A collector with no run is not called switched off before it was due (<see cref="IsInsideFirstRunGrace"/>). Inside
+    /// the grace the answer is <see cref="NotYetRunMessage"/>, with <see cref="NotYetDueStatusWord"/> from
+    /// <see cref="GatedOffStatusWord"/>. A caller that passes no first collection gets no grace.</para>
+    ///
+    /// <para>It cannot say which gate is off, because <c>HAS_DBACCESS('msdb')</c> and the RDS flag live on the cached connection,
+    /// not the registry. It names the candidates and carries the connect-scoped epilogue, since the actionable candidate is a
+    /// grant whose probe is cached for the connection's life.</para>
     /// </summary>
     /// <param name="serverName">The server as the caller named it.</param>
     /// <param name="collectorName">The collector serving the read that missed.</param>
     /// <param name="gateCandidates">Operator-facing description of what could switch this collector off.</param>
     /// <param name="collectorLastRunUtc">This collector's most recent run of any status against this server, or null when none.</param>
     /// <param name="serverLastCollectedUtc">The server's most recent run by any collector, or null if none.</param>
-    /// <param name="serverFirstCollectedUtc">The server's oldest run by any collector, or null when none, which makes no
-    /// first-run grace claim. No default, so a caller cannot drop the grace by omission.</param>
-    /// <param name="serviceStartedUtc">When the collecting service process started, or null if unknown (#6932).
-    /// See <see cref="IsInsideFirstRunGrace"/>.</param>
+    /// <param name="serverFirstCollectedUtc">The server's oldest run by any collector in the same store, or null when none. Null
+    /// makes no first-run grace claim. It has no default, so a caller cannot drop the grace by leaving it out.</param>
+    /// <param name="serviceStartedUtc">#6932: when the collecting service process started, or null where unknown. A collector added
+    /// by an upgrade has no run and the server's first collection is long past, so without this the first slot after the restart
+    /// reads as "switched off". See <see cref="IsInsideFirstRunGrace"/>.</param>
     public static string? GatedOffMessage(
         string serverName,
         string collectorName,
@@ -295,8 +384,12 @@ public static class CollectorRuntimePrecondition
     }
 
     /// <summary>
-    /// <see cref="GatedOffMessage"/> worded for a desktop panel or web reader (#6764). The words must match
-    /// <c>runtimePreconditionText</c> in plain-text.js (#6760). Null where <see cref="GatedOffMessage"/> is null.
+    /// <see cref="GatedOffMessage"/> as a person reading a desktop panel or the web page should see it (#6764): the same
+    /// classification, worded for the reader. The two "not being invoked" arms (never ran, gone dark) become one line saying which
+    /// data is missing, then <paramref name="gateCandidates"/> as written, then the two reconnect sentences that
+    /// <see cref="ConnectScopedEpilogue"/> carries in the MCP answer. The gone-dark line drops the two observed instants, as the web
+    /// page does. The first-run sentence is returned as <see cref="GatedOffMessage"/> gives it. The words match
+    /// <c>runtimePreconditionText</c> in plain-text.js (PR #6760). Null where <see cref="GatedOffMessage"/> is null.
     /// </summary>
     public static string? GatedOffReaderMessage(
         string serverName,
@@ -338,8 +431,11 @@ public static class CollectorRuntimePrecondition
             collectorName.Split('_').Select(w => w.Length == 0 ? w : char.ToUpperInvariant(w[0]) + w[1..]));
 
     /// <summary>
-    /// Structured fields the web page builds its sentence from, so it never parses the tool's message (#7410).
-    /// Null for any other status. Lite and Darling both call it.
+    /// #7410: the structured fields the web page builds its one plain sentence from, so it never reads the tool's message.
+    /// <c>reason</c> is <c>extension_missing</c> (with <c>extensions</c>, the names the collector declares, and
+    /// <c>restart_required</c> when one needs shared_preload_libraries), <c>source_unreadable</c> (a refused grant or a source this
+    /// server lacks) or <c>capture_session_missing</c>. Null for any other status. Lite and Darling both call it, so a SQL Server
+    /// collector's precondition reply carries the same fields on both.
     /// </summary>
     public static object? StructuredReason(string collectorName, string? status)
     {
@@ -369,8 +465,13 @@ public static class CollectorRuntimePrecondition
     }
 
     /// <summary>
-    /// The <c>empty</c> sentence for a healthy collector with no stored rows, else null (#6453): latest run SUCCESS with
-    /// no note or a measurements-only note (#6903). Ring-buffer truncation notes do not count, the read was blind.
+    /// #6453: the sentence for a read that found no stored rows while its collector is healthy, or null when it is not. Healthy is
+    /// the newest <c>collection_log</c> run being <c>SUCCESS</c> with no note, or a note that is only measurement counts
+    /// (<see cref="CollectorMeasurementNote.IsMeasurementsOnly"/>, #6903, a fact about the run and never a reason for zero rows).
+    /// The ring-buffer truncation counts do not qualify, because the read was blind. The caller answers with <c>empty</c>, a true
+    /// negative: a read that said <c>unavailable</c> beside <c>get_collection_health</c>'s "every run completed and its source
+    /// returned no rows" sent the reader in a circle. Null for no run, a fault, a denial, a missing session, or a note that may
+    /// explain the zero. Shared by Lite and Darling.
     /// </summary>
     /// <param name="serverName">The server as the caller named it.</param>
     /// <param name="collectorName">The collector serving the read.</param>
@@ -423,9 +524,12 @@ public static class CollectorRuntimePrecondition
             : StatusWord;
 
     /// <summary>
-    /// The first-run grace, shared by every surface: first collection plus default cadence plus
-    /// <see cref="FirstRunSlackMinutes"/>. On-start collectors have cadence 0, not
-    /// <see cref="CollectorScheduleDefaults.OnLoadRecaptureMinutes"/>. False for no default schedule or off by default.
+    /// The first-run grace, decided once for every surface in Lite, the Darling viewer and both MCP tools. A collector with no run
+    /// is not overdue until the server's first collection plus its default cadence plus <see cref="FirstRunSlackMinutes"/>. A
+    /// collector that runs when monitoring starts has cadence 0, so its grace is the slack alone, not its daily recapture
+    /// (<see cref="CollectorScheduleDefaults.OnLoadRecaptureMinutes"/>). Measured against the server's last collection, as the
+    /// gone-dark arm is, so a server that stopped collecting early stays inside the grace. False when either instant is null, for a
+    /// collector with no default schedule, and for one that is off by default.
     /// </summary>
     public static bool IsInsideFirstRunGrace(
         string collectorName, DateTime? serverLastCollectedUtc, DateTime? serverFirstCollectedUtc, DateTime? serviceStartedUtc = null)
@@ -434,8 +538,10 @@ public static class CollectorRuntimePrecondition
     }
 
     /// <summary>
-    /// <paramref name="fromServiceStart"/> is true when only the service start puts the collector inside the grace, as for
-    /// a collector an upgrade adds (#6932). Never for cadence 0 collectors.
+    /// The grace test, and which instant it counted from. <paramref name="fromServiceStart"/> is true when only the collecting
+    /// service's start (#6932) puts the collector inside the grace: a collector an upgrade adds has no run, and the grace from the
+    /// server's first collection is spent. A collector that runs when monitoring starts (cadence 0) has no slot to wait for, so the
+    /// service start never applies to it.
     /// </summary>
     private static bool InsideGrace(
         string collectorName,
@@ -466,8 +572,10 @@ public static class CollectorRuntimePrecondition
     }
 
     /// <summary>
-    /// The sentence for a collector with no run yet inside its grace (<see cref="IsInsideFirstRunGrace"/>), else null.
-    /// It names both collections so a stopped server reads as stopped. Times are UTC, marked "Z".
+    /// The sentence for a collector with no run yet that is inside its first-run grace (<see cref="IsInsideFirstRunGrace"/>), or
+    /// null outside it. Every surface that would say the collector never ran shows this one sentence instead. It names both
+    /// collections, so a server that stopped collecting inside the grace reads as stopped, and the default cadence as the default,
+    /// since a user may have changed the schedule. The times are UTC, marked "Z".
     /// </summary>
     public static string? NotYetRunMessage(
         string serverName,
@@ -572,8 +680,9 @@ public static class CollectorRuntimePrecondition
     }
 
     /// <summary>
-    /// Maps a last-run row: collector last run, server last and first collection, each null or UTC. Lite, the service
-    /// and the viewer share it, so one test can drive it with a <see cref="DataTableReader"/>.
+    /// The row a collector last-run read returns, in column order: the collector's last run, the server's last collection and the
+    /// server's first collection. Each is null where the store has no such row, and UTC otherwise. Lite's read, the Darling service's
+    /// read and the viewer's copy all map their row here, so one test can drive the mapping with a <see cref="DataTableReader"/>.
     /// </summary>
     public static (DateTime? CollectorLastRunUtc, DateTime? ServerLastCollectedUtc, DateTime? ServerFirstCollectedUtc)
         CollectorLastRunFrom(IDataRecord row) =>
@@ -583,10 +692,12 @@ public static class CollectorRuntimePrecondition
         row.IsDBNull(ordinal) ? null : DateTime.SpecifyKind(row.GetDateTime(ordinal), DateTimeKind.Utc);
 
     /// <summary>
-    /// One database's Query Store state from <c>query_store_health</c>. <paramref name="ActualState"/> matters, since
-    /// DESIRED READ_WRITE with ACTUAL READ_ONLY is a silent failure.
+    /// One database's Query Store configuration as the hourly <c>query_store_health</c> collector recorded it.
+    /// <paramref name="ActualState"/> is what <c>sys.database_query_store_options</c> reports. DESIRED READ_WRITE with ACTUAL
+    /// READ_ONLY is the classic silent failure, and the desired state would call that database healthy.
     /// </summary>
-    /// <param name="ReadonlyReason">The engine's <c>readonly_reason</c> bitmap, or null when not read. Bit 8 is a secondary replica.</param>
+    /// <param name="ReadonlyReason">The engine's <c>readonly_reason</c> bitmap for the database, or null when it was not read.
+    /// Bit 8 is a secondary replica, and the storage cap is another bit.</param>
     public readonly record struct QueryStoreDatabaseState(
         string DatabaseName, string? ActualState, long? IntervalLengthMinutes = null, int? ReadonlyReason = null);
 
@@ -597,9 +708,14 @@ public static class CollectorRuntimePrecondition
     public const string CollectorSuccessStatus = "SUCCESS";
 
     /// <summary>
-    /// The answer for a server with no Query Store samples yet that looks healthy (#6181), else null. The collector
-    /// ships closed intervals, so a new server stores nothing until its first interval closes. Needs a READ_WRITE
-    /// database and a successful latest run.
+    /// The answer for a Query Store read on a server that has never stored a Query Store sample, when the latest evidence says
+    /// Query Store is on and the collector is healthy (#6181), or <c>null</c> so the caller keeps its "may be OFF" text.
+    ///
+    /// <para>The collector ships closed intervals and re-reads the open one only every
+    /// <c>QueryStoreOpenIntervalState.RefreshEvery</c>, so a new server stores nothing until its first interval closes (60 minutes
+    /// by default). Returned only when at least one database in scope is READ_WRITE in the latest health snapshot and the
+    /// collector's latest run succeeded. An empty snapshot, an OFF, READ_ONLY or ERROR Query Store, or a failed or missing run
+    /// returns null.</para>
     /// </summary>
     public static string? QueryStoreFirstIntervalMessage(
         string serverName,
@@ -639,8 +755,13 @@ public static class CollectorRuntimePrecondition
     }
 
     /// <summary>
-    /// The explanation when every recorded state says Query Store is not collecting, else null. Null for an empty
-    /// snapshot or any READ_WRITE database. The caller passes only the databases its read covered.
+    /// The precondition explanation for a Query Store read that came back empty on a server whose recorded per-database
+    /// configuration says Query Store is not collecting, or <c>null</c> when it says nothing of the kind. It replaces the hedged
+    /// "Query Store may not be enabled", which is equally true where Query Store is on and the window reached past raw retention.
+    ///
+    /// <para>Null when the snapshot is empty (the health collector may not have completed a cycle, or the server predates Query
+    /// Store) and null when any database in scope reads READ_WRITE, since the emptiness then has another cause. The caller passes
+    /// the states for the databases its read covered, so a per-database read gets that database's answer.</para>
     /// </summary>
     public static string? QueryStoreDisabledMessage(
         string serverName,
@@ -735,15 +856,17 @@ public static class CollectorRuntimePrecondition
     public const int ReadableSecondaryReadonlyBit = 8;
 
     /// <summary>
-    /// Run note of a <c>query_store_hints</c> run where every Query Store database is a readable secondary (#8541).
-    /// It stands after the health capture ages out.
+    /// #8541: the collection_log note of a <c>query_store_hints</c> run that captured no database because every database whose
+    /// Query Store is on is a readable secondary. It is the standing record once the <c>query_store_health</c> capture has aged
+    /// out of retention.
     /// </summary>
     public const string QueryStoreAllSecondaryRunNote =
         "No database captured: every database whose Query Store is on is a read-only secondary replica (readonly_reason 8).";
 
     /// <summary>
-    /// The <c>status</c> word for <see cref="QueryStoreDisabledMessage"/>: <see cref="NotCollectedStatusWord"/> for the
-    /// secondary-replica message, which has no step to take, else <see cref="StatusWord"/>.
+    /// The <c>status</c> word that goes with <see cref="QueryStoreDisabledMessage"/> for the same states:
+    /// <see cref="NotCollectedStatusWord"/> for the secondary-replica message (no database in ERROR, every READ_ONLY database
+    /// carries the bit), since there is no step to take, and <see cref="StatusWord"/> otherwise.
     /// </summary>
     public static string QueryStoreDisabledStatusWord(IReadOnlyList<QueryStoreDatabaseState> states)
     {
@@ -775,10 +898,17 @@ public static class CollectorRuntimePrecondition
     public const string NotCollectedStatusWord = "not_collected";
 
     /// <summary>
-    /// The reason a Query Store read on a readable secondary is empty, else null (#6554, #6252). Every counted database
-    /// must carry readonly_reason bit 8: an instance whose role reads Secondary can host non-AG databases, and RDS read
-    /// replicas read Standalone. tempdb and OFF databases do not count. Only when none is left does the collected AG
-    /// role decide. Null when a replica is configured.
+    /// #6554: the one-line reason a Query Store read on a readable secondary is empty, or <c>null</c> when the evidence does not say
+    /// the server is one. The collectors skip every database whose <c>readonly_reason</c> has bit 8 (#6252 added the health row), so
+    /// a secondary has no Query Store rows and "empty" or "READ_ONLY" would send the reader looking for a fault.
+    ///
+    /// <para>The server is a secondary when every database in its newest health capture that Query Store is read for carries the
+    /// bit (an RDS read replica reads <c>Standalone</c> in the role). Any such database not flagged secondary makes the answer
+    /// null whatever the role says, because an instance whose role reads <c>Secondary</c> can host databases outside any
+    /// availability group. The on-prem health capture always holds tempdb (<c>database_id &gt; 4 OR database_id = 2</c>) with
+    /// Query Store OFF, and an OFF database has nothing to read, so neither counts. Only when none is left does the collected
+    /// <c>ag_replica_role</c> decide: <c>Secondary</c> is a secondary. Null when <paramref name="replicaConfigured"/> is true,
+    /// since the read then comes from a replica and an empty read has another cause.</para>
     /// </summary>
     /// <param name="healthDatabases">Databases in the newest <c>query_store_health</c> capture, leaving out tempdb and any database whose Query Store is OFF.</param>
     /// <param name="healthSecondaryDatabases">Of those, how many carry <see cref="ReadableSecondaryReadonlyBit"/>.</param>
@@ -821,8 +951,11 @@ public static class CollectorRuntimePrecondition
     }
 
     /// <summary>
-    /// Suffix for an empty Query Store read when some database in scope is not READ_WRITE (#6074), else null. Per
-    /// database and suffix only, unlike <see cref="QueryStoreDisabledMessage"/>.
+    /// The sentence an empty Query Store read appends when the newest <c>query_store_health</c> row of a database in scope is not
+    /// READ_WRITE (#6074), or <c>null</c> when every database in scope is collecting or no row was recorded.
+    /// <see cref="QueryStoreDisabledMessage"/> is all-or-nothing, while this is per database and only a suffix, so it can ride on
+    /// other empty answers (a tag that matched nothing, no history, a trend with no samples). It names
+    /// <c>get_query_store_health</c>, which gives the desired state and <c>readonly_reason</c>.
     /// </summary>
     public static string? QueryStoreNotWritingHint(IReadOnlyList<QueryStoreDatabaseState> states, DateTime? observedUtc)
     {
@@ -847,8 +980,10 @@ public static class CollectorRuntimePrecondition
     }
 
     /// <summary>
-    /// Note for a Query Store read that returned rows from a database in ERROR state (#7675), which keeps its old rows.
-    /// Only databases in <paramref name="rowDatabases"/> count (null means all).
+    /// The note a Query Store read that returned rows carries when a database those rows come from is in the ERROR state (#7675),
+    /// or <c>null</c> when none is. <see cref="QueryStoreNotWritingHint"/> speaks only on an empty read, and an ERROR store keeps its
+    /// old rows. Only a database that <paramref name="rowDatabases"/> names counts (null means every database in
+    /// <paramref name="states"/>), so a sibling in error does not mark a healthy database's rows.
     /// </summary>
     public static string? QueryStoreErrorNote(IReadOnlyList<QueryStoreDatabaseState> states, DateTime? observedUtc, IEnumerable<string>? rowDatabases)
     {
@@ -873,8 +1008,9 @@ public static class CollectorRuntimePrecondition
     }
 
     /// <summary>
-    /// Only READ_WRITE records new runtime statistics. ALL_TRANSACTIONS and friends are capture modes, not states.
-    /// An unrecognised value counts as collecting, so it cannot manufacture a precondition claim.
+    /// READ_WRITE is the only <c>actual_state_desc</c> that records new runtime statistics. OFF, READ_ONLY and ERROR each get their
+    /// own sentence above because each has its own remedy. ALL_TRANSACTIONS and friends are capture modes, not states. An
+    /// unrecognised value counts as collecting, so an unmet state cannot manufacture a precondition claim about a working server.
     /// </summary>
     private static bool IsCollecting(string? actualState) =>
         !string.IsNullOrWhiteSpace(actualState)
@@ -925,8 +1061,10 @@ public static class CollectorRuntimePrecondition
             : $" The server said: {errorMessage.Trim()}";
 
     /// <summary>
-    /// msdb objects each collector reads through its own grant, which an ordinary install lacks (#6932). Spelled
-    /// as <c>MonitoringGrantScript</c> grants them, and a test holds the two together.
+    /// #6932: the msdb objects a collector reads through a grant of its own, by collector (<c>SELECT</c> unless the entry says
+    /// otherwise). An ordinary install does not give the monitoring login these. The objects are the ones
+    /// <c>MonitoringGrantScript</c> grants in msdb, spelled the same way, and a test holds each pair against that script so the
+    /// message cannot name a grant the script does not give.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, IReadOnlyList<(string Permission, string Object)>> MsdbGrantsByCollector =
         new Dictionary<string, IReadOnlyList<(string Permission, string Object)>>(StringComparer.Ordinal)
@@ -939,8 +1077,10 @@ public static class CollectorRuntimePrecondition
         };
 
     /// <summary>
-    /// The sentence naming the grants a refused msdb collector needs, else empty (#6932). Lists every object it
-    /// reads, since a login missing one often misses the others.
+    /// The sentence that names the grant a refused msdb collector needs (#6932), or empty for a collector that reads nothing in msdb
+    /// through a grant. It says what to run, where, and that the next run uses it. The collector's own stored sentence stays the
+    /// authority on which object was refused. This lists every object the collector reads, because a login missing one is often
+    /// missing the others.
     /// </summary>
     internal static string MsdbGrantSentence(string collectorName)
     {
