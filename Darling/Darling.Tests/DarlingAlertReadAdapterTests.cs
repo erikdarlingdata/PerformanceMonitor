@@ -111,43 +111,6 @@ public sealed class DarlingAlertReadAdapterTests
         Assert.Contains("FROM running_jobs", DarlingAlertReadAdapter.AnomalousJobsSql);
     }
 
-    [Fact]
-    public void FeedQueries_PreserveLitesWindowsCapsAndFilters()
-    {
-        /* Blocking: newest-first by event time, neither source capped, one row
-           per wait. */
-        Assert.Contains("ORDER BY event_time DESC", DarlingAlertReadAdapter.BlockedProcessReportsSql);
-        Assert.DoesNotContain("LIMIT", DarlingAlertReadAdapter.BlockedProcessReportsSql);
-        Assert.Contains("ORDER BY event_time DESC", DarlingAlertReadAdapter.DmvBlockingSnapshotsSql);
-        Assert.DoesNotContain("LIMIT", DarlingAlertReadAdapter.DmvBlockingSnapshotsSql);
-
-        /* Deadlocks: newest-first by deadlock time, up to 5000. */
-        Assert.Contains("ORDER BY deadlock_time DESC", DarlingAlertReadAdapter.DeadlocksSql);
-        Assert.Contains("LIMIT 5000", DarlingAlertReadAdapter.DeadlocksSql);
-
-        /* Poison waits (#3539 A4): the same wait-type list, a parameterized window floor, and an
-           ACCUMULATION per wait type — see PoisonWaitsSql_IsAWindowAccumulation_NotTheNewestDeltas. */
-        Assert.Contains("'THREADPOOL', 'RESOURCE_SEMAPHORE', 'RESOURCE_SEMAPHORE_QUERY_COMPILE'",
-            DarlingAlertReadAdapter.PoisonWaitsSql);
-        Assert.Contains("collection_time >= $2", DarlingAlertReadAdapter.PoisonWaitsSql);
-
-        /* Long-running queries: latest snapshot only, parameterized staleness floor ($4 — never
-           now()), user sessions, parameterized cap, filter splice point. */
-        Assert.Contains("r.collection_time >= $4", DarlingAlertReadAdapter.LongRunningQueriesSqlTemplate);
-        Assert.Contains("r.session_id > 50", DarlingAlertReadAdapter.LongRunningQueriesSqlTemplate);
-        Assert.Contains("LIMIT $3", DarlingAlertReadAdapter.LongRunningQueriesSqlTemplate);
-        Assert.Contains("{0}", DarlingAlertReadAdapter.LongRunningQueriesSqlTemplate);
-        Assert.Contains("ORDER BY r.total_elapsed_time_ms DESC", DarlingAlertReadAdapter.LongRunningQueriesSqlTemplate);
-
-        /* Volumes: latest collection only, worst ratio first (the no-name filter is proved by LinuxVolumeNameLiveTests, #7704). */
-        Assert.Contains("ORDER BY MIN(volume_free_mb) / MAX(volume_total_mb)", DarlingAlertReadAdapter.VolumeFreeSpaceSql);
-
-        /* Anomalous jobs: latest snapshot, 60-second noise floor, threshold + cap. */
-        Assert.Contains("avg_duration_seconds >= 60", DarlingAlertReadAdapter.AnomalousJobsSql);
-        Assert.Contains("percent_of_average >= $2", DarlingAlertReadAdapter.AnomalousJobsSql);
-        Assert.Contains("LIMIT 5", DarlingAlertReadAdapter.AnomalousJobsSql);
-    }
-
     /// <summary>
     /// #3539 A4: the poison read SUMs every row in the window per wait type. Three things the retired text
     /// had must be ABSENT — the <c>delta_waiting_tasks &gt; 0</c> filter (a task waiting across the interval

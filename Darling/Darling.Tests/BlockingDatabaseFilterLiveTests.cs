@@ -322,6 +322,38 @@ FROM generate_series(1, 60) AS n", ServerId, DarlingMcpTestData.Naive(now.AddMin
         Assert.False(rows[50].HasDeadlockXml);
     });
 
+    /// <summary>#12699: the rows past the newest 50 have no graph, and the alert's count still leaves out the ones in an
+    /// excluded database and the ones where the monitor's own session was the victim.</summary>
+    [Fact]
+    public Task TheDeadlockAlertCount_LeavesOutExcludedAndMonitorVictimDeadlocks_ThatHaveNoGraph() => RunAsync(async (postgres, now, ct) =>
+    {
+        /* Newest first by n: 1-50 ordinary, 51-53 excluded database, 54-55 monitor victim, 56-60 ordinary. */
+        await using (var connection = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, victim_process_id, victim_sql_text, deadlock_graph_xml)
+SELECT 9100000 + n, $2, $1, 'w', $2 - n * interval '1 second', 'p1', 'x',
+       '<deadlock><process-list><process id=""p1"" clientapp=""'
+       || CASE WHEN n IN (54, 55) THEN 'PerformanceMonitorDarling' ELSE 'OrderEntry' END
+       || '"" currentdbname=""' || CASE WHEN n BETWEEN 51 AND 53 THEN 'StageDb' ELSE 'Sales' END
+       || '""/></process-list></deadlock>'
+FROM generate_series(1, 60) AS n", ServerId, DarlingMcpTestData.Naive(now.AddMinutes(-1)));
+        }
+
+        var h = new AlertEngineTests.Harness();
+        h.Settings.DeadlockEnabled = true;
+        h.Settings.DeadlockCountThreshold = 1;
+        h.Settings.ExcludedDatabasesList.Add("StageDb");
+        var engine = new AlertEngine(h.Settings, new DarlingAlertReadAdapter(postgres), h.StateStore, h.Deliverer,
+            isAlertMuted: _ => false, utcNow: () => DateTime.UtcNow);
+
+        await engine.EvaluateServerAsync(
+            new AlertServerSnapshot(ServerId.ToString(CultureInfo.InvariantCulture), ServerName, true, null, null, false, false, null) { ServerId = ServerId }, ct);
+
+        var fired = Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == "Deadlocks Detected");
+        Assert.Equal(55d, fired.NumericCurrentValue); /* 60, less 3 excluded and 2 monitor victims */
+    });
+
     /// <summary>Seeds A, B and C, then runs the body. XE rows (all with a report XML), newest first: C at -5 min, A at -10, B at -11.
     /// DMV rows, with spid pairs no XE row covers: one each for A, B and C, and a D whose only blocking is DMV-captured.</summary>
     private static async Task RunAsync(Func<NpgsqlDataSource, DateTime, CancellationToken, Task> body)
