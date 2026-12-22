@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -74,7 +75,6 @@ public static class DarlingPgBlockingReader
     private const string PgBlockingChainCandidatesSql = """
         WITH RECURSIVE edges AS (
             SELECT
-                collection_id,
                 collection_time,
                 blocked_pid,
                 blocking_pid,
@@ -97,7 +97,6 @@ public static class DarlingPgBlockingReader
         ),
         roots AS (
             SELECT DISTINCT
-                e.collection_id,
                 e.collection_time,
                 e.blocking_pid,
                 e.blocking_backend_id
@@ -105,7 +104,7 @@ public static class DarlingPgBlockingReader
             WHERE NOT EXISTS (
                 SELECT 1
                 FROM edges AS upstream
-                WHERE upstream.collection_id = e.collection_id
+                WHERE upstream.collection_time = e.collection_time
                 AND   upstream.blocked_pid = e.blocking_pid
             )
         ),
@@ -114,7 +113,7 @@ public static class DarlingPgBlockingReader
            carries no query text, and UNIONs on (capture, root, victim, depth), which bounds it at 32 rows per victim. */
         pairs AS (
             SELECT DISTINCT
-                collection_id,
+                collection_time,
                 blocking_pid,
                 blocked_pid
             FROM edges
@@ -122,17 +121,17 @@ public static class DarlingPgBlockingReader
         ),
         direct AS (
             SELECT
-                r.collection_id,
+                r.collection_time,
                 r.blocking_pid AS root_pid,
                 p.blocked_pid
             FROM roots AS r
             JOIN pairs AS p
-              ON  p.collection_id = r.collection_id
+              ON  p.collection_time = r.collection_time
               AND p.blocking_pid = r.blocking_pid
         ),
         chain AS (
             SELECT
-                collection_id,
+                collection_time,
                 root_pid,
                 blocked_pid,
                 1 AS depth
@@ -141,23 +140,23 @@ public static class DarlingPgBlockingReader
             UNION
 
             SELECT
-                c.collection_id,
+                c.collection_time,
                 c.root_pid,
                 p.blocked_pid,
                 c.depth + 1
             FROM chain AS c
             JOIN pairs AS p
-              ON  p.collection_id = c.collection_id
+              ON  p.collection_time = c.collection_time
               AND p.blocking_pid = c.blocked_pid
-            /* The cap also ends the recursion on a cycle hanging off a root (the cycle itself is PgBlockingCyclesSql's). */
+            /* The cap also ends the recursion on a cycle hanging off a root (the cycle itself is GetPgBlockingCyclesAsync's). */
             WHERE c.depth < 32
             /* A direct victim is already at its shortest depth. This is what keeps a plain queue, where every waiter is a
                direct victim of the holder, to one pass over the edges. NOT IN, not NOT EXISTS: it runs as a hashed
                subplan whatever the planner estimates, and it estimates one row for these CTEs, which turns an anti-join
                into a nested loop over every (chain row, direct victim) pair. pairs holds no NULL blocked_pid. */
-            AND   (c.collection_id, c.root_pid, p.blocked_pid) NOT IN (
+            AND   (c.collection_time, c.root_pid, p.blocked_pid) NOT IN (
                 SELECT
-                    d.collection_id,
+                    d.collection_time,
                     d.root_pid,
                     d.blocked_pid
                 FROM direct AS d
@@ -167,43 +166,43 @@ public static class DarlingPgBlockingReader
            itself, whatever is really blocking it. */
         victims AS (
             SELECT
-                collection_id,
+                collection_time,
                 root_pid,
                 blocked_pid,
                 min(depth) AS depth
             FROM chain
-            GROUP BY collection_id, root_pid, blocked_pid
+            GROUP BY collection_time, root_pid, blocked_pid
         ),
         /* A blocked backend's own columns are the same on each of its edges, so one edge answers for it. */
         waiters AS (
-            SELECT DISTINCT ON (collection_id, blocked_pid)
-                collection_id,
+            SELECT DISTINCT ON (collection_time, blocked_pid)
+                collection_time,
                 blocked_pid,
                 blocked_query,
                 blocked_query_duration_ms
             FROM edges
-            ORDER BY collection_id, blocked_pid, coalesce(blocked_query_duration_ms, -1) DESC
+            ORDER BY collection_time, blocked_pid, coalesce(blocked_query_duration_ms, -1) DESC
         ),
         chain_stats AS (
             SELECT
-                collection_id,
+                collection_time,
                 root_pid,
                 count(DISTINCT blocked_pid)::int AS total_victims,
                 count(DISTINCT blocked_pid) FILTER (WHERE depth = 1)::int AS direct_victims,
                 max(depth)::int AS max_depth,
                 max(coalesce(blocked_query_duration_ms, -1)) AS worst_victim_wait_ms
             FROM victims
-            JOIN waiters USING (collection_id, blocked_pid)
-            GROUP BY collection_id, root_pid
+            JOIN waiters USING (collection_time, blocked_pid)
+            GROUP BY collection_time, root_pid
         ),
         worst_victim AS (
-            SELECT DISTINCT ON (collection_id, root_pid)
-                collection_id,
+            SELECT DISTINCT ON (collection_time, root_pid)
+                collection_time,
                 root_pid,
                 blocked_query
             FROM victims
-            JOIN waiters USING (collection_id, blocked_pid)
-            ORDER BY collection_id, root_pid, coalesce(blocked_query_duration_ms, -1) DESC
+            JOIN waiters USING (collection_time, blocked_pid)
+            ORDER BY collection_time, root_pid, coalesce(blocked_query_duration_ms, -1) DESC
         ),
         /* Split deliberately in two. DISTINCT ON picks ONE of the root's edges, which is correct only for
            columns that are constant per BACKEND — username, application, state, query, the durations all
@@ -213,8 +212,7 @@ public static class DarlingPgBlockingReader
            queries. Taking those from an arbitrary edge attributes a victim's truncated text, or a victim's
            database, to the root. They are aggregated over all the root's edges instead. */
         root_detail AS (
-            SELECT DISTINCT ON (e.collection_id, e.blocking_pid)
-                e.collection_id,
+            SELECT DISTINCT ON (e.collection_time, e.blocking_pid)
                 e.collection_time,
                 e.blocking_pid,
                 e.blocking_backend_id,
@@ -227,26 +225,26 @@ public static class DarlingPgBlockingReader
                 e.blocking_query_duration_ms
             FROM edges AS e
             JOIN roots AS r
-              ON  r.collection_id = e.collection_id
+              ON  r.collection_time = e.collection_time
               AND r.blocking_pid = e.blocking_pid
-            ORDER BY e.collection_id, e.blocking_pid, e.blocked_pid
+            ORDER BY e.collection_time, e.blocking_pid, e.blocked_pid
         ),
         root_edge_agg AS (
             SELECT
-                e.collection_id,
+                e.collection_time,
                 e.blocking_pid,
                 array_agg(DISTINCT e.database_name) AS databases,
                 bool_or(e.query_text_may_be_truncated) AS query_text_may_be_truncated
             FROM edges AS e
             JOIN roots AS r
-              ON  r.collection_id = e.collection_id
+              ON  r.collection_time = e.collection_time
               AND r.blocking_pid = e.blocking_pid
-            GROUP BY e.collection_id, e.blocking_pid
+            GROUP BY e.collection_time, e.blocking_pid
         ),
         recurrence AS (
             SELECT
                 blocking_backend_id,
-                count(DISTINCT collection_id) AS samples_as_root
+                count(DISTINCT collection_time) AS samples_as_root
             FROM roots
             /* Exclude the vanished-blocker sentinel. The collector stores
                coalesce(blocker.backend_id, 0), so every root whose own row had already left
@@ -289,13 +287,13 @@ public static class DarlingPgBlockingReader
             (s.max_depth >= 32)                      AS chain_may_be_truncated
         FROM root_detail AS d
         JOIN chain_stats AS s
-          ON  s.collection_id = d.collection_id
+          ON  s.collection_time = d.collection_time
           AND s.root_pid = d.blocking_pid
         LEFT JOIN worst_victim AS v
-          ON  v.collection_id = d.collection_id
+          ON  v.collection_time = d.collection_time
           AND v.root_pid = d.blocking_pid
         JOIN root_edge_agg AS a
-          ON  a.collection_id = d.collection_id
+          ON  a.collection_time = d.collection_time
           AND a.blocking_pid = d.blocking_pid
         LEFT JOIN recurrence AS c
           ON  c.blocking_backend_id = d.blocking_backend_id
@@ -382,7 +380,17 @@ public static class DarlingPgBlockingReader
         CancellationToken cancellationToken)
     {
         var rows = new List<PgBlockingChainRow>();
-        await using var command = postgres.CreateCommand(sql);
+        /* The newest rows are often not analyzed yet, and a join planned for one row runs as a nested loop over every edge, past
+           the deadline during a pile-up. SET LOCAL ends with the transaction. */
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var plan = new NpgsqlCommand("SET LOCAL enable_nestloop = off", connection, transaction))
+        {
+            plan.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+            await plan.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         /* SpecifyKind(Unspecified), not the bare value. Npgsql does not reject Kind=Utc — it infers
@@ -450,179 +458,192 @@ public static class DarlingPgBlockingReader
     /// PostgreSQL's deadlock detector resolves cycles only after <c>deadlock_timeout</c> (1s by default), so a capture can land
     /// inside it, and the stored edges are then the only evidence.</para>
     ///
-    /// <para>Detected by reachability, not "the collection has no root", which would miss a cycle sharing a capture with an
-    /// ordinary chain. Reachability is computed over distinct (start, at) pairs, never over paths (#12624).</para>
+    /// <para>Detected from the edges themselves, not as "the collection has no root", which would miss a cycle sharing a
+    /// capture with an ordinary chain.</para>
     ///
-    /// <para>One row per set of backends that can all reach each other, not per capture, with names from its own edges:
-    /// grouping on <c>collection_id</c> alone merges two deadlocks in one sample, and joining edges on <c>collection_id</c>
-    /// alone aggregates <c>database_name</c> over unrelated edges. Cycles that share a backend are one row.</para>
+    /// <para>One row per set of backends that can all reach each other (<see cref="PgBlockingCycleFinder"/>), not per capture,
+    /// with names from its own edges. Cycles that share a backend are one row. Newest capture first.</para>
     ///
-    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row limit.</para>
+    /// <para>The distinct pairs of the sessions that can be on a cycle: one that blocks nobody, or waits for nobody, in its
+    /// capture cannot. Marked by window functions, not by a join: the newest rows are often not analyzed yet, and a join planned
+    /// for one row runs as a nested loop over every pair. $1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>
-    public const string PgBlockingCyclesSql = """
-        WITH RECURSIVE edges AS (
-            SELECT
-                collection_id,
+    public const string PgBlockingCyclePairsSql = """
+        WITH pairs AS (
+            SELECT DISTINCT
                 collection_time,
                 blocked_pid,
-                blocking_pid,
-                database_name,
-                blocked_application_name
+                blocking_pid
             FROM pg_blocking_edges
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
+            AND   blocked_pid IS NOT NULL
+            AND   blocking_pid IS NOT NULL
         ),
-        /* #12624: reachability on distinct pairs, never on paths. A queue of N sessions has about 2^N paths and N*N/2 pairs. UNION
-           drops a pair already reached, which is also what ends the recursion, so it needs no depth cap. */
-        pairs AS (
-            SELECT DISTINCT
-                collection_id,
+        /* Each pair twice, once under its waiter (side 1) and once under its blocker (side 2). */
+        ends AS (
+            SELECT
+                p.collection_time,
+                p.blocked_pid,
+                p.blocking_pid,
+                s.side,
+                CASE s.side WHEN 1 THEN p.blocked_pid ELSE p.blocking_pid END AS pid
+            FROM pairs AS p
+            CROSS JOIN (VALUES (1), (2)) AS s (side)
+        ),
+        marked AS (
+            SELECT
+                collection_time,
                 blocked_pid,
-                blocking_pid
-            FROM edges
-        ),
-        reach AS (
-            SELECT
-                collection_id,
-                blocked_pid AS start_pid,
-                blocking_pid AS at_pid
-            FROM pairs
-
-            UNION
-
-            SELECT
-                w.collection_id,
-                w.start_pid,
-                p.blocking_pid
-            FROM reach AS w
-            JOIN pairs AS p
-              ON  p.collection_id = w.collection_id
-              AND p.blocked_pid = w.at_pid
-            /* Nothing new is reachable through the start itself: its own edges are already rows. */
-            WHERE w.at_pid <> w.start_pid
-        ),
-        components AS (
-            /* A pid's component is every pid it reaches that also reaches it back, which includes itself. A pid on no cycle has
-               no such pid and gets no row. Each participant yields the same sorted members, so DISTINCT leaves one row per
-               component.
-
-               Grouping by the component rather than by the capture is load-bearing: two independent
-               deadlocks landing in the same one-minute capture are two findings, and grouping on
-               collection_id alone merged their pids into one bogus connected component. */
-            SELECT DISTINCT
-                collection_id,
-                members
-            FROM (
-                SELECT
-                    f.collection_id,
-                    array_agg(f.at_pid ORDER BY f.at_pid) AS members
-                FROM reach AS f
-                JOIN reach AS back
-                  ON  back.collection_id = f.collection_id
-                  AND back.start_pid = f.at_pid
-                  AND back.at_pid = f.start_pid
-                GROUP BY f.collection_id, f.start_pid
-            ) AS closed
-        ),
-        behind AS (
-            /* Backends stuck BEHIND the cycle: blocked by a member, transitively, without being a member.
-               The chains read cannot see them: every cycle member is itself blocked, so no member qualifies as a
-               root and no root ever reaches their edges. Nor are they members of the cycle. Without this they
-               appear nowhere at all. Reported here, attached to the cycle that is causing it, because
-               "this deadlock also has nine sessions queued behind it" is the part that decides urgency. */
-            SELECT
-                c.collection_id,
-                c.members,
-                e.blocked_pid
-            FROM components AS c
-            JOIN pairs AS e
-              ON  e.collection_id = c.collection_id
-              AND e.blocking_pid = ANY(c.members)
-            WHERE e.blocked_pid <> ALL(c.members)
-
-            UNION
-
-            SELECT
-                b.collection_id,
-                b.members,
-                e.blocked_pid
-            FROM behind AS b
-            JOIN pairs AS e
-              ON  e.collection_id = b.collection_id
-              AND e.blocking_pid = b.blocked_pid
-            WHERE e.blocked_pid <> ALL(b.members)
-        ),
-        behind_stats AS (
-            SELECT
-                collection_id,
-                members,
-                count(DISTINCT blocked_pid)::int AS blocked_behind_count,
-                array_agg(DISTINCT blocked_pid) AS blocked_behind_pids
-            FROM behind
-            GROUP BY collection_id, members
+                blocking_pid,
+                min(side) OVER w AS first_side,
+                max(side) OVER w AS last_side
+            FROM ends
+            WINDOW w AS (PARTITION BY collection_time, pid)
         )
+        /* Kept when both its sessions wait and block. */
         SELECT
-            e.collection_time                        AS captured_at,
-            cardinality(c.members)                   AS participant_count,
-            c.members                                AS pids,
-            min(e.database_name)                     AS database_name,
-            min(e.blocked_application_name)          AS application_name,
-            coalesce(max(b.blocked_behind_count), 0) AS blocked_behind_count,
-            coalesce(max(b.blocked_behind_pids), ARRAY[]::int[]) AS blocked_behind_pids
-        FROM components AS c
-        LEFT JOIN behind_stats AS b
-          ON  b.collection_id = c.collection_id
-          AND b.members = c.members
-        JOIN edges AS e
-          ON  e.collection_id = c.collection_id
-          /* Scoped to the cycle's OWN participants. Joining on collection_id alone aggregated
-             database_name and application_name over every edge in the capture, so a cycle in one database
-             sharing a sample with an ordinary chain in another reported whichever name sorted first —
-             pointing the reader at a database the deadlock never touched. */
-          AND e.blocked_pid = ANY(c.members)
-        GROUP BY e.collection_id, e.collection_time, c.members
-        ORDER BY e.collection_time DESC
-        LIMIT $4
+            collection_time,
+            blocked_pid,
+            blocking_pid
+        FROM marked
+        WHERE first_side = 1
+        AND   last_side = 2
+        GROUP BY collection_time, blocked_pid, blocking_pid
+        HAVING count(*) = 2
+        ORDER BY collection_time DESC
         """;
 
+    /// <summary>
+    /// Every distinct pair of the captures that hold a cycle, leaves included, with the waiter's names. The ranks order the
+    /// names as the store's collation does, so the reader picks the same <c>min</c> PostgreSQL would.
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 capture times.</para>
+    /// </summary>
+    public const string PgBlockingCycleCaptureEdgesSql = """
+        WITH pairs AS (
+            SELECT
+                collection_time,
+                blocked_pid,
+                blocking_pid,
+                min(database_name)            AS database_name,
+                min(blocked_application_name) AS application_name
+            FROM pg_blocking_edges
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time <= $3
+            AND   collection_time = ANY($4)
+            AND   blocked_pid IS NOT NULL
+            GROUP BY collection_time, blocked_pid, blocking_pid
+        )
+        SELECT
+            collection_time,
+            blocked_pid,
+            blocking_pid,
+            database_name,
+            application_name,
+            dense_rank() OVER (ORDER BY database_name)    AS database_rank,
+            dense_rank() OVER (ORDER BY application_name) AS application_rank
+        FROM pairs
+        ORDER BY collection_time DESC
+        """;
+
+    /// <summary>
+    /// Both reads arrive newest capture first and are handled one capture at a time, so memory is bounded by the largest capture
+    /// and the row limit, never by the window.
+    /// </summary>
     public static async Task<List<PgBlockingCycleRow>> GetPgBlockingCyclesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
         CancellationToken cancellationToken = default)
     {
-        var rows = new List<PgBlockingCycleRow>();
-        await using var command = postgres.CreateCommand(PgBlockingCyclesSql);
-        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-        command.Parameters.AddWithValue(serverId);
-        /* SpecifyKind(Unspecified), not the bare value. Npgsql does not reject Kind=Utc — it infers
-           timestamptz, and PostgreSQL then zone-shifts the window against the store's NAIVE timestamp
-           columns, so east of UTC the window silently slides off the data. Same convention as every
-           other PostgreSQL read (DarlingPgXminReader, and the alert adapter's NaiveUtcNow). */
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(limit);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        /* SpecifyKind(Unspecified): see RunPgBlockingChainsQueryAsync. */
+        var start = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified);
+        var end = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified);
+
+        var captureTimes = new List<DateTime>();
+        await using (var command = postgres.CreateCommand(PgBlockingCyclePairsSql))
         {
-            rows.Add(MapCycleRow(reader));
+            command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(start);
+            command.Parameters.AddWithValue(end);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            var found = 0;
+            await foreach (var capture in ReadCapturesAsync(reader, cancellationToken))
+            {
+                var sets = PgBlockingCycleFinder.FindSets(capture.Edges).Count;
+                if (sets == 0)
+                {
+                    continue;
+                }
+
+                captureTimes.Add(capture.CapturedAt);
+                found += sets;
+                if (found >= limit)
+                {
+                    break;
+                }
+            }
+        }
+
+        var rows = new List<PgBlockingCycleRow>();
+        if (captureTimes.Count == 0)
+        {
+            return rows;
+        }
+
+        await using (var command = postgres.CreateCommand(PgBlockingCycleCaptureEdgesSql))
+        {
+            command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(start);
+            command.Parameters.AddWithValue(end);
+            command.Parameters.AddWithValue(captureTimes.ToArray());
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            await foreach (var capture in ReadCapturesAsync(reader, cancellationToken))
+            {
+                PgBlockingCycleFinder.AddRows(rows, capture.CapturedAt, capture.Edges, limit);
+                if (rows.Count >= limit)
+                {
+                    break;
+                }
+            }
         }
 
         return rows;
     }
 
-    /// <summary>Maps one cycle row by ORDINAL — same seam, same reason, see <see cref="MapChainRow"/>.</summary>
-    internal static PgBlockingCycleRow MapCycleRow(DbDataReader reader)
+    /// <summary>Groups the rows of a cycle read by capture. The pairs read has no name columns.</summary>
+    private static async IAsyncEnumerable<(DateTime CapturedAt, List<PgBlockingCycleFinder.Edge> Edges)> ReadCapturesAsync(
+        DbDataReader reader, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(reader);
+        var withNames = reader.FieldCount > 3;
+        var edges = new List<PgBlockingCycleFinder.Edge>();
+        var capturedAt = default(DateTime);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var time = reader.GetDateTime(0);
+            if (edges.Count > 0 && time != capturedAt)
+            {
+                yield return (capturedAt, edges);
+                edges = new List<PgBlockingCycleFinder.Edge>();
+            }
 
-        return new PgBlockingCycleRow(
-            reader.GetDateTime(0),
-            reader.IsDBNull(1) ? 0 : reader.GetInt32(1),
-            reader.IsDBNull(2) ? Array.Empty<int>() : reader.GetFieldValue<int[]>(2),
-            reader.IsDBNull(3) ? null : reader.GetString(3),
-            reader.IsDBNull(4) ? null : reader.GetString(4),
-            reader.IsDBNull(5) ? 0 : reader.GetInt32(5),
-            reader.IsDBNull(6) ? Array.Empty<int>() : reader.GetFieldValue<int[]>(6));
+            capturedAt = time;
+            var blocked = reader.GetInt32(1);
+            int? blocking = reader.IsDBNull(2) ? null : reader.GetInt32(2);
+            edges.Add(withNames
+                ? new PgBlockingCycleFinder.Edge(
+                    blocked, blocking,
+                    reader.IsDBNull(3) ? null : reader.GetString(3), reader.GetInt64(5),
+                    reader.IsDBNull(4) ? null : reader.GetString(4), reader.GetInt64(6))
+                : new PgBlockingCycleFinder.Edge(blocked, blocking));
+        }
+
+        if (edges.Count > 0)
+        {
+            yield return (capturedAt, edges);
+        }
     }
 
     /// <summary>

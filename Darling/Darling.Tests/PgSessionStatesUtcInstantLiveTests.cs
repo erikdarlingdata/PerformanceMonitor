@@ -47,13 +47,12 @@ public sealed class PgSessionStatesUtcInstantLiveTests
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
             var at = DateTime.UtcNow.AddMinutes(-10);
-            var collectionId = CollectionIdGenerator.Next();
             const string insert =
                 "INSERT INTO pg_session_states (collection_id, collection_time, server_id, server_name, backend_id, pid, state, xact_duration_ms, state_duration_ms, query_duration_ms, backend_duration_ms, horizon_age, is_idle_in_transaction, is_horizon_holder, state_is_redacted, total_sessions, active_sessions, idle_in_transaction_sessions, reportable_sessions) "
                 + "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 5, TRUE, TRUE, FALSE, 10, 2, 4, 4)";
 
             /* Backend 1: a measured session. Backend 2: an autovacuum worker in 'starting', every duration NULL. */
-            await DarlingMcpTestData.ExecAsync(connection, ct, insert, collectionId, DarlingMcpTestData.Naive(at), ServerId, ServerName,
+            await DarlingMcpTestData.ExecAsync(connection, ct, insert, CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName,
                 1L, 101, "idle in transaction", 60000L, 60000L, 1000L, 120000L);
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
             var sessions = JsonDocument.Parse(await DarlingMcpPgSessionStatesTools.GetPgSessionStates(postgres, ServerName, 24, 25, null, false, cancellationToken: ct))

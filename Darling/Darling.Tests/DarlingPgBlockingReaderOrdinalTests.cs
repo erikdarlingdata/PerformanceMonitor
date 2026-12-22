@@ -130,52 +130,6 @@ public sealed class DarlingPgBlockingReaderOrdinalTests
         Assert.Empty(row.Databases);
     }
 
-    [Fact]
-    public void MapCycleRow_LandsEveryColumnInItsOwnField()
-    {
-        var reader = new StubReader(new object[]
-        {
-            new DateTime(2026, 8, 13, 9, 16, 0, DateTimeKind.Unspecified), // 0 captured_at
-            3,                                                             // 1 participant_count
-            new[] { 900, 901, 902 },                                       // 2 pids
-            "cycle-db",                                                    // 3 database_name
-            "cycle-app",                                                   // 4 application_name
-            2,                                                             // 5 blocked_behind_count
-            new[] { 910, 911 },                                            // 6 blocked_behind_pids
-        });
-
-        var row = DarlingPgBlockingReader.MapCycleRow(reader);
-
-        Assert.Equal(new DateTime(2026, 8, 13, 9, 16, 0, DateTimeKind.Unspecified), row.CapturedAt);
-
-        /* participant_count and blocked_behind_count are both int and both counts — the pair most likely to
-           be transposed, so they differ here (3 vs 2), as do their pid arrays. */
-        Assert.Equal(3, row.ParticipantCount);
-        Assert.Equal(new[] { 900, 901, 902 }, row.Pids);
-        Assert.Equal(2, row.BlockedBehindCount);
-        Assert.Equal(new[] { 910, 911 }, row.BlockedBehindPids);
-
-        Assert.Equal("cycle-db", row.DatabaseName);
-        Assert.Equal("cycle-app", row.ApplicationName);
-    }
-
-    /// <summary>A cycle with nothing queued behind it reports 0 and an empty array, never null.</summary>
-    [Fact]
-    public void MapCycleRow_ABareCycleReportsZeroBehind()
-    {
-        var reader = new StubReader(new object[]
-        {
-            new DateTime(2026, 8, 13, 9, 16, 0, DateTimeKind.Unspecified),
-            2, new[] { 200, 201 }, DBNull.Value, DBNull.Value, 0, Array.Empty<int>(),
-        });
-
-        var row = DarlingPgBlockingReader.MapCycleRow(reader);
-
-        Assert.Equal(0, row.BlockedBehindCount);
-        Assert.Empty(row.BlockedBehindPids);
-        Assert.Null(row.DatabaseName);
-    }
-
     /// <summary>
     /// The mapper arity must equal the projection's column count, so an appended column cannot be silently
     /// ignored. Counted from the SQL by paren depth (the same technique
@@ -183,17 +137,11 @@ public sealed class DarlingPgBlockingReaderOrdinalTests
     /// expressions make token counting lie), and compared against the record's constructor arity, which is
     /// what the mapper fills.
     /// </summary>
-    [Theory]
-    [InlineData(nameof(DarlingPgBlockingReader.PgBlockingChainsSql))]
-    [InlineData(nameof(DarlingPgBlockingReader.PgBlockingCyclesSql))]
-    public void MapperArity_MatchesTheProjectionColumnCount(string sqlName)
+    [Fact]
+    public void MapperArity_MatchesTheProjectionColumnCount()
     {
-        var sql = sqlName == nameof(DarlingPgBlockingReader.PgBlockingChainsSql)
-            ? DarlingPgBlockingReader.PgBlockingChainsSql
-            : DarlingPgBlockingReader.PgBlockingCyclesSql;
-        var recordType = sqlName == nameof(DarlingPgBlockingReader.PgBlockingChainsSql)
-            ? typeof(DarlingPgBlockingReader.PgBlockingChainRow)
-            : typeof(DarlingPgBlockingReader.PgBlockingCycleRow);
+        var sql = DarlingPgBlockingReader.PgBlockingChainsSql;
+        var recordType = typeof(DarlingPgBlockingReader.PgBlockingChainRow);
 
         /* Strip SQL block comments FIRST. The projection carries explanatory comment blocks whose PROSE
            contains commas at paren depth 0, and counting those as column separators over-reported the chains
