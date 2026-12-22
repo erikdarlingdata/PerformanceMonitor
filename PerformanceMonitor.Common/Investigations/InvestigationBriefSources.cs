@@ -23,8 +23,8 @@ public sealed record InvestigationBriefRequest(
     InvestigationBriefForceCheck? ForceCheck = null);
 
 /// <summary>
-/// The plan force a check request is about (#5632): set only on a request Darling opened to check an agent's plan force,
-/// null on every other request (and always on Lite, which never forces a plan).
+/// The plan force a check request is about (#5632): set only on a Darling check of an agent's plan force, else null
+/// (always on Lite, which never forces a plan).
 /// </summary>
 /// <param name="CalledId">The journal id of the force's <c>action_called</c> row.</param>
 /// <param name="CheckNo">This check's number, 1 to <see cref="Of"/>.</param>
@@ -109,15 +109,13 @@ public sealed record InvestigationProfileText(string Scope, string Text);
 public sealed record InvestigationPriorLink(Guid RequestId, DateTime RecordedAtUtc, string Kind, string Url, string? Key);
 
 /// <summary>
-/// #6000: how often one linked metric fired at this time of day. Counts the metric's alert history rows within
-/// <see cref="WindowMinutes"/> minutes either side of <paramref name="AroundUtc"/>'s clock time, on any of the
-/// <see cref="Days"/> days before the first alert, except the <see cref="WindowMinutes"/> minutes right before it (the
-/// incident's own rise). <paramref name="Fired"/> and <paramref name="Muted"/> are kept apart (a muted fire reached no one),
-/// and so are their dates: <paramref name="FiredDates"/> hold the UTC dates with an unmuted fire, <paramref name="MutedDates"/>
-/// those with a muted one (a date can be in both), each newest first. <paramref name="AroundUtc"/> is the request's first
-/// alert, shared by every linked metric. Zero is a real answer, it does not leave the metric out.
-/// <paramref name="DaysAgo"/> (#6261) are the whole days back (1 = 24 hours before the first alert) on which the metric
-/// fired inside the window, muted or not, by <see cref="InvestigationAlertStreak.DaysAgo"/>'s rule.
+/// #6000: how often one metric fired at this time of day: alert history rows within <see cref="WindowMinutes"/> minutes either
+/// side of <paramref name="AroundUtc"/>'s clock time, on the <see cref="Days"/> days before the first alert, except the
+/// <see cref="WindowMinutes"/> minutes right before it (the incident's own rise). <paramref name="AroundUtc"/> is the
+/// request's first alert, shared by all linked metrics. <paramref name="Fired"/> and <paramref name="Muted"/> are apart (a muted
+/// fire reached no one), as are <paramref name="FiredDates"/> and <paramref name="MutedDates"/> (UTC, newest first, a date can
+/// be in both). Zero is a real answer and keeps the metric. <paramref name="DaysAgo"/> (#6261) holds the whole days back
+/// (1 = 24 hours before the first alert) with a fire in the window, muted or not (<see cref="InvestigationAlertStreak.DaysAgo"/>'s rule).
 /// </summary>
 public sealed record InvestigationAlertRecurrence(
     string MetricName, DateTime AroundUtc, int Fired, int Muted, IReadOnlyList<DateOnly> FiredDates, IReadOnlyList<DateOnly> MutedDates,
@@ -171,12 +169,12 @@ public sealed record InvestigationAlertRecurrence(
 }
 
 /// <summary>
-/// Everything the composer reads for one brief, already in priority order inside each list: the first alert then the
-/// newest, the request's own finding then the rest by the collapse order, everything else newest first.
-/// <see cref="PriorLinks"/> and <see cref="RequestUrl"/> (#5914) are Darling's: a Lite brief carries neither key.
+/// Everything the composer reads for one brief, each list in priority order: the first alert then the newest, the request's
+/// own finding then the collapse order, the rest newest first. <see cref="PriorLinks"/> and <see cref="RequestUrl"/> (#5914)
+/// are Darling's: a Lite brief carries neither.
 /// </summary>
-/// <para>#6554: <see cref="QueryStoreNotCollected"/> is the one-line reason this server's Query Store reads will be empty (a readable
-/// secondary with <c>query_store_replica</c> off). Set only on a Change Watch request. Null on every other request.</para>
+/// <para>#6554: <see cref="QueryStoreNotCollected"/> is why this server's Query Store reads are empty (a readable secondary
+/// with <c>query_store_replica</c> off). Set only on a Change Watch request.</para>
 public sealed record InvestigationBriefSources(
     InvestigationBriefRequest Request,
     IReadOnlyList<InvestigationBriefAlert> Alerts,

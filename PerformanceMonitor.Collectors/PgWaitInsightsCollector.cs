@@ -14,18 +14,14 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Aurora PostgreSQL waits by statement from AWS Performance Insights (#12055). Performance Insights samples active
-/// sessions every second, so it sees the short statements that the 30 second <c>pg_stat_activity</c> sampler
-/// (<see cref="PgWaitSamplingCollector"/>) misses.
-///
-/// <para>There is no SQL. The source is <c>DescribeDimensionKeys</c> for <c>db.load.avg</c> grouped by
-/// <c>db.sql_tokenized</c> and partitioned by <c>db.wait_event</c> (<c>GetResourceMetrics</c> groups by one dimension only,
-/// so the grant <c>pi:DescribeDimensionKeys</c> is needed). The worker dispatches straight to
-/// <c>DarlingCollectorRunner.IngestPgWaitInsightsAsync</c>, so <see cref="BuildQuery"/> and <see cref="ReadAsync"/> never
-/// run. They exist for the interface and so <see cref="PgSchemaGenerator"/> emits the table.</para>
-///
-/// <para><c>sql_id</c> is <c>db.sql_tokenized.id</c>, not the <c>query_id</c> of <c>pg_stat_statements</c>, and no mapping
-/// is documented, so a reader never joins them. Applies to Aurora and plain RDS (#12289).</para>
+/// Aurora PostgreSQL and plain RDS (#12289) waits by statement from AWS Performance Insights (#12055), which samples every
+/// second and so sees short statements the <c>pg_stat_activity</c> sampler (<see cref="PgWaitSamplingCollector"/>) misses.
+/// <para>No SQL: the source is <c>DescribeDimensionKeys</c> (grant <c>pi:DescribeDimensionKeys</c>) for <c>db.load.avg</c> grouped
+/// by <c>db.sql_tokenized</c>, partitioned by <c>db.wait_event</c>, since <c>GetResourceMetrics</c> groups by one dimension only.
+/// The worker dispatches to <c>DarlingCollectorRunner.IngestPgWaitInsightsAsync</c>, so <see cref="BuildQuery"/> and
+/// <see cref="ReadAsync"/> never run. They exist for the interface and so <see cref="PgSchemaGenerator"/> emits the table.</para>
+/// <para><c>sql_id</c> is not <c>pg_stat_statements</c>'s <c>query_id</c> and no mapping is documented, so a reader never joins
+/// them.</para>
 /// </summary>
 public sealed class PgWaitInsightsCollector : PostgresCollectorDefinitionBase<PgWaitInsightsCollector.Row>
 {

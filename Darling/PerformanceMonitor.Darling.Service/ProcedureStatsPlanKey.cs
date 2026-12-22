@@ -65,12 +65,11 @@ internal static class ProcedureStatsPlanFetchModes
     }
 
     /// <summary>
-    /// The mode a run was stamped with, read back from its <see cref="CollectorContext"/>. The stamp is the single
-    /// resolution of the knob and the capture setting, and the store reloads the capture setting live between stamp and
-    /// apply, so the reader close and reuse pass read it here.
+    /// The mode a run was stamped with, read back from its <see cref="CollectorContext"/>: the stamp is the one resolution of the
+    /// knob and the capture setting, and the store reloads the capture setting live between stamp and apply.
     /// <list type="bullet">
-    /// <item>On: the main query left the plan out (<c>DeferPlanXmlFetch</c>), or it carries identity columns with no plan
-    /// capture at all (a gated cycle).</item>
+    /// <item>On: the main query left the plan out (<c>DeferPlanXmlFetch</c>), or has identity columns and no plan capture (a gated
+    /// cycle).</item>
     /// <item>Shadow: identity columns beside an inline plan.</item>
     /// </list>
     /// </summary>
@@ -88,16 +87,10 @@ internal static class ProcedureStatsPlanFetchModes
 }
 
 /// <summary>
-/// The identity of one <c>procedure_stats</c> module plan (#5158), the key of its <see cref="PlanDigestCache{TKey}"/>:
-/// the server, the database, the <c>plan_handle</c> bytes, the plan's <c>cached_time</c>, and a fingerprint of its
-/// statements from <c>sys.dm_exec_query_stats</c> (how many, the latest <c>creation_time</c>, the sum of
-/// <c>plan_generation_num</c>).
-///
-/// <para>A module plan changes in place when one statement recompiles: the handle and <c>cached_time</c> stay while the
-/// plan text changes. A recompile moves <c>creation_time</c> and <c>plan_generation_num</c>, and a first compile moves
-/// the count. Without the fingerprint the key would send the old plan's digest for a changed plan.</para>
-///
-/// <para>The handle compares by value, as in <see cref="QueryStatsPlanKey"/>.</para>
+/// The identity of one <c>procedure_stats</c> module plan (#5158), the key of its <see cref="PlanDigestCache{TKey}"/>: the
+/// server, database, <c>plan_handle</c> bytes, <c>cached_time</c> and a statement fingerprint from <c>sys.dm_exec_query_stats</c>.
+/// <para>A statement recompile changes the plan text in place while the handle and <c>cached_time</c> stay, so without the
+/// fingerprint the key would send the old plan's digest. The handle compares by value, as in <see cref="QueryStatsPlanKey"/>.</para>
 /// </summary>
 internal readonly record struct ProcedureStatsPlanKey(
     int ServerId,
