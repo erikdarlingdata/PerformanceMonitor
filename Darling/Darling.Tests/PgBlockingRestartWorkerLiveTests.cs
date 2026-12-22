@@ -207,8 +207,8 @@ public sealed class PgBlockingRestartWorkerLiveTests
             Assert.Equal(3, await state.LoadEdgeTriggerWatermarkAsync(Key, Metric));
 
             /* The seed is done and the gate still works: a fourth root is a rise past the saved 3, so it is the pass that
-               moves the watermark to 4. */
-            await PlantRootsAsync(plant, 2, 1, 3, ct);
+               moves the watermark to 4. Its wait is shorter, so it started after the ones the first page covered. */
+            await PlantRootsAsync(plant, 2, 1, 3, ct, waitMs: 30_000);
             await secondPass();
             Assert.Equal(4, await state.LoadEdgeTriggerWatermarkAsync(Key, Metric));
 

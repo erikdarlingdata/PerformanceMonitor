@@ -725,9 +725,9 @@ public sealed class AlertEngineTests
     };
 
     /// <summary>A wait that started a minute after <see cref="BlockingRow"/>'s, so no page for that one covers it (#12630).</summary>
-    private static BlockedProcessAlertRow LaterBlockingRow(int blockedSpid)
+    private static BlockedProcessAlertRow LaterBlockingRow(int blockedSpid, string source = BlockedProcessAlertRow.XeReportSource)
     {
-        var row = BlockingRow(blockedSpid);
+        var row = BlockingRow(blockedSpid, source);
         row.EventTime = row.EventTime!.Value.AddMinutes(1);
         return row;
     }
@@ -1954,8 +1954,8 @@ public sealed class AlertEngineTests
         /* No XE rows at all → the DMV fallback count (2). */
         h.Deliverer.Outcomes.Clear();
         h.Adapter.Blocking.Clear();
-        h.Adapter.Blocking.Add(BlockingRow(55, source: BlockedProcessAlertRow.DmvSnapshotSource));
-        h.Adapter.Blocking.Add(BlockingRow(77, source: BlockedProcessAlertRow.DmvSnapshotSource));
+        h.Adapter.Blocking.Add(LaterBlockingRow(55, BlockedProcessAlertRow.DmvSnapshotSource));
+        h.Adapter.Blocking.Add(LaterBlockingRow(77, BlockedProcessAlertRow.DmvSnapshotSource));
         await h.Build().EvaluateServerAsync(Harness.Snapshot());
         Assert.Equal("2", Assert.Single(h.Deliverer.Outcomes).CurrentValue);
     }
