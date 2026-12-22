@@ -52,6 +52,24 @@ CREATE TABLE IF NOT EXISTS collect.capacity_forecast
         int ServerId, string Resource, string? Name, string Reason, string Sentence, DateTime? DateUtc,
         double? DaysLeft, double? Used, double? Limit, double? GrowthPerDay, DateTime ComputedAtUtc);
 
+    /// <summary>A server's soonest stored date, for its fleet card. <c>Days</c> counts from the day of the read, never below 0.</summary>
+    public sealed record Soon(string Resource, string? Name, DateTime DateUtc, int Days);
+
+    /// <summary>Each server's soonest row that has a date. A row with no date is not one, whatever its days left.</summary>
+    public static IReadOnlyDictionary<int, Soon> SoonestByServer(IReadOnlyList<Row> rows, DateTime nowUtc)
+    {
+        var soonest = new Dictionary<int, Soon>();
+        foreach (var row in rows)
+        {
+            if (row.DateUtc is { } date && (!soonest.TryGetValue(row.ServerId, out var held) || date < held.DateUtc))
+            {
+                soonest[row.ServerId] = new Soon(row.Resource, row.Name, date, Math.Max(0, (date.Date - nowUtc.Date).Days));
+            }
+        }
+
+        return soonest;
+    }
+
     private const string Columns = "server_id, resource, name, reason, sentence, date_utc, days_left, used, limit_value, growth_per_day, computed_at";
 
     private const string ReadSql = "SELECT " + Columns + " FROM collect.capacity_forecast "

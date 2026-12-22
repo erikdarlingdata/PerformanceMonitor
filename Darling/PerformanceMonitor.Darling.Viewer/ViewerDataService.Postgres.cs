@@ -16,6 +16,7 @@ using Npgsql;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -758,6 +759,10 @@ LIMIT 1";
     public Task<List<DarlingPgPredicateStatsReader.PgPredicateStatRow>> GetPgPredicateStatsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
         DarlingPgPredicateStatsReader.GetPgPredicateStatsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+
+    /// <summary>The capacity forecast as of the window's end (#12770), computed from the stored series as <c>get_pg_capacity_forecast</c> does.</summary>
+    public async Task<PgCapacityForecastResult> GetPgCapacityForecastAsync(int serverId, DateTime asOfUtc, CancellationToken cancellationToken = default) =>
+        PgCapacityForecast.Build(await DarlingPgCapacityForecastReader.ReadAsync(_dataSource, serverId, asOfUtc, cancellationToken), asOfUtc);
 
     /// <summary>
     /// How close each sequence and its key column are to the end of their range (#12052): the newest row per sequence in the window

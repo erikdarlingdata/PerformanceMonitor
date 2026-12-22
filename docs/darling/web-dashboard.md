@@ -154,6 +154,8 @@ Vacuum is one tab, not three. An old xmin horizon starves vacuum. Starved vacuum
 
 Storage is a separate tab from Vacuum. Table bloat is what the vacuum lag costs. A bloat panel in the middle of the three-panel causal sequence breaks the sequence. So the bloat panel sits beside index usage. Both panels answer one question: where the space went and whether it is earning its keep.
 
+The Activity tab of a PostgreSQL server has a Capacity Forecast panel and a Database Growth panel. They show when disk, transaction IDs, MultiXacts, sequences and connections run out, and how fast each database grows. The fleet card of that server shows the soonest date as a Capacity tile. The Viewer shows the same two grids and the same tile.
+
 ### What is on the web and what is not
 
 Most of what the viewer shows is also on the web. What is missing falls into the groups below.

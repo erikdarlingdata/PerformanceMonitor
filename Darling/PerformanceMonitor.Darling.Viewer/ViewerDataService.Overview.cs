@@ -221,6 +221,21 @@ LIMIT 1";
         return rows.TryGetValue(serverId, out var row) ? row : null;
     }
 
+    /// <summary>One server's soonest stored capacity date for its Overview card (#12770). Null with none, and when the read fails, so the card stays whole.</summary>
+    public async Task<PgCapacityForecastStore.Soon?> GetPgCapacityCardAsync(int serverId, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var rows = await PgCapacityForecastStore.ReadAsync(_dataSource, serverId, nowUtc, ViewerReadScope.Effective(cancellationToken));
+            return PgCapacityForecastStore.SoonestByServer(rows, nowUtc).GetValueOrDefault(serverId);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Error("App", "The capacity forecast could not be read", ex);
+            return null;
+        }
+    }
+
     /// <summary>
     /// One server's database states for its Overview card (#7647), through <see cref="DarlingDatabaseStateDeviations.ReadAsync"/>, the Database State alert's own statement
     /// the service's fleet card reads too. <see cref="DatabaseStateRead.Collected"/> false is "not collected" (no snapshot that fresh), which is neither healthy nor zero.
@@ -543,6 +558,7 @@ LIMIT 1";
         var databaseStates = await GetDatabaseStatesAsync(serverId, nowUtc, cancellationToken);
         var agReplicaProblems = await GetAgReplicaProblemsAsync(serverId, nowUtc, cancellationToken);
         var pgInstance = await GetPgInstanceAsync(serverId, nowUtc, cancellationToken);
+        var pgCapacity = await GetPgCapacityCardAsync(serverId, nowUtc, cancellationToken);
         /* #8645: the card reads on its own server's clock, never the active server tab's (every card took that one clock). */
         var cardClock = ViewerTimeHelper.ClockForServerOrMachine(await _alertClocks.GetAsync(cancellationToken), serverId, TimeZoneInfo.Local, nowUtc);
         return new ServerSummaryItem
@@ -552,6 +568,7 @@ LIMIT 1";
             DatabaseStates = databaseStates,
             AgReplicaProblems = agReplicaProblems,
             PgInstance = pgInstance,
+            PgCapacity = pgCapacity,
             DisplayName = displayName,
             ServerId = serverId,
             CpuPercent = cpuPercent,
@@ -708,6 +725,15 @@ public sealed class ServerSummaryItem
 
     /// <summary>#12094, #12095: a PostgreSQL target's backend count, max_connections, uptime and pending restarts. Null before it is read, and with nothing collected. Read only for a PostgreSQL target's card.</summary>
     public DarlingPgInstanceReader.Row? PgInstance { get; set; }
+
+    /// <summary>A PostgreSQL target's soonest capacity date (#12770). Not a band: nothing reads it for the card's band or ranking.</summary>
+    public PgCapacityForecastStore.Soon? PgCapacity { get; set; }
+
+    public bool HasPgCapacity => IsPostgres && !IsOffline && PgCapacity is not null;
+
+    public string PgCapacityDisplay => PgCapacity is null ? "" : PgCapacityWords.Value(PgCapacity);
+
+    public string PgCapacityDetail => PgCapacity is null ? "" : PgCapacityWords.Detail(PgCapacity);
 
     /// <summary>#10161: the replicas under this server, as an availability group primary, that the AG health read grades Warning or worse. Null when there are none. It bands the card at least
     /// Warning, never Critical, as the service's fleet card does.</summary>

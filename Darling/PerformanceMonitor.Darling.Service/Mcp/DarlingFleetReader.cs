@@ -590,7 +590,7 @@ AND   s.server_id <> 0";
            else depends on another read. The tag filtering by visibleTagIds is in-memory and stays after the groups. */
         var ((cpu, pgCpu, memory, memoryPressure, threads, blocking, deadlocks, pgDeadlocks, pgBlocking),
             (lastCollection, collectionHealth, tags, agentAlertGaps, databaseProtection, tagForest, deadlockTiers, blockingTiers),
-            (identityCapacity, databaseStates, agReplicaProblems, collectionState, pgInstance)) = await RunGroupsAsync(
+            (identityCapacity, databaseStates, agReplicaProblems, collectionState, pgInstance, pgCapacity)) = await RunGroupsAsync(
             async groupToken =>
             {
                 var cpuRead = await Stepped("fleet:cpu", () => ReadCpuAsync(postgres, now, groupToken));
@@ -653,7 +653,8 @@ AND   s.server_id <> 0";
                 /* #12094, #12095: the PostgreSQL targets' backend count, uptime and pending restarts, one read for the fleet. */
                 var pgInstanceRead = await Stepped("fleet:pg_instance", () => DarlingPgInstanceReader.ReadAsync(
                     postgres, servers.Where(s => ClassifyEngineKind(s.EngineKind).IsPostgres).Select(s => s.ServerId).ToArray(), now, McpCommandDeadlines.ReadSeconds, groupToken));
-                return (identityCapacityRead, databaseStatesRead, agReplicaProblemsRead, collectionStateRead, pgInstanceRead);
+                var pgCapacityRead = await Stepped("fleet:pg_capacity", () => ReadPgCapacityAsync(postgres, now, groupToken, logger));
+                return (identityCapacityRead, databaseStatesRead, agReplicaProblemsRead, collectionStateRead, pgInstanceRead, pgCapacityRead);
             },
             cancellationToken);
         var (failingCollectors, collectionHealthAgeSeconds) = collectionHealth;
@@ -712,11 +713,12 @@ AND   s.server_id <> 0";
             databaseStates.TryGetValue(server.ServerId, out var serverDatabaseStates);
             agReplicaProblems.TryGetValue(server.ServerId, out var serverAgReplicaProblems);
             DarlingPgInstanceReader.Row? serverPgInstance = pgInstance.TryGetValue(server.ServerId, out var pgi) ? pgi : null;
+            pgCapacity.TryGetValue(server.ServerId, out var serverPgCapacity);
 
             cards.Add(BuildCard(
                 server, c, pg, m, mp, t, b, deadlock, pgDeadlock, collected.LastCollection, collectors, serverTags, now,
                 windowEndUtc - windowStartUtc, deadlockTiers, collected.RegisteredAt, collected.OlderCollection, serverAgentAlertGaps, serverDatabaseProtection, serverIdentityCapacity, blockingTiers, serverPgBlocking, serverDatabaseStates,
-                attempted: collected.Attempted, agReplicaProblems: serverAgReplicaProblems, pgInstance: serverPgInstance));
+                attempted: collected.Attempted, agReplicaProblems: serverAgReplicaProblems, pgInstance: serverPgInstance, pgCapacity: serverPgCapacity));
         }
 
         return BuildRollup(cards, now, windowStartUtc, windowEndUtc, worstCount, tagForest, collectionHealthAgeSeconds,
@@ -812,6 +814,21 @@ LEFT JOIN LATERAL
 WHERE s.is_enabled
 AND   {SqlServerCollectedTargetSql}
 AND   c.column_name IS NOT NULL";
+
+    /// <summary>Each server's soonest stored capacity date (#12770). A failed read is logged and leaves every card without one.</summary>
+    internal static async Task<IReadOnlyDictionary<int, PgCapacityForecastStore.Soon>> ReadPgCapacityAsync(
+        NpgsqlDataSource postgres, DateTime nowUtc, CancellationToken cancellationToken, ILogger? logger = null)
+    {
+        try
+        {
+            return PgCapacityForecastStore.SoonestByServer(await PgCapacityForecastStore.ReadFleetAsync(postgres, nowUtc, cancellationToken), nowUtc);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(ex, "Fleet overview: the capacity forecast could not be read; the cards carry none");
+            return new Dictionary<int, PgCapacityForecastStore.Soon>();
+        }
+    }
 
     /// <summary>The worst band and the count of columns at warning or critical per server, for the servers that have any (#6875). The band is
     /// <see cref="IdentityColumnFact.Graded"/>: the worse of the percent grade and the days-left grade (#8818). A column an Identity Capacity exclusion
@@ -950,7 +967,8 @@ AND   c.column_name IS NOT NULL";
         FleetDatabaseStates? databaseStates = null,
         bool attempted = false,
         FleetAgReplicaProblems? agReplicaProblems = null,
-        DarlingPgInstanceReader.Row? pgInstance = null)
+        DarlingPgInstanceReader.Row? pgInstance = null,
+        PgCapacityForecastStore.Soon? pgCapacity = null)
     {
 
         /* #7028: the band and the card read ONE count, the blocking waits (#5644) of the source the alerts would
@@ -1209,6 +1227,10 @@ AND   c.column_name IS NOT NULL";
                 ? pending.PendingRestartSettings
                 : null,
             PgPendingRestartAdvisory = isPostgres ? DarlingPgInstanceReader.PendingRestartAdvisory(pgInstance?.PendingRestartCount, pgInstance?.PendingRestartSettings) : null,
+            /* #12770: the soonest stored capacity date. The Band below is not read from it. */
+            PgCapacity = isPostgres && pgCapacity is { } soon
+                ? new FleetPgCapacity(soon.Resource, soon.Name, soon.DateUtc.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), soon.Days)
+                : null,
             /* #6874: set only when the Agent alert setup has a gap. The Band below is not read from it. */
             AgentAlertGaps = agentAlertGaps is { Count: > 0 } ? agentAlertGaps : null,
             /* #6873: set only when something is overdue. The Band below is not read from it. */
@@ -2969,6 +2991,9 @@ public sealed class FleetServerCard
     /// <summary>PostgreSQL only: one line for the card when settings wait for a restart, null otherwise.</summary>
     [JsonPropertyName("pg_pending_restart_advisory")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? PgPendingRestartAdvisory { get; init; }
 
+    /// <summary>PostgreSQL only: the soonest date in the daily capacity forecast (#12770). Null with no dated row from the last 3 days.</summary>
+    [JsonPropertyName("pg_capacity")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public FleetPgCapacity? PgCapacity { get; init; }
+
     [JsonPropertyName("healthy_collector_count")] public int HealthyCollectorCount { get; init; }
 
     /// <summary>#6828: collectors banded WARNING, so a footer or header that shows only healthy and failing does not leave them out or count them
@@ -3110,6 +3135,13 @@ public sealed record FleetDatabaseStates(
     /// <summary>The Needs attention clause (see <see cref="DarlingDatabaseStateDeviations.Reason"/>).</summary>
     [JsonIgnore] public string Reason => DarlingDatabaseStateDeviations.Reason(Deviations);
 }
+
+/// <summary>A PostgreSQL card's soonest capacity date (#12770). <c>resource</c> is disk, transaction_ids, multixacts, sequences or connections.</summary>
+public sealed record FleetPgCapacity(
+    [property: JsonPropertyName("resource")] string Resource,
+    [property: JsonPropertyName("name")] string? Name,
+    [property: JsonPropertyName("date")] string Date,
+    [property: JsonPropertyName("days")] int Days);
 
 /// <summary>The identity columns at a bar on one server, as the fleet card carries them (#6875).</summary>
 public sealed record FleetIdentityCapacity(

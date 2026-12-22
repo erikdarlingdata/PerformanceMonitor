@@ -430,7 +430,7 @@ ORDER BY jh.server_id, lower(jh.job_name), jh.run_datetime DESC, jh.instance_id 
 
     /// <summary>
     /// The stored capacity forecast per server (#12770). Rows are read as of a day after the period's end, because the pass for a closed
-    /// day runs just after it, so a report on an older day finds none.
+    /// day runs just after it. The store keeps only the newest forecast, so the day before the latest report can show it too, and older days show none.
     /// </summary>
     internal async Task<Dictionary<int, IReadOnlyList<DailyHealthCapacityItem>>> ReadCapacityAsync(
         IReadOnlyList<int> postgresServerIds, DateTime end, DateOnly reportDay, CancellationToken ct)
