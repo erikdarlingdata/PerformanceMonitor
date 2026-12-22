@@ -1976,7 +1976,7 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
 
     /// <summary>
     /// The supply rule (#3653), pure and shared by <c>PgBaselineProvider</c> (per metric, against one server's reach) and
-    /// <see cref="RollupCoverage.HourlyRelationFor"/> (against store floors). Read the successor when the legacy is absent, or when the
+    /// <see cref="RollupCoverage.HourlyRelationNameFor"/> (against store floors). Read the successor when the legacy is absent, or when the
     /// successor reaches at least as far back as the legacy does. <paramref name="windowStart"/> bounds "as far back".
     /// <para>Compared against the legacy's own reach, not the window alone: a relation that began three days ago has three days in both
     /// supplies, and "successor covers the window" would send that read to the contaminated legacy for no gain. The test is

@@ -69,6 +69,8 @@ PagerDuty alerts include the metric name, server, current value, threshold, and 
 
 The setting **Auto-resolve the incident when the alert's condition clears** is off by default. When it is on, a recovery sends a resolve event, which closes the incident that the outage alert opened. A recovery is a server coming back or an Availability Group replica reconnecting. When it is off, the recovery is sent as an info-level alert and the incident stays open. Both Lite and the Darling viewer have this setting.
 
+Every server of an Availability Group shares one incident per replica. When the servers route to different PagerDuty routing keys, the reconnect is resolved at the key of the server that saw it and at every other routing key of the enabled routes. The other keys receive only the resolve action and the incident key. A replica that reconnects while Lite or the Darling service is stopped is reported as reconnected at the next start, when the alert history of the last 30 days holds a disconnect alert for it with no reconnect after it.
+
 ### Notification Routes (Lite)
 
 A notification route sends some alerts to their own destinations. By default every alert goes to the app-wide Teams, Slack, generic webhook, PagerDuty and email settings. A route lets one server, or one group of servers, use different ones.

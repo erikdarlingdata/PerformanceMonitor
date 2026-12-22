@@ -27,8 +27,8 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed class DarlingDeltaCalculator : CollectorDeltaCalculator
 {
     // The seed queries are verbatim from Lite's DeltaCalculator, in the PG-shared dialect (row-value latest-row form, DISTINCT ON
-    // for latest-row-per-key, a reused $1) that runs on either engine. Pinned by DarlingDeltaSeederTests and LiteDeltaSeederTests,
-    // and DeltaFamilySeedingCensusTests proves every family has a seeder on each host.
+    // for latest-row-per-key, a reused $1) that runs on either engine. Pinned by DarlingDeltaSeederTests and LiteDeltaSeederTests.
+    // Every delta family a host monitors needs a seed here, or a restart stores one interval of quiet for it (#3540).
     //
     // $1 is CollectorDeltaCalculator.SeedCutoff(), bound on both the outer read and the inner MAX(). Either left unbounded scans
     // every chunk of the hypertable: that was #1772, where the unbounded form could not finish inside the 30-second command timeout

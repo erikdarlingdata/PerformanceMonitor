@@ -123,7 +123,9 @@ public sealed partial class DarlingMcpServerAdminTools
         "the server; same login; empty = off; not used on Azure SQL Database); capture_plans (optional: true keeps this server's plan XML, " +
         "false collects its statistics without plan XML, null or absent follows the service-wide setting) and alert_delivery_mode_override " +
         "(optional: \"Summary\" or \"PerEvent\" for this server's deadlock and blocking alerts, null or absent inherits the global mode; the " +
-        "same values edit_server sets). Servers are processed " +
+        "same values edit_server sets); is_enabled (optional bool, default true; false stores the server without collecting it), excluded_databases " +
+        "(optional array of database names the collectors skip) and monthly_cost_usd (optional number, zero or more). An entry for a server that is " +
+        "already listed is skipped, so its stored values stay. Servers are processed " +
         "IN ORDER, one at a time. A case-variant or exact duplicate of an already-monitored server (or an earlier " +
         "entry in the same array) is skipped as status \"duplicate\". A server that fails to connect is recorded as " +
         "status \"connection_failed\" and does NOT stop the rest of the batch. If saving an entry fails, that entry " +
@@ -610,7 +612,7 @@ public sealed partial class DarlingMcpServerAdminTools
     /// connect, and <see cref="PlaintextPassword"/> is kept only until the post-probe seal, never stored or echoed.
     /// <see cref="Order"/> is the index in the input array, so results echo input order.</summary>
     internal sealed record ParsedServerEntry(
-        int Order, string DisplayName, string StorageKey, MonitoredServer ProbeConfig, string? PlaintextPassword);
+        int Order, string DisplayName, string StorageKey, MonitoredServer ProbeConfig, string? PlaintextPassword, bool IsEnabled = true);
 
     /// <summary>One per-server outcome (a <see cref="AddStatus"/> value) with a human-readable <see cref="Detail"/>;
     /// <see cref="Order"/> restores input order in the aggregate.</summary>
@@ -716,7 +718,7 @@ public sealed partial class DarlingMcpServerAdminTools
     internal const string RemoveUndoNote =
         "The undo re-adds the definition, but its password is a placeholder (the stored one cannot be read back) and the add probes the connection first, so replace the placeholder before running it. " +
         "A re-add does not bring back this server's tag assignments, query-tag assignments and rules, collector schedule overrides and run times, " +
-        "monthly cost, excluded databases, or an AWS external ID; the server comes back enabled. " +
+        "Extended Events session database list, plan forcing switch, stored server action and hypothetical index logins, or an AWS external ID. " +
         "Collected history and the connected-servers registry row were never deleted and reattach by the server id.";
 
     /// <summary>The removed definition without its password and AWS external ID, in the keys add_servers takes, so it is also the undo's one entry.</summary>
@@ -778,6 +780,18 @@ public sealed partial class DarlingMcpServerAdminTools
         if (row.AlertDeliveryModeOverride is not null)
         {
             entry["alert_delivery_mode_override"] = row.AlertDeliveryModeOverride;
+        }
+
+        /* #12595: the rest of what a re-add can store, so a disabled server does not come back collecting. */
+        entry["is_enabled"] = row.IsEnabled;
+        if (row.ExcludedDatabases is { Count: > 0 } excluded)
+        {
+            entry["excluded_databases"] = new JsonArray(excluded.Select(n => (JsonNode?)JsonValue.Create(n)).ToArray());
+        }
+
+        if (row.MonthlyCostUsd > 0)
+        {
+            entry["monthly_cost_usd"] = row.MonthlyCostUsd;
         }
 
         return entry;
@@ -1107,8 +1121,42 @@ ORDER BY d.host, d.database";
             return (null, Invalid(deliveryError));
         }
 
+        /* #12595: the three settings remove_server's undo carries back, by the rules Darling's other writers apply. Absent or null is a new row's
+           default. An entry for a listed server is skipped as a duplicate, so that row's stored values stay. */
+        var (isEnabled, enabledError) = ResolveBool(obj, "is_enabled", true);
+        if (enabledError != null)
+        {
+            return (null, Invalid(enabledError));
+        }
+
+        IReadOnlyList<string> excludedDatabases = [];
+        if (obj["excluded_databases"] is { } excludedNode)
+        {
+            if (excludedNode is not JsonArray names || names.Any(n => n is not JsonValue v || !v.TryGetValue<string>(out _)))
+            {
+                return (null, Invalid("excluded_databases must be an array of database names."));
+            }
+
+            var sent = names.Select(n => n!.GetValue<string>()).ToArray();
+            if (MonitoredServerExclusions.Refusal(sent) is { } excludedRefusal)
+            {
+                return (null, Invalid(excludedRefusal));
+            }
+
+            excludedDatabases = MonitoredServerExclusions.Prepare(sent);
+        }
+
+        var monthlyCost = 0m;
+        if (obj["monthly_cost_usd"] is { } costNode
+            && (costNode.GetValueKind() != JsonValueKind.Number || !TryEditDecimal(costNode, out monthlyCost) || monthlyCost < 0))
+        {
+            return (null, Invalid("monthly_cost_usd must be a number, zero or more."));
+        }
+
         var probeConfig = new MonitoredServer
         {
+            ExcludedDatabases = [.. excludedDatabases],
+            MonthlyCostUsd = monthlyCost,
             CapturePlans = capturePlans,
             AlertDeliveryModeOverride = deliveryOverride is null ? null : Enum.Parse<AlertNotificationMode>(deliveryOverride),
             QueryStoreReplica = queryStoreReplica,
@@ -1134,7 +1182,7 @@ ORDER BY d.host, d.database";
         /* #2218: the FULL identity, matching what the store derives — engine and port included, so a PostgreSQL
            entry does not collide with a SQL Server one on the same host. */
         var storageKey = ServerIdHelper.BuildStorageName(host, database, readOnlyIntent, engine, port);
-        return (new ParsedServerEntry(index, displayName, storageKey, probeConfig, plaintextPassword), null);
+        return (new ParsedServerEntry(index, displayName, storageKey, probeConfig, plaintextPassword, isEnabled), null);
     }
 
     /// <summary>
@@ -1276,7 +1324,7 @@ INSERT INTO config_monitored_servers (
     trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
     monthly_cost_usd, capture_plans, alert_delivery_mode_override, engine, port, is_enabled, created_at, modified_at,
     aws_role_arn, aws_external_id, query_store_replica, azure_resource_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $20, $21, $15, $16, TRUE, $14, $14, $17, $18, $19, $22)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $20, $21, $15, $16, $23, $14, $14, $17, $18, $19, $22)
 ON CONFLICT (server_id) DO NOTHING";
 
     /// <summary>
@@ -1414,8 +1462,8 @@ ON CONFLICT (server_id) DO NOTHING";
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = config.TrustServerCertificate });                            // $9
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = config.ReadOnlyIntent });                                     // $10
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = config.MultiSubnetFailover });                                // $11
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = Array.Empty<string>() }); // $12
-        command.Parameters.Add(new NpgsqlParameter<decimal> { TypedValue = 0m });                                                     // $13
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = config.ExcludedDatabases.ToArray() }); // $12
+        command.Parameters.Add(new NpgsqlParameter<decimal> { TypedValue = config.MonthlyCostUsd });                                  // $13
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now });                           // $14
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = config.Engine });                                           // $15
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = config.Port });                                                // $16
@@ -1425,6 +1473,7 @@ ON CONFLICT (server_id) DO NOTHING";
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = (object?)config.CapturePlans ?? DBNull.Value }); // $20 (#9635)
         AddNullableText(command, config.AlertDeliveryModeOverride?.ToString());                                                       // $21 (#9635)
         AddNullableText(command, AzureResourceSettings.Normalize(config.AzureResourceId));                                            // $22 (#12299)
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = entry.IsEnabled });                                           // $23 (#12595)
         var written = await command.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return written;

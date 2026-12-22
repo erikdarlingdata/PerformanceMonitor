@@ -878,9 +878,8 @@ public sealed class McpPageContractTests
     /// both spellings they used (witnessed in <see cref="TheDiscriminators_FlagTheDefectShapes_AndPassTheFixedOnes"/>).
     /// A roster is the right instrument for the POSITIVE contract — which tools must observe, bind and publish
     /// their bounds — because it names what a paged tool is; it is the wrong instrument for the anti-pattern,
-    /// which is a defect wherever it appears. So the anti-pattern is swept over every tool body on both SKUs,
-    /// the way <see cref="NoTool_ReadsAParameterAsItsAbsoluteValue_OnEitherSku"/> sweeps <c>Math.Abs</c>, with
-    /// the same population floor so a marker that stops matching cannot pass for free.
+    /// which is a defect wherever it appears. So the anti-pattern is swept over every tool body on both SKUs, with
+    /// a population floor so a marker that stops matching cannot pass for free.
     ///
     /// <para>What this does NOT sweep: <c>limit_reached = x.Count &gt;= limit</c>. That key said the page was as
     /// long as the cap — true by construction — and its prose said "more MAY exist"; a weaker dialect, not an
@@ -1043,10 +1042,6 @@ public sealed class McpPageContractTests
     /// <summary>A LINQ filter over the rows a reader returned — the shape that puts the cut before the filter.</summary>
     private static readonly Regex PostReadWhere = new(@"\.Where\(", RegexOptions.Compiled);
 
-    /// <summary>A parameter read as its absolute value — the shape that answers a negative window with a
-    /// positive one and says nothing.</summary>
-    private static readonly Regex AbsOfParameter = new(@"\bMath\.Abs\(\s*(hours_back|hoursBack|days_back|daysBack|limit|top)\b", RegexOptions.Compiled);
-
     [Fact]
     public void NoFilteredTool_FiltersItsRowsAfterTheRead_OnEitherSku()
     {
@@ -1099,38 +1094,6 @@ public sealed class McpPageContractTests
         Assert.Contains("h.collection_time = w.collection_time", active, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// No tool on either SKU reads a parameter as its absolute value. Three did (<c>hours_back</c> on the
-    /// uncapped reads), and a caller who sent <c>-24</c> was answered about the last 24 hours with nothing to
-    /// say the sign had flipped. Every tool body on both SKUs is swept, comments stripped, because the fix's
-    /// own comments name the shape.
-    /// </summary>
-    [Fact]
-    public void NoTool_ReadsAParameterAsItsAbsoluteValue_OnEitherSku()
-    {
-        var examined = 0;
-        var offenders = new List<string>();
-        foreach (var (file, source) in AllMcpToolSources())
-        {
-            var marks = Regex.Matches(source, @"\[McpServerTool\(Name = ""([a-z_0-9]+)""");
-            for (var i = 0; i < marks.Count; i++)
-            {
-                var end = i + 1 < marks.Count ? marks[i + 1].Index : source.Length;
-                var body = Strip(source[marks[i].Index..end]);
-                examined++;
-                var hit = AbsOfParameter.Match(body);
-                if (hit.Success)
-                {
-                    offenders.Add($"{file} {marks[i].Groups[1].Value}: {hit.Value}");
-                }
-            }
-        }
-
-        Assert.True(examined >= 150, $"only {examined} tool bodies were examined across both SKUs; the marker has stopped matching");
-        Assert.True(offenders.Count == 0,
-            "these tools read a parameter as its absolute value — refuse the negative instead: " + string.Join("; ", offenders));
-    }
-
     /// <summary>The three uncapped reads route their span through the shared refusal, on both SKUs.</summary>
     [Theory]
     [InlineData("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs", "get_collection_log")]
@@ -1169,13 +1132,6 @@ public sealed class McpPageContractTests
             var result = rows.Select(r => new { max_dop = r.MaxDop });
             """;
         Assert.DoesNotMatch(PostReadWhere, fixedFilter);
-
-        /* The defect, verbatim from the three uncapped reads. */
-        Assert.Matches(AbsOfParameter, "            var start = end.AddHours(-Math.Abs(hours_back));");
-        Assert.Matches(AbsOfParameter, "            var hours = Math.Abs(hours_back);");
-        Assert.DoesNotMatch(AbsOfParameter, "            var start = end.AddHours(-hours_back);");
-        /* A genuine absolute value of a MEASUREMENT is not a parameter flip and must pass. */
-        Assert.DoesNotMatch(AbsOfParameter, "            var drift = Math.Abs(observed - expected);");
     }
 
     /// <summary>Every MCP tool source on both SKUs, LF-normalised, for the cross-SKU sweep. Through

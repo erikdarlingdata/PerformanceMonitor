@@ -527,6 +527,8 @@ public partial class MainWindow : Window
             var (replicaTimeUtc, replicas) = await data.GetLatestAgReplicaStatesAsync(serverId);
             if (IsFresh(replicaTimeUtc))
             {
+                /* #12592: a replica that reconnected while Lite was closed is found in the history first. */
+                await _agAlertEvaluator.SeedReplicasAsync(serverId, replicas, sweepGeneration: generation);
                 alerts.AddRange(_agAlertEvaluator.EvaluateReplicas(
                     serverId,
                     replicas,
