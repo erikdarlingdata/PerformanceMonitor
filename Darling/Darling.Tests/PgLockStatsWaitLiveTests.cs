@@ -37,29 +37,34 @@ public sealed class PgLockStatsWaitLiveTests
         Assert.SkipWhen(major < 14, "pg_locks.waitstart needs PostgreSQL 14.");
         await ExecAsync(collector, "CREATE TABLE pm12639_wait (id int)", ct);
 
-        /* The holder is declared after the waiter, so it closes first: a failed assert then frees the waiter instead of hanging. */
         await using var waiter = await OpenAsync(scratch.ConnectionString, ct);
         await using var holder = await OpenAsync(scratch.ConnectionString, ct);
         await ExecAsync(holder, "BEGIN; LOCK TABLE pm12639_wait IN ACCESS EXCLUSIVE MODE", ct);
 
         /* One statement that runs for 3 seconds and only then asks for the lock. */
         var blocked = ExecAsync(waiter, "DO $$ BEGIN PERFORM pg_sleep(3); LOCK TABLE pm12639_wait IN ACCESS EXCLUSIVE MODE; END $$", ct);
-        await WaitForAsync(collector, $"SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = {waiter.ProcessID} AND NOT granted AND waitstart IS NOT NULL)", ct);
+        try
+        {
+            await WaitForAsync(collector, $"SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = {waiter.ProcessID} AND NOT granted AND waitstart IS NOT NULL)", ct);
 
-        var row = Assert.Single(await CollectAsync(collector, major, ct), r => r.RelationName == "pm12639_wait" && !r.Granted);
-        var statementAgeMs = await ScalarAsync<double>(collector,
-            $"SELECT (EXTRACT(EPOCH FROM (clock_timestamp() - query_start)) * 1000)::float8 FROM pg_stat_activity WHERE pid = {waiter.ProcessID}", ct);
+            var row = Assert.Single(await CollectAsync(collector, major, ct), r => r.RelationName == "pm12639_wait" && !r.Granted);
+            var statementAgeMs = await ScalarAsync<double>(collector,
+                $"SELECT (EXTRACT(EPOCH FROM (clock_timestamp() - query_start)) * 1000)::float8 FROM pg_stat_activity WHERE pid = {waiter.ProcessID}", ct);
 
-        /* The statement's age, read after the collector, is at least the wait plus the 3 seconds it ran first. */
-        Assert.NotNull(row.OldestWaitMs);
-        Assert.InRange(row.OldestWaitMs!.Value, 0, statementAgeMs - 2900);
+            /* The statement's age, read after the collector, is at least the wait plus the 3 seconds it ran first. */
+            Assert.NotNull(row.OldestWaitMs);
+            Assert.InRange(row.OldestWaitMs!.Value, 0, statementAgeMs - 2900);
 
-        /* The PostgreSQL 13 query runs too: the waiting lock is listed, and its wait is not measured. */
-        var old = Assert.Single(await CollectAsync(collector, 13, ct), r => r.RelationName == "pm12639_wait" && !r.Granted);
-        Assert.Null(old.OldestWaitMs);
-
-        await ExecAsync(holder, "ROLLBACK", ct);
-        await blocked;
+            /* The PostgreSQL 13 query runs too: the waiting lock is listed, and its wait is not measured. */
+            var old = Assert.Single(await CollectAsync(collector, 13, ct), r => r.RelationName == "pm12639_wait" && !r.Granted);
+            Assert.Null(old.OldestWaitMs);
+        }
+        finally
+        {
+            /* The waiter must finish before its connection closes, or a failed assert hangs here. */
+            await ExecAsync(holder, "ROLLBACK", CancellationToken.None);
+            await blocked;
+        }
     }
 
     [Fact]
@@ -103,7 +108,6 @@ public sealed class PgLockStatsWaitLiveTests
             Assert.Equal(1, held.BackendCount);
             Assert.Null(held.OldestWaitMs);
             Assert.Equal(2, Assert.Single(rows, r => r.RelationName == "pm12639_two" && r.Granted).BackendCount);
-
         }
         finally
         {
@@ -169,7 +173,9 @@ public sealed class PgLockStatsWaitLiveTests
         }
         finally
         {
+            await ScratchPostgres.QuiesceTimescaleJobsAsync(ConnectionString!, copy, CancellationToken.None);
             await ExecAsync(admin, $"DROP DATABASE IF EXISTS {copy} WITH (FORCE)", CancellationToken.None);
+            await ScratchPostgres.QuiesceTimescaleJobsAsync(ConnectionString!, source, CancellationToken.None);
             await ExecAsync(admin, $"DROP DATABASE IF EXISTS {source} WITH (FORCE)", CancellationToken.None);
         }
     }
