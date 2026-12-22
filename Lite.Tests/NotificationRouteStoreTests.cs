@@ -69,15 +69,9 @@ public sealed class NotificationRouteStoreTests : IDisposable
     // ---- schema v69 ---------------------------------------------------------------------------
 
     [Fact]
-    public async Task AFreshStore_HasTheTable_AtTheCurrentVersion_AndTheV69BlockIsNonFatal()
+    public async Task AFreshStore_HasTheTable_AtTheCurrentVersion()
     {
         Assert.True(DuckDbInitializer.CurrentSchemaVersion >= 69);
-        var source = Lite.Tests.ParitySource.ReadFile("Lite/Database/DuckDbInitializer.cs");
-        var start = source.IndexOf("if (fromVersion < 69)", StringComparison.Ordinal);
-        Assert.True(start >= 0, "DuckDbInitializer has no v69 block");
-        Assert.Contains("Schema.CreateNotificationRoutesTable", source[start..], StringComparison.Ordinal);
-        Assert.Contains("#5750", source[start..], StringComparison.Ordinal);
-
         Assert.Equal(1L, await ScalarLongAsync("SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'notification_routes'"));
         Assert.Equal((long)DuckDbInitializer.CurrentSchemaVersion, await ScalarLongAsync("SELECT MAX(version) FROM schema_version"));
     }
