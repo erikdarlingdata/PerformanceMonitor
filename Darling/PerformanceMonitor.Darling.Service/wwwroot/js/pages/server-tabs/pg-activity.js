@@ -10,7 +10,7 @@ import { fmtMs, fmtInt, fmtNum, fmtPct, fmtBytes, el, disclosure, trendSubject }
 import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord, evictionNoteShort, pgTopWaitsHint, pgInsightsNotJoinedLine } from "../../pg-grid-text.js";
 import { plainText } from "../../plain-text.js";
 import { setPanelSignal, getPanelSignal } from "../../panels.js";
-import { codeDisclosure, listCell, pgQueryIdText, fanout, pickerControl, withPgQueryLinks } from "./shared.js";
+import { codeDisclosure, listCell, pgQueryIdText, fanout, pickerControl, tablePanel, withPgQueryLinks } from "./shared.js";
 import { pgBlockingTreeColumn } from "../block-chain.js";
 
 /**
@@ -108,6 +108,135 @@ export function pgQueryDurationTrendSpecs(ctx) {
     },
   ];
 }
+
+/* #12769: connections. The words here are the Viewer's (ViewerPostgresDisplay.cs). */
+export const PG_CONNECTION_GROUPINGS = [
+  { value: "state", label: "State" },
+  { value: "database", label: "Database" },
+  { value: "user", label: "User" },
+  { value: "application", label: "Application" },
+  { value: "client", label: "Client" },
+];
+
+export const PG_CONNECTION_REDACTED_NOTE =
+  "Some session states and client addresses are hidden from the monitoring login. Grant it pg_read_all_stats to see them.";
+
+export const PG_CONNECTION_NO_RATE =
+  "No new sessions rate in this window. PostgreSQL 14 and later count new sessions, and a rate needs two captures no more than 5 minutes apart.";
+
+/** The trend points with the usable ceiling on each, when the answer has one. */
+export function pgConnectionStatePoints(data) {
+  const points = (data && data.points) || [];
+  const ceiling = data ? data.usable_ceiling : null;
+  return ceiling == null ? points : points.map((p) => ({ ...p, usable_ceiling: ceiling }));
+}
+
+export function pgConnectionTrendSpecs(ctx) {
+  const common = { viz: "line", rowsKey: "points", xKey: "collection_time", span: 2, hideEmptySeries: true, bucketKey: "bucket_minutes" };
+  const empty = "No connections were captured in this window.";
+  return [
+    {
+      ...common,
+      title: "Connections by State",
+      subtitle: ctx.label + ", one capture a minute; the ceiling is max_connections less the reserved slots",
+      pointsFrom: pgConnectionStatePoints,
+      series: [
+        { key: "active", label: "Active" },
+        { key: "idle", label: "Idle" },
+        { key: "idle_in_transaction", label: "Idle in transaction" },
+        { key: "hidden", label: "Hidden" },
+        { key: "other", label: "Other" },
+        { key: "usable_ceiling", label: "Usable ceiling" },
+      ],
+      format: "int",
+      unit: "connections",
+      emptyText: empty,
+    },
+    {
+      ...common,
+      title: "New Sessions per Minute",
+      subtitle: ctx.label + ", from the server's session counter",
+      series: [{ key: "new_sessions_per_minute", label: "New sessions/min" }],
+      format: "num2",
+      unit: "sessions/min",
+      emptyText: empty,
+      noSeriesText: PG_CONNECTION_NO_RATE,
+    },
+  ];
+}
+
+/** The breakdown grid's columns: the first one is headed by the grouping. */
+export function pgConnectionColumns(groupBy) {
+  const grouping = PG_CONNECTION_GROUPINGS.find((g) => g.value === groupBy) || PG_CONNECTION_GROUPINGS[0];
+  return [
+    { key: "name", label: grouping.label, wrap: true },
+    { key: "connections", label: "Connections", format: "int" },
+    { key: "new_connections", label: "New", format: "int" },
+    { key: "long_idle_connections", label: "Idle 10 min+", format: "int" },
+    { key: "max_state_seconds", label: "Longest in State (s)", format: "int" },
+    { key: "peak_connections", label: "Peak", format: "int" },
+    { key: "peak_time", label: "Peak Time", format: "time" },
+  ];
+}
+
+export function pgConnectionNote(data) {
+  return data && data.state_is_redacted === true ? PG_CONNECTION_REDACTED_NOTE : null;
+}
+
+let pgConnectionGroupBy = "user";
+
+export function pgConnectionBreakdownPanel(read, server, ctx) {
+  let current = null;
+  let drawing = null;
+  const outer = getPanelSignal();
+  const build = () => {
+    if (drawing) drawing.abort();
+    const mine = new AbortController();
+    drawing = mine;
+    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    const prior = getPanelSignal();
+    setPanelSignal(mine.signal);
+    const control = pickerControl("Group by", PG_CONNECTION_GROUPINGS, (value) => {
+      pgConnectionGroupBy = value;
+      const next = build();
+      current.replaceWith(next);
+      current = next;
+    }, pgConnectionGroupBy);
+    const word = PG_CONNECTION_GROUPINGS.find((g) => g.value === pgConnectionGroupBy) || PG_CONNECTION_GROUPINGS[2];
+    const panel = tablePanel(
+      "Connections by " + word.label,
+      read,
+      { server, hours: ctx.hours, group_by: pgConnectionGroupBy, limit: 25 },
+      "groups",
+      pgConnectionColumns(pgConnectionGroupBy),
+      "newest capture, peak over " + ctx.label,
+      "No connections were captured in this window.",
+      2,
+      null,
+      null,
+      null,
+      control,
+      null,
+      null,
+      false,
+      null,
+      false,
+      { noteFrom: pgConnectionNote }
+    );
+    setPanelSignal(prior);
+    return panel;
+  };
+  current = build();
+  return current;
+}
+
+export const PG_SESSION_ENDING_COLUMNS = [
+  { key: "database", label: "Database" },
+  { key: "sessions", label: "Sessions", format: "int" },
+  { key: "sessions_abandoned", label: "Abandoned", format: "int" },
+  { key: "sessions_fatal", label: "Fatal", format: "int" },
+  { key: "sessions_killed", label: "Killed", format: "int" },
+];
 
 /* Temp FILES beside temp BYTES, because the split is the finding: many small spill files is a work_mem
    slightly under what a constant plan needs, a few enormous ones is a plan or index problem no work_mem

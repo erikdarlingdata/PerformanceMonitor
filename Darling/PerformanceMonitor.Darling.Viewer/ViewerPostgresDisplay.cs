@@ -1137,6 +1137,130 @@ internal static class PgDisplay
         _ => $"No function was called in this window (track_functions is {trackFunctions}). A function needs two captures before its activity is counted.",
     };
 
+    /* #12769: connections. The words here are the web's (pages/server-tabs/pg-activity.js). */
+    internal const string ConnectionRedactedNote =
+        "Some session states and client addresses are hidden from the monitoring login. Grant it pg_read_all_stats to see them.";
+
+    internal const string ConnectionNoRateNote =
+        "No new sessions rate in this window. PostgreSQL 14 and later count new sessions, and a rate needs two captures no more than 5 minutes apart.";
+
+    /// <summary>The ceiling a chart may draw: null when there is none, it leaves no slot, or it is stale at the window's end.</summary>
+    internal static long? UsableCeiling(DarlingPgConnectionStatsReader.PgConnectionCeiling? ceiling, DateTime endUtc) =>
+        ceiling is { Usable: > 0 } && endUtc - ceiling.CollectedUtc <= TimeSpan.FromDays(DarlingPgConnectionStatsReader.CeilingFreshDays)
+            ? ceiling.Usable
+            : null;
+
+    internal sealed record ConnectionLine(string Label, double[] Times, double[] Values);
+
+    /// <summary>Connections by state, with the ceiling as a flat line when there is one.</summary>
+    internal static List<ConnectionLine> ConnectionStateLines(
+        IReadOnlyList<DarlingPgConnectionStatsReader.PgConnectionTrendPoint> points, long? usableCeiling)
+    {
+        var lines = new List<ConnectionLine>();
+        if (points.Count == 0)
+        {
+            return lines;
+        }
+
+        var times = points.Select(p => p.CollectionTimeUtc.ToOADate()).ToArray();
+        ConnectionLine Line(string label, Func<DarlingPgConnectionStatsReader.PgConnectionTrendPoint, double> value) =>
+            new(label, times, points.Select(value).ToArray());
+
+        lines.Add(Line("Active", p => p.Active));
+        lines.Add(Line("Idle", p => p.Idle));
+        lines.Add(Line("Idle in transaction", p => p.IdleInTransaction));
+        lines.Add(Line("Hidden", p => p.Hidden));
+        lines.Add(Line("Other", p => p.Other));
+        if (usableCeiling is { } ceiling)
+        {
+            lines.Add(Line("Usable ceiling", _ => ceiling));
+        }
+
+        return lines;
+    }
+
+    /// <summary>New sessions per minute. Empty when no point has a rate.</summary>
+    internal static List<ConnectionLine> ConnectionRateLines(IReadOnlyList<DarlingPgConnectionStatsReader.PgConnectionTrendPoint> points) =>
+        points.Any(p => p.NewSessionsPerMinute is not null)
+            ? new List<ConnectionLine>
+            {
+                new("New sessions/min", points.Select(p => p.CollectionTimeUtc.ToOADate()).ToArray(),
+                    points.Select(p => p.NewSessionsPerMinute ?? double.NaN).ToArray()),
+            }
+            : new List<ConnectionLine>();
+
+    internal sealed class ConnectionRow
+    {
+        public string Name { get; init; } = "";
+        public string Connections { get; init; } = "";
+        public string NewConnections { get; init; } = "";
+        public string LongIdle { get; init; } = "";
+        public string MaxStateSeconds { get; init; } = "";
+        public string Peak { get; init; } = "";
+        public string PeakTime { get; init; } = "";
+        public long ConnectionsSort { get; init; }
+        public long NewConnectionsSort { get; init; }
+        public long LongIdleSort { get; init; }
+        public long? MaxStateSecondsSort { get; init; }
+        public long PeakSort { get; init; }
+        public DateTime PeakTimeUtc { get; init; }
+    }
+
+    internal static List<ConnectionRow> ConnectionRows(IReadOnlyList<DarlingPgConnectionStatsReader.PgConnectionGroup> groups) =>
+        groups.Select(g => new ConnectionRow
+        {
+            Name = g.Name,
+            Connections = Count(g.Connections),
+            NewConnections = Count(g.NewConnections),
+            LongIdle = Count(g.LongIdleConnections),
+            MaxStateSeconds = g.MaxStateSeconds is { } seconds ? Count(seconds) : NotApplicableText,
+            Peak = Count(g.PeakConnections),
+            PeakTime = Timestamp(g.PeakTimeUtc),
+            ConnectionsSort = g.Connections,
+            NewConnectionsSort = g.NewConnections,
+            LongIdleSort = g.LongIdleConnections,
+            MaxStateSecondsSort = g.MaxStateSeconds,
+            PeakSort = g.PeakConnections,
+            PeakTimeUtc = g.PeakTimeUtc,
+        }).ToList();
+
+    internal sealed class SessionEndingRow
+    {
+        public string DatabaseName { get; init; } = "";
+        public string Sessions { get; init; } = "";
+        public string Abandoned { get; init; } = "";
+        public string Fatal { get; init; } = "";
+        public string Killed { get; init; } = "";
+        public long? SessionsSort { get; init; }
+        public long? AbandonedSort { get; init; }
+        public long? FatalSort { get; init; }
+        public long? KilledSort { get; init; }
+    }
+
+    /// <summary>Sessions and how they ended, per database, most endings first. Before PostgreSQL 14 the counters are null and show a dash.</summary>
+    internal static List<SessionEndingRow> SessionEndingRows(IReadOnlyList<DarlingPgDatabaseReader.PgDatabaseCounterRow> counters)
+    {
+        static string Cell(long? value) => value is { } v ? Count(v) : NotApplicableText;
+
+        return counters
+            .Where(c => c.DatabaseName is not null)
+            .OrderByDescending(c => (c.SessionsAbandoned ?? 0) + (c.SessionsFatal ?? 0) + (c.SessionsKilled ?? 0))
+            .ThenBy(c => c.DatabaseName, StringComparer.Ordinal)
+            .Select(c => new SessionEndingRow
+            {
+                DatabaseName = c.DatabaseName!,
+                Sessions = Cell(c.Sessions),
+                Abandoned = Cell(c.SessionsAbandoned),
+                Fatal = Cell(c.SessionsFatal),
+                Killed = Cell(c.SessionsKilled),
+                SessionsSort = c.Sessions,
+                AbandonedSort = c.SessionsAbandoned,
+                FatalSort = c.SessionsFatal,
+                KilledSort = c.SessionsKilled,
+            })
+            .ToList();
+    }
+
     internal sealed class DatabaseRow
     {
         public string DatabaseName { get; init; } = "";

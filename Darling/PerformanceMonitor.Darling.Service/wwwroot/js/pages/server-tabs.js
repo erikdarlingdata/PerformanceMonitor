@@ -55,7 +55,7 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs/pg-activity.js";
 import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
 import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_AUDIT_COLUMNS } from "./server-tabs/pg-config.js";
@@ -1563,6 +1563,9 @@ export const POSTGRES_TABS = [
         "newest configuration snapshot, one row per setting",
         "No configuration snapshot to audit yet. The configuration collector runs hourly, so a server added in the last hour has none, and that says nothing about its logging."
       ),
+      /* #12769: who holds the connections, and how the count moves. */
+      ...fanout("get_pg_connection_trend", { server, hours: ctx.hours }, pgConnectionTrendSpecs(ctx)),
+      pgConnectionBreakdownPanel("get_pg_connections", server, ctx),
       /* Directly UNDER the query shapes, because that is the question it answers (#2539). A statement whose
          time makes no sense from its row count usually spilled, and pg_stat_database's temp counters are the
          only evidence of that we collect — the statement stats themselves cannot see it. The deadlock and
@@ -1587,6 +1590,14 @@ export const POSTGRES_TABS = [
           columns: PG_DATABASE_COLUMNS,
           emptyText:
             "No databases to list.",
+        },
+        {
+          title: "Session Endings by Database",
+          subtitle: ctx.label + ", the databases in By Database; PostgreSQL 14 and later count these",
+          viz: "table",
+          rowsKey: "databases",
+          columns: PG_SESSION_ENDING_COLUMNS,
+          emptyText: "No databases to list.",
         },
       ]),
       /* #2663 the same counters over TIME, directly under the window they summarise. This is where the

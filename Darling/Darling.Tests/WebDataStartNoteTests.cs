@@ -571,7 +571,7 @@ public sealed class WebDataStartNoteTests
     [Theory]
     [InlineData("activity", "get_pg_blocking", "Blocking Sampling|Blocking Chains|Lock Cycles")]
     [InlineData("activity", "get_pg_top_queries", "Statement Evictions|Top Query Shapes")]
-    [InlineData("activity", "get_pg_database_stats", "Database Activity|By Database")]
+    [InlineData("activity", "get_pg_database_stats", "Database Activity|By Database|Session Endings by Database")]
     [InlineData("vacuum", "get_pg_session_states", "Sessions Holding a Transaction Open|By Session")]
     [InlineData("io", "get_pg_io_stats", "I/O Summary|By Backend, Object and Context")]
     [InlineData("replication", "get_pg_replication_stats", "Connected Replicas")]

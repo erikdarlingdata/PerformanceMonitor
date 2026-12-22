@@ -1751,7 +1751,8 @@ export function groupedPoints(rows, xKey, groupKey, valueField) {
 function vizLine(data, desc) {
   const baseSeriesCfg = Array.isArray(desc.series) ? desc.series : [];
   if (!baseSeriesCfg.length) return emptyStrip(NO_FIELDS_MSG);
-  const rawPoints = getPath(data, desc.rowsKey) || [];
+  /* `pointsFrom(data)` builds the points from the whole answer, for a line that comes from a top-level field. */
+  const rawPoints = (typeof desc.pointsFrom === "function" ? desc.pointsFrom(data) : getPath(data, desc.rowsKey)) || [];
   const grouped = desc.groupKey && Array.isArray(rawPoints) ? groupedPoints(rawPoints, desc.xKey, desc.groupKey, baseSeriesCfg[0].key) : null;
   const points = grouped ? grouped.points : rawPoints;
   const allSeriesCfg = grouped ? grouped.series : baseSeriesCfg;
