@@ -122,15 +122,17 @@ public sealed class DarlingMcpGuideSkillTests
         Assert.Equal(clean, ((TextResourceContents)readable.Contents[0]).Text);
     }
 
-    /// <summary>#12724: the host's filter judges under the registered budget. When its judge runs out of time, a clean guide file comes back
-    /// withheld, which is what a stalled test machine can do to the product's limits.</summary>
+    /// <summary>#12724: the host's filter judges under the registered budget. When its judge runs out of time on the file's text (the
+    /// short URI and MIME type before it are judged in time), a clean guide file comes back withheld, as a stalled test machine can make it.</summary>
     [Fact]
     public async Task AGuideFileTheFilterCannotJudgeInTime_IsWithheld()
     {
         using var server = await DarlingMcpWritePolicyTests.BuildServer(
             new McpConfig(), BearerToken,
             configure: services => services.AddSingleton(new StatementSweepBudget(
-                static () => new(SensitiveStatements.ReadBudget, judge: static _ => SensitiveStatements.Verdict.TimedOut))));
+                static () => new(
+                    SensitiveStatements.ReadBudget,
+                    judge: static text => text.Length > 200 ? SensitiveStatements.Verdict.TimedOut : SensitiveStatements.Verdict.Clean))));
         await using var client = await ClientFor(server, BearerToken);
 
         var main = await client.ReadResourceAsync(McpGuideSkill.FileUri(SkillName, "SKILL.md"));
