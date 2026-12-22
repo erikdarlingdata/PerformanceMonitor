@@ -117,6 +117,7 @@ internal static partial class AlertNotebookEndpoint
             int? serverId = null;
             string? serverName = serverQuery;
             var unresolvedLink = false;
+            var registryFaultReported = false;
             var externalNoServer = false;
             if (!fleetLevelStore && !string.IsNullOrWhiteSpace(serverQuery))
             {
@@ -136,6 +137,7 @@ internal static partial class AlertNotebookEndpoint
                             ? DarlingWebFailureLog.TimeoutMessage
                             : DarlingWebFailureLog.GenericMessage));
                         unresolvedLink = true;
+                        registryFaultReported = true;
                     }
                     else if (isExternal)
                     {
@@ -229,8 +231,9 @@ internal static partial class AlertNotebookEndpoint
             /* The registry name the page scopes the charts by. matchedRow.ServerName is the snapshot's display
                name, which the compose runner's server_name filter does not match; resolve the row's server_id
                (else the link's server) to servers.server_name here and send that. */
-            var scopeServer = await ResolveScopeServerAsync(
-                postgres, matchedRow, fleetLevelStore ? null : serverQuery, notes, logger, context.RequestAborted);
+            var (scopeServer, scopeReadFailed) = await ResolveScopeServerAsync(
+                postgres, matchedRow, fleetLevelStore ? null : serverQuery, unresolvedLink ? serverId : null,
+                notes, logger, "/api/alert-notebook:scope-server", registryFaultReported, context.RequestAborted);
 
             /* #4755: status arms 1 and 2 read the FIRST resolution row and the FIRST later firing straight from
                the store -- two targeted reads with no window and no shared row cap (see ReadStatusRowsAsync) --
@@ -286,7 +289,7 @@ internal static partial class AlertNotebookEndpoint
                     analysis, logger, notes, matchedIncident, matchedRow, status, lookbackHours, context.RequestAborted);
                 if (unresolvedLink && scopeServer is null)
                 {
-                    LeaveOutServerCells(cells, notes);
+                    LeaveOutServerCells(cells, notes, explain: !scopeReadFailed);
                 }
             }
 
@@ -323,18 +326,20 @@ internal static partial class AlertNotebookEndpoint
     /// wins: the row's <c>server_name</c> is the display name the snapshot stored, not the registry key the
     /// compose runner filters on. With no matched row the link's own <c>server</c> is resolved the way every
     /// other server-scoped web read resolves one (<see cref="DarlingServerResolver"/>), except that only the whole
-    /// registry name or display name counts (#12681). A name several servers answer to resolves to nothing here: the resolver
+    /// registry name or display name counts (#12681). With no matched row, <paramref name="linkedServerId"/> (the one server
+    /// an unresolved link's stored history names) comes next, so a renamed server's old name still scopes (#12698). A name several servers answer to resolves to nothing here: the resolver
     /// refuses it, and no scope beats the wrong scope, so the page leaves <c>scope_server</c> out instead of
     /// scoping the charts to whichever of them sorts first (what it did before the resolver refused such a name).
     /// A blank link server resolves to nothing here, never to the only registered server.</summary>
     internal static string? ScopeServerOf(
         IReadOnlyList<RegisteredServer> registry,
         DarlingAlertReader.AlertHistoryReadRow? matchedRow,
-        string? linkServer)
+        string? linkServer,
+        int? linkedServerId = null)
     {
-        if (matchedRow is not null)
+        if ((matchedRow?.ServerId ?? linkedServerId) is { } rowServerId)
         {
-            return registry.FirstOrDefault(s => s.ServerId == matchedRow.ServerId)?.ServerName;
+            return registry.FirstOrDefault(s => s.ServerId == rowServerId)?.ServerName;
         }
 
         if (string.IsNullOrWhiteSpace(linkServer))
@@ -356,7 +361,7 @@ internal static partial class AlertNotebookEndpoint
         "No monitored server matched this link's server by its full name, so the panels that read a server are left out.";
 
     /// <summary>Removes the read and chart cells, for a link with no monitored server behind it (#12681).</summary>
-    private static void LeaveOutServerCells(JsonArray cells, JsonArray notes)
+    private static void LeaveOutServerCells(JsonArray cells, JsonArray notes, bool explain)
     {
         var removed = false;
         for (var i = cells.Count - 1; i >= 0; i--)
@@ -368,7 +373,7 @@ internal static partial class AlertNotebookEndpoint
             }
         }
 
-        if (removed)
+        if (removed && explain)
         {
             notes.Add((JsonNode)ServerCellsLeftOutNote);
         }
@@ -377,25 +382,34 @@ internal static partial class AlertNotebookEndpoint
     /// <summary>Reads the enabled registry once and hands it to <see cref="ScopeServerOf"/>. No matched row and
     /// no link server means nothing to resolve, so no registry read. A failed registry read degrades to "no
     /// scope server" with the same note the server lookup above gives, once, so the charts say they cannot be
-    /// scoped rather than drawing an unscoped fleet.</summary>
-    internal static async Task<string?> ResolveScopeServerAsync(
+    /// scoped rather than drawing an unscoped fleet. <c>ReadFailed</c> tells the page not to report a failed read
+    /// as a name that matched nothing, and <paramref name="faultReported"/> keeps one fault to one log line (#12698).
+    /// The alert notebook and triage both use this.</summary>
+    internal static async Task<(string? Server, bool ReadFailed)> ResolveScopeServerAsync(
         NpgsqlDataSource postgres,
         DarlingAlertReader.AlertHistoryReadRow? matchedRow,
         string? linkServer,
+        int? linkedServerId,
         JsonArray notes,
         ILogger logger,
+        string route,
+        bool faultReported,
         CancellationToken cancellationToken)
     {
         if (matchedRow is null && string.IsNullOrWhiteSpace(linkServer))
         {
-            return null;
+            return (null, false);
         }
 
         var stopwatch = Stopwatch.StartNew();
         var (servers, fault) = await DarlingServerResolver.LoadEnabledOrFaultAsync(postgres, cancellationToken);
         if (fault is not null)
         {
-            DarlingWebFailureLog.Report(logger, "/api/alert-notebook:scope-server", stopwatch.ElapsedMilliseconds, fault, cancellationToken);
+            if (!faultReported)
+            {
+                DarlingWebFailureLog.Report(logger, route, stopwatch.ElapsedMilliseconds, fault, cancellationToken);
+            }
+
             var note = DarlingWebFailureLog.IsStatementTimeoutSentence(fault)
                 ? DarlingWebFailureLog.TimeoutMessage
                 : DarlingWebFailureLog.GenericMessage;
@@ -404,10 +418,10 @@ internal static partial class AlertNotebookEndpoint
                 notes.Add((JsonNode)note);
             }
 
-            return null;
+            return (null, true);
         }
 
-        return ScopeServerOf(servers, matchedRow, linkServer);
+        return (ScopeServerOf(servers, matchedRow, linkServer, linkedServerId), false);
     }
 
     /// <summary>The decide-and-build step <see cref="Map"/>'s handler delegates to (extracted for #4425 so a
