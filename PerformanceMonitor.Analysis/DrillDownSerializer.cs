@@ -13,15 +13,12 @@ using System.Text.Json;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Serializes a finding's drill-down for persistence (#2060), capped so one pathological drill-down cannot
-/// bloat the findings table.
-///
-/// <para>Each section keeps its first <see cref="MaxRowsPerSection"/> rows (collectors emit worst-first). A payload
-/// still over <see cref="MaxSerializedBytes"/> drops whole sections from the end. Any truncation adds a
-/// <see cref="TruncationNoteKey"/> entry naming what the cap dropped, so a capped read never passes as complete.</para>
-///
-/// <para>Values go in as anonymous objects and come back as <see cref="JsonElement"/>s, which the MCP envelope and the
-/// alert path's <c>FindingMessageFormatter</c> both handle.</para>
+/// Serializes a finding's drill-down for persistence (#2060), capped so one cannot bloat the findings table.
+/// <para>Each section keeps its first <see cref="MaxRowsPerSection"/> rows (collectors emit worst-first), and a payload over
+/// <see cref="MaxSerializedBytes"/> drops whole sections from the end. A <see cref="TruncationNoteKey"/> entry names what was
+/// dropped, so a capped read never passes as complete.</para>
+/// <para>Values go in as anonymous objects and come back as <see cref="JsonElement"/>s, which the MCP envelope and
+/// <c>FindingMessageFormatter</c> both handle.</para>
 /// </summary>
 public static class DrillDownSerializer
 {

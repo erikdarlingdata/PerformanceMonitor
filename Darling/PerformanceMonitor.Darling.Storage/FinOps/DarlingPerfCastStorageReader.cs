@@ -35,16 +35,15 @@ public static class DarlingPerfCastStorageReader
     private const string ProjectedFileFilter = "(upper(s.file_type_desc) = 'ROWS' AND s.database_name <> 'tempdb')";
 
     /// <summary>
-    /// The last sample of each UTC day for each data file of one server, over the window the 60-day line needs. $1 server_id, $2 the window start (exclusive),
-    /// $3 the as-of instant (inclusive), $4 one database or NULL for every database. Only ROWS files outside tempdb are read. A row with no file id is the old
-    /// whole-database row of an Azure SQL Database sibling (<c>AzureSiblingDatabaseSize</c>), not a file, and is left out. Both bounds on <c>collection_time</c> let the planner exclude chunks.
-    /// <para><c>collection_time</c> is <c>timestamp</c> without a time zone holding UTC, so the day bucket is a UTC day whatever the session's time zone. Within a day a row with a used size
-    /// sorts before one whose used-space probe failed, so the day keeps its last measured reading. <c>last_seen</c> is the file's newest row in the window, with or without a used size,
-    /// and <c>database_latest</c> its database's newest data file row. Both come from the same statement as the samples so they share one snapshot: an Azure SQL Database size run
-    /// commits each database on its own under one shared stamp, and a second read could see a stamp newer than every file it was compared with.</para>
-    /// <para>The <c>newest_*</c> columns are the size and growth settings, file name and volume of the file's newest row in the window, with or without a used size, so a probe that failed
-    /// after the day's last measured reading still sets the file's limits and names the volume whose free space it read (#10630).
-    /// Rows with the same stamp order by <c>collection_id</c>, newest first, so the newest row and the day's reading are the same on every read.</para>
+    /// The last sample of each UTC day per data file of one server, over the 60-day line's window. $1 server_id, $2 window start
+    /// (exclusive), $3 as-of (inclusive), $4 database or NULL. Only ROWS files outside tempdb. A row with no file id is the old
+    /// whole-database row of an Azure SQL Database sibling (<c>AzureSiblingDatabaseSize</c>) and is left out. Both
+    /// <c>collection_time</c> bounds let the planner exclude chunks. It is UTC <c>timestamp</c>, so day buckets are UTC.
+    /// <para>Within a day a row with a used size sorts before one whose used-space probe failed. <c>last_seen</c> (file's newest
+    /// row, used size or not) and <c>database_latest</c> (database's newest data file row) come from one statement: an Azure
+    /// size run commits each database separately under one stamp, and a second read could see a newer one.</para>
+    /// <para><c>newest_*</c> (size, growth, name, volume) come from the newest row with or without a used size, so a failed probe
+    /// still sets the file's limits and volume (#10630). Equal stamps order by <c>collection_id</c>, newest first, to be stable.</para>
     /// </summary>
     public const string FileDailySamplesSql = @"
 SELECT DISTINCT ON (s.database_name, s.file_id, " + DayBucket + @")

@@ -149,16 +149,16 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// Finishes a reset restore that a crash interrupted, and removes the leftovers of one that did not need finishing.
-    /// Runs inside <see cref="InitializeAsync"/> under the caller's write lock, after the schema exists and before the
-    /// sentinel opens. <see cref="InitializeCoreAsync"/> does not call it: the reset path does its own restore.
-    /// <para>Idempotent (conflict-ignoring inserts, marker deleted before its directory) and never throws: a failure is
-    /// logged with the marker and directory paths and the next start tries again. It only READS the reset export marker,
-    /// which the archive service removes about an hour after start, so the marker's presence means the reset never started.</para>
+    /// Finishes a reset restore a crash interrupted, and removes the leftovers of one that did not need it. Runs inside
+    /// <see cref="InitializeAsync"/> under the caller's write lock, after the schema exists and before the sentinel opens.
+    /// <see cref="InitializeCoreAsync"/> does not call it: the reset path restores itself.
+    /// <para>Idempotent (conflict-ignoring inserts, marker deleted before its directory) and never throws: a failure is logged
+    /// with both paths and retried next start. It only READS the reset export marker, which the archive service removes about an
+    /// hour after start, so its presence means the reset never started.</para>
     /// <para>Crash points: C0 and C6 leave no restore marker (orphan sweep). C1 leaves both markers (drop the copy, restore
-    /// nothing). C2 is a marker whose identity equals the database file's own (remove the promoted files, restore nothing).
-    /// C3-C5 and the legacy marker with no identity line restore and keep the promoted files. An unreadable marker logs an
-    /// error and changes nothing. While a marker file remains after the pass, the orphan sweep is skipped.</para>
+    /// nothing). C2 is a marker whose identity equals the database file's own (remove the promoted files, restore nothing). C3-C5
+    /// and a legacy marker with no identity line restore and keep the promoted files. An unreadable marker logs an error and
+    /// changes nothing. While a marker file remains after the pass, the orphan sweep is skipped.</para>
     /// </summary>
     private async Task RecoverPendingPreservedRestoreCoreAsync()
     {

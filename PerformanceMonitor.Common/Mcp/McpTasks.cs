@@ -90,12 +90,12 @@ public static class McpTasks
     /// <summary>
     /// Registers MCP Tasks for <paramref name="taskTools"/>, each in the optional task mode, with three guards.
     /// <list type="bullet">
-    /// <item>Callers (#9563): <c>tasks/get</c>, <c>tasks/update</c> and <c>tasks/cancel</c> answer an unknown task unless the id was handed to
-    /// <paramref name="callerOf"/>'s caller (the SDK's store does not scope by caller).</item>
-    /// <item>Shutdown (#9563, SDK issue 1707): the SDK runs a task detached and does not cancel it when the host stops. The tool's token is
-    /// linked to <see cref="IHostApplicationLifetime.ApplicationStopping"/>, so a task started after the stop begins cancelled.</item>
-    /// <item>Caller context: a task runs after its request ended and <c>HttpContext</c> is gone. <paramref name="captureContext"/> runs
-    /// in the request and <paramref name="pinContext"/> restores what it captured around the tool.</item>
+    /// <item>Callers (#9563): <c>tasks/get</c>, <c>update</c> and <c>cancel</c> answer unknown task unless the id was handed to
+    /// <paramref name="callerOf"/>'s caller, as the SDK's store does not scope by caller.</item>
+    /// <item>Shutdown (#9563, SDK issue 1707): the SDK runs a task detached and never cancels it on host stop, so the tool's token
+    /// is linked to <see cref="IHostApplicationLifetime.ApplicationStopping"/>. A task started after the stop begins cancelled.</item>
+    /// <item>Caller context: a task outlives its request and <c>HttpContext</c>. <paramref name="captureContext"/> runs in the
+    /// request and <paramref name="pinContext"/> restores it around the tool.</item>
     /// </list>
     /// Register this before the host's own call-tool filters: the first filter added is the outermost.
     /// </summary>

@@ -451,16 +451,14 @@ public class RelationshipGraph
     /* ── Maintenance ── */
 
     /// <summary>
-    /// #3538 A9: the edges that let a maintenance window be one incident: the schema-lock waits, the long-running job and the
-    /// write-latency / log-flush pair fold together. <see cref="InferenceEngine.ClusterIntoIncidents"/> unions stories across an
-    /// active edge, so one fired edge from each symptom onto the job folds them into one incident that names it.
-    /// <para>Every edge's predicate is RUNNING_JOBS fired: base severity above zero, which <c>FactScorer.ScoreJobFact</c> grants only
-    /// when an Agent job runs past its own historical duration. Presence would not do, because the collector emits RUNNING_JOBS
-    /// whenever any job runs and would pin every SCH_M or write-latency finding to a routine job. The edges run symptom to job only:
-    /// a job to symptom edge would let a RUNNING_JOBS root consume SCH_M and change which key the persisted finding is rooted on.</para>
-    /// <para>These edges reach only the regular symptom facts. The sub-threshold ANOMALY_* stories of the same window are folded
-    /// onto the job's incident by <see cref="AnomalyIncidentReconciler"/>'s maintenance arm (#3704), with the same three source keys
-    /// and fired-gate. The job's name comes from <see cref="Fact.ObjectName"/> on RUNNING_JOBS (#3693).</para>
+    /// #3538 A9: edges that fold a maintenance window into one incident (schema-lock waits, long-running job, write-latency and
+    /// log-flush pair): <see cref="InferenceEngine.ClusterIntoIncidents"/> unions stories across an active edge.
+    /// <para>Every edge fires only when RUNNING_JOBS has base severity above zero, which <c>FactScorer.ScoreJobFact</c> grants only
+    /// past the job's own historical duration. Presence would pin findings to any routine job. Edges run symptom to job only, so a
+    /// RUNNING_JOBS root cannot consume SCH_M and change the persisted finding's root key.</para>
+    /// <para>These reach only the regular symptom facts. <see cref="AnomalyIncidentReconciler"/>'s maintenance arm (#3704) folds
+    /// the sub-threshold ANOMALY_* stories with the same three source keys and fired gate. The job name is
+    /// <see cref="Fact.ObjectName"/> (#3693).</para>
     /// </summary>
     private void BuildMaintenanceEdges()
     {

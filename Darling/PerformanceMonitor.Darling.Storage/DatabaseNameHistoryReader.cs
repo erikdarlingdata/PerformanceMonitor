@@ -24,15 +24,13 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class DatabaseNameHistoryReader
 {
     /// <summary>
-    /// The id-to-name change points from the size snapshots (<c>database_size_stats</c> is the only collected table with both
-    /// database_id and database_name for every online database), limited to the errors' time range, in one query.
-    /// <para><c>floor_snap</c> is the newest snapshot at or before the first error (a backward walk of the
-    /// <c>(server_id, collection_time)</c> index), <c>snap</c> is every snapshot from there to the last error, and <c>runs</c>
-    /// keeps the rows where an id's name differs from its previous snapshot (ties on one instant break by name).</para>
-    /// <para>An id missing from the floor snapshot (offline, suspect or excluded) gets <c>before_floor</c>, its newest row before the
-    /// floor. An id with no row up to the last error gets <c>after_range</c>, its oldest row after it. Both are bounded by
-    /// <see cref="DatabaseNameHistory.LookbackDays"/>, so an id that is never collected (id 32767) cannot make every refresh scan the
-    /// whole history. At one instant the larger name in ordinal order wins in every arm.</para>
+    /// The id-to-name change points from <c>database_size_stats</c> (the only collected table with both database_id and name for
+    /// every online database), limited to the errors' time range. <c>floor_snap</c> is the newest snapshot at or before the first
+    /// error, and <c>runs</c> keeps rows where an id's name differs from its previous snapshot.
+    /// <para>An id missing from the floor snapshot (offline, suspect or excluded) gets <c>before_floor</c>, its newest row before
+    /// it. An id with no row up to the last error gets <c>after_range</c>, its oldest row after it. Both are bounded by
+    /// <see cref="DatabaseNameHistory.LookbackDays"/>, so a never-collected id (32767) cannot scan all history. At one instant the
+    /// larger name in ordinal order wins in every arm.</para>
     /// $1 server_id, $2 first error time, $3 last error time, $4 the int[] of database ids the errors carry,
     /// $5 the look-back interval.
     /// </summary>
