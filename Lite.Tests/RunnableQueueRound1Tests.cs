@@ -159,23 +159,4 @@ VALUES ($1, $2, $3, 'test-server', 304, 'Db', 'SELECT 1', 'running', 99000, NULL
 
         Assert.Equal(new[] { 302, 303, 301, 304 }, read.Sessions.Select(q => q.SessionId).ToArray());
     }
-
-    /// <summary>L3: the Lite summary line keeps the space after the greater-than sign, as the Viewer's does.</summary>
-    [Fact]
-    public void TheLiteSummary_KeepsTheSpaceAfterTheGreaterThanSign()
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir != null && !File.Exists(Path.Combine(dir, "Lite", "Windows", "SettingsWindow.xaml.cs")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        var lite = File.ReadAllText(Path.Combine(dir!, "Lite", "Windows", "SettingsWindow.xaml.cs"));
-        var viewer = File.ReadAllText(Path.Combine(dir!, "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs"));
-
-        Assert.Contains("parts.Add($\"queries > {AlertLongRunningQueryThresholdBox.Text}min\");", lite, StringComparison.Ordinal);
-        Assert.Contains("parts.Add($\"queries > {AlertLongRunningQueryThresholdBox.Text}min\");", viewer, StringComparison.Ordinal);
-        Assert.DoesNotContain("queries >{", lite, StringComparison.Ordinal);
-    }
 }

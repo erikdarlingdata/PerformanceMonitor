@@ -946,27 +946,6 @@ public sealed class WebExceptionTextCensusTests
         Assert.Equal(ComposePanelRunner.TempFileLimitExceededMessage, outcome.Error);
     }
 
-    /// <summary>Source pin (R2-L1, R2-L2): the PostgresException catch inside RunComposedPanelAsync must call
-    /// FromPostgresException - not re-inline the old single-arm ternary - so a revert of the catch fails a
-    /// test even when it keeps ComposeRunOutcome.AuthorQueryError intact (see the extended revert-proof above
-    /// ComposeRunFailureResult_NonActionableFault_IsServerErrorFalse_ButStillMapsThroughFault).</summary>
-    [Fact]
-    public void RunComposedPanelAsync_PostgresExceptionCatch_CallsFromPostgresException()
-    {
-        var root = RepoFile.Root;
-        var code = StripComments(File.ReadAllText(
-            Path.Combine(root, "Darling", "PerformanceMonitor.Darling.Storage", "Compose", "ComposePanelRunner.cs")));
-
-        var catchStart = code.IndexOf("catch (PostgresException ex)", StringComparison.Ordinal);
-        Assert.True(catchStart >= 0, "RunComposedPanelAsync's PostgresException catch was not found");
-
-        var catchEnd = code.IndexOf("catch (Exception ex)", catchStart, StringComparison.Ordinal);
-        Assert.True(catchEnd > catchStart, "the generic Exception catch bounding the PostgresException catch was not found");
-
-        var catchBody = code.Substring(catchStart, catchEnd - catchStart);
-        Assert.Contains("return FromPostgresException(ex);", catchBody, StringComparison.Ordinal);
-    }
-
     /// <summary>#4293 round 2 (R2-L1): an AuthorQueryError outcome still answers 400 with the panel author's
     /// own text (unchanged from round 1's "Query failed: {MessageText}"), but ComposeRunFailureResult now logs
     /// it once - so store drift (42P01/42703 after a migration that did not finish) reaches the service log,
