@@ -134,10 +134,10 @@ public sealed class DarlingDmvResourceDatabaseSentinelTests
         /* #1893 deliberately does NOT give this collector KEY/PAGE/RID object resolution: that is the
            per-database lookup the report side needs a cursor and a permission screen (#1865) for, and this
            sweep runs on a far tighter cadence. Only the naming changed. */
-        var sql = Sql();
+        /* #12635: the shared name read is per-database dynamic SQL for OBJECT locks only, so it is set aside here. */
+        var sql = Sql().Replace(LockSafeObjectNames.ResolveBatch.ReplaceLineEndings("\n"), string.Empty, StringComparison.Ordinal);
 
         Assert.Contains("WHEN objparse.object_id IS NOT NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("QUOTENAME(OBJECT_SCHEMA_NAME(objparse.object_id, objparse.database_id))", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("sys.partitions", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("sys.dm_db_page_info", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("sp_executesql", sql, StringComparison.Ordinal);
