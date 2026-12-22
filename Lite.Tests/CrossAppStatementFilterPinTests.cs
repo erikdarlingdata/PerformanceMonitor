@@ -20,45 +20,13 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #4348: the cross-app source pin of the statement filter's MCP half. Both hosts register the SAME shared filter
-/// object, last in their call-tool list, and Lite's plan tools read a stored plan only through the one filtered seam.
-/// Source pins, because the defect they hold off is a wiring omission: every tool would still answer, unfiltered.
+/// #4348: Lite's plan tools read a stored plan only through the one filtered seam. A source check, because the defect
+/// it holds off is a wiring omission: every tool would still answer, unfiltered. The filter registration itself is
+/// covered by StatementFilterLiteMcpTests and, for Darling, SensitiveStatementHostFilterTests.
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class CrossAppStatementFilterPinTests
 {
-    private const string Registration = "AddCallToolFilter(SensitiveStatementOutputFilter.Instance)";
-
-    [Fact]
-    public void BothHosts_RegisterTheSharedStatementFilter_Once_AndLast()
-    {
-        foreach (string relative in new[]
-        {
-            Path.Combine("Lite", "Mcp", "McpHostService.cs"),
-            Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpHostService.cs"),
-        })
-        {
-            string source = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(Path.Combine(RepoRoot(), relative)));
-            string raw = File.ReadAllText(Path.Combine(RepoRoot(), relative));
-
-            Assert.Single(Regex.Matches(source, @"AddCallToolFilter\(\s*SensitiveStatementOutputFilter\.Instance\s*\)"));
-            int last = raw.LastIndexOf(".AddCallToolFilter(", StringComparison.Ordinal);
-            Assert.True(
-                last > 0 && string.CompareOrdinal(raw, last + 1, Registration, 0, Registration.Length) == 0,
-                relative + " does not register the shared statement filter as its LAST call-tool filter.");
-        }
-
-        Assert.Equal("PerformanceMonitor.Common", typeof(PerformanceMonitor.Common.SensitiveStatementOutputFilter).Namespace);
-    }
-
-    [Fact]
-    public void LitesHost_RegistersItsFilterList_ThroughTheOneMethodTheTestsRun()
-    {
-        string source = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Mcp", "McpHostService.cs"));
-
-        Assert.Matches(@"\.WithRequestFilters\(\s*AddCallToolFilters\s*\)", source);
-    }
-
     /// <summary>The three plan reads the filtered seam (<c>McpPlanTools.Read*PlanAsync</c>) wraps: each is called exactly
     /// once under <c>Lite/Mcp</c>, in <c>McpPlanTools.cs</c>.</summary>
     private static readonly string[] SeamReads = { "GetCachedQueryPlanAsync", "GetCachedProcedurePlanAsync", "FetchQueryStorePlanAsync" };
