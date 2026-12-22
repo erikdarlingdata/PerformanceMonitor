@@ -11,11 +11,8 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The canonical <c>sys.databases.state_desc</c> tokens the database-state alert reasons about, so the engine, both apps'
-/// stores and their override editors share one spelling. The alert fires when a database's current state differs from its
-/// expected state, so these tokens populate the override editor's dropdown. The severity split
-/// (<see cref="SeverityFor"/>) is fixed here: SUSPECT, RECOVERY_PENDING and EMERGENCY are integrity problems (CRITICAL),
-/// while OFFLINE, RESTORING and RECOVERING are normal or transient (WARNING).
+/// The <c>sys.databases.state_desc</c> tokens the database-state alert uses, shared by the engine, both apps' stores and their
+/// override editors. The alert fires when the state differs from the expected one. <see cref="SeverityFor"/> grades it.
 /// </summary>
 public static class DatabaseStateTokens
 {
@@ -44,25 +41,17 @@ public static class DatabaseStateTokens
     public const string MetricName = "Database State";
 
     /// <summary>
-    /// The integrity-failure states as a SQL IN-list literal, for the arm of both stores' deviation reads that alerts a
-    /// database with no baseline yet. Composed from the constants above so a typo cannot silently never match in SQL.
-    ///
-    /// <para>NARROWER than <see cref="NeverBaselinedSqlList"/> on purpose: this is "bad enough to page about with no
-    /// baseline", the other is "must never be LEARNED as normal". A transient state such as RESTORING belongs only in the
-    /// second, or every restore in progress would page.</para>
+    /// The integrity states as a SQL IN-list, for both stores' arm that alerts a database with no baseline yet. Built from the
+    /// constants, so a typo cannot silently never match. NARROWER than <see cref="NeverBaselinedSqlList"/> on purpose: a transient
+    /// state such as RESTORING must not page with no baseline, or every restore would.
     /// </summary>
     public const string CriticalSqlList = "'" + Suspect + "', '" + RecoveryPending + "', '" + Emergency + "'";
 
     /// <summary>
-    /// The effective states a first observation must never be baselined from, as a SQL IN-list literal: the integrity
-    /// states plus the transient ones (#2189). Learning one inverts the alert permanently, because a database observed
-    /// mid-restore baselined RESTORING and then deviated by being HEALTHY, forever.
-    ///
-    /// <para>A database in one of these stays pending (no row) until it settles. That keeps a NORECOVERY log-shipping
-    /// secondary quiet while the pending arm still covers the integrity states. An explicit expected state is an override
-    /// and wins over anything inferred.</para>
-    ///
-    /// <para>STANDBY is absent on purpose: it is synthetic and stable by construction, so it is worth learning.</para>
+    /// The states a first observation must never be baselined from, as a SQL IN-list: integrity plus transient (#2189). Learning
+    /// RESTORING inverts the alert, because the database then deviates by being healthy. It stays pending until it settles, so a
+    /// NORECOVERY log-shipping secondary stays quiet while the pending arm still covers the integrity states. An explicit expected
+    /// state overrides. STANDBY is absent on purpose: it is synthetic and stable, so worth learning.
     /// </summary>
     public const string NeverBaselinedSqlList = CriticalSqlList + ", '" + Restoring + "', '" + Recovering + "'";
 
@@ -78,14 +67,8 @@ public static class DatabaseStateTokens
         };
 
     /// <summary>
-    /// Whether repetition carries information for this state (#2166).
-    ///
-    /// <para>OFFLINE and RESTORING are usually CHOSEN states (maintenance, a soft-delete park, a log-shipping secondary),
-    /// so re-firing tells the operator nothing new. They get edge semantics: alert on the transition, then stay quiet until
-    /// the state changes.</para>
-    ///
-    /// <para>The integrity states are never chosen, so continued repetition IS the signal and they keep re-firing on the
-    /// cooldown.</para>
+    /// Whether repeating the alert adds nothing (#2166). OFFLINE, RESTORING and the like are usually chosen states, so they alert
+    /// on the transition only. The integrity states are never chosen and keep re-firing on the cooldown.
     /// </summary>
     public static bool RepeatsAreNoise(string? stateDesc) =>
         (stateDesc?.Trim().ToUpperInvariant()) switch

@@ -15,28 +15,20 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Connected standbys and how far behind each one is, from <c>pg_stat_replication</c> (#2544).
+/// Connected standbys and their lag, from <c>pg_stat_replication</c> (#2544). Unlike <see cref="PgReplicationSlotsCollector"/>,
+/// this is the live connection.
 ///
-/// <para>Not <see cref="PgReplicationSlotsCollector"/>: a slot is a promise to retain WAL and exists whether or not
-/// anybody is connected. This is the live connection: who is streaming, in what state, and how far behind.</para>
+/// <para>Bytes and time lag are both collected: <c>replay_lag</c> is the round trip of the last replayed record, so it stays
+/// small while replay is stalled and the backlog grows. Alert on the byte distance.</para>
 ///
-/// <para>Both the byte distance and the time lag are collected, because the time lag understates a replay stall.
-/// Against a standby holding <c>pg_wal_replay_pause()</c>, <c>replay_lag</c> stayed at milliseconds to seconds while tens
-/// of MB were unapplied, since it measures the round trip of the most recently replayed record, not the backlog. The
-/// byte distance is the one to alert on.</para>
+/// <para>Distances start at this server's current WAL position (<see cref="PgWalPosition"/>), not <c>sent_lsn</c>, which
+/// would hide a lagging sender. Not sent, not flushed and not replayed separate network from apply trouble: <c>state</c> can
+/// read <c>streaming</c> while apply stalls.</para>
 ///
-/// <para>The four distances localise the fault. In the stalled run <c>sent</c>, <c>write</c> and <c>flush</c> were zero
-/// and only <c>replay</c> was behind, while <c>state</c> still read <c>streaming</c>: the problem was apply.</para>
+/// <para>Zero rows on a standby is correct unless it cascades: the view is primary-side. Report "this server is a
+/// replica", not "replication is not happening".</para>
 ///
-/// <para>Distance is measured from this server's current WAL position (<see cref="PgWalPosition"/>), not from
-/// <c>sent_lsn</c>, which would hide a sender that has itself fallen behind. The columns then decompose the total into
-/// not sent, not flushed and not replayed, which separates a network problem from an apply problem.</para>
-///
-/// <para>Zero rows on a standby is correct: <c>pg_stat_replication</c> is the primary-side view, and a replica has no
-/// downstream unless it is cascading. The read has to say "this server is a replica", not "replication is not
-/// happening".</para>
-///
-/// <para>Readable by <c>pg_monitor</c> with no extra grant, including the client address and lag columns.</para>
+/// <para>Readable by <c>pg_monitor</c>, including client address and lag.</para>
 /// </summary>
 public sealed class PgReplicationStatsCollector : PostgresCollectorDefinitionBase<PgReplicationStatsCollector.Row>
 {
@@ -46,14 +38,12 @@ public sealed class PgReplicationStatsCollector : PostgresCollectorDefinitionBas
     {
     }
 
-    /// <param name="State"><c>streaming</c> is healthy. <c>catchup</c>, <c>backup</c> and <c>startup</c> are transient,
-    /// and anything else persisting is a finding.</param>
-    /// <param name="SyncState"><c>async</c>, <c>sync</c>, <c>quorum</c> or <c>potential</c>. A <c>sync</c> standby falling
-    /// behind blocks commits on the primary.</param>
-    /// <param name="ReplayBytesBehind">Distance from the primary's current WAL position to what this standby has
-    /// replayed. It scales with the backlog, so alert on this and not the time lag.</param>
-    /// <param name="ReplayLagMs">The time equivalent. It measures the round trip of the most recently replayed record,
-    /// not the backlog, so it understates a replay stall. See the type header.</param>
+    /// <param name="State"><c>streaming</c> is healthy. <c>catchup</c>, <c>backup</c> and <c>startup</c> are transient.
+    /// Anything else persisting is a finding.</param>
+    /// <param name="SyncState"><c>async</c>, <c>sync</c>, <c>quorum</c> or <c>potential</c>. A lagging <c>sync</c> standby
+    /// blocks commits on the primary.</param>
+    /// <param name="ReplayBytesBehind">Primary's current WAL position to the standby's replayed one. Alert on this.</param>
+    /// <param name="ReplayLagMs">The time equivalent, which understates a replay stall (see the type header).</param>
     public readonly record struct Row(
         string? ApplicationName,
         string? ClientAddr,

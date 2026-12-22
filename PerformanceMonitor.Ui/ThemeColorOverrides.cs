@@ -19,29 +19,20 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// One user-adjustable palette color (#3577): the theme dictionary key it overrides, its Settings group, its row text, and
-/// the color it is measured against.
+/// One user-adjustable palette color (#3577).
 /// </summary>
 /// <param name="Key">The <c>&lt;Color x:Key="…"&gt;</c> in every theme dictionary, spelled exactly.</param>
-/// <param name="Group">The Settings-window group header: Backgrounds, Text, Accent, Rows or Status.</param>
+/// <param name="Group">The Settings-window group header.</param>
 /// <param name="Label">The short row label.</param>
-/// <param name="Meaning">One line on what the color paints, for the row's tooltip and the README.</param>
-/// <param name="ContrastAgainst">The key this color is measured against in the readout, the surface it most often renders on.</param>
+/// <param name="Meaning">What the color paints, for the row's tooltip and the README.</param>
+/// <param name="ContrastAgainst">The key the readout measures it against, the surface it most often renders on.</param>
 public sealed record ThemeColorSlot(string Key, string Group, string Label, string Meaning, string ContrastAgainst);
 
 /// <summary>
-/// The per-user color overrides for the three themes: the closed list of what may be overridden, the on-disk file, and the
-/// parse rules for both (#3577).
-///
-/// <para>Closed list: 12 of each theme dictionary's colors are exposed, the palette level. The rest are secondary tones a theme
-/// derives from a primary (a hover is the accent lightened a step), and overriding one would pull it away from its primary.
-/// Style-layer knobs, such as the selected tab alone, are not offered: the accent and its ink key (PR #3589) drive every accent surface.</para>
-///
-/// <para>Per theme, not global: the base palettes differ. The file is keyed by theme name, then color key.</para>
-///
-/// <para>The file never takes the app down. It is read before the first window exists. A missing file is silent. A malformed
-/// one, an unknown theme or color key, or an unparseable value is reported through <see cref="ThemeManager.LogWarning"/> and
-/// skipped, and the rest applies, as <see cref="SettingsFileGuard"/> does for settings.json (#2425).</para>
+/// Per-user color overrides for the three themes (#3577), keyed by theme name then color key. Only palette-level colors are
+/// exposed: overriding a derived tone (a hover is the accent lightened) would pull it away from its primary.
+/// It is read before the first window exists and never takes the app down: a missing file is silent, and a bad file, key or
+/// value is logged through <see cref="ThemeManager.LogWarning"/> and skipped (#2425).
 /// </summary>
 public static class ThemeColorOverrides
 {
@@ -170,9 +161,8 @@ public static class ThemeColorOverrides
     }
 
     /// <summary>
-    /// Reads the overrides file into a per-theme map. Never throws. An absent file returns an empty set silently. Anything
-    /// else wrong is reported once through <paramref name="warn"/> and skipped at the smallest grain: a malformed document
-    /// costs the file, an unknown theme block costs that block, an unknown key or bad value costs that entry.
+    /// Reads the overrides file into a per-theme map. Never throws. An absent file is silently empty. Other problems are reported once
+    /// and skipped at the smallest grain: the document, the theme block or the entry.
     /// </summary>
     /// <param name="path">The file to read.</param>
     /// <param name="warn">Where problems are reported, null discards them (tests).</param>
@@ -254,12 +244,9 @@ public static class ThemeColorOverrides
     }
 
     /// <summary>
-    /// Writes <paramref name="colors"/> as the <paramref name="theme"/> block, replacing that block and leaving every other
-    /// block as it was. Empty <paramref name="colors"/> removes the block (Reset to default). Returns the text written, or null
-    /// when nothing reached disk (already reported through <paramref name="warn"/>).
-    ///
-    /// <para>Read-modify-write over the document, so a block the loader skipped (an unknown theme name) survives. An unreadable
-    /// file is copied aside first through <see cref="SettingsFileGuard.RootForWrite"/> (#2425).</para>
+    /// Writes <paramref name="colors"/> as the <paramref name="theme"/> block, keeping every other block, including ones the loader
+    /// skipped. Empty removes the block. Returns the text written, or null when nothing reached disk. An unreadable file is copied
+    /// aside first (<see cref="SettingsFileGuard.RootForWrite"/>, #2425).
     /// </summary>
     public static string? SaveTheme(string path, string theme, IReadOnlyDictionary<string, Color> colors, Action<string>? warn)
     {

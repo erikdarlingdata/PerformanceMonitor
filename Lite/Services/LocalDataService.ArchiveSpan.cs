@@ -23,15 +23,13 @@ namespace PerformanceMonitorLite.Services;
 public sealed partial class LocalDataService
 {
     /// <summary>
-    /// The span of <paramref name="table"/>'s archive for <paramref name="timeColumn"/>, read once per archive view
-    /// generation (<see cref="DuckDbInitializer.ArchiveSpans"/>). Null means unknown: the read failed, or the table's view
-    /// removes copies on a natural key, which can hide a hot row. A caller treats null as "the archive may hold anything"
-    /// and reads the view.
+    /// The archive span of <paramref name="table"/> for <paramref name="timeColumn"/>, cached per archive view generation.
+    /// Null is unknown (the read failed, or the view removes copies on a natural key, which can hide a hot row), so the
+    /// caller reads the view.
     ///
-    /// <para>The caller holds no database lock. A cache hit takes none. A miss takes a slot of the shared
-    /// <see cref="ArchiveReadLimiter"/> first, then the read lock, as every archive read does (#5377), and an archive with
-    /// no files takes neither. The generation is sampled before the read, so a rebuild mid-read leaves an entry the next
-    /// call reads again.</para>
+    /// <para>The caller holds no database lock. A miss takes an <see cref="ArchiveReadLimiter"/> slot before the read lock
+    /// (#5377), and an archive with no files takes neither. The generation is sampled before the read, so a rebuild mid-read
+    /// is re-read by the next call.</para>
     /// </summary>
     internal Task<ArchiveSpan?> GetArchiveSpanAsync(string table, string timeColumn, CancellationToken cancellationToken) =>
         _duckDb.GetArchiveSpanAsync(table, timeColumn, cancellationToken, _archiveReadLimiter,
@@ -61,15 +59,12 @@ public sealed partial class LocalDataService
         ReadWindowSkippingEmptyArchivesAsync([table], timeColumn, windowStartUtc, relationFor => read(relationFor(table)), cancellationToken);
 
     /// <summary>
-    /// The form for a statement that reads several archived views (#7256). Each table in <paramref name="tables"/> is
-    /// judged on its own: the hot table when its archive holds nothing at or after <paramref name="windowStartUtc"/>, else
-    /// its <c>v_</c> view. <paramref name="read"/> gets a function that names the relation for each table
-    /// (<see cref="SwapViews"/> applies it to a statement) and is called with no lock held. Every table uses the same
-    /// <paramref name="timeColumn"/> and start: pass the earliest instant the statement reads from.
+    /// The form for a statement over several archived views (#7256): each table reads hot only when its archive holds nothing
+    /// at or after <paramref name="windowStartUtc"/>, else its <c>v_</c> view. <paramref name="read"/> gets the relation
+    /// namer (<see cref="SwapViews"/>) with no lock held. Pass the earliest instant the statement reads from.
     ///
-    /// <para>The archive-and-reset moves rows to Parquet inside a write lock that bumps the archive view generation. A
-    /// generation that changed since the spans were taken sends the read to the views. The read can then run twice, so it
-    /// must not add to state outside its return value.</para>
+    /// <para>If the archive view generation changed since the spans were taken, the read goes to the views and can run twice,
+    /// so it must not add to state outside its return value.</para>
     /// </summary>
     internal async Task<T> ReadWindowSkippingEmptyArchivesAsync<T>(
         IReadOnlyList<string> tables, string timeColumn, DateTime windowStartUtc, Func<Func<string, string>, Task<T>> read, CancellationToken cancellationToken)
@@ -92,13 +87,11 @@ public sealed partial class LocalDataService
     }
 
     /// <summary>
-    /// <see cref="ReadWindowSkippingEmptyArchiveAsync{T}"/> for a read that opens only the archive files its window can
-    /// reach (#11695). <paramref name="read"/> gets the hot table when the archive holds nothing at or after
-    /// <paramref name="floorUtc"/>, the hot table UNION ALL BY NAME the files that can hold a row at or after it
-    /// (<see cref="DuckDbInitializer.ArchiveFilesRelationFrom"/>) when the files can be cut, else the <c>v_</c> view. It is
-    /// called with no lock held. The read reruns over the view when the generation moved by its end (an archive pass wrote
-    /// a file the list lacks) or when it threw while the generation had moved (a pass removed a listed file). Any other
-    /// failure reaches the caller. The read can run twice and must not add to state outside its return value.
+    /// <see cref="ReadWindowSkippingEmptyArchiveAsync{T}"/> that opens only the archive files the window can reach (#11695).
+    /// <paramref name="read"/> gets the hot table when the archive holds nothing at or after <paramref name="floorUtc"/>, else
+    /// hot UNION ALL BY NAME those files (<see cref="DuckDbInitializer.ArchiveFilesRelationFrom"/>), else the <c>v_</c> view,
+    /// with no lock held. It reruns over the view if the generation moved by its end, or if it threw and the generation
+    /// moved. Other failures reach the caller. It can run twice and must not add to state outside its return value.
     /// </summary>
     internal async Task<T> ReadWindowOverArchiveFilesAsync<T>(
         string table, string timeColumn, DateTime floorUtc, Func<string, Task<T>> read, CancellationToken cancellationToken)

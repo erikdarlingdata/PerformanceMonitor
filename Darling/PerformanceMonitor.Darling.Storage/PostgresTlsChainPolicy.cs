@@ -17,29 +17,25 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one place a product PostgreSQL connection, data source or data source builder is constructed (#10270). The build bans
-/// the Npgsql constructors elsewhere, so every TLS handshake runs through <see cref="ApplyChainPolicy"/>. The Exporter compiles
-/// this file by link (defining <c>PM_EXPORTER_LINKED_POLICY</c>, so the type is internal there) and it reads no other Storage type.
+/// The one place a product PostgreSQL connection or data source (builder) is constructed (#10270). The build bans the
+/// Npgsql constructors elsewhere, so every TLS handshake runs through <see cref="ApplyChainPolicy"/>. The Exporter links
+/// this file (<c>PM_EXPORTER_LINKED_POLICY</c>), so it reads no other Storage type.
 ///
-/// <para>SslStream builds the server certificate's chain before it calls Npgsql's validation callback, and the default policy
-/// fetches every issuer, CRL and OCSP address, so an address that never answers holds the handshake until the connect budget
-/// ends. For Prefer and Require the fetch decides nothing, because Npgsql's callback returns true whatever the chain says.</para>
+/// <para>SslStream builds the chain before Npgsql's callback, fetching issuer, CRL and OCSP addresses, so an address that
+/// never answers holds the handshake until the connect budget ends. For Prefer and Require the fetch decides nothing.</para>
 ///
-/// <para>Only <see cref="SslClientAuthenticationOptions.CertificateChainPolicy"/> is set. A handshake whose callback accepts every
-/// policy error gets downloads off and no revocation check. A verifying handshake keeps SslStream's policy, because a download
-/// can complete the chain. With exactly one configured root the policy sets custom root trust and carries that root in the extra
-/// store as a candidate issuer, with downloads on. No retrieval timeout is set: one short enough to prevent the wait also
-/// rejects a slow fetch point that answers.</para>
+/// <para>Only <see cref="SslClientAuthenticationOptions.CertificateChainPolicy"/> is set. An accept-all callback gets
+/// downloads off and no revocation check. A verifying handshake keeps SslStream's policy, as a download can complete the
+/// chain. With exactly one configured root: custom root trust, that root in the extra store, downloads on. No retrieval
+/// timeout: one short enough to help also rejects a slow fetch point that answers.</para>
 ///
-/// <para>The root goes in the extra store, never the custom trust store, because Npgsql's root validation adds the reloaded root
-/// file to the policy it was handed (NpgsqlConnector.cs, v11.0.0, 1872-1907; SslStream.Protocol.cs, v10.0.0, 1083 and 1122-1125).
-/// A root left in the custom trust store would stay an anchor, so a file replaced between the probe and the handshake would
-/// trust the old root next to the new one. Npgsql throws when a verifying mode's callback is replaced (NpgsqlConnector.cs
-/// 1190-1196), so no code here runs at the verdict.</para>
+/// <para>The root goes in the extra store, never the custom trust store: Npgsql adds the reloaded root file to the policy
+/// it was handed, so a file replaced after the probe would leave the old root trusted beside the new (NpgsqlConnector.cs
+/// v11.0.0, SslStream.Protocol.cs v10.0.0). Npgsql throws if a verifying mode's callback is replaced, so no code here runs
+/// at the verdict.</para>
 ///
-/// <para>The mode and root come from the validation callback Npgsql installed for this handshake (see <see cref="ConfiguredRoot"/>),
-/// never from the connection string. A callback that throws or is missing counts as verifying, and a root that cannot be read or
-/// is not exactly one certificate counts as no root.</para>
+/// <para>Mode and root come from Npgsql's installed callback (<see cref="ConfiguredRoot"/>), never the connection string.
+/// A missing or throwing callback counts as verifying. An unreadable root, or not exactly one certificate, counts as none.</para>
 /// </summary>
 #if PM_EXPORTER_LINKED_POLICY
 internal static class PostgresTlsChainPolicy
@@ -154,12 +150,10 @@ public static class PostgresTlsChainPolicy
     internal static readonly System.Threading.AsyncLocal<System.Action?> AfterRootProbe = new();
 
     /// <summary>
-    /// The one root certificate Npgsql validates this handshake against, or null when there is none or it cannot be known for
-    /// certain. Npgsql picks the root (data source callback, connection string Root Certificate, PGSSLROOTCERT, default
-    /// root.crt) and loads the file inside its callback (NpgsqlConnector.cs, v11.0.0, 1138-1143 and 1869-1908). This calls that
-    /// callback twice with a scratch chain and a throwaway certificate and reads back the scratch chain's custom trust store. The
-    /// second call tells certificates loaded from a file apart from the caller's (see <see cref="DisposeLoadedFromFile"/>).
-    /// An unreadable file throws and a file with several certificates leaves several in the store, and both count as doubt.
+    /// The one root Npgsql validates this handshake against, or null when none or uncertain. Npgsql picks and loads the root
+    /// inside its callback (NpgsqlConnector.cs v11.0.0), so this calls it twice with a scratch chain and throwaway
+    /// certificate and reads the custom trust store back. The second call tells file-loaded certificates from the caller's
+    /// (see <see cref="DisposeLoadedFromFile"/>). A throw or several certificates counts as doubt.
     /// </summary>
     private static X509Certificate2? ConfiguredRoot(RemoteCertificateValidationCallback validation, SslClientAuthenticationOptions options)
     {

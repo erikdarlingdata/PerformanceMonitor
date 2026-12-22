@@ -12,17 +12,15 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Whether a server's remediation credential can drive the targeted plan-cache eviction, and the named reason when it cannot (#2138
-/// phase 1).
-/// <para>Two facts, kept separate because an operator fixes them differently: the engine has the statement or not (no grant
-/// changes that), and the credential holds <c>ALTER SERVER STATE</c> or not.</para>
-/// <para>Neither is predicted from a per-platform table, which would claim a managed service's grant set and go stale.
-/// <see cref="StatementSupported"/> comes from the engine edition the registration upsert stamps, and
-/// <see cref="CredentialHoldsAlterServerState"/> from a read-only <c>has_perms_by_name</c> probe run as the remediation credential.</para>
+/// Whether a server's remediation credential can drive the targeted plan-cache eviction, and why not (#2138).
+/// <para>Two facts stay separate because an operator fixes them differently: the engine has the statement or not (no grant changes that),
+/// and the credential holds <c>ALTER SERVER STATE</c> or not. Neither is predicted from a per-platform table: the first
+/// comes from the registered engine
+/// edition, the second from a read-only <c>has_perms_by_name</c> probe run as the remediation credential.</para>
 /// </summary>
 /// <param name="StatementSupported">The engine edition has <c>DBCC FREEPROCCACHE</c> at all.</param>
-/// <param name="CredentialHoldsAlterServerState">The probe said this credential may run it. Null means the probe has not run,
-/// which is distinct from false.</param>
+/// <param name="CredentialHoldsAlterServerState">The probe said this credential may run it. Null means the probe has not run, not
+/// false.</param>
 public sealed record EvictCapability(bool StatementSupported, bool? CredentialHoldsAlterServerState)
 {
     /// <summary>Nothing known yet — the shape before any probe has run.</summary>
@@ -49,23 +47,18 @@ public static class EvictDegradeReasons
 }
 
 /// <summary>
-/// What an operator may do to one force-plan target on one server. Absent (null from <see cref="OperatorRemediationGate.SurfaceFor"/>)
-/// rather than a value carrying a disabled flag.
+/// What an operator may do to one force-plan target on one server. No surface is null from
+/// <see cref="OperatorRemediationGate.SurfaceFor"/>.
 /// </summary>
-/// <param name="EvictFirstOffered">The evict-then-observe path is available. When false,
-/// <see cref="EvictUnavailableReason"/> names why and the force is offered on its own.</param>
-/// <param name="EvictUnavailableReason">One of <see cref="EvictDegradeReasons"/>, or null when evict-first is offered. The degrade
-/// always carries its reason.</param>
+/// <param name="EvictFirstOffered">The evict-then-observe path is available. When false the force is offered on its own.</param>
+/// <param name="EvictUnavailableReason">One of <see cref="EvictDegradeReasons"/>, or null when evict-first is offered.</param>
 public sealed record OperatorRemediationSurface(bool EvictFirstOffered, string? EvictUnavailableReason);
 
 /// <summary>
-/// The #2138 phase-1 arming gate: does an operator get an action surface for this force-plan target, and which levers.
-/// <para>Eligibility comes from <see cref="StructuredForcePlanTarget.Eligible"/> and <see cref="StructuredForcePlanTarget.Blockers"/>,
-/// the fields <c>FactRemediation.BuildStructuredRemediation</c> fills, the same output an MCP consumer reads. Nothing here asks an
-/// evidence question of its own, which would be a second policy path.</para>
-/// <para>The return is nullable rather than an "enabled" flag: a server with no remediation credential has no surface, not a greyed-out
-/// button. A view binding <c>Visibility</c> to null-ness cannot draw a disabled control.</para>
-/// <para>Pure and static, like <see cref="ForcePlanBotPolicy"/>, so both SKUs' view models agree.</para>
+/// The #2138 arming gate: does an operator get an action surface for this force-plan target, and which levers.
+/// <para>Eligibility comes only from <see cref="StructuredForcePlanTarget.Eligible"/> and <see cref="StructuredForcePlanTarget.Blockers"/>,
+/// the fields an MCP consumer reads. A second evidence question here would be a second policy path.</para>
+/// <para>Nullable rather than an "enabled" flag, so a server with no remediation credential gets no button at all, not a greyed one.</para>
 /// </summary>
 public static class OperatorRemediationGate
 {
@@ -73,8 +66,8 @@ public static class OperatorRemediationGate
     /// The surface for one target, or <b>null</b> for no surface at all.
     /// </summary>
     /// <param name="target">The verdict object, as an MCP consumer would read it.</param>
-    /// <param name="remediationCredentialConfigured">This server has an opt-in remediation credential. There is no default and no
-    /// fallback to the monitoring credential, which stays read-only.</param>
+    /// <param name="remediationCredentialConfigured">An opt-in remediation credential exists. No fallback to the read-only monitoring
+    /// one.</param>
     /// <param name="evict">What the eviction lever can do here, see <see cref="EvictCapability"/>.</param>
     public static OperatorRemediationSurface? SurfaceFor(
         StructuredForcePlanTarget target,

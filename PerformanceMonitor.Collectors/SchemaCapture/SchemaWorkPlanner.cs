@@ -86,19 +86,12 @@ public static class SchemaWorkPlanner
     private static readonly IReadOnlySet<int> NoIds = new HashSet<int>();
 
     /// <summary>
-    /// The plan for each in-scope database the server reports, in probe order. A database not in scope gets no plan: its events
-    /// never target or reconcile anything, but they still count for the session's server-wide sequence.
-    /// <paramref name="serverState"/> is null on the first pass. <paramref name="batch"/> is null when the events were not read:
-    /// the cursor is then not advanced.
-    ///
-    /// <para>Rule order (first match wins): not writable (skip), no state (baseline), history key changed (baseline), run now,
-    /// session started, session restarted, events lost, restored, became primary, returned to scope, periodic (#11788, only when
-    /// <paramref name="fullReadDays"/> is above 0), session not running (skip), schema transfer, renamed, module refreshed, trigger
-    /// changed, then a targeted read. Every rule that reads a database in full for its own state comes before the
-    /// session-not-running skip, because a full read needs no session.</para>
-    ///
-    /// <para><paramref name="fullReadDays"/> (#11788) is the period of the periodic full read, counted from
-    /// <paramref name="nowUtc"/> so the planner stays a pure function. 0 or less is off.</para>
+    /// The plan for each in-scope database the server reports, in probe order. An out-of-scope database gets none, but its events
+    /// still count for the session's server-wide sequence. <paramref name="serverState"/> is null on the first pass. A null
+    /// <paramref name="batch"/> means the events were not read, so the cursor is not advanced.
+    /// <para>First matching rule wins. Every rule that reads a database in full for its own state comes before the
+    /// session-not-running skip, because a full read needs no session. <paramref name="fullReadDays"/> (#11788, 0 or less is off)
+    /// is counted from <paramref name="nowUtc"/>, so the planner stays pure.</para>
     /// </summary>
     public static IReadOnlyList<SchemaDatabasePlan> Plan(
         int serverId,
@@ -285,18 +278,15 @@ public static class SchemaWorkPlanner
     };
 
     /// <summary>
-    /// #7643: whether the session that runs now is the one <paramref name="stored"/> describes. It is a different session when any
-    /// of these holds:
+    /// #7643: whether the running session is the one <paramref name="stored"/> describes. It is a different session when:
     /// <list type="bullet">
-    /// <item><description>its create time is later than the stored one by a second or more;</description></item>
-    /// <item><description>its buffer's total, or its dropped count, is lower than the stored one;</description></item>
-    /// <item><description>an event numbered at or below the stored sequence is newer than the stored event (within one session,
-    /// events are dispatched in order, one partition).</description></item>
+    /// <item><description>its create time is later than the stored one by a second or more,</description></item>
+    /// <item><description>its buffer total or dropped count is lower than stored, or</description></item>
+    /// <item><description>an event at or below the stored sequence is newer than the stored one (one partition dispatches in
+    /// order).</description></item>
     /// </list>
-    /// The create time alone is not enough: the DMV derives it from the tick count, so it varies by milliseconds between reads and
-    /// on a server whose tick clock runs faster than the wall clock (seen on a SQL Server 2019 container) it moves earlier with every
-    /// read. An earlier create time, or one later by under a second, is the same session unless the counters or a reused sequence
-    /// say otherwise. A slow tick clock reads as a restart, which costs a reconcile, never a missed change.
+    /// The create time alone is not enough: the DMV derives it from the tick count, so it jitters, and on a fast tick clock drifts
+    /// earlier. A slow tick clock reads as a restart, which costs a reconcile, never a missed change.
     /// </summary>
     public static bool IsSameSession(SchemaCaptureStateRow? stored, DateTime? createTimeUtc, SchemaEventBatch? batch)
     {
