@@ -401,14 +401,11 @@ public sealed partial class AlertEngine
         && tempDb.HolderSessionId is null && tempDb.HolderBeginTimeUtc is null && tempDb.HolderLogBytesUsed is null;
 
     /// <summary>
-    /// The TempDB Log Space alert (#8881): tempdb Space for the tempdb log, judging <see cref="TempDbSpaceInfo.LogUsedPercent"/>
-    /// against its own threshold behind the same persistence gate.
-    ///
-    /// <para>A null used percent is no measurement (an engine without the view, a row stored before the log columns): it
-    /// freezes the gate.</para>
-    ///
-    /// <para>#9247: a sample whose Log Reuse Wait is NOTHING with no captured holder is not a breach at any used percent (the
-    /// percent is then only the active VLF of a small log) and counts as clearing. An unknown wait is judged on the percent alone.</para>
+    /// The TempDB Log Space alert (#8881): <see cref="TempDbSpaceInfo.LogUsedPercent"/> against its own threshold behind
+    /// the persistence gate.
+    /// <para>A null percent is no measurement and freezes the gate.</para>
+    /// <para>#9247: a Log Reuse Wait of NOTHING with no captured holder is not a breach at any percent (only the active
+    /// VLF of a small log) and counts as clearing. An unknown wait is judged on the percent alone.</para>
     /// </summary>
     private async Task CheckTempDbLogSpaceAsync(
         string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -503,16 +500,13 @@ public sealed partial class AlertEngine
     /* ---------------- tempdb growth fit (#8882) ---------------- */
 
     /// <summary>
-    /// The TempDB Growth Won't Fit alert (#8882): a tempdb file's next configured autogrowth is larger than the free space on its
-    /// volume. Judged on the newest <c>database_size_stats</c> collection only (<see cref="TempDbGrowthFit"/> holds the arithmetic).
-    ///
-    /// <para>Files that cannot grow do not fire: a fixed-size tempdb is deliberate and TempDB Space already alerts when it fills.</para>
-    ///
-    /// <para>One breaching collection opens an incident and one clearing collection resolves it, because collection is hourly.
-    /// <c>collection_time</c> is the observation identity, so a re-read of the last collection is not a second observation.</para>
-    ///
-    /// <para>No rows, or no readable volume or growth figure (Azure SQL Database, a login without the volume permission), is no
-    /// measurement: the gate holds.</para>
+    /// The TempDB Growth Won't Fit alert (#8882): a tempdb file's next autogrowth exceeds its volume's free space,
+    /// judged on the newest <c>database_size_stats</c> collection (<see cref="TempDbGrowthFit"/>).
+    /// <para>Files that cannot grow do not fire: TempDB Space already alerts when a fixed-size one fills.</para>
+    /// <para>One breaching collection opens an incident and one clearing collection resolves it (collection is hourly).
+    /// <c>collection_time</c> identifies the observation, so a re-read is not a second one.</para>
+    /// <para>No rows or no readable volume or growth figure (Azure SQL Database, no volume permission): the gate
+    /// holds.</para>
     /// </summary>
     private async Task CheckTempDbGrowthFitAsync(
         string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -1018,19 +1012,18 @@ public sealed partial class AlertEngine
     /* ---------------- database file growth (#2349) ---------------- */
 
     /// <summary>
-    /// The gap between <c>tempdb Space</c> and <c>Volume Free Space</c>: a file that has grown large but has not yet filled its
-    /// disk. tempdb Space falls as autogrowth adds unallocated extents, and Volume Free Space cannot attribute the space to one file.
+    /// The gap between <c>tempdb Space</c> and <c>Volume Free Space</c>: a file grown large that has not filled its disk.
     ///
-    /// <para>Both gates are graded per server, because <c>config_alert_settings</c> is one global row. The rise gate is the event
-    /// (#2157: a level alone re-pages every cooldown), the level gate is the file as a share of its volume.</para>
+    /// <para>Both gates are graded per server, because <c>config_alert_settings</c> is one global row. The rise gate is
+    /// the event (#2157: a level alone re-pages every cooldown), the level gate is the file as a share of its
+    /// volume.</para>
     ///
-    /// <para>Observation sits outside the fire branch, like blocking's (#2216/#2362): counting only at delivery lets a file that
-    /// stops breaching during a cooldown mask the next one.</para>
+    /// <para>Observation sits outside the fire branch (#2216/#2362): counting only at delivery lets a file that stops
+    /// breaching during a cooldown mask the next one.</para>
     ///
-    /// <para>The rise gate fires once per observation (#3636). <c>database_size_stats</c> lands hourly while this check runs every
-    /// ~30 s, so "still growing" looks like "no new data yet". The engine declines a repeat of the
-    /// <see cref="DatabaseFileGrowthInfo.ObservedAtUtc"/> it last fired on per (server, database, file), whatever the cooldown.
-    /// A file breaching the level gate re-fires on the cooldown, and a row without a stamp repeats on the cooldown. See
+    /// <para>The rise gate fires once per <see cref="DatabaseFileGrowthInfo.ObservedAtUtc"/> per (server, database,
+    /// file), whatever the cooldown (#3636), because collection is hourly and this check runs far more often. A file
+    /// breaching the level gate re-fires on the cooldown, as does a row without a stamp. See
     /// <c>CheckForcePlanFailuresAsync</c> (#3579).</para>
     /// </summary>
     private async Task CheckFileGrowthAsync(

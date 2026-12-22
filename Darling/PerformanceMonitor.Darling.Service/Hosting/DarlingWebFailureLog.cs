@@ -19,14 +19,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
-/// #4276: what an unhandled exception from a web-dashboard route becomes: one log line through the service's own logger and a JSON
-/// body shaped like <c>DarlingWebEndpoints.ErrorResult</c>. It is shared by the top-of-pipeline backstop
-/// (<see cref="Mcp.DarlingWebHostService.ConfigurePipeline"/>) and the <c>/api/read/*</c> dispatcher
-/// (<see cref="DarlingWebEndpoints.MapAll"/>) so the wording and the timeout/error split cannot drift.
-///
-/// <para>It takes the service's real <see cref="ILogger"/> because <c>ConfigurePipeline</c> clears the web host's log providers, so
-/// <c>app.Logger</c> has nowhere to write. Endpoints that logged through it left no trace (#4276: <c>/api/ag</c> and
-/// <c>/api/fleet</c> returned an empty 500).</para>
+/// #4276: turns an unhandled web-route exception into one log line and a JSON body like <c>ErrorResult</c>, shared by the
+/// backstop and the <c>/api/read/*</c> dispatcher so they cannot drift. It takes the service's <see cref="ILogger"/>:
+/// <c>ConfigurePipeline</c> clears the web host's log providers, so <c>app.Logger</c> writes nowhere.
 /// </summary>
 internal static class DarlingWebFailureLog
 {
@@ -51,23 +46,15 @@ internal static class DarlingWebFailureLog
         || (exception is NpgsqlException && exception.InnerException is TimeoutException);
 
     /// <summary>
-    /// <see cref="IsStatementTimeout(Exception)"/>'s twin for a tool that already caught and stringified its exception (#4283): the
-    /// tool returns <c>McpHelpers.FormatError</c>'s envelope, so only the sentence <c>"Error during {op}: {ex.Message}"</c> is left.
-    /// <see cref="PostgresException"/> passes <c>$"{SqlState}: {MessageText}"</c> to the base constructor and never overrides
-    /// <c>Message</c> (Npgsql 10.0.3), so a statement_timeout message always starts with the untranslated <c>57014</c> token even
-    /// though <c>MessageText</c> depends on <c>lc_messages</c>. Matching the code rather than the prose avoids the trap
-    /// <c>PgBaselineProvider.IsCommandTimeout</c> warns about.
+    /// #4283: <see cref="IsStatementTimeout(Exception)"/> for a tool that already stringified its exception.
+    /// <see cref="PostgresException"/>'s message starts with the untranslated <c>57014</c>, so match the code, not the
+    /// <c>lc_messages</c>-dependent text.
     ///
-    /// <para>A client-side <c>CommandTimeout</c> carries no SQLSTATE and fires first on an MCP or web read:
-    /// <c>McpCommandDeadlines.ReadSeconds</c> (30 s) sits under the viewer and mcp roles' <c>statement_timeout</c> (60 s), so the
-    /// store logs a user cancel and never a 57014 (#8570). <c>McpHelpers.ErrorSentence</c> therefore puts
-    /// <see cref="McpHelpers.CommandTimeoutToken"/> where the SQLSTATE would sit, and this matcher takes either token, so a
-    /// tool-caught client timeout answers 503 with the timeout body.</para>
+    /// <para>A client <c>CommandTimeout</c> has no SQLSTATE and fires first on MCP and web reads (#8570), so
+    /// <c>McpHelpers.ErrorSentence</c> puts <see cref="McpHelpers.CommandTimeoutToken"/> there, and either token matches.</para>
     ///
-    /// <para>The match is anchored to the start of the sentence and requires the token right after one of three known prefixes
-    /// (<c>ErrorSentence</c>'s <c>"Error during {op}: "</c>, the compose route's <c>"Error running query: "</c>, and
-    /// <see cref="Mcp.DarlingServerResolver.RegistryReadFaultPrefix"/>) (#4283). A bare word boundary would still match <c>57014</c>
-    /// in a port number or identifier later in the sentence.</para>
+    /// <para>Anchored to the start, with the token right after a known prefix, so a <c>57014</c> in a port or identifier later
+    /// in the sentence does not match.</para>
     /// </summary>
     private static readonly Regex s_sentenceTimeoutToken = SentenceTokenRegex("(?:57014|" + Regex.Escape(McpHelpers.CommandTimeoutToken) + ")");
 
@@ -234,16 +221,12 @@ internal static class DarlingWebFailureLog
     }
 
     /// <summary>
-    /// The one log line for a failed request (#4276): a Warning for a timeout, an Error for anything else, naming the route, the
-    /// elapsed milliseconds, the kind, the exception type and the SQLSTATE. It is not throttled, because a failed read on an
-    /// operator's own LAN dashboard is not adversary-shaped traffic. The observer sits ahead of the Host guard and the auth gate, so
-    /// a throw from one of those, or from compression, may belong to an unauthenticated caller: the observer sends that line through
-    /// the refusal log's throttle first (<see cref="RequestTracking.PassedAuth"/>). <paramref name="route"/> is request-supplied, so
-    /// it goes through <see cref="DarlingHttpRefusalLog.Sanitize"/> before either branch writes it.
+    /// The one log line for a failed request (#4276): Warning for a timeout, Error otherwise, not throttled. The observer sits
+    /// ahead of the Host guard and auth gate, so a throw that may be unauthenticated goes through the refusal log's throttle
+    /// first (<see cref="RequestTracking.PassedAuth"/>). <paramref name="route"/> is request-supplied, so it is sanitized.
     ///
-    /// <para><paramref name="requestAborted"/> (#5678) is required so a site that forgets it fails to compile. When the token has
-    /// fired the failure belongs to a request nobody is waiting on (a store connect that timed out after the browser left), so the
-    /// line is written at Debug. A site with no request in reach passes <see cref="CancellationToken.None"/> on purpose.</para>
+    /// <para><paramref name="requestAborted"/> (#5678) is required so no site forgets it: once fired, the line is Debug. A
+    /// site with no request passes <see cref="CancellationToken.None"/>.</para>
     /// </summary>
     internal static void Report(ILogger logger, string route, long elapsedMs, Exception exception, CancellationToken requestAborted)
     {

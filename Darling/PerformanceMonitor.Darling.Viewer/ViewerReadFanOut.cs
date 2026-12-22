@@ -14,20 +14,12 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// How many of this project's store reads are in flight together, declared by the site that fans them out and read by
-/// <see cref="ViewerCommandDeadlines.CurrentInteractiveReadSeconds"/> when it stamps a command's deadline (#3004).
-///
-/// <para>The interactive ceiling (#2901) was measured for one read alone. Reads awaited together under
-/// <c>Task.WhenAll</c> contend, and ten concurrent 30-day reads each took many times longer (#3004), so the deadline
-/// needs the width. It travels in an <see cref="AsyncLocal{T}"/> instead of the signature because it belongs to the
-/// call, not the method. Each task captures the width its fan-out site declared, and a write branches the context.</para>
-///
-/// <para>Nesting multiplies: a read two scopes deep contends with the product of both widths, clamped at
-/// <see cref="MaxConcurrentReads"/> because a pool cannot serve more reads than it has permits.</para>
-///
-/// <para>This is not a throttle (#3016). The reads in a scope all start at once, and the width only stops the deadline
-/// cutting reads the store was always going to take that long to serve. The per-server fan-outs split their work into
-/// <see cref="Lanes{T}"/> so the width they declare is real concurrency, since a count above
-/// <see cref="MaxConcurrentReads"/> only adds reads that wait <c>ConnectionTimeoutSeconds</c> for a permit and fail.</para>
+/// <see cref="ViewerCommandDeadlines.CurrentInteractiveReadSeconds"/> to stamp a deadline (#3004). The interactive
+/// ceiling (#2901) is for a read alone, and reads under <c>Task.WhenAll</c> contend and take longer. It travels in an
+/// <see cref="AsyncLocal{T}"/> because it belongs to the call, not the method. Nested scopes multiply, clamped at
+/// <see cref="MaxConcurrentReads"/>.
+/// <para>Not a throttle (#3016): the width only stops the deadline cutting reads. Per-server fan-outs split their work
+/// into <see cref="Lanes{T}"/>, since reads above the clamp wait for a pool permit and fail.</para>
 /// </summary>
 public static class ViewerReadFanOut
 {
@@ -39,10 +31,10 @@ public static class ViewerReadFanOut
 
     /// <summary>
     /// The most reads run against the store at once: the smaller of the pool's permits
-    /// (<see cref="ViewerStorePool.MaxPoolSize"/>) and the width the contention allowance was measured at
-    /// (<see cref="ViewerCommandDeadlines.MeasuredFanOutWidth"/>). Neither implies the other (#3016). Past the permits a
-    /// read queues in Npgsql and fails without reaching a command deadline. Past the measured width the deadline is an
-    /// extrapolation. They differ only on a bring-your-own store, where the operator owns the pool size.
+    /// (<see cref="ViewerStorePool.MaxPoolSize"/>) and the measured contention width
+    /// (<see cref="ViewerCommandDeadlines.MeasuredFanOutWidth"/>), as neither implies the other (#3016). Past the permits a
+    /// read queues in Npgsql and fails without reaching a command deadline. Past the width the deadline is extrapolated.
+    /// They differ only on a bring-your-own store.
     /// </summary>
     public static int MaxConcurrentReads => ConcurrentReadsFor(ViewerStorePool.MaxPoolSize);
 
@@ -54,14 +46,9 @@ public static class ViewerReadFanOut
         Math.Clamp(maxPoolSize, 1, ViewerCommandDeadlines.MeasuredFanOutWidth);
 
     /// <summary>
-    /// Splits <paramref name="items"/> into at most <see cref="MaxConcurrentReads"/> lanes, one task per lane walking
-    /// its lane sequentially, so the fan-out is bounded by the pool, not the fleet (#3016).
-    ///
-    /// <para>Lanes are contiguous, so concatenating results in lane order reproduces the input order, and balanced to
-    /// within one item, so the fan-out is not as slow as one long lane.</para>
-    ///
-    /// <para>An empty input returns no lanes, so <c>Task.WhenAll</c> over them is a no-op. <see cref="Of(int)"/> given
-    /// zero reports a width of one.</para>
+    /// Splits <paramref name="items"/> into at most <see cref="MaxConcurrentReads"/> lanes, one task per lane walking it
+    /// sequentially, so the pool bounds the fan-out, not the fleet (#3016). Lanes are contiguous (concatenating them keeps
+    /// input order) and balanced within one item. An empty input returns no lanes.
     /// </summary>
     public static IReadOnlyList<IReadOnlyList<T>> Lanes<T>(IReadOnlyList<T> items)
     {
@@ -113,12 +100,10 @@ public static class ViewerReadFanOut
     }
 
     /// <summary>
-    /// Declares that store reads created inside the returned scope run concurrently, so each deadline covers contention
-    /// with the other <paramref name="concurrentReads"/> - 1.
-    ///
-    /// <para>Pass the actual width, since the clamp to <see cref="MaxConcurrentReads"/> is this type's job. A raw fleet count
-    /// over-declares, because reads past the permits queue and fail rather than contend (#3016). Fleet-many work splits
-    /// through <see cref="Lanes{T}"/> first and declares the lane count.</para>
+    /// Declares that store reads created inside the returned scope run concurrently, so each deadline covers contention with
+    /// the other <paramref name="concurrentReads"/> - 1. Pass the actual width, as this type clamps to
+    /// <see cref="MaxConcurrentReads"/>. A raw fleet count over-declares, because reads past the permits queue and fail
+    /// (#3016), so fleet-many work goes through <see cref="Lanes{T}"/> first and declares the lane count.
     /// </summary>
     public static Scope Of(int concurrentReads) => new(concurrentReads);
 

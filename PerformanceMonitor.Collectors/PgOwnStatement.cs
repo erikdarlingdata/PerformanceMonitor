@@ -12,40 +12,25 @@ using System.Collections.Concurrent;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The marker that tells the service's own statements apart from the monitored application's in
-/// <c>pg_stat_statements</c> (#7567).
+/// The marker that tells the service's own statements from the application's in <c>pg_stat_statements</c> (#7567).
 ///
-/// <para>Own-ness is per entry, not per queryid. <c>pg_stat_statements</c> keeps one entry per
-/// <c>(userid, dbid, queryid, toplevel)</c> and stores the text of the first call, so an application's
-/// <c>SELECT pg_sleep($1)</c> under its own login is a different entry with no marker even though it shares the
-/// <c>queryid</c>. The hourly text fetch (<c>PgStatementText</c>) reads which entries' text ends with
-/// <see cref="Marker"/>, and the store keeps their <c>{"u": user_id, "d": database_id}</c> pairs per queryid
-/// (<c>pg_statement_text.own_entries</c>). An object, because JSON containment ignores order inside an array and
-/// would match a swapped pair. A row is the service's only when its <c>(user_id, database_id)</c> is in that list.</para>
+/// <para>Own-ness is per entry, not per queryid: an entry is <c>(userid, dbid, queryid, toplevel)</c> and keeps the
+/// first call's text. The hourly text fetch (<c>PgStatementText</c>) finds entries ending with <see cref="Marker"/>,
+/// stored as <c>{"u": user_id, "d": database_id}</c> pairs (<c>pg_statement_text.own_entries</c>, an object because
+/// array containment ignores order). Not <c>userid</c> alone: that would hide application statements under a shared
+/// login.</para>
 ///
-/// <para>Not <c>userid</c> alone: there is no application name in <c>pg_stat_statements</c> (cf. #7381), and
-/// excluding the service's login would hide the application's statements wherever the service monitors with a
-/// shared login (<c>postgres</c>, or the admin role on RDS and Azure).</para>
+/// <para>The marker trails, before the semicolon, because <c>pg_stat_statements</c> cuts a leading comment.</para>
 ///
-/// <para>The marker trails because <c>pg_stat_statements</c> cuts a leading comment from the stored text
-/// (PostgreSQL 18.6: <c>/* x */ SELECT 1</c> is stored as <c>SELECT $1</c>) and keeps one inside the
-/// statement's span. It goes before the semicolon.</para>
+/// <para>Unmarked older entries (#7681) keep their <c>queryid</c>, so the fetch also counts the fetching login's
+/// unmarked entries whose shape (<see cref="PgStatementShape"/>) matches a statement sent through <see cref="Mark"/>
+/// or <see cref="MarkBatch"/>, one statement at a time.</para>
 ///
-/// <para>Entries that predate the marker (#7681): the stored text is the first call's, so an old unmarked entry
-/// keeps its <c>queryid</c> when marked calls arrive. The hourly fetch also reads each unmarked entry of the
-/// fetching login and counts it as the service's when its text has the same shape (<see cref="PgStatementShape"/>)
-/// as a statement sent through <see cref="Mark"/> or <see cref="MarkBatch"/>. A multi-statement string (the Aurora
-/// probe) is registered one statement at a time, as <c>pg_stat_statements</c> stores it.</para>
-///
-/// <para>Limits. With a shared login, when the service ran a statement first since the last
-/// <c>pg_stat_statements_reset()</c>, the one shared entry carries the marker and the application's calls are left
-/// out of Analysis. The shape match has the same limit for an application statement of exactly a service
-/// statement's shape, and below PostgreSQL 18 a different-length <c>IN</c> list is a different entry of the same
-/// shape. The store learns own entries hourly, so a statement is shown until its text is read. The shape set
-/// starts empty with the process, so <see cref="RegisterKnown"/> registers every statement known at startup.
-/// A target-dependent text (extension schema, server version, watermark) is registered when first sent, and until
-/// then its entry is learned only if an earlier fetch learned it. The store keeps a learned pair while that entry
-/// is still among the fetch's unmarked entries. Anything not known to be the service's is shown.</para>
+/// <para>Limits. With a shared login, a statement the service ran first after a <c>pg_stat_statements_reset()</c>
+/// carries the marker, so the application's calls are left out of Analysis. The shape match has the same limit, and
+/// below PostgreSQL 18 a different-length <c>IN</c> list is a separate entry. A statement shows until its text is
+/// read. <see cref="RegisterKnown"/> registers known shapes at startup, target-dependent texts on first send. The
+/// store keeps a learned pair while the entry stays unmarked. Anything not known to be the service's is shown.</para>
 /// </summary>
 public static class PgOwnStatement
 {

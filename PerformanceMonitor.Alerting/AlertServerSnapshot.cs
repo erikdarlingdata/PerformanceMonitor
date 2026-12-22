@@ -13,45 +13,30 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The per-server input to one <see cref="AlertEngine.EvaluateServerAsync"/> sweep. The host builds one per
-/// server per sweep.
+/// The per-server input to one <see cref="AlertEngine.EvaluateServerAsync"/> sweep, built by the host per server per sweep.
 /// </summary>
 /// <param name="ServerKey">
 /// The engine's stable identity for the server, the same key as <see cref="IAlertStateStore"/> and
-/// <see cref="IAlertReadAdapter"/>. All engine state dictionaries key on it.
+/// <see cref="IAlertReadAdapter"/>.
 /// </param>
 /// <param name="ServerName">Display name rendered in notifications and matched by mute rules.</param>
-/// <param name="IsOnline">
-/// Whether the monitored server is currently reachable. Gates ONLY the live failed-jobs check.
-/// </param>
-/// <param name="SqlCpuPercent">
-/// Latest collected SQL Server scheduler ProcessUtilization %, or null when no sample exists.
-/// </param>
-/// <param name="TotalCpuPercent">
-/// Latest total non-idle CPU % (SQL process + other processes), or null when the SQL sample is null.
-/// </param>
-/// <param name="IsAzureSqlDb">
-/// True for Azure SQL DB, which skips the failed-jobs check (no SQL Agent).
-/// </param>
+/// <param name="IsOnline">Whether the server is reachable. Gates ONLY the live failed-jobs check.</param>
+/// <param name="SqlCpuPercent">Latest scheduler ProcessUtilization %, or null when no sample exists.</param>
+/// <param name="TotalCpuPercent">Latest total non-idle CPU % (SQL plus other processes), null when the SQL sample is.</param>
+/// <param name="IsAzureSqlDb">True for Azure SQL DB, which skips the failed-jobs check (no SQL Agent).</param>
 /// <param name="CpuSampleTimeUtc">
-/// The instant of the CPU sample, or null when the host has none. It is the CPU persistence gate's observation
-/// identity (#3282): the gate counts consecutive breaching SAMPLES, and the sweep runs faster than samples
-/// arrive, so a re-read of one sample must not count twice.
-/// <para>It is <c>sample_time_utc ?? sample_time</c> (#3744). The fallback <c>sample_time</c> on the ring-buffer arm is
-/// the monitored server's LOCAL clock (<c>CollectorTimestampFrameTests</c> pins that). The gate compares identities
-/// for EQUALITY (<c>AlertEngine.ObservePersistenceAsync</c>), so the clock frame is not an input to any decision
-/// and there is no frame field.</para>
-/// <para>No default, so every host states it. A null degrades the gate to counting SWEEPS, which is weaker
-/// persistence but still fires. The opposite default would silence the alert on a host that forgot to wire this.</para>
+/// The CPU sample's instant, or null. It is the persistence gate's observation identity (#3282): the sweep runs faster
+/// than samples arrive, so a re-read sample must not count twice. It is <c>sample_time_utc ?? sample_time</c> (#3744). The
+/// ring-buffer fallback is the server's LOCAL clock, which is safe because identities are only compared for equality.
+/// <para>No default, so every host states it. A null makes the gate count SWEEPS, which is weaker but still fires.</para>
 /// </param>
 /// <param name="Suppressed">
-/// True = evaluate but don't deliver, like Lite's <c>suppressPopups</c>: edge-trigger watermarks don't advance.
-/// Darling always passes false.
+/// Evaluate but don't deliver, like Lite's <c>suppressPopups</c>: edge-trigger watermarks don't advance. Darling passes
+/// false.
 /// </param>
 /// <param name="SeparatelyMonitoredDatabases">
-/// The databases monitored as their own targets on this target's server. Non-empty only for an Azure SQL
-/// Database <c>master</c> target: those databases' blocking and deadlock events alert on their own targets,
-/// so this target skips them. Null or empty changes nothing.
+/// Databases monitored as their own targets, non-empty only for an Azure SQL Database <c>master</c> target, which skips
+/// their blocking and deadlock events because they alert on their own targets.
 /// </param>
 public sealed record AlertServerSnapshot(
     string ServerKey,

@@ -48,24 +48,15 @@ internal static class RdsCsvlogCarry
     }
 
     /// <summary>
-    /// One csvlog portion through the parser, with the carry (#4053 part c1). A pure step, so the carry rules are testable without a store.
-    /// <para>The only known start is offset 0 of a file, and a file's end is never trusted. The syslogger can write one record across several
-    /// writes, so a read can land at a newline still inside an open quoted field. Trusting that as a boundary inverts the parity of every later
-    /// forward walk, and a resync check (kept &lt; discarded) can be gamed by a client planting look-alike lines in a quoted field. So this step
-    /// never states <see cref="PgServerLogCsvParser.CsvBodyEdges.EndsOnRecordBoundary"/> from a file's end and has no resync trigger to game.</para>
-    /// <para>Forward mode (<see cref="CsvCarry.StartKnown"/>): the portion from offset 0 is parsed with
-    /// <see cref="PgServerLogCsvParser.CsvBodyEdges.StartsOnRecordBoundary"/> only, whether or not more data is pending. The text after the last
-    /// true boundary is always carried, so a half-written record waits for its completion. The next carry's start is unknown, because a marker
-    /// read does not start where the previous read ended (#12335).</para>
-    /// <para>Unknown-start mode (first contact via the tail read, and every marker read): parsed with
-    /// <see cref="PgServerLogCsvParser.CsvBodyEdges.None"/>, or <c>EndsOnRecordBoundary</c> when no more data is pending and the body ends in
-    /// <c>'\n'</c>, never inferred from a body that merely stops. The next carry's start stays unknown until the next file (see
-    /// <see cref="RdsLogSource.LogChunk.StartsAtFileStart"/>).</para>
-    /// <para>In either mode a carry over <see cref="MaxCarryLength"/> is dropped, counts one discard, and <see cref="CsvCarry.Empty"/> is handed on.</para>
-    /// <para>An RDS truncation notice is checked only at this text's own end, after trimming trailing '\r'/'\n', never in the middle, where a
-    /// client's field content could plant the notice to force a downgrade. When found, the portion is parsed as usual first (parity is exact
-    /// up to the cut), then the carry is dropped, because the missing bytes mean the next start is unknown in either mode.
-    /// <see cref="CsvCarry.Empty"/> is handed on and the drop counts one discard.</para>
+    /// One csvlog portion through the parser, with the carry (#4053). Pure.
+    /// <para>The only known record start is offset 0 of a file and a file's end is never trusted: one record can span
+    /// several writes, and a newline inside an open quoted field would invert quote parity. There is no resync trigger,
+    /// because a client could game it with look-alike lines in a quoted field.</para>
+    /// <para>With <see cref="CsvCarry.StartKnown"/>, text after the last true boundary is always carried. Otherwise the
+    /// body is parsed with no edges, or an end edge only when no data is pending and it ends in <c>'\n'</c> (#12335).</para>
+    /// <para>A carry over <see cref="MaxCarryLength"/> is dropped and counts one discard.</para>
+    /// <para>An RDS truncation notice counts only at this text's end, never mid-text where client content could plant it.
+    /// The portion is parsed first, then the carry is dropped and counted: the next start is unknown.</para>
     /// </summary>
     internal static CsvPortion ParseCsvPortion(CsvCarry carry, string? text, bool additionalDataPending)
     {
@@ -179,14 +170,11 @@ internal static class RdsCsvlogCarry
 }
 
 /// <summary>
-/// The per-instance csvlog carry bookkeeping every RDS csvlog reader shares (#4053 part c2), extracted from
-/// <see cref="RdsLogEventIngestor.IngestAsync"/>: keyed by instance alone with the file name carried inside (a rotation to a new file name
-/// resets the carry and counts one discard on commit), a read at a known file start
-/// (<see cref="RdsLogSource.LogChunk.StartsAtFileStart"/>) seeds a known-start carry with nothing carried, and the carry advances only
-/// alongside a genuinely advanced resume marker or a position moved to the next file, never on a replay.
-/// <para>One book per ingestor, never shared, for the reason <see cref="RdsLogSource"/> is not shared between the plan, deadlock and
-/// log-event ingestors: each keeps its own in-memory resume marker, consumed once per read, so a shared book would starve whichever runs second
-/// in a cycle.</para>
+/// The per-instance csvlog carry every RDS csvlog reader shares (#4053). Keyed by instance, with the file name inside:
+/// a new file resets the carry and counts one discard. The carry advances only when the resume marker or file position
+/// does, never on a replay.
+/// <para>One book per ingestor, never shared: each consumes its own resume marker once per read, so a shared book
+/// would starve whichever runs second.</para>
 /// </summary>
 internal sealed class RdsCsvlogCarryBook
 {
@@ -210,12 +198,11 @@ internal sealed class RdsCsvlogCarryBook
     }
 
     /// <summary>
-    /// The carry to parse this chunk with, and the bookkeeping the commit needs: the carry key (instance half of <paramref name="resumeKey"/>,
-    /// or null when it is null or empty, as for a non-RDS host or a first-ever read), whether this rotation drops an old file's carry (counted as
-    /// a discard only once the commit fires), and the current file name for the carry the commit writes back.
+    /// The carry to parse this chunk with, and what <see cref="Commit"/> needs. The key is null for a null or empty
+    /// <paramref name="resumeKey"/> (non-RDS host, first read). A rotation's discard counts only when the commit fires.
     /// </summary>
     /// <param name="resumeKey">The chunk's <c>ResumeMarker.Key</c> ("instance|file").</param>
-    /// <param name="startsAtFileStart">True when this read was requested from offset 0, the only source of a known start this route has (#12335).</param>
+    /// <param name="startsAtFileStart">True when the read started at offset 0, the only known start (#12335).</param>
     public (RdsCsvlogCarry.CsvCarry Carry, string? CarryKey, int DroppedByRotation, string? CurrentFileName) CarryFor(
         string? resumeKey, bool startsAtFileStart)
     {
@@ -253,15 +240,14 @@ internal sealed class RdsCsvlogCarryBook
     }
 
     /// <summary>
-    /// The carry update after <see cref="RdsLogSource.CommitResume"/>, called exactly once at the marker's commit and only when the marker
-    /// advanced or the position moved to the next file (#12520). <c>CommitResume</c> is a no-op on an empty or null marker (a replay), and gluing this portion's carry onto itself then would
-    /// apply the same bytes' tail twice, so the caller must not call this on a replay.
+    /// Call once after <see cref="RdsLogSource.CommitResume"/>, only when the marker advanced or moved to the next file
+    /// (#12520), never on a replay: that would apply the same tail twice.
     /// </summary>
     /// <param name="carryKey">The key <see cref="CarryFor"/> returned for this chunk.</param>
     /// <param name="currentFileName">The file name <see cref="CarryFor"/> returned for this chunk.</param>
     /// <param name="nextCarry">The carry <see cref="RdsCsvlogCarry.ParseCsvPortion"/> handed back.</param>
     /// <param name="droppedByRotation">The rotation discard <see cref="CarryFor"/> returned for this chunk.</param>
-    /// <returns>The rotation discard to count with the portion's own discards. The caller counts neither unless this commit runs (#12603).</returns>
+    /// <returns>The rotation discard to count with the portion's own, only when this commit runs (#12603).</returns>
     public int Commit(string? carryKey, string? currentFileName, RdsCsvlogCarry.CsvCarry nextCarry, int droppedByRotation)
     {
         if (carryKey is null)

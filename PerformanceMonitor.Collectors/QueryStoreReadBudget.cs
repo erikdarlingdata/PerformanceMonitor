@@ -15,20 +15,12 @@ using System.Threading;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The per-database time budget on the live Query Store runtime-stats read (#5813), shared by both products and
-/// both fan-out shapes (the enumerated driver and the Azure SQL Database per-database loop).
-///
-/// <para><b>Bounds</b> one statement: the runtime-stats read for one database, open to the end of the drain. The
-/// watermark refresh before it and the plan and text fetches after it are outside it. Darling's plan-XML fetch has
-/// <see cref="PlanFetchBudget"/> and its statement-text fetch has <see cref="TextFetchBudget"/> (#6102).</para>
-///
-/// <para><b>Why.</b> Query Store slowness is spiky: a read that is fast at the median can stall, and a row cap would not
-/// help it. A per-database bound stops one slow database from using the whole item budget, and the next pass usually lands
-/// outside the spike.</para>
-///
-/// <para><b>A timeout collects nothing.</b> The database's watermark does not move, so the next pass reads from the
-/// same place and no interval is lost or written twice. Other databases are written as usual. The collection_log row
-/// keeps the #2623 partial-failure note, and a pass in which every database failed is an ERROR (#3754).</para>
+/// The per-database time budget on the live Query Store runtime-stats read (#5813), shared by both products and both fan-out shapes,
+/// so one slow database cannot use the whole item budget.
+/// <para>It bounds one database's runtime-stats statement, open to the end of the drain. Darling's plan and text fetches have
+/// <see cref="PlanFetchBudget"/> and <see cref="TextFetchBudget"/> (#6102).</para>
+/// <para>A timeout collects nothing and leaves the watermark, so no interval is lost or written twice. The collection_log row keeps the
+/// #2623 partial-failure note, and a pass in which every database failed is an ERROR (#3754).</para>
 /// </summary>
 public static class QueryStoreReadBudget
 {
@@ -40,17 +32,12 @@ public static class QueryStoreReadBudget
     public static readonly TimeSpan Budget = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// The per-database, per-pass budget on Darling's plan-XML fetch that follows the read (#5813). The read budget alone
-    /// did not bound the slow runs, because the plan fetch was most of their time. 30 s for the reason given at
-    /// <see cref="Budget"/>.
-    ///
-    /// <para><b>Cuts are the safety net.</b> Each chunk asks for <see cref="PlanFetchWidth"/> plans, predicted from the
-    /// database's last measured time per plan. A chunk cut anyway keeps the plans received, and every id not received
-    /// stays in the plan-fetch backlog that the next pass fetches first. The watermark is unaffected.</para>
-    ///
-    /// <para><b>A cut usually receives nothing</b>, because the statement decompresses every requested plan into a temp
-    /// table before the first row. The runner counts it as a fetch failure (#2776 backoff) and records at least twice the
-    /// cut chunk's share (<see cref="NextMsPerPlan"/>), so the same width is never cut empty twice.</para>
+    /// The per-database, per-pass budget on Darling's plan-XML fetch after the read (#5813), which the read budget does not cover.
+    /// <para>Each chunk asks for <see cref="PlanFetchWidth"/> plans. A cut chunk keeps what it received, and the rest stay in the
+    /// plan-fetch backlog for the next pass to fetch first. The watermark is unaffected.</para>
+    /// <para>A cut usually receives nothing, as the statement fills a temp table before the first row. The runner counts a fetch failure
+    /// (#2776 backoff) and records at least twice the chunk's share (<see cref="NextMsPerPlan"/>), so the same width is never cut empty
+    /// twice.</para>
     /// </summary>
     public static readonly TimeSpan PlanFetchBudget = TimeSpan.FromSeconds(30);
 
@@ -116,14 +103,10 @@ public static class QueryStoreReadBudget
     }
 
     /// <summary>
-    /// The per-database, per-pass budget on Darling's statement-text fetch (#6102), a separate budget from
-    /// <see cref="PlanFetchBudget"/> because text and plans come from two statements with their own cost per id. 30 s for
-    /// the reason <see cref="PlanFetchBudget"/> gives.
-    ///
-    /// <para>The mechanism is the plan side's: each chunk asks for <see cref="TextFetchWidth"/> ids, a cut chunk keeps the
-    /// texts it received, and unreceived ids stay in the text backlog. The statement materialises every requested text
-    /// before shipping a row, so a cut usually receives nothing, the runner counts a fetch failure (#2776 backoff) and
-    /// records a time per id (<see cref="NextMsPerText"/>) that halves the next width.</para>
+    /// The per-database, per-pass budget on Darling's statement-text fetch (#6102), separate from <see cref="PlanFetchBudget"/> because
+    /// text and plans have their own cost per id. Chunks, backlog and cuts work like the plan side
+    /// (<see cref="TextFetchWidth"/>): a cut usually receives nothing, and the recorded time per id
+    /// (<see cref="NextMsPerText"/>) halves the next width.
     /// </summary>
     public static readonly TimeSpan TextFetchBudget = TimeSpan.FromSeconds(30);
 
@@ -156,11 +139,10 @@ public static class QueryStoreReadBudget
     public const string TimedOutMarker = " (timed out)";
 
     /// <summary>
-    /// The <c>slowest</c> name <c>get_collection_health</c> shows (#5813): the stored name plus
-    /// <see cref="TimedOutMarker"/> when the item is a query_store database whose cost is exactly <see cref="Budget"/>,
-    /// the milliseconds <see cref="ObserveTimeout"/> records. Exactly, not at least, because a completed database's read,
-    /// fetches and store write together can pass 30 s. A completed database landing on 30,000 ms to the millisecond reads
-    /// as timed out, the price of no new column.
+    /// The <c>slowest</c> name <c>get_collection_health</c> shows (#5813): adds <see cref="TimedOutMarker"/> for a query_store database
+    /// whose cost is exactly <see cref="Budget"/>, which <see cref="ObserveTimeout"/> records. Exactly, not at least,
+    /// because a completed database's read, fetches and write can together pass it. A completed one landing exactly on
+    /// it reads as timed out.
     /// </summary>
     public static string? RenderSlowestItem(string? collectorName, string? slowestItem, int? slowestItemMs) =>
         slowestItem is not null

@@ -9,21 +9,16 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// SQL for the hourly rollup of <c>collect.pg_statement_stats</c> keyed by the statement fingerprint (#12050, V371): per (server, hour, fingerprint, database),
-/// the sums of the stored deltas, so one statement can be totalled across databases and servers whose <c>queryid</c> differs.
-/// The reader is <see cref="DarlingPgFingerprintFleetReader"/> and the builder is <see cref="PgStatementFingerprintHourlyBuilder"/>.
+/// SQL for the hourly rollup of <c>collect.pg_statement_stats</c> by statement fingerprint (#12050, V371): per (server,
+/// hour, fingerprint, database), so one statement totals across databases and servers with differing <c>queryid</c>.
 ///
-/// <para>A plain table built by the hourly tick and not a continuous aggregate: the fingerprint comes from <c>collect.pg_statement_text</c>, which the text
-/// fetch fills AFTER the stats of the same hour, and a continuous aggregate never revisits a materialized hour. The builder rebuilds the last
-/// <see cref="PgStatementFingerprintHourlyBuilder.RebuildHours"/> hours on every tick. The shape follows <see cref="PgIoStatsHourly"/>.</para>
+/// <para>A plain table, not a continuous aggregate: the fingerprint comes from <c>collect.pg_statement_text</c>, filled
+/// after the hour's stats, and an aggregate never revisits a materialized hour. The builder rebuilds the last
+/// <see cref="PgStatementFingerprintHourlyBuilder.RebuildHours"/> hours each tick.</para>
 ///
-/// <para>The sums are of the collector's STORED deltas (the same columns <c>get_pg_top_queries</c> sums), which are never negative, so no differencing is needed.
-/// Rows with <c>delta_calls</c> of 0 are not kept.</para>
-///
-/// <para>A statement withheld by the sensitive filter, or whose text is not stored yet, has a NULL fingerprint. Those rows are kept, one per database and hour,
-/// so the read can say how much activity it cannot group. They never take part in a ranking.</para>
-///
-/// <para>The monitoring service's own statements (<c>own_entries</c> on the text row) are left out, as in <c>get_pg_top_queries</c>.</para>
+/// <para>Sums are of the stored non-negative deltas. Rows with <c>delta_calls</c> of 0 are not kept. Withheld or not yet
+/// stored text gives a NULL fingerprint: kept, one per database and hour, to report ungrouped activity, never ranked. The
+/// service's own statements (<c>own_entries</c>) are left out.</para>
 /// </summary>
 public static class PgStatementFingerprintHourly
 {
@@ -71,11 +66,11 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_fingerprint_hourly_state
     public const string HourHasRawRowsSql = $"SELECT EXISTS (SELECT 1 FROM collect.pg_statement_stats AS x WHERE {HourRawRowsWhereSql});";
 
     /// <summary>
-    /// Builds one (server, hour): $1 server_id, $2 the hour start (naive UTC). Returns the rows inserted. The caller deletes the hour's rows first,
-    /// in the same transaction. Hours are independent, so no seed and no order are needed.
+    /// Builds one (server, hour): $1 server_id, $2 the hour start (naive UTC). Returns rows inserted. The caller deletes the
+    /// hour's rows first, in the same transaction.
     ///
-    /// <para>Stats rows are summed per (queryid, database, user) BEFORE the text join (#12121): joining first probed the text table's primary key once per row.
-    /// The inner sum is exact (bigint), and the outer sum returns what the sum over the rows returned, including two queryids that share one fingerprint.</para>
+    /// <para>Stats are summed per (queryid, database, user) before the text join, so the join does not probe the text table
+    /// per row (#12121). Two queryids sharing one fingerprint still sum correctly.</para>
     /// </summary>
     public const string BuildHourSql = $"""
         WITH ins AS (
@@ -107,18 +102,16 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_fingerprint_hourly_state
     public static readonly int FleetTailHours = int.Parse(FleetTailHoursText, System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// The first CTE every fleet read starts with: per server, the instants that say where each source is read ($1 window start rounded down
-    /// to the hour, $2 window end). The rollup is read from <c>roll_from</c> up to <c>cut_at</c> (the watermark, clamped into the window). The raw rows are
-    /// read from <c>raw_from</c>: the watermark, but no earlier than <see cref="FleetTailHoursText"/> hours before the window's end hour (#12050).
+    /// The first CTE of every fleet read: per server, where each source is read ($1 window start rounded down to the hour,
+    /// $2 window end). The rollup covers <c>roll_from</c> to <c>cut_at</c> (the watermark clamped into the window). Raw rows
+    /// start at the watermark, no earlier than <see cref="FleetTailHoursText"/> hours before the window's end hour (#12050).
     ///
-    /// <para>The fill builds a server newest hour first, so the built hours are [first_hour, built_through). Hours before first_hour, and hours between a
-    /// stale watermark and the raw tail, are LEFT OUT, not read from the raw rows (at a week-wide window that read ran past the tool's time bar).
-    /// <see cref="UnbuiltServersSql"/> counts the servers that happened to. A server with no state row has only its raw tail read.</para>
+    /// <para>The fill runs newest hour first. Unbuilt hours are left out, not read raw, which is too slow on wide windows.
+    /// <see cref="UnbuiltServersSql"/> counts affected servers. A server with no state row has only its raw tail read.</para>
     ///
-    /// <para>Every raw arm repeats <c>tail_from</c> as a constant lower bound on <c>s.collection_time</c>, because <c>raw_from</c> is a per-server join value
-    /// and alone gives the pg_statement_stats scan no constant bound (12 to 15 s). <c>raw_from</c> is never below it, so no row is removed.</para>
-    ///
-    /// <para>Every rollup arm repeats the window's hour range as constants (<see cref="RollupWindowBoundSql"/>) so the planner ranges the fingerprint index (#12311).</para>
+    /// <para>Raw arms repeat <c>tail_from</c> as a constant bound on <c>s.collection_time</c>, since the per-server
+    /// <c>raw_from</c> gives the scan none. Rollup arms repeat the window's hour range (<see cref="RollupWindowBoundSql"/>) so
+    /// the planner ranges the fingerprint index (#12311).</para>
     /// </summary>
     internal const string CutCteSql = $"""
 cut AS (
@@ -195,12 +188,10 @@ CROSS JOIN LATERAL (
 """;
 
     /// <summary>
-    /// The fleet rows of every fingerprint one server could be the slow side of, in ONE statement (#12050): $1 window start (rounded down to the hour),
-    /// $2 window end, $3 the server_id, $4 the calls a database must have in the window to count, $5 the most fingerprints. Candidates are fingerprints
-    /// where a database of the server ran the statement $4 times or more, heaviest first, leaving out transaction control and session housekeeping
-    /// (<see cref="PgStatementFingerprint.UtilityStatementTest"/>: COMMIT is slower with slow WAL flushes, which is not a statistics or index problem).
-    /// Then, for those fingerprints, the entries <see cref="FingerprintRowsSql"/> returns across every server. Rows: statement_fingerprint, is_target_server,
-    /// server_name, display_name, database_id, database_name, calls, total_exec_time_ms, first_hour, last_hour.
+    /// One statement (#12050) for every fingerprint one server could be the slow side of: $1 window start (rounded down to the
+    /// hour), $2 window end, $3 server_id, $4 minimum calls for a database to count, $5 most fingerprints. Candidates run $4
+    /// times or more, heaviest first, excluding transaction control and session housekeeping (COMMIT slows with WAL flushes,
+    /// not statistics or indexes). Then returns <see cref="FingerprintRowsSql"/>'s entries across every server.
     /// </summary>
     public static readonly string SlowerDatabaseFleetRowsSql = $"""
         WITH {CutCteSql},

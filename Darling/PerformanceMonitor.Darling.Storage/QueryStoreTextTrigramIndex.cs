@@ -16,40 +16,34 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The opt-in trigram index on the Query Store text, <c>collect.query_store_text (server_id, query_sql_text)</c> (#8570), which lets
-/// <c>find_queries_by_text</c> search a server's text through the index. Measured on 1,000,000 texts of about 250 characters (40
-/// servers): a 29 to 32 second build, 315 MB, and about 0.02 ms added per inserted row. A no-match search of one server read 1,301
-/// buffers in 34 ms without it and 340 buffers in 0.7 ms with it. So it is off by default, never built by a migration rung, and
-/// turning the option off drops it.
+/// The opt-in trigram index on <c>collect.query_store_text (server_id, query_sql_text)</c> (#8570), used by
+/// <c>find_queries_by_text</c>. Costs build time, disk and insert time, so it is off by default, never built by a
+/// migration rung, and turning the option off drops it.
 ///
-/// <para><b>The server is a key.</b> <c>server_id</c> is the first column (the <c>btree_gin</c> operator class), so the server
-/// filter runs inside the index. An index on the text alone hands back every server's candidates (6.9 million texts over 40
-/// servers: 521,267 rechecked to keep 27, 2.0 to 2.5 s, against 13,023 and 0.37 to 0.48 s with the key).</para>
+/// <para><b>The server is a key.</b> <c>server_id</c> leads (<c>btree_gin</c>), so the server filter runs inside the
+/// index. A text-only index returns every server's candidates for rechecking.</para>
 ///
-/// <para><b>The index it replaces.</b> The text-only index (<see cref="ReplacedIndexName"/>) stays until this one is valid, so the
-/// search keeps working while this one waits for its extensions or builds. Turning the option off drops both.</para>
+/// <para><b>The index it replaces.</b> <see cref="ReplacedIndexName"/> stays until this one is valid, so search keeps
+/// working. Turning the option off drops both.</para>
 ///
-/// <para><b>Write cost.</b> A non-HOT update of a text row adds the row's trigrams to the GIN, and texts are wide, so few updates find
-/// room on their page. On 3.45 million texts, a 1,500-row batch of <c>last_seen</c> updates took 308 to 455 ms and 33 to 55 MB of
-/// WAL with this index against 10 to 13 ms and 5 MB without. So the liveness stamp lives in <see cref="QueryStoreTextSeen"/>, and
-/// the touch updates a text row only through <see cref="QueryStoreTextStore.RefreshTextRowSql"/>.</para>
+/// <para><b>Write cost.</b> A non-HOT update of a wide text row re-adds its trigrams to the GIN, so the liveness stamp
+/// lives in <see cref="QueryStoreTextSeen"/> and the touch updates a text row only through
+/// <see cref="QueryStoreTextStore.RefreshTextRowSql"/>.</para>
 ///
-/// <para><b>The pending list.</b> The insert that takes the pending list past <c>gin_pending_list_limit</c> merges the whole list
-/// inline, which at the server default of 4 MB is the collector's insert every few dozen calls. Both indexes carry the plan-cache
-/// index's limit (<see cref="PendingListLimitKb"/>): the build creates this one with it, and the clean sets it on an index that
-/// lacks it, under <see cref="LockTimeout"/>. The clean (<see cref="CleanPendingListsAsync"/>) runs every <see cref="CleanInterval"/>
-/// on its own connection and empties the list of each valid index, so the merge is the clean's work.</para>
+/// <para><b>The pending list.</b> The insert that passes <c>gin_pending_list_limit</c> merges the whole list inline.
+/// Both indexes carry <see cref="PendingListLimitKb"/> (set at build, or by the clean under
+/// <see cref="LockTimeout"/>), and <see cref="CleanPendingListsAsync"/> empties the lists every
+/// <see cref="CleanInterval"/> on its own connection.</para>
 ///
-/// <para><b>One pass.</b> <see cref="RunPassAsync"/> follows the plan-cache index's pass (<see cref="QueryTextTrigramIndex"/>): option
-/// off drops this index and the replaced one (<c>DROP INDEX CONCURRENTLY</c>). Option on and valid drops the replaced one. A build in
-/// another backend, or inside the wait after a failed build, does nothing. Otherwise it creates <c>pg_trgm</c> and <c>btree_gin</c> (a
-/// login that cannot is reported as <see cref="TrigramIndexStatus.WaitingOnExtension"/> with the statement an operator runs), drops
-/// an INVALID leftover, builds with <c>CREATE INDEX CONCURRENTLY</c>, and drops the replaced one. A failed build drops its leftover
-/// and waits <see cref="QueryTextTrigramIndex.Backoff"/>. The table is never a hypertable, so both statements are always
-/// <c>CONCURRENTLY</c>.</para>
+/// <para><b>One pass.</b> <see cref="RunPassAsync"/> follows <see cref="QueryTextTrigramIndex"/>. Option off drops
+/// both indexes (<c>DROP INDEX CONCURRENTLY</c>). Option on and valid drops the replaced one. A build in another
+/// backend, or the wait after a failed build, does nothing. Otherwise it creates <c>pg_trgm</c> and <c>btree_gin</c>
+/// (else reports <see cref="TrigramIndexStatus.WaitingOnExtension"/> with the statement to run), drops an INVALID
+/// leftover, builds <c>CONCURRENTLY</c> and drops the replaced one. A failed build drops its leftover and waits
+/// <see cref="QueryTextTrigramIndex.Backoff"/>. The table is never a hypertable.</para>
 ///
-/// <para>The pass records into <see cref="SharedTracker"/>, so a failure on one index never shows on the other's health block. Both
-/// passes read the same <c>pg_trgm</c> row, so an operator's <c>CREATE EXTENSION</c> clears both.</para>
+/// <para>Records into <see cref="SharedTracker"/>, so one index's failure never shows on the other's health block.
+/// Both read the same <c>pg_trgm</c> row, so an operator's <c>CREATE EXTENSION</c> clears both.</para>
 /// </summary>
 public static class QueryStoreTextTrigramIndex
 {
@@ -358,10 +352,9 @@ LEFT JOIN (SELECT n.nspname FROM pg_extension AS e JOIN pg_namespace AS n ON n.o
     }
 
     /// <summary>
-    /// The background entry point: a pass every <paramref name="interval"/> until shutdown, after <paramref name="firstDelay"/>.
-    /// <paramref name="enabled"/> is the option's live value (#8978: the store's <c>config.config_service</c> column when it holds
-    /// one, else <c>darling.json</c>), read at the start of every pass. Never throws: a failed pass is a Warning.
-    /// The clean of the pending lists runs beside it on its own loop and starts at once (#9303), because
+    /// The background entry point: a pass every <paramref name="interval"/> after <paramref name="firstDelay"/>.
+    /// <paramref name="enabled"/> is the live option (#8978: <c>config.config_service</c>, else <c>darling.json</c>),
+    /// read each pass. Never throws. The pending-list clean runs on its own loop from the start (#9303):
     /// <paramref name="firstDelay"/> holds back only the build.
     /// </summary>
     public static Task RunAsync(
@@ -375,11 +368,11 @@ LEFT JOIN (SELECT n.nspname FROM pg_extension AS e JOIN pg_namespace AS n ON n.o
             cancellationToken);
 
     /// <summary>
-    /// One clean of both indexes, each on the plan-cache index's terms
+    /// One clean of both indexes
     /// (<see cref="QueryTextTrigramIndex.CleanPendingListAsync(NpgsqlDataSource, Func{bool}, string, ILogger, CancellationToken)"/>):
-    /// only when the option is on and the index is valid. An index lacking <see cref="PendingListLimitKb"/> first gets it in its own
-    /// transaction under <see cref="LockTimeout"/>, and a lock not free in time is a quiet skip. Each index has its own connection, so
-    /// one skip or failure never blocks the other. Throws only on cancellation.
+    /// only when the option is on and the index is valid. A missing <see cref="PendingListLimitKb"/> is set first in its
+    /// own transaction under <see cref="LockTimeout"/> (lock not free: quiet skip). Each index has its own connection, so
+    /// one failure never blocks the other. Throws only on cancellation.
     /// </summary>
     internal static async Task CleanPendingListsAsync(NpgsqlDataSource postgres, Func<bool> enabled, ILogger logger, CancellationToken cancellationToken)
     {

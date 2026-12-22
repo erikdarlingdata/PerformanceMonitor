@@ -21,42 +21,23 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #11499: rebuilds the bloated indexes of the tables the hourly builders delete an hour from and insert it into again every tick.
-/// Vacuum only makes dead space reusable, so such an index grows to several times its fresh size and reads pay for pages that hold little.
+/// #11499: rebuilds bloated indexes of tables the hourly tick keeps deleting from and rewriting, since vacuum only makes dead
+/// space reusable. The list is named, not discovered: a table not in <see cref="Targets"/> is never rebuilt.
 ///
-/// <para><b>The list is named, not discovered.</b> <see cref="Targets"/> holds the indexes of three kinds of table: those whose builder
-/// clears an hour and inserts it again (<c>QueryStatsHostHourly.DeleteHourSql</c>, <c>QueryHeatmapHourly.DeleteHourSql</c>,
-/// <c>PgIoStatsHourlyBuilder.DeleteHourSql</c>, and the Query Store clutter plan and slicer rollups <c>QueryStoreClosedDayRollup</c> fills),
-/// <c>query_store_plan_map</c> (plan-fetch upserts and liveness-touch updates), and <c>plan_regression_daily</c> (partitioned by day
-/// since V360, builder deletes and inserts whole days). Only indexes the writes churn are listed, and a table nobody listed is never
-/// rebuilt. The hourly host rollup's hash index is not on it: V322 drops it.</para>
+/// <para>A partitioned target names the parent index, which <c>REINDEX CONCURRENTLY</c> refuses, so each pass rebuilds its
+/// leaf indexes (<c>pg_partition_tree</c>) and never the parent. A leaf that retention drops meanwhile is logged and
+/// skipped. Retention's drop waits at most its lock timeout behind a rebuild and retries next pass.</para>
 ///
-/// <para><b>A partitioned target</b> names the parent index (<c>ux_plan_regression_daily</c>). <c>REINDEX CONCURRENTLY</c> refuses a
-/// partitioned index and the estimate reads plain indexes only, so each pass resolves the parent's leaf indexes
-/// (<c>pg_partition_tree</c>: the day partitions, the DEFAULT partition and the legacy table while attached) and treats each as a listed
-/// index. The parent is never sent to <c>REINDEX</c>. A leaf retention drops between resolve and rebuild is logged and skipped.
-/// Retention's drop waits at most its own lock timeout behind a rebuild of that leaf and retries on its next pass.</para>
+/// <para>One <c>REINDEX INDEX CONCURRENTLY</c> at a time, when the estimate would return <see cref="RebuildThresholdBytes"/>.
+/// No <c>lock_timeout</c>: it also covers the waits on older transactions, so a short one fails after the new index is
+/// built. It cannot run in a transaction block. A failed build leaves an invalid <c>_ccnew</c> index (<c>_ccold</c> if after
+/// the swap), which the next pass drops first.</para>
 ///
-/// <para><b>The size test</b> is the store table health read's extension-free estimate
-/// (<see cref="PgIndexBloatCollector.BuildQueryText"/>) cut to the listed indexes. An index is rebuilt when the estimate says at least
-/// <see cref="RebuildThresholdBytes"/> would come back.</para>
+/// <para>A hypertable is skipped and logged: TimescaleDB does not take <c>CONCURRENTLY</c> on its index.</para>
 ///
-/// <para><b>How.</b> One index at a time with <c>REINDEX INDEX CONCURRENTLY</c>, bounded only by <see cref="RebuildCommandTimeoutSeconds"/>.
-/// It waits out older transactions before and after its build, and a <c>lock_timeout</c> covers those waits too: a short one fails the
-/// statement after the whole new index is built and on a store that always has a transaction a few seconds old it never swaps, so none
-/// is set. It cannot run in a transaction block. A failed or timed-out build leaves an invalid index ending <c>_ccnew</c>, or, when it
-/// fails after the swap, the original as <c>_ccold</c>. The next pass drops either first (<c>DROP INDEX CONCURRENTLY</c>).</para>
-///
-/// <para><b>A hypertable is skipped.</b> TimescaleDB does not take <c>CONCURRENTLY</c> on a hypertable's own index. None of the listed
-/// tables is one (the host rollup's is asserted by its live test), so a listed table that became one is left alone and logged.</para>
-///
-/// <para><b>Lock conflicts.</b> The builders' INSERT, UPDATE and DELETE, the plan fetch and the prunes do not conflict with
-/// <c>REINDEX CONCURRENTLY</c>. VACUUM, ANALYZE, <c>CREATE INDEX CONCURRENTLY</c> and another rebuild of the table do. The closed-day
-/// rollup's VACUUM and every builder run in the same hourly tick ahead of this pass, and no ANALYZE of a <see cref="Targets"/> table
-/// exists. A one-time build in <see cref="QueryStoreBackgroundIndexes.All"/> runs outside the tick, and a rebuild of that table waits
-/// for it. Autovacuum gives way to the lock request.</para>
-///
-/// <para><b>The step's detail</b> is <see cref="Result.Detail"/>, cut to a length the step row keeps whole (<see cref="DetailBudget"/>).</para>
+/// <para>The builders' writes and prunes do not conflict with the rebuild. VACUUM, ANALYZE, <c>CREATE INDEX CONCURRENTLY</c>
+/// and another rebuild of the table do. The builders and rollup VACUUM run earlier in the same tick. A rebuild waits for a
+/// <see cref="QueryStoreBackgroundIndexes.All"/> build on its table.</para>
 /// </summary>
 public static class StoreIndexRebuild
 {

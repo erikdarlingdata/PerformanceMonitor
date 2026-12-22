@@ -19,18 +19,12 @@ namespace PerformanceMonitor.Darling.Viewer;
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The Running Jobs grid's read, Lite's <c>ReadRunningJobsAsync</c> ported to Postgres (against the <c>v_running_jobs</c> passthrough view): the latest snapshot only
-    /// (the <c>collection_time = MAX(...)</c> self-subquery), ordered by current duration descending. The derived columns are collector-side.
-    ///
-    /// <para>The snapshot counts only while it is the collector's current answer. The collector writes no row when no job is running,
-    /// so the newest <c>running_jobs</c> row can be weeks old. The collector's latest successful run (<c>collection_log</c>, which records a SUCCESS with
-    /// zero rows for a run that found nothing) decides: a run that stored rows means the newest snapshot is that run's, a run that stored none
-    /// means nothing is running unless a newer snapshot exists (the service stamps the log row when the run ends, after its rows are stored).
-    /// A server with no such log row keeps the newest snapshot. Same text as the MCP tool's <c>DarlingJobReader.RunningJobsSql</c> and Lite's <c>ReadRunningJobsAsync</c>.</para>
-    ///
-    /// <para>The snapshot must also be recent: <c>collection_time &gt;= $2</c> is the alert read's #1812 bound
-    /// (<see cref="PerformanceMonitor.Alerting.RunningJobsCurrency.Cutoff"/>, three missed cycles at the effective running_jobs cadence).
-    /// A server that went offline while a job ran, a lost msdb login, or a switched-off collector would otherwise leave the job reading as running for days.</para>
+    /// The Running Jobs grid's read, Lite's <c>ReadRunningJobsAsync</c> on Postgres: the latest snapshot only.
+    /// <para>A run with no job running writes no row, so the newest row can be weeks old. The latest successful run in
+    /// <c>collection_log</c> decides: if it stored no rows, nothing is running unless a newer snapshot exists. No log row
+    /// keeps the newest snapshot. Same text as <c>DarlingJobReader.RunningJobsSql</c> and Lite's read.</para>
+    /// <para>The <c>$2</c> bound (<see cref="PerformanceMonitor.Alerting.RunningJobsCurrency.Cutoff"/>, #1812) stops an
+    /// offline server or switched-off collector leaving a job reading as running.</para>
     /// $1 server_id, $2 the oldest collection time still current (naive UTC).
     /// </summary>
     public const string RunningJobsSql = """
@@ -85,10 +79,8 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The msdb-access warning derivation. Lite drives its "Running Jobs requires msdb access" banner from a live per-connection probe
-    /// (<c>_hasMsdbAccess</c>) and the viewer never touches the monitored SQL Server, so this reads the running_jobs collector's most recent run
-    /// outcome from the store. A login lacking msdb access makes the collector fail, and the service records Lite's status vocabulary (SUCCESS / PERMISSIONS / ERROR).
-    /// The UI shows the banner when the latest status is PERMISSIONS or ERROR. collector_name is the literal 'running_jobs' (RunningJobsCollector.Name).
+    /// The msdb-access warning: the latest running_jobs run status from the store, because the viewer never touches the
+    /// monitored server. The banner shows on PERMISSIONS or ERROR.
     /// $1 server_id.
     /// </summary>
     public const string RunningJobsCollectorStatusSql = """
@@ -194,17 +186,12 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// When one collector last ran for one server, beside when that server last and first collected anything at all. This is the service's own read
-    /// (<c>DarlingRuntimePrecondition.CollectorLastRunSql</c>), copied because the viewer does not reference the service, and a test holds the two texts equal.
-    /// A null first column means the collector has no <c>collection_log</c> row for this server in all the retained history, and a null second or third column
-    /// means the server has none from any collector. The third column feeds the first-run grace: a collector is not called never-run before it was due.
-    /// No part carries a time predicate, because a collector that runs once at load (server_config, trace_flags) wrote its row hours or weeks ago and still counts as having run.
-    /// The last collection uses <c>idx_collection_log_time (server_id, collection_time)</c>. The first collection is the oldest row in time order, not a <c>MIN</c>,
-    /// so the ordered read can stop in the oldest chunk, which is likely compressed and out of reach of that index.
-    /// The collector half filters with <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c> and orders by <c>collection_time</c>,
-    /// the hypertable's time dimension, so a collector that ran recently is found in the newest chunk. A collector that never ran has no row to find,
-    /// so the read goes through the server's whole retained history. The viewer therefore reads only for an empty surface, and not again once a read has seen the
-    /// collector run (<c>ViewerServerTab.ReadEngineGapStateAsync</c>). A read that fails makes no claim, and the tab shows no switched-off note.
+    /// When one collector last ran for a server, plus that server's last and first collection (the third feeds the
+    /// first-run grace). A copy of the service's <c>DarlingRuntimePrecondition.CollectorLastRunSql</c>, held equal by a
+    /// test. A null column means no such <c>collection_log</c> row.
+    /// <para>No time predicate, so a run-once-at-load collector counts. The first collection is an ordered read, not
+    /// <c>MIN</c>, so it can stop in the oldest, likely compressed, chunk. A never-run collector scans all history, so the
+    /// viewer reads only for an empty surface.</para>
     /// $1 server_id, $2 collector.
     /// </summary>
     public const string CollectorLastRunSql = $"""
@@ -280,14 +267,10 @@ public sealed partial class ViewerDataService
 }
 
 /// <summary>
-/// One row of the Running Jobs grid: a running SQL Agent job with its historical duration comparison, copied from Lite's <c>RunningJobRow</c>
-/// (LocalDataService.RunningJobs.cs). The duration, percent and running-long columns are collector-side computations.
-///
-/// <para><see cref="StartTimeLocal"/> and <see cref="CollectionTime"/> are in different frames. <c>running_jobs.start_time</c> is
-/// <c>ja.start_execution_date</c>, msdb Agent's local clock (<c>RunningJobsCollector</c> takes the duration as
-/// <c>DATEDIFF(SECOND, ja.start_execution_date, GETDATE())</c>, local minus local), so it converts through <see cref="ViewerDataService.FormatServerClock"/>.
-/// <c>collection_time</c> is naive UTC and converts through <see cref="ViewerTimeHelper.ForDisplay"/>.
-/// Converting the start time that way applies the offset twice and shows a job that started seconds ago as a hours-long runner.</para>
+/// One row of the Running Jobs grid, copied from Lite's <c>RunningJobRow</c>.
+/// <para><see cref="StartTimeLocal"/> is msdb Agent's local clock and converts through
+/// <see cref="ViewerDataService.FormatServerClock"/>. <see cref="CollectionTime"/> is naive UTC and converts through
+/// <see cref="ViewerTimeHelper.ForDisplay"/>. Using that on the start time applies the offset twice.</para>
 /// </summary>
 public class RunningJobRow
 {

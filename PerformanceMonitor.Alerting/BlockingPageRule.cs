@@ -7,23 +7,16 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// #7083: when a Blocking Detected alert pages, for SQL Server (<see cref="AlertEngine"/>) and the PostgreSQL
-/// target path alike. A blocking event is one blocked session with its longest wait, so the figures here are
-/// events and the longest wait among them, never raw reports.
-///
-/// <para>Two separate reasons to page:</para>
+/// #7083: when a Blocking Detected alert pages, for SQL Server (<see cref="AlertEngine"/>) and PostgreSQL targets. An
+/// event is one blocked session with its longest wait.
 /// <list type="bullet">
-/// <item><b>Count arm:</b> at least <c>countThreshold</c> events in the window (default 3) AND the worst wait
-/// among them at least <see cref="CountArmWorstWaitFloorMs"/> (15 seconds, fixed), with a wait that long that no page has
-/// covered yet. Three two-second blips do not page.</item>
-/// <item><b>Long-event route:</b> any one event whose own wait is at or over the wait bar
-/// (<c>blockingWaitSecondsThreshold</c>, 60 seconds by default) that no page has covered yet, whatever the count or
-/// its watermark. A bar of 0 turns the route off, together with the snapshot wait arm it is the same setting for.</item>
+/// <item><b>Count arm:</b> <c>countThreshold</c> events in the window with a worst wait of at least
+/// <see cref="CountArmWorstWaitFloorMs"/> that no page has covered.</item>
+/// <item><b>Long-event route:</b> any one uncovered wait at or over <c>blockingWaitSecondsThreshold</c>. A bar of 0
+/// turns it off.</item>
 /// </list>
-/// The window is the rolling <see cref="AlertEngine.RollingCountWindowHours"/>. The count arm's edge trigger and watermark
-/// are <see cref="RollingCountAlertGate"/>'s, and one cooldown covers both arms. Each arm remembers the start of the newest
-/// wait of its kind that a page covered (#12630): the wait bar for the long-event arm, 15 seconds for the count arm. A page by
-/// either arm moves both, so a wait that goes on is one page and a later short block is none.
+/// The window is <see cref="AlertEngine.RollingCountWindowHours"/> and one cooldown covers both arms. A page by either
+/// arm marks both arms' newest covered wait (#12630), so a continuing wait pages once.
 /// </summary>
 public static class BlockingPageRule
 {
@@ -41,13 +34,9 @@ public static class BlockingPageRule
     public readonly record struct Decision(bool Fire, bool Active, int Watermark, int LongWaitMark, int CountWaitMark);
 
     /// <summary>
-    /// Runs the gate for one sweep. When the count reaches the threshold but neither arm is met, or the only waits that met
-    /// one are covered by an earlier page, no page is raised and no incident is opened. An incident that is already open
-    /// stays open, so the Cleared row still arrives when the count falls under the threshold.
-    /// <paramref name="newestLongWaitStamp"/> is this window's newest wait at the bar and <paramref name="longWaitMark"/> the
-    /// newest one a page has covered. <paramref name="newestCountWaitStamp"/> and <paramref name="countWaitMark"/> are the
-    /// same pair for waits at <see cref="CountArmWorstWaitFloorMs"/>. The marks move only on a fire, so a wait that arrives
-    /// inside the cooldown pages when it elapses.
+    /// Runs the gate for one sweep. A count over the threshold with no arm met, or only covered waits, raises no page and
+    /// opens no incident, but an open incident stays open so its Cleared row arrives. Marks move only on a fire, so a wait
+    /// arriving inside the cooldown pages when it elapses.
     /// </summary>
     public static Decision Evaluate(
         int count, int countThreshold, long worstWaitMs, int waitBarSeconds,
@@ -122,11 +111,9 @@ public static class BlockingPageRule
         (int)Math.Clamp((waitStart - LongWaitStampEpoch).TotalSeconds, 0, int.MaxValue - 60);
 
     /// <summary>
-    /// #7083: true when the count reached the count bar but no page is due, because every event's wait is under
-    /// <see cref="CountArmWorstWaitFloorMs"/> and none is at the long-event bar. That window is held for the digest.
-    /// False when a count bar of 0 turns the arm off, when the server is silenced (<paramref name="suppressed"/>), and
-    /// when a Blocking Detected incident is already open (<paramref name="wasActive"/>). A page only waiting out its
-    /// cooldown or watermark is not this case, since its worst wait is over the floor.
+    /// #7083: true when the count reached the bar but every wait is under <see cref="CountArmWorstWaitFloorMs"/> and the
+    /// long-event bar, so the window is held for the digest. False when the count arm is off, the server is silenced or an
+    /// incident is open.
     /// </summary>
     public static bool IsHeldBack(
         int count, int countThreshold, long worstWaitMs, int waitBarSeconds, bool wasActive, bool suppressed)
@@ -148,12 +135,9 @@ public static class BlockingPageRule
     public static readonly TimeSpan NewEventAdvance = TimeSpan.FromMilliseconds(BlockingWaits.WaitStartToleranceMs);
 
     /// <summary>
-    /// The held-fire gate for one server: true, and both stamps written, when <see cref="IsHeldBack"/> holds, no held
-    /// row was written for <paramref name="key"/> inside <paramref name="cooldown"/>, and the window holds an event newer
-    /// than the one the last held row was written for. The count and worst wait come from the rolling hour, so without the
-    /// observation one burst would be re-recorded every cooldown until it aged out (#7083). Neither stamp is the page
-    /// cooldown, so a real page right after a held row goes out at once. <paramref name="newestEventUtc"/> is the start
-    /// of the newest wait in the window (the newest capture on the PostgreSQL path). A restart forgets both stamps.
+    /// True, and both stamps written, when <see cref="IsHeldBack"/> holds, no held row for <paramref name="key"/> is inside
+    /// <paramref name="cooldown"/> and the window has an event newer than the last held row's (else one burst re-records
+    /// until it ages out, #7083). Separate from the page cooldown. A restart forgets both stamps.
     /// </summary>
     public static bool TryHold(
         ConcurrentDictionary<string, DateTime> lastHold, ConcurrentDictionary<string, DateTime> lastHoldObservation,

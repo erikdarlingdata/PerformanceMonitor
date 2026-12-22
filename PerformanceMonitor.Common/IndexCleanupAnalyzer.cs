@@ -13,23 +13,17 @@ using System.Linq;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// C# reproduction of <c>sp_IndexCleanup</c> v2.7 analysis, driven by the captured <c>index_object_stats</c> snapshot
-    /// with no live proc. It emits DROP/MERGE/COMPRESS recommendations, the reconstructed T-SQL and a reclaimable-space
-    /// roll-up. Stage 1 captures <c>key_columns</c>/<c>included_columns</c> in the proc's delimited <c>QUOTENAME</c> form,
-    /// so the string-comparison dedupe ports directly.
-    ///
-    /// <para>Auto-consolidated: Unused Index (Rule 1), Exact Duplicate (2), Key Duplicate (5), Key Subset/Superset (3/4/6)
-    /// and Unique Constraint Replacement (7/7.5/7.5b, then 7.6). Reverse Duplicate and Equal Except For Filter are review
-    /// rows only, because the proc's tests 9a/10a assert they are left alone.</para>
-    ///
-    /// <para>Out of scope (see <see cref="IndexCleanupAnalysisResult.Notes"/>): the proc's <c>Same Keys Different Order</c>
-    /// case, and script details that need metadata Stage 1 does not capture (filegroup/partition placement, sparse and
-    /// legacy-LOB compression exclusions). They are surfaced, never guessed.</para>
-    ///
-    /// <para>Constraint-backed (PK/UC) indexes are never merge targets (<see cref="IsSafeMergeTarget"/>, Msg 1907).
-    /// Filtered and partitioned indexes are never promoted to MAKE UNIQUE (<see cref="IsPromotableToUnique"/>, Msg 1908).
-    /// The Rule 7.5 DROP CONSTRAINT and MAKE UNIQUE pairing shares one promotability gate. The proc's per-index usage
-    /// floors (<c>meets_usage_floor</c>) are not ported because both hosts hardwire the floors to 0.</para>
+    /// C# port of <c>sp_IndexCleanup</c> v2.7 over the captured <c>index_object_stats</c> snapshot, no live proc. It emits
+    /// DROP/MERGE/COMPRESS recommendations, T-SQL and a reclaimable-space roll-up. <c>key_columns</c> and
+    /// <c>included_columns</c> are captured in the proc's delimited <c>QUOTENAME</c> form, so its string dedupe ports directly.
+    /// <para>Reverse Duplicate and Equal Except For Filter are review rows only, because the proc's tests 9a/10a assert they
+    /// are left alone.</para>
+    /// <para>Out of scope, surfaced and never guessed (<see cref="IndexCleanupAnalysisResult.Notes"/>): <c>Same Keys
+    /// Different Order</c>, and script details needing uncaptured metadata (filegroup/partition placement, sparse and
+    /// legacy-LOB compression exclusions).</para>
+    /// <para>PK/UC indexes are never merge targets (<see cref="IsSafeMergeTarget"/>, Msg 1907). Filtered and partitioned
+    /// indexes are never promoted to MAKE UNIQUE (<see cref="IsPromotableToUnique"/>, Msg 1908), a gate the Rule 7.5 DROP
+    /// CONSTRAINT pairing shares. The proc's <c>meets_usage_floor</c> floors are not ported, as both hosts pass 0.</para>
     /// </summary>
     public static class IndexCleanupAnalyzer
     {
@@ -381,20 +375,17 @@ namespace PerformanceMonitor.Common
         /// Rule 7 family, Unique Constraint Replacement (sp_IndexCleanup Rules 7, 7.5, 7.5b):
         /// <list type="bullet">
         /// <item><b>Rule 7</b>: an eligible nonclustered index whose key-column SET equals a unique constraint's is tentatively
-        /// MAKE UNIQUE (or KEEP if already unique). A constraint self-matches, so a lone or duplicate constraint is KEEP,
-        /// the precondition for Rule 7.5b.</item>
+        /// MAKE UNIQUE (or KEEP if unique). A constraint self-matches, so a lone one is KEEP, Rule 7.5b's precondition.</item>
         /// <item><b>Rule 7.5 step 1</b>: a unique constraint with an EXACT key_columns match to a true nonclustered index is
         /// DISABLEd, unless it backs an inbound foreign-key reference.</item>
         /// <item><b>Rule 7.5 step 2</b>: every true nonclustered index with an exact-matching constraint is MAKE UNIQUE,
         /// overriding an earlier Unused or Key Duplicate marking.</item>
-        /// <item><b>Rule 7.5 cleanup</b>: a MAKE UNIQUE index with no disabled constraint pointing back at it is reverted to
-        /// no action, without restoring a prior marking.</item>
-        /// <item><b>Rule 7.5b</b>: two or more unique constraints with identical key columns and filter and no index to
-        /// promote collapse to one winner (highest priority, then first name). The rest are DISABLEd. An FK-referenced
-        /// constraint is never demoted.</item>
+        /// <item><b>Rule 7.5 cleanup</b>: a MAKE UNIQUE index with no disabled constraint pointing back reverts to no action,
+        /// without restoring a prior marking.</item>
+        /// <item><b>Rule 7.5b</b>: unique constraints with identical key columns and filter and no index to promote collapse to
+        /// one winner (highest priority, then first name). An FK-referenced constraint is never demoted.</item>
         /// </list>
-        /// A MAKE UNIQUE index renders as a UNIQUE <c>DROP_EXISTING</c> rebuild. A disabled constraint renders as
-        /// <c>DROP CONSTRAINT</c> (<see cref="IndexCleanupResultKind.DisableConstraint"/>).
+        /// A disabled constraint renders as <c>DROP CONSTRAINT</c> (<see cref="IndexCleanupResultKind.DisableConstraint"/>).
         /// </summary>
         private static void ApplyUniqueConstraintReplacement(List<WorkIndex> scope)
         {
