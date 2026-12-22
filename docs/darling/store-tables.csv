@@ -83,6 +83,7 @@ pg_autovacuum_workers,collected,yes,
 pg_blocking_edges,collected,yes,
 pg_buffer_usage,collected,yes,
 pg_column_stats,collected,yes,
+pg_connection_stats,collected,yes,
 pg_cpu_utilization,collected,yes,
 pg_cpu_utilization_hourly,derived,derived,hourly PostgreSQL CPU rollup kept 396 days (30 day chunks hold data up to 426 days)
 pg_cron_job_runs,collected,yes,
@@ -102,7 +103,6 @@ pg_io_stats,collected,yes,
 pg_io_stats_hourly,derived,derived,hourly rollup of pg_io_stats
 pg_io_stats_hourly_state,internal,no,rollup progress
 pg_kernel_stats,collected,yes,
-pg_connection_stats,collected,yes,
 pg_lock_stats,collected,yes,
 pg_log_events,collected,yes,
 pg_plan_capture,collected,yes,
