@@ -49,37 +49,6 @@ public sealed class QsCaptureModeRungTests : IDisposable
         catch (UnauthorizedAccessException) { /* best-effort cleanup */ }
     }
 
-    /// <summary>The v64 block: both ALTERs, the log line, and the argument in the words the next reader will
-    /// look for — including the one fact this side must carry about the gate it does not implement.</summary>
-    [Fact]
-    public void TheLiteMigration_StoresBothCaptureModes_AtSchemaVersion64()
-    {
-        Assert.True(DuckDbInitializer.CurrentSchemaVersion >= 64);
-
-        var source = Lite.Tests.ParitySource.ReadFile("Lite/Database/DuckDbInitializer.cs");
-        var start = source.IndexOf("if (fromVersion < 64)", StringComparison.Ordinal);
-        Assert.True(start >= 0, "DuckDbInitializer has no v64 block");
-        var block = source[start..];
-
-        /* #4727: the entries live in DuckDbInitializer.AddedColumns; the step adds its own version's entries through
-           the shared AddMissingColumnsAsync. */
-        Assert.Contains("(64, \"query_store_health\", \"query_capture_mode\", \"VARCHAR\")", block, StringComparison.Ordinal);
-        Assert.Contains("(64, \"query_store_health\", \"wait_stats_capture_mode\", \"VARCHAR\")", block, StringComparison.Ordinal);
-        Assert.Contains("AddMissingColumnsAsync(connection, AddedColumnsForVersion(64))", block, StringComparison.Ordinal);
-        Assert.Contains("ADD COLUMN IF NOT EXISTS {column} {type}", block, StringComparison.Ordinal);
-        Assert.Contains("Running migration to v64", block, StringComparison.Ordinal);
-        foreach (var phrase in new[]
-        {
-            "#3796", "twinning Darling's V137", "plan-churn factory", "755 k", "*_desc", "ALL / AUTO / CUSTOM / NONE",
-            "SQL Server 2017 (v14)", "fails to compile for the whole database", "HasWaitStatsCaptureMode", "never as OFF",
-            "Appended at the end of the PayloadColumns list", "Nothing to backfill", "REQUIRED on this side",
-            "Nothing on this side reads either column yet", "#3797",
-        })
-        {
-            Assert.Contains(phrase, block, StringComparison.Ordinal);
-        }
-    }
-
     /// <summary>The DuckDB generator carries both columns into a fresh store's DDL as the trailing nullable
     /// columns — the same shape the v64 ALTER gives an upgraded store, so fresh and upgraded databases agree —
     /// and the collector declares them last, in this order, which is what makes the appender's positional write

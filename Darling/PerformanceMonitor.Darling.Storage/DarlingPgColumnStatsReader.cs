@@ -66,7 +66,8 @@ public static class DarlingPgColumnStatsReader
 
        NULLS LAST on both ranking keys: a column with no MCV list has no skew to report, and sorting NULL
        first would put the least informative rows at the top of a grid whose whole job is to rank. */
-    public const string PgColumnStatsSql = """
+    public const string PgColumnStatsSql = $"""
+        WITH {PgCurrentCapture.ColumnStatsCte}
         SELECT database_name, schema_name, table_name, column_name,
                n_distinct, null_frac, avg_width, correlation,
                top_value_frequency, common_value_count, collection_time
@@ -79,6 +80,7 @@ public static class DarlingPgColumnStatsReader
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
+            AND   collection_time > {PgCurrentCapture.CutSql}
             ORDER BY database_name, schema_name, table_name, column_name, collection_time DESC
         ) AS latest
         ORDER BY top_value_frequency DESC NULLS LAST,
@@ -147,6 +149,7 @@ public static class DarlingPgColumnStatsReader
         EnumeratedCollectorDriver.FreshnessSuccessStatuses.Select(status => "'" + status + "'"));
 
     public static readonly string CoverageEvidenceSql = @"
+WITH " + PgCurrentCapture.TableBloatCte + @"
 SELECT
     (
         SELECT EXISTS (
@@ -170,6 +173,7 @@ FROM (
     WHERE server_id = $1
     AND   collection_time > $2
     AND   collection_time <= $3
+    AND   collection_time > " + PgCurrentCapture.CutSql + @"
     ORDER BY database_name, schema_name, table_name, collection_time DESC
 ) AS latest";
 

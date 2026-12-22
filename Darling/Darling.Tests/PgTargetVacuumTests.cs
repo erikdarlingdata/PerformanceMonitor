@@ -486,6 +486,40 @@ public sealed class PgTargetVacuumTests
             Assert.Contains($"autovacuum_vacuum_insert_scale_factor = {expected});", advice.Remediation, StringComparison.Ordinal);
     }
 
+    /// <summary>A fact that carries <c>autovacuum_vacuum_max_threshold</c> comes from PostgreSQL 18, where the stored line is not
+    /// base + scale x rows: the insert arm gets a fixed line at half, and a dead row line at the cap gets half the cap (#12636).</summary>
+    [Fact]
+    public void TheAutovacuumAdvice_OnVersion18_GivesAFixedInsertLine_AndLowersTheCapWhenTheLineIsTheCap()
+    {
+        const double cap = 100_000_000;
+
+        /* Mostly frozen: a line of 3,000 on 100,000 rows says nothing about the scale factor. -1 (cap off) is still version 18. */
+        var insert = Backlog(2.38, 3,
+            (PgTargetScorer.BacklogArmIsInsertKey, 1), (PgTargetScorer.BacklogInsertsSinceVacuumKey, 7_000),
+            (PgTargetScorer.BacklogInsertThresholdKey, 3_000), (PgTargetScorer.BacklogLiveTuplesKey, 100_000),
+            (PgTargetScorer.AutovacuumVacuumMaxKey, -1));
+        insert.ObjectName = "public.appendonly";
+        var fixedLine = FactAdvice.Compose(PgTargetFactKeys.AutovacuumBacklog, Lookup(insert))!.Remediation;
+        Assert.Contains("SET (autovacuum_vacuum_insert_scale_factor = 0, autovacuum_vacuum_insert_threshold = 1500);", fixedLine, StringComparison.Ordinal);
+
+        (string, double)[] atTheCap =
+        [
+            (PgTargetScorer.BacklogDeadTuplesKey, cap * 2), (PgTargetScorer.BacklogVacuumThresholdKey, cap),
+            (PgTargetScorer.BacklogLiveTuplesKey, 900_000_000), (PgTargetScorer.AutovacuumVacuumMaxKey, cap),
+            (PgTargetScorer.BacklogAutovacuumRunsKey, 2), (PgTargetScorer.BacklogRunsComputableKey, 1),
+        ];
+        var backlog = Backlog(2.0, 4, atTheCap);
+        var disabled = Disabled(2.0, 4, hours: 3, atTheCap);
+        new FactScorer().ScoreAll([backlog]);
+        new FactScorer().ScoreAll([disabled]);
+        foreach (var (key, fact) in new[] { (PgTargetFactKeys.AutovacuumBacklog, backlog), (PgTargetFactKeys.ConfigAutovacuumDisabled, disabled) })
+        {
+            var remediation = FactAdvice.Compose(key, Lookup(fact))!.Remediation;
+            Assert.Contains("SET (autovacuum_vacuum_max_threshold = 50000000);", remediation, StringComparison.Ordinal);
+            Assert.DoesNotContain("autovacuum_vacuum_scale_factor =", remediation, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void TheBacklogAdvice_SaysWhenTheSlopeAndTheRunCountAreNotComputable_AndNamesTheInsertArm()
     {

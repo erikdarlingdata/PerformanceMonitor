@@ -42,12 +42,13 @@ internal static class RdsCopyWriter
         string? trailingDoubleColumn = null,
         Func<TRow, double?>? trailingDouble = null,
         string? trailingTextColumn = null,
-        Func<TRow, string>? trailingText = null)
+        Func<TRow, string>? trailingText = null,
+        DateTime? collectionTime = null)
     {
         /* Naive UTC, the store's convention for every collector timestamp: the columns are `timestamp`
            without a zone, and letting Kind=Utc through makes Npgsql infer timestamptz and shift the value
            by the store session's offset. */
-        var collectionTime = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var stamp = DateTime.SpecifyKind(collectionTime ?? DateTime.UtcNow, DateTimeKind.Unspecified);
 
         await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
 
@@ -95,12 +96,12 @@ internal static class RdsCopyWriter
                         writer.Value(CollectionIdGenerator.Next());
                     }
 
-                    writer.Value(collectionTime)
+                    writer.Value(stamp)
                           .Value(serverId)
                           .Value(storageName);
 
                     writer.BeginPayload();
-                    definition.WritePayload(row, writer, NullContext(serverId, storageName, collectionTime));
+                    definition.WritePayload(row, writer, NullContext(serverId, storageName, stamp));
                     writer.EndPayload(definition.PayloadColumns.Count);
 
                     /* #12299 part B: one column the payload does not declare, written after it. The Azure Monitor read stores memory_percent here. */
