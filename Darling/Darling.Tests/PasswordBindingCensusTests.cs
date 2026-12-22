@@ -119,17 +119,20 @@ public sealed class PasswordBindingCensusTests
             };
             var after = Make();
             var value = property.GetValue(after);
+            var type = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
             property.SetValue(after, property.Name switch
             {
                 nameof(MonitoredServer.Engine) => engine == "sqlserver" ? "postgresql" : "sqlserver",
                 nameof(MonitoredServer.Auth) => auth == "sql" ? "integrated" : "sql",
                 nameof(MonitoredServer.EncryptMode) => "Optional",
-                _ when property.PropertyType == typeof(string) => "other-value",
-                _ when property.PropertyType == typeof(bool) => !(bool)value!,
-                _ when property.PropertyType == typeof(int) => (int)value! + 1433,
-                _ when property.PropertyType == typeof(decimal) => (decimal)value! + 1,
-                _ when property.PropertyType == typeof(List<string>) => new List<string> { "other-value" },
-                _ => value,
+                _ when type == typeof(string) => "other-value",
+                _ when type == typeof(bool) => !((bool?)value ?? false),
+                _ when type == typeof(int) => ((int?)value ?? 0) + 1433,
+                _ when type == typeof(decimal) => ((decimal?)value ?? 0) + 1,
+                _ when type.IsEnum => Enum.GetValues(type).Cast<object>().First(other => !other.Equals(value)),
+                _ when type == typeof(List<string>) => new List<string> { "other-value" },
+                _ => throw new NotSupportedException(
+                    $"{property.Name} is a {type.Name}, and this test has no other value for it. Add one, or the setting is never checked."),
             });
             yield return (property, Make(), after);
         }

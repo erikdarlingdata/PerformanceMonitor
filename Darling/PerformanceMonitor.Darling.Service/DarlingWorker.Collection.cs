@@ -1432,32 +1432,8 @@ public sealed partial class DarlingWorker
                seam + the runner's capture provider), the monitored-server set (add/remove/replace
                ServerLoopState), the per-collector schedule overrides + NextDue, and the mute-rule cache. */
             var configVersion = await configProvider.ReadConfigVersionAsync(stoppingToken);
-            /* ConfigVersionWatermark advances AFTER the reload applies, not on detecting the bump. Assigning it
-               first meant a reload whose store read failed had already recorded the version as applied:
-               the operator's change stayed live in the store, absent from this process, and unreported
-               until some LATER write bumped config_version again. Nothing retried it, because the
-               beacon's next tick compared equal.
-
-               That ordering is why a deadline on this thread is not merely a delay — it DISCARDS the
-               change — which is the asymmetry ServiceCommandDeadlines.SerialLoopSeconds is floored
-               against. Fixing the bound without fixing the ordering would have left the silent-loss
-               path intact and only made it rarer.
-
-               Failing to apply now leaves the watermark behind, so the very next tick re-detects the
-               same bump and retries. That is right for the transient case this guards (a store restart,
-               a failover, a blip) and is bounded work — one single-row beacon read plus one view read
-               per 15 s tick. StoreConfigProvider rate-limits its own failure log across the streak so a
-               PERSISTENTLY unreachable store does not turn the retry into a log flood.
-
-               Deliberately NOT a retry POLICY: #2936 owns that question for the adjacent migrate path,
-               where it is a real design decision (which failures are retryable, bounded or forever,
-               re-enter or resume) because that path has no loop of its own and its failure is terminal.
-               This path already re-runs every tick by construction and its failure is recoverable, so
-               the only defect here was the ordering. */
-            /* The watermark takes the version the reload ACTUALLY applied, not the beacon's own earlier read.
-               ReloadFromStoreAsync re-reads config_version inside LoadViewAsync, so a write landing between the
-               two makes the applied view NEWER than configVersion.Value, and recording the older number would
-               cost one redundant re-apply on the next tick. */
+            /* The watermark moves only after a reload applied, and takes the version that reload applied, so a failed
+               reload is retried on the next tick (#2918). See the summary of ConfigVersionWatermark in DarlingWorker.cs. */
             if (await _configWatermark.ReloadIfBumpedAsync(
                 configVersion, () => ReloadFromStoreAsync(configProvider, config, servers, muteRuleService, runner, stoppingToken)))
             {
