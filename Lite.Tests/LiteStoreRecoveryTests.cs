@@ -264,6 +264,24 @@ public sealed class LiteStoreRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task AnUnreadableArchiveFile_CostsOnlyItsOwnRows()
+    {
+        var duckDb = await OpenStoreAsync();
+        var readable = Path.Combine(_archiveDir, "20260501_0000_deadlocks.parquet").Replace("'", "''");
+        Execute(duckDb, Deadlock(1), Deadlock(2), $"COPY (SELECT * FROM deadlocks) TO '{readable}' (FORMAT PARQUET)", "DELETE FROM deadlocks", Deadlock(3));
+        var damaged = Path.Combine(_archiveDir, "20260101_0000_deadlocks.parquet");
+        File.WriteAllText(damaged, "not a parquet file");
+
+        await duckDb.CreateArchiveViewsAsync();
+        Assert.Equal(3, Count(duckDb, "v_deadlocks"));
+
+        /* With the damaged file gone, the next rebuild is back on the globs. */
+        File.Delete(damaged);
+        await duckDb.CreateArchiveViewsAsync();
+        Assert.Equal(3, Count(duckDb, "v_deadlocks"));
+    }
+
+    [Fact]
     public async Task AFatalErrorFromACheckpointOfACutStore_ReopensTheDatabase()
     {
         var fatal = FatalCheckpointErrorWithTheEndOfFileText();
