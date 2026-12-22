@@ -240,7 +240,7 @@ public sealed class StoreConnectionSelfTestTests
     private static void AssertAskedForAPassword(IReadOnlyList<StoreConnectionSelfTest.LayerResult> results)
     {
         var auth = results.Single(r => r.Layer == StoreConnectionSelfTest.AuthLayer);
-        Assert.Equal(StoreConnectionSelfTest.LayerOutcome.Failed, auth.Outcome);
+        Assert.True(auth.Outcome == StoreConnectionSelfTest.LayerOutcome.Failed, StoreConnectionSelfTest.FormatReport(results));
         Assert.Equal("the server asks for a password and the connection string has none", auth.Detail);
         Assert.Equal(StoreConnectionSelfTest.LayerOutcome.Skipped, results.Single(r => r.Layer == StoreConnectionSelfTest.TlsLayer).Outcome);
     }
