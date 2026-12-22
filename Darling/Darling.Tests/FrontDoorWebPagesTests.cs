@@ -472,7 +472,7 @@ public sealed class FrontDoorWebPagesTests
         var r = Run("fleetFirstVisitEngine");
         var sql = r.GetProperty("sqlCard").GetInt32();
         var pg = r.GetProperty("pgCard").GetInt32();
-        Assert.True(pg > sql, "the PostgreSQL band draws a chip row more than the standard SQL Server band");
+        Assert.True(pg > sql, "the PostgreSQL band is taller than the standard SQL Server band");
         var rows = r.GetProperty("rowsHeld").GetInt32();
         int Held(int card) => r.GetProperty("top").GetInt32() + rows * card + (rows - 1) * r.GetProperty("gap").GetInt32() + r.GetProperty("tail").GetInt32();
         var held = r.GetProperty("loading").EnumerateArray().ToDictionary(s => s.GetProperty("store").GetString()!, s => s.GetProperty("stripPx").GetInt32());
@@ -482,6 +482,25 @@ public sealed class FrontDoorWebPagesTests
         Assert.Equal(Held(sql), held["use2"]);
         Assert.Equal(Held(sql), held["use3"]);
         Assert.Equal(Held(sql), held["use4"]);
+    }
+
+    /// <summary>#12733: a first visit holds a section about as tall as the same section settled with cards that carry data, for each engine,
+    /// whether the server count fills one row, several rows or part of a row.</summary>
+    [Fact]
+    public void TheFleetPage_HoldsAFirstVisitSectionWithinAFewPercentOfTheSettledSection_ForEachEngine()
+    {
+        var r = Run("fleetFirstVisitMatchesSettled");
+        var visits = r.GetProperty("visits").EnumerateArray().ToArray();
+
+        Assert.Equal(6, visits.Length);
+        foreach (var v in visits)
+        {
+            var held = v.GetProperty("held").GetInt32();
+            var settled = v.GetProperty("settled").GetInt32();
+            var what = v.GetProperty("engine").GetString() + " with " + v.GetProperty("count").GetInt32() + " servers: held " + held + " against settled " + settled;
+            Assert.True(held > 0, what);
+            Assert.True(System.Math.Abs(held - settled) <= 0.05 * settled, what);
+        }
     }
 
     /// <summary>#12567: a page that cannot measure the probe (no layout) or measures a card of no height keeps the plain loading strip on every

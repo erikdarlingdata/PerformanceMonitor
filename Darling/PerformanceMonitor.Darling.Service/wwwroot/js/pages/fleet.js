@@ -348,7 +348,7 @@ function cardRows(count, columns) {
   return n >= 1 && columns >= 1 ? Math.ceil(n / columns) : 0;
 }
 
-/** The height from the top of a section's body to its first card (the roll-up and the all-healthy line), one card's height with the band of
+/** The height from the top of a section's body to its first card (the roll-up and the all-healthy line), one card's height with the usual band of
  *  `engine` ("sqlserver" or "postgres", as metricBandsPending names them) and the height from the grid's bottom to the Updated line's bottom,
  *  measured in `body`'s own layout. Null when nothing measures. */
 function measureSectionParts(body, engine) {
@@ -357,7 +357,8 @@ function measureSectionParts(body, engine) {
   const card = el("div", { class: "server-card" }, [
     el("div", { class: "head" }, [el("span", { class: "dot" }), el("span", { class: "title", text: "\u00a0" })]),
     el("div", { class: "status-line", text: "\u00a0" }),
-    metricBandsPending(engine),
+    /* #12733: the engine's standard tiles and the one more chip a settled card usually draws, so the probe card is as tall as the cards that fill the section. */
+    metricBandsPending(engine, false, true),
   ]);
   const grid = el("div", { class: "grid server-grid" }, [card]);
   const updated = el("div", { class: "meta fleet-store-updated", text: "\u00a0" });
