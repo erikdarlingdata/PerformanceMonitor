@@ -111,15 +111,12 @@ internal readonly record struct HostDataVolumeProfile(
     string? Filesystem,
     bool IsReady);
 
-/// <summary>PostgreSQL/TimescaleDB versions and the store-level numbers: size, lifetime buffer hit, lifetime temp bytes, and the
-/// #4211 uncompressed-chunks-vs-RAM figure.
-/// #5718: the two slow facts (size and uncompressed chunks) fail alone. <see cref="StoreSizeBytes"/> null means unavailable and
-/// <see cref="StoreSizeUnavailableReason"/> says why. <see cref="UncompressedChunkBytes"/> and
-/// <see cref="UncompressedChunkCount"/> null mean unavailable (a timeout, or a refusal other than TimescaleDB being absent, which
-/// reads 0 and 0), and <see cref="UncompressedUnavailableReason"/> says why. <see cref="StoreSizeAsOfUtc"/> is the sweep's
-/// <c>metric_time</c> (naive UTC) when the size came from the stored hourly figure, null when read live.
-/// <see cref="StoreSizeEstimated"/> (#6245) is true when that figure is the hourly catalog estimate, false for the daily exact one,
-/// null when read live or the row predates the marker.</summary>
+/// <summary>PostgreSQL/TimescaleDB versions and store-level numbers: size, buffer hit, temp bytes, and uncompressed chunks vs
+/// RAM (#4211).
+/// #5718: the two slow facts fail alone, null with a reason (TimescaleDB absent reads 0 and 0).
+/// <see cref="StoreSizeAsOfUtc"/> is the sweep's <c>metric_time</c> (naive UTC), null when read live.
+/// <see cref="StoreSizeEstimated"/> (#6245) is true for the hourly catalog estimate, false for the daily exact one, null when
+/// read live or the row predates the marker.</summary>
 internal readonly record struct HostStoreFacts(
     string PostgresVersion,
     string? TimescaleVersion,
@@ -385,10 +382,9 @@ internal static class DarlingStoreHostProfile
     }
 
     /// <summary>
-    /// The tightest finite memory limit that applies to this process: its own cgroup's <c>memory.max</c> (v2) or
-    /// <c>memory.limit_in_bytes</c> (v1), and every parent cgroup's up to the root, the smallest finite value. The root files are
-    /// always read, so an unreadable <c>/proc/self/cgroup</c> still works. Null means no finite limit or nothing readable, and the
-    /// caller uses total RAM.
+    /// The tightest finite cgroup memory limit on this process: its own and every parent's <c>memory.max</c> (v2) or
+    /// <c>memory.limit_in_bytes</c> (v1). Root files are always read, so an unreadable <c>/proc/self/cgroup</c> still works.
+    /// Null means no limit or nothing readable, and the caller uses total RAM.
     /// </summary>
     /// <param name="procSelfCgroupText">The text of <c>/proc/self/cgroup</c>, or null when unreadable.</param>
     /// <param name="readFile">Reads a whole text file, or null when it cannot be read.</param>
@@ -636,12 +632,9 @@ WHERE NOT is_compressed";
     }
 
     /// <summary>
-    /// Gathers the store facts. <paramref name="useStoredStoreSize"/> picks the size source: false (<c>--check-settings</c>) pays
-    /// <c>StoreSizeSql</c> live, true (the polled <c>get_store_host</c> MCP and web reads, #5718) takes the hourly sweep's stored
-    /// figure and its <c>metric_time</c>, since the live read measured 5.8 s mean and 30.7 s max on a slow store.
-    ///
-    /// <para>Each slow fact fails alone (#5718): a timeout or error in the size or uncompressed-chunk read marks only that fact
-    /// unavailable, with the reason. The caller's own cancellation is never swallowed.</para>
+    /// Gathers the store facts. <paramref name="useStoredStoreSize"/> picks the size source: false (<c>--check-settings</c>) runs
+    /// <c>StoreSizeSql</c> live, true (the polled reads, #5718) takes the hourly sweep's figure, since the live read is slow on a
+    /// large store. Each slow fact fails alone, and the caller's cancellation is never swallowed.
     /// </summary>
     internal static async Task<HostStoreFacts> GatherStoreFactsAsync(
         NpgsqlConnection connection, CancellationToken cancellationToken,
@@ -813,13 +806,10 @@ WHERE NOT is_compressed";
     }
 
     /// <summary>
-    /// One setting's file-based attribution on a managed store (#4214): <c>postgresql.auto.conf</c> wins if it has an assignment
-    /// (PostgreSQL reads it last). Otherwise the last assignment in <c>postgresql.conf</c>'s include chain wins
-    /// (<see cref="DarlingManagedPostgres.ReadConfAssignments"/> returns them in PostgreSQL's read order). A winning line in
-    /// <see cref="ManagedConfFile.FileName"/> is managed (#4215: it is included last, so it wins every key it sets on an untouched
-    /// store). A winning line in any other included file is an override. One in postgresql.conf itself is classified by
-    /// <see cref="IsLineInsideManagedBlock"/>. It never touches <c>pg_settings.sourcefile</c>, which needs escalated privileges (see
-    /// <see cref="Mcp.DarlingStoreMetricsReader.JobExecutionLoggingSql"/>'s remarks).
+    /// One setting's file attribution on a managed store (#4214). <c>postgresql.auto.conf</c> wins, else the last assignment in
+    /// <c>postgresql.conf</c>'s include chain. A line in <see cref="ManagedConfFile.FileName"/> is managed (#4215), another include
+    /// is an override, and postgresql.conf is judged by <see cref="IsLineInsideManagedBlock"/>.
+    /// <c>pg_settings.sourcefile</c> is not used since it needs extra privileges.
     /// </summary>
     internal static ConfSettingAttribution AttributeManagedSetting(string dataDirectory, string settingName)
     {
@@ -1037,15 +1027,10 @@ WHERE NOT is_compressed";
         return DarlingManagedPostgres.IsWalSizeWithinDriftOf(freeDiskBytes, current) ? current : derivedValueMb;
     }
 
-    /// <summary>#5716: <c>shared_buffers</c> is written once by the v5 block from the raw RAM reading
-    /// (<see cref="DarlingManagedPostgres.QuantizeRam"/>), and the v8 block never re-states it.
-    /// <see cref="BuildDerivedTargets"/> derives from the quantized reading, so a host whose OS reports a little under nominal (about
-    /// 4092 MB on a 4 GB host) read stale forever (1023 MB stored against 1024 MB). The reading also wobbles on a balloon guest, so
-    /// the tolerance is a band: the same quantized RAM, as v8's fingerprint defines "no hardware change". When the stored value lies
-    /// between the derivation of the lowest and highest raw reading that quantizes to this host's size
-    /// (<see cref="DarlingManagedPostgres.QuantizedRamBucket"/>), the stored value is reported as derived. A real resize still reads
-    /// stale: a 2 GB host moved to 4 GB keeps 512 MB, below the 4 GB bucket. Same shape as <see cref="ApplyWalDriftTolerance"/>, both
-    /// ends through <see cref="DarlingManagedPostgres.DeriveMemorySettings"/>.</summary>
+    /// <summary>#5716: <c>shared_buffers</c> is written once by the v5 block from the raw RAM reading, and v8 never restates it,
+    /// while <see cref="BuildDerivedTargets"/> derives from the quantized one. A host reporting a little under nominal, or a balloon
+    /// guest, would read stale forever. So a stored value between the derivations of the lowest and highest raw readings in this
+    /// host's <see cref="DarlingManagedPostgres.QuantizedRamBucket"/> is reported as derived. A real resize still reads stale.</summary>
     internal static long ApplySharedBuffersRawReadingTolerance(
         string settingName, long derivedValueMb, long? currentValueMb, long ramBytesForDerivation)
     {
@@ -1322,11 +1307,9 @@ WHERE NOT is_compressed";
     private static readonly HostStoreFacts s_storeFactsNotGatheredAtStartup = new(string.Empty, null, null, null, null, 0, 0);
 
     /// <summary>
-    /// Ruling 9 (#4214): what the once-per-start log gathers: host facts, the live <c>pg_settings</c> read and the managed conf-file
-    /// attribution behind each verdict. It never calls <see cref="GatherStoreFactsAsync"/>: <c>StoreSizeSql</c> and
-    /// <c>UncompressedChunkSizeSql</c> scale with the store (3,177 ms on a 225 GiB store, <c>SerialLoopStoreSizeSourceTests</c>, #3199).
-    /// Those stay in <see cref="GatherAsync"/> (<c>--check-settings</c>) and the MCP read. <see cref="HostProfile.Store"/> is a
-    /// placeholder that <see cref="FormatStartupProfileText"/> never reads.
+    /// The once-per-start log's gather (#4214): host facts, live <c>pg_settings</c> and file attribution. It never calls
+    /// <see cref="GatherStoreFactsAsync"/>, whose size queries scale with the store (#3199). <see cref="HostProfile.Store"/> is a
+    /// placeholder <see cref="FormatStartupProfileText"/> never reads.
     /// </summary>
     internal static async Task<HostProfile> GatherStartupProfileAsync(
         PostgresConfig postgres, NpgsqlConnection connection, CancellationToken cancellationToken)
@@ -1577,16 +1560,10 @@ WHERE NOT is_compressed";
     /// so a loopback-only store reports nothing for them.</summary>
     internal static readonly string[] SslTrioKeys = ["ssl", "ssl_cert_file", "ssl_key_file"];
 
-    /// <summary>#4215: <c>timezone</c> (v9's managed block, and <see cref="ManagedConfFile.FileName"/>'s own line) reads a NULL
-    /// <c>pg_settings.sourcefile</c> in <c>ManagedConfFileLiveTests</c>, like <c>port</c>/<c>listen_addresses</c>. A superuser on a
-    /// fresh store sees <c>darling-managed.conf</c> and its line instead. <see cref="AttributeManagedSetting"/> reads the file
-    /// directly, so it is unaffected. The comparison is plain string equality (<see cref="ClassifyValueVerdict"/>), since
-    /// <see cref="NormalizePgSetting"/> would reject a non-numeric value. <c>pg_settings.name</c> for the session zone is mixed-case
-    /// <c>TimeZone</c>: <c>PgSettingsName</c> is the live lookup's spelling and <c>FileKeyName</c> is what storage, attribution and
-    /// display use.
-    ///
-    /// <para><c>log_timezone</c> is not here (#4215): the service never sets it (<c>DarlingManagedPostgresTests</c>), so there is no
-    /// managed value to compare, and initdb's own line outside every managed block would store
+    /// <summary>#4215: <c>timezone</c> can read a NULL <c>pg_settings.sourcefile</c>, so <see cref="AttributeManagedSetting"/> reads
+    /// the file. Compared as strings (<see cref="ClassifyValueVerdict"/>), since <see cref="NormalizePgSetting"/> rejects
+    /// non-numbers. <c>pg_settings.name</c> is <c>TimeZone</c> (<c>PgSettingsName</c>), and files use <c>FileKeyName</c>.
+    /// <para><c>log_timezone</c> is not here: the service never sets it, so initdb's own line would read
     /// <see cref="HostSettingVerdict.OperatorOverride"/> on every store.</para></summary>
     internal static readonly (string PgSettingsName, string FileKeyName)[] ValueOnlyKeys =
     [
@@ -1615,27 +1592,18 @@ FROM collect.managed_conf_verdicts
 ORDER BY setting_name";
 
     /// <summary>
-    /// #4215: computes every owned key's verdict on the owner connection and replaces <c>collect.managed_conf_verdicts</c> (V146) with
-    /// the new set, as a DELETE then INSERT in one transaction so no stale row survives. Called once per service-owned managed start
-    /// from <c>DarlingWorker.LogStoreHostProfileAsync</c> right after <see cref="GatherStartupProfileAsync"/>, on the same connection
-    /// and never-fail-startup budget. It never throws past the caller's cancellation.
-    ///
-    /// <para>The eight sizing keys (<see cref="BuildDerivedTargets"/>) get file attribution (<see cref="AttributeManagedSetting"/>, which
-    /// never reads <c>pg_settings.sourcefile</c> and so handles <c>timescaledb.*</c> keys), then current-vs-derived classification
-    /// (<see cref="ClassifyVerdict"/>), then the restart check. <see cref="CommandLineOnlyKeys"/> get a fixed
-    /// <see cref="HostSettingVerdict.CommandLine"/> row, never classified or restart-checked since there is no conf file. It checks
-    /// <c>pg_settings.source = 'command line'</c> directly because <c>timezone</c>/<c>log_timezone</c> also read a NULL sourcefile
-    /// (PostgreSQL's assign hook) despite being file-set.</para>
-    ///
-    /// <para>Restart check (#4251): every <c>pg_file_settings</c> row with <c>error = 'setting could not be applied'</c> for a sizing
-    /// key overrides that key's verdict: <see cref="HostSettingVerdict.PendingRestart"/> when <c>pg_settings.context = 'postmaster'</c>,
-    /// else <see cref="HostSettingVerdict.RejectedValue"/> (<c>guc.c</c> gives one error text for both), since the file and the running
-    /// value disagree now. Read as the owner, because <c>pg_file_settings</c> needs superuser or <c>pg_read_all_settings</c>. Never
-    /// <c>pg_settings.pending_restart</c>: on Windows a connection opened after the reload reads <c>f</c> there regardless.</para>
-    ///
-    /// <para>A hand edit is the last step and wins: when <paramref name="writeResult"/> reports <c>HandEdited</c>, every key in its
-    /// <c>ChangedKeys</c> is stored as <see cref="HostSettingVerdict.OperatorOverride"/> with <c>detail = "hand edit of
-    /// darling-managed.conf"</c>, replacing a sizing-key row or adding a row for any other managed key.</para>
+    /// #4215: computes every owned key's verdict on the owner connection and replaces <c>collect.managed_conf_verdicts</c> (V146)
+    /// with DELETE then INSERT in one transaction, so no stale row survives. Once per service-owned managed start, never throwing
+    /// past the caller's cancellation.
+    /// <para>The sizing keys (<see cref="BuildDerivedTargets"/>) get file attribution, then <see cref="ClassifyVerdict"/>, then the
+    /// restart check. <see cref="CommandLineOnlyKeys"/> get a fixed <see cref="HostSettingVerdict.CommandLine"/> row, checked by
+    /// <c>pg_settings.source = 'command line'</c> because <c>timezone</c> also reads a NULL sourcefile when file-set.</para>
+    /// <para>Restart check (#4251): a <c>pg_file_settings</c> error <c>'setting could not be applied'</c> overrides the verdict:
+    /// <see cref="HostSettingVerdict.PendingRestart"/> for a postmaster setting, else <see cref="HostSettingVerdict.RejectedValue"/>
+    /// (<c>guc.c</c> gives one text for both). Read as the owner. Never <c>pg_settings.pending_restart</c>: on Windows a
+    /// connection opened after the reload reads <c>f</c> regardless.</para>
+    /// <para>A hand edit wins last: each key in <paramref name="writeResult"/>'s <c>ChangedKeys</c> is stored as
+    /// <see cref="HostSettingVerdict.OperatorOverride"/>.</para>
     /// </summary>
     internal static async Task ComputeAndStoreManagedConfVerdictsAsync(
         NpgsqlConnection connection,
