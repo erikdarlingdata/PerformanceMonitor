@@ -1289,7 +1289,8 @@ public sealed class PgTargetSessionsTests
         }
         finally
         {
-            await LiveTestCleanup.RunAsync(cleanupCt => DeleteRowsAsync(connection, cleanupCt), bodySucceeded);
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
         }
     }
 
