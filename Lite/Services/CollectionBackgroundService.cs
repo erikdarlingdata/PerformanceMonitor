@@ -1074,7 +1074,7 @@ public class CollectionBackgroundService : BackgroundService
     /// <summary>#12402: how often the per-day sums pass looks for closed days with no sums. Each day is built in short holds of the read lock
     /// (#12495), the last 30 days first (#12565), so a store from an earlier version fills its days over the passes while reads take the raw rows. A pass tries days
     /// until it has used the budget or tried the cap, whichever comes first (#12496). A pass the budget alone ended is due again at the next tick (#12565).
-    /// A pass the day cap alone ended is due again as soon as the sums' measure moves, and after this interval at the latest (#12772).</summary>
+    /// A pass the day cap alone ended is due again as soon as a CHECKPOINT has written the sums, and after this interval at the latest (#12772).</summary>
     internal static readonly TimeSpan ObjectUsageDaySumsInterval = TimeSpan.FromMinutes(10);
 
     internal static readonly TimeSpan ObjectUsageDaySumsPassBudget = TimeSpan.FromSeconds(20);
@@ -1084,11 +1084,11 @@ public class CollectionBackgroundService : BackgroundService
     private DateTime _lastObjectUsageDaySumsTime = DateTime.MinValue;
     private bool _objectUsageDaySumsAfterMeasure;
 
-    /// <summary>Whether the day sums pass is due: by its interval, or because the day cap ended the last pass and the measure has moved since (#12772).</summary>
+    /// <summary>Whether the day sums pass is due: by its interval, or because the day cap ended the last pass and every row of the sums is in the file (#12772).</summary>
     internal static async Task<bool> ObjectUsageDaySumsIsDueAsync(
         DuckDbInitializer duckDb, ILogger? logger, DateTime lastRunUtc, bool afterMeasure, DateTime nowUtc, CancellationToken cancellationToken) =>
         HousekeepingIsDue(lastRunUtc, ObjectUsageDaySumsInterval, nowUtc)
-        || (afterMeasure && await ObjectUsageDaySums.MeasureMovedAsync(duckDb, logger, cancellationToken));
+        || (afterMeasure && await ObjectUsageDaySums.SumsAreInFileAsync(duckDb, logger, cancellationToken));
 
     /// <summary>#12402: builds the sums of the closed days whose rows have no equal fingerprint in the catalog. Never throws but for a stop: a failed pass is logged and the next one retries.</summary>
     private async Task RunObjectUsageDaySumsIfDueAsync(CancellationToken stoppingToken)
@@ -1103,15 +1103,11 @@ public class CollectionBackgroundService : BackgroundService
         {
             var moreDue = false;
             _objectUsageDaySumsAfterMeasure = false;
-            var built = await ObjectUsageDaySums.BuildAsync(
+            await ObjectUsageDaySums.BuildAsync(
                 _duckDb, _logger, ObjectUsageDaySumsDaysPerPass, DateTime.UtcNow, stoppingToken, budget: ObjectUsageDaySumsPassBudget, resetPoint: HotStoreReset,
                 moreDueNow: () => moreDue = true, moreDueAfterMeasure: () => _objectUsageDaySumsAfterMeasure = true);
             /* #12565: with days left for the budget alone, the pass is due again at the loop's next tick. */
             _lastObjectUsageDaySumsTime = moreDue ? DateTime.MinValue : DateTime.UtcNow;
-            if (built > 0)
-            {
-                _logger?.LogInformation("Object usage day sums: built {Days} days", built);
-            }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
