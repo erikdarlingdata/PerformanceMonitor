@@ -248,9 +248,7 @@ public sealed partial class DarlingWorker
     /// hands them to the self-alert evaluator's re-arm-once/escalate machine, wired to
     /// <see cref="TimescaleSupport.TryRearmJobAsync"/>. One job whose <c>next_start</c> went <c>-infinity</c> silently halts a
     /// store tier. A store hiccup logs and skips the check.
-    /// <para>The #1581 name is pinned as source text by <c>RefreshCeilingStalenessTests</c> (signature),
-    /// <c>RetentionReevaluationTests</c> (#3812's re-evaluation is awaited AFTER it) and
-    /// <c>TimescaleAvailabilityReprobeTests</c> (#3815's re-probe runs BEFORE it, outside the availability gate).</para>
+    /// <para>The hourly tick awaits this read before #3812's retention re-evaluation, so the read keeps its phase (#3575).</para>
     /// <para>Compression, continuous-aggregate refresh and retention policies reach the same machine, banded per family.</para>
     /// <para>The stuck-job read may wait <see cref="TimescaleSupport.StuckPolicyJobConfirmDelay"/> (#3575) when a job's
     /// <c>-infinity</c> arm trips, then reports the job only if it still trips, because TimescaleDB's view reads the dead-job
