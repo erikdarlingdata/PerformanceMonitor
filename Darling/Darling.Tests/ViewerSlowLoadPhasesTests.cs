@@ -598,7 +598,7 @@ public sealed class ViewerSlowLoadPhasesTests
         RunThemed(async () =>
         {
             var tab = new FinOpsTab();
-            tab.Initialize(new ViewerDataService(ClosedStore(port)));
+            tab.Initialize(new ViewerDataService(ClosedStore(port)), serverStore: null);
             var window = new Window { Content = tab, Width = 1600, Height = 900 };
             StaTestThread.ShowOffScreen(window);
             try

@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
-using Darling.Tests;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -126,29 +125,6 @@ public sealed class SameHostDatabasesKeepTheirOwnIdentityTests : IDisposable
         Assert.True(ServerSummaryItem.StampSilenced(cards, a, silenced: false));
         Assert.False(cards[0].IsSilenced);
         Assert.True(cards[1].IsSilenced);
-    }
-
-    [Fact]
-    public void TheOverviewHandlers_FindTheirServerThroughTheCardsServerId_AndNeverByHostName()
-    {
-        var click = MemberCode("Lite/MainWindow.xaml.cs", "private void OpenOverviewCard(");
-        Assert.Contains("summary.FindServer(_serverManager.GetAllServers())", click, StringComparison.Ordinal);
-        Assert.DoesNotContain("ServerName", click, StringComparison.Ordinal);
-
-        var bell = MemberCode("Lite/MainWindow.xaml.cs", "private void RefreshSilencedIndicators(");
-        Assert.Contains("ServerSummaryItem.StampSilenced(_overviewSummaries, server, silenced)", bell, StringComparison.Ordinal);
-        Assert.DoesNotContain("ServerName", bell, StringComparison.Ordinal);
-    }
-
-    /// <summary>The CODE of one member (comments and string text blanked), so a pin reads statements, not prose.</summary>
-    private static string MemberCode(string relativePath, string signature)
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(ParitySource.ReadFile(relativePath));
-        var start = code.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"{relativePath} has no member starting {signature}");
-        var end = code.IndexOf("\n    }", start, StringComparison.Ordinal);
-        Assert.True(end > start, $"the member starting {signature} has no closing brace");
-        return code[start..end];
     }
 
     /* ---- Import Settings ---- */

@@ -294,9 +294,9 @@ internal static class PgDisplay
            than something to work out from two visits. */
         DeadTupleTrend = CountDelta(row.FirstDeadTuples, row.DeadTuples),
         InsertsSinceVacuum = Count(row.InsertsSinceVacuum),
-        /* -1 here is not "no threshold": it is a major with no autovacuum_vacuum_insert_threshold at all. */
+        /* -1 is no insert trigger. A server that counts inserts (PG13+) has it turned off; an older one has no such rule. */
         InsertVacuumThreshold = row.InsertVacuumThreshold <= NotApplicable
-            ? "n/a on this version"
+            ? row.InsertsSinceVacuum > NotApplicable ? "off" : "n/a on this version"
             : Count(row.InsertVacuumThreshold),
         /* Manual and automatic runs are separate columns because they answer different questions: a table
            whose only vacuums are manual is one somebody is nursing, and that is a finding about the
@@ -1298,7 +1298,7 @@ internal static class PgDisplay
 
     internal static IndexUsageRow IndexUsage(DarlingPgIndexUsageReader.PgIndexUsageRow row)
     {
-        var blocked = row.IsPrimaryKey || row.SupportsConstraint || row.IsUnique || row.IsReplicaIdentity;
+        var blocked = row.IsPrimaryKey || row.SupportsConstraint || row.IsUnique || row.IsReplicaIdentity || row.IsAttached == true;
         var unscanned = row.IsValid && !blocked && row.ScansInWindow == 0 && row.SampleCount >= 2;
 
         var droppability = !row.IsValid
@@ -1306,7 +1306,13 @@ internal static class PgDisplay
             : row.IsPrimaryKey
                 ? "no - backs the PRIMARY KEY"
                 : blocked
-                    ? (row.IsReplicaIdentity ? "no - is the REPLICA IDENTITY" : "no - backs a constraint")
+                    ? row.IsReplicaIdentity
+                        ? "no - is the REPLICA IDENTITY"
+                        : row.SupportsConstraint
+                            ? "no - backs a constraint"
+                            : row.IsAttached == true
+                                ? "no - attached to the partitioned table's index, only that one can be dropped"
+                                : "no - UNIQUE, dropping it removes the uniqueness it enforces"
                     : row.SampleCount < 2
                         ? "too early to say - only one sample"
                         : row.ScansInWindow > 0
@@ -2675,7 +2681,7 @@ internal static class PgDisplay
                     TableBytes = foreignKey ? r.TableBytes : null,
                     Scans = foreignKey ? null : r.Scans,
                     CoveringScans = foreignKey ? null : r.CoveringScans,
-                    CanItGo = foreignKey ? "" : r.Droppable == true ? "Yes" : "No: backs a constraint or the replica identity",
+                    CanItGo = foreignKey ? "" : r.Droppable == true ? "Yes" : "No: backs a constraint or the replica identity, or enforces uniqueness the covering index does not",
                     Fix = DarlingPgIndexGapsReader.FixStatement(r) ?? "",
                     CaptureTime = SnapshotTime(r.CapturedAt),
                     CaptureTimeUtc = r.CapturedAt,
@@ -2958,7 +2964,7 @@ internal static class PgDisplay
     {
         Facet = ViewerServerTab.PlanCaptureFacetLabel(row.Facet, capitalize: true),
         FacetName = row.Facet,
-        /* #8912: an Aurora engine limit (before PostgreSQL 14) reads "engine limit", not "no": there is no step to take. From 14 the row reads "no" and its detail names the step (#12048). */
+        /* #8912: an engine limit (plan_attribution on Aurora before PostgreSQL 14, log_capture on Azure) reads "engine limit", not "no": there is no step to take. From 14 the row reads "no" and its detail names the step (#12048). */
         Satisfied = row.IsSatisfied ? "yes" : row.IsEngineLimit ? "engine limit" : "no",
         Observed = row.Observed ?? "(not reported)",
         Detail = row.Detail ?? string.Empty,

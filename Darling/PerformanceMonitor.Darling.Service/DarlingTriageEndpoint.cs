@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
@@ -801,16 +802,17 @@ internal static class DarlingTriageEndpoint
                channel still renders as the fleet-level alert it is. */
             var fleetLevelStore = IsFleetLevelStoreServer(serverQuery) || IsFleetLevelStoreMetric(metric);
 
-            /* Server resolution — a failure is a NOTE, not a 500: the page still renders the alert-history
-               match (fleet-wide) and whatever sections can answer without a resolvable server. */
+            /* Server resolution — a failure is a NOTE, not a 500: the page still renders, with the rows
+               of the server the link names in full (#12681) and the sections that need no server. */
             int? serverId = null;
             string? serverName = serverQuery;
+            var unresolvedLink = false;
             if (!fleetLevelStore && !string.IsNullOrWhiteSpace(serverQuery))
             {
                 var resolveStopwatch = Stopwatch.StartNew();
                 try
                 {
-                    var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, serverQuery, context.RequestAborted);
+                    var (resolved, error) = await DarlingServerResolver.ResolveLinkAsync(postgres, serverQuery, context.RequestAborted);
                     if (error is null)
                     {
                         serverId = resolved.ServerId;
@@ -825,6 +827,7 @@ internal static class DarlingTriageEndpoint
                         notes.Add((JsonNode)(DarlingWebFailureLog.IsStatementTimeoutSentence(error)
                             ? DarlingWebFailureLog.TimeoutMessage
                             : DarlingWebFailureLog.GenericMessage));
+                        unresolvedLink = true;
                     }
                     else
                     {
@@ -835,6 +838,7 @@ internal static class DarlingTriageEndpoint
                            store-fault sentence — the one that DOES carry ex.Message — is handled by the branch
                            above: logged once, never shown raw.) */
                         notes.Add((JsonNode)McpHelpers.ErrorMessageOf(error));
+                        unresolvedLink = true;
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -844,6 +848,7 @@ internal static class DarlingTriageEndpoint
                        changes, not the status. */
                     DarlingWebFailureLog.Report(logger, "/api/triage:resolve-server", resolveStopwatch.ElapsedMilliseconds, ex, context.RequestAborted);
                     notes.Add((JsonNode)"Server resolution failed. The service log names what failed.");
+                    unresolvedLink = true;
                 }
             }
 
@@ -860,8 +865,20 @@ internal static class DarlingTriageEndpoint
                     until = now;
                 }
 
-                var rows = await DarlingAlertReader.GetAlertHistoryAsync(
-                    postgres, anchor - AlertMatchLookback, until, serverId, 200, context.RequestAborted);
+                /* A disabled or removed server's rows still carry its name and id, as the alert notebook reads them (#12681). */
+                if (unresolvedLink)
+                {
+                    serverId = await DarlingAlertReader.FindLinkedServerIdAsync(
+                        postgres, serverQuery!, anchor - AlertMatchLookback, until, context.RequestAborted);
+                }
+
+                /* An external alert with no server of its own reads the no-server bucket (id 0). Any other link with no server
+                   reads nothing: a read over every server would show another's row. */
+                var historyServerId = unresolvedLink && AlertNotebookEndpoint.IsExternalMetric(metric) ? serverId ?? 0 : serverId;
+                var rows = unresolvedLink && historyServerId is null
+                    ? new List<DarlingAlertReader.AlertHistoryReadRow>()
+                    : await DarlingAlertReader.GetAlertHistoryAsync(
+                        postgres, anchor - AlertMatchLookback, until, historyServerId, 200, context.RequestAborted);
 
                 var matched = new List<DarlingAlertReader.AlertHistoryReadRow>();
                 foreach (var row in rows)
@@ -918,19 +935,34 @@ internal static class DarlingTriageEndpoint
                     await AlertNotebookEndpoint.ReadEngineKindAsync(postgres, engineServerId, logger, context.RequestAborted));
             }
 
-            foreach (var section in SectionsFor(metric, sectionEngine))
+            /* An unresolved link's sections read the registry name of the server its rows belong to, or are left out: the link's
+               own text would match part of another server's name, and no server at all picks the only one there is. */
+            var sectionServer = serverName;
+            if (unresolvedLink)
             {
-                sections.Add(await RunSectionAsync(section, dispatch, context, postgres, analysis, serverName, asOf, logger));
+                var (registry, _) = await DarlingServerResolver.LoadEnabledOrFaultAsync(postgres, context.RequestAborted);
+                sectionServer = registry.FirstOrDefault(s => s.ServerId == serverId)?.ServerName;
+            }
+
+            var leaveOutServerSections = unresolvedLink && sectionServer is null;
+            if (leaveOutServerSections)
+            {
+                notes.Add((JsonNode)AlertNotebookEndpoint.ServerCellsLeftOutNote);
+            }
+
+            foreach (var section in SectionsFor(metric, sectionEngine).Where(s => s.FleetLevel || !leaveOutServerSections))
+            {
+                sections.Add(await RunSectionAsync(section, dispatch, context, postgres, analysis, sectionServer, asOf, logger));
             }
 
             /* The standing per-server collection log rides along on every per-server page. It is SKIPPED for a
                fleet-level store alert (#2768): get_collection_log is keyed on a server, so with the synthetic
                label it could only ever answer with the resolver error this fix exists to remove. */
-            if (!fleetLevelStore)
+            if (!fleetLevelStore && !leaveOutServerSections)
             {
-                sections.Add(await RunSectionAsync(CollectionLogSection, dispatch, context, postgres, analysis, serverName, asOf, logger));
+                sections.Add(await RunSectionAsync(CollectionLogSection, dispatch, context, postgres, analysis, sectionServer, asOf, logger));
             }
-            else
+            else if (fleetLevelStore)
             {
                 notes.Add((JsonNode)(
                     "This is a fleet-level alert about the monitoring store itself, not about a monitored " +

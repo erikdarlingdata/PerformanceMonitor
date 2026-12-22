@@ -128,8 +128,7 @@ public sealed class ProcedureStatsCollector : CollectorDefinitionBase<ProcedureS
     public readonly record struct PlanPhaseResult(
         string? PlanXml, long? PlanBytes, long? StatementCount, DateTime? LastStatementCompile, long? GenerationSum);
 
-    /* The seven delta group names. ComputeDeltas spells each as a literal at its call site, because the
-       DeltaFamilySeedingCensusTests census reads the groups a collector passes from its source text; these constants
+    /* The seven delta group names. ComputeDeltas spells each as a literal at its call site; these constants
        are what the idle skip PEEKS, and ProcedureStatsIdleSkipTests fails if a name here drifts from a call site. */
     private const string ExecGroup = "proc_stats_exec";
     private const string WorkerGroup = "proc_stats_worker";
@@ -138,6 +137,9 @@ public sealed class ProcedureStatsCollector : CollectorDefinitionBase<ProcedureS
     private const string WritesGroup = "proc_stats_writes";
     private const string PhysReadsGroup = "proc_stats_phys_reads";
     private const string SpillsGroup = "proc_stats_spills";
+
+    /* #12625: each key's cached_time, so a plan cached again is not subtracted from its earlier counters. */
+    private const string SeriesGroup = "proc_stats_series";
 
     /// <summary>
     /// #5449: the safety cap on the main query's candidate rows. The query keeps EVERY module that ran in the last ten minutes,
@@ -996,6 +998,23 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
     {
         var deltas = context.Deltas;
         var serverId = context.ServerId;
+
+        /* Every fetched key, captured before anything below or WritePayload advances it, so a store write that fails
+           before the rows are stored can hand the baselines back (DeltaBaselineRollbackRows). */
+        var rows = new DeltaBaselineRollbackRows<Row>(context, BaselineGroups);
+        rows.CaptureKeys(fetched.Select(DeltaKey));
+
+        /* #12625: before the peek, so a plan cached again is compared with zero. */
+        deltas.NoteWindowedRead(serverId, BaselineGroups, context.CurrentDatabaseName,
+            fetched.Count >= MaxCandidateRows - 100, context.CollectionTime);
+        foreach (var row in fetched)
+        {
+            if (row.CachedTime is { } cached)
+            {
+                deltas.NoteSeries(serverId, BaselineGroups, SeriesGroup, DeltaKey(row), cached, context.CollectionTime);
+            }
+        }
+
         var exec = deltas.PeekBaselines(serverId, ExecGroup);
         var worker = deltas.PeekBaselines(serverId, WorkerGroup);
         var elapsed = deltas.PeekBaselines(serverId, ElapsedGroup);
@@ -1003,11 +1022,6 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
         var writes = deltas.PeekBaselines(serverId, WritesGroup);
         var physReads = deltas.PeekBaselines(serverId, PhysReadsGroup);
         var spills = deltas.PeekBaselines(serverId, SpillsGroup);
-
-        /* Every fetched key, captured before the loop below or WritePayload advances any of them, so a store write that fails
-           before the rows are stored can hand the baselines back (DeltaBaselineRollbackRows). */
-        var rows = new DeltaBaselineRollbackRows<Row>(context, BaselineGroups);
-        rows.CaptureKeys(fetched.Select(DeltaKey));
 
         var kept = new List<(Row Row, long Rank)>(fetched.Count);
         foreach (var row in fetched)
@@ -1052,7 +1066,7 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
     }
 
     /* The seven delta groups the read and WritePayload advance for each row. */
-    private static readonly string[] BaselineGroups = { ExecGroup, WorkerGroup, ElapsedGroup, ReadsGroup, WritesGroup, PhysReadsGroup, SpillsGroup };
+    private static readonly string[] BaselineGroups = { ExecGroup, WorkerGroup, ElapsedGroup, ReadsGroup, WritesGroup, PhysReadsGroup, SpillsGroup, SeriesGroup };
 
     /// <summary>The delta key: plan_handle to prevent cross-contamination when multiple plans exist for the
     /// same object; the db.schema.object fallback and the seven group names are the parity contract.</summary>

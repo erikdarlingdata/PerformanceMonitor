@@ -73,7 +73,7 @@ globalThis.scrollTo = (x, y) => { scrolledTo = y; };
 const [jsDir, scenario] = process.argv.slice(-2);
 
 /* ── the scripted fetch: each route has a version the scenario bumps, and a gate that holds the answer until released ── */
-const state = { fleetVersion: 1, readVersion: 1, fleetFail: false, readFail: false, readBody: null, toolBody: null, fleetGate: null, readGate: null, fleetCalls: 0, readCalls: 0, online: true, busyOnce: false, reads: [], held: [], heldGate: null };
+const state = { fleetVersion: 1, readVersion: 1, fleetFail: false, readFail: false, readBody: null, toolBody: null, fleetGate: null, readGate: null, fleetCalls: 0, readCalls: 0, online: true, busyOnce: false, reads: [], held: [], heldGate: null, stubUrls: [], cards: null };
 const reply = (status, body) => ({ status, ok: status >= 200 && status < 300, text: async () => JSON.stringify(body) });
 /* The service refusing a read as busy: HTTP 429 with a Retry-After header of one second. */
 const busyReply = () => ({ ...reply(429, { error: "busy" }), headers: { get: (k) => (String(k).toLowerCase() === "retry-after" ? "1" : null) } });
@@ -85,10 +85,11 @@ globalThis.fetch = async (url) => {
     state.fleetCalls++;
     if (state.fleetGate) await state.fleetGate;
     if (state.fleetFail) return reply(500, { error: "fleet down" });
-    return reply(200, { total_servers: 1, critical_count: 0, warning_count: 0, offline_count: 0, tags: [], cards: [card()], generated_at: "2026-01-01T00:00:00", fleetVersion: state.fleetVersion });
+    return reply(200, { total_servers: 1, critical_count: 0, warning_count: 0, offline_count: 0, tags: [], cards: state.cards || [card()], generated_at: "2026-01-01T00:00:00", fleetVersion: state.fleetVersion });
   }
   if (u.startsWith("/api/read/get_stub")) {
     state.readCalls++;
+    state.stubUrls.push(u);
     if (state.readGate) await state.readGate;
     if (state.busyOnce) { state.busyOnce = false; return busyReply(); }
     if (state.readFail) return reply(500, { error: "read down" });
@@ -607,6 +608,25 @@ try {
       g.release();
       await settle();
       out.after = shape();
+    },
+    /* Two servers opened one after the other while the fleet read is out. The first one's card changes its tab set, so its late answer would
+       draw its panels under the second server's header if the page did not drop it. */
+    async secondServerBeforeFirstCard() {
+      const server = await load("pages/server.js");
+      state.cards = [{ ...card(), is_postgres: true }, { ...card(), server_id: 8, server_name: "SRV2", display_name: "SRV2" }];
+      const g = gate();
+      state.fleetGate = g.p;
+      const main = root();
+      server.renderServer(main, "SRV1", "cpu", {});
+      await settle();
+      location.hash = "#/server/SRV2/cpu";
+      server.renderServer(main, "SRV2", "cpu", {});
+      await settle();
+      const sent = state.stubUrls.length;
+      g.release();
+      await settle();
+      out.sentBefore = state.stubUrls.slice(0, sent);
+      out.sentAfter = state.stubUrls.slice(sent);
     },
     /* #11981: the four Queries panels below the fold (Query Store Clutter, Query Heatmap, Long Query Completions, Plan Corrections) hold a loading height
        near their loaded one, the same on the placeholder and on the panel it becomes, and the heatmap, a chart, keeps it when it ends empty while the

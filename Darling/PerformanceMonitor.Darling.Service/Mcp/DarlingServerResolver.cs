@@ -154,6 +154,24 @@ ORDER BY server_name";
     }
 
     /// <summary>
+    /// The resolution an alert or triage link takes (#12681). The product writes full names into its links, so a partial match is a miss here.
+    /// A name a person types keeps <see cref="ResolveOrErrorAsync"/>, which accepts a part of one (#8741).
+    /// </summary>
+    internal static async Task<((int ServerId, string ServerName, string DisplayName) resolved, string? error)> ResolveLinkAsync(
+        NpgsqlDataSource postgres, string linkServer, CancellationToken cancellationToken = default)
+    {
+        var answer = await ResolveOrErrorAsync(postgres, linkServer, cancellationToken);
+        return answer.error is null && !IsFullName(linkServer, answer.resolved.ServerName, answer.resolved.DisplayName)
+            ? (default, McpHelpers.Refusal("server_name", $"Could not resolve server. No monitored server is named '{linkServer.Trim()}'."))
+            : answer;
+    }
+
+    /// <summary>Whether <paramref name="name"/> is the whole registry name or display name, under the exact step's case rule.</summary>
+    internal static bool IsFullName(string name, string serverName, string? displayName) =>
+        string.Equals(name.Trim(), serverName.Trim(), StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name.Trim(), displayName?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// The registration paired with the one a read already resolved (#8784: a server's ReadOnlyIntent registration, <c>X:RO</c>, or the primary it belongs to),
     /// by its exact storage name, or null when it is not monitored, not enabled or not this reader's to read.
     /// <para><see cref="ResolveOrErrorAsync"/> cannot answer this on the web surface: a scoped read is pinned to its server, so any other name is refused whatever the

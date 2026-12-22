@@ -194,7 +194,7 @@ public sealed class RdsPlanIngestor
            ends inside can never be finished. */
         var moreCanArrive = !chunk.Value.ReadAgain || chunk.Value.MoreAvailable;
 
-        var (written, csvRecordsDiscarded, forgedCaptures, nextCarry, nextPlan) = await StoreAsync(
+        var (written, portionDiscards, forgedCaptures, unreadablePlans, nextCarry, nextPlan) = await StoreAsync(
             serverId, storageName, chunk.Value.Text, pgLogUsesCsvlog, carry, chunk.Value.MoreAvailable,
             heldPlan, moreCanArrive, store, cancellationToken);
 
@@ -210,15 +210,18 @@ public sealed class RdsPlanIngestor
 
         var resumeAdvanced = !string.IsNullOrEmpty(chunk.Value.Resume.Marker);
 
-        /* A chunk that moved the position to the next file is never read again, so its csvlog carry commits with it (#12520). */
+        var csvDiscards = default(CsvDiscardCounts);
+
+        /* A chunk that moved the position to the next file is never read again, so its csvlog carry commits with it (#12520).
+           The portion's discards and the rotation drop count only with that commit (#12603). */
         if (carryKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
-            csvRecordsDiscarded += _csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation);
+            csvDiscards = portionDiscards with { RotationDrop = _csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation) };
         }
 
         /* The held plan moves with the marker, and only when it advanced: on a replay the same chunk comes back, and
            holding its tail twice would glue it onto itself (#7186). */
-        if (planKey is not null && resumeAdvanced)
+        if (planKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
             _planCarry.Commit(planKey, planFileName, nextPlan);
         }
@@ -236,15 +239,16 @@ public sealed class RdsPlanIngestor
             await store.TimeAsync(() => _resume.SaveAsync(serverId, kind, chunk.Value.Resume, cancellationToken));
         }
 
-        return (RdsIngestOutcome.Read(written, csvRecordsDiscarded: csvRecordsDiscarded, forgedCaptures: forgedCaptures,
-            filesSkipped: chunk.Value.FilesSkipped, resumeFileMissing: chunk.Value.ResumeFileMissing), chunk.Value.ReadAgain);
+        return (RdsIngestOutcome.Read(written, csvRecordsDiscarded: csvDiscards.Total, forgedCaptures: forgedCaptures,
+            filesSkipped: chunk.Value.FilesSkipped, resumeFileMissing: chunk.Value.ResumeFileMissing, csvDiscards: csvDiscards,
+            unreadablePlans: unreadablePlans), chunk.Value.ReadAgain);
     }
 
     /// <summary>
     /// Parse a chunk and store what it held, or throw. The resume marker has one commit point above this: empty text or a
     /// chunk where no plan threshold was crossed is a legitimate zero, and every failure leaves via an exception.
     /// </summary>
-    private async Task<(int Written, int CsvRecordsDiscarded, int ForgedCaptures, RdsCsvlogCarry.CsvCarry NextCarry, string NextPlan)> StoreAsync(
+    private async Task<(int Written, CsvDiscardCounts CsvDiscards, int ForgedCaptures, int UnreadablePlans, RdsCsvlogCarry.CsvCarry NextCarry, string NextPlan)> StoreAsync(
         int serverId,
         string storageName,
         string text,
@@ -256,8 +260,9 @@ public sealed class RdsPlanIngestor
         RdsStorePhase store,
         CancellationToken cancellationToken)
     {
-        var csvRecordsDiscarded = 0;
+        var csvDiscards = default(CsvDiscardCounts);
         var forgedCaptures = 0;
+        var unreadablePlans = 0;
         var nextCarry = RdsCsvlogCarry.CsvCarry.Empty;
         var nextPlan = string.Empty;
         List<PgPlanCaptureCollector.Row> rows;
@@ -266,29 +271,29 @@ public sealed class RdsPlanIngestor
         {
             if (string.IsNullOrEmpty(text) && string.IsNullOrEmpty(carry.Partial))
             {
-                return (0, 0, 0, carry, nextPlan);
+                return (0, default, 0, 0, carry, nextPlan);
             }
 
             var portion = RdsCsvlogCarry.ParseCsvPortion(carry, text, additionalDataPending);
-            csvRecordsDiscarded = portion.RecordsDiscarded;
+            csvDiscards = portion.Discards;
             nextCarry = portion.Next;
 
-            rows = PgPlanCaptureCollector.PlanRowsFromCsvEntries(portion.Entries, out forgedCaptures);
+            rows = PgPlanCaptureCollector.PlanRowsFromCsvEntries(portion.Entries, out forgedCaptures, out unreadablePlans);
 
             if (rows.Count == 0)
             {
                 /* A csv portion with no plan in it is the ordinary case on a server whose threshold nothing
                    crossed. Not worth a log line every cycle. */
-                return (0, csvRecordsDiscarded, forgedCaptures, nextCarry, nextPlan);
+                return (0, csvDiscards, forgedCaptures, unreadablePlans, nextCarry, nextPlan);
             }
 
             var written = await store.TimeAsync(() => WriteAsync(serverId, storageName, rows, cancellationToken));
-            return (written, csvRecordsDiscarded, forgedCaptures, nextCarry, nextPlan);
+            return (written, csvDiscards, forgedCaptures, unreadablePlans, nextCarry, nextPlan);
         }
 
         if (string.IsNullOrEmpty(text) && heldPlan.Length == 0)
         {
-            return (0, csvRecordsDiscarded, forgedCaptures, nextCarry, nextPlan);
+            return (0, csvDiscards, forgedCaptures, unreadablePlans, nextCarry, nextPlan);
         }
 
         /* The held plan goes through Step even when the chunk is empty, because the last chunk of a rotated file is often
@@ -304,13 +309,13 @@ public sealed class RdsPlanIngestor
                 storageName);
         }
 
-        var plans = PgPlanLogParser.Extract(stderrPortion.Text);
+        var plans = PgPlanLogParser.Extract(stderrPortion.Text, out unreadablePlans);
 
         if (plans.Count == 0)
         {
             /* A log slab with no plans in it is the ordinary case on a server whose threshold nothing
                crossed. Not worth a log line every cycle. */
-            return (0, csvRecordsDiscarded, forgedCaptures, nextCarry, nextPlan);
+            return (0, csvDiscards, forgedCaptures, unreadablePlans, nextCarry, nextPlan);
         }
 
         rows = new List<PgPlanCaptureCollector.Row>(plans.Count);
@@ -327,7 +332,7 @@ public sealed class RdsPlanIngestor
         }
 
         var stderrWritten = await store.TimeAsync(() => WriteAsync(serverId, storageName, rows, cancellationToken));
-        return (stderrWritten, csvRecordsDiscarded, forgedCaptures, nextCarry, nextPlan);
+        return (stderrWritten, csvDiscards, forgedCaptures, unreadablePlans, nextCarry, nextPlan);
     }
 
     /// <summary>

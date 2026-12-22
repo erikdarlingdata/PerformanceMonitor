@@ -44,7 +44,8 @@ public sealed record ServerInventoryDto(
     decimal MonthlyCost,
     DateTime? LastCollectedUtc,
     int? UtcOffsetMinutes = null,
-    string? TimeZoneId = null);
+    string? TimeZoneId = null,
+    string? VirtualMachineType = null);
 
 /// <summary>
 /// The FinOps Server Inventory reads: the COLLECTED <c>server_properties</c> table joined to the <c>servers</c> registry, with the
@@ -726,13 +727,14 @@ SELECT
     (SELECT MAX(cl.collection_time) FROM v_collection_log cl WHERE cl.server_id = sp.server_id AND {CollectionRunSql.SuccessfulCollectorRun}) AS last_collection,
     /* #7176: the zone id and offset that turn sqlserver_start_time (server-local) into UTC. Appended LAST so no existing reader ordinal moves. */
     sp.utc_offset_minutes,
-    sp.time_zone_id
+    sp.time_zone_id,
+    sp.virtual_machine_type
 FROM (
     SELECT DISTINCT ON (server_id)
         server_id, edition, product_version, product_level, product_update_level,
         engine_edition, cpu_count, physical_memory_mb, socket_count, cores_per_socket,
         is_hadr_enabled, is_clustered, collection_time,
-        sqlserver_start_time, host_os_version, ag_replica_role, utc_offset_minutes, time_zone_id
+        sqlserver_start_time, host_os_version, ag_replica_role, utc_offset_minutes, time_zone_id, virtual_machine_type
     FROM server_properties
     ORDER BY server_id, collection_time DESC
 ) sp
@@ -784,7 +786,8 @@ ORDER BY s.is_enabled DESC, server_name";
                 MonthlyCost: reader.IsDBNull(18) ? 0m : Convert.ToDecimal(reader.GetValue(18)),
                 LastCollectedUtc: reader.IsDBNull(19) ? null : reader.GetDateTime(19),
                 UtcOffsetMinutes: reader.IsDBNull(20) ? null : reader.GetInt32(20),
-                TimeZoneId: reader.IsDBNull(21) ? null : reader.GetString(21)));
+                TimeZoneId: reader.IsDBNull(21) ? null : reader.GetString(21),
+                VirtualMachineType: reader.IsDBNull(22) ? null : reader.GetString(22)));
         }
         return items;
     }

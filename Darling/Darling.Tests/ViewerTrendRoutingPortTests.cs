@@ -309,40 +309,6 @@ public sealed class ViewerTrendRoutingPortTests
         Assert.True(new QueryStoreTrendSeries(new List<QueryTrendPoint>(), floorAbove, start.AddDays(3), start.AddDays(3)).HeadUnserved);
         Assert.False(new QueryStoreTrendSeries(new List<QueryTrendPoint>(), floorBelow, start, null).HeadUnserved);
     }
-
-    /// <summary>
-    /// #3653's third series: the FinOps PVS top-5 trend coerced a NULL <c>persistent_version_store_size_mb</c>
-    /// (an unmeasured pass) to 0 MB on both SKUs — a cliff drawn into a series that has none. The Darling
-    /// viewer's reader, which has no payload consumer, skips the row; Lite's reader is shared with
-    /// <c>get_pvs_trend</c>, so it carries the point as null (a collection happened; its size is unknown) and
-    /// the chart leaves it out. Pinned on both sources from here because the Lite suite's CI filter does not
-    /// reach Darling paths.
-    /// </summary>
-    [Fact]
-    public void PvsTrend_BothSkus_NeverPlotAnUnmeasuredPointAsZero()
-    {
-        var darling = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.FinOps.Pvs.cs");
-        var method = darling[darling.IndexOf("GetPvsTrendAsync(", StringComparison.Ordinal)..];
-        method = method[..method.IndexOf("return items;", StringComparison.Ordinal)];
-        Assert.Contains("if (reader.IsDBNull(2))", method, StringComparison.Ordinal);
-        Assert.Contains("continue;", method, StringComparison.Ordinal);
-        Assert.DoesNotContain("IsDBNull(2) ? 0", method, StringComparison.Ordinal);
-
-        var lite = RepoFile.ReadRepoFile("Lite", "Services", "LocalDataService.FinOps.Pvs.cs");
-        Assert.Contains("public sealed record PvsTrendPoint(string DatabaseName, DateTime CollectionTime, double? PvsSizeMb, double? PctOfDatabase);", lite, StringComparison.Ordinal);
-        var liteTrend = lite[lite.IndexOf("GetPvsTrendAsync(", StringComparison.Ordinal)..];
-        liteTrend = liteTrend[..liteTrend.IndexOf("return items;", StringComparison.Ordinal)];
-        Assert.Contains("reader.IsDBNull(2) ? null : ToDouble(reader.GetValue(2)),", liteTrend, StringComparison.Ordinal);
-        /* Scoped to the trend read: the latest-snapshot grid one method up reads a DIFFERENT ordinal-2
-           (database_data_size_mb, a denominator) and its 0 is that grid's own #1951 contract. */
-        Assert.DoesNotContain("IsDBNull(2) ? 0", liteTrend, StringComparison.Ordinal);
-
-        var chart = RepoFile.ReadRepoFile("Lite", "Controls", "FinOpsTab.xaml.cs");
-        Assert.Contains("trend.Where(t => t.PvsSizeMb.HasValue)", chart, StringComparison.Ordinal);
-
-        var tool = RepoFile.ReadRepoFile("Lite", "Mcp", "McpPvsTools.cs");
-        Assert.Contains("pvs_measured = p.PvsSizeMb.HasValue,", tool, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>

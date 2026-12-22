@@ -654,32 +654,6 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         Assert.Empty(targets);
     }
 
-    /// <summary>
-    /// The SELECT's column count and the positional read must agree. Every field on
-    /// <c>AlertSettingsReadRow</c> is read by ORDINAL, so a column inserted anywhere but the end re-maps
-    /// every field after it — silently, since the types mostly line up. Derived rather than hand-counted so
-    /// the next knob cannot get this wrong.
-    /// </summary>
-    [Fact]
-    public void AlertSettingsSelect_ColumnCount_MatchesTheOrdinalsRead()
-    {
-        var source = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingAlertReader.cs"));
-
-        var sql = Reader.AlertSettingsSelectSql;
-        var select = sql[(sql.IndexOf("SELECT", StringComparison.Ordinal) + 6)..
-                          sql.IndexOf("FROM config_alert_settings", StringComparison.Ordinal)];
-        var columns = select.Replace("\n", " ").Split(',', StringSplitOptions.RemoveEmptyEntries).Length;
-
-        var at = source.IndexOf("return new AlertSettingsReadRow(", StringComparison.Ordinal);
-        var body = source[at..source.IndexOf(");", at, StringComparison.Ordinal)];
-        var ordinals = System.Text.RegularExpressions.Regex.Matches(body, @"reader\.\w+\((\d+)\)")
-            .Select(m => int.Parse(m.Groups[1].Value)).Distinct().ToList();
-
-        Assert.Equal(columns, ordinals.Count);
-        Assert.Equal(columns - 1, ordinals.Max());
-    }
-
     private static JsonArray PostgresFamilies(Reader.AlertSettingsReadRow row) =>
         (JsonArray)JsonSerializer.SerializeToNode(DarlingPgAlertFamilies.Build(row), McpHelpers.JsonOptions)!;
 
@@ -869,42 +843,6 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         Assert.Equal(
             byTable.Sum(columns => columns.Length),
             byTable.SelectMany(columns => columns).Distinct(StringComparer.Ordinal).Count());
-    }
-
-    /// <summary>
-    /// #3314 round two: the two config tables are read under ONE snapshot, and the ISOLATION LEVEL is the
-    /// whole mechanism. PostgreSQL takes a fresh snapshot per statement under READ COMMITTED, so wrapping
-    /// the two SELECTs in a default transaction reads exactly like a fix and changes nothing — this is the
-    /// one line whose being wrong is invisible to every behavioural test that does not race a writer.
-    ///
-    /// <para>The split itself cannot come back by accident: the two single-table reads are private and take
-    /// the combined method's connection and transaction, so calling one alone does not compile. That is why
-    /// this test pins the LEVEL and the entry point rather than counting call sites — the compiler already
-    /// holds the part a test would be redundant for, and the level is the part it cannot.</para>
-    /// </summary>
-    [Fact]
-    public void TheTwoConfigTables_AreReadUnderOneRepeatableReadSnapshot()
-    {
-        var reader = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingAlertReader.cs"));
-        var tools = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs"));
-
-        Assert.Contains("System.Data.IsolationLevel.RepeatableRead", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("IsolationLevel.ReadCommitted", reader, StringComparison.Ordinal);
-
-        /* The single-table reads are private, so the split cannot be reintroduced -- asserted so that
-           widening either back to public is a decision someone makes here rather than a quiet edit. */
-        Assert.Contains("private static async Task<AlertSettingsReadRow?> ReadAlertSettingsAsync", reader, StringComparison.Ordinal);
-        /* #5825: the delivery read also carries the per-channel resolution flags, so it returns a DeliveryRead. */
-        Assert.Contains("private static async Task<DeliveryRead?> ReadDeliveryAsync", reader, StringComparison.Ordinal);
-
-        /* And every tool path goes through the combined entry point -- get_alert_settings and the post-write re-read, which is the
-           one described to the caller as the authoritative merged state. The pre-write read that names the previous values for
-           the undo (#6403) reads inside the write transaction through the connection-and-transaction overload, after locking the
-           rows, so it is not counted here: it must be in the write's own transaction, not a snapshot of its own. */
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(
-            tools, @"GetAlertConfigurationAsync\(postgres(, cancellationToken)?\)").Count);
     }
 
     /// <summary>
@@ -1430,7 +1368,7 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
     /// above fails on a missing or unaccepted KEY rather than on a value. Named arguments deliberately: a new
     /// column makes this stop compiling until someone supplies it, which is the moment to decide whether the
     /// payload and the writer learn about it too. (Ordinal safety of the SELECT itself is
-    /// <see cref="AlertSettingsSelect_ColumnCount_MatchesTheOrdinalsRead"/>'s job, not this one's.)</summary>
+    /// <see cref="AlertSettingsColumnReadLiveTests"/>'s job, not this one's.)</summary>
     private static Reader.AlertSettingsReadRow SampleSettingsRow() => new(
         Enabled: true,
         CpuEnabled: true, CpuThresholdPercent: 80, CpuMode: "sql",

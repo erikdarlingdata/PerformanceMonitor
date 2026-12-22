@@ -80,6 +80,9 @@ public sealed class ServiceStartHistoryLiveTests
             second.StoreReady();
             Assert.True(await second.FlushAsync(source, NullLogger.Instance, ct));
 
+            /* The other host still runs, so it still flushes. */
+            Assert.True(await other.FlushAsync(source, NullLogger.Instance, ct));
+
             var rows = await ReadAllAsync(source, ct);
             Assert.Equal(3, rows.Count);
             var firstRow = rows.Single(r => r.Start.StartId == first.StartId);
@@ -97,6 +100,54 @@ public sealed class ServiceStartHistoryLiveTests
             Assert.Equal("3.14.0-test.1", firstRow.Start.ProductVersion);
             Assert.Equal("3.14.0-test.2", secondRow.Start.ProductVersion);
             Assert.Equal(T0.AddMinutes(7), firstRow.Start.LastFlushUtc);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// #12637: a stopped container keeps its own host name, so nothing newer of that name replaces its last start. It reads as not
+    /// current once another start has flushed well past it, and its version row is not listed.
+    /// </summary>
+    [Fact]
+    public async Task AStoppedContainersStart_IsNotCurrent_AndItsVersionIsNotListed()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var now = T0.AddMinutes(1);
+            var tally = new ServiceLogTally();
+            await ServiceVersionTable.UpsertAsync(source, "old-container", "3.14.0-test.1", T0, 30, ct);
+            await ServiceVersionTable.UpsertAsync(source, "darling", "3.14.0-test.2", T0.AddHours(1), 30, ct);
+
+            using var stopped = NewRecorder(tally, "old-container", T0, () => now);
+            stopped.StoreReady();
+            Assert.True(await stopped.FlushAsync(source, NullLogger.Instance, ct));
+            Assert.True(Assert.Single(await ReadAllAsync(source, ct)).Current);
+
+            using var running = NewRecorder(tally, "darling", T0.AddHours(1), () => now);
+            now = T0.AddHours(1).AddMinutes(1);
+            running.StoreReady();
+            Assert.True(await running.FlushAsync(source, NullLogger.Instance, ct));
+
+            var rows = await ReadAllAsync(source, ct);
+            Assert.False(rows.Single(r => r.Start.StartId == stopped.StartId).Current);
+            Assert.True(rows.Single(r => r.Start.StartId == running.StartId).Current);
+            Assert.Equal("darling", Assert.Single(await ServiceVersionTable.ReadAsync(source, 30, ct)).ServiceHost);
+
+            /* Retention takes the old start, and its version row with it. */
+            await ServiceStartHistory.PurgeAsync(source, T0.AddMinutes(30).AddDays(ServiceStartHistory.RetentionDays), ct);
+            await using var count = source.CreateCommand("SELECT count(*) FROM config.service_version");
+            Assert.Equal(1L, await count.ExecuteScalarAsync(ct));
 
             bodySucceeded = true;
         }

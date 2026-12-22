@@ -7,13 +7,14 @@
  */
 
 using System;
+using System.Globalization;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Collectors;
@@ -23,7 +24,6 @@ using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Storage.FinOps;
 using Xunit;
-using static Darling.Tests.RepoFile;
 using Shape = PerformanceMonitor.Common.LatestSnapshotShape;
 
 namespace Darling.Tests;
@@ -94,25 +94,6 @@ public sealed class McpLatestSnapshotStampTests
         return "";
     }
 
-    /* ───────────────────────── the discriminators ───────────────────────── */
-
-    /// <summary>The stamp, as a payload key.</summary>
-    private static readonly Regex CapturedAtKey = new(@"\bcaptured_at\s*=", RegexOptions.Compiled);
-
-    /* ───────────────────────── the sweep: no stamp without a declaration ───────────────────────── */
-
-    /// <summary>
-    /// A tool body's call into a latest-snapshot reader. The readers name themselves: <c>GetLatest*Async</c>,
-    /// <c>*LatestAsync</c>, <c>*SnapshotAsync</c>, the plan-cache / scheduler pair, the server summary, and the
-    /// object-stats trio (<c>GetIndexUsageAsync</c> / <c>GetIndexLockingAsync</c> / <c>GetObjectSizeGrowthAsync</c>,
-    /// each keyed on a correlated <c>MAX(collection_time)</c>), and since #3653 the <c>GetCurrent*Async</c>
-    /// family (<c>DarlingPgServerConfigReader.GetCurrentConfigAsync</c>, anchored on <c>MAX(collection_time)</c>
-    /// for the server) — a "current" read IS a latest read, and the name had kept it out of the sweep.
-    /// </summary>
-    private static readonly Regex LatestReaderCall = new(
-        @"\.(GetLatest\w+Async|Get\w+LatestAsync|Get\w+SnapshotAsync|GetCurrent\w+Async|GetPlanCacheBloatAsync|GetCpuSchedulerPressureAsync|GetServerSummaryAsync|GetIndexUsageAsync|GetIndexLockingAsync|GetObjectSizeGrowthAsync|GetObjectIndexDetailAsync|GetIndexAnalysisWithSnapshotTimesAsync|GetRunningJobsAsync)\(",
-        RegexOptions.Compiled);
-
     /* ───────────────────────── the readers ───────────────────────── */
 
     /// <summary>Every stamped Darling read carries its stamp column ON THE ROW STATEMENT — never a second
@@ -165,19 +146,6 @@ public sealed class McpLatestSnapshotStampTests
         Assert.DoesNotContain("LIMIT 1", sql, StringComparison.Ordinal);
     }
 
-    /// <summary>The web catalogue advertises the two knobs the aligned scheduler tool now takes, and the
-    /// dispatch forwards them (<see cref="AsOfWindowAnchorTests"/> holds the general rule; this names the tool).</summary>
-    [Fact]
-    public void CpuSchedulerPressure_AdvertisesAndForwardsItsWindow_OnTheWebSurface()
-    {
-        var descriptor = DarlingWebEndpoints.CatalogDescriptors["get_cpu_scheduler_pressure"];
-        Assert.Contains("hours", descriptor.Params.Select(p => p.Name));
-        Assert.Contains("as_of", descriptor.Params.Select(p => p.Name));
-
-        var source = Strip(ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs"));
-        Assert.Matches(@"\[""get_cpu_scheduler_pressure""\] = \(c, pg, an\) => DarlingMcpPlanCacheSchedulerTools\.GetCpuSchedulerPressure\(pg, Server\(c\), Hours\(c, 24\), as_of: AsOf\(c\), cancellationToken: c\.RequestAborted\)", source);
-    }
-
     /* ───────────────────────── the pure pieces, executed ───────────────────────── */
 
     [Fact]
@@ -208,36 +176,6 @@ public sealed class McpLatestSnapshotStampTests
         Assert.Equal(0L, LatestSnapshotStamp.AgeSeconds(stamp, stamp));
     }
 
-    /* ───────────────────────── the matchers, witnessed ───────────────────────── */
-
-    /// <summary>
-    /// <c>get_finops</c>'s <c>storage_growth</c> view lives in a partial file with no
-    /// <c>[McpServerTool</c> mark of its own (#5070). This pins the one latest read in that file: the call that reads the index drill and the stamp built from the row
-    /// statement's own anchor sit in the same file, and the stamp goes through the shared UTC formatter.
-    /// </summary>
-    [Fact]
-    public void StorageGrowthIndexDrill_IsStamped_FromTheRowsOwnAnchor()
-    {
-        var source = Strip(ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpFinOpsTools.StorageGrowth.cs"));
-        Assert.Matches(LatestReaderCall, source);
-        Assert.Contains("GetObjectIndexDetailAsync(", source, StringComparison.Ordinal);
-        Assert.Matches(CapturedAtKey, source);
-        Assert.Contains("captured_at = indexes.Count == 0 ? null : McpHelpers.FormatEffectiveStart(indexes[0].CollectionTime)", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The same for <c>database_sizes</c>: its partial file has no tool mark, so this pins the latest read and
-    /// the stamp, built through the shared UTC formatter from the snapshot's own time.
-    /// </summary>
-    [Fact]
-    public void DatabaseSizes_IsStamped_FromTheSnapshotsOwnTime()
-    {
-        var source = Strip(ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpFinOpsTools.DatabaseSizes.cs"));
-        Assert.Contains("DarlingFinOpsDatabaseSizesReader.GetLatestAsync(", source, StringComparison.Ordinal);
-        Assert.Matches(CapturedAtKey, source);
-        Assert.Contains("captured_at = McpHelpers.FormatEffectiveStart(files[0].CollectionTime)", source, StringComparison.Ordinal);
-    }
-
     /* ───────────────────────── plumbing ───────────────────────── */
 
     private static string ReaderSql(string sqlName) => sqlName switch
@@ -262,11 +200,6 @@ public sealed class McpLatestSnapshotStampTests
         nameof(DarlingSessionReader.LatestSessionStatsSql) => DarlingSessionReader.LatestSessionStatsSql,
         _ => throw new ArgumentOutOfRangeException(nameof(sqlName), sqlName, "not a read this census names"),
     };
-
-    /// <summary>Comments removed, so a comment that NAMES a key is not read as the key. Line and block comments
-    /// only; string literals stay, because the payload keys under test are not in strings.</summary>
-    private static string Strip(string source) =>
-        Regex.Replace(Regex.Replace(source, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline), @"//[^\n]*", string.Empty);
 }
 
 /// <summary>
@@ -287,8 +220,8 @@ public sealed class McpLatestSnapshotStampLivePostgresTests
     [
         "memory_grant_stats", "cpu_scheduler_stats", "server_config", "trace_flags", "memory_clerks", "latch_stats",
         "memory_stats", "cpu_utilization_stats", "collection_log",
-        /* #3653: the four reads that moved from the retired collection_time spelling. */
-        "database_size_stats", "running_jobs", "server_properties", "session_stats",
+        /* #3653: the reads that moved from the retired collection_time spelling. index_object_stats seeds the FinOps storage_growth drill. */
+        "database_size_stats", "running_jobs", "server_properties", "session_stats", "index_object_stats",
     ];
 
     [Fact]
@@ -353,6 +286,24 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)",
                 @"INSERT INTO cpu_scheduler_stats (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count, total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, total_active_request_count, total_queued_request_count, total_blocked_task_count, total_active_parallel_thread_count, runnable_percent, worker_thread_exhaustion_warning, runnable_tasks_warning, blocked_tasks_warning, queued_requests_warning, total_physical_memory_kb, available_physical_memory_kb, physical_memory_pressure_warning, total_node_count, nodes_online_count, offline_cpu_count, offline_cpu_warning)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)",
                 CollectionIdGenerator.Next(), schedulerAt, ServerId, ServerName, 512, 8, 8, 60, 5L, 100, 7.5m, 40, 12, 2, 20L, 12.5m, false, true, false, true, 65536000L, 32768000L, false, 1, 1, 0, false);
+
+            /* The web page's hours and as_of reach the read: the same sample is inside a 4 h window and outside a 1 h one. */
+            var advertised = DarlingWebEndpoints.CatalogDescriptors["get_cpu_scheduler_pressure"].Params.Select(p => p.Name).ToArray();
+            Assert.Contains("hours", advertised);
+            Assert.Contains("as_of", advertised);
+            var webRead = DarlingWebEndpoints.BuildReadDispatch()["get_cpu_scheduler_pressure"];
+            async Task<string> Web(int hours)
+            {
+                var context = new DefaultHttpContext();
+                context.Request.QueryString = QueryString.Create(new KeyValuePair<string, string?>[]
+                {
+                    new("server", ServerName), new("hours", hours.ToString(CultureInfo.InvariantCulture)), new("as_of", anchor),
+                });
+                return await webRead(context, postgres, null!);
+            }
+
+            Assert.Equal(Stamp(schedulerAt), Parse(await Web(4)).GetProperty("captured_at").GetString());
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await Web(1)));
 
             var scheduler = Parse(await DarlingMcpPlanCacheSchedulerTools.GetCpuSchedulerPressure(postgres, ServerName, 4, as_of: anchor));
             Assert.Equal(Stamp(schedulerAt), scheduler.GetProperty("captured_at").GetString());
@@ -472,6 +423,16 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
                 Assert.Equal(Stamp(name == "get_running_jobs" ? runningJobsLatest : @base), capturedAt.GetString());
                 Assert.False(payload.TryGetProperty("collection_time", out _), $"{name}: still publishes the retired top-level collection_time beside captured_at");
             }
+
+            /* ── the FinOps views: database_sizes and the Storage Growth index drill carry the snapshot's own time, as UTC ── */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
+                CollectionIdGenerator.Next(), @base, ServerId, ServerName, "Sales", "dbo", 100, "Orders", 1, "PK_Orders", "CLUSTERED", 90m, 85m, 500_000L);
+            var sizesView = Parse(await DarlingMcpFinOpsTools.GetFinOps(postgres, "database_sizes", ServerName, cancellationToken: ct));
+            Assert.Equal(Stamp(@base), sizesView.GetProperty("captured_at").GetString());
+            var drill = await DarlingMcpFinOpsTools.GetFinOps(postgres, "storage_growth", ServerName, database_name: "Sales", object_name: "dbo.Orders", cancellationToken: ct);
+            Assert.Contains($"\"captured_at\":\"{Stamp(@base)}\"", drill, StringComparison.Ordinal);
 
             bodySucceeded = true;
         }

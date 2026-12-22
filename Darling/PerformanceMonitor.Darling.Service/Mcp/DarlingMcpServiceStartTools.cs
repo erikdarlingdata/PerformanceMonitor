@@ -62,7 +62,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
         "The monitoring SERVICE's own starts, newest first: for each, the build it ran, the schema version before and after, how long each " +
         "migration rung took, and the ERROR and WARN counts since the start. Use it to tell which build ran when and what a start did. " +
         "No server_name. <<GUIDE>> Reads collect.service_starts and collect.service_start_rungs, one row per start of a service host (a restart " +
-        "with no build change is a row too). Each start: build (the full version string), commit, current (true for the newest start of its host), " +
+        "with no build change is a row too). Each start: build (the full version string), commit, current (true for the newest start of its host, false once its last flush is more than 5 minutes behind the newest flush of any start), " +
         "process_started_at, store_ready_at (null when the start never reached the store), previous_stop_at (the host's previous start's last " +
         "flush: the stop after a clean stop, within a minute of it after a crash), last_flush_at (the running start flushes about every minute), " +
         "schema_version_before and schema_version_after (equal when no rung ran), error_count and warn_count, first_errors and first_warns (the " +

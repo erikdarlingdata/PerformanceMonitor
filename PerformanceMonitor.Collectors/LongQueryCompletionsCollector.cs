@@ -336,9 +336,9 @@ SELECT
     {RingBufferXml.TruncationColumnsSql},
     {RingBufferXml.PositionColumnsSql};";
 
-        /* Use the most recent event_time from the host store as the cutoff, or fall back to
-           CollectorContext.EventFallbackWindow on first run (mirrors the blocked-process / deadlock collectors). */
-        var cutoffTime = context.Watermark ?? context.CollectionTime - CollectorContext.EventFallbackWindow;
+        /* The newest stored event, or with none the last successful read less the window (mirrors the blocked-process /
+           deadlock collectors). */
+        var cutoffTime = context.Watermark ?? LastReadState.CutoffWithNoStoredEvent(context);
 
         return new CollectorQuery(query, new List<CollectorParameter>
         {
@@ -371,7 +371,7 @@ SELECT
     };
 
     /// <summary>#8146: the ring-buffer position the loss accounting compares against the next run, per server or per database.</summary>
-    public override IReadOnlyList<string> StateKeys { get; } = new[] { RingBufferLossAccounting.StateKey };
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { RingBufferLossAccounting.StateKey, LastReadState.StateKey };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
@@ -417,6 +417,8 @@ SELECT
                 SessionId = reader.IsDBNull(19) ? null : reader.GetInt32(19),
             });
         }
+
+        LastReadState.Stage(context, context.CollectionTime);
 
         /* #6441: the session's ring buffer is 4096 KB, whose XML can pass SQL Server's 4 MB cut; the cut keeps the
            OLDEST events, so the counts are what bands the collector WARNING when new completions are out of sight. */

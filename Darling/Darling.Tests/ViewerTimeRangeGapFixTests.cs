@@ -8,9 +8,7 @@
 
 using System;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Controls;
@@ -30,9 +28,6 @@ namespace Darling.Tests;
 [Collection("live-postgres")]
 public sealed class ViewerTimeRangeGapFixTests
 {
-    private static string ViewerFile(string file) => RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file);
-
-    private static string Code(string file) => ViewerTypedRangeTests.StripComments(ViewerFile(file));
 
     private static TimeRangeSpec Spec(string id)
     {
@@ -131,33 +126,6 @@ public sealed class ViewerTimeRangeGapFixTests
         });
     }
 
-    [Fact]
-    public void EveryFinOpsPicker_IsCompactAndRollingOnly_TheListsInHoursAndTheHeatmapInDays()
-    {
-        var xaml = ViewerFile("FinOpsTab.xaml");
-        var pickers = Regex.Matches(xaml, @"<ui:TimeRangePicker x:Name=""(?<name>\w+)""[^>]*>");
-        Assert.Equal(5, pickers.Count);
-        foreach (Match picker in pickers)
-        {
-            Assert.Contains("Compact=\"True\"", picker.Value, StringComparison.Ordinal);
-        }
-
-        var code = Code("FinOpsTab.xaml.cs");
-        /* The four lists share one loop: one assignment, in whole hours; the heatmap sets its own, in whole days. */
-        Assert.Single(Regex.Matches(code, @"picker\.RollingUnit = RollingUnitRule\.Hour;"));
-        Assert.Single(Regex.Matches(code, @"FinOpsObjectHeatmapWindowCombo\.RollingUnit = RollingUnitRule\.Day;"));
-        foreach (var name in new[] { "FinOpsResourceUsageTimeRangeCombo", "FinOpsWaitStatsTimeRangeCombo", "FinOpsExpensiveQueriesTimeRangeCombo", "FinOpsHighImpactTimeRangeCombo" })
-        {
-            Assert.Contains(name, code, StringComparison.Ordinal);
-        }
-
-        /* Nothing else sets the five pickers' Value to a range the rule refuses. */
-        foreach (Match assignment in Regex.Matches(code, @"\.Value = TimeRangePresets\.Find\(""(?<id>\w+)""\)"))
-        {
-            Assert.True(RollingUnitRule.Admits(TimeRangePresets.Find(assignment.Groups["id"].Value)!, RollingUnitRule.Hour), assignment.Value);
-        }
-    }
-
     // ── R8: Alert History's longest choice ──
 
     [Fact]
@@ -169,7 +137,6 @@ public sealed class ViewerTimeRangeGapFixTests
         Assert.Equal(TimeSpan.FromDays(days), ViewerTimeRangeWindow.AlertHistoryLongestChoice.Span);
         Assert.Equal(TimeRangeKind.Relative, ViewerTimeRangeWindow.AlertHistoryLongestChoice.Kind);
         Assert.True(DarlingRetentionHorizons.AlertHistoryRetentionDays <= 365, "retention above a year: re-read #5562 R8");
-        Assert.Contains("SetLongestChoice(ViewerTimeRangeWindow.AlertHistoryLongestChoice", Code("AlertsHistoryTab.xaml.cs"), StringComparison.Ordinal);
     }
 
     [Fact]

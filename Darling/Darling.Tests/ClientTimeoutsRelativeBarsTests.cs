@@ -50,13 +50,46 @@ public sealed class ClientTimeoutsRelativeBarsTests
         Assert.Equal(900d, baseline!.P999ThreeMinuteAverage, 6);
     }
 
-    [Fact]
-    public void Baseline_AHoleInTheRuns_BreaksTheWindow_SoAMissingMinuteIsNotAQuietOne()
+    [Theory]
+    [InlineData(2)]
+    [InlineData(5)]
+    [InlineData(15)]
+    public void Baseline_OnASlowerSchedule_IsBuiltFromTheRealTimeBetweenRuns(int cadence)
     {
-        /* Every other minute is missing (no run), so no three consecutive minutes exist and there is no window at all. */
-        var minutes = Minutes(T0, 3_000, i => 500).Where((_, i) => i % 2 == 0).ToList();
+        /* Seven days of runs, each holding the attentions of its whole gap, at 100 a minute. */
+        var minutes = Enumerable.Range(0, 7 * 1440 / cadence)
+            .Select(i => new AttentionMinute(T0.AddMinutes(i * cadence), 100 * cadence)).ToList();
 
-        Assert.Null(AttentionBaselineMath.Compute(minutes));
+        var baseline = AttentionBaselineMath.Compute(minutes);
+
+        Assert.NotNull(baseline);
+        Assert.Equal(100d, baseline!.P999ThreeMinuteAverage, 6);
+    }
+
+    [Fact]
+    public void Baseline_OnAOneMinuteSchedule_KeepsTheThreeConsecutiveMinuteRule_AcrossHoles()
+    {
+        /* Every tenth minute has no run and the one after it counts 900. A window is three consecutive run minutes, divided
+           by 3, so the top windows are (900 + 100 + 100) / 3. */
+        var minutes = Minutes(T0, 3_000, i => i % 10 == 0 ? 900 : 100).Where((_, i) => i % 10 != 9).ToList();
+
+        var baseline = AttentionBaselineMath.Compute(minutes);
+
+        Assert.Equal(1_100d / 3, baseline!.P999ThreeMinuteAverage, 6);
+        Assert.Equal(2_700, baseline.MinutesObserved);
+    }
+
+    [Fact]
+    public void NoBaseline_SaysWhichRequirementIsNotMet()
+    {
+        Assert.Equal("it has under 1 day of capture",
+            AttentionBaselineMath.ComputeOrExplain(Minutes(T0, 1_000, _ => 150)).NoBaselineReason);
+
+        /* Over a day from first to last, and only 61 minutes of runs. */
+        var sparse = Minutes(T0.AddDays(-2), 1, _ => 150).Concat(Minutes(T0, 60, _ => 150)).ToList();
+        var none = AttentionBaselineMath.ComputeOrExplain(sparse);
+        Assert.Null(none.Rate);
+        Assert.Equal("the last 7 days hold only 61 minutes of capture and it needs 720", none.NoBaselineReason);
     }
 
     [Fact]
@@ -106,6 +139,8 @@ public sealed class ClientTimeoutsRelativeBarsTests
         Assert.Equal((5, 5), AttentionBaselineMath.ClampMultiples(5, 2));
         Assert.Equal((3, 10), AttentionBaselineMath.ClampMultiples(3, 10));
     }
+
+    private static AttentionBaseline ShortCapture() => AttentionBaselineMath.ComputeOrExplain(Minutes(T0, 100, _ => 150));
 
     /* ---------------- how often the engine asks for the baseline ---------------- */
 
@@ -168,7 +203,7 @@ public sealed class ClientTimeoutsRelativeBarsTests
     [Fact]
     public async Task AServerWithNoBaseline_IsAnsweredFromTheFloors_AndIsNotAskedAgainTheSameDay()
     {
-        var h = Armed(null);
+        var h = Armed(ShortCapture());
         var engine = h.Build();
 
         h.Adapter.Attention = AttentionAlertTests.StormWindow(h.Now, 90);   // 30 a minute
@@ -186,7 +221,7 @@ public sealed class ClientTimeoutsRelativeBarsTests
     [Fact]
     public async Task ANoBaselineAnswer_IsKeptAnHourNotADay_SoAServerThatCrossesTheMinimumIsGradedOnItsBaselineAtOnce()
     {
-        var h = Armed(null);
+        var h = Armed(ShortCapture());
         var engine = h.Build();
 
         h.Adapter.Attention = AttentionAlertTests.StormWindow(h.Now, 90);   // 30 a minute: Warning on the floor of 10

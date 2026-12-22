@@ -28,7 +28,7 @@ namespace PerformanceMonitor.Collectors;
 /// <para>The four distances localise the fault. In the stalled run <c>sent</c>, <c>write</c> and <c>flush</c> were zero
 /// and only <c>replay</c> was behind, while <c>state</c> still read <c>streaming</c>: the problem was apply.</para>
 ///
-/// <para>Distance is measured from the primary's current WAL position (<c>pg_current_wal_lsn()</c>), not from
+/// <para>Distance is measured from this server's current WAL position (<see cref="PgWalPosition"/>), not from
 /// <c>sent_lsn</c>, which would hide a sender that has itself fallen behind. The columns then decompose the total into
 /// not sent, not flushed and not replayed, which separates a network problem from an apply problem.</para>
 ///
@@ -69,13 +69,8 @@ public sealed class PgReplicationStatsCollector : PostgresCollectorDefinitionBas
         double? ReplayLagMs,
         DateTime? BackendStart);
 
-    /* pg_current_wal_lsn() is the reference for every distance, not sent_lsn - see the type header.
-
-       It is only callable on a PRIMARY: on a standby it raises 25P01 (recovery in progress), where the
-       equivalent is pg_last_wal_receive_lsn(). That does not need guarding here because the whole view is
-       empty on a standby, so the function is never reached with a row to compute - but a future change that
-       made this run on a replica would fail on that call rather than returning an honest empty, which is why
-       it is written down.
+    /* The distances are measured from PgWalPosition, not sent_lsn - see the type header. A standby has rows here
+       when another standby streams from it, so the position has to be readable during recovery.
 
        The lag columns are INTERVALs, converted to milliseconds at the source. Storing an interval would
        force every consumer to parse it, and EXTRACT(EPOCH ...) is exact for the sub-second values these
@@ -84,17 +79,21 @@ public sealed class PgReplicationStatsCollector : PostgresCollectorDefinitionBas
        client_addr is inet; cast to text so the store column is a plain string rather than depending on a
        provider mapping for a PostgreSQL-specific type. NULL when the standby connects over a Unix socket,
        which is a real configuration and not a missing value. */
-    private const string QueryText = @"
+    internal static string BuildQueryText(bool isAurora)
+    {
+        var position = PgWalPosition.Sql(isAurora, "pg_catalog.pg_current_wal_lsn()");
+
+        return $@"
 SELECT
     r.application_name::text                                       AS application_name,
     host(r.client_addr)::text                                      AS client_addr,
     r.state::text                                                  AS state,
     r.sync_state::text                                             AS sync_state,
     r.sync_priority                                                AS sync_priority,
-    pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_current_wal_lsn(), r.sent_lsn)::bigint   AS sent_bytes_behind,
-    pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_current_wal_lsn(), r.write_lsn)::bigint  AS write_bytes_behind,
-    pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_current_wal_lsn(), r.flush_lsn)::bigint  AS flush_bytes_behind,
-    pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_current_wal_lsn(), r.replay_lsn)::bigint AS replay_bytes_behind,
+    pg_catalog.pg_wal_lsn_diff({position}, r.sent_lsn)::bigint   AS sent_bytes_behind,
+    pg_catalog.pg_wal_lsn_diff({position}, r.write_lsn)::bigint  AS write_bytes_behind,
+    pg_catalog.pg_wal_lsn_diff({position}, r.flush_lsn)::bigint  AS flush_bytes_behind,
+    pg_catalog.pg_wal_lsn_diff({position}, r.replay_lsn)::bigint AS replay_bytes_behind,
     EXTRACT(EPOCH FROM r.write_lag) * 1000                         AS write_lag_ms,
     EXTRACT(EPOCH FROM r.flush_lag) * 1000                         AS flush_lag_ms,
     EXTRACT(EPOCH FROM r.replay_lag) * 1000                        AS replay_lag_ms,
@@ -104,6 +103,7 @@ FROM pg_catalog.pg_stat_replication AS r
    distance is the end of the chain - a standby that has received everything and applied nothing is still
    useless for reads and still cannot be failed over to without waiting. */ @"
 ORDER BY replay_bytes_behind DESC NULLS LAST, r.application_name";
+    }
 
     public override string Name => "pg_replication_stats";
 
@@ -115,7 +115,7 @@ ORDER BY replay_bytes_behind DESC NULLS LAST, r.application_name";
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
-    public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
+    public override CollectorQuery BuildQuery(CollectorContext context) => new(BuildQueryText(context.Target.IsAurora));
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {

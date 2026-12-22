@@ -70,6 +70,8 @@ public sealed class PgAutovacuumStatsCollector : PostgresCollectorDefinitionBase
        re-implementing the option syntax; pg_options_to_table is the server's own parser and needs no
        special grant.
 
+       Temporary tables (relpersistence 't') are left out: autovacuum never processes them.
+
        reltuples is -1, not 0, on a table that has never been analyzed (PG14+ distinguishes "empty"
        from "unknown"). GREATEST(...,0) keeps that from producing a NEGATIVE threshold, which would
        make a never-analyzed table look permanently overdue.
@@ -83,17 +85,47 @@ public sealed class PgAutovacuumStatsCollector : PostgresCollectorDefinitionBase
         var supportsInsertThreshold = postgresMajorVersion >= 13;
 
         var insertsSinceVacuum = supportsInsertThreshold ? "t.n_ins_since_vacuum::bigint" : "-1::bigint";
-        var insertThreshold = supportsInsertThreshold
-            ? @"(coalesce(
+        /* -1 turns insert vacuums off, so no scale part is added to it. PostgreSQL 18 applies the scale part to the
+           share of pages that are not all-frozen (relallfrozen, new in 18). */
+        var unfrozenShare = postgresMajorVersion >= 18
+            ? " * (CASE WHEN c.relpages > 0 THEN 1 - LEAST(c.relallfrozen, c.relpages)::float8 / c.relpages ELSE 1 END)"
+            : string.Empty;
+        const string insertBase = @"coalesce(
                    (SELECT option_value FROM pg_options_to_table(c.reloptions)
                     WHERE option_name = 'autovacuum_vacuum_insert_threshold')::bigint,
-                   current_setting('autovacuum_vacuum_insert_threshold')::bigint)
-                + coalesce(
-                   (SELECT option_value FROM pg_options_to_table(c.reloptions)
-                    WHERE option_name = 'autovacuum_vacuum_insert_scale_factor')::float8,
-                   current_setting('autovacuum_vacuum_insert_scale_factor')::float8)
-                  * GREATEST(c.reltuples, 0))::bigint"
+                   current_setting('autovacuum_vacuum_insert_threshold')::bigint)";
+        var insertThreshold = supportsInsertThreshold
+            ? $@"(CASE WHEN {insertBase} < 0 THEN -1
+                 ELSE {insertBase}
+                    + coalesce(
+                       (SELECT option_value FROM pg_options_to_table(c.reloptions)
+                        WHERE option_name = 'autovacuum_vacuum_insert_scale_factor')::float8,
+                       current_setting('autovacuum_vacuum_insert_scale_factor')::float8)
+                      * GREATEST(c.reltuples, 0){unfrozenShare}
+                 END)::bigint"
             : "-1::bigint";
+
+        var uncappedVacuumThreshold = @"coalesce(
+        (SELECT option_value FROM pg_options_to_table(c.reloptions)
+         WHERE option_name = 'autovacuum_vacuum_threshold')::bigint,
+        current_setting('autovacuum_vacuum_threshold')::bigint)
+     + coalesce(
+        (SELECT option_value FROM pg_options_to_table(c.reloptions)
+         WHERE option_name = 'autovacuum_vacuum_scale_factor')::float8,
+        current_setting('autovacuum_vacuum_scale_factor')::float8)
+       * GREATEST(c.reltuples, 0)";
+
+        /* PostgreSQL 18 caps the dead-tuple trigger. The table option wins over the setting, -1 means no cap, and
+           LEAST ignores the NULL that the CASE gives for it. */
+        const string maxThreshold = @"coalesce(
+                (SELECT option_value FROM pg_options_to_table(c.reloptions)
+                 WHERE option_name = 'autovacuum_vacuum_max_threshold')::bigint,
+                current_setting('autovacuum_vacuum_max_threshold')::bigint)";
+        var vacuumThreshold = postgresMajorVersion >= 18
+            ? $@"LEAST(
+        {uncappedVacuumThreshold},
+        CASE WHEN {maxThreshold} >= 0 THEN {maxThreshold} END)"
+            : uncappedVacuumThreshold;
 
         /* Only tables with pending work. A table with no dead tuples, no modifications since its last
            analyze, and no inserts since its last vacuum has had no writes since maintenance last ran:
@@ -168,15 +200,7 @@ SELECT
     t.n_dead_tup::bigint                                             AS dead_tuples,
     t.n_mod_since_analyze::bigint                                    AS mods_since_analyze,
     {insertsSinceVacuum}                                             AS inserts_since_vacuum,
-    (coalesce(
-        (SELECT option_value FROM pg_options_to_table(c.reloptions)
-         WHERE option_name = 'autovacuum_vacuum_threshold')::bigint,
-        current_setting('autovacuum_vacuum_threshold')::bigint)
-     + coalesce(
-        (SELECT option_value FROM pg_options_to_table(c.reloptions)
-         WHERE option_name = 'autovacuum_vacuum_scale_factor')::float8,
-        current_setting('autovacuum_vacuum_scale_factor')::float8)
-       * GREATEST(c.reltuples, 0))::bigint                           AS vacuum_threshold,
+    ({vacuumThreshold})::bigint                                       AS vacuum_threshold,
     {insertThreshold}                                                AS insert_vacuum_threshold,
     (coalesce(
         (SELECT option_value FROM pg_options_to_table(c.reloptions)
@@ -206,6 +230,7 @@ FROM pg_stat_user_tables AS t
 JOIN pg_class AS c
   ON c.oid = t.relid
 WHERE c.relkind <> 'p'
+  AND c.relpersistence <> 't'
   AND (
         t.n_dead_tup > 0
      OR t.n_mod_since_analyze > 0
@@ -254,6 +279,7 @@ ORDER BY dead_tuples DESC";
         new CollectorColumn("inserts_since_vacuum", CollectorColumnType.BigInt),
         /* The whole point of the collector: the count is meaningless without the line it has to cross. */
         new CollectorColumn("vacuum_threshold", CollectorColumnType.BigInt),
+        /* -1 = no insert trigger: turned off for the server or the table, or the server predates PG13. */
         new CollectorColumn("insert_vacuum_threshold", CollectorColumnType.BigInt),
         new CollectorColumn("analyze_threshold", CollectorColumnType.BigInt),
         new CollectorColumn("autovacuum_disabled", CollectorColumnType.Boolean),

@@ -27,8 +27,8 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed class DarlingDeltaCalculator : CollectorDeltaCalculator
 {
     // The seed queries are verbatim from Lite's DeltaCalculator, in the PG-shared dialect (row-value latest-row form, DISTINCT ON
-    // for latest-row-per-key, a reused $1) that runs on either engine. Pinned by DarlingDeltaSeederTests and LiteDeltaSeederTests,
-    // and DeltaFamilySeedingCensusTests proves every family has a seeder on each host.
+    // for latest-row-per-key, a reused $1) that runs on either engine. Pinned by DarlingDeltaSeederTests and LiteDeltaSeederTests.
+    // Every delta family a host monitors needs a seed here, or a restart stores one interval of quiet for it (#3540).
     //
     // $1 is CollectorDeltaCalculator.SeedCutoff(), bound on both the outer read and the inner MAX(). Either left unbounded scans
     // every chunk of the hypertable: that was #1772, where the unbounded form could not finish inside the 30-second command timeout
@@ -223,8 +223,8 @@ ORDER BY server_id, queryid, database_id, user_id, toplevel, collection_time DES
         {
             await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.DeltaCalculator, cancellationToken);
 
-            /* One cutoff for the fifteen-minute reads, so they describe the same instant. query_stats and the two PostgreSQL
-               families read the gap policy's hour instead (#7156, #7252): they write only keys that moved. */
+            /* One cutoff for the SeedLookback reads, so they describe the same instant. query_stats, procedure_stats and the two PostgreSQL
+               families read the gap policy's hour instead (#7156, #7252, #12625): they write only keys that moved. */
             var cutoff = SeedCutoff();
 
             await SeedFamilyAsync("wait_stats", () => SeedWaitStatsAsync(connection, cutoff, logger, cancellationToken), logger);
@@ -233,7 +233,7 @@ ORDER BY server_id, queryid, database_id, user_id, toplevel, collection_time DES
             await SeedFamilyAsync("memory_grant_stats", () => SeedMemoryGrantStatsAsync(connection, cutoff, logger, cancellationToken), logger);
             await SeedFamilyAsync("latch_stats", () => SeedLatchStatsAsync(connection, cutoff, logger, cancellationToken), logger);
             await SeedFamilyAsync("spinlock_stats", () => SeedSpinlockStatsAsync(connection, cutoff, logger, cancellationToken), logger);
-            await SeedFamilyAsync("procedure_stats", () => SeedProcedureStatsAsync(connection, cutoff, logger, cancellationToken), logger);
+            await SeedFamilyAsync("procedure_stats", () => SeedProcedureStatsAsync(connection, GapPolicySeedCutoff(), logger, cancellationToken), logger);
             await SeedFamilyAsync("query_stats", () => SeedQueryStatsAsync(connection, QueryStatsSeedCutoff(), logger, cancellationToken), logger);
             await SeedFamilyAsync("resource_governor_stats", () => SeedResourceGovernorStatsAsync(connection, cutoff, logger, cancellationToken), logger);
             await SeedFamilyAsync("pg_wait_stats", () => SeedPgWaitStatsAsync(connection, GapPolicySeedCutoff(), logger, cancellationToken), logger);

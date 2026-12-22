@@ -65,9 +65,10 @@ public sealed class QueryStoreClockAheadTests : IDisposable
 
     /// <summary>One Query Store interval, collected at <paramref name="collected"/> and starting <paramref name="startsAfterCollection"/> after it
     /// (negative for the usual interval that started before the collector read it).</summary>
-    private async Task SeedAsync(string server, long queryId, DateTime collected, TimeSpan startsAfterCollection)
+    private async Task SeedAsync(string server, long queryId, DateTime collected, TimeSpan startsAfterCollection, TimeSpan? ranAfterCollection = null)
     {
         var intervalStart = collected + startsAfterCollection;
+        var lastRan = collected + (ranAfterCollection ?? startsAfterCollection);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         using var command = connection.CreateCommand();
@@ -76,9 +77,10 @@ public sealed class QueryStoreClockAheadTests : IDisposable
             + "first_execution_time, last_execution_time, query_hash, execution_count, avg_cpu_time_us, avg_duration_us, query_plan_hash, is_forced_plan, "
             + "force_failure_count, runtime_stats_interval_id, interval_start_time_utc) VALUES "
             + string.Create(CultureInfo.InvariantCulture,
-                $"({_nextId++}, $1, {_ids[server]}, 'srv', 'db0', {queryId}, {queryId}, 'Regular', $2, $2, '0xQH{queryId}', 5, 100, 100, '0xPH{queryId}', false, 0, {queryId}, $2)");
+                $"({_nextId++}, $1, {_ids[server]}, 'srv', 'db0', {queryId}, {queryId}, 'Regular', $2, $3, '0xQH{queryId}', 5, 100, 100, '0xPH{queryId}', false, 0, {queryId}, $2)");
         command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = collected });
         command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = intervalStart });
+        command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = lastRan });
         await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
@@ -104,6 +106,24 @@ public sealed class QueryStoreClockAheadTests : IDisposable
         var ids = QueryIds(root);
         Assert.Contains(777L, ids);
         Assert.Contains(778L, ids);
+        Assert.Contains(Skewed, root.GetProperty("clock_ahead_note").GetString());
+    }
+
+    [Fact]
+    public async Task AClockJustOverADayAhead_ProbedLateInAnInterval_KeepsTheWindowsFirstRows()
+    {
+        /* #12690: 24.5 hours ahead with 60 minute intervals. Row 777 was collected 5 minutes into the window's first interval. Row 778 was
+           collected 50 minutes into a later one, so its interval starts only 23 hours 40 minutes after its collection, under the day of slack,
+           though it last ran 24 hours 29 minutes after it. */
+        var skew = TimeSpan.FromHours(24.5);
+        var first = _now.AddHours(-100);
+        await SeedAsync(Skewed, 777, first, skew - TimeSpan.FromMinutes(5), skew - TimeSpan.FromMinutes(1));
+        await SeedAsync(Skewed, 778, first.AddMinutes(165), skew - TimeSpan.FromMinutes(50), skew - TimeSpan.FromMinutes(1));
+        var firstIntervalStart = first + skew - TimeSpan.FromMinutes(5);
+
+        var root = await TopAsync(Skewed, firstIntervalStart.AddHours(24).AddMinutes(-1));
+
+        Assert.Contains(777L, QueryIds(root));
         Assert.Contains(Skewed, root.GetProperty("clock_ahead_note").GetString());
     }
 

@@ -69,6 +69,8 @@ PagerDuty alerts include the metric name, server, current value, threshold, and 
 
 The setting **Auto-resolve the incident when the alert's condition clears** is off by default. When it is on, a recovery sends a resolve event, which closes the incident that the outage alert opened. A recovery is a server coming back or an Availability Group replica reconnecting. When it is off, the recovery is sent as an info-level alert and the incident stays open. Both Lite and the Darling viewer have this setting.
 
+Every server of an Availability Group shares one incident per replica. When the servers route to different PagerDuty routing keys, the reconnect is resolved at the key of the server that saw it and at every other routing key of the enabled routes. The other keys receive only the resolve action and the incident key. A replica that reconnects while Lite or the Darling service is stopped is reported as reconnected at the next start, when the alert history of the last 30 days holds a disconnect alert for it with no reconnect after it.
+
 ### Notification Routes (Lite)
 
 A notification route sends some alerts to their own destinations. By default every alert goes to the app-wide Teams, Slack, generic webhook, PagerDuty and email settings. A route lets one server, or one group of servers, use different ones.
@@ -109,7 +111,7 @@ Alert emails include:
 
 - **Resolved notifications** — when a condition clears (e.g., blocking ends), a "Cleared" notification fires
 - **Lasting problems alert once** — a problem that lasts, such as an unreachable server, an Availability Group secondary that fell behind, or (Darling) Collection Stopped, sends one alert when it starts and one when it ends. It sends another only if the setting **Re-alert while a problem lasts every** (`connection_refire_minutes`) is above 0 minutes. The default is 0, which means never.
-- **Server silencing** — right-click a server to acknowledge alerts, silence all alerts, or unsilence
+- **Server silencing (Lite)** — right-click a server's tab badge. **Silence This Server** stops its alert emails, webhooks and toasts until you unsilence it. The tray balloons for a server going offline or online still show. **Acknowledge** only hides the badge until there is something new, and alerts are still delivered
 - **Always-on** — the alert engine runs independently of which tab is active, including when minimized to the system tray
 - **Alert history** — Lite logs alerts to DuckDB (`config_alert_log`); Darling logs to its Postgres store; both are accessible via MCP
 - **Alert muting** — create rules to suppress specific recurring alerts while still logging them. Rules match on server name, metric type, database, query text, wait type, or job name (AND logic across fields). Access via Settings → **Muting & triage** tab → **Manage Mute Rules**, or right-click an alert in the Alert History tab. The context menu offers **Mute This Alert** (pre-fills server + metric) and **Mute Similar Alerts** (pre-fills metric only, matching across all servers). Muted alerts appear grayed out and are still recorded for auditability. Rules support optional expiration (1h, 24h, 7 days, or permanent).

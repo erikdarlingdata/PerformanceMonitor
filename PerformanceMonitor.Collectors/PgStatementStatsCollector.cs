@@ -203,6 +203,7 @@ public sealed class PgStatementStatsCollector : PostgresCollectorDefinitionBase<
            minutes apart (#4428's skew pin), and the collector's clock is not even the same MACHINE. */
         var targetNow = "now()";
 
+        /* #12643: without pg_read_all_stats another role's row has a NULL queryid, so it is left out. */
         if (!isAurora)
         {
             return $@"
@@ -251,7 +252,8 @@ FROM public.pg_stat_statements(false)
    still ships (with a NULL name) instead of vanishing with the database. */ $@"
 LEFT JOIN pg_catalog.pg_database AS d
        ON d.oid = dbid
-WHERE calls > 0";
+WHERE calls > 0
+AND   queryid IS NOT NULL";
         }
 
         return $@"
@@ -296,7 +298,8 @@ FROM aurora_stat_statements(false)
    still ships (with a NULL name) instead of vanishing with the database. */ $@"
 LEFT JOIN pg_catalog.pg_database AS d
        ON d.oid = dbid
-WHERE calls > 0";
+WHERE calls > 0
+AND   queryid IS NOT NULL";
     }
 
     /* #3653 A5: the statements EPOCH, appended at ordinal 27 on both flavors. pg_stat_statements_info is
@@ -480,8 +483,7 @@ WHERE calls > 0";
 
     /// <summary>
     /// The delta groups this collector subtracts under, spelled once for the epoch forget. The three
-    /// <c>CalculateDeltaWithInterval</c> calls keep their literals because <c>DeltaFamilySeedingCensusTests</c> reads the
-    /// groups off those call sites, and
+    /// <c>CalculateDeltaWithInterval</c> calls spell them as literals, and
     /// <c>ServerEpochTests.PgStatementStats_ForgetsItsOwnGroupsBeforeItsFirstSubtraction</c> asserts the forgotten groups
     /// match the subtracted ones.
     /// </summary>

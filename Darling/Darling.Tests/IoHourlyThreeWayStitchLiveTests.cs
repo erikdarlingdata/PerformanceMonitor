@@ -16,6 +16,7 @@ using Npgsql;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Tests;
+using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
@@ -341,6 +342,57 @@ public sealed class IoHourlyThreeWayStitchLiveTests
             Assert.NotNull(coverage.CeilingOf(TimescaleSupport.ProcedureStatsIoHourlyView));
             Assert.Equal(coverage.CeilingOf(TimescaleSupport.ProcedureStatsIoHourlyView), coverage.HourlyEndCeiling(served, start));
             Assert.Equal(start.AddHours(1), await coverage.GetHourlyFirstBucketAsync(dataSource, served, ServerId, start, end, coverage.HourlyEndCeiling(served, start), 30, ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// The Viewer's Top Queries and Top Procedures grids over a window older than the io hourly's first hour: the hours only
+    /// the legacy and frozen interval hourlies hold are in the totals. A read that names the io hourly alone counts the newest
+    /// few hours and shows nothing wrong on the screen.
+    /// </summary>
+    [Fact]
+    public async Task TheViewersTopQueriesAndTopProcedures_CountTheHoursHeldInTheOlderRollups()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the #10226 hourly three-way stitch test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PrepareAsync(connection, ct);
+
+            foreach (var (legacy, interval, io) in new[]
+            {
+                (TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView),
+                (TimescaleSupport.ProcedureStatsHourlyView, TimescaleSupport.ProcedureStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView),
+            })
+            {
+                await SeedAsync(connection, legacy, D0, firstDaysAgo: 30, lastDaysAgo: 60, hourOffset: 1, ct);
+                await SeedAsync(connection, interval, D0, firstDaysAgo: 3, lastDaysAgo: 30, hourOffset: 1, ct);
+                await SeedAsync(connection, io, D0, firstDaysAgo: 0, lastDaysAgo: 3, hourOffset: 1, ct);
+            }
+
+            /* 45 days, one seeded hour each with one execution. D0 is old enough that the grids read the hourly tier. */
+            var end = D0.AddDays(1);
+            var start = end.AddDays(-45);
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+
+            var (queries, queriesTier) = await viewer.GetTopQueriesByCpuTierAsync(ServerId, start, end, cancellationToken: ct);
+            Assert.Equal("hourly", queriesTier);
+            Assert.Equal(45L, Assert.Single(queries).TotalExecutions);
+
+            var (procedures, proceduresTier) = await viewer.GetTopProceduresByCpuTierAsync(ServerId, start, end, cancellationToken: ct);
+            Assert.Equal("hourly", proceduresTier);
+            Assert.Equal(45L, Assert.Single(procedures).TotalExecutions);
 
             bodySucceeded = true;
         }

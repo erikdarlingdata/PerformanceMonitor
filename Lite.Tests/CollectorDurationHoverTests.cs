@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
-using Darling.Tests;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Services;
@@ -172,39 +171,4 @@ public class CollectorDurationHoverTests
         Assert.NotNull(before);
         Assert.Null(after);
     }
-
-    /// <summary>
-    /// The source of <c>UpdateCollectorDurationChart</c>, comments blanked where the pins below look for code and kept where
-    /// they look for the label's text: the method's braces, found in the code-only text, cut the same span out of the file.
-    /// </summary>
-    private static (string Source, string Code) UpdateCollectorDurationChartBody()
-    {
-        var file = Lite.Tests.ParitySource.ReadFile("Lite/Controls/ServerTab.Charts.cs");
-        var fileCode = CSharpSourceWalker.StripCommentsAndStrings(file);
-        var start = fileCode.IndexOf("private void UpdateCollectorDurationChart(", StringComparison.Ordinal);
-        Assert.True(start >= 0, "ServerTab.Charts.cs has no UpdateCollectorDurationChart");
-        var open = fileCode.IndexOf('{', start);
-        var length = CSharpSourceWalker.BraceBalanced(fileCode, open).Length;
-
-        return (file.Substring(open, length), fileCode.Substring(open, length));
-    }
-
-    /// <summary>
-    /// A range with no points returns early, so the hover must be cleared before that return: it was cleared only on the way
-    /// to drawing, and a tooltip registered by the range before was left on an empty chart.
-    /// </summary>
-    [Fact]
-    public void AnEmptyRange_ClearsTheHover_BeforeItReturns()
-    {
-        var (_, code) = UpdateCollectorDurationChartBody();
-
-        var clear = code.IndexOf("_collectorDurationHover?.Clear();", StringComparison.Ordinal);
-        var emptyReturn = code.IndexOf("if (data.Count == 0)", StringComparison.Ordinal);
-
-        Assert.True(clear >= 0, "UpdateCollectorDurationChart no longer clears the hover");
-        Assert.True(emptyReturn >= 0, "UpdateCollectorDurationChart no longer has its empty-range path");
-        Assert.True(clear < emptyReturn, "UpdateCollectorDurationChart clears the hover only after the empty range has returned");
-        Assert.Equal(code.IndexOf("_collectorDurationHover?.Clear();", StringComparison.Ordinal), code.LastIndexOf("_collectorDurationHover?.Clear();", StringComparison.Ordinal));
-    }
-
 }

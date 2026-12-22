@@ -347,17 +347,19 @@ public sealed class StartupCommandTimeoutTests
             + "LoadViewAsync's five commands at 16.1 ms together, SyncServerEnabledStatesAsync's two at "
             + "3.8 ms, and the disk check's newest-row store_metrics lookup — on a thread whose reload "
             + "body silently LOSES an "
-            + "operator's config change if it fires, because the beacon advances _lastConfigVersion "
-            + "before the reload runs");
+            + "operator's config change if it fires, because a read after the config swap that dies "
+            + "still lets the config_version watermark advance");
 
         Assert.True(
             seconds < 30,
             $"serial-loop deadline {seconds}s is at or above Npgsql's inherited 30s default, so it buys "
             + "nothing on a thread that blocks the whole fleet's cycle while it runs");
 
-        /* The tick, read out of DarlingWorker rather than restated here, because the defect this replaces
+        /* The tick, read off the compiled DarlingWorker rather than restated here, because the defect this replaces
            was an inequality against a number that did not measure what its name said. */
-        var tick = CommandPlaneCommandTimeoutTests.SecondsOfPrivateTimeSpan("DarlingWorker.cs", "s_sweepInterval");
+        var tick = (int)((TimeSpan)typeof(PerformanceMonitor.Darling.Service.DarlingWorker)
+            .GetField("s_sweepInterval", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .GetValue(null)!).TotalSeconds;
 
         Assert.Equal(15, tick);
 

@@ -461,6 +461,7 @@ public sealed class MonitoringGrantScriptTests
     [InlineData("DB1.CABCDEF.US-EAST-1.RDS.AMAZONAWS.COM,1433", true)]
     [InlineData("tcp:db1.cabcdef.us-east-1.rds.amazonaws.com,1433", true)]
     [InlineData("db1.cabcdef.cn-north-1.rds.amazonaws.com.cn", true)]
+    [InlineData("db1.cabcdef.rds.cn-north-1.amazonaws.com.cn", true)]
     [InlineData("sql01", false)]
     [InlineData("rds.amazonaws.com.example.com", false)]
     [InlineData("contoso.database.windows.net", false)]

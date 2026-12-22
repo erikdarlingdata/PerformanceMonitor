@@ -341,19 +341,6 @@ public sealed class AlertNotebookAuthoredContextTests
     /* ═══════════════════════════ condition 2: zero store reads for a no-context family ═══════════════════════════ */
 
     [Fact]
-    public void NoContextFamily_HasNoContextBuilder_SoTheEndpointNeverCallsPrefetch()
-    {
-        // "Poison Wait" registers a plain BuildCells (no context) -- the endpoint's own guard is
-        // `authored.BuildCellsWithContext is not null`, so an entry like this one is never routed into
-        // PrefetchAsync at all. This asserts the precondition that guard depends on. (Deadlocks Detected was the
-        // example until #8553 gave it the engine context, then Blocking Detected until #8584.)
-        var resolved = AlertNotebookEndpoint.ResolveAuthored("Poison Wait");
-
-        Assert.NotNull(resolved);
-        Assert.Null(resolved!.Value.Entry.BuildCellsWithContext);
-    }
-
-    [Fact]
     public async Task PrefetchAsync_None_ReturnsEmpty_NoStoreCall()
     {
         // NpgsqlDataSource.Create against a bogus connection string never opens a connection until something

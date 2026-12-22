@@ -9,17 +9,18 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.PlanAnalysis;
 using PerformanceMonitorLite.Analysis;
+using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Services;
 using Xunit;
 
@@ -443,44 +444,51 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
         Assert.Equal(ServerHardwareScope.MemoryTabTotalLabel(5) + ": ", ServerHardwareScope.PhysicalMemoryCaption(5));
         Assert.Equal("Physical: ", ServerHardwareScope.PhysicalMemoryCaption(3));
     }
+}
 
-    // ── the wiring, pinned at the source ──
-
-    private static string ReadRepoFile(string relativePath, [CallerFilePath] string thisFile = "")
+/// <summary>The Utilization summary on a FinOps tab that is never shown: each card names the database's own figures.</summary>
+[Collection("application-theme")] // #8395: changes the application-scope theme
+[InMemoryCredentials]
+public sealed class AzureSqlDatabaseOwnFiguresTabTests
+{
+    [Theory]
+    [InlineData(5, null, "", " vCores,", "n/a / 512", FinOpsHealthCalculator.NoScoreNote)]
+    [InlineData(3, 40, "RIGHT_SIZED", " CPUs,", "40 / 512", null)]
+    public void TheSummary_NamesTheCpuUnit_TheWorkerThreads_AndWhyThereIsNoScore(
+        int engineEdition, int? currentWorkers, string status, string unit, string workers, string? scoreTooltip) => StaTestThread.Run(() =>
     {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var parts = relativePath.Split('/');
-        while (dir is not null && !File.Exists(Path.Combine(new[] { dir }.Concat(parts).ToArray())))
-            dir = Path.GetDirectoryName(dir);
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        ResourceDictionary? added = null;
+        if (!app.Resources.Contains("NumericCell"))
+        {
+            added = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") };
+            app.Resources.MergedDictionaries.Add(added);
+        }
 
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(new[] { dir! }.Concat(parts).ToArray()));
-    }
+        try
+        {
+            var tab = new FinOpsTab();
+            var row = new UtilizationEfficiencyRow
+            {
+                EngineEdition = engineEdition,
+                CpuCount = 8,
+                ProvisioningStatus = status,
+                CurrentWorkersCount = currentWorkers,
+                MaxWorkersCount = 512,
+            };
+            typeof(FinOpsTab).GetMethod("UpdateUtilizationSummary", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(tab, new object[] { row });
 
-    [Fact]
-    public void FinOpsTab_AsksTheSharedRules_ForTheCpuUnit_TheWorkerThreadsCard_TheHealthTooltip_AndTheInventoryCpuTerm()
-    {
-        var tab = ReadRepoFile("Lite/Controls/FinOpsTab.xaml.cs");
-        var xaml = ReadRepoFile("Lite/Controls/FinOpsTab.xaml");
-
-        Assert.Contains("CpuCountUnitText.Text = ServerHardwareScope.CpuCountUnit(data.EngineEdition);", tab, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"CpuCountUnitText\"", xaml, StringComparison.Ordinal);
-
-        Assert.Contains(
-            "WorkerThreadsText.Text = ServerHardwareScope.WorkerThreadsText(data.CurrentWorkersCount, data.MaxWorkersCount);",
-            tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("$\"{data.CurrentWorkersCount:N0} / {data.MaxWorkersCount:N0}\"", tab, StringComparison.Ordinal);
-
-        /* The badge with no CPU sample is a dash with its own tooltip, not a partial score (FinOpsHealthBadgeNoCpuTests). */
-        Assert.Contains(
-            "HealthScoreBorder.ToolTip = data.HasCpuSample ? null : FinOpsHealthCalculator.NoScoreNote;",
-            tab, StringComparison.Ordinal);
-
-        /* The inventory grid's score comes with the collected overlay, the Utilization tab's own rule (FinOpsHealthCalculator.Score): a server
-           with no CPU sample has no score (a dash), not defaults alone. */
-        Assert.DoesNotContain("InventoryScore(", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("item.AvgCpuPct ?? 0m", tab, StringComparison.Ordinal);
-    }
+            Assert.Equal(unit, ((System.Windows.Documents.Run)tab.FindName("CpuCountUnitText")).Text);
+            Assert.Equal(workers, ((System.Windows.Documents.Run)tab.FindName("WorkerThreadsText")).Text);
+            Assert.Equal(scoreTooltip, ((Border)tab.FindName("HealthScoreBorder")).ToolTip);
+        }
+        finally
+        {
+            if (added is not null)
+                app.Resources.MergedDictionaries.Remove(added);
+        }
+    });
 }
 
 /// <summary>

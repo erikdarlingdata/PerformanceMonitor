@@ -11,6 +11,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -318,10 +319,13 @@ internal static class PgGenericPlanPhase
                 }
 
                 /* A round that ends with a broken or cancelled connection drops it, and the next round for the database opens a new one. A statement
-                   the planner refused (a PostgresException) leaves the connection usable: its transaction is rolled back. */
+                   the planner refused (a PostgresException) leaves the connection usable: its transaction is rolled back. A connection that
+                   broke ends the round. Only the statement that was being planned is remembered as failed: planning it can be what ended the
+                   connection, and a statement that crashes its backend must not be sent on every pass. The rest are tried on the next pass. */
                 var unusable = false;
-                foreach (var item in items)
+                for (var index = 0; index < items.Count; index++)
                 {
+                    var item = items[index];
                     if (deadline.Spent)
                     {
                         outOfBudget++;
@@ -359,6 +363,11 @@ internal static class PgGenericPlanPhase
                     if (connection.State != System.Data.ConnectionState.Open)
                     {
                         unusable = true;
+                        if (!deadline.Spent)
+                        {
+                            failed += items.Count - index - 1;
+                            break;
+                        }
                     }
                 }
 
@@ -521,7 +530,7 @@ internal static class PgGenericPlanPhase
         JsonNode? parsed;
         try
         {
-            parsed = JsonNode.Parse(explainJson);
+            parsed = JsonNode.Parse(explainJson, documentOptions: new JsonDocumentOptions { MaxDepth = PgPlanLogParser.MaxJsonDepth });
         }
         catch (System.Text.Json.JsonException)
         {

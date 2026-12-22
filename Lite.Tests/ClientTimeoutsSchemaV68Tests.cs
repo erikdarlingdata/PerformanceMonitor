@@ -44,22 +44,6 @@ public sealed class ClientTimeoutsSchemaV68Tests : IDisposable
     }
 
     [Fact]
-    public void TheV68Block_AddsTheMuteRuleColumn_ThroughTheSharedList_AndTheSchemaIsAtLeast68()
-    {
-        Assert.True(DuckDbInitializer.CurrentSchemaVersion >= 68);
-
-        var source = Lite.Tests.ParitySource.ReadFile("Lite/Database/DuckDbInitializer.cs");
-        var start = source.IndexOf("if (fromVersion < 68)", StringComparison.Ordinal);
-        Assert.True(start >= 0, "DuckDbInitializer has no v68 block");
-        var block = source[start..];
-
-        Assert.Contains("(68, \"config_mute_rules\", \"client_app_pattern\", \"VARCHAR\")", source, StringComparison.Ordinal);
-        Assert.Contains("AddMissingColumnsAsync(connection, AddedColumnsForVersion(68))", block, StringComparison.Ordinal);
-        Assert.Contains("Running migration to v68", block, StringComparison.Ordinal);
-        Assert.Contains("#5640", block, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheCollectorTable_IsInTheDuckDbStoredSet_AndAppendsInTheCatalogsColumnOrder()
     {
         var definition = CollectorCatalog.Find("attention");

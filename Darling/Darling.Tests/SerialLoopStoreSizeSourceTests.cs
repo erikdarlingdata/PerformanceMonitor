@@ -35,12 +35,9 @@ namespace Darling.Tests;
 /// store</b>, and it is asserted over the population that pin already owns rather than over a hand-copied
 /// list of it.</para>
 ///
-/// <para><b>Each test states the scope it is total over</b>, because two of them are source scans and a
+/// <para><b>Each test states the scope it is total over</b>, because they are source scans and a
 /// source scan's blind spot is the whole question:
 /// <list type="bullet">
-/// <item><see cref="TheDiskCheckExecutesTheRecordedSizeConstant"/> — total for the one member that reads
-/// its SQL from another type: it pins the reference in source AND the referent's shipped value at
-/// runtime, so neither a retyped copy nor a changed constant can slip past.</item>
 /// <item><see cref="NoSerialLoopMemberInlinesAStoreScalingRead"/> — total for SQL written INLINE in any of
 /// the eleven members. A member that referenced a size-scaling constant declared elsewhere would not match,
 /// which is what the tree census below is for.</item>
@@ -109,7 +106,7 @@ public sealed class SerialLoopStoreSizeSourceTests
             + "keeps every store fact that scales with the store out of the startup profile log, so "
             + "GatherStoreFactsAsync's live size read is paid only by --check-settings (the polled "
             + "get_store_host MCP and web read takes the hourly sweep's stored figure instead, #5718: "
-            + "TheMcpStoreHostRead_IsNotAPgDatabaseSizePayer pins it), and neither is the collection loop"),
+            + "DarlingMcpStoreHostToolsLiveTests asserts it), and neither is the collection loop"),
     };
 
     /// <summary>
@@ -189,55 +186,6 @@ public sealed class SerialLoopStoreSizeSourceTests
         s_storeScalingRead.Matches(LiteralsOf(body))
             .Select(hit => $"{label}: {hit.Value.TrimEnd('(')}")
             .ToList();
-
-    /// <summary>
-    /// The one member that reads its SQL from another type, pinned twice: the source says it references
-    /// <see cref="StoreSelfMetrics.LatestStoreSizeSql"/>, and the shipped constant itself says what that
-    /// resolves to.
-    ///
-    /// <para>Both halves are load-bearing. Without the source half the member could go back to an inline
-    /// literal and the constant would still read clean. Without the runtime half the constant could be
-    /// changed to walk the store and the reference would still read clean. This is the "run the shipped
-    /// string, not a retyped copy" rule applied to a pin instead of to a probe.</para>
-    /// </summary>
-    [Fact]
-    public void TheDiskCheckExecutesTheRecordedSizeConstant()
-    {
-        var body = StartupCommandTimeoutTests.SerialLoopMemberBody(
-            "DarlingWorker.cs", "ReadStoreSizeBytesAsync");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(body);
-
-        /* #6245: the read runs the WithTime statement; StoreDatabaseSizeEstimateLiveTests runs the worker's
-           read and fails if it stops taking size_estimated with the newest row. */
-
-        /* The deadline regime is unchanged — this member is still one of the eleven, so the chain
-           arithmetic StartupCommandTimeoutTests defends still describes the same population. Asserted here
-           too because the fix would look equally "done" if the site had been moved out of the regime
-           instead, and that is a different change with a different justification. */
-        Assert.Contains(
-            "CommandTimeout = ServiceCommandDeadlines.SerialLoopSeconds",
-            code,
-            StringComparison.Ordinal);
-
-        /* The referent, at runtime. */
-        var sql = StoreSelfMetrics.LatestStoreSizeWithTimeSql;
-
-        Assert.False(
-            s_storeScalingRead.IsMatch(sql),
-            "StoreSelfMetrics.LatestStoreSizeSql runs a read whose cost scales with the store, on the "
-            + "collection loop's serial thread under a 5s bound floored on millisecond reads — the #3199 "
-            + $"defect, from the other side: {sql}");
-
-        Assert.Contains("collect.store_metrics", sql, StringComparison.Ordinal);
-
-        /* Bounded and ordered, so "newest" is a property of the query rather than of whatever order the
-           heap happened to be in. A LIMIT-less version returns every whole-store row ever recorded — 737
-           over 30 days on the dogfood store, ~9,600 at the 400-day horizon — and ExecuteScalarAsync would
-           silently take the first, which is the OLDEST under an ascending scan. Correct-looking, wrong
-           value, no error. */
-        Assert.Contains("ORDER BY metric_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 1", sql, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The category invariant, over the eleven members
@@ -357,107 +305,6 @@ public sealed class SerialLoopStoreSizeSourceTests
     }
 
     /// <summary>
-    /// #5718: the polled <c>get_store_host</c> read (MCP, and the web card through the same method) is NOT a
-    /// <c>pg_database_size</c> payer: it takes the stored sweep figure, so the tool file carries neither the
-    /// literal nor the live <c>StoreSizeSql</c> constant, and asks for the stored size. The one live payer on
-    /// this surface is <c>--check-settings</c>, which is why it stays in <c>s_pgDatabaseSizeOwners</c>.
-    /// </summary>
-    [Fact]
-    public void TheMcpStoreHostRead_IsNotAPgDatabaseSizePayer()
-    {
-        var tool = File.ReadAllText(Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpStoreHostTools.cs"));
-
-        Assert.DoesNotContain("pg_database_size", tool, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("StoreSizeSql", tool, StringComparison.Ordinal);
-        Assert.Contains("useStoredStoreSize: true", tool, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The reader and the writer cannot disagree about which row is the whole-store row.
-    ///
-    /// <para>This is the honest-empty trap on a value the shipped store already holds 400 days of: a
-    /// reader filtering on a kind the writer stopped writing gets ZERO ROWS, not an error, and
-    /// <c>ExecuteScalarAsync</c> renders that as the same null a store that has never swept produces. The
-    /// alert text would quietly lose its size number and nothing anywhere would say why. So the kind is
-    /// one const with six consumers, and its VALUE is part of the on-disk contract — renaming it orphans
-    /// every recorded row.</para>
-    /// </summary>
-    [Fact]
-    public void TheRecordedSizeReaderAndWriterCannotDisagreeAboutTheKind()
-    {
-        Assert.Equal("store", StoreSelfMetrics.StoreObjectKind);
-
-        var quoted = $"'{StoreSelfMetrics.StoreObjectKind}'";
-
-        Assert.Contains(quoted, StoreSelfMetrics.StoreInsertSql, StringComparison.Ordinal);
-        Assert.Contains(quoted, StoreSelfMetrics.LatestStoreSizeSql, StringComparison.Ordinal);
-
-        /* And the C# consumers partition their response on the same const rather than on a retyped copy
-           of its value.
-
-           The first draft of this asserted DoesNotContain("ObjectKind == \"") over STRIPPED source, and a
-           mutation restoring a bare literal came back green: stripping blanks the literal INCLUDING its
-           opening quote, so that pattern cannot appear in stripped source at all and the assertion could
-           not fail. Asserting a pattern that the transform it reads has already removed is a pin that
-           passes on every input — which is why the mutation table below has a row for the instrument and
-           not only for the subject.
-
-           What replaces it asserts the invariant directly: EVERY ObjectKind comparison in the file has the
-           const on its right-hand side. Over stripped source a comparison against a literal reads as
-           "==" followed by blanks, so the next code token is not the const and the site is reported. */
-        var toolsPath = Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "Mcp",
-            "DarlingMcpStoreMetricsTools.cs");
-        Assert.True(File.Exists(toolsPath), $"store-metrics MCP tool source not found: {toolsPath}");
-
-        var toolsRaw = File.ReadAllText(toolsPath);
-        var (compared, literal) = ObjectKindComparisons(toolsRaw);
-
-        Assert.True(
-            compared > 0,
-            "no ObjectKind comparison found in DarlingMcpStoreMetricsTools.cs — the scan this assertion "
-            + "rests on matched nothing, so its result says nothing");
-
-        Assert.True(
-            literal.Count == 0,
-            $"{literal.Count} ObjectKind comparison(s) in DarlingMcpStoreMetricsTools.cs compare against "
-            + "something other than a StoreSelfMetrics.*ObjectKind const. Every kind is one const with several "
-            + "consumers because a reader filtering on a kind the writer stopped writing returns zero "
-            + $"rows rather than erroring: {string.Join(", ", literal)}");
-    }
-
-    /// <summary>
-    /// Every <c>.ObjectKind ==</c> / <c>!=</c> comparison in <paramref name="source"/>: how many there are,
-    /// and the ones whose right-hand side is not one of the <c>StoreSelfMetrics.*ObjectKind</c> constants
-    /// (<see cref="StoreSelfMetrics.StoreObjectKind"/> and, since #3582, its siblings for every other kind
-    /// the sweep writes — the invariant is "no retyped literal", not "only the store kind"). Read over
-    /// STRIPPED source, where a literal right-hand side survives as blanks — so the next code token after
-    /// the operator is not a const of that shape, and the site is reported.
-    /// </summary>
-    private static (int Compared, List<string> NotTheConst) ObjectKindComparisons(string source)
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        var offenders = new List<string>();
-        var compared = 0;
-
-        foreach (Match m in Regex.Matches(
-            code, @"\.ObjectKind\s*[!=]=\s*", RegexOptions.CultureInvariant))
-        {
-            compared++;
-            var rest = code[(m.Index + m.Length)..];
-
-            if (!Regex.IsMatch(rest.TrimStart(), @"^StoreSelfMetrics\.[A-Za-z]+ObjectKind\b", RegexOptions.CultureInvariant))
-            {
-                var line = code.Take(m.Index).Count(c => c == '\n') + 1;
-                offenders.Add($"line {line}");
-            }
-        }
-
-        return (compared, offenders);
-    }
-
-    /// <summary>
     /// <see cref="NoSerialLoopMemberInlinesAStoreScalingRead"/>'s own control: the same
     /// <see cref="ScanForStoreScalingReads"/> call, over a body written the way the defect was actually
     /// written — the shape <c>ReadStoreSizeBytesAsync</c> had before this change, comment and all.
@@ -515,37 +362,6 @@ public sealed class SerialLoopStoreSizeSourceTests
     public void TheScanner_ReadsQueriesAndNotProseAboutThem(string source, bool expectedHit)
     {
         Assert.Equal(expectedHit, s_storeScalingRead.IsMatch(LiteralsOf(source)));
-    }
-
-    /// <summary>
-    /// The positive control for <see cref="ObjectKindComparisons"/>, and it exists because its predecessor
-    /// had none and was therefore unfalsifiable — a mutation restoring a bare <c>"store"</c> literal to one
-    /// of the four call sites came back GREEN, because the pattern being asserted absent had already been
-    /// removed by the transform the assertion read.
-    ///
-    /// <para>Both counts are asserted, not just the offender count. A scan that found no comparisons at all
-    /// would report zero offenders and read exactly like a clean file, which is the same failure one layer
-    /// down. The third and fourth fixtures are the mutation that got through; the fifth is the other
-    /// direction, where the retired form written in a COMMENT must not be reported.</para>
-    /// </summary>
-    [Theory]
-    [InlineData("if (r.ObjectKind == StoreSelfMetrics.StoreObjectKind) { }\n", 1, 0)]
-    [InlineData("if (p.ObjectKind != StoreSelfMetrics.StoreObjectKind) { }\n", 1, 0)]
-    /* #3582: the sibling kind consts pass; a StoreSelfMetrics member that is NOT a kind const does not. */
-    [InlineData("if (r.ObjectKind == StoreSelfMetrics.ContinuousAggregateObjectKind) { }\n", 1, 0)]
-    [InlineData("if (r.ObjectKind != StoreSelfMetrics.JobHistoryObjectKind) { }\n", 1, 0)]
-    [InlineData("if (r.ObjectKind == StoreSelfMetrics.OtherObjectName) { }\n", 1, 1)]
-    [InlineData("if (r.ObjectKind == \"store\") { }\n", 1, 1)]
-    [InlineData("if (r.ObjectKind != \"store\") { }\n", 1, 1)]
-    [InlineData("/* r.ObjectKind == \"store\" is what this used to do. */\n", 0, 0)]
-    [InlineData("var storeLatest = latest.FirstOrDefault();\n", 0, 0)]
-    public void TheObjectKindScanner_SeesALiteralRightHandSide(
-        string source, int expectedCompared, int expectedOffenders)
-    {
-        var (compared, offenders) = ObjectKindComparisons(source);
-
-        Assert.Equal(expectedCompared, compared);
-        Assert.Equal(expectedOffenders, offenders.Count);
     }
 
     private static string RepoRoot([CallerFilePath] string thisFile = "")

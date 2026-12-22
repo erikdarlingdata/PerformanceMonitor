@@ -648,18 +648,20 @@ LEFT JOIN modal_source AS ms ON true";
         await ReadAutovacuumWorkersFactsAsync(context, facts);   /* #12132: PgTargetAutovacuumWorkersRead.cs */
     }
 
-    /// <summary>The three fixed bases of an autovacuum trigger line, by the <c>pg_server_config</c> setting that holds each and
-    /// the fact metadata key that carries it to the advice (#12154).</summary>
+    /// <summary>The three fixed bases of an autovacuum trigger line and the version 18 cap, by the <c>pg_server_config</c> setting that
+    /// holds each and the fact metadata key that carries it to the advice (#12154).</summary>
     private static readonly (string Setting, string Key)[] AutovacuumBaseSettings =
     [
         ("autovacuum_vacuum_threshold", PgTargetScorer.AutovacuumVacuumBaseKey),
         ("autovacuum_analyze_threshold", PgTargetScorer.AutovacuumAnalyzeBaseKey),
         ("autovacuum_vacuum_insert_threshold", PgTargetScorer.AutovacuumInsertBaseKey),
+        ("autovacuum_vacuum_max_threshold", PgTargetScorer.AutovacuumVacuumMaxKey),
     ];
 
     /// <summary>The server-wide autovacuum bases in the newest config snapshot, by metadata key. The stored line is base + scale ×
     /// rows with the table's reloptions honoured, so the advice needs the server's own base (#12154). A setting the snapshot does not hold,
     /// or holds as a negative (<c>-1</c> turns insert vacuums off), is left out and the advice falls back to the engine default and says so.
+    /// The cap is kept even at <c>-1</c>: its presence says the version 18 rules apply.
     /// A failed read returns no bases and is logged, not recorded as a vacuum failure, because the base only sharpens the advice.</summary>
     private async Task<Dictionary<string, double>> ReadAutovacuumBasesAsync(AnalysisContext context)
     {
@@ -670,7 +672,8 @@ LEFT JOIN modal_source AS ms ON true";
             var (settings, _) = await ReadWalSettingsAsync(context, connection, PgTargetAutovacuumBasesSql);
             foreach (var (setting, key) in AutovacuumBaseSettings)
             {
-                if (settings.TryGetValue(setting, out var row) && PgSettingValue.ToNumber(row.Setting) is { } value && value >= 0)
+                if (settings.TryGetValue(setting, out var row) && PgSettingValue.ToNumber(row.Setting) is { } value
+                    && (value >= 0 || key == PgTargetScorer.AutovacuumVacuumMaxKey))
                     bases[key] = value;
             }
         }
@@ -696,7 +699,7 @@ LEFT JOIN modal_source AS ms ON true";
             fact.Metadata[key] = value;
     }
 
-    /// <summary>#12154: the three autovacuum trigger-line bases, server-wide rows of the newest config snapshot
+    /// <summary>#12154: the three autovacuum trigger-line bases and the version 18 cap, server-wide rows of the newest config snapshot
     /// (<c>$1</c> server, <c>$2</c> window end, <c>$3</c> the lower bound <see cref="ConfigSnapshotLowerBounds"/> hands it).
     /// Same shape as <see cref="PgTargetWalSettingsSql"/>.</summary>
     public const string PgTargetAutovacuumBasesSql = @"
@@ -717,7 +720,7 @@ AND   c.collection_time = (
 AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
 AND   c.database_name IS NULL
 AND   c.role_name IS NULL
-AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 'autovacuum_vacuum_insert_threshold')";
+AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 'autovacuum_vacuum_insert_threshold', 'autovacuum_vacuum_max_threshold')";
 
     /// <summary>
     /// Emits <c>CONFIG_PG_AUTOVACUUM_DISABLED</c> for the worst table (by ratio to its own line) whose

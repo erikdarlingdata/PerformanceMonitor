@@ -53,6 +53,9 @@ export function parseDetailContext(detailText, metricName) {
   if (typeof metricName === "string" && metricName.startsWith("External:")) return ctx;
 
   let query = null;
+  let heading = "";
+  let blankBefore = true;
+  const longJob = metricName == null || metricName === "Long-Running Job";
   const flush = () => {
     if (query !== null && ctx.queryText === null) ctx.queryText = query;
     query = null;
@@ -60,6 +63,11 @@ export function parseDetailContext(detailText, metricName) {
 
   for (const line of String(detailText).split("\n")) {
     const trimmed = line.trimStart();
+    if (trimmed.trim() === "") blankBefore = true;
+    else {
+      if (blankBefore && !line.startsWith("  ")) heading = trimmed.trim();
+      blankBefore = false;
+    }
     const prefix = QUERY_PREFIXES.find((p) => trimmed.startsWith(p));
     if (ctx.database === null && trimmed.startsWith("Database: ")) {
       flush();
@@ -67,9 +75,13 @@ export function parseDetailContext(detailText, metricName) {
     } else if (ctx.waitType === null && trimmed.startsWith("Wait Type: ")) {
       flush();
       ctx.waitType = trimmed.substring("Wait Type: ".length).trim();
-    } else if (ctx.jobName === null && trimmed.startsWith("Job Name: ")) {
+    } else if (ctx.jobName === null && (trimmed.startsWith("Job: ") || trimmed.startsWith("Job Name: "))) {
       flush();
-      ctx.jobName = trimmed.substring("Job Name: ".length).trim();
+      ctx.jobName = trimmed.substring(trimmed.indexOf(": ") + 2).trim();
+    } else if (ctx.jobName === null && longJob && trimmed.startsWith("Current Duration: ")) {
+      /* The Long-Running Job item names its job in the heading only. */
+      flush();
+      ctx.jobName = heading;
     } else if (ctx.clientApp === null && trimmed.startsWith("Client Application: ")) {
       flush();
       ctx.clientApp = trimmed.substring("Client Application: ".length).trim();

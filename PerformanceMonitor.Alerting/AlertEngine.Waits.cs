@@ -317,6 +317,7 @@ public sealed partial class AlertEngine
                 if (!suppressed && hasFreshRun && CooldownElapsed(_lastWaitPileupAlert, key, now, alertCooldown))
                 {
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = WaitPileupEvaluator.MetricName, WaitType = worst.WaitType };
+                    muteCtx.Events = findings.Select(f => new AlertMuteEvent(WaitType: f.WaitType)).ToList(); /* #12626 */
                     var mute = JudgeMute(muteCtx);
                     _lastWaitPileupAlert[key] = now;
                     _lastWaitPileupRunTime[key] = reading.NewestRunTime;
@@ -518,7 +519,7 @@ public sealed partial class AlertEngine
                     attentionWindowHold ??= groupJudgment.Hold;
                     return groupJudgment.Silenced;
                 },
-                new AttentionRelativeBars(baseline?.P999ThreeMinuteAverage, multiples.Warning, multiples.Critical));
+                new AttentionRelativeBars(baseline?.Rate, multiples.Warning, multiples.Critical) { NoBaselineReason = baseline?.NoBaselineReason });
 
             /* #8971: a crossing the built-in filters alone take under the bar is not a fire and not a mute. It is handled as a reading
                under the bar: no row and no standing alert, and a standing alert it follows resolves the usual way. */
@@ -631,7 +632,7 @@ public sealed partial class AlertEngine
 
     /// <summary>
     /// The server's Client Timeouts baseline (#5736), cached for <see cref="AttentionBaselineMath.RefreshHours"/>, else read
-    /// through <see cref="IAlertReadAdapter.GetAttentionBaselineAsync"/>. A null baseline (the floors alone grade it) is kept
+    /// through <see cref="IAlertReadAdapter.GetAttentionBaselineAsync"/>. An answer with no baseline (the floors alone grade it) is kept
     /// <see cref="AttentionBaselineMath.NoBaselineRefreshMinutes"/> minutes. A failed read throws, so the sweep fires nothing
     /// for the server, and for <see cref="AttentionBaselineMath.RetryAfterFailureMinutes"/> the answer is the skip sentinel
     /// with no new failure recorded.
@@ -645,7 +646,7 @@ public sealed partial class AlertEngine
                 return (true, null);
             }
 
-            var keptFor = held.Baseline is null
+            var keptFor = held.Baseline?.Rate is null
                 ? TimeSpan.FromMinutes(AttentionBaselineMath.NoBaselineRefreshMinutes)
                 : TimeSpan.FromHours(AttentionBaselineMath.RefreshHours);
             if (!held.Failed && now - held.ReadAt < keptFor)

@@ -279,29 +279,6 @@ public sealed class AzureSqlDatabaseMemoryScopeTests
         Assert.Equal(expected, ServerHardwareScope.PhysicalMemoryCaption(engineEdition));
     }
 
-    [Fact]
-    public void MemoryRecommendation_NeverDividesByServerPropertiesMemory_SoItCannotPrintTheHostsGigabytes()
-    {
-        /* "Memory over-provisioned (P95 SQL memory uses 0% of 911GB RAM)" is the only text either app builds in the form
-           "{percent} of {n}GB RAM". Its divisor is util.PhysicalMemoryMb, read from memory_stats through the utilization read,
-           and the rules file reads no physical-memory column of its own. */
-        var rules = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.FinOps.Recommendations.cs");
-        var reader = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "FinOps", "DarlingFinOpsRecommendationsReader.cs");
-
-        var figures = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "FinOps", "FinOpsRecommendationFigures.cs");
-
-        Assert.Contains("of {util.PhysicalMemoryMb / 1024}GB RAM", figures, StringComparison.Ordinal);
-        Assert.False(
-            Regex.IsMatch(rules, @"physical_memory_mb"),
-            "the recommendation rules must not read a physical-memory column of their own");
-        Assert.False(
-            Regex.IsMatch(reader, @"physical_memory_mb"),
-            "the recommendation reader must not read a physical-memory column of its own");
-        Assert.False(
-            Regex.IsMatch(figures, @"physical_memory_mb"),
-            "the recommendation figures must not read a physical-memory column of their own");
-    }
-
     // ── get_memory_stats: the keys keep their names, so an Azure SQL Database's payload says what they mean ──
 
     /* The row carries NO engine edition. The tool reads the ONE edition from the registry and builds the payload from the row

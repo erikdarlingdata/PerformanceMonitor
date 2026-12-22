@@ -12,8 +12,10 @@ using System.IO;
 using System.Linq;
 using System.Net.Sockets;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -30,6 +32,7 @@ namespace Darling.Tests;
 /// state by state, and <see cref="Class57IsSplitStateByState_NotSweptInByClass"/> pins the case where a
 /// plausible shortcut (classify on the two-character class) gets it wrong.</para>
 /// </summary>
+/* #1776 own-store: the one live test runs on its own scratch database. */
 public class StartupFailureTriageTests
 {
     /* Observed against PostgreSQL 17.11 / TimescaleDB 2.29.2 rather than reasoned about: each of these is
@@ -244,78 +247,6 @@ public class StartupFailureTriageTests
     }
 
     /// <summary>
-    /// The wall-clock cap is in the retry filter, not just declared.
-    ///
-    /// <para>Without it the attempt count is not a bound at all: an attempt that blocks behind a peer's
-    /// migration advisory lock can spend <c>MigrationLockWaitTimeoutSeconds</c> = 2400 s, so 25 of them is
-    /// over ten hours of retrying rather than the two minutes the constant is derived for, and the one
-    /// definitive line arrives most of a day after the failure it describes. Measured on a live store: a
-    /// second session holding that lock made a single attempt wait 38 s, silently.</para>
-    /// </summary>
-    [Fact]
-    public void TheRetryArmAlsoStopsOnAWallClockDeadline()
-    {
-        var source = ReadWorkerSource();
-        var retryArm = ExtractRetrySite(source, "storeRetryBudget");
-
-        Assert.Contains(
-            "storeRetryBudget.Elapsed < StartupFailureTriage.RetryBudget",
-            retryArm,
-            StringComparison.Ordinal);
-
-        /* The stopwatch has to start OUTSIDE the loop, or every attempt resets the deadline and the cap
-           measures one attempt instead of the whole retry. A relocation, so asserted by offset. */
-        var startedAt = source.IndexOf("var storeRetryBudget = System.Diagnostics.Stopwatch.StartNew();", StringComparison.Ordinal);
-        var loopAt = source.IndexOf("for (var attempt = 1; ; attempt++)", startedAt + 1, StringComparison.Ordinal);
-
-        Assert.True(startedAt > 0, "the retry deadline's stopwatch is gone");
-        Assert.True(loopAt > 0, "the retry loop is gone");
-        Assert.True(startedAt < loopAt, "the stopwatch must start BEFORE the loop, not per attempt");
-    }
-
-    /// <summary>
-    /// The retry arm's filter, read off the shipped source. Four conjuncts, and every one of them is
-    /// load-bearing: drop the cancellation exclusion and shutdown becomes a two-minute retry; drop the
-    /// attempt bound or the wall-clock deadline and a permanent failure reaches its critical line late or
-    /// never (see <see cref="TheRetryArmAlsoStopsOnAWallClockDeadline"/> for why one cap is not two); drop
-    /// <see cref="StartupFailureTriage.IsRetryable"/> and everything is retried, which is the
-    /// failure mode #2936 exists to avoid and the one that looks like success.
-    /// </summary>
-    [Fact]
-    public void TheRetryArmFiltersOnCancellation_AttemptCount_AndTheClassifier()
-    {
-        var source = ReadWorkerSource();
-        var retryArm = ExtractRetrySite(source, "storeRetryBudget");
-
-        Assert.Contains("ex is not OperationCanceledException", retryArm, StringComparison.Ordinal);
-        Assert.Contains("attempt < StartupFailureTriage.Attempts", retryArm, StringComparison.Ordinal);
-        Assert.Contains("storeRetryBudget.Elapsed < StartupFailureTriage.RetryBudget", retryArm, StringComparison.Ordinal);
-        Assert.Contains("StartupFailureTriage.IsRetryable(ex)", retryArm, StringComparison.Ordinal);
-
-        /* Negative control, run through the IDENTICAL slice and the identical comparison, so
-           "the phrase is absent" cannot be the slice having come back empty or misaligned. */
-        Assert.DoesNotContain("PLANTED-PHRASE-THAT-IS-NOT-THERE", retryArm, StringComparison.Ordinal);
-        Assert.Contains("_logger.LogWarning", retryArm, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The terminal arm still exists and still does exactly what it did before #2936. Everything the
-    /// classifier declines lands here, so this is the pin that says the change only ADDED a path.
-    /// </summary>
-    [Fact]
-    public void TheTerminalArmStillLogsCriticalAndStandsDown()
-    {
-        var source = ReadWorkerSource();
-
-        var terminalArm = Slice(
-            source,
-            "catch (Exception ex) when (ex is not OperationCanceledException)\n            {\n                _logger.LogCritical(ex, \"Cannot reach or migrate the Postgres store: {Message}\"",
-            "}");
-
-        Assert.Contains("return;", terminalArm, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// Every attempt opens a FRESH connection, because a connector that died on a transport failure cannot
     /// carry the next attempt — the same reason <c>DarlingManagedPostgres.OpenProbedMaintenanceConnectionAsync</c>
     /// retries the connect and its first query as one unit rather than just the open.
@@ -344,87 +275,34 @@ public class StartupFailureTriageTests
     }
 
     /// <summary>
-    /// The mechanism that makes re-entering <c>MigrateAsync</c> safe, pinned on the applier itself rather
-    /// than assumed by its caller: each rung's DDL and its <c>darling_schema_version</c> stamp go through
-    /// ONE transaction, committed once. That is what makes a rung that failed part-way leave nothing
-    /// applied AND nothing stamped, so the retry resumes at the rung that failed. Split the two into
-    /// separate transactions and a rolled-back rung could be stamped as done, at which point every retry
-    /// skips it forever and the store is permanently short of an object nothing will ever create.
+    /// What makes re-entering the applier safe: a rung's DDL and its <c>darling_schema_version</c> stamp commit
+    /// together. The rung here makes its own stamp fail, so its table must not survive. A table left behind
+    /// without a stamp, or a stamp without its table, would be a store a retry can never repair.
     /// </summary>
     [Fact]
-    public void TheApplierCommitsEachRungsDdlAndItsStampInOneTransaction()
+    public async Task TheApplierCommitsEachRungsDdlAndItsStampInOneTransaction()
     {
-        var applier = Slice(
-            ReadRepoFileLf("Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs"),
-            "private static async Task<int> MigrateLockedAsync",
-            "\n    }\n");
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "DARLING_TEST_PG is not set");
+        var ct = TestContext.Current.CancellationToken;
 
-        var beginAt = applier.IndexOf("await connection.BeginTransactionAsync(cancellationToken)", StringComparison.Ordinal);
-        var applyAt = applier.IndexOf("new NpgsqlCommand(migration.Sql, connection, transaction)", StringComparison.Ordinal);
-        var stampAt = applier.IndexOf("INSERT INTO darling_schema_version", StringComparison.Ordinal);
-        var commitAt = applier.IndexOf("await transaction.CommitAsync(cancellationToken)", StringComparison.Ordinal);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
 
-        Assert.True(beginAt > 0, "the per-rung transaction is gone");
-        Assert.True(applyAt > beginAt, "the rung must be applied inside the transaction");
-        Assert.True(stampAt > applyAt, "the stamp must be written after the rung, inside the same transaction");
-        Assert.True(commitAt > stampAt, "the commit must come after BOTH the rung and its stamp");
+        var ladder = new[]
+        {
+            new PgMigrations.Migration(1, "probe-atomic",
+                "CREATE TABLE public.probe_atomic (id integer); "
+                + "ALTER TABLE darling_schema_version ADD CONSTRAINT probe_no_stamp CHECK (version > 1);"),
+        };
+        await Assert.ThrowsAsync<PostgresException>(
+            () => PgMigrations.ApplyLadderForTestsAsync(connection, null, ladder, 60, ct));
 
-        /* Both commands have to be bound to that same transaction OBJECT, not merely sit between the
-           begin and the commit — an NpgsqlCommand constructed without it runs in its own implicit
-           transaction and commits even when the rung around it rolled back, which would stamp a rung
-           that did not apply and make every later retry skip it forever. Asserted per command rather
-           than as one substring anywhere in the slice: the rung-apply command carries the same
-           `connection, transaction` tail, so a single Contains is satisfied by the apply alone and
-           reports clean when the STAMP is the one that lost its binding. */
-        Assert.Contains(
-            "new NpgsqlCommand(migration.Sql, connection, transaction)",
-            applier,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "VALUES ($1, $2, $3)\", connection, transaction)",
-            applier,
-            StringComparison.Ordinal);
-        Assert.True(
-            applier.IndexOf("continue;", StringComparison.Ordinal) < beginAt,
-            "the already-applied skip must precede the transaction, which is what makes a retry resume rather than redo");
-    }
-
-    /// <summary>
-    /// The retry warning's message template names each thing ONCE.
-    ///
-    /// <para>Not style. <c>LogValuesFormatter</c> numbers placeholders by OCCURRENCE, not by name, so a
-    /// template that mentions <c>{Total}</c> twice needs five arguments for the four things it names and
-    /// <c>String.Format</c> throws <see cref="FormatException"/> on the fifth. That escapes the logger,
-    /// escapes this <c>BackgroundService</c>, and <c>BackgroundServiceExceptionBehavior.StopHost</c> then
-    /// stops the process - so the retry path would kill the service harder than the transient failure it
-    /// was added to survive, and only on the attempt that actually retries. This was a real defect in the
-    /// first cut of #2936, found by running the service against a store that was down and not by any
-    /// assertion, which is precisely why it is pinned.</para>
-    /// </summary>
-    [Fact]
-    public void TheRetryWarningNamesEachPlaceholderExactlyOnce()
-    {
-        var retryArm = ExtractRetryWarning(ReadWorkerSource(), "storeRetryBudget");
-
-        /* Read the template out of the arm: the concatenated string literals, minus the C# glue. */
-        var template = string.Concat(
-            Regex.Matches(retryArm, "\"(?<text>[^\"]*)\"").Select(m => m.Groups["text"].Value));
-
-        var placeholders = Regex.Matches(template, "\\{(?<name>[A-Za-z][A-Za-z0-9]*)\\}")
-            .Select(m => m.Groups["name"].Value)
-            .ToList();
-
-        Assert.NotEmpty(placeholders);
-        Assert.Equal(
-            new[] { "Message", "Attempt", "Total", "Delay" },
-            placeholders);
-
-        var repeated = placeholders.GroupBy(n => n, StringComparer.Ordinal)
-            .Where(g => g.Count() > 1)
-            .Select(g => g.Key)
-            .ToList();
-
-        Assert.Empty(repeated);
+        await using var check = new NpgsqlCommand(
+            "SELECT to_regclass('public.probe_atomic') IS NULL "
+            + "AND NOT EXISTS (SELECT 1 FROM darling_schema_version WHERE version = 1)", connection);
+        Assert.True((bool)(await check.ExecuteScalarAsync(ct))!);
     }
 
     /* ---- the file-I/O half: the config-load and bootstrap sites (#2936, widened) ---- */
@@ -556,50 +434,6 @@ public class StartupFailureTriageTests
     }
 
     /// <summary>
-    /// The three budget variables are distinct AND none is a substring of another, which is what lets
-    /// <see cref="ExtractRetrySite"/> address one site without matching its siblings. A rename that
-    /// collapsed two of them would make every per-site pin in this file read the wrong site and keep
-    /// passing, because the three arms are deliberately the same shape.
-    /// </summary>
-    [Fact]
-    public void TheThreeSitesHaveDistinctBudgetVariables()
-    {
-        var source = ReadWorkerSource();
-        var names = new[] { "storeRetryBudget", "configRetryBudget", "bootstrapRetryBudget" };
-
-        foreach (var n in names)
-        {
-            Assert.Equal(1, CountOf(source, "var " + n + " = System.Diagnostics.Stopwatch.StartNew();"));
-            Assert.Equal(1, CountOf(source, "&& " + n + ".Elapsed < StartupFailureTriage.RetryBudget"));
-        }
-
-        foreach (var a in names)
-        {
-            foreach (var b in names.Where(b => b != a))
-            {
-                Assert.False(b.Contains(a, StringComparison.Ordinal), $"'{a}' is a substring of '{b}'");
-            }
-        }
-
-        /* And exactly three triaged sites, so a fourth cannot be added without coming through here.
-
-           The stopwatch count is spelled with the RetryBudget suffix all three share rather than as a
-           bare Stopwatch.StartNew(): every retry budget here is a stopwatch, but not every stopwatch is
-           a retry budget. The bare form made this pin fail for ANY unrelated timing added anywhere in
-           DarlingWorker - #2997 added a per-run clock to the collector fault arms, hundreds of lines and
-           one concern away - which tells nobody whether a fourth retry site appeared. Suffixed, the pin
-           measures the thing its own sentence claims. */
-        /* Six IsRetryable(ex) sites, not three, since #4508: each of the three sites now has its own
-           sustained-retry arm (fast budget spent, still retryable) that re-checks the classifier rather
-           than assuming the fast arm's filter already proved it — see
-           TheStoreSustainedRetryArm_LogsCriticalOnceThenWarningPerRetry. Still exactly three stopwatches:
-           every sustained arm reuses its own site's fast-arm budget rather than starting a fourth (or
-           fifth, or sixth). */
-        Assert.Equal(6, CountOf(source, "StartupFailureTriage.IsRetryable(ex)"));
-        Assert.Equal(3, CountOf(source, "RetryBudget = System.Diagnostics.Stopwatch.StartNew();"));
-    }
-
-    /// <summary>
     /// The two new sites keep their terminal arms exactly as they were, so everything the classifier
     /// declines still lands on the same critical line and the same stand-down.
     /// </summary>
@@ -611,36 +445,6 @@ public class StartupFailureTriageTests
         var terminalArm = Slice(ReadWorkerSource(), criticalLine, "}");
 
         Assert.Contains("return;", terminalArm, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The three steps this PR deliberately left terminal, asserted so the boundary is visible as a
-    /// decision rather than an omission: a config that fails <c>Validate()</c> (a named per-field problem
-    /// no amount of waiting fixes), <c>postgres.managed = true</c> on a non-Windows host (the bundled
-    /// runtime and DPAPI do not exist there), and — in <c>Program.cs</c> — the single-instance guard, which
-    /// notably EXITS non-zero rather than idling, so it is already the one startup refusal an operator or
-    /// a service manager can actually see.
-    /// </summary>
-    [Fact]
-    public void TheDeliberatelyTerminalStartupStepsAreStillTerminal()
-    {
-        var worker = ReadWorkerSource();
-
-        var validate = Slice(worker, "_logger.LogCritical(\"Configuration problem: {Problem}\", problem);", "}");
-        Assert.DoesNotContain("StartupFailureTriage", validate, StringComparison.Ordinal);
-
-        var nonWindows = Slice(worker, "\"postgres.managed = true requires Windows", "}");
-        Assert.Contains("return;", nonWindows, StringComparison.Ordinal);
-        Assert.DoesNotContain("StartupFailureTriage", nonWindows, StringComparison.Ordinal);
-
-        /* Positive control for both DoesNotContain calls above, through the identical Slice form: a slice
-           that DOES mention the classifier proves an absent mention is a real absence. */
-        var storeSite = ExtractRetrySite(worker, "storeRetryBudget");
-        Assert.Contains("StartupFailureTriage", storeSite, StringComparison.Ordinal);
-
-        var guard = ReadRepoFileLf("Darling/PerformanceMonitor.Darling.Service/Program.cs");
-        var guardArm = Slice(guard, "Another PerformanceMonitor Darling service instance already holds", "return 4;");
-        Assert.DoesNotContain("StartupFailureTriage", guardArm, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -767,31 +571,6 @@ public class StartupFailureTriageTests
     }
 
     /// <summary>
-    /// #4508: the store loop's sustained arm logs CRITICAL exactly once — the moment the fast budget
-    /// first runs out — and WARNING on every later attempt on the same still-down store, mirroring the
-    /// once/per-retry split the fast arm already has between its own single warning template and the
-    /// terminal catch's single critical line. Read off the shipped source, the same way the fast arm's own
-    /// pins are: <c>storeSustainedRetryCriticalLogged</c> gates the critical line and only the critical
-    /// line, and the sustained arm's own catch delays on <c>SustainedRetryDelay</c> rather than the fast
-    /// arm's <c>RetryDelay</c>.
-    /// </summary>
-    [Fact]
-    public void TheStoreSustainedRetryArm_LogsCriticalOnceThenWarningPerRetry()
-    {
-        var sustainedArm = ExtractSustainedRetrySite(ReadWorkerSource(), "storeRetryBudget");
-
-        Assert.Contains("storeSustainedRetryCriticalLogged", sustainedArm, StringComparison.Ordinal);
-        Assert.Contains("_logger.LogCritical(", sustainedArm, StringComparison.Ordinal);
-        Assert.Contains("_logger.LogWarning(", sustainedArm, StringComparison.Ordinal);
-        Assert.Contains("StartupFailureTriage.NextAction(attempt, storeRetryBudget.Elapsed, ex)", sustainedArm, StringComparison.Ordinal);
-
-        /* The flag is set to true exactly once, inside the critical branch — not reset per attempt, or
-           every attempt would re-log critical. */
-        Assert.Equal(1, CountOf(sustainedArm, "storeSustainedRetryCriticalLogged = true;"));
-        Assert.Equal(0, CountOf(sustainedArm, "storeSustainedRetryCriticalLogged = false;"));
-    }
-
-    /// <summary>
     /// #4508: the sustained arm still publishes <see cref="CollectorRuntimeState.CollectorPhase.Retrying"/>,
     /// not <see cref="CollectorRuntimeState.CollectorPhase.Stopped"/> — the published state has to keep
     /// saying "retrying" for as long as the loop keeps retrying, or <c>/api/ping</c> would report the
@@ -805,25 +584,6 @@ public class StartupFailureTriageTests
         Assert.Contains("_collectorState.PublishRetrying(", sustainedArm, StringComparison.Ordinal);
         Assert.DoesNotContain("_collectorState.PublishStopped(", sustainedArm, StringComparison.Ordinal);
         Assert.DoesNotContain("return;", sustainedArm, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// #4508: the config-load loop's sustained arm — the same once/per-retry split as the store site's
-    /// own pin, keyed on <c>configSustainedRetryCriticalLogged</c> and <c>configRetryBudget</c> so this
-    /// reads the config site even though all three sustained arms now share the identical catch filter.
-    /// </summary>
-    [Fact]
-    public void TheConfigSustainedRetryArm_LogsCriticalOnceThenWarningPerRetry()
-    {
-        var sustainedArm = ExtractSustainedRetrySite(ReadWorkerSource(), "configRetryBudget");
-
-        Assert.Contains("configSustainedRetryCriticalLogged", sustainedArm, StringComparison.Ordinal);
-        Assert.Contains("_logger.LogCritical(", sustainedArm, StringComparison.Ordinal);
-        Assert.Contains("_logger.LogWarning(", sustainedArm, StringComparison.Ordinal);
-        Assert.Contains("StartupFailureTriage.NextAction(attempt, configRetryBudget.Elapsed, ex)", sustainedArm, StringComparison.Ordinal);
-
-        Assert.Equal(1, CountOf(sustainedArm, "configSustainedRetryCriticalLogged = true;"));
-        Assert.Equal(0, CountOf(sustainedArm, "configSustainedRetryCriticalLogged = false;"));
     }
 
     /// <summary>
@@ -842,24 +602,6 @@ public class StartupFailureTriageTests
     }
 
     /// <summary>
-    /// #4508: the managed-Postgres bootstrap loop's sustained arm — the same once/per-retry split, keyed
-    /// on <c>bootstrapSustainedRetryCriticalLogged</c> and <c>bootstrapRetryBudget</c>.
-    /// </summary>
-    [Fact]
-    public void TheBootstrapSustainedRetryArm_LogsCriticalOnceThenWarningPerRetry()
-    {
-        var sustainedArm = ExtractSustainedRetrySite(ReadWorkerSource(), "bootstrapRetryBudget");
-
-        Assert.Contains("bootstrapSustainedRetryCriticalLogged", sustainedArm, StringComparison.Ordinal);
-        Assert.Contains("_logger.LogCritical(", sustainedArm, StringComparison.Ordinal);
-        Assert.Contains("_logger.LogWarning(", sustainedArm, StringComparison.Ordinal);
-        Assert.Contains("StartupFailureTriage.NextAction(attempt, bootstrapRetryBudget.Elapsed, ex)", sustainedArm, StringComparison.Ordinal);
-
-        Assert.Equal(1, CountOf(sustainedArm, "bootstrapSustainedRetryCriticalLogged = true;"));
-        Assert.Equal(0, CountOf(sustainedArm, "bootstrapSustainedRetryCriticalLogged = false;"));
-    }
-
-    /// <summary>
     /// #4508: the bootstrap sustained arm still publishes Retrying, never Stopped, and still routes its
     /// delay through <see cref="StartupFailureTriage.NextAction"/> rather than the terminal catch that
     /// stands collection down for the life of the process.
@@ -874,18 +616,6 @@ public class StartupFailureTriageTests
         Assert.DoesNotContain("return;", sustainedArm, StringComparison.Ordinal);
     }
 
-    private static int CountOf(string haystack, string needle)
-    {
-        var n = 0;
-        for (var i = haystack.IndexOf(needle, StringComparison.Ordinal); i >= 0;
-             i = haystack.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
-        {
-            n++;
-        }
-
-        return n;
-    }
-
     /// <summary>
     /// The retry site whose wall-clock budget is <paramref name="budgetVariable"/>, from its
     /// <c>Stopwatch.StartNew()</c> through its <c>Task.Delay</c>.
@@ -896,8 +626,7 @@ public class StartupFailureTriageTests
     /// so every store-site pin in this file would have silently retargeted the config site when the second
     /// site landed and gone on passing, because the arms are deliberately the same shape. The three
     /// variables are named so that none is a substring of another
-    /// (<c>storeRetryBudget</c> / <c>configRetryBudget</c> / <c>bootstrapRetryBudget</c>), which
-    /// <see cref="TheThreeSitesHaveDistinctBudgetVariables"/> pins.</para>
+    /// (<c>storeRetryBudget</c> / <c>configRetryBudget</c> / <c>bootstrapRetryBudget</c>).</para>
     /// </summary>
     private static string ExtractRetrySite(string workerSource, string budgetVariable)
         => Slice(

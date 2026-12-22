@@ -158,6 +158,10 @@ public static class PgPlanLogParser
         "Filter", "Index Cond", "Recheck Cond", "Join Filter", "Hash Cond", "Merge Cond",
         "TID Cond", "One-Time Filter", "Cache Key", "Function Call", "Output", "Group Key",
         "Sort Key", "Presorted Key", "Hash Key", "Conflict Filter", "Repeatable Seed", "Run Condition", "Order By", "Table Function Call",
+        "Group Keys", "Hash Keys",
+
+        /* #12641: a postgres_fdw query sent to the remote server, and a TimescaleDB filter: both deparse the statement's values. */
+        "Remote SQL", "Vectorized Filter",
     };
 
     /* INTERNAL rather than private, and that is the sharing mechanism (#3601): PgLogTextRedactor applies
@@ -192,9 +196,14 @@ public static class PgPlanLogParser
     /// <see cref="PrefixCarriesQueryIdAfterPid"/> says that escape renders there. A client-controlled field there
     /// (<c>%a</c>, <c>%u</c>, <c>%d</c>) attaches no query id, and a null prefix reads the token unconditionally.</para>
     /// </summary>
-    public static List<ParsedPlan> Extract(string? logBody, string? logLinePrefix = null)
+    public static List<ParsedPlan> Extract(string? logBody, string? logLinePrefix = null) =>
+        Extract(logBody, out _, logLinePrefix);
+
+    /// <summary><see cref="Extract(string?, string?)"/>, also counting the whole plans that could not be read.</summary>
+    public static List<ParsedPlan> Extract(string? logBody, out int unreadable, string? logLinePrefix = null)
     {
         var plans = new List<ParsedPlan>();
+        unreadable = 0;
 
         if (string.IsNullOrEmpty(logBody))
         {
@@ -205,7 +214,7 @@ public static class PgPlanLogParser
 
         try
         {
-            ExtractInto(plans, logBody, trustQueryId);
+            ExtractInto(plans, logBody, trustQueryId, ref unreadable);
         }
         catch (RegexMatchTimeoutException)
         {
@@ -314,7 +323,7 @@ public static class PgPlanLogParser
 
         try
         {
-            JsonNode.Parse(block);
+            JsonNode.Parse(block, documentOptions: s_planDocument);
             return false;
         }
         catch (JsonException)
@@ -323,7 +332,7 @@ public static class PgPlanLogParser
         }
     }
 
-    private static void ExtractInto(List<ParsedPlan> plans, string logBody, bool trustQueryId)
+    private static void ExtractInto(List<ParsedPlan> plans, string logBody, bool trustQueryId, ref int unreadable)
     {
         foreach (Match match in s_planBlock.Matches(logBody))
         {
@@ -338,7 +347,8 @@ public static class PgPlanLogParser
 
             var queryId = trustQueryId ? capturedQueryId : 0;
 
-            var parsed = FromBlock(queryId, durationMs, match.Groups[3].Value.Replace("\t", string.Empty));
+            var parsed = FromBlock(queryId, durationMs, match.Groups[3].Value.Replace("\t", string.Empty), out var broken);
+            unreadable += broken ? 1 : 0;
 
             if (parsed is not null)
             {
@@ -353,6 +363,24 @@ public static class PgPlanLogParser
     /// </summary>
     public static ParsedPlan? FromBlock(long queryId, double durationMs, string? planJson)
     {
+        return FromBlock(queryId, durationMs, planJson, out _);
+    }
+
+    /// <summary>
+    /// The JSON depth a plan is read to. Each plan level takes two (the node and its <c>Plans</c> array), so this is about 500
+    /// nodes deep, past any join PostgreSQL plans in practice. It is also the JSON writer's own default limit.
+    /// </summary>
+    public const int MaxJsonDepth = 1000;
+
+    private static readonly JsonDocumentOptions s_planDocument = new() { MaxDepth = MaxJsonDepth };
+
+    /// <summary><see cref="FromBlock(long, double, string?)"/>, also saying when a WHOLE plan could not be read.</summary>
+    /// <param name="unreadable">True when the block is complete (its outer brace is closed) and still is not readable JSON
+    /// within <see cref="MaxJsonDepth"/>. A block the tail read cut in half is not one: the next read holds it whole.</param>
+    public static ParsedPlan? FromBlock(long queryId, double durationMs, string? planJson, out bool unreadable)
+    {
+        unreadable = false;
+
         if (string.IsNullOrWhiteSpace(planJson))
         {
             return null;
@@ -362,10 +390,12 @@ public static class PgPlanLogParser
 
         try
         {
-            parsed = JsonNode.Parse(planJson);
+            parsed = JsonNode.Parse(planJson, documentOptions: s_planDocument);
         }
         catch (JsonException)
         {
+            /* explain's JSON is indented, so only the outer closing brace stands alone at a line's start. */
+            unreadable = planJson.AsSpan().TrimEnd().EndsWith("\n}", StringComparison.Ordinal);
             return null;
         }
 
@@ -415,27 +445,34 @@ public static class PgPlanLogParser
                     break;
 
                 case JsonArray array:
-                    foreach (var element in array)
-                    {
-                        if (element is JsonObject arrayChild)
-                        {
-                            Redact(arrayChild);
-                        }
-                    }
-
-                    /* Arrays of STRINGS carry values too — Output and the key lists are arrays. */
-                    for (var i = 0; i < array.Count; i++)
-                    {
-                        if (array[i] is JsonValue value && value.TryGetValue<string>(out var text))
-                        {
-                            array[i] = JsonValue.Create(Scrub(text, property.Key));
-                        }
-                    }
-
+                    RedactArray(array, property.Key);
                     break;
 
                 case JsonValue value when value.TryGetValue<string>(out var text):
                     node[property.Key] = JsonValue.Create(Scrub(text, property.Key));
+                    break;
+            }
+        }
+    }
+
+    private static void RedactArray(JsonArray array, string fieldName)
+    {
+        /* Arrays of STRINGS carry values too (Output and the key lists), and GROUPING SETS nests them: "Group Keys" is an
+           array of arrays (#12641). */
+        for (var i = 0; i < array.Count; i++)
+        {
+            switch (array[i])
+            {
+                case JsonObject child:
+                    Redact(child);
+                    break;
+
+                case JsonArray nested:
+                    RedactArray(nested, fieldName);
+                    break;
+
+                case JsonValue value when value.TryGetValue<string>(out var text):
+                    array[i] = JsonValue.Create(Scrub(text, fieldName));
                     break;
             }
         }

@@ -95,6 +95,25 @@ public static class AlertContextBuilders
         return context.Details.Count == 0 ? null : context;
     }
 
+    /// <summary>One mute-check event per blocked process the blocking alerts count (#12626), with the statements unjudged and whole.</summary>
+    public static IReadOnlyList<AlertMuteEvent> BlockingMuteEvents(
+        IReadOnlyList<BlockedProcessAlertRow>? events, IReadOnlyList<string> excludedDatabases) =>
+        events == null
+            ? Array.Empty<AlertMuteEvent>()
+            : BlockingWaitRows(events, excludedDatabases)
+                .Select(e => new AlertMuteEvent(e.DatabaseName, new[] { e.BlockedSqlText, e.BlockingSqlText }))
+                .ToList();
+
+    /// <summary>One mute-check event per deadlock the alert counts (#12626), its databases as the card writes them.</summary>
+    public static IReadOnlyList<AlertMuteEvent> DeadlockMuteEvents(
+        IReadOnlyList<DeadlockAlertRow>? deadlocks, IReadOnlyList<string> excludedDatabases) =>
+        deadlocks == null
+            ? Array.Empty<AlertMuteEvent>()
+            : ParseDeadlocks(FilterDeadlocks(deadlocks, excludedDatabases))
+                .Select(p => new AlertMuteEvent(
+                    p.Databases.Count > 0 ? string.Join(", ", p.Databases) : null, new[] { p.Row.VictimSqlText }))
+                .ToList();
+
     /// <summary>
     /// The deadlock-alert context from the store's deadlock rows. Deadlocks whose processes all ran in excluded databases are
     /// dropped (<see cref="IsDeadlockExcluded"/>). The first graph XML becomes the attachment. All deadlocks in the window feed
@@ -603,7 +622,7 @@ public static class AlertContextBuilders
     /// </summary>
     public static bool IsDeadlockExcluded(DeadlockAlertRow row, IReadOnlyList<string> excludedDatabases)
     {
-        return PerformanceMonitor.Common.DeadlockGraphDatabases.AllInExcluded(row.DeadlockGraphXml, excludedDatabases);
+        return row.IsInExcluded(excludedDatabases);
     }
     public static AlertContext? BuildPoisonWaitContext(List<PoisonWaitDelta> triggeredWaits)
     {
@@ -1179,6 +1198,38 @@ public static class AlertContextBuilders
         return sb.ToString();
     }
 
+    /// <summary>How many volumes or databases a Volume Free Space or Version Store (PVS) card lists.</summary>
+    public const int CapacityCardItems = 5;
+
+    private const string VolumeHeadingEnd = "% Free";
+    private const string PvsHeadingEnd = "% of database";
+
+    /// <summary>True when the card listed as many volumes or databases as it can, so more may have been breached. The
+    /// per-incident items a card also carries are not counted.</summary>
+    public static bool CapacityCardWasFull(IReadOnlyList<string> headings) =>
+        headings.Count(h => h.EndsWith(VolumeHeadingEnd, StringComparison.Ordinal) || h.EndsWith(PvsHeadingEnd, StringComparison.Ordinal))
+            >= CapacityCardItems;
+
+    /// <summary>The percent a capacity card's heading shows for <paramref name="name"/> (<c>"E:\: 6% Free"</c>,
+    /// <c>"sales: PVS 40% of database"</c>).</summary>
+    public static bool TryReadHeadingPercent(IReadOnlyList<string> headings, string name, out double percent)
+    {
+        percent = 0;
+        var lead = name + ": ";
+        foreach (var heading in headings)
+        {
+            if (!heading.StartsWith(lead, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var digits = new string(heading.Skip(lead.Length).SkipWhile(c => !char.IsDigit(c)).TakeWhile(char.IsDigit).ToArray());
+            return double.TryParse(digits, NumberStyles.Integer, CultureInfo.InvariantCulture, out percent);
+        }
+
+        return false;
+    }
+
     /* Returns the volumes whose free space is under the configured % or GB threshold (a 0 threshold
        disables that dimension), worst (lowest free %) first, so the alert names the tightest volume. */
     public static List<VolumeFreeSpaceInfo> GetBreachedVolumes(List<VolumeFreeSpaceInfo> volumes, double thresholdPercent, double thresholdGb)
@@ -1206,13 +1257,13 @@ public static class AlertContextBuilders
         if (volumes.Count == 0) return null;
 
         var context = new AlertContext();
-        var shown = volumes.GetRange(0, Math.Min(5, volumes.Count));
+        var shown = volumes.GetRange(0, Math.Min(CapacityCardItems, volumes.Count));
         foreach (var v in shown)
         {
             context.Details.Add(new AlertDetailItem
             {
                 OwnerDedupKey = VolumeFreeSpaceIncident(serverName, v)?.DedupKey, /* #10433 */
-                Heading = $"{v.MountPoint}: {v.FreePercent:F0}% Free",
+                Heading = $"{v.MountPoint}: {v.FreePercent:F0}{VolumeHeadingEnd}",
                 Fields = new()
                 {
                     ("Free Space", $"{v.FreeGb:F1} GB"),
@@ -1266,7 +1317,7 @@ public static class AlertContextBuilders
         if (databases.Count == 0) return null;
 
         var context = new AlertContext();
-        var shown = databases.GetRange(0, Math.Min(5, databases.Count));
+        var shown = databases.GetRange(0, Math.Min(CapacityCardItems, databases.Count));
         foreach (var d in shown)
         {
             var fields = new List<(string, string)>
@@ -1289,7 +1340,7 @@ public static class AlertContextBuilders
             context.Details.Add(new AlertDetailItem
             {
                 OwnerDedupKey = PvsPressureIncident(serverName, d)?.DedupKey, /* #10433 */
-                Heading = $"{d.DatabaseName}: PVS {d.PvsPercent:F0}% of database",
+                Heading = $"{d.DatabaseName}: PVS {d.PvsPercent:F0}{PvsHeadingEnd}",
                 Fields = fields
             });
         }

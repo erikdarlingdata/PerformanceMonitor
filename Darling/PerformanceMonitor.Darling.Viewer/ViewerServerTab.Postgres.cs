@@ -1577,7 +1577,7 @@ public partial class ViewerServerTab
     /// unmet, built from the facet rows. The long explanation that used to be the whole note is kept as the hover text.
     /// </summary>
     /// <param name="facets">Every facet row, with whether it is met.</param>
-    /// <param name="engineLimited">#8912: the facets that are an Aurora engine limit (unmet, and no setting meets them, which holds before PostgreSQL 14). They are counted out of
+    /// <param name="engineLimited">#8912: the facets that are an engine limit, unmet with no setting that meets them: plan_attribution on Aurora before PostgreSQL 14, log_capture on Azure. They are counted out of
     /// the unmet list and named on their own, because the operator has nothing left to change for them.</param>
     internal static PanelNoteText PlanCaptureReadinessNote(IReadOnlyList<(string Facet, bool IsSatisfied)> facets, IReadOnlySet<string>? engineLimited = null)
     {
@@ -1590,7 +1590,9 @@ public partial class ViewerServerTab
         }
 
         var unmet = facets.Where(f => !f.IsSatisfied && engineLimited?.Contains(f.Facet) != true).Select(f => PlanCaptureFacetLabel(f.Facet)).ToList();
-        var limitText = engineLimited is { Count: > 0 }
+        var limitText = engineLimited?.Contains("log_capture") == true
+            ? "Azure Database for PostgreSQL keeps the server log out of reach of SQL, and no setting or grant changes that."
+            : engineLimited is { Count: > 0 }
             ? "Query ids in the log are an Aurora engine limit before PostgreSQL 14, not a setting you can change. Its parameter group does not let log_line_prefix carry %Q, "
               + "and its csvlog has no query id, so no plan can be joined to a statement. PostgreSQL 14 or later can use csvlog."
             : null;

@@ -173,8 +173,7 @@ WHERE w.wait_time > 0";
 
     /// <summary>
     /// The delta groups this collector subtracts under, spelled once for the epoch forget. The two
-    /// <c>CalculateDeltaWithInterval</c> calls keep their literals because <c>DeltaFamilySeedingCensusTests</c> reads the groups
-    /// off those call sites, and <c>ServerEpochTests.PgWaitStats_ForgetsItsOwnGroupsBeforeItsFirstSubtraction</c> asserts the
+    /// <c>CalculateDeltaWithInterval</c> calls spell them as literals, and <c>ServerEpochTests.PgWaitStats_ForgetsItsOwnGroupsBeforeItsFirstSubtraction</c> asserts the
     /// forgotten groups equal the subtracted ones.
     /// </summary>
     internal static readonly string[] DeltaGroups = { "pg_wait_stats_waits", "pg_wait_stats_time" };

@@ -262,6 +262,14 @@ public sealed class WebRefreshInPlaceTests
     }
 
     [Fact]
+    public void ServerPage_AnotherServerOpenedBeforeTheFirstOnesCard_NeverDrawsTheFirstOnesPanels()
+    {
+        if (!TryRun("secondServerBeforeFirstCard", out var r)) return;
+        Assert.Contains(r.GetProperty("sentBefore").EnumerateArray(), u => u.GetString()!.Contains("server=SRV2", System.StringComparison.Ordinal));
+        Assert.DoesNotContain(r.GetProperty("sentAfter").EnumerateArray(), u => u.GetString()!.Contains("server=SRV1", System.StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ServerPage_BeforeTheCardArrives_HoldsTheTabBarSlotAndTheNoteOfATabThatAlwaysHasOne()
     {
         // #11930: the tab bar appeared 0.7 s after the panels and pushed the grid down.

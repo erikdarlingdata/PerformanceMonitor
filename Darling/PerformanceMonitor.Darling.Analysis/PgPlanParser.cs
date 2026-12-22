@@ -24,7 +24,7 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// </summary>
 internal static class PgPlanParser
 {
-    internal const int MaxJsonDepth = 256;
+    internal const int MaxJsonDepth = PerformanceMonitor.Collectors.PgPlanLogParser.MaxJsonDepth;
 
     public static PgPlan? Parse(string? planJson)
     {

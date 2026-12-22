@@ -159,7 +159,8 @@ keycols AS (
         ia.attnum                                     AS key_pos,
         COALESCE(pa.atttypid, ia.atttypid)            AS typid,
         COALESCE(sp.avg_width, se.avg_width)          AS avg_width,
-        COALESCE(sp.null_frac, se.null_frac)          AS null_frac
+        COALESCE(sp.null_frac, se.null_frac)          AS null_frac,
+        ia.attalign                                   AS type_align
     FROM idx AS i
     JOIN pg_catalog.pg_attribute AS ia
       ON  ia.attrelid = i.index_oid
@@ -196,13 +197,21 @@ agg AS (
         COUNT(k.avg_width)                                        AS widths_known,
         BOOL_OR(k.typid = 'pg_catalog.name'::regtype)             AS has_name_typed,
         BOOL_OR(COALESCE(k.null_frac, 0) > 0)                     AS any_nullable,
-        SUM((1 - COALESCE(k.null_frac, 0))
-            * CASE WHEN COALESCE(k.avg_width, 0) = 0 THEN 0
-                   ELSE p.maxalign
-                        * CEIL(COALESCE(k.avg_width, 0)::numeric / p.maxalign) END) AS aligned_data_bytes
+        SUM(w.aligned_width)                                      AS row_data_bytes,
+        MIN(w.align_bytes)                                        AS min_align,
+        MAX(w.align_bytes)                                        AS max_align,
+        ARRAY_AGG(w.align_bytes ORDER BY k.key_pos)               AS aligns,
+        ARRAY_AGG(COALESCE(k.avg_width, 0)::numeric ORDER BY k.key_pos) AS widths,
+        SUM((1 - COALESCE(k.null_frac, 0)) * w.aligned_width)     AS aligned_data_bytes
     FROM idx AS i
     CROSS JOIN params AS p
     LEFT JOIN keycols AS k ON k.index_oid = i.index_oid
+    " + /* A column aligns to its own type's alignment. Only the whole tuple is padded to maxalign. */ $@"
+    CROSS JOIN LATERAL
+    (
+        SELECT a.bytes AS align_bytes, CEIL(COALESCE(k.avg_width, 0)::numeric / a.bytes) * a.bytes AS aligned_width
+        FROM (SELECT CASE k.type_align WHEN 'c' THEN 1 WHEN 's' THEN 2 WHEN 'i' THEN 4 ELSE p.maxalign END AS bytes) AS a
+    ) AS w
     GROUP BY i.index_oid, i.schema_name, i.table_name, i.index_name,
              i.index_pages, i.index_bytes, i.table_rows, i.is_partial, i.fillfactor,
              p.bs, p.maxalign
@@ -213,9 +222,25 @@ calc AS (
         (a.maxalign * CEIL((8 + CASE WHEN a.any_nullable
                                      THEN CEIL(a.key_count / 8.0)
                                      ELSE 0 END)::numeric / a.maxalign)
-         + a.aligned_data_bytes)::numeric              AS est_tuple_bytes,
+         + CASE WHEN COALESCE(a.row_data_bytes, 0) = 0 THEN 0
+                ELSE a.maxalign * CEIL(COALESCE(o.data_end, a.row_data_bytes) / a.maxalign) * a.aligned_data_bytes / a.row_data_bytes
+           END)::numeric                               AS est_tuple_bytes,
         ((a.bs - 24 - 16) * a.fillfactor / 100.0)::numeric AS usable_page_bytes
     FROM agg AS a
+    " + /* Columns of different alignments: the padding before each one depends on where the one before it ended, so
+           (int, bigint, int) holds 20 bytes and not 16. Columns of one alignment need no walk. */ $@"
+    CROSS JOIN LATERAL
+    (
+        WITH RECURSIVE walk AS (
+            SELECT 1 AS pos, a.widths[1] AS end_at
+            WHERE a.min_align <> a.max_align
+            UNION ALL
+            SELECT s.pos + 1, CEIL(s.end_at / a.aligns[s.pos + 1]) * a.aligns[s.pos + 1] + a.widths[s.pos + 1]
+            FROM walk AS s
+            WHERE s.pos < a.key_count
+        )
+        SELECT MAX(end_at) AS data_end FROM walk
+    ) AS o
 ),
 final AS (
     SELECT

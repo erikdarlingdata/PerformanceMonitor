@@ -64,10 +64,12 @@ public sealed class PgReplicationSlotsCollector : PostgresCollectorDefinitionBas
        (safe_wal_size) is NULL whenever max_slot_wal_keep_size is -1, which is the DEFAULT. Relying on it
        would mean reporting nothing on a stock server, precisely where the risk is unbounded.
 
-       The LSN reference must switch on recovery state: pg_current_wal_lsn() ERRORS on a standby, so a
-       reader target would fail the whole collection. pg_last_wal_receive_lsn() is the standby's
-       equivalent. Aurora readers are legitimate targets here, so this is not hypothetical. */
-    internal static string BuildQueryText(int postgresMajorVersion)
+       The LSN reference switches on recovery state (PgWalPosition). Aurora readers are legitimate targets and keep
+       the receive position.
+
+       A slot with no restart_lsn holds no WAL back, so it reads 0. -1 is left for an Aurora reader with no
+       receive position, where nothing was measured (#12594). */
+    internal static string BuildQueryText(int postgresMajorVersion, bool isAurora = false)
     {
         /* #6206: two_phase arrived in PostgreSQL 14, and wal_status / safe_wal_size in 13 (with
            max_slot_wal_keep_size). Below those majors each is a typed NULL, like the 16 and 17 columns below, so the
@@ -91,6 +93,8 @@ public sealed class PgReplicationSlotsCollector : PostgresCollectorDefinitionBas
             ? "(s.inactive_since AT TIME ZONE 'UTC')"
             : "NULL::timestamp";
         var invalidationReason = postgresMajorVersion >= 17 ? "s.invalidation_reason" : "NULL::text";
+        var position = PgWalPosition.Sql(isAurora,
+            "CASE WHEN pg_is_in_recovery() THEN pg_last_wal_receive_lsn() ELSE pg_current_wal_lsn() END");
 
         return $@"
 SELECT
@@ -104,11 +108,11 @@ SELECT
     {twoPhase}                                                   AS two_phase,
     {walStatus}                                                  AS wal_status,
     coalesce({safeWalSize}, -1)::bigint                          AS safe_wal_size_bytes,
-    coalesce(
-        (CASE
-             WHEN pg_is_in_recovery() THEN pg_last_wal_receive_lsn()
-             ELSE pg_current_wal_lsn()
-         END - s.restart_lsn)::bigint, -1)                       AS retained_wal_bytes,
+    CASE
+        WHEN s.restart_lsn IS NULL THEN 0::bigint
+        ELSE coalesce(
+            ({position} - s.restart_lsn)::bigint, -1)
+    END                                                          AS retained_wal_bytes,
     coalesce(age(s.xmin)::bigint, -1)                            AS xmin_age,
     coalesce(age(s.catalog_xmin)::bigint, -1)                    AS catalog_xmin_age,
     {inactiveSince}                                              AS inactive_since,
@@ -134,7 +138,7 @@ ORDER BY s.slot_name";
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
     public override CollectorQuery BuildQuery(CollectorContext context)
-        => new(BuildQueryText(context.Target.PostgresMajorVersion));
+        => new(BuildQueryText(context.Target.PostgresMajorVersion, context.Target.IsAurora));
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {

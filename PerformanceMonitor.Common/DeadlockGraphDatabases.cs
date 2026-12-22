@@ -33,20 +33,25 @@ public static class DeadlockGraphDatabases
     public static bool AllInExcluded(string? graphXml, IReadOnlyList<string> excludedDatabases) =>
         AllMatch(graphXml, db => DatabaseNamePattern.MatchesAny(excludedDatabases, db));
 
-    private static bool AllMatch(string? graphXml, Func<string, bool> isIn)
+    /// <summary>The <c>currentdbname</c> of every process in the graph that has one. Empty for a graph that does not parse.</summary>
+    public static IReadOnlyList<string> Names(string? graphXml)
     {
-        if (string.IsNullOrEmpty(graphXml)) return false;
+        if (string.IsNullOrEmpty(graphXml)) return Array.Empty<string>();
         try
         {
             var doc = System.Xml.Linq.XElement.Parse(graphXml);
-            var dbNames = doc.Descendants("process")
+            return doc.Descendants("process")
                 .Select(p => p.Attribute("currentdbname")?.Value)
                 .Where(n => !string.IsNullOrEmpty(n))
                 .Cast<string>()
                 .ToList();
-            if (dbNames.Count == 0) return false;
-            return dbNames.All(isIn);
         }
-        catch { return false; }
+        catch { return Array.Empty<string>(); }
+    }
+
+    private static bool AllMatch(string? graphXml, Func<string, bool> isIn)
+    {
+        var dbNames = Names(graphXml);
+        return dbNames.Count > 0 && dbNames.All(isIn);
     }
 }

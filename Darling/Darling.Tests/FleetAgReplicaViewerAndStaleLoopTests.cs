@@ -153,7 +153,7 @@ public sealed class FleetAgReplicaViewerParityLiveTests
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
             foreach (var (id, name) in new[] { (down, "parity-ag-down"), (healthy, "parity-ag-healthy"), (stale, "parity-ag-stale"), (noAg, "parity-ag-none") })
             {
-                var card = await viewer.GetServerSummaryAsync(id, name, cancellationToken: ct);
+                var card = await viewer.GetServerSummaryAsync(id, name, null, ct);
                 card.ApplyFreshness(now);
                 var serviceCard = service.Cards.Single(c => c.ServerId == id);
 
@@ -161,7 +161,7 @@ public sealed class FleetAgReplicaViewerParityLiveTests
                 Assert.Equal(serviceCard.AgReplicaProblems?.Reason ?? "", card.AgReplicaReason);
             }
 
-            var downCard = await viewer.GetServerSummaryAsync(down, "parity-ag-down", cancellationToken: ct);
+            var downCard = await viewer.GetServerSummaryAsync(down, "parity-ag-down", null, ct);
             downCard.ApplyFreshness(now);
             Assert.Equal(FleetHealthBand.Warning, FleetRollup.ClassifyBand(downCard));
             FleetAgReplicaBandTests.AssertNames(FleetRollup.BuildReason(downCard), "AG1", "DR", "DISCONNECTED");

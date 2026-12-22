@@ -124,7 +124,9 @@ public sealed partial class AlertEngine
                         ServerId = serverId,
                         MetricName = "Long-Running Query",
                         DatabaseName = worst.DatabaseName,
-                        QueryText = worst.QueryText
+                        QueryText = worst.QueryText,
+                        WaitType = worst.WaitType,
+                        Events = longRunning.ConvertAll(q => new AlertMuteEvent(q.DatabaseName, new[] { q.QueryText }, q.WaitType))
                     };
                     var mute = JudgeMute(muteCtx);                          /* :365 */
                     _lastLongRunningQueryAlert[key] = now;                          /* :366 */
@@ -700,27 +702,44 @@ public sealed partial class AlertEngine
             if (breached.Count > 0)
             {
                 var worst = breached[0];                                            /* :489 */
-                /* #7068: the first sweep of this process that finds the condition. An incident the history shows open for this
-                   very volume is a standing one: seed the level, the cooldown stamp and the tier it was told at, so it is
-                   not announced again. A different volume, a cleared incident (a resolution row, or this process having
-                   already seen the volumes clear) and a failed read all leave the state empty, and the fire follows. */
+                /* #7068: the first sweep of this process that finds the condition. An open fire row in the history means the
+                   volumes it lists were already told about: seed their levels and the tier, so they are not announced again.
+                   The cooldown stamp is seeded only when no breached volume is new to that row, so a new one is not held
+                   back. A cleared incident and a failed read leave the state empty, and the fire follows. */
                 if (!_activeLowDiskAlert.ContainsKey(key))
                 {
                     var standing = await ReadStandingFireAsync(key, VolumeFreeSpaceWatermarkMetric, EscalationSeed.VolumeFreeSpaceResolvedTitle, ct);
                     readClock.Restart();
-                    if (standing is not null && FireNamesIncident(standing, AlertContextBuilders.VolumeFreeSpaceIncidents(fingerprintServer, new[] { worst })))
+                    if (standing is not null)
                     {
-                        _lastAlertedLowDiskPercent[key] = standing.CurrentValue;
-                        _lastLowDiskAlert[key] = standing.FireAtUtc;
-                        /* Volume Free Space persists a tier only for a Critical fire, so a row with none was a Warning. */
-                        _lowDiskEscalation.Restore(key, AlertContextSerializer.TryReadSeverity(standing.ContextJson) ?? AlertSeverityLevel.Warning);
+                        var told = ToldLevels(standing, breached, v => v.MountPoint, v => v.FreePercent,
+                            v => AlertContextBuilders.VolumeFreeSpaceIncidents(fingerprintServer, new[] { v }), StringComparer.OrdinalIgnoreCase);
+                        if (told.Count > 0)
+                        {
+                            _lastAlertedLowDiskPercent[key] = told;
+                            if (told.Count == breached.Count)
+                            {
+                                _lastLowDiskAlert[key] = standing.FireAtUtc;
+                            }
+
+                            /* Volume Free Space persists a tier only for a Critical fire, so a row with none was a Warning. */
+                            _lowDiskEscalation.Restore(key, AlertContextSerializer.TryReadSeverity(standing.ContextJson) ?? AlertSeverityLevel.Warning);
+                        }
                     }
                 }
 
                 _activeLowDiskAlert[key] = true;                                    /* :490 */
-                double? lastLowDiskPercent =
-                    _lastAlertedLowDiskPercent.TryGetValue(key, out var lowDiskPct) ? lowDiskPct : (double?)null; /* :491-492 */
-                /* :493-497 — #754 follow-up: notify only on a fresh or worsening breach. */
+                /* The level each volume was last alerted at. A volume that is no longer breached loses its level, so it can
+                   page again. */
+                var lastLevels = _lastAlertedLowDiskPercent.TryGetValue(key, out var heldVolumes)
+                    ? new Dictionary<string, double>(
+                        heldVolumes.Where(h => breached.Any(v => string.Equals(v.MountPoint, h.Key, StringComparison.OrdinalIgnoreCase))),
+                        StringComparer.OrdinalIgnoreCase)
+                    : new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                _lastAlertedLowDiskPercent[key] = lastLevels;
+                var newOrWorse = breached
+                    .Where(v => LowDiskAlertGate.ShouldAlert(v.FreePercent, lastLevels.TryGetValue(v.MountPoint, out var told) ? told : null))
+                    .ToList();
                 /* #5715: the tier is decided BEFORE the gate (the worst volume's, the same call that grades the fire below)
                    and is the fire's tier. A Warning incident now critically low is an escalation, and reaching Critical is
                    new information even when the free space did not drop by the worsening step, so an escalation passes the
@@ -734,16 +753,18 @@ public sealed partial class AlertEngine
 
                 if (!suppressed
                     && EscalationOpensGate("Volume Free Space", key, escalation, _lastLowDiskAlert, now, alertCooldown)
-                    && (escalation || LowDiskAlertGate.ShouldAlert(worst.FreePercent, lastLowDiskPercent)))
+                    && (escalation || newOrWorse.Count > 0))
                 {
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = "Volume Free Space" }; /* :499 */
                     var mute = JudgeMute(muteCtx);                          /* :500 */
                     _lastLowDiskAlert[key] = now;                                   /* :501 */
-                    _lastAlertedLowDiskPercent[key] = worst.FreePercent;            /* :502 */
+                    _lastAlertedLowDiskPercent[key] = breached.ToDictionary(        /* :502 */
+                        v => v.MountPoint, v => v.FreePercent, StringComparer.OrdinalIgnoreCase);
                     var priorTier = _lowDiskEscalation.Highest(key);
                     _lowDiskEscalation.Record(key, lowDiskTier);
 
-                    var lowDiskContext = AlertContextBuilders.BuildVolumeFreeSpaceContext(fingerprintServer, breached, lowDiskOccurrences.Decorate); /* :515 */
+                    var lowDiskContext = AlertContextBuilders.BuildVolumeFreeSpaceContext(
+                        fingerprintServer, ListFirst(breached, newOrWorse), lowDiskOccurrences.Decorate); /* :515 */
                     /* :516-522 — #1136: grade WARNING normally, CRITICAL when critically low. */
                     if (lowDiskContext is not null)
                     {
@@ -774,7 +795,7 @@ public sealed partial class AlertEngine
                        is still a fresh or worsening breach against it. */
                     if (EveryChannelFailed(delivery))
                     {
-                        RestoreAlertedLevel(_lastAlertedLowDiskPercent, key, lastLowDiskPercent);
+                        _lastAlertedLowDiskPercent[key] = lastLevels;
                         _lowDiskEscalation.Restore(key, priorTier);
                     }
                     readClock.Restart();
@@ -816,6 +837,48 @@ public sealed partial class AlertEngine
         return conditionPresent;
     }
 
+    /// <summary>The card lists a capped number of items. Past the cap, the ones that made this alert fire are listed first.</summary>
+    private static List<T> ListFirst<T>(List<T> breached, List<T> newOrWorse) =>
+        breached.Count <= AlertContextBuilders.CapacityCardItems
+            ? breached
+            : newOrWorse.Concat(breached.Except(newOrWorse)).ToList();
+
+    /// <summary>
+    /// The level each breached item was told at by an open fire row, from the percent in its card heading. An item the row
+    /// does not name is new, unless the card was full: then it may have been past the cap, and counts as told at its
+    /// current level. The heading is rounded to a whole percent, so a level within that rounding is the current one.
+    /// </summary>
+    private static Dictionary<string, double> ToldLevels<T>(
+        AlertHistoryFire fire, List<T> breached, Func<T, string> name, Func<T, double> percent,
+        Func<T, IReadOnlyList<AlertIncident>> incidents, StringComparer comparer)
+    {
+        var headings = AlertContextSerializer.ReadDetailHeadings(fire.ContextJson);
+        var levels = new Dictionary<string, double>(comparer);
+        foreach (var item in breached)
+        {
+            if (!FireNamesIncident(fire, incidents(item)))
+            {
+                continue;
+            }
+
+            var current = percent(item);
+            levels[name(item)] = AlertContextBuilders.TryReadHeadingPercent(headings, name(item), out var shown)
+                && Math.Abs(shown - current) > 0.5
+                    ? shown
+                    : current;
+        }
+
+        if (levels.Count > 0 && AlertContextBuilders.CapacityCardWasFull(headings))
+        {
+            foreach (var item in breached)
+            {
+                levels.TryAdd(name(item), percent(item));
+            }
+        }
+
+        return levels;
+    }
+
     /* ---------------- persistent version store (#1984) ---------------- */
 
     /// <summary>
@@ -853,32 +916,48 @@ public sealed partial class AlertEngine
             if (breached.Count > 0)
             {
                 var worst = breached[0];
-                /* #7068: as the low-disk twin: the first sweep of this process that finds the condition seeds the level and the
-                   cooldown stamp from an open fire row that names this database. */
+                /* #7068: as the low-disk twin: the first sweep of this process that finds the condition seeds the levels of
+                   the databases an open fire row lists, and the cooldown stamp when none is new to it. */
                 if (!_activePvsAlert.ContainsKey(key))
                 {
                     var standing = await ReadStandingFireAsync(key, "Version Store (PVS)", EscalationSeed.PvsResolvedTitle, ct);
                     readClock.Restart();
-                    if (standing is not null && FireNamesIncident(standing, AlertContextBuilders.PvsPressureIncidents(fingerprintServer, new[] { worst })))
+                    if (standing is not null)
                     {
-                        _lastAlertedPvsPercent[key] = standing.CurrentValue;
-                        _lastPvsAlert[key] = standing.FireAtUtc;
+                        var told = ToldLevels(standing, breached, d => d.DatabaseName, d => d.PvsPercent,
+                            d => AlertContextBuilders.PvsPressureIncidents(fingerprintServer, new[] { d }), StringComparer.Ordinal);
+                        if (told.Count > 0)
+                        {
+                            _lastAlertedPvsPercent[key] = told;
+                            if (told.Count == breached.Count)
+                            {
+                                _lastPvsAlert[key] = standing.FireAtUtc;
+                            }
+                        }
                     }
                 }
 
                 _activePvsAlert[key] = true;
-                double? lastPvsPercent =
-                    _lastAlertedPvsPercent.TryGetValue(key, out var pvsPct) ? pvsPct : (double?)null;
+                var lastLevels = _lastAlertedPvsPercent.TryGetValue(key, out var heldDatabases)
+                    ? new Dictionary<string, double>(
+                        heldDatabases.Where(h => breached.Any(d => string.Equals(d.DatabaseName, h.Key, StringComparison.Ordinal))),
+                        StringComparer.Ordinal)
+                    : new Dictionary<string, double>(StringComparer.Ordinal);
+                _lastAlertedPvsPercent[key] = lastLevels;
+                var newOrWorse = breached
+                    .Where(d => PvsAlertGate.ShouldAlert(d.PvsPercent, lastLevels.TryGetValue(d.DatabaseName, out var told) ? told : null))
+                    .ToList();
                 if (!suppressed
-                    && PvsAlertGate.ShouldAlert(worst.PvsPercent, lastPvsPercent)
+                    && newOrWorse.Count > 0
                     && CooldownElapsed(_lastPvsAlert, key, now, alertCooldown))
                 {
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = "Version Store (PVS)" };
+                    muteCtx.Events = breached.ConvertAll(d => new AlertMuteEvent(d.DatabaseName)); /* #12626 */
                     var mute = JudgeMute(muteCtx);
                     _lastPvsAlert[key] = now;
-                    _lastAlertedPvsPercent[key] = worst.PvsPercent;
+                    _lastAlertedPvsPercent[key] = breached.ToDictionary(d => d.DatabaseName, d => d.PvsPercent, StringComparer.Ordinal);
 
-                    var pvsContext = AlertContextBuilders.BuildPvsPressureContext(fingerprintServer, breached, pvsOccurrences.Decorate);
+                    var pvsContext = AlertContextBuilders.BuildPvsPressureContext(fingerprintServer, ListFirst(breached, newOrWorse), pvsOccurrences.Decorate);
                     pvsContext = AlertSampleAge.Stamp(pvsContext, "PVS", AlertSampleAge.Newest(breached.Select(v => v.NewestSampleUtc)), now);
                     var detailText = AlertContextBuilders.ContextToDetailText(pvsContext);
 
@@ -900,7 +979,7 @@ public sealed partial class AlertEngine
                        operator was last told, so the retry is still a fresh or worsening breach. */
                     if (EveryChannelFailed(delivery))
                     {
-                        RestoreAlertedLevel(_lastAlertedPvsPercent, key, lastPvsPercent);
+                        _lastAlertedPvsPercent[key] = lastLevels;
                     }
                     readClock.Restart();
                 }
@@ -1042,6 +1121,7 @@ public sealed partial class AlertEngine
                 if (!suppressed && anyNewObservation && CooldownElapsed(_lastFileGrowthAlert, key, now, alertCooldown))
                 {
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = "Database File Growth" };
+                    muteCtx.Events = breached.ConvertAll(f => new AlertMuteEvent(f.DatabaseName)); /* #12626 */
                     var mute = JudgeMute(muteCtx);
                     _lastFileGrowthAlert[key] = now;
 

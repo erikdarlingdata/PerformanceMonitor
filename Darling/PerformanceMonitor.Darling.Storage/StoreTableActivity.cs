@@ -29,9 +29,12 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para><c>collect.store_table_activity_baseline</c> holds the last capture's counters per relation (keyed by oid) and the statistics reset
 /// time it was read at, so a service restart costs nothing. It holds only relations with a non-zero counter, and a missing one has a baseline
 /// of zero, so a chunk created in the hour counts its whole life. The first capture writes no activity rows, since its counters began at the last
-/// statistics reset. A different reset time (<c>pg_stat_reset()</c>, or the discard of statistics after a crash) means every counter is counted
-/// from zero, even one that has climbed back above its old baseline. A counter below its baseline with the same reset time means one table was
-/// reset alone, and its new value is the difference. The checkpointer rows store NULL there because they keep raw counters. Each row carries
+/// statistics reset. Most relations fallen below their baselines means every counter is counted from zero, even one that has climbed back above
+/// its old baseline. A crash on PostgreSQL 15+ discards the statistics and can leave the reset time NULL before and after, so this does not
+/// need a different reset time (#12690). With the same reset time the index counters are left out of that test, since DROP INDEX lowers them.
+/// Otherwise a counter below its baseline means its table was reset, and its new value is the difference. A reset of one table
+/// (<c>pg_stat_reset_single_table_counters()</c>) moves the reset time too, so the time alone does not say every table was reset (#12644).
+/// The checkpointer rows store NULL there because they keep raw counters. Each row carries
 /// <c>interval_seconds</c>, so a skipped tick shows as a longer interval and not a busy hour.</para>
 ///
 /// <para>Roll-up: a plain chunk or a native partition leaf goes to its inheritance parent. A compressed chunk is in no inheritance chain from
@@ -127,16 +130,16 @@ CREATE TABLE IF NOT EXISTS collect.store_table_activity_baseline
         + " FROM pg_stat_user_tables s JOIN pg_statio_user_tables io ON io.relid = s.relid";
 
     /// <summary>The database's statistics reset time (naive UTC), read in the same snapshot as the counters. NULL when the database's statistics were never
-    /// reset. <c>pg_stat_reset()</c> moves it, and so does the discard of every statistic after a crash. A clean restart keeps both the counters and this
+    /// reset. <c>pg_stat_reset()</c> moves it, and so does a reset of one table's counters. A clean restart keeps both the counters and this
     /// value, which is why the postmaster start time is not the identity: it would call every clean restart a reset and report the table's whole life as one hour.</summary>
     private const string StatsResetSql = "(SELECT d.stats_reset AT TIME ZONE 'UTC' FROM pg_stat_database d WHERE d.datname = current_database())";
 
     private static string Sum(string alias) => string.Join(" + ", Counters.Select(c => alias + "." + c.Column));
 
     /// <summary>
-    /// One relation's difference per counter. A different statistics reset time counts every counter from zero, since a busy table's counter can climb
-    /// back above its old baseline before the next capture. Otherwise a counter at or above its baseline is the difference, and one below it means
-    /// that table alone was reset, so its whole value is the difference. No baseline row is a baseline of zero.
+    /// One relation's difference per counter. A reset of the whole database (<c>reset.seen</c>) counts every counter from zero, since a busy table's
+    /// counter can climb back above its old baseline before the next capture. Otherwise a counter at or above its baseline is the difference, and one
+    /// below it means its table was reset, so its whole value is the difference. No baseline row is a baseline of zero.
     /// </summary>
     private static readonly string DeltaColumnsSql = string.Join(", ", Counters.Select(c =>
         "CASE WHEN rs.seen THEN c." + c.Column + " WHEN c." + c.Column + " >= coalesce(p." + c.Column + ", 0) THEN c." + c.Column + " - coalesce(p." + c.Column + ", 0) ELSE c." + c.Column + " END AS " + c.Column));
@@ -144,6 +147,13 @@ CREATE TABLE IF NOT EXISTS collect.store_table_activity_baseline
     private static readonly string RolledColumnsSql = string.Join(", ", Counters.Select(c => "sum(m." + c.Column + ")::bigint AS " + c.Column));
 
     private static readonly string FinalColumnsSql = string.Join(", ", Counters.Select(c => "r." + c.Column));
+
+    /// <summary>Whether any counter of relation <c>c</c> is below its baseline <c>b</c>.</summary>
+    private static readonly string FellSql = string.Join(" OR ", Counters.Select(c => "c." + c.Column + " < b." + c.Column));
+
+    /// <summary><see cref="FellSql"/> without the index counters, which are sums over the table's indexes and so fall when an index is dropped.</summary>
+    private static readonly string TableFellSql = string.Join(" OR ", Counters.Where(c => !c.Column.StartsWith("idx_", StringComparison.Ordinal))
+        .Select(c => "c." + c.Column + " < b." + c.Column));
 
     /// <summary>
     /// The activity rows for the hour. $1 is the capture's metric_time (naive UTC). With no baseline nothing is written. The TimescaleDB form
@@ -175,7 +185,13 @@ INSERT INTO collect.store_table_activity
 WITH cur AS MATERIALIZED (" + CurrentCountersSql + @"),
 base AS MATERIALIZED (SELECT * FROM collect.store_table_activity_baseline),
 ident AS (SELECT " + StatsResetSql + @" AS stats_reset),
-reset AS (SELECT coalesce(bool_or(b.stats_reset IS DISTINCT FROM i.stats_reset), false) AS seen FROM base b CROSS JOIN ident i),
+reset AS (
+    SELECT coalesce(count(*) FILTER (WHERE " + TableFellSql + @") * 2 > count(*)
+        OR (bool_or(b.stats_reset IS DISTINCT FROM i.stats_reset) AND count(*) FILTER (WHERE " + FellSql + @") * 2 > count(*)), false) AS seen
+    FROM base b
+    JOIN cur c ON c.rel_oid = b.rel_oid
+    CROSS JOIN ident i
+),
 span AS (SELECT greatest(extract(epoch FROM ($1::timestamp - max(captured_at))), 0)::integer AS seconds FROM base),
 delta AS (
     SELECT c.rel_oid, " + DeltaColumnsSql + @"

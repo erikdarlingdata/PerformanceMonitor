@@ -146,18 +146,18 @@ public sealed class PgPlanCaptureReadinessStructuredLogLiveTests
         Assert.True(good["log_line_prefix_readable"].Satisfied, destination);
     }
 
-    /* On 13 the csv route has no query_id column, and a good prefix on stderr does nothing while csvlog stays listed, so
-       the remedy is to take csvlog out (or upgrade), never "add stderr". */
+    /* On 13 the csv route has no query_id column and %Q does not exist, so the only remedy is an upgrade. */
     [Theory]
     [InlineData("csvlog")]
     [InlineData("stderr,csvlog")]
+    [InlineData("stderr")]
     public async Task ACsvlogTargetOnPostgres13HasNoQueryIdColumnAndStaysUnmet(string destination)
     {
         var facets = await RunAsync(destination, GoodPrefix, "130012");
 
         Assert.False(facets["plan_attribution"].Satisfied, destination);
         Assert.Contains("older than 14", facets["plan_attribution"].Detail, StringComparison.Ordinal);
-        Assert.Contains("Take csvlog out of log_destination", facets["plan_attribution"].Detail, StringComparison.Ordinal);
+        Assert.Contains("an upgrade to PostgreSQL 14", facets["plan_attribution"].Detail, StringComparison.Ordinal);
         Assert.DoesNotContain("add stderr", facets["plan_attribution"].Detail, StringComparison.OrdinalIgnoreCase);
         Assert.True(facets["log_line_prefix_readable"].Satisfied, destination);
     }

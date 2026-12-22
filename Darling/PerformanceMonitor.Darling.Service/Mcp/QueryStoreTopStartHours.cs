@@ -314,7 +314,7 @@ internal static class QueryStoreTopStartHours
     internal static string ClockAheadNote(string serverName, TimeSpan ahead)
     {
         var hours = Math.Round(ahead.TotalHours, 1).ToString(CultureInfo.InvariantCulture);
-        return $"The clock of {serverName} runs about {hours} hours ahead of the store's: its newest Query Store interval starts that long after it was collected. "
+        return $"The clock of {serverName} runs about {hours} hours ahead of the store's: its newest Query Store execution time is that long after the row was collected. "
             + "Its part of this window took a slower route that keeps those rows: the split statement over the interval table, or the raw read with its collection-time floor moved down by that skew. The hourly summary route and an unmoved floor would have dropped them.";
     }
 

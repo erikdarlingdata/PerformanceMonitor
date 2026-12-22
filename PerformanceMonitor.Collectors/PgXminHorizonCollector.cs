@@ -54,7 +54,13 @@ public sealed class PgXminHorizonCollector : PostgresCollectorDefinitionBase<PgX
 
        age() rather than arithmetic on the raw xid: modular wrap makes naive subtraction wrong exactly
        near the boundary. */
-    private const string QueryText = @"
+    internal static string BuildQueryText(int postgresMajorVersion)
+    {
+        /* #12643: PostgreSQL skips a running plain VACUUM, autovacuum and its parallel workers when it works out what
+           cleanup may remove. pg_stat_progress_vacuum holds the leader's pid. leader_pid arrived in PostgreSQL 13. */
+        var vacuumPids = postgresMajorVersion >= 13 ? "a.pid, a.leader_pid" : "a.pid";
+
+        return @"
 WITH holders AS
 (
     SELECT
@@ -81,6 +87,7 @@ WITH holders AS
        'session' holder: zero-rows-when-healthy becomes unreachable, and it silently pads the persistence
        denominator so a real transient holder reads as chronic. */ @"
     AND   a.pid <> pg_backend_pid()
+    AND   NOT EXISTS (SELECT 1 FROM pg_stat_progress_vacuum AS v WHERE v.pid IN (" + vacuumPids + @"))
     " + /* Nor any other connection this service holds open (#7381): the wait sampler's batch runs on a second
        connection inside a transaction, and would otherwise be named as a 'session' holder. Same two
        application_name values the sampler excludes itself by. So the 'session' row is the oldest holder
@@ -145,6 +152,7 @@ WHERE xmin_age IS NOT NULL
    at the same moment looked like a holder). */ @"
 AND   xmin_age > 0
 ORDER BY source, xmin_age DESC";
+    }
 
     public override string Name => "pg_xmin_horizon";
 
@@ -153,7 +161,8 @@ ORDER BY source, xmin_age DESC";
     /// <summary>Core catalog surfaces only — any PostgreSQL target.</summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
-    public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
+    public override CollectorQuery BuildQuery(CollectorContext context)
+        => new(BuildQueryText(context.Target.PostgresMajorVersion));
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {

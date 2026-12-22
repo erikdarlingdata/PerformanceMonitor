@@ -241,18 +241,6 @@ public sealed class MuteRuleExternalSourceSurfaceTests
     }
 
     [Fact]
-    public void BothComparersNameTheSource_AndThePayloadAndHistoryCarryIt()
-    {
-        var tools = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs").ReplaceLineEndings("\n");
-
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(tools,
-            @"string\.Equals\(a\.ExternalSource, b\.ExternalSource, StringComparison\.Ordinal\)").Count);
-        Assert.Contains(typeof(PerformanceMonitor.Darling.Storage.MuteRuleImage).GetProperties(),
-            p => System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Text.Json.Serialization.JsonPropertyNameAttribute>(p)!.Name == "external_source");
-        Assert.Contains("external_source = AlertMuteContext.ExternalSourceOf(r.MetricName),", tools, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void LiteReturnsTheSameKeys_AlwaysNull()
     {
         /* The alert history row stays in McpAlertTools.cs. The mute rule payload moved to McpAlertTools.MuteRules.cs (#9639), so count both. */

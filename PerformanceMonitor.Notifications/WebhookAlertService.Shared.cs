@@ -46,19 +46,10 @@ public partial class WebhookAlertService
        no-proxy case; proxied clients are cached per proxy address. #6231: the two direct clients connect through
        WebhookConnectGuard, which refuses link-local and cloud instance addresses (a proxied client's connection to its proxy goes through it too, #6392). */
     private static readonly HttpClient s_defaultClient =
-        new(WebhookConnectGuard.NewHandler())
-        { Timeout = TimeSpan.FromSeconds(30) };
-
-    private static readonly ConcurrentDictionary<string, HttpClient> s_proxyClients = new();
-
-    /* #5366: a send that carries the generic headers does not follow redirects, so the headers go to the URL they
-       were set up for and nowhere else. These two clients serve only those sends; sends without headers keep the
-       clients above. */
-    private static readonly HttpClient s_defaultNoRedirectClient =
         new(WebhookConnectGuard.NewHandler(allowAutoRedirect: false))
         { Timeout = TimeSpan.FromSeconds(30) };
 
-    private static readonly ConcurrentDictionary<string, HttpClient> s_proxyNoRedirectClients = new();
+    private static readonly ConcurrentDictionary<string, HttpClient> s_proxyClients = new();
 
     /* #4752: how long ONE webhook post may take, from the send to the last byte of the response. The pooled
        clients' 30-second Timeout stays as the outer bound and is not what a post normally meets. A delivery
@@ -68,25 +59,28 @@ public partial class WebhookAlertService
        slower one is reported as failed, with the timeout as the reason, instead of being waited on. */
     internal static readonly TimeSpan WebhookPostTimeout = TimeSpan.FromSeconds(10);
 
-    private static HttpClient GetHttpClient(string? proxyAddress, bool followRedirects = true)
+    private static HttpClient GetHttpClient(string? proxyAddress)
     {
         if (string.IsNullOrWhiteSpace(proxyAddress))
-            return followRedirects ? s_defaultClient : s_defaultNoRedirectClient;
+            return s_defaultClient;
 
-        return (followRedirects ? s_proxyClients : s_proxyNoRedirectClients).GetOrAdd(proxyAddress, addr =>
-            new HttpClient(NewProxyHandler(addr, followRedirects))
+        return s_proxyClients.GetOrAdd(proxyAddress, addr =>
+            new HttpClient(NewProxyHandler(addr))
             { Timeout = TimeSpan.FromSeconds(30) });
     }
 
     /* #6392: the proxied handler's connect goes through WebhookConnectGuard too, so the connection to the proxy itself is
        checked: a proxy that resolves to a link-local or cloud instance address is refused, and a proxy on loopback or a
-       private address still works. */
-    internal static SocketsHttpHandler NewProxyHandler(string proxyAddress, bool followRedirects) => new()
+       private address still works.
+       #12629, #5366, #6003: no webhook post follows a redirect. A followed 301 or 302 turns the POST into a GET with no body,
+       whose 200 would record an alert that never arrived as delivered, and a followed 307 or 308 carries the body, the
+       headers and a signature to whatever host the endpoint names. */
+    internal static SocketsHttpHandler NewProxyHandler(string proxyAddress) => new()
     {
         Proxy = new WebProxy(proxyAddress),
         UseProxy = true,
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-        AllowAutoRedirect = followRedirects,
+        AllowAutoRedirect = false,
         ConnectCallback = WebhookConnectGuard.ConnectAsync,
     };
 
@@ -320,11 +314,7 @@ public partial class WebhookAlertService
         TimeSpan? retryBound = null,
         Func<DateTime>? clock = null)
     {
-        var sendsHeaders = headers is { Count: > 0 };
-        /* #6003 review: a signed send is held to #5366's rule too. A followed 307/308 would carry the body and a valid
-           webhook-signature to whatever host the endpoint names. */
-        var noRedirects = sendsHeaders || signing is not null;
-        client ??= GetHttpClient(proxyAddress, followRedirects: !noRedirects);
+        client ??= GetHttpClient(proxyAddress);
 
         /* #5998: a signed send puts these exact bytes on the wire and signs these same bytes, so no re-encoding sits
            between the signature and the body. An unsigned send is the StringContent it always was. */
@@ -372,11 +362,11 @@ public partial class WebhookAlertService
             if (response.IsSuccessStatusCode)
                 return new WebhookPostOutcome(null, false, TimeSpan.Zero, (int)response.StatusCode);
 
-            /* #5366: a redirect is not followed on a send with headers or a signature. The message names no URL and no header. */
-            if (noRedirects && (int)response.StatusCode is >= 300 and < 400)
+            /* #12629: a redirect is a failed delivery. The message names no URL and no header, because either can hold a secret. */
+            if ((int)response.StatusCode is >= 300 and < 400)
             {
                 return new WebhookPostOutcome(string.Create(CultureInfo.InvariantCulture,
-                    $"HTTP {(int)response.StatusCode}: the endpoint answered with a redirect. Set the webhook URL to the final address."), false, TimeSpan.Zero, (int)response.StatusCode);
+                    $"HTTP {(int)response.StatusCode}: the endpoint answered with a redirect, so the URL has moved. Set the webhook URL to the final address."), false, TimeSpan.Zero, (int)response.StatusCode);
             }
 
             /* #8244: the endpoint is pacing the sender, not refusing the message. Within the caller's retry bound the body

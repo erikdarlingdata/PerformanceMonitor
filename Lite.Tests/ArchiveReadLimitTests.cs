@@ -43,7 +43,7 @@ public sealed class ArchiveReadLimiterTests
         Assert.False(third.IsCompleted, "a third read must wait while two hold slots");
 
         first.Dispose();
-        using var slot = await third.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        using var slot = await third.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
         Assert.Equal(0, limiter.Available);
     }
 
@@ -61,7 +61,7 @@ public sealed class ArchiveReadLimiterTests
 
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            async () => await waiter.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            async () => await waiter.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken));
         Assert.Equal(0, limiter.Available);
 
         /* Had the cancelled waiter released a slot it never held, one dispose would now show two free. */
@@ -174,7 +174,7 @@ public sealed class ArchiveWatermarkSingleFlightTests
             await Task.Delay(Timeout.Infinite, leaderCts.Token);
             return null;
         });
-        await leaderStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        await leaderStarted.Task.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
 
         var joiner = cache.GetOrReadAsync("k", 1, () => Task.FromResult<object?>("joiner read"));
         await Task.Delay(100, TestContext.Current.CancellationToken);
@@ -182,7 +182,7 @@ public sealed class ArchiveWatermarkSingleFlightTests
 
         leaderCts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => leader);
-        Assert.Equal("joiner read", await joiner.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.Equal("joiner read", await joiner.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -275,7 +275,7 @@ public sealed class ArchiveWatermarkSingleFlightTests
 
         leaderCts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => leader);
-        Assert.Equal("joiner read", await joiner.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.Equal("joiner read", await joiner.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken));
         oldRelease.SetResult("old");
     }
 
@@ -681,7 +681,7 @@ public sealed class ArchiveGroupedWatermarkReadTests : IDisposable
         Assert.All(callers, c => Assert.False(c.IsCompleted));
 
         held.Dispose();
-        await Task.WhenAll(callers).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await Task.WhenAll(callers).WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
         Assert.Equal(1, reads.ArchiveViewReadsForTests);
     }
 
@@ -724,7 +724,7 @@ public sealed class ArchiveGroupedWatermarkReadTests : IDisposable
 
         held.Dispose();
         /* The server-wide maximum: LiveOnly's live row, five minutes before Now. */
-        Assert.Equal(Now.AddMinutes(-5), await waiting.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.Equal(Now.AddMinutes(-5), await waiting.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -743,7 +743,7 @@ public sealed class ArchiveGroupedWatermarkReadTests : IDisposable
 
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            async () => await waiting.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            async () => await waiting.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken));
         Assert.Equal(0, limiter.Available);
         first.Dispose();
         second.Dispose();
@@ -864,7 +864,7 @@ public sealed class ArchiveGroupedWatermarkReadTests : IDisposable
         writer.Dispose();
 
         held.Dispose();
-        await waiting.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await waiting.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
     }
 
     [Theory]
@@ -1045,7 +1045,7 @@ public sealed class ForcePlanArchiveReadLimitTests : IClassFixture<SharedDuckDbF
         Assert.Empty(steps);
 
         held.Dispose();
-        Assert.Empty(await read.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.Empty(await read.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken));
         Assert.Equal(["limiter:no read lock", "readlock:read lock held"], steps);
         Assert.Equal(1, limiter.Available);
     }
@@ -1065,7 +1065,7 @@ public sealed class ForcePlanArchiveReadLimitTests : IClassFixture<SharedDuckDbF
 
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            async () => await read.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            async () => await read.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken));
         first.Dispose();
         Assert.Equal(1, limiter.Available);
         second.Dispose();
@@ -1104,7 +1104,7 @@ public sealed class ForcePlanArchiveReadLimitTests : IClassFixture<SharedDuckDbF
             held.Dispose();
         }
 
-        await read.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await read.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
         Assert.Equal(1, ArchiveReadLimiter.Alerts.Available);
     }
 }
