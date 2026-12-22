@@ -12,41 +12,17 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_waits</c>: the wait profile (#3542, design 2a / 5). Type rollups (<c>Lock</c>, <c>LWLock</c>, <c>IO</c>,
-/// <c>IPC</c>) and named standouts (<c>Lock:relation</c>, <c>LWLock:WALWrite</c>, <c>IO:DataFileRead</c>,
-/// <c>IO:WALSync</c>), keyed through <see cref="PgTargetFactKeys.WaitKey"/>. The PostgreSQL twin of
-/// <c>FactScorer.GetWaitThresholds</c>. Every bar is a fraction of the wait source's own observed time
-/// (<see cref="WaitSourceObservedMsKey"/>), time summed over tasks per second of wall clock, the axis the SQL Server
-/// wait facts grade on, so a 1.0 here means what a 1.0 there means (D5).
-///
-/// <para>Lineage: PostgreSQL draws no line for "how much waiting is too much", so no bar is engine-defined. The
-/// four type-rollup bars and the two standout bars are measured on Aurora (#3691, per-type and per-event fraction
-/// distributions over <c>pg_wait_stats</c>), and each constant names its percentile. The sampling floor is not
-/// measured. A stock server's <c>pg_wait_sampling</c> estimate grades on the same bars but is another instrument on
-/// another population, so a sampled fact keeps <c>threshold_lineage = 0</c>. Every Aurora fact carries
-/// <c>threshold_lineage = 1</c>, including a rollup that yields to a standout (decided on the measured standout bar).
-/// No bar is a SQL Server wait constant reused by value.</para>
-///
-/// <para>A sampled fact (<c>is_sampled = 1</c>) grades on the same fractions as an Aurora fact. The estimate is
-/// stated on the fact (<see cref="WaitEstimateResolutionMsKey"/>) and in the advice, with one guard: below
-/// <see cref="WaitSampledMinimumSamples"/> samples the estimate has no resolution and scores 0. The sampled fraction
-/// is over the time the sampler was watching (<c>sampled_ms</c>, V133), not the wall interval.</para>
-///
-/// <para>"Fired" means at or past the concerning bar. Below it the fact scores 0, not the shared formula's sub-0.5
-/// ramp, so <c>BaseSeverity &gt; 0</c> on a wait fact in a graph edge or amplifier means "this wait is a finding".
-/// Facts are still emitted below the bar so <c>get_analysis_facts</c> shows the whole profile.</para>
-///
-/// <para>One wait is graded once: a rollup is the unnamed story. A standout's wait time is also inside its type's
-/// rollup, so grading both would root a second story about the same seconds (the inference engine walks roots in
-/// severity order and a rollup cannot lead to a consumed standout). A rollup scores 0 whenever a named standout of
-/// its type is a finding (<see cref="WaitMaxStandoutFractionKey"/> at or past <see cref="WaitStandoutConcerning"/>),
-/// and grades on its whole fraction only when the waiting is in events the vocabulary does not name
-/// (<c>Lock:transactionid</c>, <c>LWLock:BufferMapping</c>, ...). The rollup's <see cref="Fact.Value"/> stays the
-/// whole fraction either way.</para>
-///
-/// <para>Metadata contract with the collector (<c>PgTargetFactCollector.Waits.cs</c>) and the advice partial: the keys
-/// below are the whole interface. A missing key reads as 0 through <c>GetValueOrDefault</c>, which for every gate
-/// here means "does not fire".</para>
+/// <c>pg_waits</c>: the wait profile (#3542), type rollups and named standouts (<see cref="PgTargetFactKeys.WaitKey"/>). Each bar is a
+/// fraction of the source's observed time (<see cref="WaitSourceObservedMsKey"/>), the same axis as the SQL Server wait facts.
+/// <para>No bar is engine-defined or a reused SQL Server constant: the rollup and standout bars are measured on Aurora (#3691,
+/// <c>threshold_lineage = 1</c>). Sampled (<c>pg_wait_sampling</c>) facts grade on the same bars but are another instrument
+/// (<c>threshold_lineage = 0</c>), over <c>sampled_ms</c>, not the wall interval, and score 0 below
+/// <see cref="WaitSampledMinimumSamples"/> samples.</para>
+/// <para>Below the concerning bar a fact scores 0, not the shared sub-0.5 ramp, so <c>BaseSeverity &gt; 0</c> means a finding.
+/// The fact is still emitted.</para>
+/// <para>One wait is graded once: a rollup scores 0 when a named standout of its type is a finding
+/// (<see cref="WaitMaxStandoutFractionKey"/>), as that time is inside the rollup. Its <see cref="Fact.Value"/> stays whole.</para>
+/// <para>The metadata keys below are the whole collector and advice interface. A missing key reads as 0, so a gate does not fire.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -202,11 +178,9 @@ public static partial class PgTargetScorer
         s_waitBars.TryGetValue(key, out var bars) ? bars : null;
 
     /// <summary>
-    /// The fraction graded through the shared formula: 0 for a key outside the vocabulary, with no observed time, for
-    /// a sampled fact under <see cref="WaitSampledMinimumSamples"/>, for a rollup whose named standout fired, and below
-    /// the concerning bar. Otherwise 0.5 at the bar and 1.0 at critical. Stamps <c>threshold_lineage = 1</c> for an
-    /// Aurora fact (a rollup on its type bars, a standout on its event bars, or a rollup that yielded on the standout
-    /// bar) and 0 for any sampled fact (another population, see the class remarks).
+    /// The graded fraction: 0 outside the vocabulary, with no observed time, under <see cref="WaitSampledMinimumSamples"/> (sampled),
+    /// for a rollup whose standout fired, or below the concerning bar. Else 0.5 at the bar to 1.0 at critical.
+    /// Stamps <c>threshold_lineage</c> 1 for an Aurora fact and 0 for a sampled one.
     /// </summary>
     private static partial double ScoreWaitFact(Fact fact)
     {
@@ -250,13 +224,8 @@ public static partial class PgTargetScorer
     public const double WaitCoFireBoost = 0.3;
 
     /// <summary>
-    /// The wait family's Layer-2 amplifiers. Every predicate reads the other fact's <c>BaseSeverity &gt; 0</c> (fired
-    /// on its own bar), never a size of its own. <c>Lock</c> and <c>Lock:relation</c> co-fire with
-    /// <c>PG_CONNECTION_SATURATION</c> (parked and queued sessions hold what the waiters want) and
-    /// <c>PG_IDLE_IN_TRANSACTION</c>. <c>IO:WALSync</c> and <c>LWLock:WALWrite</c> co-fire with
-    /// <c>PG_CHECKPOINT_PRESSURE</c> (WAL volume forces checkpoints and commits queue behind the same WAL).
-    /// <c>IO:DataFileRead</c> co-fires with <c>PG_BUFFER_CACHE_PRESSURE</c> (the reads are misses). The other rollups
-    /// and keys have no amplifier.
+    /// Layer-2 amplifiers. Each reads the other fact's <c>BaseSeverity &gt; 0</c>, never a size of its own: parked and queued sessions
+    /// hold what lock waiters want, commits queue behind the WAL that forces checkpoints, and data file reads are cache misses.
     /// </summary>
     private static partial List<AmplifierDefinition> WaitAmplifiers(string key)
     {

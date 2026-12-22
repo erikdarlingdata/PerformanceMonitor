@@ -82,11 +82,8 @@ public sealed class ViewerProcedureStatsRow : QueryTagRowBase
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The Top-Procedures-by-Duration read, Lite's <c>GetTopProceduresByCpuAsync</c> ported to Postgres against the base <c>procedure_stats</c>
-    /// table (no <c>v_procedure_stats</c> view). Groups by (database, schema, object, type) and ranks by summed <c>delta_elapsed_time</c>.
-    /// Summed bigints are CAST back to bigint for GetInt64. Lite's staleness filter and utcOffsetMinutes are not used.
-    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 top, $5 the databases chosen (NULL is every one),
-    /// $6 the databases the server dropped (#6651, NULL leaves out none).
+    /// The Top-Procedures-by-Duration read over the base <c>procedure_stats</c> table. Summed bigints are cast back for GetInt64.
+    /// $1 server_id, $2/$3 window (naive UTC), $4 top, $5 databases chosen (NULL is all), $6 databases left out (#6651).
     /// </summary>
     public const string TopProceduresSql = """
         SELECT
@@ -143,13 +140,10 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The top procedure-stats groups for one server over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], sorted by total elapsed time descending.
-    /// <para>Routes to Raw or the hourly rollup as <c>DarlingDataReader.GetTopProceduresByCpuRoutedAsync</c> does (#4231), over
-    /// <see cref="RollupCoverage.For"/>'s legacy pair, Daily clamped to Hourly. An hourly-routed page has empty <c>object_type</c>/<c>sql_handle</c>/
-    /// <c>plan_handle</c>, and the columns the rollup keeps no copy of are NULL (#5329), shown blank, never a false 0.
-    /// When the io hourly rollup (<see cref="IoHourlyCoversWindow"/>) reaches the window's start, the page fills logical reads, physical reads and
-    /// logical writes from its sums (#5329). An hourly-routed page stops BEFORE <paramref name="endUtc"/> (a bucket is stamped at its start).
-    /// <see cref="GetTopProceduresByCpuTierAsync"/> also returns which tier answered.</para>
+    /// Top procedure-stats groups over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], by total elapsed time descending.
+    /// <para>Raw or hourly rollup (#4231). Hourly pages have empty <c>object_type</c>/<c>sql_handle</c>/<c>plan_handle</c>, stop before
+    /// <paramref name="endUtc"/> (a bucket is stamped at its start), and show columns the rollup lacks as blank, never 0 (#5329).
+    /// Reads and writes come from the io rollup when <see cref="IoHourlyCoversWindow"/>.</para>
     /// </summary>
     public async Task<List<ViewerProcedureStatsRow>> GetTopProceduresByCpuAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int top = TopQueriesPageSize, IReadOnlyList<string>? databaseNames = null, QueryTagFilter? tags = null, CancellationToken cancellationToken = default)
@@ -438,12 +432,10 @@ public sealed partial class ViewerDataService
     internal const int RankedFromRollupMinWholeHours = 6;
 
     /// <summary>
-    /// #10177: the ranking pass of <see cref="TryReadTopProceduresRankedByRollupAsync"/>: the 50 (database, schema, object) keys with the
-    /// most elapsed time. Each stored row is in exactly one part: raw rows in the partial hour at the window's start (($2, $7)), the io hourly rollup in the
-    /// whole hours ([$7, $8), through <see cref="RollupCoverage.StitchedRelationSql"/>), raw rows from the last whole hour to the end ([$8, $3]), and the raw
-    /// zero-interval rows of the whole hours, which the rollup leaves out. <see cref="PgTableTuning.ProcedureStatsServerRestartRowIndexName"/> reads those
-    /// from this server only, so the grid ranks this way only where that index exists. The sums are bigint deltas added as numeric, so they equal
-    /// the raw read's. $1 server_id, $2/$3 window, $4 top, $5 databases chosen, $6 databases left out, $7/$8 the whole hours.
+    /// #10177: the ranking pass over (database, schema, object) keys by elapsed time. Each stored row is in exactly one part: raw rows at
+    /// the partial edges, the io hourly rollup between, and raw zero-interval rows the rollup leaves out
+    /// (read through <see cref="PgTableTuning.ProcedureStatsServerRestartRowIndexName"/>).
+    /// $1 server_id, $2/$3 window, $4 top, $5 databases chosen, $6 databases left out, $7/$8 the whole hours.
     /// </summary>
     internal static string BuildRankedWinnersSql(string fromClause) => $"""
         WITH parts AS
@@ -490,13 +482,11 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// #10177: the detail pass: <see cref="TopProceduresSql"/>'s own select list, read for the keys of the ranking pass only, in one statement.
-    /// The winners' rows are a multi-key range of <see cref="ProcedureStatsNameIndex"/>, so the read touches only those procedures' rows.
-    /// The WHERE holds one OR arm per distinct database, <c>database_name = $n AND full name = ANY($n+1::text[])</c>, because one database
-    /// array and one name array would read every shared procedure name in every database, not only the one that won.
-    /// The join to the keys after the grouping keeps the exact winners (two keys can share a full name in one database, a NULL schema against
-    /// an empty one). $1 server_id, $2/$3 window, $4/$5/$6 the keys' database, schema and object names (the join), then two parameters per
-    /// distinct database from $7: its name and its keys' full names, which <see cref="BuildRankedWinnersDetail"/> returns with the SQL.
+    /// #10177: the detail pass, <see cref="TopProceduresSql"/>'s select list for the ranked keys only
+    /// (<see cref="ProcedureStatsNameIndex"/>).
+    /// One OR arm per database, because one name array would read shared procedure names in every database.
+    /// The key join after grouping keeps exact winners (a NULL and an empty schema share a full name).
+    /// $1 server_id, $2/$3 window, $4/$5/$6 key database, schema and object names, then name and full names per database from $7.
     /// </summary>
     internal static (string Sql, List<Npgsql.NpgsqlParameter> Parameters) BuildRankedWinnersDetail(
         IReadOnlyList<string?> databaseKeys, IReadOnlyList<string?> schemaKeys, IReadOnlyList<string?> objectKeys)
@@ -553,14 +543,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// #10177: the Top Procedures grid's read for a window the raw tier answers, ranked from the hourly rollup. A one-day window read every raw
-    /// row of the server in it, and only the two partial hours at its edges need that. The whole hours come from <c>procedure_stats_io_hourly</c>
-    /// (<see cref="BuildRankedWinnersSql"/>) and the 50 winners' rows are then read from raw by name (<see cref="BuildRankedWinnersDetail"/>),
-    /// so the rows equal the raw read's: only the ranking comes from the rollup.
-    /// Null, so the caller reads raw, when the io rollup does not reach the window's start, the window has fewer than
-    /// <see cref="RankedFromRollupMinWholeHours"/> whole hours before the rollup's ceiling, the store lacks the name index or the per-server
-    /// restart-row index (<see cref="PgTableTuning.ProcedureStatsServerRestartRowIndexName"/>), a winner has no database or object name
-    /// (the index seek cannot match it), or a winner holds two object types (the rollup ranks them together, raw apart).
+    /// #10177: the grid's read for a raw-tier window, ranked from the hourly rollup. Winners' rows still come from raw, so they match.
+    /// Returns null, so the caller reads raw, when the io rollup does not cover the start or enough whole hours, a needed index is
+    /// missing, a winner lacks a database or object name (no index seek), or a winner has two object types (the rollup merges them).
     /// </summary>
     private async Task<List<ViewerProcedureStatsRow>?> TryReadTopProceduresRankedByRollupAsync(
         CollectionHealthRollupSupport.WorkMemReadScope scope, RollupAvailability rollups, RollupCoverage coverage, int serverId, DateTime startUtc, DateTime endUtc, int top,
@@ -850,12 +835,9 @@ public sealed partial class ViewerDataService
         BuildComparisonSql("procedure_stats", ProcedureComparisonKeys, current, baseline);
 
     /// <summary>
-    /// #11963: the representative statement of each shown procedure when the rollup answered the comparison. The rollup keeps no
-    /// <c>sql_handle</c>, so each procedure's newest handle comes from its newest raw row in the one day before $5 (an index seek through
-    /// <see cref="ProcedureStatsNameIndex"/>), and each handle's newest row with text from one scan of that day of <c>query_stats</c>.
-    /// Text is resolved after the pick, for the picked rows only: <c>v_query_stats</c> would look every scanned row up in <c>query_text_dim</c>.
-    /// A procedure with no raw row and text in that day shows none, and so does a key with a NULL part.
-    /// $1 server_id, $2/$3/$4 parallel database, schema and object names, $5 the end the day is counted back from, answered as (ordinal, query_text).
+    /// #11963: query text for procedures shown from a rollup comparison. The rollup keeps no <c>sql_handle</c>, so it comes from the
+    /// newest raw row in the day before $5. Text is resolved only for picked rows: <c>v_query_stats</c> would look up every scanned row.
+    /// A NULL key part or no text shows none. $1 server_id, $2/$3/$4 database, schema, object arrays. Answers (ordinal, query_text).
     /// </summary>
     internal const string ProcedureComparisonTextSql = """
         WITH keys AS (
@@ -1002,11 +984,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Procedure-stats buckets for the Top-Procedures slicer, Lite's <c>GetProcStatsSlicerDataAsync</c> ported (shares <see cref="ReadQueryStatsSlicerAsync"/>),
-    /// at the width <see cref="SlicerBuckets"/> picks for the window ($5 minutes). The distinct-count is over object_name.
-    /// $1 server_id, $2 window start, $3 window end (naive UTC).
-    /// <para>#10111: a zero-interval row (the first sample after a restart or a plan-cache clear) is left out, as the hourly rollups leave it out,
-    /// so the strip reads the same from raw rows or from a rollup (<see cref="BuildProcStatsSlicerHourlySql"/>).</para>
+    /// Procedure-stats slicer buckets at the <see cref="SlicerBuckets"/> width ($5 minutes). $1 server_id, $2/$3 window (naive UTC).
+    /// <para>#10111: zero-interval rows (first sample after a restart or plan-cache clear) are left out, as the hourly rollups do.</para>
     /// </summary>
     public const string ProcStatsSlicerSql = $"""
         SELECT
@@ -1030,12 +1009,10 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Procedure-stats slicer buckets over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], at the width <see cref="SlicerBuckets"/> picks for it.
-    /// <para>#10111: the slicer reads the tier the grid below it reads (<see cref="ResolveProcedureStatsTierAsync"/>). A window drawn by the hour that
-    /// the io hourly rollup covers (<see cref="IoHourlyCoversWindow"/>) reads the rollup for its whole hours and raw only for the partial hours at its
-    /// edges. #10177: a window the grid reads from raw does the same once it holds <see cref="RankedFromRollupMinWholeHours"/> whole hours.
-    /// Every bucket equals <see cref="ProcStatsSlicerSql"/>'s over the same rows. A window drawn by the minute (two hours or less), a window the
-    /// rollup does not cover, and a window with no whole hour keep the raw read.</para>
+    /// Slicer buckets over [<paramref name="startUtc"/>, <paramref name="endUtc"/>].
+    /// <para>#10111, #10177: follows the grid's tier (<see cref="ResolveProcedureStatsTierAsync"/>). An hourly-drawn window the io rollup
+    /// covers, or a raw-grid window with enough whole hours, reads whole hours from the rollup and edges from raw. Others read raw.
+    /// Buckets equal <see cref="ProcStatsSlicerSql"/>'s.</para>
     /// </summary>
     public async Task<List<TimeSliceBucket>> GetProcStatsSlicerDataAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
@@ -1093,11 +1070,11 @@ public sealed partial class ViewerDataService
         "(COALESCE(delta_execution_count, 0) > 0 OR COALESCE(delta_worker_time, 0) > 0 OR COALESCE(delta_elapsed_time, 0) > 0)";
 
     /// <summary>
-    /// #10111: the slicer's hourly-route statement over <paramref name="fromClause"/> (the io hourly rollup, through <see cref="RollupCoverage.StitchedRelationSql"/>).
-    /// Each stored row is in at most one part: raw rows in the partial hour at the window's start (($2, $6)), rollup buckets in the whole hours ([$6, $7)),
-    /// and raw rows from the last whole hour to the end ([$7, $3], which includes hours past the rollup's ceiling). The rollup leaves a zero-interval
-    /// row out, so both raw parts do too, as <see cref="ProcStatsSlicerSql"/> does. A rollup bucket counts as work when its largest delta is above zero.
-    /// The columns match <see cref="ProcStatsSlicerSql"/>'s, in order. $1 server_id, $4 database names, $5 bucket minutes.
+    /// #10111: the hourly-route statement over <paramref name="fromClause"/>. Each row is in at most one part: raw ($2, $6), rollup [$6,
+    /// $7),
+    /// raw [$7, $3] (includes hours past the rollup's ceiling). Raw parts drop zero-interval rows as the rollup does.
+    /// A rollup bucket counts as work when its largest delta is above zero. Columns match <see cref="ProcStatsSlicerSql"/>'s in order.
+    /// $1 server_id, $4 database names, $5 bucket minutes.
     /// </summary>
     internal static string BuildProcStatsSlicerHourlySql(string fromClause) => $"""
         WITH parts AS

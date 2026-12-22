@@ -4,17 +4,10 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// One object a summary fact ranks, in that fact's own units (#3691). A card names its top few, so the list is capped at
-/// <see cref="FactRanked.MaxObjects"/>.
-///
-/// <para>Entry <c>[0]</c> is the fact's own subject (<see cref="Fact.ObjectName"/> and <see cref="Fact.Value"/>), so a card
-/// has one truth about its worst object. Exception (#6640): <c>QUERY_SPILLS</c> scores on the window's total spilled pages, so
-/// its <see cref="Fact.Value"/> is that total and entry <c>[0]</c>'s value is the worst query's own pages. The order is the
-/// collector's rank, never re-sorted here. <c>FactRankedTests</c> pins this.</para>
-///
-/// <para><see cref="Figures"/> is a dictionary because each family ranks on its own quantity and a shared record cannot name
-/// them all. Doubles, like <see cref="Fact.Metadata"/>. Null when the rank needs no figures beyond <see cref="Value"/>. Keys
-/// are the family's un-prefixed metadata names.</para>
+/// One object a summary fact ranks, in that fact's units (#3691). Entry <c>[0]</c> is the fact's own subject
+/// (<see cref="Fact.ObjectName"/>, <see cref="Fact.Value"/>), except <c>QUERY_SPILLS</c> (#6640): its value is the total spilled
+/// pages and entry <c>[0]</c> holds the worst query's own. The order is the collector's rank, never re-sorted.
+/// <para><see cref="Figures"/> keys are the family's un-prefixed metadata names. Null when <see cref="Value"/> is enough.</para>
 /// </summary>
 public sealed record RankedObject(
     string ObjectName,
@@ -23,11 +16,8 @@ public sealed record RankedObject(
     IReadOnlyDictionary<string, double>? Figures = null);
 
 /// <summary>
-/// The cap on <see cref="Fact.Ranked"/>: a card is a summary, so a collector that wants more rows needs a drill-down or a tool
-/// (<c>get_pg_autovacuum_health</c>, <c>get_pg_index_usage</c>). Three is the number #3761 chose. Ruled by the maintainer, 2026-09-22.
-///
-/// <para><c>partial</c> because the payload half lives in <c>FactRankedPayload.cs</c>, which knows about <c>JsonObject</c> and
-/// the tools' serializer options.</para>
+/// The cap on <see cref="Fact.Ranked"/>: a card is a summary, so more rows need a drill-down or a tool (#3761).
+/// <para><c>partial</c>: the payload half is in <c>FactRankedPayload.cs</c>.</para>
 /// </summary>
 public static partial class FactRanked
 {
@@ -66,12 +56,8 @@ public class Fact
     public string? ObjectName { get; set; }
 
     /// <summary>
-    /// The objects this fact ranks, worst first, entry [0] being the fact's own subject (<see cref="ObjectName"/> /
-    /// <see cref="Value"/>), see <see cref="RankedObject"/>. Empty for most facts, and the payloads emit <c>ranked</c> only at
-    /// two or more entries (#6640).
-    ///
-    /// <para>Ephemeral: only <see cref="AnalysisFinding"/> is persisted, and <c>get_analysis_facts</c> re-runs collect and score,
-    /// so this needs no store column.</para>
+    /// The objects this fact ranks, worst first, entry [0] being the fact's own subject (see <see cref="RankedObject"/>).
+    /// Payloads emit <c>ranked</c> only at two or more entries (#6640). Not persisted: <c>get_analysis_facts</c> recomputes it.
     /// </summary>
     public List<RankedObject> Ranked { get; set; } = [];
 
@@ -137,11 +123,9 @@ public class AnalysisStory
     public bool IsAbsolution { get; set; }
 
     /// <summary>
-    /// How many of the root fact's amplifier checks matched, the corroboration count
-    /// <see cref="StoryConfidence.Compute(int, int, int)"/> folds into <see cref="Confidence"/> (#3538 A6). Kept separate because
-    /// the notification layer routes on the corroboration components, not the confidence scalar (#3712). Zero for a root with no
-    /// catalogue and for the by-construction 1.0 stories (absolution, same-statement pileup), which <c>FindingRouting</c> names by
-    /// root key. Ephemeral.
+    /// Amplifier checks matched on the root fact (#3538), folded into <see cref="Confidence"/> by
+    /// <see cref="StoryConfidence.Compute(int, int, int)"/>. Separate because notifications route on the components (#3712).
+    /// Zero for a root with no catalogue and for the by-construction 1.0 stories. Ephemeral.
     /// </summary>
     public int MatchedAmplifiers { get; set; }
 
@@ -186,25 +170,19 @@ public class AnalysisStory
     public string? DatabaseName { get; set; }
 
     /// <summary>
-    /// The hops after the root whose fact names a thing (the parked application, lead blocker, job, table), highest severity first,
-    /// at most <see cref="FactIdentity.MaxNamedHops"/>, as <see cref="InferenceEngine.BuildStories"/> recorded them (#3691).
-    /// FactAdvice's PopulateStoryText composes one sentence per entry onto the root's advice, which is how the name reaches every
-    /// card, e-mail and MCP payload. Ephemeral, the sentence in StoryText persists. Empty for a one-node story, an absolution, or a
-    /// chain where no hop names anything.
+    /// Hops after the root whose fact names a thing, highest severity first, at most <see cref="FactIdentity.MaxNamedHops"/> (#3691).
+    /// <c>FactAdvice.PopulateStoryText</c> adds a sentence per entry to the root's advice. Ephemeral, the sentence persists in StoryText.
     /// </summary>
     public List<NamedHop> NamedHops { get; set; } = [];
 
     /// <summary>
-    /// Config-advisory facts that hang off a node on this story's path by an active edge the greedy walk did not follow, the lever
-    /// beside the incident (#3691). The walk takes one edge per node, so the skipped leaf would otherwise root its own card beside
-    /// the incident it belongs to. The engine sweeps them onto the story and marks them consumed.
+    /// Config-advisory facts on an active edge the greedy walk did not follow (#3691). The engine marks them consumed so they do not
+    /// root their own card.
     ///
-    /// <para>They ride beside the path, never in it: <see cref="Path"/>, <see cref="StoryPath"/>, <see cref="StoryPathHash"/>,
-    /// <see cref="LeafFactKey"/> and <see cref="FactCount"/> ignore them, so the incident identity (the hash every mute,
-    /// occurrence count and fingerprint keys on) does not move. A side leaf does not lift <see cref="Severity"/> or
-    /// <see cref="Confidence"/>, since it is context, not corroboration. Highest severity first, ties by ordinal key. Ephemeral:
-    /// the payload's <c>side_leaves</c> array is what <c>analyze_server</c> renders, and the headline and remediation
-    /// <c>FactAdvice.PopulateStoryText</c> appends to the root's advice persist (#4730).</para>
+    /// <para>Never part of the path: <see cref="Path"/>, <see cref="StoryPath"/>, <see cref="StoryPathHash"/>, <see cref="LeafFactKey"/>
+    /// and <see cref="FactCount"/> ignore them, so the hash that mutes, counts and fingerprints key on does not move. They lift neither
+    /// <see cref="Severity"/> nor <see cref="Confidence"/>. Highest severity first, ties by ordinal key. Ephemeral, but the appended
+    /// advice persists (#4730).</para>
     /// </summary>
     public List<string> SideLeafKeys { get; set; } = [];
 }
@@ -268,13 +246,8 @@ public class AnalysisFinding
     public List<string> SideLeafKeys { get; set; } = [];
 
     /// <summary>
-    /// The fact keys on this finding's chain, root first, from <see cref="AnalysisStory.Path"/> (#3859). Ephemeral like
-    /// <see cref="SideLeafKeys"/>: no <c>analysis_findings</c> column, so the read-back chain stays the rendered
-    /// <see cref="StoryPath"/> string.
-    ///
-    /// <para>Consumers take this typed list instead of splitting the rendered path on <c>" → "</c>, so a fact key containing the
-    /// arrow or a change to the join string in <c>InferenceEngine.BuildStory</c> / <c>SameStatementPileupDetector</c> cannot
-    /// corrupt them. See <see cref="StoryKeys"/>, which pairs it with the levers.</para>
+    /// The fact keys on this finding's chain, root first (#3859). Use this, not a split of <see cref="StoryPath"/> on <c>" → "</c>,
+    /// which a key containing the arrow would corrupt. Ephemeral like <see cref="SideLeafKeys"/>. See <see cref="StoryKeys"/>.
     /// </summary>
     public List<string> PathKeys { get; set; } = [];
 
