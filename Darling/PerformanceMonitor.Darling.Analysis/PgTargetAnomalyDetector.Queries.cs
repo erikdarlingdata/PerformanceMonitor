@@ -22,17 +22,10 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetAnomalyDetector
 {
     /// <summary>
-    /// The window's candidate statements, its top <c>$4</c> by execution time (<c>PgTargetFactCollector.TopStatementCount</c>, so the keyed
-    /// baseline population this detector asks for is bounded), each with its share of the window's total (<c>window_share</c>: the number the
-    /// <c>PG_BAD_ACTOR</c> card carries as <c>share_of_window_time</c>, the SAME sum over the same rows) and, per collection, the statistic the
-    /// bucket is made of: the statement's share of THAT collection's total (<c>peak_share</c>, <c>mean_share</c>, <c>sample_count</c>).
-    ///
-    /// <para><b>The same sample rule as the bucket arm</b> (<c>PgTargetBaselineProvider.Statements.cs</c>): a collection where nothing ran is
-    /// NO sample (<c>HAVING SUM(...) &gt; 0</c> in <c>collections</c>), and a collection where OTHER statements ran and this one did not IS a
-    /// sample at 0 (the <c>CROSS JOIN</c> to every busy collection and the <c>LEFT JOIN</c> to the statement's own rows, <c>coalesce(..., 0)</c>),
-    /// so the statement's habit includes the minutes it sat out, on both sides of the comparison. Stored deltas only, because a <c>LAG</c> here
-    /// would span the gap in the stored rows. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC, the closed PostgreSQL fact-read shape),
-    /// <c>$4</c> the candidate count.</para>
+    /// The window's top <c>$4</c> statements by execution time, each with its window share and per-collection peak and mean
+    /// share. Same sample rule as <c>PgTargetBaselineProvider.Statements.cs</c>: a collection where nothing ran is no sample, and
+    /// one where only others ran is a 0. Stored deltas only, because <c>LAG</c> would span gaps. $1 server_id, $2 and $3 window
+    /// (naive UTC), $4 candidate count.
     /// </summary>
     public const string StatementShareWindowSql = @"
 WITH per_collection AS (
@@ -80,54 +73,22 @@ ORDER BY w.stmt_ms DESC";
     internal const string OwnNormalMetadataPrefix = "own_normal_";
 
     /// <summary>
-    /// <see cref="PgTargetFactKeys.AnomalyBadActorShare"/>: ONE statement's share of the window's execution time against that statement's OWN
-    /// hour-of-week share baseline (the keyed <c>pg_statement_share</c> arm, read through the keyed <c>GetBaselinesAsync</c> with the
-    /// <c>queryid</c>s as keys), the z-score shape on the #3653 PAIR gate, graded by the shared deviation ramp
-    /// (<c>PgTargetScorer.IsDeviationScoredAnomalyKey</c>). The bad actor is graded as deviation from the statement's own baseline and the
-    /// absolute share is context, because the 2026-09-20 read (section C4) found the absolute bars ROUTINE (given a busy hour, top-1 share
-    /// >= 0.25 on 85% of hours, >= 0.60 on 44%). A statement at its usual 60% is the workload, and one at 55% that usually takes 10% is the story.
+    /// <see cref="PgTargetFactKeys.AnomalyBadActorShare"/>: one statement's share of execution time against its own hour-of-week
+    /// baseline, because the absolute share bars are routine. A statement at its usual 60% is the workload.
     ///
-    /// <para><b>Candidates, and why one anomaly per pass.</b> The window's top <c>TopStatementCount</c> statements by execution time (the rows
-    /// that become <c>PG_BAD_ACTOR_*</c> cards), each read against its own bucket. Every candidate's verdict is recorded on the fact
-    /// (<see cref="OwnNormalMetadataPrefix"/>), and the fact is emitted ONCE, for the candidate furthest beyond its normal (the largest peak
-    /// sigma among those that fired), with its <c>queryid</c> on <see cref="Fact.ObjectName"/>, because the key is one const (the shared
-    /// switches route it by name) and a 64-bit id is not exact in a double. A story needs one leaf, so a second deviant statement is stated on the
-    /// fact and its own context card, not raised as a second anomaly.</para>
+    /// <para>One anomaly per pass, for the candidate furthest beyond its normal, with its <c>queryid</c> on
+    /// <see cref="Fact.ObjectName"/> because the key is one const and a 64-bit id is not exact in a double. Every verdict is
+    /// recorded on the fact.</para>
     ///
-    /// <para><b>The gate.</b> The trusted path only: a candidate whose own bucket is not <see cref="BaselineBucket.IsTrustworthy"/> (too few
-    /// samples or days, or a share so steady it has no dispersion) is recorded as <c>own_normal = 0</c> and NOT graded, since an absolute grade
-    /// must not stand in silently for a missing own-normal. The absolute-fallback arm is unreachable by construction (<c>double.PositiveInfinity</c>
-    /// is its bar and the trust check precedes the call). On the trusted path the window's PEAK per-collection share AND its MEAN must both clear
-    /// the cutoff (#3653's pair): a per-collection share is spiky (one minute in which this statement was the only thing running is 1.0 against a
-    /// baseline of 0.1), and the mean makes the finding "this statement held more of the window than it usually holds of this hour". The peak's
-    /// magnitude floor is <c>PgTargetScorer.BadActorShareConcerning</c> BY REFERENCE, the measured-routine line: a statement must at some point
-    /// have held the share that is routine for a TOP statement before its deviation is the story (a 10x jump from 0.5% to 5% is not a bad actor).
-    /// <b>#7396 adds a third clause, on the WINDOW share:</b> the candidate must also hold at least that same line of the window's total statement
-    /// time. The peak and unweighted mean count every collection the same however little ran in it, so on a quiet target a tiny statement can
-    /// reach peak 100% and mean 30.6% while holding 0.04% of the window. A candidate under the line is recorded as within its own normal. A
-    /// statement that spiked in one quiet collection but held under a quarter of the window no longer fires here, and its <c>PG_BAD_ACTOR_*</c>
-    /// card is still raised on the absolute bars. No calibration read placed a window-share cut, so the line is the measured-routine one reused
-    /// by reference. The cutoffs are the shared defaults by name (<see cref="AnomalyThresholds.DefaultDeviationThreshold"/> classical,
-    /// <see cref="AnomalyThresholds.ModifiedZThresholdFor"/>'s default robust cutoff), unmeasured for statement share, so the fact carries
-    /// <c>threshold_lineage = 0</c>.</para>
+    /// <para>The gate is the trusted path only: an untrustworthy own bucket records <c>own_normal = 0</c> and is not graded. Both
+    /// peak and mean per-collection share must clear the cutoff (#3653), the peak with <c>BadActorShareConcerning</c> as its
+    /// magnitude floor. #7396: the window share must clear the same line, or a tiny statement in a quiet collection would
+    /// fire.</para>
     ///
-    /// <para><b>What the third calibration read (2026-09-21) settled.</b> Section D3A read this distribution (a top-5 statement's share of the
-    /// collection against its own hour-of-week mean, 1,487 statement-hours over 50 Aurora PostgreSQL clusters, 28 days fenced at 2026-09-19
-    /// 16:40Z because <c>pg_statement_stats</c> died fleet-wide at 16:44Z). A ratio of 3x or more happens on 0.94% of statement-hours, and 0.40%
-    /// once the peak magnitude floor is required, about four times in a thousand, the rate a story-level finding should have. The absolute share
-    /// in the same week is routine (p50 0.077, p99 0.56). That places the MULTIPLE (<see cref="AnomalyThresholds.PgRatioAnomalyThreshold"/>) and
-    /// the peak floor's cut, but not this detector's bars: the gate is a Z-test with sigma cutoffs, and no percentile of a ratio distribution
-    /// places a sigma cutoff. The fact keeps <c>threshold_lineage = 0</c> until someone reads the per-statement SIGMA distribution on a fleet
-    /// with a live statement collector.</para>
+    /// <para>The sigma cutoffs are unmeasured for statement share, so the fact carries <c>threshold_lineage = 0</c>.</para>
     ///
-    /// <para><b>Metadata.</b> The shared z-family set (<c>ZScoreMetadata</c>: <c>deviation_sigma</c>, <c>fire_threshold</c>, <c>baseline_*</c>,
-    /// <c>confidence</c>) plus <c>window_share</c> (the card's number), <c>peak_share</c>, <c>mean_share</c>, <c>mean_sigma</c>, <c>ratio</c>
-    /// (window share over the bucket mean, the "61% against its routine 22%" the advice states), <c>candidates_evaluated</c> /
-    /// <c>candidates_fired</c> / <c>candidates_without_baseline</c>, and one <c>own_normal_&lt;queryid&gt;</c> per candidate.</para>
-    ///
-    /// <para><b>Silent by design</b> when the window has no statement rows (no <c>pg_stat_statements</c>, a young store), when no candidate has
-    /// a trustworthy own-normal, and when none is beyond it. The keyed reads are asked for as ONE set (#3901: one 30-day read of
-    /// <c>pg_statement_stats</c> per cache period for all <c>TopStatementCount</c> candidates, not one per statement).</para>
+    /// <para>Silent when there are no statement rows, no trustworthy own-normal or nothing beyond it. All candidates are read as
+    /// one keyed set (#3901).</para>
     /// </summary>
     private async partial Task DetectBadActorShareAnomalies(AnalysisContext context, List<Fact> anomalies)
     {
@@ -243,16 +204,11 @@ ORDER BY w.stmt_ms DESC";
         };
     }
 
-    /// <summary>One candidate's verdict against its own normal (#7396): the pair gate on the peak and mean per-collection share, then the
-    /// window-share floor. Pulled out of the loop so a test can drive the arithmetic with the numbers a quiet collection produces.
+    /// <summary>One candidate's verdict against its own normal: the peak and mean pair gate, then the window-share floor
+    /// (#7396). Separate so a test can drive the arithmetic.
     ///
-    /// <para>Unmeasured for statement share: the shared classical and robust cutoffs, reused by name. <c>BadActorShareConcerning</c> as the
-    /// peak's magnitude floor is the measured-ROUTINE line (context, not the grade). The fallback bar is unreachable (the caller checks trust).</para>
-    ///
-    /// <para>#7396: the candidate must ALSO hold at least <c>BadActorShareConcerning</c> of the WINDOW (<paramref name="windowShare"/>, the
-    /// statement's time over all statements' time). The peak and unweighted mean are per-collection, and in a collection where almost nothing ran
-    /// a tiny statement holds nearly all of a tiny total: peak 100%, mean 30.6%, window share 0.04% on the quiet PostgreSQL 18 target the issue
-    /// came from, a Warning on 44 of 48 runs. A candidate under the line is recorded as within its own normal (verdict 1).</para></summary>
+    /// <para>Without the floor, peak and unweighted mean let a tiny statement in a near-idle collection hold nearly all of a
+    /// tiny total and fire.</para></summary>
     internal static AnomalyGate.ZDecision EvaluateCandidate(BaselineBucket baseline, double windowShare, double peakShare, double meanShare, TimeSpan window)
     {
         var decision = AnomalyGate.EvaluateZScore(

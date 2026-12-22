@@ -32,37 +32,14 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// <c>GET /api/alert-notebook</c> (#4222 slice C): the server half of the alert -&gt; notebook MVP. Turns an
-/// alert link's <c>server</c> + <c>metric</c> + <c>at</c> + <c>dedup</c> into a bound, read-only notebook
-/// definition — the mechanical conversion of <see cref="DarlingTriageEndpoint.SectionsFor"/>'s per-metric
-/// reads into <c>{type:"read"}</c> cells, plus the alert this link is ABOUT (dedup-matched, not just
-/// nearest-in-time) and a four-arm status answering whether the condition is still live.
+/// <c>GET /api/alert-notebook</c> (#4222): turns an alert link into a read-only notebook with the matched alert and a
+/// status saying whether the condition is still live. It reuses <see cref="DarlingTriageEndpoint"/>'s anchor, aliases and
+/// per-metric read list. Metrics without an authored template get one read cell per section.
 ///
-/// <para><b>Reuses <see cref="DarlingTriageEndpoint"/>, never copies it.</b> The anchor math
-/// (<see cref="DarlingTriageEndpoint.ResolveAnchor"/>), the resolution-title aliasing
-/// (<see cref="DarlingTriageEndpoint.ResolutionAliases"/>) and the per-metric read list
-/// (<see cref="DarlingTriageEndpoint.SectionsFor"/> / <see cref="DarlingTriageEndpoint.DefaultSections"/>) are
-/// the SAME members that page already exposed as <c>internal</c>; this endpoint widens nothing new beyond the
-/// two lookback constants below, both already declared on that type.</para>
+/// <para>A stale or empty firing still answers 200 with empty cells and a note (#2710).</para>
 ///
-/// <para><b>Templates are mechanical for every metric in this slice.</b> The authored blocking/deadlock
-/// templates (forensic multi-read layouts) are a LATER slice; every metric here gets <c>mechanical/&lt;metric&gt;</c>
-/// v1 — a header cell, a status cell, then one read cell per <see cref="DarlingTriageEndpoint.SectionsFor"/>
-/// entry (or the fallback), each carrying <c>server</c>, <c>as_of</c> and an explicit <c>hours</c>/<c>limit</c>.
-/// No composed cells are emitted here, so no cell carries an absolute <c>range</c> yet — that is this slice's
-/// honest gap, not an oversight (composed panels aren't part of <see cref="DarlingTriageEndpoint.TriageSection"/>
-/// at all).</para>
-///
-/// <para><b>Degrade, never error (#2710).</b> A stale or empty firing — no matching history row, no sections
-/// with data — still answers 200 with honest empty cells and a note, exactly like the triage page it sits
-/// beside.</para>
-///
-/// <para><b><c>scope_server</c> is the REGISTRY name, never a display name.</b> A chart (panel) cell names no
-/// server, so the page scopes it by this field. The matched alert row's <c>server_name</c> is the display name
-/// the snapshot stored, and the compose runner filters on the registry's <c>server_name</c>, so a chart scoped
-/// by the display name returned nothing on every server whose two names differ. <see cref="ScopeServerOf"/>
-/// resolves the row's <c>server_id</c> (else the link's <c>server</c>) to the registry key; when neither
-/// resolves the field is left out and the page says the chart has no server to scope to.</para>
+/// <para><c>scope_server</c> is the registry name, never the display name, because chart cells filter on the registry's
+/// <c>server_name</c> (<see cref="ScopeServerOf"/>).</para>
 /// </summary>
 internal static partial class AlertNotebookEndpoint
 {
@@ -321,16 +298,10 @@ internal static partial class AlertNotebookEndpoint
         });
     }
 
-    /// <summary>The registry name (<c>servers.server_name</c>) the page scopes this notebook's chart cells by, or
-    /// null when nothing resolves. The matched alert row's <c>server_id</c> names its server exactly, so that
-    /// wins: the row's <c>server_name</c> is the display name the snapshot stored, not the registry key the
-    /// compose runner filters on. With no matched row the link's own <c>server</c> is resolved the way every
-    /// other server-scoped web read resolves one (<see cref="DarlingServerResolver"/>), except that only the whole
-    /// registry name or display name counts (#12681). With no matched row, <paramref name="linkedServerId"/> (the one server
-    /// an unresolved link's stored history names) comes next, so a renamed server's old name still scopes (#12698). A name several servers answer to resolves to nothing here: the resolver
-    /// refuses it, and no scope beats the wrong scope, so the page leaves <c>scope_server</c> out instead of
-    /// scoping the charts to whichever of them sorts first (what it did before the resolver refused such a name).
-    /// A blank link server resolves to nothing here, never to the only registered server.</summary>
+    /// <summary>The registry name the page scopes chart cells by, or null. The matched row's <c>server_id</c> wins, since its
+    /// <c>server_name</c> is the display name. Else the link's <paramref name="linkedServerId"/> (a renamed server, #12698),
+    /// else the link's <c>server</c> by exact registry or display name (#12681). An ambiguous or blank name resolves to
+    /// nothing: no scope beats the wrong scope.</summary>
     internal static string? ScopeServerOf(
         IReadOnlyList<RegisteredServer> registry,
         DarlingAlertReader.AlertHistoryReadRow? matchedRow,
@@ -424,13 +395,9 @@ internal static partial class AlertNotebookEndpoint
         return (ScopeServerOf(servers, matchedRow, linkServer, linkedServerId), false);
     }
 
-    /// <summary>The decide-and-build step <see cref="Map"/>'s handler delegates to (extracted for #4425 so a
-    /// unit test can drive the exact same routing + pre-fetch-gate + builder-invoke path <c>Map</c> uses,
-    /// without standing up a full <see cref="WebApplication"/>). Resolves the authored template for
-    /// <paramref name="metric"/>, applies <see cref="ShouldPrefetch"/>'s gate, and returns the cells plus the
-    /// template id/version — the SAME three values <c>Map</c>'s handler assembles the response body from.
-    /// Falls back to the mechanical per-metric read list when no authored template matches, unchanged from
-    /// before this extraction.</summary>
+    /// <summary><see cref="Map"/>'s decide-and-build step, separate so tests can drive it without a
+    /// <see cref="WebApplication"/> (#4425). Returns the cells and template id/version, falling back to the mechanical read
+    /// list when no authored template matches.</summary>
     internal static async Task<(JsonArray Cells, string TemplateId, int TemplateVersion)> BuildCellsAsync(
         string? metric, string? serverName, string? asOf, DateTime windowEnd, int? serverId, DateTime anchor,
         NpgsqlDataSource postgres, DarlingAnalysisService analysis,
@@ -699,13 +666,9 @@ internal static partial class AlertNotebookEndpoint
     internal static bool ShouldPrefetch(AuthoredTemplateEntry entry, AuthoredContextKind kind) =>
         entry.BuildCellsWithContext is not null && kind != AuthoredContextKind.None;
 
-    /// <summary>One authored template's cell-building delegate plus its id/version — the server-side
-    /// evolution of a mechanical conversion for a metric whose forensic shape (spec §3) is worth composing
-    /// by hand instead of listing reads. Exactly one of <see cref="BuildCells"/> (the plain, no-context
-    /// shape every existing family registration uses, unchanged) and <see cref="BuildCellsWithContext"/> (a
-    /// #4223 family whose template needs the pre-fetched <see cref="AuthoredContext"/>) is set — enforced at
-    /// construction, not by a caller checking for null. <see cref="Invoke"/> is the single call site both
-    /// shapes go through.</summary>
+    /// <summary>One authored template's cell builder plus id/version. Exactly one of <see cref="BuildCells"/> (no context) and
+    /// <see cref="BuildCellsWithContext"/> (needs the pre-fetched <see cref="AuthoredContext"/>, #4223) is set, enforced at
+    /// construction.</summary>
     internal readonly record struct AuthoredTemplateEntry
     {
         public AuthoredTemplateEntry(
@@ -781,24 +744,15 @@ internal static partial class AlertNotebookEndpoint
             new AuthoredTemplateEntry("authored/server-connect", ServerConnectTemplateVersion, BuildServerConnectCells)),
     };
 
-    /// <summary>#4223: is <paramref name="metric"/> one of the three reports (the collector-cost digest, the
-    /// fleet sweep rollup, the analysis singles digest) that are declared to carry no notebook at all — a
-    /// scheduled document read once a day, not an incident with a window worth composing reads over? Keyed on
-    /// <see cref="AlertFamily.Reports"/> (the same census <see cref="TriageLink.Build"/> reads for the Fleet
-    /// Sweep Rollup's own carve-out), not a local name list, so the two call sites can never disagree about
-    /// which metrics are reports. <see cref="Map"/> reads this BEFORE <see cref="AuthoredTemplate"/> and
-    /// degrades honestly instead of building either template for a metric this returns true for.</summary>
+    /// <summary>#4223: true for the report metrics, which carry no notebook. Keyed on <see cref="AlertFamily.Reports"/> like
+    /// <see cref="TriageLink.Build"/> so the two cannot disagree. <see cref="Map"/> reads it before
+    /// <see cref="AuthoredTemplate"/>.</summary>
     internal static bool IsDeclaredNoNotebook(string? metric) =>
         metric is not null && AlertFamily.Of(metric) == AlertFamily.Reports;
 
-    /// <summary>The authored template for a metric, or null when the metric falls back to the mechanical
-    /// conversion — every metric NOT named in <see cref="s_authoredTemplates"/> keeps the byte-identical
-    /// mechanical path. Keyed on the EXACT alert-engine <c>MetricName</c> strings (the same literals
-    /// <see cref="DarlingTriageEndpoint.SectionsByMetric"/> keys on), case-insensitively, matching every other
-    /// metric lookup on this endpoint. Made <c>internal</c> (not private) so
-    /// <see cref="Darling.Tests.AlertNotebookAuthoredTemplateTests"/> can call it directly via
-    /// <c>InternalsVisibleTo</c> instead of reflection — the same visibility <see cref="MatchAlert"/> and
-    /// <see cref="StatusFromHistory"/> already use for their own pins.</summary>
+    /// <summary>The authored template for a metric, or null for the mechanical conversion. Keyed case-insensitively on the
+    /// alert engine's <c>MetricName</c> strings, the same literals <see cref="DarlingTriageEndpoint.SectionsByMetric"/>
+    /// uses.</summary>
     internal static AuthoredTemplateEntry? AuthoredTemplate(string? metric)
     {
         if (string.IsNullOrWhiteSpace(metric))
@@ -998,13 +952,9 @@ internal static partial class AlertNotebookEndpoint
         findings.FirstOrDefault(f =>
             !string.IsNullOrEmpty(f.StoryPathHash) && f.StoryPathHash.StartsWith(hash8, StringComparison.Ordinal));
 
-    /// <summary>The reads this endpoint's authored templates call that declare no <c>limit</c> param at all
-    /// (<see cref="DarlingWebEndpoints.BuildReadDispatch"/>'s own catalog) — a chart/trend read whose budget
-    /// is the bucket count, not a row cap (spec §3's own budget rule: "every read cell has an explicit limit,
-    /// OR its trend goes through the chart bucket budget"). <see cref="AuthoredReadCell"/> must not force a
-    /// 'limit' onto one of these, or <c>ValidateReadPanelSpec</c>'s undeclared-param check reds it. Widened to
-    /// <c>internal</c> (#4223) so the shared budget theory in <c>AlertNotebookAuthoredTemplateTests</c> checks
-    /// membership in this set instead of hardcoding one read name.</summary>
+    /// <summary>Reads the authored templates call that declare no <c>limit</c> param (the bucket count is their budget, spec
+    /// §3). <see cref="AuthoredReadCell"/> must not add one, or <c>ValidateReadPanelSpec</c>'s undeclared-param check
+    /// fails.</summary>
     internal static readonly IReadOnlySet<string> s_authoredLimitlessTrendReads = new HashSet<string>(StringComparer.Ordinal)
     {
         "get_deadlock_trend",
@@ -1186,27 +1136,17 @@ internal static partial class AlertNotebookEndpoint
         return cell;
     }
 
-    /// <summary>The collector-freshness read (arms 3/4): the newest row for this server that counts as
-    /// evidence the instrument is up. Only <c>SUCCESS</c> counts (#4378): <c>SKIPPED</c> can be written
-    /// WITHOUT the run ever contacting the target — <c>Lite/Services/RemoteCollectorService.cs</c>'s
-    /// user-cancelled-MFA catch writes <c>SKIPPED</c> before any query reaches the server — and Darling's
-    /// own per-run classifier, <c>EnumeratedCollectorDriver.ClassifyReturnedRun</c>, never returns
-    /// <c>SKIPPED</c> at all, so it proves nothing about server reachability here. An <c>ERROR</c> row must
-    /// NOT count either: it is proof the collector attempted and failed, which is exactly the case this arm
-    /// exists to tell apart from a collector that never ran at all.</summary>
+    /// <summary>The collector-freshness read (status arms 3/4). Only <c>SUCCESS</c> counts (#4378): <c>SKIPPED</c> can be
+    /// written without contacting the target, and <c>ERROR</c> proves a failed attempt.</summary>
     internal const string CollectorFreshnessSql =
         "SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND status = 'SUCCESS' " +
         "ORDER BY collection_time DESC LIMIT 1";
 
     /// <summary>
-    /// The four status arms (#4222): a resolution row for this metric after <c>at</c> -&gt; "Resolved at T";
-    /// else a later same-metric firing -&gt; "Fired again at T"; else, if the metric's collector has run since
-    /// <c>at</c> -&gt; "No resolution recorded"; else "Unknown (not collected since T)". NEVER "ongoing" — an
-    /// absence of rows is not evidence while the instrument is down.
+    /// The four status arms (#4222): "Resolved at T", else "Fired again at T", else "No resolution recorded" if the collector
+    /// ran since <c>at</c>, else "Unknown". Never "ongoing": absent rows prove nothing while the instrument is down.
     ///
-    /// <para>A fleet-level store alert skips the last two arms (#4756): a store self-alert has no collector,
-    /// and the process that evaluates it also serves this page, so the "instrument is down" reading that
-    /// "Unknown" carries cannot apply. With no resolution row and no later firing it reads "No resolution
+    /// <para>A fleet-level store alert skips the last two arms (#4756): it has no collector, so it reads "No resolution
     /// recorded".</para>
     /// </summary>
     internal static async Task<string> ResolveStatusAsync(
@@ -1265,16 +1205,9 @@ internal static partial class AlertNotebookEndpoint
         return "Unknown (not collected since " + anchorStamp + ")";
     }
 
-    /// <summary>The endpoint's dedup-first / nearest-in-time alert match (#4222), extracted as a pure seam
-    /// (#4366 review F4) so <see cref="AlertNotebookEndpointTests"/> can pin it directly against real
-    /// <see cref="DarlingAlertReader.AlertHistoryReadRow"/> values instead of copying the rule into the test.
-    ///
-    /// <para><b>F3 fix.</b> Rows arrive newest-first, and a dedup key identifies the INCIDENT, not a single
-    /// row — so a same-key re-fire inside the match window used to win by being first in iteration order
-    /// (effectively "newest", since the caller's rows are DESC). That let a re-fire masquerade as the
-    /// original firing and hide itself from the status arms' "later same-metric firing" check. This picks the
-    /// NEAREST dedup match to <paramref name="anchor"/> instead, ties broken toward the earlier
-    /// (closer-to-firing) row, matching the nearest-in-time fallback's own tie behaviour below.</para></summary>
+    /// <summary>Dedup-first, else nearest-in-time, alert match (#4222, #4366). A dedup key names the incident, not one row, so
+    /// this takes the match nearest <paramref name="anchor"/> (ties to the earlier row). Taking the newest would let a
+    /// re-fire pose as the original and hide from the status arms.</summary>
     internal static (DarlingAlertReader.AlertHistoryReadRow? Row, AlertIncident? Incident) MatchAlert(
         IReadOnlyList<DarlingAlertReader.AlertHistoryReadRow> rows, string? metric, string? dedup, DateTime anchor)
     {
@@ -1339,14 +1272,9 @@ internal static partial class AlertNotebookEndpoint
         return (matchedRow, matchedIncident);
     }
 
-    /// <summary>The AG and self-monitor connect family's own recovery edges (#4378): each pair already fires
-    /// under its OWN metric name (<see cref="DarlingTriageEndpoint.SectionsByMetric"/> maps every one of
-    /// these directly, so they need no <see cref="DarlingTriageEndpoint.ResolutionAliases"/> entry — that
-    /// list folds a resolution TITLE onto a different firing metric, which none of these do). Kept here
-    /// rather than in <c>ResolutionAliases</c> because that list also builds
-    /// <see cref="DarlingTriageEndpoint.SectionsByMetric"/>, and every metric below already has its own
-    /// entry there; adding these pairs to it would define the SAME key twice. <c>AG Failover</c> has no
-    /// natural recovery — a failover is an event, not a condition that clears — so it is deliberately absent.</summary>
+    /// <summary>Recovery edges for AG and self-monitor connect alerts (#4378). Separate from
+    /// <see cref="DarlingTriageEndpoint.ResolutionAliases"/> because that list also builds <c>SectionsByMetric</c>, which would
+    /// get duplicate keys. <c>AG Failover</c> is absent: an event does not clear.</summary>
     internal static readonly IReadOnlyList<(string Firing, string Recovery)> NotebookRecoveryEdges = new[]
     {
         ("AG Replica Disconnected", "AG Replica Reconnected"),
@@ -1372,14 +1300,9 @@ internal static partial class AlertNotebookEndpoint
         !string.IsNullOrWhiteSpace(metric)
         && metric.TrimStart().StartsWith(AlertFamily.ExternalMetricPrefix, StringComparison.Ordinal);
 
-    /// <summary>The stored <c>metric_name</c>s that resolve <paramref name="metric"/> (#4755): every alias in
-    /// <see cref="DarlingTriageEndpoint.ResolutionAliases"/> whose canonical name is this metric, plus the
-    /// recovery name of every <see cref="NotebookRecoveryEdges"/> pair whose firing is this metric. The INPUT
-    /// metric is matched to the canonical or firing name case-insensitively, but the names come back exactly
-    /// as the product writes them, because the store read compares them with <c>=</c>. Empty when the metric
-    /// has no resolution edge (a failover is an event, not a condition that clears). Both the store read and
-    /// <see cref="StatusFromHistory"/>'s classification use this one list, so they cannot disagree about
-    /// what counts as a resolution row.</summary>
+    /// <summary>The stored <c>metric_name</c>s that resolve <paramref name="metric"/> (#4755), from the resolution aliases and
+    /// <see cref="NotebookRecoveryEdges"/>. Names come back exactly as written because the store compares with <c>=</c>. The
+    /// store read and <see cref="StatusFromHistory"/> share this list.</summary>
     internal static IReadOnlyList<string> ResolutionRowNames(string metric)
     {
         var trimmedMetric = metric.Trim();
@@ -1412,14 +1335,9 @@ internal static partial class AlertNotebookEndpoint
         return names;
     }
 
-    /// <summary>The rows status arms 1 and 2 read (#4755): the FIRST resolution row after the alert and, when
-    /// there is none, the FIRST later firing of the same metric — each one targeted store read with no window
-    /// and no shared row cap, dismissed rows included, scoped to <paramref name="serverId"/> only when it is
-    /// known. The list holds at most one row (arm 1 wins whenever it has a row, so the re-fire read only runs
-    /// without one), in the shape <see cref="StatusFromHistory"/> already classifies. Empty, with no store
-    /// round trip, when the answer cannot depend on a row: a blank metric, an unresolved server that is not a
-    /// fleet-level alert (both answer "Unknown" before any row is looked at), or an anchor that is not before
-    /// <paramref name="now"/>.</summary>
+    /// <summary>The rows status arms 1 and 2 read (#4755): the first resolution row after the alert, else the first later
+    /// firing, with no window or row cap and dismissed rows included. Empty without a store round trip when no row could
+    /// change the answer.</summary>
     internal static async Task<List<DarlingAlertReader.AlertHistoryReadRow>> ReadStatusRowsAsync(
         NpgsqlDataSource postgres, int? serverId, bool fleetLevelStore, string? metric, DateTime anchor, DateTime now,
         DarlingAlertReader.AlertHistoryReadRow? matchedRow, System.Threading.CancellationToken cancellationToken)
@@ -1503,17 +1421,11 @@ internal static partial class AlertNotebookEndpoint
         return null;
     }
 
-    /// <summary>Status arms 1 and 2 (#4222), extracted as a pure seam (#4366 review F4) over whatever rows the
-    /// caller has already gathered — the caller is responsible for the window. The endpoint passes the rows
-    /// <see cref="ReadStatusRowsAsync"/> returns: the first resolution row and the first later firing, read
-    /// straight from the store with no window (#4755), or for a row that is itself a resolution the newest firing it closed (#8095).
-    /// Returns null when neither arm fires, meaning the caller should fall through to the collector-freshness arms.
+    /// <summary>Status arms 1 and 2 (#4222, #4366) over the rows <see cref="ReadStatusRowsAsync"/> gathered (for a row that is
+    /// itself a resolution, the newest firing it closed, #8095). Null falls through to the freshness arms.
     ///
-    /// <para><b>F2 fix.</b> When the caller has no resolved server id and the alert is not a fleet-level
-    /// metric, this returns Unknown immediately rather than scanning fleet-wide rows — an unresolved
-    /// <c>server=</c> query used to let another host's resolution or re-fire answer for a server the caller
-    /// never actually reached. When a server id IS known, rows are filtered to that server before either arm
-    /// runs, for the same reason.</para></summary>
+    /// <para>With no resolved server id and no fleet-level metric it returns Unknown, so another server's rows never answer
+    /// for one the caller never reached. A known id filters the rows to that server.</para></summary>
     internal static string? StatusFromHistory(
         IReadOnlyList<DarlingAlertReader.AlertHistoryReadRow> rows, string metric, DateTime anchor,
         DarlingAlertReader.AlertHistoryReadRow? matchedRow, int? serverId, bool fleetLevelStore)

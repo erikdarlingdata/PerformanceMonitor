@@ -12,44 +12,31 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_vacuum</c>: autovacuum backlog, wraparound trend, xmin hold (#3542, design 3.1 / 3.3, D3: workload-triggered
-/// maintenance is the named failure class). The wraparound and xmin bars are the same symbols the Tier-0 alert
-/// evaluator grades on (D9), <see cref="PostgresOutagePredictorThresholds"/>, referenced and never retyped. A source
-/// pin holds that neither file carries the other's literal. Everything else numeric here is the engine's own
-/// per-table trigger line (engine-defined), a backlog bar measured in the #3691 calibration (the constants carry
-/// their percentiles, stock PostgreSQL is not yet measured), a co-fire boost marked unmeasured, or the band for a
-/// table that turned autovacuum off and fell behind (<see cref="AutovacuumDisabledBaseSeverity"/>, #3691). The
-/// backlog and disabled-table facts carry <c>threshold_lineage = 1</c>.
+/// <c>pg_vacuum</c>: autovacuum backlog, wraparound trend, xmin hold (#3542). Wraparound and xmin bars are the
+/// <see cref="PostgresOutagePredictorThresholds"/> symbols the Tier-0 alert grades on, never retyped (a source pin holds
+/// this). Backlog and disabled-table facts carry <c>threshold_lineage = 1</c>.
 ///
-/// <para><c>CONFIG_PG_AUTOVACUUM_DISABLED</c> has no amplifier arm: the shared dispatcher's <c>CONFIG_PG_</c> prefix
-/// arm routes it to <c>ConfigAmplifiers</c>, which answers the empty list. The backlog fact already carries the +0.5
-/// "reloption off" amplifier for the same table, and a second boost would count the reloption twice.</para>
+/// <para><c>CONFIG_PG_AUTOVACUUM_DISABLED</c> has no amplifier arm, since the backlog fact already boosts "reloption off"
+/// and a second boost would count it twice.</para>
 ///
-/// <para>Metadata contract with the collector (<c>PgTargetFactCollector.Vacuum.cs</c>): the keys below are the whole
-/// interface between the read and the grade, and the advice partial reads the same names. A missing key reads as 0
-/// through <c>GetValueOrDefault</c>, which for every gate here means "does not fire".</para>
+/// <para>The metadata keys below are the whole contract with <c>PgTargetFactCollector.Vacuum.cs</c>. A missing key reads
+/// as 0, which means "does not fire".</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
     /* ── PG_AUTOVACUUM_BACKLOG ── */
 
     /// <summary>
-    /// How many consecutive hourly <c>pg_autovacuum_stats</c> samples a table must sit past its own trigger line
-    /// before the backlog is a finding rather than a vacuum that has not run yet. The collector binds this as the
-    /// read's persistence gate. Autovacuum re-examines every table each <c>autovacuum_naptime</c> (one minute by
-    /// default), so a table still past its line after three hourly captures has been offered to the launcher many
-    /// times and not cleared. measured: about the fleet p90 of each server's longest consecutive run past the line
-    /// (#3691). Aurora population, stock PostgreSQL is not yet measured. An <c>hours_back</c> below this cannot
-    /// produce the fact, and <c>samples_in_window</c> says how many samples the window held.
+    /// Consecutive hourly <c>pg_autovacuum_stats</c> samples past the trigger line before a backlog is a finding. The collector
+    /// binds it as the persistence gate. measured: about the fleet p90 of each server's longest run past the line (#3691).
+    /// Aurora population, stock PostgreSQL is not yet measured.
     /// </summary>
     public const int BacklogPersistenceSamples = 3;
 
     /// <summary>
-    /// The backlog ratio at which a persistent backlog grades 1.0: ten times the table's own trigger line. The
-    /// CONCERNING bar is engine-defined (ratio 1.0 = <c>n_dead_tup</c> equals <c>autovacuum_vacuum_threshold +
-    /// autovacuum_vacuum_scale_factor x n_live_tup</c>, reloptions honoured), and past it and not clearing is
-    /// starvation. This critical multiple is measured: about p99.4 of per-server hourly maximum backlog ratios
-    /// (#3691). Aurora population, stock PostgreSQL is not yet measured. A fact graded through it carries
+    /// Backlog ratio at which a persistent backlog grades 1.0. The concerning bar is engine-defined (ratio 1.0 is the table's
+    /// own autovacuum trigger line). This critical multiple is measured: about p99.4 of per-server hourly maximum ratios
+    /// (#3691). Aurora population, stock PostgreSQL is not yet measured. Facts graded through it carry
     /// <c>threshold_lineage = 1</c>.
     /// </summary>
     public const double BacklogCriticalRatio = 10.0;
@@ -89,11 +76,9 @@ public static partial class PgTargetScorer
     public const string BacklogHoursSinceLastAutovacuumKey = "hours_since_last_autovacuum";
 
     /// <summary>
-    /// How many tables persistently past their line reads as the workers being the bottleneck rather than one table's
-    /// shape, redirecting the advice from per-table reloptions to <c>autovacuum_max_workers</c>. measured: above the
-    /// fleet maximum of tables past their line at once, in the empty interval (#3691). Aurora population, stock
-    /// PostgreSQL is not yet measured. The stock worker count is three, so five tables each holding a worker for over
-    /// an hour is past what the default pool can rotate through.
+    /// Tables persistently past their line that read as too few <c>autovacuum_max_workers</c>, not one table's shape.
+    /// measured: above the fleet maximum of tables past their line at once (#3691). Aurora population, stock PostgreSQL is not
+    /// yet measured.
     /// </summary>
     public const int BacklogManyTables = 5;
 
@@ -140,13 +125,10 @@ public static partial class PgTargetScorer
     /* ── CONFIG_PG_AUTOVACUUM_DISABLED (#3691 step 22, design §3.1) ── */
 
     /// <summary>
-    /// Base severity for a table whose <c>autovacuum_enabled</c> reloption is off and which has sat past its own
-    /// trigger line for <see cref="BacklogPersistenceSamples"/> consecutive hourly samples. engine-defined: D5's
-    /// advisory base raised into the incident band because the workload co-fire D5 demands is built into the
-    /// emission. The collector emits the fact only for a table past the line PostgreSQL itself draws
-    /// (<c>autovacuum_vacuum_threshold + autovacuum_vacuum_scale_factor x n_live_tup</c>, reloptions honoured, or the
-    /// insert arm). Below 1.0 because the ratio, slope and run count live on <c>PG_AUTOVACUUM_BACKLOG</c>, which
-    /// roots the story, and this card is the named cause. The fact carries <c>threshold_lineage = 1</c>.
+    /// Base severity for a table with <c>autovacuum_enabled</c> off that stayed past its own line for
+    /// <see cref="BacklogPersistenceSamples"/> samples. engine-defined: the advisory base raised into the incident band because
+    /// the workload co-fire is built into the emission. Below 1.0 because <c>PG_AUTOVACUUM_BACKLOG</c> roots the story.
+    /// Carries <c>threshold_lineage = 1</c>.
     /// </summary>
     public const double AutovacuumDisabledBaseSeverity = 0.9;
 
@@ -213,13 +195,9 @@ public static partial class PgTargetScorer
     /// <see cref="Fact.Value"/>. The GRADED age is <see cref="XminHorizonFloorAgeKey"/>: what the horizon stayed
     /// at or above for the whole held run.</summary>
     public const string XminAgeKey = "xmin_age";
-    /// <summary>Metadata key: the dominant holder kind across the held run, the source that won at least
-    /// <see cref="XminHolderDominanceShare"/> of the run's captures, encoded by
-    /// <see cref="PgTargetAdvice.HolderSourceCode"/> because metadata is doubles. 0 ("unknown") when no source reached
-    /// that share: with several kinds taking turns there is no kind to name, and every consumer that keys on one
-    /// (the idle-in-transaction leaf, the slot-xmin amplifier, the remedy arms) must close rather than pick.
-    /// <see cref="Fact.ObjectName"/> carries <c>source:holder</c> as text only when one holder dominated
-    /// (<see cref="XminHolderAttributedKey"/>).</summary>
+    /// <summary>Metadata key: the holder kind that won at least <see cref="XminHolderDominanceShare"/> of the run's captures
+    /// (<see cref="PgTargetAdvice.HolderSourceCode"/>). 0 means none did, and consumers keyed on a kind must not pick one.
+    /// </summary>
     public const string XminHolderSourceKey = "holder_source";
     /// <summary>Metadata key: the kind that won the LATEST capture, encoded the same way. Attribution detail,
     /// never a gate: under alternation the latest winner is one of several and naming it as THE holder is the
@@ -274,11 +252,9 @@ public static partial class PgTargetScorer
     public const string XminFreezeMaxAgeKey = "freeze_max_age";
 
     /// <summary>
-    /// The share of a held run's captures one holder (or holder kind) must win before the fact names it.
-    /// <para>unmeasured: chosen. A majority is the weakest claim that can be called dominance, and the same half the
-    /// alert evaluator's persistence fraction uses.</para>
-    /// <para>It gates attribution only, never the grade: a horizon held by five holders in turn scores what one
-    /// holder's would.</para>
+    /// Share of a held run's captures one holder or kind must win before the fact names it.
+    /// <para>unmeasured: chosen, the same half the alert's persistence fraction uses.</para>
+    /// <para>It gates attribution only, never the grade.</para>
     /// </summary>
     public const double XminHolderDominanceShare = 0.5;
 
@@ -301,11 +277,8 @@ public static partial class PgTargetScorer
     };
 
     /// <summary>
-    /// <c>PG_STALE_STATISTICS</c> (#12135): the dead-tuple backlog's ramp on the ratio of modifications since the last
-    /// ANALYZE to the table's own analyze line. 1.0 is the engine's trigger (past it for
-    /// <see cref="BacklogPersistenceSamples"/> samples means autoanalyze has not reached the table), 0.5 at the line.
-    /// The ten-times critical multiple is borrowed from the backlog's measurement and not measured for statistics, so
-    /// the fact does not carry <c>threshold_lineage</c>.
+    /// <c>PG_STALE_STATISTICS</c> (#12135): ramp on modifications since the last ANALYZE over the table's analyze line. The
+    /// critical multiple is borrowed from the backlog's and not measured here, so no <c>threshold_lineage</c>.
     /// </summary>
     private static double ScoreStaleStatistics(Fact fact)
     {
@@ -322,11 +295,8 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// <c>CONFIG_PG_AUTOVACUUM_DISABLED</c>: flat at <see cref="AutovacuumDisabledBaseSeverity"/> once the backlog
-    /// fact's two gates hold: the persistence gate (re-checked here so a hand-built fact under it scores 0) and the
-    /// ratio at or past the table's own line. No ramp, because the ratio is graded on the backlog fact for the same
-    /// table and a second ramp would double-count it in the story severity. It clears the incident line on its own
-    /// because the evidence is a precondition of its existence.
+    /// <c>CONFIG_PG_AUTOVACUUM_DISABLED</c>: flat severity once the persistence gate (re-checked so a hand-built fact scores 0)
+    /// and the trigger line are met. No ramp, because the backlog fact already grades the ratio.
     /// </summary>
     private static double ScoreAutovacuumDisabled(Fact fact)
     {
@@ -364,18 +334,14 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// The wraparound grade, per counter, against the shared bars, the same four arms in the same order as
-    /// <c>PostgresAlertEvaluator.Grade</c> (absolute arms first, the relative Warning arm gated on the counter not
-    /// having come down from its peak). A database the alert pages at Warning scores at least 0.5 here and one it
-    /// pages at Critical scores 1.0. Public because the collector uses it to choose which database and counter the
-    /// fact carries. <c>PgTargetVacuumTests</c> pins it against the evaluator across a grid.
+    /// Wraparound grade per counter, the same arms in the same order as <c>PostgresAlertEvaluator.Grade</c>
+    /// (<c>PgTargetVacuumTests</c> pins them across a grid). The collector uses it to pick the database and counter.
     /// </summary>
-    /// <returns>Severity on the shared 0 to 1 base scale (0 = not graded) and the arm that produced it (the
+    /// <returns>Severity on the 0 to 1 base scale (0 = not graded) and the arm that produced it (the
     /// <see cref="WraparoundArmKey"/> encoding).</returns>
-    /// <param name="overLineMinutes">#10136: how long the counter's current run at or over its setting has lasted.
-    /// The relative Warning also needs this to reach <see cref="PostgresOutagePredictorThresholds.WraparoundWarningSustainedMinutes"/>:
-    /// the first sample over the line is the routine forced vacuum starting. The absolute arms and the relative
-    /// Critical ignore it.</param>
+    /// <param name="overLineMinutes">#10136: length of the counter's current run at or over its setting. The relative Warning
+    /// needs <see cref="PostgresOutagePredictorThresholds.WraparoundWarningSustainedMinutes"/>, because the first sample over
+    /// the line is the routine forced vacuum starting.</param>
     public static (double Severity, int Arm) GradeWraparoundCounter(
         long age, long setting, bool freezingIsKeepingUp, double overLineMinutes)
     {
@@ -439,23 +405,12 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// The horizon's persistence on the shared bars: the winning age, whoever won, stayed at or above the warning age
-    /// for a run of consecutive captures at least the minimum-observations long, and that run is a majority of the
-    /// window's holder-bearing captures. Base 0.5 at the bar, ramping to 1.0 at the server's own
-    /// <c>autovacuum_freeze_max_age</c>: a horizon pinned that far back means the forced anti-wraparound vacuum
-    /// cannot advance <c>relfrozenxid</c> either (VACUUM freezes only what is older than the horizon), the 3.3 chain
-    /// into <c>PG_WRAPAROUND_TREND</c>. With no setting from the wraparound read the base stays flat at 0.5.
+    /// Horizon persistence on the shared bars: the winning age, whoever held it, stayed at or above the warning age for enough
+    /// consecutive captures that form a majority of holder-bearing captures. Ramps to 1.0 at
+    /// <c>autovacuum_freeze_max_age</c> (flat 0.5 without it), where the anti-wraparound vacuum cannot advance either.
     ///
-    /// <para>The gates apply to the horizon's age across consecutive captures, not to one (source, holder) pair's win
-    /// count (#3691): five equally-old transactions alternating as winner would otherwise grade 0 on a horizon pinned
-    /// the whole time. The holder is attributed separately (shares per kind, distinct-holder count, modal holder when
-    /// one dominates) and attribution never touches the grade. A single persistent holder grades the same either way.</para>
-    ///
-    /// <para>The ramp reads the run's floor (<see cref="XminHorizonFloorAgeKey"/>), the age held for every capture of
-    /// the run. Absent (a planted fact, or no run) it falls back to the latest winning age.</para>
-    ///
-    /// <para>A horizon the arm does not hold for (one long query, a run too short, a window too young) scores 0 and
-    /// stays visible as context, the shape the alert declines to page.</para>
+    /// <para>Gates read the age across captures, not one holder's win count, so alternating holders still grade (#3691). The
+    /// ramp reads the run's floor age, else the latest.</para>
     /// </summary>
     private static double ScoreXminHold(Fact fact)
     {
@@ -576,14 +531,10 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// Layer-2 amplifiers for the vacuum family. Every boost is a co-fire read from the fact set (design 3.3): a held
-    /// horizon makes a backlog unremovable, a backlog queues the forced freeze vacuum, both push the wraparound
-    /// counter. Boost values are unmeasured: chosen.
+    /// Vacuum-family amplifiers, each a co-fire read from the fact set. Boost values are unmeasured: chosen.
     ///
-    /// <para>Every co-fire predicate reads the sibling's <see cref="Fact.BaseSeverity"/>, never its
-    /// <see cref="Fact.Severity"/>: <c>FactScorer.ScoreAll</c> assigns amplified severities one fact at a time, so a
-    /// predicate on <c>Severity</c> would match or not depending on emission order. Base severity is final before any
-    /// amplifier runs.</para>
+    /// <para>Predicates read a sibling's <see cref="Fact.BaseSeverity"/>, never <see cref="Fact.Severity"/>, which is assigned
+    /// one fact at a time and so depends on emission order.</para>
     /// </summary>
     private static partial List<AmplifierDefinition> VacuumAmplifiers(string key) => key switch
     {
