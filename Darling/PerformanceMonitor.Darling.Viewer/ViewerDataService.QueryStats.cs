@@ -19,11 +19,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One Top-Queries-by-Duration grid row, the viewer copy of Lite's <c>QueryStatsRow</c>. A (database, query_hash, host_object) group's summed
-/// deltas and min/max spreads over the window, with the latest captured query text. Numeric members keep the store's units (microseconds for
-/// CPU/duration, KB for grants). <see cref="LastExecutionTime"/>/<see cref="CreationTime"/> are the SQL Server's local wall clock, NOT UTC, shown raw.
-/// <see cref="HasQueryPlan"/> is a presence flag (bool_or over the group) that gates the Query Plan column. The plan XML is fetched on demand by
-/// <see cref="ViewerDataService.GetQueryStatsPlanXmlAsync"/> so a multi-KB plan never rides in every row.
+/// A Top-Queries-by-Duration grid row. Numbers keep store units (microseconds, KB). <see cref="LastExecutionTime"/> and
+/// <see cref="CreationTime"/> are SQL Server local time, NOT UTC. The plan XML is fetched on demand by
+/// <see cref="ViewerDataService.GetQueryStatsPlanXmlAsync"/>.
 /// </summary>
 public sealed class ViewerQueryStatsRow : QueryTagRowBase
 {
@@ -242,19 +240,10 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The Top-Queries-by-Duration read, Lite's <c>GetTopQueriesByCpuAsync</c> ported to Postgres against <c>v_query_stats</c> (it resolves the #1767 payload
-    /// dimensions). Despite the name it ranks by summed <c>delta_elapsed_time</c>, the grid's default sort. Groups by (database_name, query_hash,
-    /// host_object_name) over the window (#2012: the host object splits same-hash statements hosted by different procs, and GROUP BY treats NULLs as equal
-    /// so ad-hoc rows still collapse), sums the deltas and carries min/max spreads. Each ranked group's latest non-null query text comes from ONE lookup (#5309)
-    /// constrained to the group's host object. WAITFOR shells are dropped by over-fetching by 5 as Lite does, refilling while the page is short and more
-    /// candidates exist (#5313).
-    /// Differences from Lite: Postgres <c>SUM(bigint)</c> is numeric, so each sum is CAST back to bigint for GetInt64. Lite's staleness filter and
-    /// utcOffsetMinutes are not used (the delta HAVING already excludes plans that never ran in the window). The text lookup fetches only query_text. A
-    /// <c>bool_or</c> presence test rides back as has_query_plan to gate the Query Plan column, and the plan is fetched on demand by
-    /// <see cref="GetQueryStatsPlanXmlAsync"/>. The flag means "the server had a plan for this row" and does not promise content, since a digest can
-    /// outlive the dimension row the GC pruned.
-    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 top, $5 database filter, $6 the candidate limit (#5313: top + 5, larger on a refill
-    /// round), $7 the databases to leave out (#7725: the ones the server dropped, NULL leaves out none).
+    /// The Top-Queries read, ported from Lite. Ranks by summed <c>delta_elapsed_time</c> and groups by database, hash and host
+    /// object (#2012). Sums are CAST back to bigint because <c>SUM(bigint)</c> is numeric in Postgres. WAITFOR shells are dropped by
+    /// over-fetching and refilling (#5313). <c>has_query_plan</c> does not promise content, since GC can prune the dimension row.
+    /// $1 server_id, $2/$3 window (naive UTC), $4 top, $5 database filter, $6 candidate limit, $7 excluded databases (#7725).
     /// </summary>
     public static readonly string TopQueriesSql = $"""
         WITH winners AS MATERIALIZED (
@@ -525,12 +514,9 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// #9164: <see cref="TopQueriesSql"/> with its ranking pass (pass 1) read from the hourly host rollup and (#10434) its second pass, the winners' wide row,
-    /// read from the same units (<see cref="TopQueriesHostHourlyRankedSql"/>), so every column of the page is the raw statement's answer.
-    /// Ranking sums every raw row exactly once: the whole hours <c>[$8, $9)</c> from the rollup, the zero-interval rows of those hours from raw (the rollup's
-    /// sums leave them out, raw's count them), and the two edges <c>(start, $8)</c> and <c>[$9, end]</c> from raw. Binds $1 to $7 as
-    /// <see cref="TopQueriesSql"/> does, then $8 the first whole hour and $9 the end of the last. A property, not a field, so it never reads
-    /// the raw statement before that field has run.
+    /// <see cref="TopQueriesSql"/> with both passes read from the hourly host rollup (#9164, #10434). Raw supplies the zero-interval
+    /// rows and the two edges, so every raw row counts once. Binds $8 and $9, the first whole hour and the end of the last.
+    /// A property so it never reads the raw statement before that field initializes.
     /// </summary>
     internal static string TopQueriesHostHourlySql => BuildTopQueriesHostHourlySql(TopQueriesSql);
 
@@ -610,14 +596,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// #10434: the ranked step (pass 2, the winners' wide row) of <see cref="TopQueriesHostHourlySql"/>, built from units the way pass 1 ranks:
-    /// the whole hours <c>[$8, $9)</c> from the hourly host rollup, and from raw only what the rollup leaves out, the two edges and the zero-interval rows
-    /// of the whole hours. The raw statement reads every row of the winners by hash in index order, which cold read about as many pages as the raw ranking
-    /// pass. A rollup row holds the interval-honest rows' sums, minimums and maximums and the observations (newest execution, peak CPU rate, newest text)
-    /// over every row. The raw units aggregate every row (<see cref="QueryStatsHostHourly.EveryRowAggregate"/>), so the zero-interval rows the rollup's sums
-    /// and bounds leave out come back in. The units fold by the build's own rule (<see cref="QueryStatsHostHourly.FoldOver"/>): sums add, minimums and
-    /// maximums combine, the text key takes the newest. The rollup has no plan flag, so <c>has_query_plan</c> is one probe per winner on
-    /// idx_query_stats_server_hash_time over the window. The columns are the raw ranked step's, by name, for the steps after it.
+    /// The wide-row step of <see cref="TopQueriesHostHourlySql"/> built from the rollup plus the raw edges and zero-interval rows
+    /// (#10434), folded by <see cref="QueryStatsHostHourly.FoldOver"/>. The rollup has no plan flag, so <c>has_query_plan</c> probes
+    /// once per winner. Columns match the raw ranked step by name.
     /// </summary>
     private static string TopQueriesHostHourlyRankedSql()
     {
@@ -705,13 +686,9 @@ public sealed partial class ViewerDataService
     public const int TopQueriesPageSize = 50;
 
     /// <summary>
-    /// The top query-stats groups for one server over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], sorted by total elapsed time descending.
-    /// <para>#4231: routes to Raw or the hourly rollup as <c>DarlingDataReader.GetTopQueriesByCpuRoutedAsync</c> does, over
-    /// <see cref="RollupCoverage.For"/>'s legacy pair, Daily clamped to Hourly. An hourly-routed page has empty <c>host_object_name</c>/<c>module_*</c>, and the
-    /// columns the rollup keeps no copy of are NULL (#5329), shown blank, never a false 0, as the MCP payload's <c>tier_used</c>/<c>precision_note</c> disclose.
-    /// When the io hourly rollup (<see cref="IoHourlyCoversWindow"/>) reaches the window's start, the page fills logical reads, physical reads and logical
-    /// writes from its sums (#5329). An hourly-routed page stops BEFORE <paramref name="endUtc"/> (a bucket is stamped at its start).
-    /// <see cref="GetTopQueriesByCpuTierAsync"/> also returns which tier answered.</para>
+    /// Top query-stats groups over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], routed raw or hourly (#4231). Hourly pages
+    /// show the columns the rollup lacks as blank, never a false 0 (#5329), and stop BEFORE <paramref name="endUtc"/>.
+    /// <see cref="GetTopQueriesByCpuTierAsync"/> also returns the tier.
     /// </summary>
     public async Task<List<ViewerQueryStatsRow>> GetTopQueriesByCpuAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int top = TopQueriesPageSize, IReadOnlyList<string>? databaseNames = null, QueryTagFilter? tags = null, CancellationToken cancellationToken = default)
@@ -970,16 +947,10 @@ public sealed partial class ViewerDataService
             CAST(SUM(CAST(logical_writes_sum AS double precision)) AS bigint) AS total_logical_writes
         """;
 
-    /// <summary>The hourly-rollup arm's SQL over <paramref name="fromClause"/>. A rollup bucket is stamped at its START, so the window end is
-    /// EXCLUSIVE (<c>bucket &lt; $3</c>), and (#5329) a known materialization <paramref name="ceiling"/> adds <c>bucket &lt; $7</c> (see
-    /// <see cref="HourlyCeilingSql"/>, $6 is the dropped-database exclusion, #7725). The raw arm keeps <c>&lt;=</c> on <c>collection_time</c>.
-    /// Split out so a test can read the text.
-    /// <para>#10111: the rollup's sum columns are numeric and every sum here adds them as double precision, because a float sum over hundreds of thousands
-    /// of (database, query hash) pairs is far cheaper than arbitrary-precision arithmetic. A double holds every whole number up to 2^53 exactly, so a group
-    /// whose total is at or under 2^53 gets the numeric sum's own value in any row order. A larger total is rounded to the nearest double. The casts back to
-    /// bigint keep the reader's column types.</para>
-    /// <para>#10111: the order ends in <c>database_name, query_hash</c>, as the raw routes' orders do, so a tie on the page boundary picks the same rows
-    /// under any plan (the NULL hash sorts last).</para></summary>
+    /// <summary>The hourly-rollup SQL over <paramref name="fromClause"/>. Buckets are stamped at their START, so the end is exclusive,
+    /// and a <paramref name="ceiling"/> adds <c>bucket &lt; $7</c> (#5329, #7725).
+    /// <para>#10111: sums add as double precision (exact to 2^53, much cheaper than numeric), and the order ends in
+    /// <c>database_name, query_hash</c> so page-boundary ties are stable.</para></summary>
     internal static string BuildTopQueriesHourlySql(string fromClause, bool withIo = false, DateTime? ceiling = null) => $"""
         SELECT
             database_name,
@@ -1154,14 +1125,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Top-Queries comparison, Lite's <c>GetQueryStatsComparisonAsync</c> ported. Unions the top-100 (by summed executions) hashes of the current and
-    /// baseline windows, aggregates each period's per-execution averages, and FULL OUTER JOINs them so NEW / GONE queries surface. Returns
-    /// <see cref="QueryStatsComparisonItem"/>.
-    /// PG differences from Lite's DuckDB: <c>::double precision</c> casts on the summed bigints before the per-execution division. The joins use
-    /// <c>COALESCE(key,'') = COALESCE(key,'')</c> plus an <c>IS NULL</c> pair (#5420) instead of <c>IS NOT DISTINCT FROM</c>, because Postgres only joins on
-    /// merge/hash-joinable conditions and <c>IS NOT DISTINCT FROM</c> runs as a nested loop over every window row. The <c>IS NULL</c> half keeps a NULL
-    /// key apart from an empty-string key in the outer join too: <c>COALESCE</c> alone would merge the groups and fan a row out.
-    /// $1 server_id, $2/$3 current window, $4/$5 baseline window (naive UTC).
+    /// Top-Queries comparison over current and baseline windows, so NEW and GONE queries surface. Joins use <c>COALESCE</c> plus an
+    /// <c>IS NULL</c> pair (#5420) because <c>IS NOT DISTINCT FROM</c> is not hash-joinable, and the pair keeps NULL and empty keys
+    /// apart. $1 server_id, $2/$3 current, $4/$5 baseline (naive UTC).
     /// </summary>
     public const string QueryStatsComparisonSql = """
         WITH top_current AS (
@@ -1281,12 +1247,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// #11952: the route of one comparison window over the io hourly rollup <paramref name="ioView"/>. The whole hours come from the rollup when it reaches
-    /// the window's start (<see cref="IoHourlyCoversWindow"/>) and holds whole hours the raw read's bounds allow (<see cref="ProcSlicerWholeHours"/>: the raw
-    /// read is <c>&gt; start AND &lt;= end</c>), and, for a window the raw tier still holds, at least <see cref="RankedFromRollupMinWholeHours"/> of them
-    /// (the slicer's rule, #10434). A window past raw retention takes any whole hour from the rollup. Anything else reads raw.
-    /// <para>#11963: for that older window the hour the start falls in is taken whole from the rollup too, since raw cannot hold its early minutes. The window
-    /// then covers up to 59 more minutes at its start. The tier is the one the grid routes on (age past raw retention), so no probe of raw's floor is added.</para>
+    /// Routes one comparison window over the io hourly rollup <paramref name="ioView"/> (#11952). Uses it when it reaches the start
+    /// and holds enough whole hours (#10434), else raw. Past raw retention the start hour is taken whole, adding up to 59 minutes (#11963).
     /// </summary>
     internal static ComparisonWindow PlanComparisonWindow(
         RollupAvailability rollups, RollupCoverage coverage, RetentionTier tier, string ioView, DateTime startUtc, DateTime endUtc)
@@ -1311,14 +1273,9 @@ public sealed partial class ViewerDataService
     private static readonly string[] QueryComparisonKeys = ["database_name", "query_hash"];
 
     /// <summary>
-    /// #11952: the comparison statement for windows of which at least one reads the rollup. Each window is aggregated ONCE per (database, query hash):
-    /// its whole hours from the io hourly rollup ([whole start, whole end)), and raw rows only for the partial hour at the start
-    /// (<c>&gt; start AND &lt; whole start</c>) and from the last whole hour to the end (<c>&gt;= whole end AND &lt;= end</c>, which includes hours past the
-    /// rollup's ceiling), so every row is in exactly one part. A window that reads raw alone is one part. The top 100 by executions of each aggregate are
-    /// unioned and joined, as <see cref="QueryStatsComparisonSql"/> does. The rollup leaves out restart rows (<c>sample_interval_seconds = 0</c>), which carry
-    /// zero deltas, so the raw read's <c>delta_execution_count &gt; 0</c> leaves them out too and the sums are equal. The statement returns no text: the shown
-    /// hashes take theirs from <see cref="HourlyTextBatchSql"/>. $1 server_id, $2/$3 current window, $4/$5 baseline window, $6 database names, then the whole
-    /// hours of each window that reads the rollup (current's pair first), as naive UTC.
+    /// The comparison statement when a window reads the rollup (#11952). Each row is in exactly one part: whole hours from the
+    /// rollup, raw for the partial edges. The rollup omits restart rows, which carry zero deltas, so sums are equal. No text, it comes
+    /// from <see cref="HourlyTextBatchSql"/>. $1 server_id, $2/$3 current, $4/$5 baseline, $6 databases, then each window's whole hours.
     /// </summary>
     internal static string BuildQueryStatsComparisonSql(ComparisonWindow current, ComparisonWindow baseline) =>
         BuildComparisonSql("query_stats", QueryComparisonKeys, current, baseline);
@@ -1514,11 +1471,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Query-stats buckets for the Top-Queries slicer, Lite's <c>GetQueryStatsSlicerDataAsync</c> ported, at the width <see cref="SlicerBuckets"/> picks
-    /// for the window ($5 minutes) into <see cref="TimeSliceBucket"/>. The columns feed the slicer's metric overlay (CPU / duration / reads / writes /
-    /// physical reads). <c>COUNT(DISTINCT ...)</c> is bigint and <c>SUM(...)/1000.0</c> is numeric, so the reads go through <c>Convert</c> tolerantly.
-    /// A restart row (<c>sample_interval_seconds = 0</c>) is left out, as the hourly rollup leaves it out, so a bucket reads the same from either route
-    /// (<see cref="BuildQueryStatsSlicerHourlySql"/>). $1 server_id, $2 window start, $3 window end (naive UTC).
+    /// Query-stats slicer buckets at the width <see cref="SlicerBuckets"/> picks. Restart rows (<c>sample_interval_seconds = 0</c>)
+    /// are left out to match the hourly route (<see cref="BuildQueryStatsSlicerHourlySql"/>).
+    /// $1 server_id, $2/$3 window (naive UTC), $5 bucket minutes.
     /// </summary>
     public const string QueryStatsSlicerSql = $"""
         SELECT
@@ -1540,11 +1495,8 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Query-stats slicer buckets over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], at the width <see cref="SlicerBuckets"/> picks for it.
-    /// <para>#8549: the slicer reads the tier the grid below it reads (<see cref="ResolveQueryStatsTierAsync"/>). A window the grid routes to the hourly
-    /// rollup reads the io hourly rollup here too when it covers the window (<see cref="IoHourlyCoversWindow"/>), since it keeps every column the strip shows.
-    /// Otherwise, or when the window holds no whole hour the rollup could answer, the strip keeps the raw read, never a blank column. The hourly route
-    /// buckets by the hour even for a window of two hours or less, because a rollup has no finer grain.</para>
+    /// Slicer buckets over [<paramref name="startUtc"/>, <paramref name="endUtc"/>]. Reads the tier the grid reads (#8549): the io
+    /// hourly rollup when it covers the window, else raw. The hourly route buckets by the hour even for short windows.
     /// </summary>
     public async Task<List<TimeSliceBucket>> GetQueryStatsSlicerDataAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
@@ -1604,11 +1556,8 @@ public sealed partial class ViewerDataService
     internal const int SlicerHourlyMinutes = 60;
 
     /// <summary>
-    /// #8549: the slicer's hourly-route statement over <paramref name="fromClause"/> (the io hourly rollup, through <see cref="RollupCoverage.StitchedRelationSql"/>).
-    /// Each row is in exactly one part: raw rows in the partial hour at the window's start (($2, $6)), rollup buckets in the whole hours ([$6, $7)), and raw
-    /// rows from the last whole hour to the end ([$7, $3], which includes hours past the rollup's ceiling). The raw parts keep the rollup's own row rule
-    /// (<c>sample_interval_seconds IS DISTINCT FROM 0</c>) so a bucket reads the same from any part. The columns match <see cref="QueryStatsSlicerSql"/>'s,
-    /// in order. $1 server_id, $4 database names, $5 bucket minutes.
+    /// The slicer's hourly-route statement (#8549): raw for the partial edges, rollup for whole hours, each row in exactly one part.
+    /// Raw parts keep the rollup's <c>sample_interval_seconds IS DISTINCT FROM 0</c> rule. $4 databases, $5 bucket minutes.
     /// </summary>
     internal static string BuildQueryStatsSlicerHourlySql(string fromClause) => $"""
         WITH parts AS
@@ -1775,11 +1724,8 @@ public sealed partial class ViewerDataService
     // ── Query / SQL text display helpers (shared by the Queries + Blocking grids) ──
 
     /// <summary>
-    /// Formats a SQL-server-local wall-clock time (dm_exec_* last_execution_time / creation_time / cached_time, msdb Agent's job start time, the
-    /// blocked-process report's transaction and batch stamps, NOT naive UTC) for the grid, in the current display mode. Empty when null.
-    /// <para>The counterpart to <see cref="FormatStoredUtc"/>. Exactly one of the pair applies the collected offset, depending only on the column's frame.
-    /// The wrong one is silent: both return a plausible timestamp that differs by the server's whole offset. Both honour the Server / Local / UTC
-    /// preference.</para>
+    /// Formats a SQL-server-local time (dm_exec_*, msdb, blocked-process stamps, NOT naive UTC). Exactly one of this and
+    /// <see cref="FormatStoredUtc"/> applies the offset, and the wrong one silently shows a time off by the server's offset.
     /// </summary>
     public static string FormatServerClock(DateTime? serverLocal)
         => serverLocal.HasValue
@@ -1787,12 +1733,8 @@ public sealed partial class ViewerDataService
             : "";
 
     /// <summary>
-    /// Renders a STORED naive-UTC timestamp in the current display mode, the counterpart to <see cref="FormatServerClock"/>, which renders a value that is
-    /// already the monitored server's own clock. Named for the frame it takes, because the wrong one of the pair is silent: both return a plausible
-    /// timestamp that differs by the server's whole offset.
-    /// <para>#3207: <c>query_store_stats</c>' first- and last-execution times are UTC (Query Store returns <c>datetimeoffset</c> and <c>QueryStoreCollector</c>
-    /// normalises it through <c>DateTimeOffset.UtcDateTime</c>), and had no honest way to say so. A time in the repeated autumn hour carries its UTC offset
-    /// (<see cref="ViewerTimeHelper.FormatForDisplay(DateTime, string)"/>).</para>
+    /// Renders a STORED naive-UTC timestamp (#3207: including <c>query_store_stats</c> execution times) in the display mode. The wrong
+    /// one of this and <see cref="FormatServerClock"/> silently shows a time off by the server's offset.
     /// </summary>
     public static string FormatStoredUtc(DateTime? naiveUtc)
         => naiveUtc.HasValue

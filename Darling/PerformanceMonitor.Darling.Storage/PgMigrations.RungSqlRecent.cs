@@ -1223,6 +1223,7 @@ ALTER TABLE config.server_tags ENABLE ALWAYS TRIGGER trg_agent_route_tag_guard;"
 ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS client_timeouts_warning_multiple integer NOT NULL DEFAULT 3,
     ADD COLUMN IF NOT EXISTS client_timeouts_critical_multiple integer NOT NULL DEFAULT 10;";
+    /// <summary>
     /// V212 (#6285, #6339) adds <c>collect.servers.machine_identity</c>, the machine's own name, so <c>add_servers</c> and
     /// <c>edit_server</c> recognise a machine reached under a second name. NULL where the server cannot report it.
     /// It lives on the registry because no retention purge touches it.

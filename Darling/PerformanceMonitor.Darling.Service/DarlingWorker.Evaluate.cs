@@ -714,16 +714,12 @@ public sealed partial class DarlingWorker
             : AlertSeverityLevel.Warning;
 
     /// <summary>
-    /// The Postgres High CPU alert (#2719) over the <c>pg_cpu_utilization</c> table
-    /// <see cref="DarlingCollectorRunner.IngestPgCpuAsync"/> fills. Reuses <see cref="DarlingAlertSettings.CpuEnabled"/>
-    /// and <see cref="DarlingAlertSettings.CpuThresholdPercent"/>. <see cref="DarlingAlertSettings.CpuAlertMode"/> is not
-    /// read, since Performance Insights has no total versus sqlserver.exe split.
-    /// <para>It thresholds capacity headroom (<c>acu_utilization_percent</c>), not <c>cpu_percent</c>, which is percent
-    /// of the currently allocated capacity and flapped on <c>db.serverless</c> (#3281). A minute with no capacity reading
-    /// neither breaches nor clears (#3282).</para>
-    /// <para>A target known to be provisioned (#7082, <see cref="DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync"/>)
-    /// publishes no capacity figure, so it breaches and clears on instance CPU. A failed history read fails the pass.</para>
-    /// <para>Metric names are the SQL Server strings "High CPU" and "CPU Resolved", so mute rules match on either engine.</para>
+    /// Postgres High CPU alert (#2719) on <c>pg_cpu_utilization</c>. <see cref="DarlingAlertSettings.CpuAlertMode"/> is not
+    /// read: Performance Insights has no total versus sqlserver.exe split.
+    /// <para>Thresholds <c>acu_utilization_percent</c>, not <c>cpu_percent</c>, which is of allocated capacity and flaps on
+    /// serverless (#3281). A minute with no reading neither breaches nor clears (#3282).</para>
+    /// <para>A known provisioned target uses instance CPU (#7082). A failed history read fails the pass.</para>
+    /// <para>Metric names are the SQL Server strings, so mute rules match both engines.</para>
     /// </summary>
     private async Task EvaluatePgCpuAsync(
         ServerRuntime runtime, AlertServerSnapshot snapshot, DarlingConfig config, CancellationToken cancellationToken)
@@ -1123,11 +1119,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The rolling-1-hour Postgres Deadlocks alert (#2711) over <see cref="RollingCountAlertGate"/>
-    /// (<see cref="_lastPgDeadlockAlert"/>). Metric names are the SQL Server strings, so mute rules match on either engine.
-    /// <para>The threshold is <see cref="DarlingAlertSettings.PgDeadlockCountThreshold"/> (#3444), since the SQL Server
-    /// <see cref="DarlingAlertSettings.DeadlockCountThreshold"/> calibration does not travel.
-    /// <see cref="DarlingAlertSettings.DeadlockEnabled"/> is the shared switch.</para>
+    /// Rolling 1-hour Postgres Deadlocks alert (#2711). Metric names are the SQL Server strings, so mute rules match.
+    /// The threshold is its own (#3444) as the SQL Server calibration does not travel.
     /// </summary>
     private async Task EvaluatePgDeadlocksAsync(
         ServerRuntime runtime, AlertServerSnapshot snapshot, DarlingConfig config, CancellationToken cancellationToken)
@@ -1459,17 +1452,15 @@ public sealed partial class DarlingWorker
     internal readonly record struct PgDeadlockSeed(int? Watermark, bool PairsRead);
 
     /// <summary>
-    /// Loads what a restart must not lose, once per server (#2716, #7295): the saved count watermark, and the pairs new and
-    /// not yet announced, put back into <paramref name="unannounced"/>. Answers the watermark, or null to keep the in-memory one.
-    /// <para>A waiting pair means the gate must run from 0, since the saved watermark may already sit at this count. The
-    /// first count decides whether the pair still has a report (<see cref="PgDeadlockPatterns.RestoredPairKept"/>).</para>
-    /// <para>Restored pairs also go to <paramref name="noteNewForAgentGate"/>, held until the first count drops pairs whose
-    /// reports left the hour (<c>restoredForGate</c>), or the rescued page opens no investigation request.</para>
-    /// <para>A failed pairs read sets <c>PairsRead</c> false and the caller retries with <paramref name="loadWatermark"/>
-    /// false. A failed watermark load throws before anything is restored (#7295) and retries with it true, since null
-    /// would read as an empty store.</para>
-    /// <para><paramref name="seedWatermarkEmptyAfterFailure"/> bounds that retry (<see cref="SeedLoadCap"/>): true on the
-    /// failure that reaches the cap answers a null watermark. Null never seeds empty.</para>
+    /// Loads once per server what a restart must not lose (#2716, #7295): the count watermark and unannounced pairs.
+    /// Answers the watermark, or null to keep the in-memory one.
+    /// <para>A waiting pair needs the gate run from 0, since the saved watermark may already be at this count
+    /// (<see cref="PgDeadlockPatterns.RestoredPairKept"/>).</para>
+    /// <para>Restored pairs also go to <paramref name="noteNewForAgentGate"/>, or the rescued page opens no
+    /// investigation request.</para>
+    /// <para>A failed pairs read sets <c>PairsRead</c> false. A failed watermark load throws before restoring, since null
+    /// would read as an empty store (#7295). <paramref name="seedWatermarkEmptyAfterFailure"/> caps that retry
+    /// (<see cref="SeedLoadCap"/>).</para>
     /// </summary>
     internal static async Task<PgDeadlockSeed> SeedPgDeadlockStateAsync(
         PgAlertStateStore stateStore, string serverKey, string metricName, HashSet<string> unannounced,
@@ -1764,12 +1755,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The rolling-1-hour Postgres Blocking alert (#2711). Counts DISTINCT root blockers from
-    /// <see cref="DarlingPgBlockingReader.GetPgBlockingChainsDedupedByRootAsync"/> (#2714), which dedupes before its LIMIT
-    /// so one persistent blocker cannot crowd out another root. <see cref="WorstPgBlockingChainPerRoot"/> still runs.
-    /// Same <see cref="RollingCountAlertGate"/> and parity-named metrics as <see cref="EvaluatePgDeadlocksAsync"/>, with
-    /// <see cref="DarlingAlertSettings.PgBlockingCountThreshold"/> under <see cref="DarlingAlertSettings.BlockingEnabled"/>
-    /// (#3444). Fires at <see cref="PgBlockingFireSeverity"/> (#3653).
+    /// Rolling 1-hour Postgres Blocking alert (#2711). Counts DISTINCT root blockers, deduped before the LIMIT so one
+    /// persistent blocker cannot crowd out another (#2714). Fires at <see cref="PgBlockingFireSeverity"/> (#3653, #3444).
     /// </summary>
     private async Task EvaluatePgBlockingAsync(
         ServerRuntime runtime, AlertServerSnapshot snapshot, DarlingConfig config, CancellationToken cancellationToken)
@@ -2025,20 +2012,12 @@ public sealed partial class DarlingWorker
     internal const AlertSeverityLevel PgLongRunningQueryFireSeverity = AlertSeverityLevel.Warning;
 
     /// <summary>
-    /// The live-state Postgres Long-Running Query alert (#2711): fires when the most recent <c>pg_session_states</c> capture
-    /// shows a session whose CURRENT query has run past <see cref="IAlertEngineSettings.LongRunningQueryThresholdMinutes"/>,
-    /// as <c>AlertEngine.CheckLongRunningQueriesAsync</c> does. Boolean state plus cooldown, not a rolling count.
-    /// <para>The message names the longest session by pid, database and command tag, since <c>pg_session_states</c> stores
-    /// no query text. The card names each session shown (#8970, <see cref="BuildPgLongRunningSessionItems"/>). The read
-    /// leaves out <see cref="DarlingPgSessionStatesReader.ManagedMaintenanceDatabase"/>.</para>
-    /// <para>The noise opt-outs ride the same switches as SQL Server (#3539). <c>longRunningQueryExcludeBackups</c>,
-    /// <c>excludedDatabases</c> and the program-name and login exclusions
-    /// (<see cref="LongRunningQueryExclusions.BuildSqlPredicates"/>, #3743) go INTO the read, ahead of the row cap
-    /// (#3742, #3772), so a permanent ETL worker cannot fill the page. The knob passes as text and operands because the
-    /// storage assembly does not reference the alerting one. What is still reported carries its <c>command_tag</c>:
-    /// annotate, never suppress (#3497).</para>
-    /// <para>The exclusion receipts render on the incident's context only when the list is SET
-    /// (<see cref="AlertContextBuilders.BuildLongRunningQueryExclusionItem"/>, #3742) and never decide the fire.</para>
+    /// Live-state Postgres Long-Running Query alert (#2711): the latest <c>pg_session_states</c> capture shows a current
+    /// query past <see cref="IAlertEngineSettings.LongRunningQueryThresholdMinutes"/>. Boolean state plus cooldown.
+    /// <para>No query text is stored, so the message names pid, database and command tag (#8970).</para>
+    /// <para>Noise opt-outs (#3539, #3743) go INTO the read ahead of the row cap, so a permanent ETL worker cannot fill the
+    /// page (#3742, #3772). Reported rows keep their <c>command_tag</c>: annotate, never suppress (#3497).</para>
+    /// <para>Exclusion receipts render only when the list is set and never decide the fire.</para>
     /// </summary>
     private async Task EvaluatePgLongRunningQueryAsync(
         ServerRuntime runtime, AlertServerSnapshot snapshot, DarlingConfig config, CancellationToken cancellationToken)
@@ -2290,11 +2269,9 @@ public sealed partial class DarlingWorker
             (double)PgLongRunningSampleMaxCycles * Math.Max(1, collectorIntervalMinutes), PgLongRunningSampleFloorMinutes));
 
     /// <summary>
-    /// Puts the session items (<see cref="BuildPgLongRunningSessionItems"/>) first on the Long-Running Query card and sets
-    /// its incidents and delivered headline (#10433). The card shows the first
-    /// <see cref="AlertContextBuilders.LongRunningQueryDisplayCap"/> of <paramref name="sessions"/> and its incidents come
-    /// from those sessions (#10448), so no incident names an unshown session. The headline counts every session over
-    /// threshold. A delivery-filter hold drops that session's item and recomputes the headline over the items kept.
+    /// Puts the session items first on the Long-Running Query card with incidents and headline (#10433). Incidents come
+    /// only from the shown sessions, so none names an unshown one (#10448). The headline counts all over threshold.
+    /// A delivery-filter hold drops that item and recomputes the headline.
     /// </summary>
     internal static void AddPgLongRunningSessionItems(
         AlertContext context,
@@ -2308,11 +2285,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The Long-Running Query card's session items (#8970), one per session shown, in the SQL Server card's layout
-    /// (<see cref="AlertContextBuilders.BuildLongRunningQueryContext"/>). The heading says <c>pid</c> because PostgreSQL's
-    /// session id is the backend pid. The statement goes through <see cref="AlertContextBuilders.TruncateStatement"/>:
-    /// <c>full</c> prints it, <c>maskLiterals</c> masks it (<see cref="McpDataDetailMasker.MaskLiterals"/>),
-    /// <c>metadataOnly</c> omits it.
+    /// The card's session items (#8970), laid out like the SQL Server card. Heading says <c>pid</c> (the backend pid).
+    /// The statement follows <paramref name="mode"/>: <c>full</c>, masked literals, or omitted for <c>metadataOnly</c>.
     /// </summary>
     internal static List<AlertDetailItem> BuildPgLongRunningSessionItems(
         IReadOnlyList<DarlingPgSessionStatesReader.LongRunningSessionRow> sessions, McpDataDetail mode)
@@ -2355,11 +2329,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The PostgreSQL Long-Running Query card's exclusion receipts (#3743, #3742), pulled out of
-    /// <see cref="EvaluatePgLongRunningQueryAsync"/> for testability. The SQL Server twin's
-    /// <see cref="AlertContextBuilders.BuildLongRunningQueryExclusionItem"/> comes first when the knob is set, and no item
-    /// when both lists are empty. <see cref="AlertContextBuilders.BuildLongRunningQueryExcludedDatabasesItem"/> follows when
-    /// <c>excludedDatabases</c> is set, even at 0. The counts are the read's, taken ahead of the cap.
+    /// The Long-Running Query card's exclusion receipts (#3743, #3742): the pattern item when the knob is set, and the
+    /// excluded-databases item when <c>excludedDatabases</c> is set, even at 0. Counts are taken ahead of the cap.
     /// </summary>
     internal static List<AlertDetailItem> BuildPgLongRunningQueryExclusionDetails(
         LongRunningQueryExclusions exclusions, int excludedByProgramPrefix, int excludedByLogin,
@@ -2427,20 +2398,15 @@ public sealed partial class DarlingWorker
         && (capacityPercent.HasValue ? capacityPercent.Value >= thresholdPercent : knownProvisioned);
 
     /// <summary>
-    /// The Postgres Poison Wait analogue (#2711): fires when a poison wait event (the IPC BtreePage/BufferIo pair)
-    /// accumulates enough wait time across <see cref="PostgresAlertEvaluator.PoisonWaitWindowMinutes"/> to average at least
-    /// <see cref="PostgresAlertEvaluator.PoisonWaitWarningAvgWaiters"/> backend(s) continuously stuck.
-    /// <para>Gated on <see cref="IAlertEngineSettings.PoisonWaitEnabled"/>. <c>PoisonWaitThresholdMs</c> is not reused:
-    /// Postgres poison events average 1-2 ms per wait at six-figure volumes, which an avg-ms bar can never see. The
-    /// threshold is a constant on <see cref="PostgresAlertEvaluator"/> (the #3444 precedent).</para>
-    /// <para>Cooldown, active flag and the #2704 unrefreshed-source-row guard are per SUBJECT, keyed per
-    /// server|metric|subject (#1140). The cooldown seeds from history once per key (#2716), and the seed floors the
-    /// collection-time guard so a restart cannot re-fire a reported window.</para>
-    /// <para>A non-Aurora target returns no rows (the wait counters are Aurora-only), which is silence.</para>
-    /// <para>The Cleared edge requires an OBSERVED window (#3653, #3593): the <c>pg_wait_stats</c> collector skips a
-    /// zero-delta event (#2694), so a quiet event and a dead collector both read as "no row". The read carries the
-    /// collector's <c>collection_log</c> SUCCESS count (<see cref="PostgresPoisonWaitWindow.Observed"/>, #3537). An
-    /// unobserved window holds every active flag and logs once at Debug per server (#3282).</para>
+    /// Postgres Poison Wait analogue (#2711): the IPC BtreePage/BufferIo pair averaging
+    /// <see cref="PostgresAlertEvaluator.PoisonWaitWarningAvgWaiters"/> stuck backends over the window.
+    /// <para><c>PoisonWaitThresholdMs</c> is not reused: these events are too short per wait for an avg-ms bar to
+    /// see (#3444).</para>
+    /// <para>Cooldown, active flag and the #2704 unrefreshed-row guard are per server|metric|subject (#1140). The cooldown
+    /// seeds from history once per key (#2716) and floors the collection-time guard, so a restart cannot re-fire.</para>
+    /// <para>Non-Aurora targets return no rows.</para>
+    /// <para>Cleared needs an OBSERVED window (#3653, #3593, #3537): the collector skips zero-delta events (#2694), so no
+    /// row can mean a dead collector. An unobserved window holds every flag (#3282).</para>
     /// </summary>
     private async Task EvaluatePgPoisonWaitAsync(
         ServerRuntime runtime, AlertServerSnapshot snapshot, DarlingConfig config, CancellationToken cancellationToken)
@@ -3053,18 +3019,12 @@ public sealed partial class DarlingWorker
         DarlingPgCpuUtilizationReader.CpuSample Start, DarlingPgCpuUtilizationReader.CpuSample Latest, bool StartedInThisProcess);
 
     /// <summary>
-    /// The "Capacity at ceiling" alert (#9501), for a serverless PostgreSQL target whose capacity sits at or over the bar
-    /// while instance CPU stays under it. Serverless v2 scales on memory and buffer cache too, so a brief touch of the
-    /// ceiling is routine and one that holds is real pressure no High CPU page covers. It replaces the held High CPU digest
-    /// row #7082 wrote for every such sample.
-    /// <para>A gate of its own over the samples <see cref="EvaluatePgCpuAsync"/> reads: its own persisted record under
-    /// <see cref="AlertEngine.PgCapacityCeilingMetric"/>, watermark and cooldown stamp, with
-    /// <see cref="AlertEngine.PgCapacityCeilingSamples"/> samples to open and <see cref="AlertEngine.CpuClearSamples"/> to
-    /// clear. A sample with both at the bar belongs to the High CPU gate, and one with no capacity figure neither counts
-    /// nor clears. It rides <see cref="DarlingAlertSettings.CpuEnabled"/> and
-    /// <see cref="DarlingAlertSettings.CpuThresholdPercent"/>.</para>
-    /// <para>Opening also needs memory evidence (#10160, <see cref="PgCapacityMemoryEvidence"/>): free plus cached memory at
-    /// the end of the held run under half of its start. With no memory figure at either end the held samples alone open it.</para>
+    /// "Capacity at ceiling" alert (#9501): serverless PostgreSQL with capacity at the bar while instance CPU is under it.
+    /// Serverless v2 also scales on memory, so only a held ceiling is pressure.
+    /// <para>Own gate, record and cooldown under <see cref="AlertEngine.PgCapacityCeilingMetric"/>. A sample with both at
+    /// the bar belongs to High CPU, and one with no capacity figure neither counts nor clears.</para>
+    /// <para>Opening also needs free plus cached memory under half its starting figure (#10160,
+    /// <see cref="PgCapacityMemoryEvidence"/>). With no memory figure the held samples alone open it.</para>
     /// </summary>
     private async Task EvaluatePgCapacityCeilingAsync(
         ServerRuntime runtime, AlertServerSnapshot snapshot, DarlingConfig config, CancellationToken cancellationToken)
@@ -3353,17 +3313,11 @@ public sealed partial class DarlingWorker
             });
 
     /// <summary>
-    /// Which root blocker each captured chain belongs to, worst sample first per root, pulled out of
-    /// <see cref="EvaluatePgBlockingAsync"/> for testability.
-    /// <para>The rows from <see cref="DarlingPgBlockingReader.GetPgBlockingChainsDedupedByRootAsync"/> (#2714) are typically
-    /// one per root already, so the keep-the-first dedup is a safety net. The sentinel handling is load-bearing for any
-    /// reader, and the raw <see cref="DarlingPgBlockingReader.GetPgBlockingChainsAsync"/> could be wired back (guarded by
-    /// <c>EvaluatePgBlockingAsync_CallsTheDedupedByRootReader_NotTheRawOne</c>).</para>
-    /// <para><c>RootBackendId == 0</c> is the vanished-blocker sentinel (<c>PgBlockingCollector</c> writes
-    /// <c>coalesce(blocker.backend_id, 0)</c>), so unrelated vanished roots share 0 and grouping by the raw id would merge
-    /// them. Never deduping them would bring back the #1091/#2704/#2708 re-fire class, with
-    /// <see cref="RollingCountAlertGate"/>'s watermark climbing. <c>RootPid</c> is the sentinel's dedup identity, the value
-    /// <see cref="BuildPgBlockingIncident"/> folds into its <c>DedupKey</c>, leaving only pid reuse inside one hour.</para>
+    /// Worst sample first per root blocker for <see cref="EvaluatePgBlockingAsync"/> (#2714). The reader usually returns
+    /// one row per root, so dedup is a safety net, but the raw reader could be wired back.
+    /// <para><c>RootBackendId == 0</c> is the vanished-blocker sentinel (<c>coalesce(blocker.backend_id, 0)</c>), so
+    /// grouping on it would merge unrelated roots, and never deduping it re-fires (#1091, #2704, #2708). <c>RootPid</c> is
+    /// its identity (<see cref="BuildPgBlockingIncident"/>).</para>
     /// </summary>
     internal static List<DarlingPgBlockingReader.PgBlockingChainRow> WorstPgBlockingChainPerRoot(
         IReadOnlyList<DarlingPgBlockingReader.PgBlockingChainRow> rows)
@@ -3457,11 +3411,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The PostgreSQL "Blocking Detected" context (#7083): one detail item per root blocker (the first ten, then a "+N more"
-    /// line). <c>Incidents</c> holds the shown roots only, as the SQL Server card's do
-    /// (<see cref="AlertContextBuilders.BuildBlockingContext"/>), because the per-fingerprint cooldown and the delivery
-    /// filter key on them (#10448). The headings and the "+N more" line count every root, and the headline value is the
-    /// root count the caller passes to the engine, not <c>Incidents.Count</c>.
+    /// PostgreSQL "Blocking Detected" context (#7083): one item per root (first ten, then "+N more"). <c>Incidents</c>
+    /// holds the shown roots only, since cooldown and delivery filter key on them (#10448). Headings count every root.
     /// </summary>
     internal static AlertContext BuildPgBlockingContext(IReadOnlyList<DarlingPgBlockingReader.PgBlockingChainRow> worstPerRoot)
     {
@@ -3491,22 +3442,14 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The newest collected CPU sample for one server, the read that gates CPU alerting. $1 server_id.
-    /// <para>Ordered on <c>collection_time</c>, the hypertable's partition column, so TimescaleDB's ORDERED ChunkAppend
-    /// walks chunks newest-first and stops at the first row. Ordering on <c>sample_time</c> top-N sorts the whole history.</para>
-    /// <para>The <c>sample_time</c> tiebreak is load-bearing: one poll writes up to 60 ring-buffer samples under one
-    /// <c>collection_time</c>, and without it the read returned a sample 59 minutes stale.</para>
-    /// <para>No time predicate: <c>sample_time</c> is the monitored server's LOCAL clock on the ring-buffer arm and UTC on
-    /// the Azure SQL DB arm (<c>CollectorTimestampFrameTests</c>), so a window on it returns zero rows for servers behind
-    /// the store's clock. A bare <c>now()</c> is re-framed by the store session's TimeZone.</para>
-    /// <para>The one-chunk claim holds only for a server with a recent row (#6968): a stale or empty server makes the
-    /// ordered append visit every chunk. After a server's first read the pass uses <see cref="LatestCpuSinceSql"/>, bounded
-    /// below by a <c>collection_time</c> the previous read returned (<see cref="NewestRowFloor"/>).</para>
-    /// <para><see cref="ReadLatestCpuAsync"/> hands the gate <c>sample_time_utc ?? sample_time</c> as the observation
-    /// identity (#3282, #3744, V134), tested by EQUALITY (<c>AlertEngine.ObservePersistenceAsync</c>) because order froze
-    /// CPU alerting east of UTC and blinded it after every autumn fall-back (#3730). The ORDER BY stays on the local stamp:
-    /// a <c>COALESCE</c> would compare pre-V134 local stamps against post-V134 UTC ones across batches. Pinned by
-    /// <c>TimeHonestyRungTests</c> and <c>LatestCpuReadShapeTests</c>.</para>
+    /// Newest collected CPU sample for one server, which gates CPU alerting. $1 server_id.
+    /// <para>Ordered on <c>collection_time</c>, the partition column, so ordered ChunkAppend stops at the first row.</para>
+    /// <para>The <c>sample_time</c> tiebreak matters: one poll writes up to 60 samples under one <c>collection_time</c>.</para>
+    /// <para>No time predicate: <c>sample_time</c> is server LOCAL time on the ring-buffer arm and UTC on Azure SQL DB, so
+    /// a window returns nothing for servers behind the store's clock.</para>
+    /// <para>A stale server visits every chunk (#6968), so later passes use <see cref="LatestCpuSinceSql"/>.</para>
+    /// <para>The gate compares <c>sample_time_utc ?? sample_time</c> by EQUALITY, not order, which freezes alerting east of
+    /// UTC and after fall-back (#3282, #3730, #3744). ORDER BY stays local so mixed stamp kinds are not compared.</para>
     /// </summary>
     internal const string LatestCpuSql = @"
 SELECT sqlserver_cpu_utilization, other_process_cpu_utilization, sample_time, sample_time_utc, collection_time

@@ -20,33 +20,18 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Builds the per-(server, UTC day) summary of <c>collect.query_store_interval_wide</c> into <c>collect.query_store_top_daily</c>
-/// (#5094), the table <c>get_query_store_top</c>'s long windows read whole days from.
-///
-/// <para><b>The summary is APPROXIMATE by design.</b> It stores exactly recombinable parts (row counts, sums, the counts of non-NULL
-/// values behind each average, and V240's execution-weighted sums), so a built day reproduces the execution-weighted mean of the
-/// interval averages (#7169) and the sum of <c>execution_count</c>. The approximation is staleness: a wide-table row that changes
-/// after its day was summarized is missed (a backfill or a replayed batch), or counted in both days when its
-/// <c>collection_time</c> moves from D to D+1 after D was built. The second pass clears the second case, so a total can be off
-/// for about a day. A build also drops a row whose <c>first_execution_time</c> is more than <see cref="SkewSlack"/> past the end of
-/// its own day (<see cref="BuildDaySql"/>), which is a monitored server whose clock runs over an hour ahead. A reader that uses
-/// this table says so in its answer.</para>
-///
-/// <para><b>Two passes.</b> Pass 1 builds day D once D+1 00:00 plus <see cref="BuildAfter"/> has passed, so the collector's
-/// catch-up has settled. Pass 2 rebuilds it once D+1 00:00 plus <see cref="FinalBuildAfter"/> has passed, which is longer than any
-/// interval can span (<see cref="QueryStoreIntervalWide.IntervalSpanMargin"/>) plus the longest catch-up
-/// (<see cref="WatermarkPolicy.MaxCatchup"/>). A day first seen after that threshold is built once, straight at pass 2.
-/// <c>collect.query_store_top_daily_built</c> records each day's pass. A build is one transaction, so a reader never sees a
-/// half-built day marked as built. Pass 1 deletes the day's rows and inserts them whole. Pass 2 of a day with a built row writes only
-/// the difference (<see cref="DiffDaySql"/>): an unchanged day is not rewritten and keeps its <c>built_at</c>, so
-/// <c>ObjectExecutionsDaily</c> (which copies from the summary rows and plans from <c>built_at</c>) does not copy it again.
-/// <c>ObjectReferencesDaily</c> also plans from <c>built_at</c> but builds the day once more after pass 2, because its build reads
-/// query text and object lists the summary does not hold.</para>
-///
-/// <para>The service is the only writer. One tick builds at most <see cref="MaxBuildsPerTick"/> (server, day) items, newest day
-/// first, and starts no new build once <see cref="MaxTickDuration"/> has passed. The rest is reported as deferred and planned
-/// again. A failing build is logged and skipped. Only enabled servers are planned, and only days from the day after the server's
-/// wide-table coverage claim (<c>filled_since</c>).</para>
+/// Builds the per-(server, UTC day) summary of <c>collect.query_store_interval_wide</c> into
+/// <c>collect.query_store_top_daily</c> (#5094), for <c>get_query_store_top</c>'s long windows.
+/// <para><b>APPROXIMATE by design.</b> It stores recombinable parts for execution-weighted means (#7169). A row changed
+/// after its day was built is missed or counted in two days (cleared by pass 2). A row from a server clock over
+/// <see cref="SkewSlack"/> ahead is dropped. Readers say so in the answer.</para>
+/// <para><b>Two passes.</b> Pass 1 after D+1 00:00 plus <see cref="BuildAfter"/>, pass 2 after
+/// <see cref="FinalBuildAfter"/> (longer than <see cref="QueryStoreIntervalWide.IntervalSpanMargin"/> plus
+/// <see cref="WatermarkPolicy.MaxCatchup"/>). A build is one transaction. Pass 2 writes only the difference
+/// (<see cref="DiffDaySql"/>), so an unchanged day keeps <c>built_at</c> and downstream copies are not repeated.
+/// <c>ObjectReferencesDaily</c> rebuilds after pass 2 anyway.</para>
+/// <para>The service is the only writer. A tick builds at most <see cref="MaxBuildsPerTick"/>, newest first, within
+/// <see cref="MaxTickDuration"/>. Only enabled servers and days after <c>filled_since</c>.</para>
 /// </summary>
 public static class QueryStoreTopDaily
 {
@@ -144,12 +129,10 @@ WHERE server_id = $1
     GROUP BY w.server_id, w.database_name, w.query_id, w.plan_id, w.query_hash, w.execution_type_desc, w.replica_role, w.module_name";
 
     /// <summary>
-    /// Summarizes one (server, day) of the wide table and returns the number of wide rows it read. $1 server_id, $2 day (a <c>date</c>).
-    /// <para>The <c>first_execution_time</c> range is for the <c>(server_id, first_execution_time)</c> btree and the unique key,
-    /// neither of which serves <c>collection_time</c>. The floor drops no row: every stored row has <c>first_execution_time &gt;
-    /// collection_time - (IntervalSpanMargin + MaxCatchup)</c> (see <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>). The
-    /// upper edge, the day's end plus <see cref="SkewSlack"/>, drops only a row from a monitored server whose clock runs more than
-    /// an hour ahead, which is part of the summary's documented approximation.</para>
+    /// Summarizes one (server, day) and returns the wide rows read. $1 server_id, $2 day (a <c>date</c>).
+    /// <para>The <c>first_execution_time</c> range uses the btree. The floor drops no row
+    /// (<see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>). The upper edge drops only rows from a clock over
+    /// <see cref="SkewSlack"/> ahead.</para>
     /// </summary>
     public static readonly string BuildDaySql = $@"
 WITH built AS
@@ -193,11 +176,8 @@ WHERE server_id = $1
   AND day = $2;";
 
     /// <summary>
-    /// Records the pass of a day whose summary rows a difference build (<see cref="DiffDaySql"/>) found already equal to what a build
-    /// would write. $1 server_id, $2 day, $3 pass, $4 source_rows. <c>built_at</c> stays, because it is when the summary rows were
-    /// last written and <c>ObjectExecutionsDaily</c> copies a day again only when it is newer than the build it copied from.
-    /// <c>ObjectReferencesDaily</c> plans from <c>built_at</c> the same way and also builds a day at pass 2 once more, because its
-    /// build reads query text and object lists the summary does not hold. <c>source_rows</c> is rewritten only when it differs.
+    /// Records the pass of a day <see cref="DiffDaySql"/> found unchanged. $1 server_id, $2 day, $3 pass, $4 source_rows.
+    /// <c>built_at</c> stays: <c>ObjectExecutionsDaily</c> copies a day again only when it is newer.
     /// </summary>
     public const string MarkPassSql = @"
 UPDATE collect.query_store_top_daily_built
@@ -208,21 +188,12 @@ WHERE server_id = $1
   AND (pass <> $3 OR source_rows <> $4);";
 
     /// <summary>
-    /// The difference build: summarizes one (server, day) as <see cref="BuildDaySql"/> does (<see cref="AggregateSelectSql"/> over
-    /// <see cref="WideSourceSql"/>), then writes only what differs from the day's stored rows. $1 server_id, $2 day. It returns five
-    /// counts: summary rows computed, wide rows read, and summary rows deleted, updated and inserted.
-    ///
-    /// <para><b>Why not a fingerprint.</b> A fingerprint of the wide rows (a count, the sum of <c>execution_count</c>, the newest
-    /// <c>collection_time</c>) is not exact: the wide table's upsert takes a re-collected row with a newer <c>collection_time</c>
-    /// even when its <c>execution_count</c> is equal, so a row can change its averages with none of the three moving. A hash of every
-    /// column is exact only up to a collision and must be taken in the build's snapshot. Comparing the computed summary with the
-    /// stored rows in one statement is exact by construction.</para>
-    ///
-    /// <para><b>Matching.</b> The key has nullable columns, so a plain join never matches two NULLs and <c>IS NOT DISTINCT FROM</c>
-    /// cannot be hashed. Each side carries its key as one text (<see cref="KeyText"/>) and the sides are full-joined on it. A key on
-    /// one side is a deleted or inserted row. A key on both sides whose values differ (<c>IS DISTINCT FROM</c>, NULLs equal) is
-    /// updated by the stored side's ctid, so the three arms touch disjoint rows. Every summed value is <c>numeric</c> or an exact
-    /// count, so read order cannot change a sum.</para>
+    /// Summarizes one (server, day) as <see cref="BuildDaySql"/> does and writes only what differs. $1 server_id, $2 day.
+    /// Returns summary rows computed, wide rows read, and rows deleted, updated and inserted.
+    /// <para>Not a fingerprint: the upsert takes a re-collected row with equal <c>execution_count</c>, so averages can change
+    /// unnoticed. Comparing computed with stored rows is exact.</para>
+    /// <para>The key has nullable columns, so each side carries it as one text (<see cref="KeyText"/>) and is full-joined.
+    /// Updates use the stored ctid. Sums are numeric or exact counts, so read order cannot change them.</para>
     /// </summary>
     public static readonly string DiffDaySql = BuildDiffDaySql();
 
@@ -302,20 +273,11 @@ SELECT
     }
 
     /// <summary>
-    /// A SQL predicate on an alias <c>b</c> of <c>collect.query_store_top_daily_built</c>, true when the built (server, day) can be
-    /// trusted for the execution-weighted average (#7169): it was written by a V240-or-newer builder. Only that builder fills the
-    /// <c>*_wsum</c> columns, so an older build, or an older instance sharing the store, leaves NULL weighted sums beside a non-NULL
-    /// <c>execution_count_sum</c>. Such a day is NOT built: <c>get_query_store_top</c> reads it from the wide table, and
+    /// A predicate on alias <c>b</c> of <c>collect.query_store_top_daily_built</c>: true when a V240-or-newer builder wrote
+    /// the day (#7169). Only it fills the <c>*_wsum</c> columns. Otherwise the day is read from the wide table and
     /// <see cref="PlanSql"/> rebuilds it.
-    ///
-    /// <para><b>One probe row per day</b> (#7379). An <c>EXISTS</c> for any filled weighted sum had to read every summary row of a
-    /// pre-V240 day before answering false, which ran past the plan's command timeout on a large store. All rows of a day come from
-    /// one <see cref="BuildDayAsync"/> transaction. For a row with a non-NULL <c>execution_count_sum</c> and some
-    /// <c>avg_x_n = interval_rows</c>, the V240 builder always writes that metric's weighted sum and an older builder writes none, so
-    /// the probe row's own weighted sums say which builder wrote the day. A day with no such row falls back to reading the day: any
-    /// filled weighted sum means weighted, and so does a day with no row that has a count behind an average but a NULL weighted sum. A
-    /// day with no summary rows is trusted. A row whose <c>execution_count</c> was NULL in every interval has NULL sums on any format,
-    /// so it is never taken as old.</para>
+    /// <para>One probe row decides (#7379), since scanning a whole old day times out. A day with no such row reads the day.
+    /// A day with no summary rows, or all-NULL <c>execution_count</c>, is trusted.</para>
     /// </summary>
     public const string DayIsWeightedSql = @"(
 COALESCE(
@@ -341,16 +303,11 @@ COALESCE(
                 OR (o.avg_physical_io_reads_n > 0 AND o.avg_physical_io_reads_wsum IS NULL) OR (o.avg_rowcount_n > 0 AND o.avg_rowcount_wsum IS NULL))))))";
 
     /// <summary>
-    /// The builds due now, NEWEST day first. $1 now, $2 retention days, $3 <see cref="BuildAfter"/>, $4 <see cref="FinalBuildAfter"/>,
-    /// $5 the cap. Servers are the enabled ones with a wide-table coverage claim, and a server's days start the day after its
-    /// <c>filled_since</c>. Days run from the oldest day <see cref="GcBuiltSql"/> keeps (one day before the retention horizon)
-    /// through yesterday, so every built day the cleanup keeps is one the plan can rebuild (#7169). Those last days may be rebuilt
-    /// from a partly purged wide table (<see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>), which is the same rows the reader's
-    /// own wide-table read sees. A day with no built row is due once its end plus $3 has passed, at pass 1, or straight at pass 2
-    /// when its end plus $4 has passed too. A day built at pass 1 is due for pass 2 once its end plus $4 has passed. A built day that
-    /// is not <see cref="DayIsWeightedSql"/> is due again at once, and that test reads one probe row per day (#7379). Newest day first,
-    /// so after an upgrade (V240 leaves every old day to rebuild, <see cref="MaxBuildsPerTick"/> a tick) the short windows return to
-    /// the summary first.
+    /// The builds due now, NEWEST day first. $1 now, $2 retention days, $3 <see cref="BuildAfter"/>,
+    /// $4 <see cref="FinalBuildAfter"/>, $5 the cap. Enabled servers with a coverage claim, days after
+    /// <c>filled_since</c>, from the oldest day <see cref="GcBuiltSql"/> keeps through yesterday (#7169).
+    /// <para>A day that fails <see cref="DayIsWeightedSql"/> is due at once (#7379). Newest first so short windows recover
+    /// first after an upgrade.</para>
     /// </summary>
     public const string PlanSql = @"
 SELECT s.server_id, d.day, CASE WHEN d.day + interval '1 day' + $4 > $1 THEN 1 ELSE 2 END AS pass
@@ -386,19 +343,13 @@ WHERE day < ($1 - make_interval(days => $2))::date - 1
 RETURNING server_id, day;";
 
     /// <summary>
-    /// Removes one expired (server, day) of summary rows: $1 server_id, $2 day. The predicate is the two leading columns of
-    /// <c>ux_query_store_top_daily</c> with constants, so it is an index probe that reads only that day's rows.
-    ///
-    /// <para><b>Why two steps, driven from the built table</b> (#5507, as <c>PlanRegressionDaily</c> did in #5448). A delete on the
-    /// summary table with its own <c>day &lt; X OR server_id NOT IN (...)</c> predicate cannot use the unique index and reads every
-    /// summary row each hourly tick. Joining it to the expired built rows in one statement does not fix it, because the planner
-    /// cannot know how few rows the first delete returns and picks a hash join with a sequential scan. So the cleanup deletes the
-    /// built rows first, then removes each returned key with this statement, in one transaction. This relies on every summary day
-    /// having a built row, which <see cref="BuildDayAsync"/> keeps true even for a day with no wide rows.</para>
-    ///
-    /// <para>Lock order: the cleanup locks the built row, then the summary rows. <see cref="BuildDayAsync"/> locks the summary rows,
-    /// then the built row, as <c>PlanRegressionDaily</c> does. A cleanup and a build for one (server, day) on two services can
-    /// deadlock. PostgreSQL aborts one side, which runs again on the next hourly tick.</para>
+    /// Removes one expired (server, day) of summary rows: $1 server_id, $2 day. An index probe on
+    /// <c>ux_query_store_top_daily</c>'s leading columns.
+    /// <para>Two steps, driven from the built table (#5507, #5448): a predicate delete or a join scans every summary row.
+    /// Built rows are deleted first, then each key here, in one transaction. Every summary day therefore needs a built
+    /// row, which <see cref="BuildDayAsync"/> ensures.</para>
+    /// <para>Lock order: cleanup takes built then summary, <see cref="BuildDayAsync"/> the reverse, so two services can
+    /// deadlock. PostgreSQL aborts one, which runs again next hour.</para>
     /// </summary>
     public const string GcSummarySql = @"
 DELETE FROM collect.query_store_top_daily
@@ -493,12 +444,9 @@ AND   day = $2::date;";
         (await BuildDayWithCountsAsync(connection, serverId, day, pass, nowUtc, cancellationToken)).SourceRows;
 
     /// <summary>
-    /// Builds one (server, day) in one transaction. A pass 1 build, and a pass 2 build of a day with no built row yet, deletes the
-    /// day's summary rows, inserts them again, then upserts the built row. A pass 2 build of a day that has a built row compares what
-    /// a build would write with the stored rows (<see cref="DiffDaySql"/>) and writes only the difference. When nothing differs the
-    /// built row keeps its <c>built_at</c> (<see cref="MarkPassSql"/>), so a copy that plans from <c>built_at</c> alone sees no new
-    /// build. When something differs the built row is upserted, <c>built_at</c> included. Either way the day's rows afterwards equal a
-    /// from-scratch build's.
+    /// Builds one (server, day) in one transaction. Pass 1, or pass 2 with no built row, replaces the day's rows and
+    /// upserts the built row. Otherwise pass 2 writes only the difference (<see cref="DiffDaySql"/>), and an unchanged day
+    /// keeps <c>built_at</c> (<see cref="MarkPassSql"/>). Either way the rows equal a from-scratch build's.
     /// </summary>
     public static async Task<DayBuild> BuildDayWithCountsAsync(
         NpgsqlConnection connection, int serverId, DateOnly day, int pass, DateTime nowUtc, CancellationToken cancellationToken)
