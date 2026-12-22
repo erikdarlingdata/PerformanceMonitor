@@ -229,7 +229,7 @@ CROSS JOIN LATERAL
     public async Task<FleetSummaryRead> GetServerSummariesAsync(
         IReadOnlyList<DarlingServer> servers,
         DateTime nowUtc,
-        DeadlockRateThresholds? deadlockTiers = null,
+        DeadlockRateThresholds? deadlockTiers,
         CancellationToken cancellationToken = default)
     {
         var cards = new Dictionary<int, ServerSummaryItem>(servers.Count);

@@ -685,6 +685,9 @@ public partial class RemoteCollectorService
     /// </summary>
     internal static readonly TimeSpan CheckpointHoldLogThreshold = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>#12566: a CHECKPOINT whose lock wait passes this writes its line whatever its hold, and names the holders the wait queued behind.</summary>
+    internal static readonly TimeSpan CheckpointLockWaitNamesHoldersAfter = TimeSpan.FromSeconds(1);
+
     /// <summary>Test seam (#11264): the clock the CHECKPOINT's lock wait and hold are timed on. Production leaves the system clock.</summary>
     internal TimeProvider CheckpointClockForTests { get; set; } = TimeProvider.System;
 
@@ -711,6 +714,8 @@ public partial class RemoteCollectorService
         try
         {
             var clock = CheckpointClockForTests;
+            /* #12566: the holders at the ask, so a wait past CheckpointLockWaitNamesHoldersAfter names who it queued behind. */
+            var holdersAtAsk = StoreLockHolders.Snapshot();
             var waitStarted = clock.GetTimestamp();
             TimeSpan lockWait;
             TimeSpan hold;
@@ -732,9 +737,12 @@ public partial class RemoteCollectorService
                 _duckDb.CheckStoreLengthAfterCheckpoint(writeLockHeld: true);
             }
 
-            if (hold >= CheckpointHoldLogThreshold)
+            var waitedLong = lockWait > CheckpointLockWaitNamesHoldersAfter;
+            if (hold >= CheckpointHoldLogThreshold || waitedLong)
             {
-                AppLogger.Info("Collector", $"Post-collection CHECKPOINT held the database write lock for {hold.TotalMilliseconds:0} ms after waiting {lockWait.TotalMilliseconds:0} ms for it. Store reads and writes wait for the hold");
+                var queuedBehind = waitedLong ? StoreLockTimeoutException.FormatHolders(holdersAtAsk) : string.Empty;
+                var holders = queuedBehind.Length == 0 ? string.Empty : $"When the wait began: {queuedBehind} ";
+                AppLogger.Info("Collector", $"Post-collection CHECKPOINT held the database write lock for {hold.TotalMilliseconds:0} ms after waiting {lockWait.TotalMilliseconds:0} ms for it. {holders}Store reads and writes wait for the hold");
             }
 
             return true;

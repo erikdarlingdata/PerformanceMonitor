@@ -87,6 +87,10 @@ public sealed class RecoveryRouteSeverityTests
         return (root.GetProperty("event_action").GetString()!, root.GetProperty("routing_key").GetString()!);
     }
 
+    /// <summary>A reconnect is also resolved at every other configured key with a bare resolve (#12592). Only the send on the alert's own
+    /// route carries a payload, and that route is what these tests are about.</summary>
+    private static bool OnItsOwnRoute(string payload) => JsonDocument.Parse(payload).RootElement.TryGetProperty("payload", out _);
+
     /// <summary>With no delivered fire on record, a recovery routes exactly as a tierless firing of its name does: one badge rule for
     /// both edges, so the destination never depends on the order routes were created in. Both census firings read Critical.</summary>
     [Theory]
@@ -196,7 +200,8 @@ public sealed class RecoveryRouteSeverityTests
             Outcome("AG Replica Reconnected", "CONNECTED", "CONNECTED", null, Replica("NODE2")) with { ServerKey = "8", ServerName = "SQL02" },
             TestContext.Current.CancellationToken);
 
-        Assert.Equal(new[] { ("trigger", "rk-warning"), ("resolve", "rk-warning") }, posted.Select(Posted).ToArray());
+        Assert.Equal(new[] { ("trigger", "rk-warning"), ("resolve", "rk-warning") }, posted.Where(OnItsOwnRoute).Select(Posted).ToArray());
+        Assert.Equal(("resolve", "rk-critical"), Posted(Assert.Single(posted, payload => !OnItsOwnRoute(payload))));
     }
 
     /// <summary>Through the deliverer, the firing at the tier its site gives it today, Critical: the recovery resolves on the Critical-only
@@ -307,7 +312,7 @@ public sealed class RecoveryRouteSeverityTests
         var (deliverer, posted) = PagerDutyDeliverer();
         await deliverer.DeliverAsync(Outcome("AG Replica Disconnected", "DISCONNECTED", "CONNECTED", AlertSeverityLevel.Warning, Replica("A")), TestContext.Current.CancellationToken);
         await deliverer.DeliverAsync(Outcome("AG Replica Disconnected", "DISCONNECTED", "CONNECTED", AlertSeverityLevel.Critical, Replica("B")), TestContext.Current.CancellationToken);
-        Assert.Equal(new[] { ("trigger", "rk-warning"), ("trigger", "rk-critical") }, posted.Select(Posted).ToArray());
+        Assert.Equal(new[] { ("trigger", "rk-warning"), ("trigger", "rk-critical") }, posted.Where(OnItsOwnRoute).Select(Posted).ToArray());
         posted.Clear();
 
         var first = criticalReplicaReconnectsFirst ? "B" : "A";
@@ -318,7 +323,7 @@ public sealed class RecoveryRouteSeverityTests
         var expected = criticalReplicaReconnectsFirst
             ? new[] { ("resolve", "rk-critical"), ("resolve", "rk-warning") }
             : new[] { ("resolve", "rk-warning"), ("resolve", "rk-critical") };
-        Assert.Equal(expected, posted.Select(Posted).ToArray());
+        Assert.Equal(expected, posted.Where(OnItsOwnRoute).Select(Posted).ToArray());
     }
 
     /// <summary>After a restart, two replicas of one server graded alike: history cannot tell the replicas apart, but every open row
@@ -334,6 +339,6 @@ public sealed class RecoveryRouteSeverityTests
         var (after, posted) = PagerDutyDeliverer(history);
         await after.DeliverAsync(Outcome("AG Replica Reconnected", "CONNECTED", "CONNECTED", null, Replica("B")), TestContext.Current.CancellationToken);
 
-        Assert.Equal(new[] { ("resolve", "rk-warning") }, posted.Select(Posted).ToArray());
+        Assert.Equal(new[] { ("resolve", "rk-warning") }, posted.Where(OnItsOwnRoute).Select(Posted).ToArray());
     }
 }

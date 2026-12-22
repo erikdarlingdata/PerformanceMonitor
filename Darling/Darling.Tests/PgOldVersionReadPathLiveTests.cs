@@ -100,6 +100,8 @@ public sealed class PgOldVersionReadPathLiveTests
         }
 
         var writer = new PgCollectorRowWriter();
+        /* As the runner does: a session with a tagged comment has a jsonb value, which the COPY refuses as text. */
+        writer.UseJsonColumns(definition);
         using var importer = await store.BeginBinaryImportAsync(PgCollectorRowWriter.CopyCommandFor(definition), ct);
         writer.Importer = importer;
         foreach (var row in rows)
@@ -414,12 +416,13 @@ VALUES ($1, $2, $3, $4, $5, 1, 10, TRUE, $7, 50, 20, 5, 100, 10, 0, 0, $6, $8, 5
         try
         {
             /* The query leaves out its own backend and stores only the sessions that hold the xmin horizon or sit idle in a
-               transaction, so a second session holds a transaction with an xid open. */
+               transaction, so a second session holds a transaction with an xid open. Its comment tag is stored as jsonb. */
             await using var other = await OpenAsync(connectionString!, migrate: false, ct);
-            await ExecAsync(other, "BEGIN; SELECT pg_catalog.txid_current()", ct);
+            await ExecAsync(other, "BEGIN; SELECT pg_catalog.txid_current() /* route='%2Fcart' */", ct);
             var rows = await RunAsync(PgSessionStatesCollector.Instance, Context(serverId, serverName, Anchor, major), source, store, ct);
 
             Assert.NotEmpty(rows);
+            Assert.Contains(rows, row => row.CommentTags is not null);
             Assert.Equal(rows.Count, await CountAsync(store, "SELECT count(*) FROM collect.pg_session_states WHERE server_id = $1", serverId, ct));
             Assert.All(rows, row => Assert.Null(row.QueryId));
 

@@ -702,7 +702,16 @@ public static class PlanContentLifecycleReadings
     public static void NoteExpiryHeld(int held) => Volatile.Write(ref _expiryHeld, held);
 
     /// <summary>Records how many dangling stamps a sweep deleted.</summary>
-    public static void NoteDanglingDeleted(int deleted) => Interlocked.Exchange(ref _danglingDeleted, deleted);
+    public static void NoteDanglingDeleted(int deleted)
+    {
+        /* #12628: a count nobody has been told about yet is added to, not overwritten by the next sweep. */
+        int current;
+        do
+        {
+            current = Volatile.Read(ref _danglingDeleted);
+        }
+        while (Interlocked.CompareExchange(ref _danglingDeleted, current > 0 ? current + deleted : deleted, current) != current);
+    }
 
     /// <summary>Whether DEFAULT held rows after the last create-ahead step; null before one ran.</summary>
     public static bool? DefaultHoldsRows => Volatile.Read(ref _defaultHoldsRows) switch { 0 => false, 1 => true, _ => null };
@@ -711,7 +720,22 @@ public static class PlanContentLifecycleReadings
     public static int? ExpiryHeld => Volatile.Read(ref _expiryHeld) is var held and >= 0 ? held : null;
 
     /// <summary>The stamps the last sweep deleted, once; null when no sweep ran since the last take.</summary>
-    public static int? TakeDanglingDeleted() => Interlocked.Exchange(ref _danglingDeleted, -1) is var deleted and >= 0 ? deleted : null;
+    public static int? DanglingDeleted => Volatile.Read(ref _danglingDeleted) is var deleted and >= 0 ? deleted : null;
+
+    /// <summary>#12628: uses up <paramref name="announced"/> stamps of the count, once their alert got out.</summary>
+    public static void ConsumeDanglingDeleted(int announced)
+    {
+        int current;
+        do
+        {
+            current = Volatile.Read(ref _danglingDeleted);
+            if (current < announced)
+            {
+                return;
+            }
+        }
+        while (Interlocked.CompareExchange(ref _danglingDeleted, current == announced ? -1 : current - announced, current) != current);
+    }
 
     /// <summary>Forgets every reading (tests).</summary>
     public static void Reset()
