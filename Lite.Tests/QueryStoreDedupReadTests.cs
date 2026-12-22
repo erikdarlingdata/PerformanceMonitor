@@ -105,7 +105,8 @@ public sealed class QueryStoreDedupReadTests : IClassFixture<SharedDuckDbFixture
         long avgPhysicalReads = 0,
         string executionType = "Regular",
         string? moduleName = null,
-        string? replicaRole = null)
+        string? replicaRole = null,
+        string databaseName = Db)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
@@ -123,7 +124,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime });
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = "DedupSrv" });
-        cmd.Parameters.Add(new DuckDBParameter { Value = Db });
+        cmd.Parameters.Add(new DuckDBParameter { Value = databaseName });
         cmd.Parameters.Add(new DuckDBParameter { Value = queryId });
         cmd.Parameters.Add(new DuckDBParameter { Value = planId });
         cmd.Parameters.Add(new DuckDBParameter { Value = executionType });
@@ -207,6 +208,22 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.Equal(TrueBucketCpuMs, bucket.TotalCpu, precision: 6);
         Assert.Equal(TrueBucketDurationMs, bucket.TotalElapsed, precision: 6);
         Assert.Equal(TrueBucketReads, bucket.TotalReads, precision: 6);
+    }
+
+    /// <summary>#12644: query_id starts at 1 in each database, so the same id in two databases is two queries.</summary>
+    [Fact]
+    public async Task SlicerBucket_CountsTheSameQueryIdInTwoDatabasesAsTwoQueries()
+    {
+        foreach (var database in new[] { Db, "OtherDb" })
+        {
+            await SeedAsync(BucketStart.AddMinutes(5), queryId: 7, planId: 77, FirstExecA,
+                executionCount: 1, avgCpuUs: 1_000, avgDurationUs: 2_000, avgReads: 1, queryHash: "0xTWO",
+                intervalId: 9401, intervalStart: BucketStart, databaseName: database);
+        }
+
+        var bucket = Assert.Single(await new LocalDataService(_duckDb).GetQueryStoreSlicerDataAsync(ServerId, hoursBack: 24));
+
+        Assert.Equal(2, bucket.SessionCount);
     }
 
     /// <summary>

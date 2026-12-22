@@ -238,6 +238,18 @@ public sealed class QueryStoreClutterTests
         Assert.Equal(new[] { expectedReason }, reasons);
     }
 
+    /// <summary>#12644: a case-sensitive server can hold two databases whose names differ only in case, and each is its own row.</summary>
+    [Fact]
+    public void TwoDatabasesThatDifferOnlyInCase_AreTwoRows()
+    {
+        var rows = QueryStoreClutter.Compose(
+            [ReadCost("Sales", 10, 10, 95), ReadCost("SALES", 10, 10, 95)],
+            [Churn("Sales", 1), Churn("SALES", 1)],
+            [Config("Sales", "READ_WRITE"), Config("SALES", "READ_WRITE")]);
+
+        Assert.Equal(["SALES", "Sales"], rows.Select(r => r.DatabaseName).Order(StringComparer.Ordinal));
+    }
+
     [Fact]
     public void ReadOnlyForTheDatabaseState_StillLetsTheOtherArmsGrade_AndSaysItIsNotClutter()
     {
