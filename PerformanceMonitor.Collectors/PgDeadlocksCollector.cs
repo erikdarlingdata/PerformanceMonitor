@@ -15,22 +15,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// PostgreSQL deadlock reports, read out of the server log (#2661).
-///
-/// <para><c>pg_stat_database.deadlocks</c> gives a count. The log report carries the wait graph, every
-/// participant's statement text and the relation and tuple of the conflict.</para>
-///
-/// <para>Nothing has to be enabled on the target, unlike <c>auto_explain</c>, which needs a preload and a restart.
-/// Two preconditions remain: the log must be readable (<see cref="PgPlanCaptureCollector"/>,
-/// <c>pg_plan_capture_readiness</c>), and verbose enough. <c>log_error_verbosity = terse</c> drops DETAIL, so a
-/// readable log yields zero rows and reads as a server that does not deadlock (#3030).</para>
-///
-/// <para>Reads the same bounded tail as plan capture by the same two routes, this definition where there is a
-/// filesystem and the RDS log API at a managed target, chosen at dispatch. Rows carry a graph hash and the store
-/// dedupes on it. This definition's window overlaps between cycles, so a report cut at one read's edge is whole in
-/// the next. The RDS route is consume-once: its resume marker advances past everything consumed, so a report cut
-/// at a chunk boundary is not completed while the marker lives, and repeats come from a restart or a write that
-/// did not land (#3008, #3009).</para>
+/// PostgreSQL deadlock reports, read from the server log (#2661): the wait graph and every participant's statement, which
+/// <c>pg_stat_database.deadlocks</c> only counts.
+/// <para>Nothing to enable on the target, but the log must be readable (<see cref="PgPlanCaptureCollector"/>) and verbose
+/// enough: <c>log_error_verbosity = terse</c> drops DETAIL, so zero rows reads as no deadlocks (#3030).</para>
+/// <para>Same tail and two routes (filesystem or RDS log API) as plan capture. The store dedupes on a graph hash. This
+/// definition's windows overlap, so a report cut at an edge is whole next cycle. The RDS route is consume-once: a report
+/// cut at a chunk boundary is not completed, and repeats come from a restart or a failed write (#3008, #3009).</para>
 /// </summary>
 public sealed class PgDeadlocksCollector : PostgresCollectorDefinitionBase<PgDeadlocksCollector.Row>
 {
@@ -297,13 +288,10 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     public override IReadOnlyList<string> StateKeys => PgServerLogTail.ResumeStateKeys;
 
     /// <summary>
-    /// Every PostgreSQL target except Azure, for the reason <see cref="PgPlanCaptureCollector"/> gives: gating on the
-    /// engine would report deadlock capture as a permanent gap on Aurora and RDS, which reach the same table through
-    /// the RDS log API. The route is chosen at dispatch.
-    ///
-    /// <para>Azure Database for PostgreSQL is the exception (#12297). It keeps <c>logging_collector</c> off and owns
-    /// <c>pg_read_file</c>, so no grant reaches the server log from SQL. A false here is the engine-capability gap
-    /// the read surfaces report as not_collected, naming Azure.</para>
+    /// Every PostgreSQL target except Azure. Gating on the engine would report a permanent gap on Aurora and RDS, which use the
+    /// RDS log API (see <see cref="PgPlanCaptureCollector"/>).
+    /// <para>Azure Database for PostgreSQL keeps <c>logging_collector</c> off and owns <c>pg_read_file</c>, so SQL cannot reach
+    /// its log (#12297). Reads report false as not_collected, naming Azure.</para>
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres;
 

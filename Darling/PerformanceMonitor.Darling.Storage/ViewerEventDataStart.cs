@@ -12,30 +12,23 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Where an EVENT surface says its data starts (#4966). Event grids filter on the event's own time, and a server's first
-/// collection stores the server's event history, so a row can carry an event time that predates the server.
-/// <see cref="DataWindowFloor"/> answers where the collector's COVERAGE starts, and a notice naming only that would name
-/// a time later than the earliest row the grid shows.
-///
-/// <para>So the notice names the earlier of the coverage start and the earliest event the grid shows. A grid whose
-/// history reaches the range's start names a time at or before it, and the banner stays hidden.</para>
+/// Where an EVENT surface says its data starts (#4966): the earlier of the coverage start
+/// (<see cref="DataWindowFloor"/>) and the earliest event shown, because a first collection stores event history that
+/// is older than the coverage start.
 /// </summary>
 public static class ViewerEventDataStart
 {
     /// <summary>
-    /// The instant an event surface's "Showing since" notice names: <paramref name="coverageStartUtc"/>, or the earliest
-    /// event the grid shows (<paramref name="earliestShownUtc"/>) when that is earlier.
+    /// The instant the "Showing since" notice names: <paramref name="coverageStartUtc"/>, or
+    /// <paramref name="earliestShownUtc"/> when that is earlier.
     ///
-    /// <para>The probe can find no coverage in the window (<paramref name="coverageStartUtc"/> null), yet the grid can still
-    /// list history because an event carries its own time: the notice names the earliest event shown, and
-    /// <see cref="RawWindowFloor.IsTruncated"/> raises it only when that is later than the range's start by more than the
-    /// slack. When the probe FAILED (<paramref name="probeFailed"/>) the notice names nothing.</para>
+    /// <para>With no coverage in the window the earliest event shown is named, and <see cref="RawWindowFloor.IsTruncated"/>
+    /// raises it only when later than the range start by more than the slack. When the probe FAILED
+    /// (<paramref name="probeFailed"/>) nothing is named.</para>
     ///
-    /// <para>A read that hit its row cap (<paramref name="readHitCap"/>, see <see cref="ReadHitCap"/>) returns the newest
-    /// rows, so the grid reaches back no further than its oldest row and the notice names that row. A grid fed by several
-    /// reads can hold fewer rows than its cap while one read filled its own: that read's oldest row
-    /// (<paramref name="cappedSourceOldestUtc"/>, see <see cref="CappedSourceStart"/>) bounds the grid the same way, and
-    /// when both name one the later wins.</para>
+    /// <para>A read that hit its row cap (<paramref name="readHitCap"/>, see <see cref="ReadHitCap"/>) returns the newest rows,
+    /// so its oldest row is named. One capped read of several bounds the grid the same way
+    /// (<paramref name="cappedSourceOldestUtc"/>, see <see cref="CappedSourceStart"/>), and of the two the later wins.</para>
     /// </summary>
     public static DateTime? Of(
         DateTime? coverageStartUtc, DateTime? earliestShownUtc, bool readHitCap = false, bool probeFailed = false, DateTime? cappedSourceOldestUtc = null)

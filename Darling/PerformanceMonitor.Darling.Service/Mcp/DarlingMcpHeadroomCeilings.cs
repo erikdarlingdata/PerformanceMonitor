@@ -63,16 +63,15 @@ internal static class DarlingMcpHeadroomCeilings
     /// the engine did not answer), so the reply can list fewer consumers when the page of one day passes its budget (#10677).</summary>
     internal sealed record CeilingsSection(object Node, CeilingsFit? Result);
 
-    /// <summary>The engine's answer and the findings read for its listed query consumers (#10533), keyed by query hash. A null
-    /// <paramref name="Links"/> is no links read (failed, timed out, or a saved projection's section, <see cref="DarlingMcpSavedCeilings"/>), and
-    /// <paramref name="LinksNote"/> says which. On a successful read it also names the spill source's shorter reach (<see cref="SpillReachNote"/>),
-    /// counts listed consumers with no stored plan (<see cref="NoStoredPlanNote"/>), or says the missing_index read failed or timed out
-    /// (<see cref="MissingIndexTimedOutNote"/>, <see cref="MissingIndexFailedNote"/>).
-    /// <paramref name="AsOfUtc"/> is the section's window end, which a spill link passes as its as_of (<see cref="LinkWindow"/>).
-    /// <paramref name="RankedLowerKeys"/> are the query hashes <see cref="RankByClassAsync"/> lists last (#10536), already reordered in
-    /// <paramref name="Result"/>. Null is not judged, and <paramref name="ClassRankNote"/> says why. <paramref name="FarBelowClasses"/> and
-    /// <paramref name="LeadRankedLowerKey"/> let each fit write its class_rank_note from the consumers it still lists (#11179).
-    /// <paramref name="Replay"/> is a call that gave as_of, whose missing_index links name no tool (<see cref="LinkNode"/>).</summary>
+    /// <summary>The engine's answer and the findings read for its listed query consumers (#10533), keyed by query hash.
+    /// Null <paramref name="Links"/> means no links were read, and <paramref name="LinksNote"/> says why. On a good read the
+    /// note also names the spill source's shorter reach, unstored plans and a failed or timed-out missing_index read.
+    /// <paramref name="AsOfUtc"/> is the section's window end (<see cref="LinkWindow"/>).
+    /// <paramref name="RankedLowerKeys"/> are the hashes <see cref="RankByClassAsync"/> lists last (#10536), already
+    /// reordered in <paramref name="Result"/>. Null is not judged, and <paramref name="ClassRankNote"/> says why.
+    /// <paramref name="FarBelowClasses"/> and <paramref name="LeadRankedLowerKey"/> let each fit write its class_rank_note
+    /// from what it still lists (#11179). <paramref name="Replay"/> is a call that gave as_of, whose missing_index links name
+    /// no tool (<see cref="LinkNode"/>).</summary>
     internal sealed record CeilingsFit(
         CeilingsResult Result, IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>>? Links, string? LinksNote = null,
         DateTime? AsOfUtc = null, string? ServerName = null, IReadOnlySet<string>? RankedLowerKeys = null, string? ClassRankNote = null,
@@ -302,13 +301,13 @@ internal static class DarlingMcpHeadroomCeilings
         $"The missing_index plan read failed ({ex.GetType().Name}), so no consumer shows a missing_index link. The other links are complete.";
 
     /// <summary>
-    /// The missing_index links of <paramref name="hashes"/> (#11159), read after the store links and the spill floor in a try of its own, under
-    /// <see cref="MissingIndexReadSeconds"/> linked to the section's deadline (<paramref name="token"/>). A read that throws or runs past either
-    /// bound gives a null read and a links_note sentence, so the store links stand. A routed read whose older-plan statement alone fails or runs
-    /// past the bound, or whose plan parse stops at it, keeps the first statement's links and counts the hashes not searched
-    /// (<see cref="NotSearchedNote"/>, #11191). The deadline ending after the first statement is such an end, not a failed read (#11385). A failed
-    /// older-plan statement is logged once at Warning, a bound end logs nothing. <paramref name="coverageOf"/> is the coverage the read routes on
-    /// (null: the store's).
+    /// The missing_index links of <paramref name="hashes"/> (#11159), in their own try after the store links and the spill
+    /// floor, bounded by <see cref="MissingIndexReadSeconds"/> and the section's <paramref name="token"/>. A throw or timeout
+    /// gives a null read and a links_note sentence, so the store links stand. When only a routed read's older-plan
+    /// statement fails or times out, or its plan parse hits the bound, the first statement's links stay and unsearched
+    /// hashes are counted (<see cref="NotSearchedNote"/>, #11191), and the deadline ending there counts the same
+    /// (#11385). A failed older-plan statement logs one Warning, a timeout logs nothing. <paramref name="coverageOf"/>
+    /// null is the store's coverage.
     /// </summary>
     internal static async Task<(CeilingsMissingIndexRead? Read, string? Note)> ReadMissingIndexLinksAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> hashes, int commandTimeoutSeconds,
@@ -357,12 +356,11 @@ internal static class DarlingMcpHeadroomCeilings
     internal const string ClassRecordNotReadNote = "The applied-change class record was not read, so the consumers are in ceiling order.";
 
     /// <summary>
-    /// #10536: <paramref name="fit"/>'s listed consumers stably split by the store's applied-change class record. A listed query consumer is
-    /// ranked lower when it has a link and every link it has (all links read, not only those listed) maps
-    /// (<see cref="DarlingHeadroomReader.ChangeClassOfLinkSource"/>) to a class whose record is far below
-    /// (<see cref="PerfCastAppliedClassRecord.FarBelow"/>). Those list after the rest, each group in the engine's order. No ceiling, crossing,
-    /// clears, cpu_ms or share changes. The record is read only when a listed query consumer has a link. A read that fails, times out, or finds
-    /// no table (42P01) or grant (42501) keeps the engine's order with <see cref="ClassRecordNotReadNote"/>. With no links read nothing is judged.
+    /// #10536: stably lists last each query consumer that has links and whose every link (all read, not only those listed) maps
+    /// (<see cref="DarlingHeadroomReader.ChangeClassOfLinkSource"/>) to a class far below
+    /// (<see cref="PerfCastAppliedClassRecord.FarBelow"/>). No figure changes. The record is read only when a listed consumer
+    /// has a link. A failed or timed-out read, or no table (42P01) or grant (42501), keeps the engine's order with
+    /// <see cref="ClassRecordNotReadNote"/>. With no links read nothing is judged.
     /// </summary>
     private static async Task<CeilingsFit> RankByClassAsync(
         NpgsqlDataSource postgres, int serverId, CeilingsFit fit, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken,
@@ -558,11 +556,10 @@ internal static class DarlingMcpHeadroomCeilings
     }
 
     /// <summary>
-    /// The as_of and hours_back a link's tool reads its finding with (#10533), always a window the tool's validator accepts
-    /// (<see cref="WebReadReach.MaxHoursFor"/>). get_forced_plans and get_plan_corrections answer from the newest capture in their window, so the
-    /// window ends at the sighting (as_of is inclusive) with one hour back: a later end could answer from a capture after the finding ended.
-    /// get_query_trend is a series, so its window ends at the section's end and reaches back to the sighting, or ends at the sighting when that
-    /// span passes the tool's reach.
+    /// The as_of and hours_back a link's tool reads with (#10533), inside its validator (<see cref="WebReadReach.MaxHoursFor"/>).
+    /// get_forced_plans and get_plan_corrections answer from the newest capture in the window, so it ends at the
+    /// sighting with one hour back. get_query_trend is a series: it ends at the section's end and reaches back to the
+    /// sighting, or ends at the sighting when that span passes the tool's reach.
     /// </summary>
     internal static (string? AsOf, int HoursBack) LinkWindow(string tool, CeilingConsumerLink link, DateTime? sectionEndUtc)
     {

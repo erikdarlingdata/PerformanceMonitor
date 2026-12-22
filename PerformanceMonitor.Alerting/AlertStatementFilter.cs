@@ -21,40 +21,29 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The statement filter for alert notifications (#5320, part of #4348): every statement or plan an alert would
-/// carry out to a channel (email body, webhook fields, XML attachment, history row) goes through the same
-/// <see cref="SensitiveStatements"/> judge the MCP tools and the web pages use.
-///
-/// <para><b>Where it runs.</b> <c>AlertEngine.FireAsync</c> applies it to every <see cref="AlertOutcome"/> before
-/// logging or delivery, and both deliverers apply it again at their own entry, so callers that hand an outcome
-/// straight to a deliverer are covered too. The two finding senders apply it to a <see cref="FindingAlert"/>.
-/// Mute rules run BEFORE the fire, on the raw text, so a rule keyed on a statement still matches.</para>
-///
-/// <para><b>Already judged.</b> The filter keeps judged outcome instances in a private
-/// <see cref="ConditionalWeakTable{TKey, TValue}"/>. A <c>with</c> copy is a NEW instance and is judged again.
-/// <see cref="MarkJudged(AlertOutcome)"/> is internal, so a caller outside the assembly cannot fake "already filtered".</para>
-///
-/// <para><b>Names.</b> A custom alert rule's display name is judged (it rides subjects and titles), and so is the
-/// name on its resolution rows (<c>CustomAlertEvaluator.JudgedRuleName</c>). The server name and metric name are
-/// routing and pairing keys and stay as typed.</para>
-///
-/// <para><b>Budget.</b> One <c>JudgeBudget</c> per <see cref="Apply(AlertOutcome)"/> call, shared by every value it
-/// judges. Past the limit a value is withheld unjudged (the marker), never passed. A document that appears twice is
-/// judged once per budget (#5477). A call judging 256 KB or more of text first waits for a running warm-up, up to 3 s,
-/// and that wait is not counted in the budget (#5478).</para>
-///
-/// <para><b>Failure.</b> Never throws and never lets the input through: the alert is delivered with detail items
-/// cleared, attachments dropped, each incident reduced to its dedup keys, and its text set to
-/// <see cref="SensitiveStatements.PlaceholderText"/>.</para>
+/// The statement filter for alert notifications (#5320, part of #4348): every statement or plan an alert would carry out to
+/// a channel (email, webhook, XML attachment, history row) goes through <see cref="SensitiveStatements"/>, the judge the MCP
+/// tools and web pages use.
+/// <para><c>AlertEngine.FireAsync</c> applies it before logging or delivery, both deliverers apply it again at their entry
+/// for direct callers, and the two finding senders apply it to a <see cref="FindingAlert"/>. Mute rules run BEFORE the fire,
+/// on raw text, so a rule keyed on a statement still matches.</para>
+/// <para>Judged instances are tracked in a private <see cref="ConditionalWeakTable{TKey, TValue}"/>. A <c>with</c> copy is
+/// judged again, and <see cref="MarkJudged(AlertOutcome)"/> is internal so an outside caller cannot fake it.</para>
+/// <para>A custom rule's display name is judged, also on its resolution rows (<c>CustomAlertEvaluator.JudgedRuleName</c>).
+/// The server name and metric name are routing and pairing keys and stay as typed.</para>
+/// <para>One <c>JudgeBudget</c> per <see cref="Apply(AlertOutcome)"/> call covers every value. Past the limit a value is
+/// withheld (the marker), never passed. A repeated document is judged once per budget (#5477). A call judging a lot of text
+/// first waits, bounded and outside the budget, for a running warm-up (#5478).</para>
+/// <para>Never throws and never lets the input through: on failure the alert is delivered with detail items cleared,
+/// attachments dropped, incidents cut to dedup keys and text set to <see cref="SensitiveStatements.PlaceholderText"/>.</para>
 /// </summary>
 public static class AlertStatementFilter
 {
     /// <summary>
-    /// The outcome with its context, detail text and short message judged. Returns the SAME instance when
-    /// nothing is named.
-    /// <para><b>Detail text.</b> When the original <see cref="AlertOutcome.DetailText"/> is exactly the flattening of
-    /// the original context (every engine alert), it is rebuilt from the filtered context. Otherwise it is judged
-    /// whole, as is <see cref="AlertOutcome.ShortMessage"/>.</para>
+    /// The outcome with its context, detail text and short message judged, or the SAME instance when nothing is named.
+    /// <para><b>Detail text.</b> When <see cref="AlertOutcome.DetailText"/> is exactly the flattening of the original context
+    /// (every engine alert), it is rebuilt from the filtered context. Otherwise it is judged whole, as is
+    /// <see cref="AlertOutcome.ShortMessage"/>.</para>
     /// </summary>
     public static AlertOutcome Apply(AlertOutcome outcome)
     {

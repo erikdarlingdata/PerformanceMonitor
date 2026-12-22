@@ -12,22 +12,16 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis.PerfCast;
 
 /// <summary>
-/// One limit a PerfCast projection is judged against (#10523): CPU, a storage volume, a SQL Server limit or an edition cap, in the unit the projection uses for that resource.
-/// <paramref name="Basis"/> says where it comes from in a plain sentence.
+/// One limit a PerfCast projection is judged against (#10523): CPU, a storage volume, a SQL Server limit or an edition cap.
 /// </summary>
-/// <param name="Resource">What is limited, for example "cpu" or "storage".</param>
-/// <param name="Value">The limit in <paramref name="Unit"/>.</param>
-/// <param name="Unit">The unit of <paramref name="Value"/>, for example "percent of today's CPUs" or "MB".</param>
-/// <param name="Basis">Where the limit comes from, for example "80% of today's 8 CPUs".</param>
 public sealed record PerfCastLimit(string Resource, double Value, string Unit, string Basis);
 
 /// <summary>
-/// How much growth fits before a limit is reached (#10523). <paramref name="ReachedAtMultiplier"/> is the growth at which the
-/// projection reaches the limit, null when no growth offered reaches it. A value at or below 1 means today's workload reaches it.
-/// <paramref name="ReachedAtUtc"/> agrees with <paramref name="State"/>: on ReachedAtToday the first projected hour at or over the
-/// limit at today's workload, on ReachedWithGrowth the first such hour at the growth applied (the requested growth clamped to the
-/// highest offered, null while that growth stays under the limit), null on every other state. A SQL Server limit carries its finding's
-/// own date on any state (#10526).
+/// How much growth fits before a limit is reached (#10523). <paramref name="ReachedAtMultiplier"/> is null when no offered
+/// growth reaches it, and at or below 1 today's workload reaches it. <paramref name="ReachedAtUtc"/> follows
+/// <paramref name="State"/>: ReachedAtToday gives the first projected hour at or over the limit at today's workload,
+/// ReachedWithGrowth the first at the applied growth (requested, clamped to the highest offered, null if it stays under).
+/// It is null on other states, except that a SQL Server limit carries its finding's date on any state (#10526).
 /// </summary>
 public sealed record PerfCastHeadroom(
     PerfCastHeadroomState State,
@@ -77,8 +71,8 @@ public enum PerfCastHeadroomState
 public sealed record PerfCastSubject(string Kind, string Name);
 
 /// <summary>
-/// The answer every PerfCast resource gives (#10523): subject, today's use, limit, headroom, assumptions and whether the projection is low confidence, plus a plain sentence for a
-/// quiet answer. A projection on too little history for a band is low confidence and gives no quiet answer.
+/// The answer every PerfCast resource gives (#10523). A projection on too little history for a band is low confidence and
+/// gives no quiet answer.
 /// </summary>
 /// <param name="Subject">What the summary is about.</param>
 /// <param name="TodayUse">Today's use in the unit of <paramref name="Limit"/>, or null when nothing was measured.</param>

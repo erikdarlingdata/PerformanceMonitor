@@ -18,22 +18,22 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Builds the persisted object usage chain (#9349) for one (server, database): folds the pair's <c>collect.index_object_stats</c> snapshots forward with the shared stepper
-/// (<c>ObjectUsageStepper</c>, the rules <c>get_object_usage</c>'s full fold runs) and stores each step's decisions in <see cref="ObjectUsageChain"/>'s tables.
-/// It never writes <c>index_object_stats</c> and never runs on a request path.
+/// Builds the persisted object usage chain (#9349) for one (server, database) by folding <c>collect.index_object_stats</c>
+/// snapshots with <c>ObjectUsageStepper</c>, the rules <c>get_object_usage</c>'s full fold runs. It never writes
+/// <c>index_object_stats</c> and never runs on a request path.
 ///
-/// <para>One step is one snapshot and one transaction, so a reader never sees half a step. A failed step stops the build and the next call restores state from what was committed.</para>
+/// <para>One step is one snapshot and one transaction, so a reader never sees half a step. A failed step stops the build.</para>
 ///
-/// <para>A pair with no snapshots row, or one built under an older <see cref="ObjectUsageChainVersion.Current"/>, has its rows deleted and is rebuilt from its oldest retained snapshot (a backfill).
-/// Otherwise the stepper's state is restored from the pair's snapshots rows and the raw rows of each node's last snapshot, and the call continues after the watermark.
-/// A backfill and a build one snapshot per call store the same rows, apart from <c>built_at</c>.</para>
+/// <para>A pair with no snapshots row, or built under an older <see cref="ObjectUsageChainVersion.Current"/>, is
+/// rebuilt from its oldest retained snapshot. Otherwise the state is restored and the build continues after the
+/// watermark.</para>
 ///
-/// <para>Two runs of one server's <c>index_object_stats</c> never overlap on one host, so a pair's raw snapshots arrive in <c>collection_time</c> order and a snapshot once there is complete.
-/// The daily run holds the per-(server, collector) <c>DetachedCollectorGate</c> slot, and the at-connect run and <c>snapshot_now</c> take that slot first (<c>DarlingWorker.TryTakeInlineDailySlot</c>).
-/// A non-daily schedule override runs under the per-server <c>CollectionGate</c>, which <c>snapshot_now</c> also takes. <c>CollectionTimeClock.NextStrictlyAfter</c> gives no two snapshots of a server the same time.
-/// The builder therefore never scans for a snapshot missing from the middle of what it built. The invariant is per host: a second host writing the same store is not covered.</para>
+/// <para>It never scans for a snapshot missing mid-chain: a server's <c>index_object_stats</c> runs never overlap
+/// (<c>DetachedCollectorGate</c>, <c>DarlingWorker.TryTakeInlineDailySlot</c>, or <c>CollectionGate</c> for a non-daily
+/// override), and <c>CollectionTimeClock.NextStrictlyAfter</c> keeps times distinct. This holds per host only: a second
+/// host writing the same store is not covered.</para>
 ///
-/// <para>Raw rows are read in batches of whole snapshots, so a pair with years of rows is never held in memory or in one long read.</para>
+/// <para>Raw rows are read in batches of whole snapshots, never one long read.</para>
 /// </summary>
 public static class ObjectUsageChainBuilder
 {
@@ -171,8 +171,7 @@ public static class ObjectUsageChainBuilder
     private readonly record struct ChainRow(DateTime Time, string? Server, string NodeKey, DateTime? KeptStart);
 
     /// <summary>
-    /// Builds up to <paramref name="maxSteps"/> snapshots of one pair's chain and returns how many it built. Zero means the chain was already up to date.
-    /// See the type's remarks for where it starts.
+    /// Builds up to <paramref name="maxSteps"/> snapshots of one pair's chain and returns how many. Zero means up to date.
     /// </summary>
     /// <param name="dataSource">The store, opened as a role that writes the <c>collect</c> schema.</param>
     /// <param name="serverId">The server's id.</param>
