@@ -134,15 +134,23 @@ public sealed partial class AlertEngine
         int blockingThreshold = Threshold(AlertThresholdKey.BlockingCountThreshold, key);
         int blockingWaitBarSeconds = Threshold(AlertThresholdKey.BlockingWaitSecondsThreshold, key);
         bool wasBlockingActiveBefore = _activeBlockingAlert.TryGetValue(key, out var wasBlockingBefore) && wasBlockingBefore;
-        /* #7083: pages on the count arm (threshold events AND a 15 s worst wait) or on one event at the wait bar. */
+        int blockingLongWaitMark = _pagedBlockingLongWait.TryGetValue(key, out var pagedMark) ? pagedMark : 0;
+        /* #7083: pages on the count arm (threshold events AND a 15 s worst wait) or on an unpaged event at the wait bar. */
         var blockingDecision = _settings.BlockingEnabled
             ? BlockingPageRule.Evaluate(effectiveBlockingCount, blockingThreshold, worstBlockingWaitMs, blockingWaitBarSeconds,
-                blockingWatermark, blockingCooldownElapsed, suppressed, wasBlockingActiveBefore)
-            : new RollingCountAlertGate.Decision(false, false, 0);                  /* :140-142 */
+                blockingWatermark, blockingCooldownElapsed, suppressed, wasBlockingActiveBefore,
+                BlockingPageRule.NewestLongWaitStamp(blockingEvents, blockingWaitBarSeconds), blockingLongWaitMark)
+            : new BlockingPageRule.Decision(false, false, 0, 0);                    /* :140-142 */
         _lastAlertedBlockingCount[key] = blockingDecision.Watermark;                /* :143 */
         if (blockingDecision.Watermark != blockingWatermark)                        /* :147 — persist on change (#1145) */
         {
             await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingWatermarkMetric, blockingDecision.Watermark); /* :149 */
+        }
+
+        _pagedBlockingLongWait[key] = blockingDecision.LongWaitMark;
+        if (blockingDecision.LongWaitMark != blockingLongWaitMark)
+        {
+            await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingLongWaitMetric, blockingDecision.LongWaitMark);
         }
 
         bool wasBlockingActive = _activeBlockingAlert.TryGetValue(key, out var wasBlocking) && wasBlocking; /* :152 */
@@ -200,6 +208,8 @@ public sealed partial class AlertEngine
                 var unannouncedWatermark = Math.Min(blockingWatermark, effectiveBlockingCount);
                 _lastAlertedBlockingCount[key] = unannouncedWatermark;
                 await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingWatermarkMetric, unannouncedWatermark);
+                _pagedBlockingLongWait[key] = blockingLongWaitMark;
+                await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingLongWaitMetric, blockingLongWaitMark);
             }
         }
         else if (!blockingDecision.Active && wasBlockingActive)                     /* :185 */

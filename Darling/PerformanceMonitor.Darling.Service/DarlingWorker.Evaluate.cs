@@ -1782,9 +1782,21 @@ public sealed partial class DarlingWorker
                     () => stateStore.LoadEdgeTriggerWatermarkAsync(key, metricName),
                     _logger, nameof(PgAlertStateStore), key, "blocking count watermark", "PostgreSQL blocking watermark seed");
                 readClock.Restart();
-                if (_pgBlockingWatermarkSeeded.TryAdd(key, true) && seeded.HasValue)
+                var seededLongWait = await _seedLoadCap.LoadOrSeedEmptyAsync(
+                    () => stateStore.LoadEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric),
+                    _logger, nameof(PgAlertStateStore), key, "blocking long wait mark", "PostgreSQL blocking long wait seed");
+                readClock.Restart();
+                if (_pgBlockingWatermarkSeeded.TryAdd(key, true))
                 {
-                    _lastAlertedPgBlockingCount[key] = seeded.Value;
+                    if (seeded.HasValue)
+                    {
+                        _lastAlertedPgBlockingCount[key] = seeded.Value;
+                    }
+
+                    if (seededLongWait.HasValue)
+                    {
+                        _pagedPgBlockingLongWait[key] = seededLongWait.Value;
+                    }
                 }
             }
 
@@ -1818,12 +1830,27 @@ public sealed partial class DarlingWorker
                 "blocking.wait_threshold_seconds", snapshot.ServerKey, null, alertSettings.BlockingWaitSecondsThreshold);
             var worstWaitMs = worstPerRoot.Count == 0 ? 0 : worstPerRoot.Max(r => r.WorstVictimWaitMs);
             var wasActiveBefore = _activePgBlockingAlert.TryGetValue(key, out var activeNow) && activeNow;
+            var longWaitMark = _pagedPgBlockingLongWait.TryGetValue(key, out var paged) ? paged : 0;
+            /* #12630: a root's long wait is new only when it started after the newest one a page covered. */
+            var newestLongWait = waitBarSeconds > 0
+                ? worstPerRoot.Where(r => r.WorstVictimWaitMs >= waitBarSeconds * 1000L)
+                    .Select(r => BlockingPageRule.LongWaitStamp(r.CapturedAt.AddMilliseconds(-r.WorstVictimWaitMs)))
+                    .DefaultIfEmpty(0).Max()
+                : 0;
             var decision = BlockingPageRule.Evaluate(
-                count, threshold, worstWaitMs, waitBarSeconds, watermark, cooldownElapsed, suppressed: false, wasActiveBefore);
+                count, threshold, worstWaitMs, waitBarSeconds, watermark, cooldownElapsed, suppressed: false, wasActiveBefore,
+                newestLongWait, longWaitMark);
             _lastAlertedPgBlockingCount[key] = decision.Watermark;
             if (decision.Watermark != watermark)
             {
                 await stateStore.SaveEdgeTriggerWatermarkAsync(key, metricName, decision.Watermark);
+                readClock.Restart();
+            }
+
+            _pagedPgBlockingLongWait[key] = decision.LongWaitMark;
+            if (decision.LongWaitMark != longWaitMark)
+            {
+                await stateStore.SaveEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric, decision.LongWaitMark);
                 readClock.Restart();
             }
 
@@ -1881,6 +1908,10 @@ public sealed partial class DarlingWorker
                         await stateStore.SaveEdgeTriggerWatermarkAsync(key, metricName, unannouncedWatermark);
                         readClock.Restart();
                     }
+
+                    _pagedPgBlockingLongWait[key] = longWaitMark;
+                    await stateStore.SaveEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric, longWaitMark);
+                    readClock.Restart();
                 }
             }
             else if (!decision.Active && wasActive)

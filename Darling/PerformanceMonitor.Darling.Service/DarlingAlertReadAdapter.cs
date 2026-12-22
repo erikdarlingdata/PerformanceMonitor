@@ -275,13 +275,13 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
     /* ---------------- blocking (XE-preferred + DMV fallback) ---------------- */
 
     /// <summary>
-    /// The XE blocked-process-report read, Lite's query with the column list trimmed to the shared alert row's fields (same WHERE,
-    /// ORDER BY event_time DESC and LIMIT 200). $1 server_id, $2 window start, $3 window end (naive UTC).
+    /// The XE blocked-process-report read: the shared alert row's fields, one row per wait
+    /// (<see cref="BlockedProcessReportMerge.AlertWaitsSql"/>). $1 server_id, $2 window start, $3 window end (naive UTC).
     /// </summary>
     /// <remarks>#9340: leaves out a pair whose two sessions are both the monitor's own, so it raises no blocking alert. A pair with a user
     /// session on either side, or a NULL app name, stays. It windows on <c>collection_time</c> and not <c>event_time</c>: the sweep is a delivery
     /// cursor, and on the event time a report collected late would fall before the window and never alert.</remarks>
-    public const string BlockedProcessReportsSql = @"
+    public static readonly string BlockedProcessReportsSql = BlockedProcessReportMerge.AlertWaitsSql(BlockingWaits.SqlDialect.Postgres, @"
 SELECT
     event_time,
     database_name,
@@ -297,15 +297,13 @@ FROM blocked_process_reports
 WHERE server_id = $1
 AND   collection_time >= $2
 AND   collection_time <= $3
-AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + @"
-ORDER BY event_time DESC
-LIMIT 200";
+AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate);
 
     /// <summary>
     /// The always-on DMV blocking-snapshot fallback read, Lite's query trimmed the same way (dmv_blocking_snapshots has no report XML
     /// column). Same parameters as <see cref="BlockedProcessReportsSql"/>.
     /// </summary>
-    public const string DmvBlockingSnapshotsSql = @"
+    public static readonly string DmvBlockingSnapshotsSql = BlockedProcessReportMerge.AlertWaitsSql(BlockingWaits.SqlDialect.Postgres, @"
 SELECT
     event_time,
     database_name,
@@ -315,14 +313,13 @@ SELECT
     lock_mode,
     blocked_sql_text,
     blocking_sql_text,
+    CAST(NULL AS text) AS blocked_process_report_xml,
     contentious_object
 FROM dmv_blocking_snapshots
 WHERE server_id = $1
 AND   collection_time >= $2
 AND   collection_time <= $3
-AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + @"
-ORDER BY event_time DESC
-LIMIT 200";
+AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate);
 
     public Task<List<BlockedProcessAlertRow>> GetRecentBlockedProcessReportsAsync(
         string serverKey, int hoursBack, CancellationToken cancellationToken = default)
@@ -391,7 +388,7 @@ LIMIT 200";
                         LockMode = reader.IsDBNull(5) ? "" : reader.GetString(5),
                         BlockedSqlText = reader.IsDBNull(6) ? "" : reader.GetString(6),
                         BlockingSqlText = reader.IsDBNull(7) ? "" : reader.GetString(7),
-                        ContentiousObject = reader.IsDBNull(8) ? "" : reader.GetString(8),
+                        ContentiousObject = reader.IsDBNull(9) ? "" : reader.GetString(9),
                         Source = BlockedProcessAlertRow.DmvSnapshotSource
                     });
                 }
@@ -399,9 +396,9 @@ LIMIT 200";
         }
 
         /* Lite's XE-preferred fallback semantics, verbatim via the shared merge: keep all BPR
-           rows; append a DMV row only where no BPR covers the same SPID pair in the same minute;
-           re-cap to the 200 newest. */
-        BlockedProcessReportMerge.AppendDmvFallbackRows(items, dmvItems);
+           rows; append a DMV row only where no BPR covers the same SPID pair in the same minute.
+           #12630: no re-cap, which would drop waits from the count. */
+        BlockedProcessReportMerge.AppendDmvFallbackRows(items, dmvItems, cap: int.MaxValue);
 
         return items;
     }
@@ -482,7 +479,8 @@ GROUP BY collection_time";
 
     /* ---------------- deadlocks ---------------- */
 
-    /// <summary>Lite's deadlock read (column list trimmed to the shared alert row's fields).</summary>
+    /// <summary>Lite's deadlock read (column list trimmed to the shared alert row's fields). #12630: the alert counts these
+    /// rows, so the LIMIT is only a guard on the sweep's memory and not the grid's page.</summary>
     /// <remarks>Deliberately windows on <c>collection_time</c>, NOT <c>deadlock_time</c>: the alert sweep is a
     /// delivery cursor ("rows collected since the last sweep"), so a deadlock collected late must still alert.</remarks>
     public const string DeadlocksSql = @"
@@ -496,7 +494,7 @@ WHERE server_id = $1
 AND   collection_time >= $2
 AND   collection_time <= $3
 ORDER BY deadlock_time DESC
-LIMIT 50";
+LIMIT 5000";
 
     public Task<List<DeadlockAlertRow>> GetRecentDeadlocksAsync(
         string serverKey, int hoursBack, CancellationToken cancellationToken = default)
