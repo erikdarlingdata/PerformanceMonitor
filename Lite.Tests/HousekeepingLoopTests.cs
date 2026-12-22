@@ -186,5 +186,38 @@ public sealed class HousekeepingLoopTests
         await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
     }
 
+    /// <summary>#12772: the service's own loops, with a chain step or a cache fill that does not end. The day sums pass still runs on every tick.</summary>
+    [Theory]
+    [InlineData("object_usage_chain")]
+    [InlineData("object_usage_warm")]
+    public async Task ASlowObjectUsageStep_DoesNotHoldBackTheDaySums(string slow)
+    {
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = 0;
+        var passes = 0;
+        var clock = new ManualClock();
+        using var stop = new CancellationTokenSource();
+        var service = new CollectionBackgroundService(null!);
+        Step Faked(Step step) => step.Name == slow ? new Step(step.Name, async _ => { Interlocked.Increment(ref entered); await blocked.Task; })
+            : Instant(step.Name, () => { if (step.Name == "object_usage_day_sums") Interlocked.Increment(ref passes); });
+        var loops = service.BuildHousekeepingLoops()
+            .Select(l => new Loop(l.Name, l.Steps.Select(Faked).ToList()))
+            .Where(l => l.Steps.Any(s => s.Name == slow || s.Name == "object_usage_day_sums"))
+            .ToList();
 
+        var tasks = CollectionBackgroundService.StartHousekeepingLoops(
+            loops, Interval, () => true, Done, clock.Delay, (_, _, _) => { }, stop.Token);
+
+        await TestWait.UntilAsync(() => clock.Waits == loops.Count, "every loop to wait on its clock", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        clock.Release();
+        await TestWait.UntilAsync(() => Volatile.Read(ref entered) == 1 && Volatile.Read(ref passes) == 1, "the slow step to start and the day sums to run", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        await TestWait.UntilAsync(() => clock.Waits == loops.Count + 1, "the day sums loop to wait again", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        clock.Release();
+        await TestWait.UntilAsync(() => Volatile.Read(ref passes) == 2, "the day sums to run again", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.False(blocked.Task.IsCompleted);
+
+        blocked.SetResult();
+        await stop.CancelAsync();
+        await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+    }
 }

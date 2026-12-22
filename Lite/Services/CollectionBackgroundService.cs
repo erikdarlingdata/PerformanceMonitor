@@ -494,7 +494,7 @@ public class CollectionBackgroundService : BackgroundService
     internal sealed record HousekeepingLoop(string Name, IReadOnlyList<HousekeepingStep> Steps);
 
     /// <summary>
-    /// #5731: the three housekeeping loops. Maintenance runs archival, retention, the findings purge and the dismissed-alert purge in that
+    /// #5731: the housekeeping loops. Maintenance runs archival, retention, the findings purge and the dismissed-alert purge in that
     /// order: archival and retention both delete or merge parquet files and must not overlap, and the purges follow archival (a
     /// size-triggered reset empties and restores the sidecar the dismissed-alert purge trims). The Query Store backfill and the scheduled
     /// analysis each get their own loop, so a long compaction holds neither back. Both carry their own per-server timeouts.
@@ -538,7 +538,11 @@ public class CollectionBackgroundService : BackgroundService
             new HousekeepingStep("object_usage_chain", token => RunObjectUsageChainIfDueAsync(token)),
             /* #9885: after the chain's first pass, the statement parse cache get_object_usage reads is filled once per start. */
             new HousekeepingStep("object_usage_warm", token => RunObjectUsageWarmOnceAsync(token)),
-            /* #12402: the per-day sums get_object_usage takes in place of reading every snapshot. */
+        ]),
+        /* #12402: the per-day sums get_object_usage takes in place of reading every snapshot. Its own loop, because a chain backfill or a
+           cache fill of several minutes must not hold back the next pass of a store that still has days to build (#12772). */
+        new HousekeepingLoop("object_usage_day_sums",
+        [
             new HousekeepingStep("object_usage_day_sums", token => RunObjectUsageDaySumsIfDueAsync(token)),
         ]),
     ];
