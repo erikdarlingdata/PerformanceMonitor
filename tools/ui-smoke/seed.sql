@@ -600,7 +600,29 @@ FROM (VALUES (1, 30, 'error', 'ERROR', '23505', 'appdb', 'app_rw', 'orders-api',
     AS e(n, back, family, sev, state, db, usr, app, pid, msg);
 
 -- A running store has planner statistics from autovacuum. Without them a read over rows loaded a moment ago can time out.
-ANALYZE;
+ANALYZE collect.pg_connection_stats,
+    collect.pg_server_config,
+    collect.pg_database_stats,
+    collect.pg_database_size_stats,
+    collect.pg_host_stats,
+    collect.pg_cpu_utilization,
+    collect.pg_wait_sampling,
+    collect.pg_progress,
+    collect.pg_function_stats,
+    collect.pg_replication_slot_stats,
+    collect.pg_replication_stats,
+    collect.pg_standby_stats,
+    collect.pg_autovacuum_workers,
+    collect.pg_disk_usage,
+    collect.pg_sequence_capacity,
+    collect.pg_wraparound_stats,
+    collect.pg_wraparound_tables,
+    collect.pg_write_stats,
+    collect.pg_index_gaps,
+    collect.pg_io_stats,
+    collect.pg_blocking_edges,
+    collect.pg_deadlocks,
+    collect.pg_log_events;
 
 -- Keep the three connect-state columns as seeded (#7590). The service retries each unreachable server on a backoff of 1 to 4 minutes and writes the failure
 -- onto the registry row every time: the first three servers would turn Offline in the middle of the run and ui-down-sql's error and retry time would move.
