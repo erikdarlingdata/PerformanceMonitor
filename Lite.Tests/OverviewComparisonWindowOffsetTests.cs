@@ -229,7 +229,4 @@ public sealed class OverviewComparisonWindowOffsetTests
     {
         Assert.Equal(expected, CorrelatedTimelineLanesControl.ComparisonLabel(days));
     }
-
-    /* The text of the method that starts at the signature, up to its closing brace: these files indent members by four
-       spaces, so the first "\n    }\n" after the signature is the end of that member. */
 }

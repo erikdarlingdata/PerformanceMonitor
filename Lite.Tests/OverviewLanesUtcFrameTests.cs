@@ -88,7 +88,4 @@ public sealed class OverviewLanesUtcFrameTests
             TimeWindows.Drill(CorrelatedTimelineLanesControl.DrillInstant(first.ToOADate()), 30, 30),
             TimeWindows.Drill(CorrelatedTimelineLanesControl.DrillInstant(second.ToOADate()), 30, 30));
     }
-
-    /* The text of the method that starts at the signature, up to its closing brace: these files indent members by four
-       spaces, so the first "\n    }\n" after the signature is the end of that member. */
 }

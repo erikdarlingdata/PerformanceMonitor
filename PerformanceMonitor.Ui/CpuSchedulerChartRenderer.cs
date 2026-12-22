@@ -34,7 +34,7 @@ internal sealed class CpuSchedulerChartRenderer
     /// (<paramref name="project"/> is not applied) and the bottom axis prints whole wall-clock times of the zone
     /// (<see cref="AxesExtensions.DateTimeTicksBottomUtc"/>).
     /// </param>
-    internal CpuSchedulerChartRenderer(ChartRenderHelper chartHelper, Func<DateTime, DateTime> project, Func<TimeZoneInfo>? displayZone = null)
+    internal CpuSchedulerChartRenderer(ChartRenderHelper chartHelper, Func<DateTime, DateTime> project, Func<TimeZoneInfo>? displayZone)
     {
         _chartHelper = chartHelper;
         _project = project;
