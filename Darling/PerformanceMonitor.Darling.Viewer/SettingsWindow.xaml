@@ -690,7 +690,7 @@
                                 <TextBlock Text="Email Alerts (Optional)" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <CheckBox x:Name="SmtpEnabledCheckBox" Content="Enable email alerts" Margin="0,8,0,0"
                                           Foreground="{DynamicResource ForegroundBrush}" Checked="SmtpEnabledCheckBox_Changed" Unchecked="SmtpEnabledCheckBox_Changed" ToolTip="Sends email as well as tray alerts. Needs an SMTP server."/>
-                                <CheckBox x:Name="EmailSendResolutionsCheckBox" Content="Send a message when the alert clears" Margin="20,4,0,0"
+                                <CheckBox x:Name="EmailSendResolutionsCheckBox" AutomationProperties.Name="Email: send a message when the alert clears" Content="Send a message when the alert clears" Margin="20,4,0,0"
                                           Foreground="{DynamicResource ForegroundBrush}" ToolTip="When an alert clears, send that to the destinations its fire reached. A notification route can override this for its own destinations."/>
                                 <Grid Margin="20,6,0,0">
                                     <Grid.ColumnDefinitions>
@@ -753,7 +753,7 @@
                                 <TextBlock Text="Microsoft Teams Notifications" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <CheckBox x:Name="TeamsWebhookEnabledCheckBox" Content="Enable Teams notifications" Margin="0,8,0,0"
                                           Foreground="{DynamicResource ForegroundBrush}" Checked="TeamsWebhookEnabledCheckBox_Changed" Unchecked="TeamsWebhookEnabledCheckBox_Changed" ToolTip="Sends alerts to a Teams channel by incoming webhook, colored by severity."/>
-                                <CheckBox x:Name="TeamsSendResolutionsCheckBox" Content="Send a message when the alert clears" Margin="20,4,0,0"
+                                <CheckBox x:Name="TeamsSendResolutionsCheckBox" AutomationProperties.Name="Teams: send a message when the alert clears" Content="Send a message when the alert clears" Margin="20,4,0,0"
                                           Foreground="{DynamicResource ForegroundBrush}" ToolTip="When an alert clears, send that to the destinations its fire reached. A notification route can override this for its own destinations."/>
                                 <Grid Margin="20,6,0,0">
                                     <Grid.ColumnDefinitions>
@@ -797,7 +797,7 @@
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,20,0,0"/>
                                 <CheckBox x:Name="SlackWebhookEnabledCheckBox" Content="Enable Slack notifications" Margin="0,8,0,0"
                                           Foreground="{DynamicResource ForegroundBrush}" Checked="SlackWebhookEnabledCheckBox_Changed" Unchecked="SlackWebhookEnabledCheckBox_Changed" ToolTip="Sends alerts to a Slack channel by incoming webhook, colored by severity."/>
-                                <CheckBox x:Name="SlackSendResolutionsCheckBox" Content="Send a message when the alert clears" Margin="20,4,0,0"
+                                <CheckBox x:Name="SlackSendResolutionsCheckBox" AutomationProperties.Name="Slack: send a message when the alert clears" Content="Send a message when the alert clears" Margin="20,4,0,0"
                                           Foreground="{DynamicResource ForegroundBrush}" ToolTip="When an alert clears, send that to the destinations its fire reached. A notification route can override this for its own destinations."/>
                                 <Grid Margin="20,6,0,0">
                                     <Grid.ColumnDefinitions>
@@ -919,7 +919,7 @@
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,20,0,0"/>
                                 <CheckBox x:Name="GenericWebhookEnabledCheckBox" Content="Enable generic webhook" Margin="0,8,0,0"
                                           Foreground="{DynamicResource ForegroundBrush}" Checked="GenericWebhookEnabledCheckBox_Changed" Unchecked="GenericWebhookEnabledCheckBox_Changed" ToolTip="POSTs alerts as JSON to any endpoint, such as PagerDuty, Opsgenie, n8n or a GitHub&#x0a;repository_dispatch. Use it to automate a response, for example adding your IP to an&#x0a;Azure SQL firewall rule again."/>
-                                <CheckBox x:Name="GenericSendResolutionsCheckBox" Content="Send a message when the alert clears" Margin="20,4,0,0"
+                                <CheckBox x:Name="GenericSendResolutionsCheckBox" AutomationProperties.Name="Generic webhook: send a message when the alert clears" Content="Send a message when the alert clears" Margin="20,4,0,0"
                                           Foreground="{DynamicResource ForegroundBrush}" ToolTip="When an alert clears, send that to the destinations its fire reached. A notification route can override this for its own destinations."/>
                                 <Grid Margin="20,6,0,0">
                                     <Grid.ColumnDefinitions>

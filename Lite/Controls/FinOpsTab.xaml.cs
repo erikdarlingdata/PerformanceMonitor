@@ -299,7 +299,7 @@ public partial class FinOpsTab : UserControl
     {
         if (asOfUtc is not { } asOf) return null;
         var when = ServerTimeHelper.FormatInstant(asOf, zone, "yyyy-MM-dd HH:mm");
-        return $"Databases as of {when}, from the newest size snapshot. Dropped databases may still be listed";
+        return $"Databases as of {when}, from the newest size snapshot. There is no recent database list, so a database dropped since may be listed";
     }
 
     private int GetSelectedServerId()

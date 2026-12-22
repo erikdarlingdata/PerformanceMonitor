@@ -105,7 +105,7 @@ public sealed class ViewerMuteRuleActionTests
             Assert.DoesNotContain("Mute", window.Text);
 
             combo.SelectedIndex = 0;
-            Assert.Contains("suppressed", intro.Text);
+            Assert.Contains("muted", intro.Text);
             Assert.StartsWith("Mute only", window.Text);
 
             /* A stored digest rule opens on its own text. */
