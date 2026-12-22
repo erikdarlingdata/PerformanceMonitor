@@ -11,27 +11,13 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_blocking</c>: the blocking and active-query family. <c>PG_BLOCKING_CHAIN</c> comes from the window's sampled
-/// <c>pg_blocking_edges</c> reconstructed into chains with the root attributed (<c>BlockingChainReconstructor</c>),
-/// <c>PG_LOCK_WAIT_EVENTS</c> from the engine-written <c>lock_wait</c> family of <c>pg_log_events</c> (event grain, which a
-/// sample between two captures cannot see), and <c>PG_LONG_RUNNING_QUERY</c> from the active rows of
-/// <c>pg_session_states</c>. Bars carry their lineage marker within six lines, unmeasured ones carry
-/// <c>threshold_lineage = 0</c>, and gates are rates or fractions of OBSERVED time, never absolute totals. The chain
-/// fact's grade must state that its source is a SAMPLE, since a chain shorter than the capture interval was never seen.
-///
-/// <para>Every graded duration is the blocked (or running) session's OWN clock as PostgreSQL reported it
-/// (<c>blocked_wait_ms</c>, <c>after N ms</c> on the engine's log line, <c>query_duration_ms</c>), never
-/// captures seen × cadence, which would invent a duration from the collector's schedule. Persistence of the same head
-/// across captures is an AMPLIFIER, never a bar.</para>
-///
-/// <para>The sampled chain and the written event are two readings of one contention, so they share the two duration bars
-/// (<see cref="BlockingWaitWarningMs"/> / <see cref="BlockingWaitCriticalMs"/>). A long runner has its own pair.
-/// <c>deadlock_timeout</c> rides on the facts as metadata for the advice and is not a bar: it is a logging threshold
-/// (one second by default), and grading blocking at one second would page on every routine lock handoff.</para>
-///
-/// <para>Lineage: the fleet calibration read neither <c>pg_blocking_edges</c> nor <c>pg_log_events</c> (approximate row
-/// counts read 0, the unanalysed-table trap), and its only blocking-adjacent number is a wait FRACTION, not a duration.
-/// Every bar here is UNMEASURED, and every fact carries <c>threshold_lineage = 0</c>.</para>
+/// <c>pg_blocking</c>: <c>PG_BLOCKING_CHAIN</c> from sampled <c>pg_blocking_edges</c>, <c>PG_LOCK_WAIT_EVENTS</c> from the
+/// <c>lock_wait</c> log events, <c>PG_LONG_RUNNING_QUERY</c> from active <c>pg_session_states</c> rows. Gates are rates or
+/// fractions of OBSERVED time. The chain grade says its source is a sample: a shorter chain was never seen.
+/// <para>Durations are the session's own clock, never captures times cadence. Persistence is an amplifier, never a bar.
+/// Chain and event share the two duration bars. <c>deadlock_timeout</c> is metadata, not a bar: at its default it would
+/// page on routine lock handoffs.</para>
+/// <para>Every bar here is UNMEASURED, and every fact carries <c>threshold_lineage = 0</c>.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -132,12 +118,9 @@ public static partial class PgTargetScorer
     /* ── Bars. Every one unmeasured; every fact stamps threshold_lineage = 0. ── */
 
     /// <summary>
-    /// The longest BLOCKED wait (<c>blocked_wait_ms</c> on a sampled edge, the query duration when it is NULL, <c>after N ms</c> on an
-    /// engine-written lock-wait line) at which the chain or event fact is CONCERNING (0.5) and CRITICAL (1.0).
+    /// The longest blocked wait at which the chain or event fact is CONCERNING (0.5) and CRITICAL (1.0).
     /// unmeasured: chosen, not measured. Calibrate against <c>pg_blocking_edges.blocked_wait_ms</c> and the
-    /// <c>lock_wait</c> family's `after N ms` before the next release. The warning bar is past any statement timeout an
-    /// OLTP application sets on purpose, and the critical bar is a waiter nobody is coming back for. The fact carries
-    /// threshold_lineage = 0.
+    /// <c>lock_wait</c> family before the next release. The fact carries threshold_lineage = 0.
     /// </summary>
     public const double BlockingWaitWarningMs = 30_000;
     public const double BlockingWaitCriticalMs = 300_000;
@@ -155,13 +138,10 @@ public static partial class PgTargetScorer
     public const double BlockingCoFireBoost = 0.2;
 
     /// <summary>
-    /// The longest ACTIVE statement duration (<c>query_duration_ms</c> on a <c>pg_session_states</c> client-backend row in
-    /// the <c>active</c> state, not waiting on a Lock) at which <c>PG_LONG_RUNNING_QUERY</c> is CONCERNING (0.5) and
-    /// CRITICAL (1.0). unmeasured: chosen, not measured. Calibrate against pg_session_states.query_duration_ms where
-    /// state = 'active' before the next release. A statement's own duration is a per-row quantity, not a total over the
-    /// window, so it is not the absolute-ms-total gate the A7 rule forbids. The CRITICAL bar is a multiple of the WARNING
-    /// bar so the file states the ratio. The fact carries threshold_lineage = 0. The collector passes the WARNING value as
-    /// the read's floor (<c>$4</c>), so a fact exists only when a row crossed it.
+    /// The longest ACTIVE, not lock-waiting statement at which <c>PG_LONG_RUNNING_QUERY</c> is CONCERNING and CRITICAL.
+    /// unmeasured: chosen, not measured. Calibrate against pg_session_states.query_duration_ms where state = 'active'
+    /// before the next release. A per-row duration, not a window total. The fact carries threshold_lineage = 0.
+    /// The collector passes the WARNING value as the read's floor (<c>$4</c>).
     /// </summary>
     public const double LongRunningQueryWarningMs = 600_000;
     public const double LongRunningQueryCriticalMs = 6 * LongRunningQueryWarningMs;
@@ -171,11 +151,8 @@ public static partial class PgTargetScorer
     public const double DeadlockTimeoutDefaultMs = 1_000;
 
     /// <summary>
-    /// Layer-1 base severity for the <c>pg_blocking</c> source: the chain on its longest blocked wait, the events on
-    /// their longest written wait (the same two bars), the long runner on its longest active statement. Each is ZERO below
-    /// its warning bar, so a fired blocking fact always means a wait past the bar and a sibling predicate can ask presence.
-    /// An <c>unavailable</c> or <c>no_events</c> event fact makes no claim and scores 0 with its stamp. Every fact stamps
-    /// <c>threshold_lineage = 0</c>.
+    /// Base severity for <c>pg_blocking</c>. Each fact is ZERO below its warning bar, so a sibling predicate can test presence.
+    /// An <c>unavailable</c> or <c>no_events</c> event fact scores 0. Every fact stamps <c>threshold_lineage = 0</c>.
     /// </summary>
     private static partial double ScoreBlockingFact(Fact fact)
     {
@@ -222,21 +199,9 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// Layer-2 amplifiers for the family. Every predicate reads a sibling's <see cref="Fact.BaseSeverity"/> (never the
-    /// amplified <see cref="Fact.Severity"/>, so emission order does not matter) or the fact's OWN metadata.
-    /// <list type="bullet">
-    /// <item><description><b>Chain, persistence</b>: one head was the root in <see cref="BlockingPersistenceCaptures"/> or
-    /// more captures (<see cref="BlockingRecurringHeadCapturesKey"/>). An amplifier and not a bar because the sample cannot
-    /// turn sightings into a duration.</description></item>
-    /// <item><description><b>Chain, the engine wrote it down</b>: <c>PG_LOCK_WAIT_EVENTS</c> fired, an independent source
-    /// agreeing with the sample.</description></item>
-    /// <item><description><b>Chain, the anomaly co-fired</b>: <c>ANOMALY_PG_BLOCKING</c> fired, so the chain is unusual for
-    /// THIS server. The fold puts it in this story (<c>PgTargetFactKeys.AnomalyToFamilies</c>).</description></item>
-    /// <item><description><b>Events, the sample named the root</b>: <c>PG_BLOCKING_CHAIN</c> fired. The log says how long,
-    /// the sample says who.</description></item>
-    /// <item><description><b>Long runner, persistence</b>: the same pid + query_id over the floor in
-    /// <see cref="BlockingPersistenceCaptures"/> or more captures (<see cref="LongRunningQueryCapturesKey"/>).</description></item>
-    /// </list>
+    /// Amplifiers. Predicates read a sibling's <see cref="Fact.BaseSeverity"/>, never the amplified <see cref="Fact.Severity"/>,
+    /// so emission order does not matter. Persistence amplifies rather than bars because a sample cannot turn sightings into a
+    /// duration.
     /// </summary>
     private static partial List<AmplifierDefinition> BlockingAmplifiers(string key)
     {

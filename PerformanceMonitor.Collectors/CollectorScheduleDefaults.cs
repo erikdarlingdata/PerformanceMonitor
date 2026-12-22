@@ -14,23 +14,15 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The default per-collector cadence and retention — the shared source both SKUs schedule by,
-/// so portable Lite and the Darling service collect on identical rhythms out of the box. Lite's
-/// ScheduleManager carries the same table (user-editable per install) and an identity-pin test
-/// asserts the two cannot drift; Darling consumes this directly (no schedule knobs until someone
-/// needs them — defaults over speculative config). FrequencyMinutes 0 = collect once on server
-/// load only (config snapshots).
+/// The default per-collector cadence and retention, shared by both SKUs. Lite's ScheduleManager carries the same table and
+/// an identity-pin test keeps them equal. FrequencyMinutes 0 = collect once on server load only.
 /// </summary>
 public static class CollectorScheduleDefaults
 {
     /// <summary>
-    /// Per-collector cadence + retention, plus the collector's default enabled state. Nearly every
-    /// collector ships ENABLED (<see cref="DefaultEnabled"/> = true); a collector that must ship OFF
-    /// and be opted into (long_query_completions — a completion trace is not free on a busy server,
-    /// #1496) sets it false. Both SKUs consult this: Lite's ScheduleManager seeds its per-install
-    /// enabled flag from it, and Darling's <c>StoreConfigProvider.ResolveSchedule</c> falls back to it
-    /// when no <c>config_collector_schedules</c> override row exists — so "reset to defaults" (which
-    /// deletes override rows) returns a default-off collector to OFF, not ON.
+    /// Per-collector cadence, retention and default enabled state. A collector that must be opted into (#1496) ships with it
+    /// false. Darling's <c>StoreConfigProvider.ResolveSchedule</c> falls back to it when no override row exists, so "reset to
+    /// defaults" returns a default-off collector to OFF.
     /// </summary>
     public sealed record Entry(int FrequencyMinutes, int RetentionDays, bool DefaultEnabled = true);
 
@@ -497,16 +489,11 @@ public static class CollectorScheduleDefaults
     };
 
     /// <summary>
-    /// The cadence a collector actually runs at: the per-server override, else the fleet-wide one, else the
-    /// <see cref="All"/> default. An override that cannot be honoured falls through to the next level rather
-    /// than drive the schedule — a negative frequency, or a delta-family cadence past
-    /// <see cref="CollectorDeltaCalculator.MaxDeltaFrequencyMinutes"/> (#3532: past the gap policy every cycle
-    /// re-baselines and stores a zero delta forever). 0 is honoured: on-load only.
-    ///
-    /// <para>One rule for two consumers that must agree (#3896): Darling's scheduler resolves the cadence it
-    /// RUNS a collector at through this, and the analysis pass resolves the cadence it BOUNDS that collector's
-    /// latest-value reads by through it. A pass that read a cadence the scheduler did not honour would bound
-    /// a daily collector's reads to a day and lose its facts every other pass.</para>
+    /// The cadence a collector runs at: the per-server override, else the fleet-wide one, else the <see cref="All"/> default.
+    /// A negative frequency, or a delta cadence past <see cref="CollectorDeltaCalculator.MaxDeltaFrequencyMinutes"/> (#3532),
+    /// falls through to the next level. 0 means on-load only.
+    /// <para>Darling's scheduler and the analysis pass must both use this (#3896), or the pass bounds a collector's
+    /// latest-value reads by a cadence it does not run at.</para>
     /// </summary>
     public static int ResolveFrequencyMinutes(string collectorName, int? perServerOverride, int? fleetOverride) =>
         HonouredFrequency(collectorName, perServerOverride)
@@ -514,11 +501,9 @@ public static class CollectorScheduleDefaults
         ?? All[collectorName].FrequencyMinutes;
 
     /// <summary>
-    /// #11009: <see cref="ResolveFrequencyMinutes(string, int?, int?)"/> for a collector that may carry a run time of day.
-    /// <c>server_config</c> was on-load (0, so daily) until #11009 made it hourly, and a row that set only a run time of day
-    /// ran it once a day at that time. Hourly would refuse that time (a run time needs a whole number of days), so a
-    /// <c>server_config</c> row that sets a run time and no frequency at either level still resolves to 0, as before.
-    /// A row with an explicit frequency, and every other collector, resolves as <see cref="ResolveFrequencyMinutes(string, int?, int?)"/>.
+    /// #11009: <see cref="ResolveFrequencyMinutes(string, int?, int?)"/> for a collector with a run time of day.
+    /// A <c>server_config</c> row with a run time and no frequency resolves to 0 (daily), because a run time needs a whole
+    /// number of days and its hourly default would refuse it.
     /// </summary>
     /// <param name="runAtSet">The run time layered for this server is a time of day (see <see cref="HasLayeredRunAt"/>).</param>
     public static int ResolveFrequencyMinutes(string collectorName, int? perServerOverride, int? fleetOverride, bool runAtSet) =>
@@ -556,12 +541,9 @@ public static class CollectorScheduleDefaults
         : null;
 
     /// <summary>
-    /// #4999: picks the override rows that apply to one collector on one server: the row for that server and the
-    /// fleet-wide one (<see cref="IScheduleFrequencyOverride.ServerId"/> null), matched on the collector name without
-    /// regard to case, as the store's schedule table is. A row for another server never applies, and when a level has
-    /// more than one row for the collector the last one wins. This is the ONE place the rows are picked: the worker's
-    /// <c>StoreConfigProvider.ResolveSchedule</c> picks its per-server and fleet rows through it, and so does every
-    /// collection-health surface, so none of them can pick a different row.
+    /// #4999: picks the override rows for one collector on one server: that server's row and the fleet-wide one
+    /// (<see cref="IScheduleFrequencyOverride.ServerId"/> null), name matched ignoring case, last row winning per level.
+    /// The worker and every collection-health surface must pick through here so none picks a different row.
     /// </summary>
     /// <param name="collectorName">The collector.</param>
     /// <param name="serverId">The server the cadence is wanted for, or null for no server: only the fleet-wide row applies.</param>
@@ -595,15 +577,9 @@ public static class CollectorScheduleDefaults
     }
 
     /// <summary>
-    /// #4999: the interval, in minutes, a collector is scheduled at on one server, which is the interval every
-    /// collection-health surface judges it against: the per-server override, else the fleet-wide one, else the shipped
-    /// default (<see cref="ResolveFrequencyMinutes"/>, with an override that cannot be honoured falling through),
-    /// then <see cref="EffectiveRecurringIntervalMinutes"/>, so an on-load collector reads as its daily recapture
-    /// exactly as the worker's dispatch schedules it. Null for a name the catalog does not know, which has no
-    /// shipped interval to fall back to and keeps the classifier's floor thresholds.
-    /// <para>It lives here, in the project the service and the viewer both reference, because the viewer cannot
-    /// reach the service's <c>StoreConfigProvider</c>. The service's own resolution is the same two steps over the same
-    /// picked rows (<see cref="SelectScheduleOverrides{T}"/>, <see cref="ResolveFrequencyMinutes"/>).</para>
+    /// #4999: the interval every collection-health surface judges a collector against on one server:
+    /// <see cref="ResolveFrequencyMinutes"/> then <see cref="EffectiveRecurringIntervalMinutes"/>. Null for a name the catalog
+    /// does not know. It lives here because the viewer cannot reach the service's <c>StoreConfigProvider</c>.
     /// </summary>
     /// <param name="collectorName">The collector.</param>
     /// <param name="serverId">The server the cadence is wanted for, or null for no server: only the fleet-wide row applies.</param>
@@ -621,12 +597,8 @@ public static class CollectorScheduleDefaults
     }
 
     /// <summary>
-    /// #3929/#3930 (Erik, ruled 2026-09-23): an on-load collector (<see cref="ResolveFrequencyMinutes"/> = 0 -
-    /// server_config, database_config, database_scoped_config, trace_flags, server_properties) captures on
-    /// every connect, but nothing re-ran it on a long, healthy connection. A server connected 30+ days lost its
-    /// config snapshot to retention entirely (#3930), and a state that clears — a trace flag turned off — had
-    /// no later row to overwrite the stale ON one until the next reconnect (#3929). Both SKUs now ALSO re-run
-    /// every on-load collector on this cadence, in addition to on connect.
+    /// #3929/#3930: every on-load collector (frequency 0) also re-runs on this cadence, so a long connection does not lose its
+    /// config snapshot to retention or keep a cleared state such as a turned-off trace flag.
     /// </summary>
     public const int OnLoadRecaptureMinutes = 1440;
 
@@ -654,13 +626,9 @@ public static class CollectorScheduleDefaults
     public const int CpuReadingFreshnessFloorMinutes = 15;
 
     /// <summary>
-    /// The one place "on-load" (frequency 0) becomes a concrete periodic interval (#3929/#3930):
-    /// <paramref name="frequencyMinutes"/> itself, or <see cref="OnLoadRecaptureMinutes"/> when it resolved to
-    /// 0. Both Darling's worker (the connect seed, the reload recompute, and the due-collector sweep) and
-    /// Lite's <c>ScheduleManager</c> call this instead of special-casing the five on-load collectors by name,
-    /// so an operator's own override (any frequency &gt; 0) still wins — this only substitutes for the
-    /// unscheduled "0" default, never an explicit choice. The analysis pass uses it too, to bound the
-    /// TRACE_FLAGS read the same way (see <c>PgLatestValueBounds</c> / Lite's <c>LatestValueBounds</c>).
+    /// The one place on-load (frequency 0) becomes a periodic interval (#3929/#3930): <paramref name="frequencyMinutes"/>, or
+    /// <see cref="OnLoadRecaptureMinutes"/> for 0. An operator's override still wins. Darling's worker, Lite's
+    /// <c>ScheduleManager</c> and the analysis pass (TRACE_FLAGS bound) all call it.
     /// </summary>
     public static int EffectiveRecurringIntervalMinutes(int frequencyMinutes) =>
         frequencyMinutes == 0 ? OnLoadRecaptureMinutes : Math.Min(frequencyMinutes, MaxFrequencyMinutes);

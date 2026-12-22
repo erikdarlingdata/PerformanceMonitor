@@ -19,24 +19,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Resolves a user-provided server name to a (server_id, storage name) for the analysis MCP tools, with Lite's <c>ServerResolver</c> semantics over the Postgres
-/// <c>servers</c> registry. The worker upserts that registry on every successful connect (<see cref="DarlingObservability"/>) with <c>server_id</c> derived
-/// from the storage name through the shared <c>ServerIdHelper</c>.
-/// <para>Rules, as Lite's: enabled servers only. A missing name auto-selects a sole server. An exact match (storage or display name, case-insensitive) beats a partial
-/// (Contains) match. A name that one server answers to resolves to it, and a name that several answer to is refused with the candidates listed (storage name, plus display
-/// name when it differs) so the caller can pass one back. Several databases on one Azure SQL Database server have storage names (<c>host:database</c>) that all contain the
-/// host, so the bare host name matches every one and must not be answered for whichever sorts first. A miss returns a ready-to-return error listing the available
-/// servers, with Lite's <c>[Read-Only]</c> tag from the storage name's <c>:RO</c> suffix (the registry's encoding of ReadOnlyIntent).</para>
-/// <para>The matching is <see cref="DarlingMcpServerAdminTools.ResolveForRemoval"/>, the rule <c>remove_server</c> and <c>mute_analysis_finding</c> apply, so a read and
-/// a write given the same name see the same candidates. One difference, for a name that is one server's storage name and another's display name (#6230): a read keeps
-/// the stored name winning (<see cref="NameClash.StoredNameWins"/>, the default), and a caller that changes state passes <see cref="NameClash.Refuse"/> to get both listed.</para>
-/// <para>Headless only (#2339): the miss message also discloses the declared peer stores, so a fleet split across several Darling boxes does not answer
-/// "unknown server" where the other box has it (see the <see cref="ResolveOrError(IReadOnlyList{RegisteredServer}, string, DarlingPeerDirectory.Snapshot)"/> overload).</para>
-/// <para>The miss is the <c>invalid</c> envelope (#3739): every <c>error</c> returned for a name that resolves to nothing is <see cref="McpHelpers.Refusal"/>'s
-/// <c>{"status":"invalid","message":"Could not resolve server. ...","hints":{"parameter":"server_name"}}</c>, so the tools that <c>return error;</c> put a status word on the wire
-/// unchanged. The sentence begins "Could not resolve server." (callers match on those words), says why (the name matched no monitored server, or none was sent and several are
-/// monitored, <see cref="McpHelpers.ServerMissOpening"/>, #7077), and carries the local listing and the peer disclosure. Consumers that want the words read them through
-/// <see cref="McpHelpers.ErrorMessageOf"/>. The registry read itself failing stays a bare sentence: it is a store fault, and <c>invalid</c> would tell the caller to fix a request that was fine.</para>
+/// Resolves a user-given server name over the <c>servers</c> registry with Lite's <c>ServerResolver</c> rules: enabled only,
+/// a sole server auto-selected, exact beats partial, several matches refused with candidates (an Azure host name matches
+/// every one of its databases, so it must not pick the first).
+/// <para>Matching is <see cref="DarlingMcpServerAdminTools.ResolveForRemoval"/>, so reads and writes see the same candidates.
+/// When one server's storage name is another's display name (#6230), a read keeps the storage name winning and a state
+/// change passes <see cref="NameClash.Refuse"/>.</para>
+/// <para>A miss discloses declared peer stores (#2339) and is the <c>invalid</c> envelope (#3739, #7077) starting "Could not
+/// resolve server.", which callers match. A registry read failure stays a bare sentence: it is not the caller's fault.</para>
 /// </summary>
 internal static class DarlingServerResolver
 {
@@ -172,12 +162,10 @@ ORDER BY server_name";
         || string.Equals(name.Trim(), displayName?.Trim(), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The registration paired with the one a read already resolved (#8784: a server's ReadOnlyIntent registration, <c>X:RO</c>, or the primary it belongs to),
-    /// by its exact storage name, or null when it is not monitored, not enabled or not this reader's to read.
-    /// <para><see cref="ResolveOrErrorAsync"/> cannot answer this on the web surface: a scoped read is pinned to its server, so any other name is refused whatever the
-    /// grant holds. The grant is the check here instead. A scoped reader gets the partner only when its allowed server ids hold it. A read pinned to one server with no grant
-    /// list in scope stays on that server. An unscoped caller (MCP, or an unscoped web reader) gets it. A registry fault reads as "no partner", since the asked-for server
-    /// was already read from the same registry and the reply says only one registration was read.</para>
+    /// The ReadOnlyIntent partner (<c>X:RO</c> or its primary, #8784) of a resolved server, by exact storage name, or null.
+    /// <para><see cref="ResolveOrErrorAsync"/> cannot answer on the web, where a scoped read is pinned to its server, so the
+    /// grant is checked here: a scoped reader gets the partner only when its allowed ids hold it, and a pinned read with no
+    /// grant list stays put. A registry fault reads as "no partner".</para>
     /// </summary>
     internal static async Task<(int ServerId, string ServerName, string DisplayName)?> ResolvePairedServerAsync(
         NpgsqlDataSource postgres, string exactServerName, CancellationToken cancellationToken = default)
@@ -302,12 +290,9 @@ ORDER BY server_name";
         + "oversized-plan backlog drain - rather than a monitored server's collector runs.";
 
     /// <summary>
-    /// Resolves a server name, additionally accepting the reserved fleet-sentinel name, the second headless-only addition beside the #2339 peer disclosure (#3399).
-    /// <para>The sentinel is <c>server_id = 0</c> / <c>(fleet)</c>, the row the fleet-wide maintenance passes write their run-records under because they have no one
-    /// server to attribute a run to. It is absent from <c>collect.servers</c>, so <see cref="ResolveOrErrorAsync"/> cannot reach it and every read routed through
-    /// that stays scoped to a real server. The collection log is the one surface whose subject is the log, and a run-record no client can name answers nothing.</para>
-    /// <para>Exact match only, trimmed and case-insensitive: never a partial match, and never the auto-selection an omitted name gets on a single-server store,
-    /// so no ordinary call lands on it by accident.</para>
+    /// Also accepts the fleet sentinel (#3399): <c>server_id = 0</c>, <c>(fleet)</c>, which fleet maintenance writes run records
+    /// under and <c>collect.servers</c> lacks. Only the collection log reads it. Exact match only, never partial or
+    /// auto-selected.
     /// </summary>
     public static async Task<((int ServerId, string ServerName, string DisplayName) resolved, string? error)>
         ResolveOrErrorWithFleetSentinelAsync(
@@ -359,12 +344,9 @@ ORDER BY server_name";
         ResolveOrError(servers, serverName, DarlingPeerDirectory.Current, nameClash);
 
     /// <summary>
-    /// The resolution rules over an explicit peer declaration, so the miss message's peer disclosure is testable without process-wide state.
-    /// <para>The peer disclosure is appended, not substituted (#2339). A fleet split across several Darling stores makes "not monitored here" normal, and the bare
-    /// "Could not resolve server" cannot tell it from "nobody monitors this server", so the sibling store whose declared coverage matches is named. The local server
-    /// listing stays because it is the right answer to the commonest miss (a typo), and the leading "Could not resolve server." is what callers key off.
-    /// With nothing declared the sentence is <see cref="McpHelpers.ServerMissOpening"/>'s opening (#7077) and the server list. It travels as the <c>message</c> of
-    /// the <c>invalid</c> envelope (#3739, <see cref="McpHelpers.Refusal"/>), and a caller that keys off the words reads them through <see cref="McpHelpers.ErrorMessageOf"/>.</para>
+    /// The resolution rules over an explicit peer declaration, so peer disclosure is testable. The disclosure is appended, not
+    /// substituted (#2339): a sibling store whose coverage matches is named, and the local listing stays for typos. It travels
+    /// as the <c>message</c> of the <c>invalid</c> envelope (#3739, <see cref="McpHelpers.Refusal"/>).
     /// </summary>
     internal static ((int ServerId, string ServerName) resolved, string? error) ResolveOrError(
         IReadOnlyList<RegisteredServer> servers,
@@ -425,18 +407,12 @@ ORDER BY server_name";
     }
 
     /// <summary>
-    /// The server name the alert path hashes into a #1140 fingerprint, for a resolved server (#2159).
-    /// <para>It is not the resolved name. <see cref="ResolveOrError"/> returns <c>servers.server_name</c>, the storage name <c>host[:database][:RO]</c>, which is
-    /// right for reads because the collectors stamp it on each row. But <c>AlertFingerprint</c> hashes the name <c>DarlingConfig.DisplayName</c> gives (<c>Name</c> if set, else
-    /// <c>Host</c>), which differs for a custom display name and whenever the registration names a database or read-only intent.
-    /// A reader that recomputed a fingerprint from the resolved name would match only plain, un-renamed hosts and silently return nothing on the rest,
-    /// which is indistinguishable from no incident.</para>
-    /// <para>Falls back to the storage name when the registry's <c>display_name</c> is null or blank, as the fleet reader does. <c>DisplayName</c> is never
-    /// blank at alert time (it falls back to <c>Host</c>), so this only covers a registry row written without one.</para>
-    /// <para>When another enabled registration carries the same display name (ordinal), the alert path hashes <c>name#server_id</c>
-    /// (<see cref="PerformanceMonitor.Notifications.AlertFingerprint.ServerIdentity"/>) so alike registrations don't share keys. <paramref name="shared"/> is
-    /// <see cref="SharedNamesOf"/> over the enabled rows, the population and the <see cref="PerformanceMonitor.Notifications.AlertFingerprint.SharedDisplayNames"/>
-    /// helper the worker uses over its registry. A name no one else carries keeps its plain key.</para>
+    /// The server name the alert path hashes into a fingerprint (#1140, #2159): not the storage name but
+    /// <c>DarlingConfig.DisplayName</c>'s, or a reader recomputing it silently finds no incident for renamed, database or
+    /// read-only registrations. A blank <c>display_name</c> falls back to the storage name.
+    /// <para>A display name shared by enabled registrations hashes as <c>name#server_id</c>
+    /// (<see cref="PerformanceMonitor.Notifications.AlertFingerprint.ServerIdentity"/>), with <paramref name="shared"/> from
+    /// <see cref="SharedNamesOf"/>, the population the worker uses.</para>
     /// </summary>
     public static string FingerprintNameOf(RegisteredServer server, IReadOnlySet<string> shared)
     {
