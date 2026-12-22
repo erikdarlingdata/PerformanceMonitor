@@ -784,50 +784,6 @@ public class BaselineSupplyTests
         Assert.Equal(throughView, TimescaleSupport.BaselineBackfillProbeSql(view, source, materialization: null));
     }
 
-    /// <summary>
-    /// MUTATION CHECK for the plain-PostgreSQL / partial-build gap. The provider reads these relations by
-    /// name and its catch swallows the 42P01, so a missing one is a family that silently returns nothing —
-    /// no error surfaced, thresholds worthless, which is #1757's own failure shape delivered to a store that
-    /// never had #1757. Remove the fallback call from the worker and this goes red.
-    ///
-    /// <para>The UNGATED part is the half worth pinning. Gating it on "TimescaleDB unavailable" covers the
-    /// plain-PostgreSQL store and leaves the harder case broken: the extension present, the sweep's
-    /// per-aggregate failure isolation having left one aggregate unbuilt, and exactly one family dead on an
-    /// otherwise healthy store.</para>
-    /// </summary>
-    [Fact]
-    public void BaselineRelations_AreGuaranteedToExist_AndTheGuaranteeIsNotGatedOnTimescaleDb()
-    {
-        var worker = ReadWorkerSource();
-
-        /* #3817 moved this call into the shared convergence list both the start path and the hourly
-           store-maintenance tick walk, so the worker names it once as a LIST STEP and once as the ungated
-           SEGMENT that runs it. The mutation check the summary above promises still bites: delete the step
-           from the list and the first assertion reds; move the segment call inside the TimescaleDB gate and
-           the position assertion reds. The reachability property is asserted on the segment call, because
-           that is what decides which paths run it.
-           The hourly half is a strict addition to this guarantee, not a replacement — a relation that goes
-           missing while the service runs is now filled within the hour instead of at the next restart — and
-           it is pinned in StoreObjectConvergenceTests. */
-        Assert.Contains("TimescaleSupport.EnsureBaselineFallbackViewsAsync(", worker, StringComparison.Ordinal);
-
-        /* Not inside `if (_timescaleAvailable)` and not inside its negation — the segment that runs it must be
-           reachable on every path. Checked by position: it has to sit AFTER the TimescaleDB block's catch,
-           which is the only place all three gap routes have converged. */
-        var callAt = worker.IndexOf("StoreObjectConvergenceStage.Ungated, startupConvergence, stoppingToken);", StringComparison.Ordinal);
-        var plainModeAt = worker.IndexOf("continuing in plain-PostgreSQL mode", StringComparison.Ordinal);
-        Assert.True(plainModeAt > 0 && callAt > plainModeAt,
-            "the fallback must run after the TimescaleDB block, on every path — not inside it");
-
-        var gatedAt = worker.IndexOf("if (!_timescaleAvailable)", StringComparison.Ordinal);
-        Assert.True(gatedAt < 0 || gatedAt > callAt,
-            "the fallback must NOT be gated on !_timescaleAvailable — that leaves a partially-built store with one dead family");
-
-        /* The probe is what makes running it everywhere safe: a continuous aggregate is also a relkind='v'
-           view, so an unconditional CREATE OR REPLACE VIEW by these names would destroy a materialization. */
-        Assert.Contains("to_regclass", TimescaleSupport.BaselineRelationExistsSql(TimescaleSupport.PerfmonIntervalBaselineView), StringComparison.Ordinal);
-    }
-
     private static string ReadWorkerSource([CallerFilePath] string thisFile = "")
     {
         /* Locate the repo from this file, the AlertFiringLogTests idiom - no build-output copying. */

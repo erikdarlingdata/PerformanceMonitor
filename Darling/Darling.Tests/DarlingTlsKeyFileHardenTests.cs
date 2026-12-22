@@ -7,13 +7,13 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -415,15 +415,25 @@ public class DarlingTlsKeyFileHardenTests
 
     /// <summary>The flag is read from the second argument, is matched without regard to case, and stays out of the help text.</summary>
     [Fact]
-    public void TheTlsKeyFilesOnlyFlag_IsRecognised_AndNotListedInTheHelp()
+    public void TheTlsKeyFilesOnlyFlag_RunsOnlyTheKeyFileStep_AndIsNotListedInTheHelp()
     {
         Assert.True(DarlingCliCommands.IsTlsKeyFilesOnlyFlag("--tls-key-files-only"));
         Assert.True(DarlingCliCommands.IsTlsKeyFilesOnlyFlag("--TLS-KEY-FILES-ONLY"));
         Assert.False(DarlingCliCommands.IsTlsKeyFilesOnlyFlag("--tls-key-files"));
         Assert.DoesNotContain("tls-key-files-only", DarlingCliCommands.UsageText(), StringComparison.Ordinal);
 
-        var program = ReadRepoFile(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "Program.cs"));
-        Assert.Contains("DarlingCliCommands.HardenTlsKeyFilesOnly(", program, StringComparison.Ordinal);
+        if (!WindowsOnly())
+        {
+            return;
+        }
+
+        /* The verb hands the flag to the TLS key-file step, with the config path, and runs the full verb without it. */
+        var ran = new List<string>();
+        int Verb(params string[] rest) => DarlingCliCommands.RunHardenFiles(rest, TextWriter.Null, TextWriter.Null,
+            (config, _, _) => { ran.Add("tls " + config); return 0; }, (config, _, _) => { ran.Add("full " + config); return 0; });
+        Verb("--tls-key-files-only", "--config", "a.json");
+        Verb("--config", "b.json");
+        Assert.Equal(new[] { "tls a.json", "full b.json" }, ran);
     }
 
     /// <summary>A file named as a bundle or key that is neither is refused with the reason, and its descriptor (owner and

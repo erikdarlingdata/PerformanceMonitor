@@ -635,6 +635,24 @@ public sealed class DarlingMcpToolsTests
                 Assert.Equal("an4-mcp-e2e-never-seen-hash", unmatchedReader.GetString(1));
             }
 
+            /* #4734: the tool writes through the removal rule. A partial name is answered under the resolved name, and a
+               name no server answers to is refused with nothing written. */
+            var partialNameJson = await DarlingMcpTools.MuteAnalysisFinding(
+                analysisService, postgres, "an4-mcp-e2e-partial-hash", TestServerName[1..], "an4 e2e partial name");
+            using (var doc = JsonDocument.Parse(partialNameJson))
+            {
+                Assert.Equal(TestServerName, doc.RootElement.GetProperty("server").GetString());
+            }
+
+            var refusedJson = await DarlingMcpTools.MuteAnalysisFinding(
+                analysisService, postgres, "an4-mcp-e2e-refused-hash", "an4-no-such-server", "an4 e2e refused");
+            Assert.Equal("not_found", DarlingMcpTestData.StatusOf(refusedJson));
+            using (var refusedCount = new NpgsqlCommand(
+                "SELECT COUNT(*) FROM analysis_muted WHERE story_path_hash = 'an4-mcp-e2e-refused-hash'", connection))
+            {
+                Assert.Equal(0L, await refusedCount.ExecuteScalarAsync(ct));
+            }
+
             using (var muteCount = new NpgsqlCommand(
                 "SELECT COUNT(*) FROM analysis_muted WHERE server_id = $1 AND story_path_hash = $2", connection))
             {

@@ -240,6 +240,82 @@ public partial class WebhookAlertService
         return error;
     }
 
+    /// <summary>
+    /// #12592: the PagerDuty routing keys, besides <paramref name="ownKey"/>, that the reconnect of an AG replica is also
+    /// resolved at: every distinct key of an enabled route, and the default key. Non-empty only for the closing edge of the
+    /// incident that is shared across servers (<see cref="PairedReplicaScope"/>, so only with auto-resolve on). No route
+    /// is stored: PagerDuty ignores a resolve for a dedup key with no open incident, which also holds after a restart.
+    /// </summary>
+    private static List<string> OtherPagerDutyResolveKeys(
+        IAlertSettings settings, string metricName, AlertContext? context, bool autoResolve, string? ownKey)
+    {
+        var keys = new List<string>();
+        if (!AlertFamily.RecoveryPairs.ContainsKey(metricName) || PairedReplicaScope(metricName, context, autoResolve) is null)
+        {
+            return keys;
+        }
+
+        var configured = (settings.NotificationRoutes ?? Array.Empty<NotificationRoute>())
+            .Where(route => route.CanMatch && !route.IsOffFor(NotificationRouter.PagerDutyChannel))
+            .Select(route => route.PagerDutyRoutingKey)
+            .Append(settings.PagerDutyEnabled ? settings.PagerDutyRoutingKey : null);
+        foreach (var candidate in configured)
+        {
+            var key = candidate?.Trim();
+            if (!string.IsNullOrEmpty(key) && key != ownKey?.Trim() && !keys.Contains(key, StringComparer.Ordinal))
+            {
+                keys.Add(key);
+            }
+        }
+
+        return keys;
+    }
+
+    /// <summary>
+    /// #12592: a <c>resolve</c> to another route's key. It carries the routing key, the action and the dedup key and nothing
+    /// else, because that route can belong to another team. A failure is logged without the key and is not a delivery
+    /// failure. True when it posted. Never throws except for the caller's own cancellation.
+    /// </summary>
+    private async Task<bool> TrySendPagerDutyBareResolveAsync(
+        IAlertSettings settings, string routingKey, string dedupKey, string metricName, CancellationToken cancellationToken)
+    {
+        string? error;
+        try
+        {
+            var payload = JsonSerializer.Serialize(
+                new Dictionary<string, object>
+                {
+                    ["routing_key"] = routingKey,
+                    ["event_action"] = "resolve",
+                    ["dedup_key"] = dedupKey,
+                },
+                s_jsonOptions);
+            var endpoint = PagerDutyEndpoint(settings.PagerDutyUseEuRegion);
+            error = PostPagerDutyAsyncOverride is not null
+                ? await PostPagerDutyAsyncOverride(endpoint, payload)
+                : await PostPacedAsync(
+                    NotificationRouter.PagerDutyChannel, routingKey, endpoint, payload, settings.PagerDutyProxyAddress, headers: null, signing: null, TimeSpan.Zero, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+
+        if (error is null)
+        {
+            return true;
+        }
+
+        _logger.LogWarning(
+            "PagerDuty resolve for {Metric} to another route's routing key failed: {Error}",
+            metricName, error.Replace(routingKey, "(routing key)", StringComparison.Ordinal));
+        return false;
+    }
+
     internal Func<string, string, Task<string?>>? PostPagerDutyAsyncOverride { get; set; }
 
     /// <summary>Posts to PagerDuty Events v2. Null when the post succeeded, the error text when it did not
