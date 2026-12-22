@@ -232,12 +232,13 @@ internal sealed class DarlingFrontDoorDirectory : IFrontDoorDirectory, IDisposab
                 throw new FrontDoorPeerException(store.Name, FrontDoorPeerFailure.TimedOut, "did not answer list_servers in time");
             }
 
-            var servers = ParseServers(result);
+            var (servers, postgres) = ParseServers(result);
             lock (_gate)
             {
                 var entry = _entries[store.Name];
                 var recovered = entry.Failed;
                 entry.Servers = servers;
+                entry.PostgresServers = postgres;
                 entry.HasGoodList = true;
                 entry.Failed = false;
                 entry.Error = null;
@@ -277,7 +278,8 @@ internal sealed class DarlingFrontDoorDirectory : IFrontDoorDirectory, IDisposab
         }
     }
 
-    private static List<RegisteredServer> ParseServers(CallToolResult result)
+    /* The enabled servers the store lists, and how many of them its engine_kind names as PostgreSQL (postgres or aurora-postgres). */
+    private static (List<RegisteredServer> Servers, int Postgres) ParseServers(CallToolResult result)
     {
         if (result.IsError == true)
         {
@@ -294,7 +296,7 @@ internal sealed class DarlingFrontDoorDirectory : IFrontDoorDirectory, IDisposab
             && status.ValueKind == JsonValueKind.String
             && status.GetString() == "empty")
         {
-            return new List<RegisteredServer>();
+            return (new List<RegisteredServer>(), 0);
         }
 
         if (doc.RootElement.ValueKind != JsonValueKind.Object
@@ -305,6 +307,7 @@ internal sealed class DarlingFrontDoorDirectory : IFrontDoorDirectory, IDisposab
         }
 
         var rows = new List<RegisteredServer>();
+        var postgres = 0;
         foreach (var row in array.EnumerateArray())
         {
             if (row.ValueKind == JsonValueKind.Object
@@ -325,10 +328,17 @@ internal sealed class DarlingFrontDoorDirectory : IFrontDoorDirectory, IDisposab
 
                 var display = row.TryGetProperty("display_name", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
                 rows.Add(new RegisteredServer(rows.Count + 1, serverName, display));
+                if (row.TryGetProperty("engine_kind", out var kind)
+                    && kind.ValueKind == JsonValueKind.String
+                    && kind.GetString() is { } kindText
+                    && kindText.Contains("postgres", StringComparison.OrdinalIgnoreCase))
+                {
+                    postgres++;
+                }
             }
         }
 
-        return rows;
+        return (rows, postgres);
     }
 
     private static bool IsHeld(Entry entry, DateTimeOffset now) => entry.HeldUntil is { } until && until > now;
@@ -340,12 +350,13 @@ internal sealed class DarlingFrontDoorDirectory : IFrontDoorDirectory, IDisposab
             : entry.Failed || !entry.HasGoodList
                 ? (entry.HasGoodList ? FrontDoorStoreHealth.Stale : FrontDoorStoreHealth.Unreachable)
                 : FrontDoorStoreHealth.Ok;
-        return new FrontDoorStoreState(store, health, entry.Servers, entry.LastOkUtc, entry.Error);
+        return new FrontDoorStoreState(store, health, entry.Servers, entry.LastOkUtc, entry.Error, entry.PostgresServers);
     }
 
     private sealed class Entry
     {
         public IReadOnlyList<RegisteredServer> Servers = Array.Empty<RegisteredServer>();
+        public int PostgresServers;
         public bool HasGoodList;
         public bool Failed;
         public DateTime? LastOkUtc;

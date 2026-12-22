@@ -432,24 +432,27 @@ public sealed class FrontDoorWebPagesTests
         Assert.Equal(r.GetProperty("columns").GetInt32(), stored.GetProperty("use2").GetProperty("c").GetInt32());
     }
 
-    /// <summary>#12567: a first visit has nothing kept, so a section still loading holds what its server count lays out to: the roll-up, then
-    /// the rows its cards fill at the grid's column count, each as tall as a card measures. The same count takes more rows at a narrower width.</summary>
+    /// <summary>#12567: a first visit has nothing kept, so a section still loading holds what its server count lays out to: the roll-up and the
+    /// all-healthy line, the rows its cards fill at the grid's column count (each as tall as a card measures, with the grid's gap between rows)
+    /// and the Updated line. The same count takes more rows at a narrower width.</summary>
     [Fact]
     public void TheFleetPage_HoldsAFirstVisitSectionAtTheRowsItsServerCountFillsAtTheGridsColumnCount()
     {
         var r = Run("fleetFirstVisitHolds");
-        var card = r.GetProperty("probeCard").GetInt32();
-        var oneRow = r.GetProperty("probeTop").GetInt32() + card;
+        var card = r.GetProperty("card").GetInt32();
+        var gap = r.GetProperty("gap").GetInt32();
+        Assert.True(gap > 0, "the grid has a gap between its rows");
+        var oneRow = r.GetProperty("top").GetInt32() + card + r.GetProperty("tail").GetInt32();
         Assert.NotEqual(r.GetProperty("columns").GetInt32(), r.GetProperty("narrowColumns").GetInt32());
         static int[] Held(JsonElement visit) => visit.GetProperty("loading").EnumerateArray().Select(s => s.GetProperty("stripPx").GetInt32()).ToArray();
 
-        // one card, a full row of cards, a row and one more, two rows and one more: the roll-up and the first row, then a row more each time
+        // one card, a full row of cards, a row and one more, two rows and one more: the first row, then a card and the grid's gap more each time
         var rows = Held(r.GetProperty("rows"));
         Assert.Equal(oneRow, rows[0]);
         Assert.Equal(oneRow, rows[1]);
-        var pitch = rows[2] - rows[0];
-        Assert.True(pitch >= card, "a row is at least a card tall");
-        Assert.Equal(pitch, rows[3] - rows[2]);
+        var pitch = card + gap;
+        Assert.Equal(oneRow + pitch, rows[2]);
+        Assert.Equal(oneRow + 2 * pitch, rows[3]);
 
         // a row and one more cards fill two rows at the wide width, and so do a narrow row and one more at the narrow width. Fewer cards fit one
         // row at the wide width and take two at the narrow one
@@ -459,6 +462,46 @@ public sealed class FrontDoorWebPagesTests
         Assert.Equal(oneRow, wide[1]);
         Assert.Equal(wide[0], narrow[1]);
         Assert.True(narrow[0] >= narrow[1]);
+    }
+
+    /// <summary>#12567: the probe card draws the band of the store's engine. A store whose list names every server as PostgreSQL holds the taller
+    /// PostgreSQL band, and a mixed store, a store with no PostgreSQL servers and a store that did not say hold the standard SQL Server band.</summary>
+    [Fact]
+    public void TheFleetPage_SizesAFirstVisitSectionByTheBandOfItsEngine_ThePostgreSqlBandOnlyForAStoreOfPostgreSqlServers()
+    {
+        var r = Run("fleetFirstVisitEngine");
+        var sql = r.GetProperty("sqlCard").GetInt32();
+        var pg = r.GetProperty("pgCard").GetInt32();
+        Assert.True(pg > sql, "the PostgreSQL band draws a chip row more than the standard SQL Server band");
+        var rows = r.GetProperty("rowsHeld").GetInt32();
+        int Held(int card) => r.GetProperty("top").GetInt32() + rows * card + (rows - 1) * r.GetProperty("gap").GetInt32() + r.GetProperty("tail").GetInt32();
+        var held = r.GetProperty("loading").EnumerateArray().ToDictionary(s => s.GetProperty("store").GetString()!, s => s.GetProperty("stripPx").GetInt32());
+
+        Assert.Equal(Held(pg), held["use1"]);
+        // no PostgreSQL server, a mixed store and a store that did not say
+        Assert.Equal(Held(sql), held["use2"]);
+        Assert.Equal(Held(sql), held["use3"]);
+        Assert.Equal(Held(sql), held["use4"]);
+    }
+
+    /// <summary>#12567: a page that cannot measure the probe (no layout) or measures a card of no height keeps the plain loading strip on every
+    /// section and leaves no probe behind. The same visit with a layout holds an estimate.</summary>
+    [Fact]
+    public void TheFleetPage_KeepsThePlainStrip_WhenTheProbeMeasuresNothingOrACardOfNoHeight()
+    {
+        var r = Run("fleetFirstVisitUnmeasured");
+
+        Assert.All(r.GetProperty("laidOut").GetProperty("loading").EnumerateArray(), s => Assert.True(s.GetProperty("stripPx").GetInt32() > 0));
+        foreach (var mode in new[] { "noLayout", "zeroCard" })
+        {
+            var visit = r.GetProperty(mode);
+            Assert.All(visit.GetProperty("loading").EnumerateArray(), s =>
+            {
+                Assert.Equal("", s.GetProperty("strip").GetString());
+                Assert.Equal(1, s.GetProperty("loading").GetInt32());
+            });
+            Assert.Equal(0, visit.GetProperty("probes").GetInt32());
+        }
     }
 
     /// <summary>#12567: a store whose server count is zero, missing, negative or not a number keeps the plain loading strip, a count far past the
