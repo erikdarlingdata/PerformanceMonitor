@@ -518,6 +518,54 @@ public sealed class PgTargetVacuumTests
             Assert.Contains("SET (autovacuum_vacuum_max_threshold = 50000000);", remediation, StringComparison.Ordinal);
             Assert.DoesNotContain("autovacuum_vacuum_scale_factor =", remediation, StringComparison.Ordinal);
         }
+
+        /* A table autovacuum did not reach (#12680): the lever is the cap when the line is the cap, else the scale factor as before. */
+        string NotReached(double serverCap)
+        {
+            var missed = Backlog(2.0, 4,
+                (PgTargetScorer.BacklogDeadTuplesKey, cap * 2), (PgTargetScorer.BacklogVacuumThresholdKey, cap),
+                (PgTargetScorer.BacklogLiveTuplesKey, 900_000_000), (PgTargetScorer.AutovacuumVacuumMaxKey, serverCap),
+                (PgTargetScorer.BacklogAutovacuumRunsKey, 0), (PgTargetScorer.BacklogRunsComputableKey, 1));
+            new FactScorer().ScoreAll([missed]);
+            return FactAdvice.Compose(PgTargetFactKeys.AutovacuumBacklog, Lookup(missed))!.Remediation;
+        }
+
+        var atCap = NotReached(cap);
+        Assert.Contains("SET (autovacuum_vacuum_max_threshold = 50000000);", atCap, StringComparison.Ordinal);
+        Assert.DoesNotContain("autovacuum_vacuum_scale_factor", atCap, StringComparison.Ordinal);
+        var belowCap = NotReached(cap * 2);
+        Assert.Contains("SET (autovacuum_vacuum_scale_factor = …)", belowCap, StringComparison.Ordinal);
+        Assert.DoesNotContain("autovacuum_vacuum_max_threshold", belowCap, StringComparison.Ordinal);
+    }
+
+    /// <summary>A table's own cap is not stored, so on PostgreSQL 18 the scale factor advice for a line that is not the server cap names it (#12680).</summary>
+    [Fact]
+    public void TheScaleFactorAdvice_OnVersion18_NamesTheTablesOwnCap_AndNotBefore()
+    {
+        foreach (var version18 in new[] { true, false })
+        {
+            foreach (var runs in new[] { 2, 0 })
+            {
+                List<(string, double)> figures =
+                [
+                    (PgTargetScorer.BacklogDeadTuplesKey, 80_000_000), (PgTargetScorer.BacklogVacuumThresholdKey, 40_000_000),
+                    (PgTargetScorer.BacklogLiveTuplesKey, 200_000_000),
+                    (PgTargetScorer.BacklogAutovacuumRunsKey, runs), (PgTargetScorer.BacklogRunsComputableKey, 1),
+                ];
+                if (version18)
+                    figures.Add((PgTargetScorer.AutovacuumVacuumMaxKey, 100_000_000));
+                var backlog = Backlog(2.0, 4, [.. figures]);
+                var disabled = Disabled(2.0, 4, hours: 3, [.. figures]);
+                new FactScorer().ScoreAll([backlog]);
+                new FactScorer().ScoreAll([disabled]);
+                foreach (var (key, fact) in new[] { (PgTargetFactKeys.AutovacuumBacklog, backlog), (PgTargetFactKeys.ConfigAutovacuumDisabled, disabled) })
+                {
+                    var remediation = FactAdvice.Compose(key, Lookup(fact))!.Remediation;
+                    Assert.Contains("autovacuum_vacuum_scale_factor", remediation, StringComparison.Ordinal);
+                    Assert.Equal(version18, remediation.Contains("its own autovacuum_vacuum_max_threshold", StringComparison.Ordinal));
+                }
+            }
+        }
     }
 
     [Fact]

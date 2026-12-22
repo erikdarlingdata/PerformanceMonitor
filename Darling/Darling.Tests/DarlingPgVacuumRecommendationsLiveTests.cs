@@ -205,6 +205,70 @@ FROM generate_series(1, 20) AS g",
     /// "at least 100" vacuum runs (on a read that ranked all 150 runs it held only 60 vacuum runs and printed that as exact). A table with 60 vacuum
     /// and 40 analyze runs reads exactly 60.
     /// </summary>
+    /// <summary>
+    /// #12680: PostgreSQL 18 caps the trigger line at <c>autovacuum_vacuum_max_threshold</c>. An often-vacuumed table whose line is the cap is told to
+    /// raise the cap, and one below the cap keeps the scale factor advice and is told of a cap of its own. Without the setting (before 18) neither happens.
+    /// </summary>
+    [Fact]
+    public async Task AnOftenVacuumedTableAtTheCap_IsToldToRaiseTheCap_AndOneBelowItKeepsTheScaleFactor()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live vacuum recommendations test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            for (var i = 0; i < 4; i++)
+            {
+                await SeedAsync(connection, ct, MinutesAgo(40 - i * 10), "capped", deadTuples: 70_000 + i * 1_000, vacuumThreshold: 60_050);
+                await SeedAsync(connection, ct, MinutesAgo(40 - i * 10), "below", deadTuples: 70_000 + i * 1_000, vacuumThreshold: 55_050);
+            }
+
+            foreach (var table in new[] { "capped", "below" })
+            {
+                await SeedLogRunsAsync(connection, ct, table, isAnalyze: false, fromMinute: 1, toMinute: 20);
+            }
+
+            async Task<Dictionary<string, JsonElement>> ItemsAsync() =>
+                JsonDocument.Parse(await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(dataSource, ServerName, 4))
+                    .RootElement.GetProperty("recommendations").GetProperty("items").EnumerateArray()
+                    .ToDictionary(i => i.GetProperty("target").GetString()!);
+
+            const string OwnCap = "its own autovacuum_vacuum_max_threshold";
+            var before18 = await ItemsAsync();
+            Assert.All(before18.Values, i => Assert.DoesNotContain(OwnCap, i.GetProperty("summary").GetString(), StringComparison.Ordinal));
+
+            await SeedConfigAsync(connection, ct, MinutesAgo(5), "autovacuum_vacuum_max_threshold", "60050");
+            var items = await ItemsAsync();
+            Assert.Contains(OwnCap, items["\"public\".\"below\""].GetProperty("summary").GetString(), StringComparison.Ordinal);
+            Assert.DoesNotContain(OwnCap, items["\"public\".\"capped\""].GetProperty("summary").GetString(), StringComparison.Ordinal);
+
+            var capped = items["\"public\".\"capped\""];
+            Assert.Equal("per_table_trigger_raise", capped.GetProperty("kind").GetString());
+            Assert.Equal("ALTER TABLE \"public\".\"capped\" SET (autovacuum_vacuum_max_threshold = 120100);", capped.GetProperty("sql").GetString());
+            Assert.Equal(
+                "ALTER TABLE \"public\".\"below\" SET (autovacuum_vacuum_scale_factor = 0.1091, autovacuum_vacuum_threshold = 1000);",
+                items["\"public\".\"below\""].GetProperty("sql").GetString());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     [Fact]
     public async Task AnalyzeRuns_DoNotUseUpTheVacuumRunCap_ThePrintedCountIsAtLeastOnlyPastTheCap()
     {
