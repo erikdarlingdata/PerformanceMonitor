@@ -445,8 +445,14 @@ public sealed record CustomAlertRuleDefinition(
         // ---- hysteresis ----
         var breachSamples = 1;
         var clearSamples = 1;
-        if (root["hysteresis"] is JsonObject hysteresis)
+        // #12597: a 'hysteresis' of another shape is refused, never ignored. A missing key or JSON null keeps the defaults.
+        if (root["hysteresis"] is JsonNode hysteresisNode)
         {
+            if (hysteresisNode is not JsonObject hysteresis)
+            {
+                return (null, "'hysteresis' must be an object, such as {\"breachSamples\": 3, \"clearSamples\": 2}.");
+            }
+
             if (hysteresis["breachSamples"] is JsonNode bs && (!TryInt(bs, out breachSamples) || breachSamples < 1))
             {
                 return (null, "'hysteresis.breachSamples' must be an integer >= 1.");
@@ -462,8 +468,14 @@ public sealed record CustomAlertRuleDefinition(
         var scopeMode = CustomAlertScopeMode.All;
         IReadOnlyList<string> scopeServers = Array.Empty<string>();
         int? scopeTagId = null;
-        if (root["scope"] is JsonObject scope)
+        // #12597: a 'scope' of another shape (a bare server list, a name) is refused, never read as every server (#8077).
+        if (root["scope"] is JsonNode scopeNode)
         {
+            if (scopeNode is not JsonObject scope)
+            {
+                return (null, "'scope' must be an object, such as {\"mode\": \"servers\", \"servers\": [\"server name\"]}.");
+            }
+
             // #8077: every key in the scope has to fit its mode, so a servers list or a tagId is never accepted and then ignored.
             // A 'servers' or 'tagId' with no 'mode' is refused rather than guessed: a guess made on load could re-scope a saved
             // rule. An empty scope object means every server.
@@ -480,6 +492,12 @@ public sealed record CustomAlertRuleDefinition(
             if (scope["mode"] is null && (hasServers || hasTagId))
             {
                 return (null, "'scope.mode' is required when 'scope.servers' or 'scope.tagId' is given: 'servers' for a servers list, 'tag' for a tagId.");
+            }
+
+            // #12597: a list or an object as the mode is refused too. Only a missing key or JSON null means every server.
+            if (scope["mode"] is JsonArray or JsonObject)
+            {
+                return (null, "'scope.mode' must be 'all', 'servers', or 'tag'.");
             }
 
             var mode = (scope["mode"] as JsonValue)?.ToString() ?? "all";

@@ -185,13 +185,13 @@ public static class StallWaitProbePolicy
     /// </summary>
     public const string OutcomeConnectFailed = "CONNECT_FAILED";
 
-    /// <summary>The probe's own <see cref="HardBudget"/> expired before the connection was usable.</summary>
+    /// <summary>The probe's own <see cref="HardBudget"/> or the connect timeout expired before the connection was usable.</summary>
     public const string OutcomeConnectTimedOut = "CONNECT_TIMED_OUT";
 
     /// <summary>The connection opened and the query failed for a reason that was not the probe's deadline.</summary>
     public const string OutcomeQueryFailed = "QUERY_FAILED";
 
-    /// <summary>The connection opened and <see cref="HardBudget"/> expired inside the query.</summary>
+    /// <summary>The connection opened and <see cref="CommandTimeoutSeconds"/> or <see cref="HardBudget"/> expired inside the query.</summary>
     public const string OutcomeQueryTimedOut = "QUERY_TIMED_OUT";
 
     /// <summary>
