@@ -177,9 +177,8 @@ ORDER BY p.rk";
     /// $5 statements per group. CPU and elapsed are cumulative, so each request counts ONCE at its largest capture. A request is session_id
     /// plus start (collection_time minus total_elapsed_time_ms, cut to the second), so jitter at a second boundary can count one twice, as
     /// in Darling's twin. A multi-statement request adds to each statement, so those can exceed the caller's total. <c>elapsed_ms</c> is
-    /// cut
-    /// to the window (#8090). WAITFOR shells and sp_server_diagnostics are dropped (#8090), matched like the long-running-query alert (wait
-    /// type and text). Totals are window functions over every group BEFORE the cap.
+    /// cut to the window (#8090). WAITFOR shells and sp_server_diagnostics are dropped (#8090), matched like the
+    /// long-running-query alert (wait type and text). Totals are window functions over every group BEFORE the cap.
     /// </summary>
     internal const string LoadByCallerSql = $@"
 WITH snap AS (

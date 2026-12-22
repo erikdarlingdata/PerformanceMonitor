@@ -198,10 +198,9 @@ public sealed class DarlingMcpCollectorReadinessTools
 
     /// <summary>
     /// The (server, collector) pairs of the RDS-endpoint collectors that logged a run since <paramref name="fromUtc"/>, the evidence that
-    /// the
-    /// server is on an RDS endpoint (#12056). Keyed probes like <see cref="FirstGoodSql"/>: an <c>EXISTS</c> would hash-aggregate every row
-    /// since the floor. The caller passes <see cref="DarlingWorker.WatermarkFloorLookback"/>'s floor. No row since it counts as not
-    /// collected.
+    /// the server is on an RDS endpoint (#12056). Keyed probes like <see cref="FirstGoodSql"/>: an <c>EXISTS</c> would
+    /// hash-aggregate every row since the floor. The caller passes <see cref="DarlingWorker.WatermarkFloorLookback"/>'s
+    /// floor. No row since it counts as not collected.
     /// </summary>
     internal static readonly string LoggedEndpointGatedSql = @"
 SELECT s.server_id, n.collector_name
@@ -306,10 +305,9 @@ CROSS JOIN LATERAL (
 
     /// <summary>
     /// The newest failed run of each waiting pair among its newest <see cref="FailureLookbackRuns"/> runs since the start (#9880). The
-    /// status
-    /// filter is outside the probe because <c>idx_collection_log_watermark</c> has no status. A setup-step skip is told apart by
-    /// <see cref="CollectorRuntimePrecondition.IsNamedSkip"/>. A pair with no failure has no row. Text is read to
-    /// <see cref="ErrorReadChars"/>.
+    /// status filter is outside the probe because <c>idx_collection_log_watermark</c> has no status. A setup-step skip
+    /// is told apart by <see cref="CollectorRuntimePrecondition.IsNamedSkip"/>. A pair with no failure has no row. Text
+    /// is read to <see cref="ErrorReadChars"/>.
     /// </summary>
     internal static readonly string FailureSql = $@"
 SELECT p.server_id, p.collector_name, f.status, f.collection_time, left(f.error_message, {ErrorReadChars})
@@ -534,10 +532,10 @@ CROSS JOIN LATERAL (
 
     /// <summary>
     /// Builds the answer. <paramref name="readDetail"/> reads errors and skips for the pairs given, so the fleet answer's done rows carry
-    /// no
-    /// error counts (#9417). <paramref name="readFailures"/> reads each waiting pair's newest failure (#9880): a named skip
-    /// (<see cref="CollectorRuntimePrecondition.IsNamedSkip"/>) is counted apart and listed once per distinct setup step with its servers.
-    /// <paramref name="offset"/> starts the waiting page and <paramref name="budgetBytes"/> caps the reply.
+    /// no error counts (#9417). <paramref name="readFailures"/> reads each waiting pair's newest failure (#9880): a
+    /// named skip (<see cref="CollectorRuntimePrecondition.IsNamedSkip"/>) is counted apart and listed once per
+    /// distinct setup step with its servers. <paramref name="offset"/> starts the waiting page and
+    /// <paramref name="budgetBytes"/> caps the reply.
     /// </summary>
     internal static async Task<string> ComposeAsync(
         List<CollectorFleetLiveness.ServerFacts> servers,

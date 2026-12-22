@@ -153,9 +153,9 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
     /// <summary>
     /// #7706: the latest PVS rows plus the note for a database held only as an AG secondary with no row here
     /// (<see cref="PvsSecondaryNote"/>, shared with Darling's tool and grid). Also built for an empty row set, such as a filter that picks
-    /// only
-    /// secondaries. Judged at the snapshot's own time (the rows', else the server's newest, else now), not against today's replica roles.
-    /// Fails open: stale or missing snapshots, a standalone server and Azure SQL Database give no note.
+    /// only secondaries. Judged at the snapshot's own time (the rows', else the server's newest, else now), not against
+    /// today's replica roles. Fails open: stale or missing snapshots, a standalone server and Azure SQL Database give
+    /// no note.
     /// </summary>
     public async Task<(List<PvsStatsRow> Rows, string? SecondaryNote)> GetPvsStatsLatestWithNoteAsync(
         int serverId, ServerManager serverManager, IReadOnlyList<string>? databaseNames = null)
@@ -313,8 +313,7 @@ public class PvsStatsRow
 
     /// <summary>
     /// The oldest ACTIVE minus the oldest ABORTED transaction id: Microsoft documents that a much lower aborted id with a large aborted
-    /// count
-    /// likely means an old aborted transaction is preventing PVS cleanup.
+    /// count likely means an old aborted transaction is preventing PVS cleanup.
     /// <para>Not a boolean: "much lower" and "large" have no documented thresholds.</para>
     /// <para>Null unless both ids are non-zero: zero is the DMV's "none tracked" value and would fake a huge gap.</para>
     /// </summary>
