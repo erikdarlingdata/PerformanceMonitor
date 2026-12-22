@@ -30,7 +30,10 @@ public sealed class AppLoggerSharedFileTests : IDisposable
     /* Tags this test's lines: other tests log into the same process-wide buffer. */
     private readonly string _tag = Guid.NewGuid().ToString("N");
 
-    private string LogFile => Path.Combine(_logDir, $"lite_{DateTime.Now:yyyyMMdd}.log");
+    /* AppLogger takes the same day, so a run that crosses midnight reads the file it wrote. */
+    private readonly DateTime _day = DateTime.Now;
+
+    private string LogFile => Path.Combine(_logDir, $"lite_{_day:yyyyMMdd}.log");
 
     public AppLoggerSharedFileTests()
     {
@@ -58,7 +61,7 @@ public sealed class AppLoggerSharedFileTests : IDisposable
         {
             WriteLine(other, "other-before");
             Log("ours");
-            AppLogger.FlushTo(_logDir);
+            AppLogger.FlushTo(_logDir, _day);
             WriteLine(other, "other-after");
         }
 
@@ -80,7 +83,7 @@ public sealed class AppLoggerSharedFileTests : IDisposable
             for (var i = 0; i < rounds; i++)
             {
                 Log($"ours-{i}");
-                AppLogger.FlushTo(_logDir);
+                AppLogger.FlushTo(_logDir, _day);
             }
 
             writer.Join();
@@ -101,14 +104,14 @@ public sealed class AppLoggerSharedFileTests : IDisposable
         Log("two");
         using (HoldExclusively())
         {
-            AppLogger.FlushTo(_logDir);
+            AppLogger.FlushTo(_logDir, _day);
             Log("three");
-            AppLogger.FlushTo(_logDir);
+            AppLogger.FlushTo(_logDir, _day);
         }
 
         Log("four");
-        AppLogger.FlushTo(_logDir);
-        AppLogger.FlushTo(_logDir);
+        AppLogger.FlushTo(_logDir, _day);
+        AppLogger.FlushTo(_logDir, _day);
 
         Assert.Equal(["one", "two", "three", "four"], TaggedLines());
     }
@@ -121,9 +124,9 @@ public sealed class AppLoggerSharedFileTests : IDisposable
             Log($"line-{i}");
 
         using (HoldExclusively())
-            AppLogger.FlushTo(_logDir);
+            AppLogger.FlushTo(_logDir, _day);
 
-        AppLogger.FlushTo(_logDir);
+        AppLogger.FlushTo(_logDir, _day);
 
         var written = TaggedLines();
         Assert.DoesNotContain("line-0", written);
@@ -142,7 +145,7 @@ public sealed class AppLoggerSharedFileTests : IDisposable
         {
             pauses++;
             holder.Dispose();
-        });
+        }, _day);
 
         Assert.True(written);
         Assert.Equal(1, pauses);
