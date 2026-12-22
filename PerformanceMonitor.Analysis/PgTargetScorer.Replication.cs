@@ -15,22 +15,18 @@ namespace PerformanceMonitor.Analysis;
 /// <c>pg_replication</c>: replication lag and slot retention (#3691). <c>PG_REPLICATION_LAG</c> comes from
 /// <c>pg_replication_stats</c>, <c>PG_SLOT_RETENTION</c> / <c>PG_SLOT_XMIN</c> from <c>pg_replication_slot_stats</c>.
 ///
-/// <para>Every bar the Tier-0 slot alert grades on is referenced from <see cref="PostgresOutagePredictorThresholds"/>,
-/// so the alert and this scorer cannot disagree. <c>SlotRetainedWalWarningBytes</c> is also the absolute arm of the
-/// lag fact, because WAL a standby has not replayed is WAL a slotted primary must retain. Terminal <c>wal_status</c>
-/// values are the engine's own verdict and grade CRITICAL at any size. The slot-xmin bars are the xmin family's
-/// symbols from <c>PgTargetScorer.Vacuum.cs</c>. The drift arm (second-half mean more than
-/// <see cref="ReplayLagDriftMultiple"/> times the first-half mean) is unmeasured, and a fact that consulted it
-/// carries <c>threshold_lineage = 0</c>. The noise floor under the drift arm and the anomaly detector is
-/// PostgreSQL's default <c>wal_segment_size</c>.</para>
+/// <para>Every Tier-0 slot alert bar comes from <see cref="PostgresOutagePredictorThresholds"/>, so alert and scorer agree.
+/// <c>SlotRetainedWalWarningBytes</c> is also the absolute lag arm: unreplayed WAL is WAL a slotted primary retains.
+/// A terminal <c>wal_status</c> is Critical at any size, and the slot-xmin bars are the xmin family's
+/// (<c>PgTargetScorer.Vacuum.cs</c>). The drift arm (<see cref="ReplayLagDriftMultiple"/>) is unmeasured, so a fact that
+/// consults it carries <c>threshold_lineage = 0</c>. The noise floor under it and the anomaly detector is PostgreSQL's
+/// default <c>wal_segment_size</c>.</para>
 ///
 /// <para>The replication collectors run every five minutes, so every fact states its own
-/// <c>samples_in_window</c> / <c>collections_in_window</c> and never borrows the one-minute coverage fraction over
-/// <c>pg_database_stats</c>.</para>
+/// <c>samples_in_window</c> / <c>collections_in_window</c>, never the one-minute <c>pg_database_stats</c> coverage.</para>
 ///
-/// <para>Metadata contract with the collector (<c>PgTargetFactCollector.Replication.cs</c>): the keys below are the
-/// whole interface between the read and the grade, and the advice partial reads the same names. A missing key reads
-/// as 0 through <c>GetValueOrDefault</c>, which for every gate here means "does not fire".</para>
+/// <para>The metadata keys below are the whole interface with <c>PgTargetFactCollector.Replication.cs</c> and the advice
+/// partial. A missing key reads as 0, so every gate here does not fire.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -219,12 +215,10 @@ public static partial class PgTargetScorer
     };
 
     /// <summary>
-    /// Two arms, the worse taken. ABSOLUTE: the window peak at or past the slot alert's byte bar scores 0.5 flat (the
-    /// alert's Warning, the evaluator has no lag Critical). DRIFT: second-half mean over first-half mean against
-    /// <see cref="ReplayLagDriftMultiple"/> scores 0.5, ramping to 1.0 at <see cref="ReplayLagDriftCriticalMultiple"/>,
-    /// gated on the second half being at least one WAL segment. A first half with mean 0 has nothing to multiply, so
-    /// its ratio is the second-half mean in segments. Steady lag under the byte bar scores 0 and stays visible as
-    /// context. The baseline-relative judgment is <c>ANOMALY_PG_REPLICATION_LAG</c>'s, which folds into this fact.
+    /// Two arms, the worse taken. Absolute: the window peak at or past the slot alert's byte bar scores 0.5 flat. Drift:
+    /// second-half mean over first-half mean at <see cref="ReplayLagDriftMultiple"/> scores 0.5, ramping to 1.0 at
+    /// <see cref="ReplayLagDriftCriticalMultiple"/>, only when the second half is at least one WAL segment. A first-half mean
+    /// of 0 makes the ratio the second-half mean in segments. <c>ANOMALY_PG_REPLICATION_LAG</c> judges against baseline.
     /// </summary>
     private static double ScoreReplicationLag(Fact fact)
     {
@@ -257,11 +251,9 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// The slot grade on the shared bars, the same walk as <c>PostgresAlertEvaluator.EvaluateSlot</c>: a terminal
-    /// <c>wal_status</c> (<c>unreserved</c> / <c>lost</c>) is Critical at any size. Over the byte bar, inactive and
-    /// still growing is Critical (the disk-fill emergency). Anything else over the bar is Warning. Public because the
-    /// collector uses it to choose which slot the fact carries, and <c>PgTargetReplicationTests</c> pins it against
-    /// the evaluator across a grid so the two walks cannot drift.
+    /// The same walk as <c>PostgresAlertEvaluator.EvaluateSlot</c>: a terminal <c>wal_status</c> is Critical at any size,
+    /// over the byte bar and inactive and growing is Critical (disk fill), else over the bar is Warning. Public for the
+    /// collector's slot choice, and <c>PgTargetReplicationTests</c> pins it against the evaluator.
     /// </summary>
     public static (double Severity, int Arm) GradeSlotRetention(long retainedWalBytes, int walStatus, bool isActive, long growthBytes)
     {
@@ -300,11 +292,9 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// The xmin alert's IDENTITY arm applied to a slot's own horizon: the older of <c>xmin_age</c> and
-    /// <c>catalog_xmin_age</c> at the shared warning bar, held in a majority of the slot's samples over at least the
-    /// minimum observations, because one high sample is a consumer briefly behind, not a hold. Base 0.5 at the bar,
-    /// ramping to 1.0 at the server's <c>autovacuum_freeze_max_age</c> (flat 0.5 when unknown), the same ramp as
-    /// <c>PgTargetScorer.Vacuum.cs</c> so the slot leaf and <c>PG_XMIN_HOLD</c> grade one horizon one way.
+    /// The xmin alert's identity arm on a slot's horizon: the older of <c>xmin_age</c> and <c>catalog_xmin_age</c> at the
+    /// warning bar in a majority of enough samples, since one high sample is only a lagging consumer. Base 0.5, ramping to
+    /// 1.0 at <c>autovacuum_freeze_max_age</c> (flat 0.5 when unknown), the same ramp as <c>PG_XMIN_HOLD</c>.
     /// </summary>
     private static double ScoreSlotXmin(Fact fact)
     {
@@ -396,16 +386,11 @@ public static partial class PgTargetScorer
     };
 
     /// <summary>
-    /// Layer-2 amplifiers for the replication family. Every boost is a co-fire read from the fact set: a standby's
-    /// unreplayed WAL is its slot's retained WAL, a slot pins the horizon as well as the disk, a synchronous standby's
-    /// lag is commit latency on the primary, and a WAL-volume shift is more being offered than the standby can apply.
-    /// Boost values are unmeasured: chosen. Every predicate reads the sibling's <see cref="Fact.BaseSeverity"/>, never
-    /// its <see cref="Fact.Severity"/>.
+    /// Layer-2 amplifiers for the replication family, each a co-fire read from the fact set. Boost values are chosen, not
+    /// measured. Every predicate reads the sibling's <see cref="Fact.BaseSeverity"/>, never its <see cref="Fact.Severity"/>.
     ///
     /// <para>The WAL-volume co-fire reads <c>ANOMALY_PG_WAL_VOLUME</c>, not <c>PG_WAL_VOLUME_SHIFT</c>: the shift is a
-    /// CONTEXT fact with base severity 0, so <c>BaseSeverity &gt; 0</c> on it is never true. This is the same shape as
-    /// the checkpoint trigger amplifier (<c>PgTargetScorer.Write.cs</c>,
-    /// <c>PgTargetWriteTests.TheCheckpointTriggerAmplifier_ReadsTheAnomaly_NotTheContextFact</c>).</para>
+    /// context fact with base severity 0, so <c>BaseSeverity &gt; 0</c> on it is never true.</para>
     /// </summary>
     private static partial List<AmplifierDefinition> ReplicationAmplifiers(string key) => key switch
     {

@@ -126,12 +126,11 @@ ORDER BY lower(counter_name), counter_name";
     }
 
     /// <summary>
-    /// Gets perfmon counter trend data for charting.
-    /// <para>The per-collection point is built per object first. An object whose instances include <c>_Total</c> (Databases, Locks)
-    /// contributes that row alone, since adding its other instances doubles the point. An object with no <c>_Total</c> contributes
-    /// the sum of its instances. The objects are then summed, so a counter name two objects share (Transaction Delay on Database
-    /// Replica and Database Mirroring, #7416) keeps both objects' rows. The interval is MAX at both layers, and the point is typed
-    /// only when every row under the counter name agrees. Darling's twin is <c>DarlingTrendReader.PerfmonTrendSql</c>.</para>
+    /// Perfmon counter trend data for charting.
+    /// <para>Each collection is built per object: an object with a <c>_Total</c> instance contributes that row alone
+    /// (adding the others doubles it), else the sum of its instances. Objects are then summed, so a counter name two
+    /// objects share keeps both (#7416). Darling's twin is <c>DarlingTrendReader.PerfmonTrendSql</c>.</para>
+    /// The interval is MAX at both layers, and a point is typed only when every row under the name agrees.
     /// </summary>
     public async Task<List<PerfmonTrendPoint>> GetPerfmonTrendAsync(int serverId, string counterName, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
     {
@@ -194,19 +193,13 @@ ORDER BY collection_time";
     }
 
     /// <summary>
-    /// The bucketed batched-trend statement text (#4234), separate from <see cref="GetPerfmonTrendsByCountersAsync"/> so its shape
-    /// is checkable without DuckDB. The bucket width is the trailing parameter, after the dynamic <c>counter_name IN (...)</c> list,
-    /// so that list's numbering does not shift. Darling's twin is <c>ViewerDataService.PerfmonTrendsSql</c>.
-    /// <para>#4476: a raw-row layer carries <c>lag</c>/<c>lead</c> of <c>cntr_value</c> per instance (<c>counter_name</c> joins the
-    /// window because one query covers several counters) so <see cref="WaitStatisticsArtifact.ArtifactPredicateSql"/> can tell an
-    /// isolated single-sample artifact (a <c>SQLServer:Wait Statistics</c> gauge instance whose one collection reads its lifetime
-    /// count) from a real value before the instances are summed. Artifact rows are excluded from the per-collection SUMs via
-    /// <c>FILTER (WHERE NOT is_artifact)</c>, counted, and summed into <c>artifacts_set_aside</c>, appended last so ordinals 0-7 do
-    /// not move. A bucket whose every row was an artifact reads <c>cntr_value IS NULL</c> with a positive
-    /// <c>artifacts_set_aside</c>, and <see cref="GetPerfmonTrendsByCountersAsync"/> drops it rather than fabricate a 0. The predicate
-    /// runs in DuckDB as it is written for Postgres, so no dialect parameter is needed.</para>
-    /// <para>The per-object, per-collection and MAX-interval rules are those of <see cref="GetPerfmonTrendAsync"/>, with the artifact
-    /// count summed up through the layers.</para>
+    /// The bucketed batched-trend SQL (#4234), separate so its shape is testable without DuckDB. The bucket width is the
+    /// trailing parameter, after the <c>counter_name IN</c> list. Darling's twin is
+    /// <c>ViewerDataService.PerfmonTrendsSql</c>.
+    /// <para>#4476: <c>lag</c>/<c>lead</c> per instance let <see cref="WaitStatisticsArtifact.ArtifactPredicateSql"/> drop a
+    /// one-sample artifact before instances are summed. <c>artifacts_set_aside</c> is appended last so ordinals 0-7 do not
+    /// move. A bucket of only artifacts reads <c>cntr_value IS NULL</c> and is dropped, not reported as 0.</para>
+    /// <para>Per-object, per-collection and MAX-interval rules are those of <see cref="GetPerfmonTrendAsync"/>.</para>
     /// </summary>
     internal static string PerfmonTrendsSql(int counterCount)
     {
@@ -289,14 +282,10 @@ ORDER BY counter_name, 2";
     }
 
     /// <summary>
-    /// Batched sibling of <see cref="GetPerfmonTrendAsync"/>: fetches the trend for all selected counters in one query, grouped by
-    /// counter name.
-    /// <para>#4234: re-aggregates the per-collection SUM into buckets sized to <see cref="TrendBudget.Chart"/>'s point budget per
-    /// series (<c>seriesCount</c> always 1 into <see cref="TrendBuckets.AutoMinutes"/>). <c>Value</c> is the bucket's rounded gauge
-    /// average. <c>DeltaValue</c> and <c>SampleIntervalSeconds</c> are summed only over rated collections (stored interval &gt; 0),
-    /// so <c>DeltaValue / SampleIntervalSeconds</c> is the rate, and both are NULL together for a bucket with no rated collection.
-    /// <c>CntrType</c> keeps the MIN=MAX-agreement rule. When every bucket the call returned holds exactly one collection, each point
-    /// is stamped at its raw <c>first_collection_time</c>, else at <c>bucket_start</c>. Darling's twin is
+    /// Batched form of <see cref="GetPerfmonTrendAsync"/>: all selected counters in one query.
+    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget. <c>Value</c> is the rounded gauge average.
+    /// <c>DeltaValue</c> and <c>SampleIntervalSeconds</c> sum only rated collections (interval &gt; 0) and are NULL
+    /// together. If every bucket holds one collection, points carry its raw time. Darling's twin is
     /// <c>ViewerDataService.PerfmonTrendsSql</c> / <c>GetPerfmonTrendsByCountersAsync</c>.</para>
     /// </summary>
     public async Task<Dictionary<string, List<PerfmonTrendPoint>>> GetPerfmonTrendsByCountersAsync(int serverId, List<string> counterNames, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null)

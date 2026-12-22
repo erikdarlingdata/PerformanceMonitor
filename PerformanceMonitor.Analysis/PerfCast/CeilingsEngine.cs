@@ -30,17 +30,13 @@ public sealed record CeilingSplitHour(DateTime HourUtc, double SqlServerPercent,
 /// bounded read did not list in that hour: it counts in its kind's total and is never ranked or listed.</summary>
 public sealed record ConsumerHourSample(DateTime HourUtc, string Kind, string Key, string Label, double CpuMs, bool Rest = false);
 
-/// <summary>What the ceilings are asked for (#10533). <paramref name="Hours"/> are the projected SQL Server CPU hours over the lookahead
-/// at the queries multiplier applied. <paramref name="Split"/> and <paramref name="Consumers"/> are the lookback's UTC hours.
-/// <paramref name="HourOfWeek"/> keys an hour on the clock the projection keyed its hours on, UTC when null. <paramref name="CpuCount"/>
-/// turns the split's SQL Server percent into CPU time, so a removal never takes more of SQL Server's CPU than the captured consumers
-/// explain (#10686), null when unknown. <paramref name="DatabaseQuota"/> marks an Azure SQL Database, whose SQL Server percent is of
-/// the database's CPU quota and whose other-process CPU is not collected. <paramref name="CpuCountOfHour"/> is each lookback UTC hour's
-/// own CPU count (<see cref="CpuHeadroomEngine.CpuCountOfHour"/>), so a server that scaled inside the lookback converts each hour at
-/// its own count (#10677). An hour with no count uses <paramref name="CpuCount"/>, and a week with an hour at neither has no SQL Server
-/// CPU time bound. <paramref name="WindowStartUtc"/> and <paramref name="WindowEndUtc"/> are the window the split and consumers were
-/// read over, so a partial first or last hour (an as_of not on the hour) counts only the part inside it (#10885). A null edge leaves
-/// that side whole.</summary>
+/// <summary>What the ceilings are asked for (#10533). <paramref name="Hours"/> are projected SQL Server CPU hours.
+/// <paramref name="Split"/> and <paramref name="Consumers"/> are lookback UTC hours. <paramref name="HourOfWeek"/> keys
+/// an hour on the projection's clock, UTC when null. <paramref name="CpuCount"/> turns SQL Server percent into CPU time
+/// so a removal never takes more than the captured consumers explain (#10686). <paramref name="CpuCountOfHour"/> wins per
+/// hour (#10677). <paramref name="DatabaseQuota"/> marks an Azure SQL Database, where the percent is of the database's CPU
+/// quota and other-process CPU is not collected. <paramref name="WindowStartUtc"/> and <paramref name="WindowEndUtc"/>
+/// count only the part of an edge hour inside them (#10885), null leaving that side whole.</summary>
 public sealed record CeilingsRequest(
     IReadOnlyList<CeilingHour> Hours,
     double LimitPercent,
@@ -57,13 +53,10 @@ public sealed record CeilingsRequest(
     DateTime? WindowEndUtc = null);
 
 /// <summary>
-/// SQL Server's and the other processes' mean CPU percent of the box over the matched crossing hours (#10533), or over the crossing
-/// hours' SQL Server CPU samples when no hour is matched (<see cref="CeilingsEngine.StateConsumersNotCollected"/>). They are shares of
-/// the box and need not add to 100. <paramref name="MatchedHours"/> counts the UTC hours averaged.
-/// <paramref name="OtherProcessSharePercent"/> averages the hours with a finite other-process percent, null with none.
-/// <paramref name="BoxBusier"/> is true when the other processes hold <see cref="CeilingsEngine.OtherProcessContextPercent"/> of the
-/// box or more, and the sentence says so. It never changes a ceiling. <paramref name="DatabaseQuota"/> is true on an Azure SQL Database,
-/// where the SQL Server share is of the database's CPU quota.
+/// SQL Server's and other processes' mean CPU percent of the box over the matched crossing hours (#10533), or over all
+/// crossing SQL Server samples when none is matched (<see cref="CeilingsEngine.StateConsumersNotCollected"/>). The two
+/// need not add to 100. <paramref name="BoxBusier"/> (<see cref="CeilingsEngine.OtherProcessContextPercent"/>) only
+/// changes the sentence, never a ceiling. <paramref name="DatabaseQuota"/> marks an Azure SQL Database.
 /// </summary>
 public sealed record CeilingSplit(
     double SqlServerSharePercent,
@@ -74,12 +67,10 @@ public sealed record CeilingSplit(
     bool DatabaseQuota = false);
 
 /// <summary>
-/// One consumer's ceiling (#10533), a proportional scenario, not a bound: if this consumer cost nothing and the rest of the hour kept its
-/// shape, the crossing moves to <paramref name="CrossingUtc"/>, the first projected hour still at or over the limit, or null when the limit
-/// is not reached in the lookahead (<paramref name="Clears"/>). Each projected hour is a p95 and the shares are of CPU time, so the
-/// hour's p95 without the consumer can sit above or below this value. It is never earlier than the crossing.
-/// <paramref name="CpuMs"/> and <paramref name="ShareOfConsumerCpuPercent"/> count the matched crossing hours only, the share of its own
-/// kind's CPU: query CPU already holds the statements inside procedures, so queries and procedures are never summed.
+/// One consumer's ceiling (#10533): a proportional scenario, not a bound. <paramref name="CrossingUtc"/> is the first
+/// projected hour still at or over the limit without it, null when none (<paramref name="Clears"/>), never earlier than
+/// the crossing. Shares count matched crossing hours and the consumer's own kind: query CPU already holds procedure
+/// statements, so the two are never summed.
 /// </summary>
 public sealed record ConsumerCeiling(
     string Kind,
@@ -92,11 +83,9 @@ public sealed record ConsumerCeiling(
     string Sentence);
 
 /// <summary>
-/// The ceilings answer (#10533). <paramref name="State"/> is one of the <c>State*</c> constants on <see cref="CeilingsEngine"/>.
-/// With no projected hour at or over the limit, <paramref name="NothingToRecommend"/> is true and the rest is empty. Otherwise
-/// <paramref name="CrossingUtc"/> is the first hour at or over the limit and <paramref name="CrossingHours"/> counts such hours.
-/// <paramref name="AttributionUnknownHoursOfWeek"/> counts the crossing hours of the week with no matched UTC hour, which no ceiling
-/// lowers. <paramref name="ConsumersLeftOff"/> counts the ranked consumers the display cap left off.
+/// The ceilings answer (#10533). <paramref name="State"/> is a <c>State*</c> constant on <see cref="CeilingsEngine"/>.
+/// <paramref name="NothingToRecommend"/> means no projected hour is at or over the limit, and the rest is empty.
+/// <paramref name="AttributionUnknownHoursOfWeek"/> counts crossing hours of the week that no ceiling can lower.
 /// </summary>
 public sealed record CeilingsResult(
     string State,
@@ -110,13 +99,11 @@ public sealed record CeilingsResult(
     int ConsumersLeftOff);
 
 /// <summary>
-/// PerfCast v2 ceilings (#10533): for a projected SQL Server CPU crossing, the top consumers in the crossing hours of the week and where
-/// the crossing moves if each cost nothing. A ceiling ranks the candidates without estimating any fix's effect. Pure: the caller reads
-/// the store.
-/// <para>A lookback UTC hour is matched when it has a consumer sample and a SQL Server CPU sample. Only matched hours at the crossing
-/// hours' hours of the week count, before folding by hour of the week, so one week's consumers never meet another week's CPU. A
-/// consumer's share is its CPU time over every consumer's in those matched hours, and removing it lowers each projected hour at that
-/// hour of the week by that share. An hour of the week with no matched hour lowers nothing and counts as attribution unknown.</para>
+/// PerfCast v2 ceilings (#10533): for a projected CPU crossing, the top consumers and where the crossing moves if each
+/// cost nothing. Pure.
+/// <para>A lookback UTC hour is matched when it has both a consumer and a SQL Server CPU sample. Matching happens before
+/// folding by hour of the week, so one week's consumers never meet another week's CPU. An hour of the week with no
+/// matched hour lowers nothing and counts as attribution unknown.</para>
 /// </summary>
 public static class CeilingsEngine
 {

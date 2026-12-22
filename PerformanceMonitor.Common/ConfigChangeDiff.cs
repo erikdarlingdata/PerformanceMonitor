@@ -13,31 +13,12 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The ONE shared source for the Configuration Changes histories: server-config, database-config and trace-flag DRIFT,
-/// COMPUTED by diffing the store's APPEND-ONLY config SNAPSHOT tables in pure C#. There is no persisted change table (the
-/// Dashboard's <c>report.*_changes</c> views LAG over a history the headless editions do not materialize). Three consumers
-/// need it and none may reference another: the Darling viewer's Configuration Changes tab, the MCP host's
-/// <c>get_*_config_changes</c> tools, and Lite's tab. The diff runs in C# so it is unit-testable without a live store and so
-/// trace-flag enable/disable (a row appearing or disappearing between snapshots) is handled by set-diff.
-///
-/// <para>
-/// WINDOWING: every diff takes BOTH window edges (<paramref name="startUtc"/>, <paramref name="endUtc"/>) and applies them to
-/// the computed <c>change_time</c>, NOT to the snapshot read. Callers keep the snapshot immediately BEFORE the window as the
-/// diff baseline (the reads upper-bound at the window end but never lower-bound), so a change landing on the first in-window
-/// snapshot is still detected. A change belongs to the window when its <c>change_time</c> is after the start and at or before
-/// the end, so two windows that meet at an instant report a change at that instant once, in the earlier one. The MCP tools,
-/// which only lower-bound, pass <see cref="DateTime.MaxValue"/> as the upper edge.
-/// </para>
-///
-/// <para>
-/// SHAPE CAVEATS: the config collectors run ON CONNECT only (<c>FrequencyMinutes = 0</c>), so change granularity equals the
-/// connect/restart cadence and a stably-connected server may hold a single snapshot, which gives no change (the diff needs
-/// &gt;= 2). The change records carry ONLY collected values plus PURE-DERIVED columns (requires_restart, change_description,
-/// scope, status text). Dashboard enrichment the headless editions do not collect is OMITTED: server-config
-/// <c>description</c> and database-config <c>setting_type</c> (the store is WIDE, <c>setting_name</c> is the literal column
-/// name). <c>requires_restart</c> is derivable (<c>is_dynamic = false AND value_configured != value_in_use</c>) so it is kept.
-/// Timezone and display formatting of <c>change_time</c> stay per-app.
-/// </para>
+/// The shared diff behind the server-config, database-config and trace-flag Configuration Changes histories: the store
+/// has only append-only config snapshots, no change table. Used by the Darling viewer, the MCP tools and Lite.
+/// <para>A window bounds the computed <c>change_time</c>, not the snapshot read: callers keep the snapshot just before
+/// <paramref name="startUtc"/> as the baseline. The window is (start, end], so adjacent windows report a change once.</para>
+/// <para>Config collectors run on connect only (<c>FrequencyMinutes = 0</c>), and a change needs 2 snapshots.
+/// Dashboard-only columns the headless editions do not collect are omitted.</para>
 /// </summary>
 public static class ConfigChangeDiff
 {
@@ -198,11 +179,9 @@ public static class ConfigChangeDiff
         DiffServerConfigChanges(snapshots, [], startUtc, endUtc);
 
     /// <summary>
-    /// #11030: <paramref name="noChangeRunTimes"/> are the times of successful <c>server_config</c> runs that stored nothing
-    /// because the values matched the newest stored capture (Darling checks hourly and stores on change or once a day). Each
-    /// is an observation of the old value, so a change's <see cref="ServerConfigChange.PreviousCaptureTime"/> is the newest
-    /// such run between the two captures when one is newer than the previous capture. They are never snapshots, so they add no
-    /// change. Lite stores every check and passes none.
+    /// #11030: <paramref name="noChangeRunTimes"/> are successful <c>server_config</c> runs that stored nothing because
+    /// the values matched. They never add a change, but the newest one between two captures sets
+    /// <see cref="ServerConfigChange.PreviousCaptureTime"/>. Lite stores every check and passes none.
     /// </summary>
     public static List<ServerConfigChange> DiffServerConfigChanges(
         IReadOnlyList<ServerConfigSnapshot> snapshots, IEnumerable<DateTime> noChangeRunTimes, DateTime startUtc, DateTime endUtc)
@@ -232,17 +211,12 @@ public static class ConfigChangeDiff
     }
 
     /// <summary>
-    /// Diffs the sys.databases snapshots into a change per (database, setting) whose value moved between two consecutive
-    /// captures. The WIDE row is UNPIVOTed against <see cref="DatabaseConfigChangeSettingNames"/> so setting_name is the
-    /// literal column name. Emits changes in (<paramref name="startUtc"/>, <paramref name="endUtc"/>], newest first.
-    /// <para>#9270: a capture of a database in a transitional state (<see cref="IsTransitionalDatabaseState"/>) holds engine
-    /// defaults for its other settings, so it never supplies them: every setting but <c>state_desc</c> compares a settled
-    /// capture with the newest settled one before it, and a setting changed across a restoring capture still shows. A run of
-    /// transitional captures after a settled one that ends before it is stuck (<see cref="TransitionalDatabaseRuns.StuckAfter"/>
-    /// after its first capture), such as the minutes after a failover, gives no row. A stuck run gives a <c>state_desc</c> row
-    /// from the settled state to the transitional one, stamped at the capture that made it stuck, and a settled capture that
-    /// ends it gives one from the run's last transitional state to the settled state. A database transitional since first seen
-    /// gives no row.</para>
+    /// One change per (database, setting) that moved between consecutive captures, in
+    /// (<paramref name="startUtc"/>, <paramref name="endUtc"/>], newest first.
+    /// <para>#9270: a transitional-state capture (<see cref="IsTransitionalDatabaseState"/>) holds engine defaults for the
+    /// other settings, so only <c>state_desc</c> is compared through it. A transitional run gives a <c>state_desc</c> row
+    /// only once stuck (<see cref="TransitionalDatabaseRuns.StuckAfter"/>), and a stuck run a second when a settled capture ends it.
+    /// A database transitional since first seen gives no row.</para>
     /// </summary>
     public static List<DatabaseConfigChange> DiffDatabaseConfigChanges(
         IReadOnlyList<DatabaseConfigSnapshot> snapshots, DateTime startUtc, DateTime endUtc)
@@ -327,11 +301,9 @@ public static class ConfigChangeDiff
     public sealed record DatabaseStateObservation(DateTime Time, string DatabaseName, string? State);
 
     /// <summary>
-    /// #7662: a <c>state_desc</c> change is stamped with the config snapshot that first held the new state, which can be a day
-    /// after the state moved (config snapshots run on connect and once a day). database_states is collected every minute, so
-    /// the first reading of the new state after the previous snapshot is the time the state was seen. A <c>state_desc</c> row
-    /// with such a reading takes that time and loses its span. Every other row stays as it was. A re-dated row is judged again
-    /// on its final time: one that falls before <paramref name="startUtc"/> is dropped. Newest first.
+    /// #7662: a <c>state_desc</c> change is stamped by the config snapshot, up to a day late. database_states is collected
+    /// every minute, so its first reading of the new state supplies the time and the row loses its span. A re-dated row
+    /// before <paramref name="startUtc"/> is dropped. Newest first.
     /// </summary>
     public static List<DatabaseConfigChange> ApplyDatabaseStateTimes(
         IReadOnlyList<DatabaseConfigChange> changes, IReadOnlyList<DatabaseStateObservation> observations,
@@ -384,11 +356,9 @@ public static class ConfigChangeDiff
         DiffTraceFlagChanges(snapshots, [], startUtc, endUtc);
 
     /// <summary>
-    /// The same diff, with the collector's EMPTY runs as snapshots (#5633). A trace_flags run that finds no flag enabled
-    /// stores no rows, so the rows alone never show the last flag being turned off. Each time in
-    /// <paramref name="emptyRunTimes"/> is a SUCCESSFUL run that stored zero rows: a capture with no flags. A failed or missing
-    /// run is never passed here (the caller reads only SUCCESS rows with <c>rows_collected = 0</c>), and a time that already
-    /// holds flag rows is ignored, as the rows are the better evidence.
+    /// The same diff, with empty runs as snapshots (#5633): a trace_flags run with no flag enabled stores no rows.
+    /// <paramref name="emptyRunTimes"/> are SUCCESS runs with <c>rows_collected = 0</c> only, never failed or missing
+    /// runs. A time that also holds flag rows is ignored.
     /// </summary>
     public static List<TraceFlagChange> DiffTraceFlagChanges(
         IReadOnlyList<TraceFlagSnapshot> snapshots, IEnumerable<DateTime> emptyRunTimes, DateTime startUtc, DateTime endUtc)

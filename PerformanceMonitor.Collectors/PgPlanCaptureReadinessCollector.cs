@@ -15,41 +15,25 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Whether this PostgreSQL target could capture execution plans at all, and if not, which step is missing
-/// (#2564, the first slice of #2538). It records whether capture is possible, so the read surface can answer instead
-/// of returning an honest-looking empty.
+/// Whether this PostgreSQL target could capture execution plans, and if not which step is missing (#2564), so the read
+/// surface can say so instead of returning empty.
 ///
-/// <para><c>auto_explain</c> is the mechanism that matters on Aurora and RDS. It is detectable read-only, and the
-/// remedy is specific: a custom cluster parameter group and a writer reboot.</para>
+/// <para><c>auto_explain</c> is the mechanism on Aurora and RDS, fixed by a custom cluster parameter group and a writer
+/// reboot. <c>log_min_duration = -1</c> means loaded but capturing nothing, with a different remedy, so it is a
+/// separate row. Readiness only: plans go to the server log (#2566/#2567).</para>
 ///
-/// <para><c>auto_explain.log_min_duration = -1</c> means the library is loaded and capturing nothing, which looks like
-/// not-loaded from outside. The remedies differ (parameter group plus reboot versus one setting), so they are separate
-/// rows.</para>
+/// <para>The <c>message_locale</c> facet (#3061) reports <c>lc_messages</c>, because log reads match English text. Under
+/// a German locale <c>ERROR:</c> becomes <c>FEHLER:</c>, so the deadlock block pattern loses the report whole, and
+/// <c>ShareLock-Sperre</c> has a hyphen the edge pattern's <c>[A-Za-z ]+</c> excludes. Zero rows is healthy for
+/// <c>pg_deadlocks</c>, so a blinded parser looks like no deadlocks (#3030). <c>auto_explain</c> logs at LOG with
+/// SQLSTATE <c>00000</c>, so there is no error code to key on. The <c>get_pg_deadlocks</c> empty advice and the WPF
+/// panel point here.</para>
 ///
-/// <para>Loaded is not the same as plans captured, and neither is the same as readable: auto_explain writes to the
-/// server log (#2566/#2567). This records readiness only.</para>
+/// <para>Reads only core catalogs, so it runs on every target including standbys, whose parameters can differ.</para>
 ///
-/// <para>The <c>message_locale</c> facet (#3061) reports <c>lc_messages</c>, because every log read here matches
-/// PostgreSQL's English message text. Measured on PostgreSQL 17.11 with <c>de_DE.UTF-8</c>: <c>ERROR:</c> becomes
-/// <c>FEHLER:</c> and the message body is translated, <c>HINT:</c> becomes <c>TIPP:</c> and <c>CONTEXT:</c> becomes
-/// <c>ZUSAMMENHANG:</c>, but <c>DETAIL:</c> is unchanged. The block pattern needs the <c>ERROR:</c> and <c>DETAIL:</c>
-/// lines together, so the report is lost whole, and <c>PgDeadlockLogParser.Extract</c> over a log holding a German and
-/// an English report returned only the English one. <c>ShareLock-Sperre</c> has a hyphen the edge pattern's
-/// <c>[A-Za-z ]+</c> excludes.</para>
-///
-/// <para>Zero rows is the healthy resting state of <c>pg_deadlocks</c>, so a locale-blinded parser looks identical to a
-/// server that did not deadlock (#3030). <c>auto_explain</c> logs at LOG level with SQLSTATE <c>00000</c>, so there is
-/// no error code to key on even under <c>csvlog</c>. The <c>get_pg_deadlocks</c> empty-result advice and the WPF
-/// deadlock panel point here.</para>
-///
-/// <para>Only core catalog surfaces (<c>pg_settings</c>, <c>pg_available_extensions</c>) are read, so this runs on every
-/// target including standbys, whose parameter group can differ from the writer's.</para>
-///
-/// <para>Whether an unloaded <c>auto_explain</c> is available is not visible to any read-only query: it is a
-/// preload-only module with no <c>CREATE EXTENSION</c>, absent from <c>pg_available_extensions</c> even where it runs.
-/// The <c>extension_available</c> facet reports only what it can prove (catalogued or already loaded), and a negative is
-/// inconclusive. The authoritative answer on Aurora/RDS is the cluster parameter group's allowed values, an AWS API
-/// surface.</para>
+/// <para>An unloaded <c>auto_explain</c> is invisible to read-only queries (preload-only, no <c>CREATE EXTENSION</c>),
+/// so <c>extension_available</c> negative is inconclusive. On Aurora/RDS the parameter group's allowed values (AWS
+/// API) are authoritative.</para>
 /// </summary>
 public sealed class PgPlanCaptureReadinessCollector : PostgresCollectorDefinitionBase<PgPlanCaptureReadinessCollector.Row>
 {

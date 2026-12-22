@@ -41,29 +41,23 @@ public static partial class SensitiveStatements
         || localName == "EdcShowplanXml";
 
     /// <summary>
-    /// Judges every attribute value and every text or CDATA node of <paramref name="xml"/> with
-    /// <paramref name="isNamed"/> and returns the SAME instance when nothing is named. Otherwise the named values
-    /// become <paramref name="placeholder"/>, and a statement element (a <c>Stmt*</c> element, or one with a
-    /// <c>StatementText</c> or <c>ParameterizedText</c> attribute) whose text or auto-parameter probe is named is
-    /// withheld whole, parameter and literal values inside it included. Outside such a statement a
-    /// <c>ParameterCompiledValue</c> or <c>ParameterRuntimeValue</c> is not judged on its own, except an
-    /// auto-parameter (<c>@N</c>) value inside its statement and a value past where pass 1 stopped reading.
-    /// Fails closed: a document that does not parse is judged as decoded text, and any other failure or a spent
-    /// budget withholds the whole document. A plan nested in an <c>EdcShowplanXml</c> attribute is judged one level
-    /// deep, a deeper one is withheld.
+    /// Judges every attribute value and text or CDATA node of <paramref name="xml"/> with <paramref name="isNamed"/>,
+    /// returning the SAME instance when nothing is named. Otherwise named values become
+    /// <paramref name="placeholder"/>, and a statement element (<c>Stmt*</c>, or one with <c>StatementText</c> or
+    /// <c>ParameterizedText</c>) with named text or auto-parameter probe is withheld whole, parameter values included.
+    /// Outside such a statement parameter values are not judged alone, except <c>@N</c> values inside their statement
+    /// and values past where pass 1 stopped. Fails closed: an unparsable document is judged as decoded text, any other
+    /// failure or spent budget withholds all. A plan in <c>EdcShowplanXml</c> is judged one level deep, deeper is
+    /// withheld.
     /// </summary>
     /// <param name="xml">The document or fragment.</param>
     /// <param name="isNamed">The judge for one decoded value.</param>
     /// <param name="budgetSpent">Asked between nodes, true withholds the whole document.</param>
-    /// <param name="placeholder">What a withheld value, or a withheld document, becomes.</param>
-    /// <param name="chargeParse">Receives the time spent parsing and writing (everything outside
-    /// <paramref name="isNamed"/>), so a budget can count it.</param>
-    /// <param name="clock">The clock the parse time is read from, the budget's own so a fake clock is charged on that
-    /// clock alone (#7348). The real clock when null.</param>
-    /// <param name="maxOutputChars">The caller will cut the result at this length, so work stops once nothing before
-    /// the cut can change.</param>
-    /// <param name="depth">How deeply this document is nested in a plan held by an <c>EdcShowplanXml</c> attribute
-    /// (0 for a caller's document). A plan held at a deeper level is withheld without being parsed.</param>
+    /// <param name="placeholder">What a withheld value or document becomes.</param>
+    /// <param name="chargeParse">Receives parse and write time (all outside <paramref name="isNamed"/>).</param>
+    /// <param name="clock">The budget's clock for parse time (#7348), the real clock when null.</param>
+    /// <param name="maxOutputChars">The caller cuts here, so work stops once nothing before the cut can change.</param>
+    /// <param name="depth">Nesting depth in an <c>EdcShowplanXml</c> plan (0 for a caller's document).</param>
     internal static string? XmlCore(
         string? xml,
         Func<string, bool> isNamed,
@@ -136,19 +130,14 @@ public static partial class SensitiveStatements
     internal static long RawCleanClears;
 
     /// <summary>
-    /// True when <paramref name="xml"/> provably holds no value the production judge would name, so the walk can be
-    /// skipped and the document returned as it is (#5477). One pass of the linear-time pre-check over the raw text,
-    /// charged to <paramref name="budget"/>.
+    /// True when <paramref name="xml"/> provably holds no value the production judge would name, so the walk is skipped
+    /// (#5477). One linear pre-check over the raw text, charged to <paramref name="budget"/>.
     ///
-    /// <para><b>Why a clear is exact.</b> The judge starts every value with the same pre-check, a superset of the
-    /// pattern, so a match inside a value is a match inside the raw text, provided the value is a contiguous piece of
-    /// it or differs only in characters the pattern cannot tell apart. Each condition below that fails sends the
-    /// document to the walk: no <c>&amp;</c> (nothing is decoded, no nested plan in an attribute); no carriage return
-    /// (the reader turns CR LF into one character and the pattern counts characters); no <c>--</c> (the reader turns a
-    /// tab or line break inside an attribute into a space, so a line comment could run further in the value than in
-    /// the text); no auto-parameter token and no <c>ParameterizedText</c> element (the walk judges statements it
-    /// assembles from parameter values); and a judge that works (<see cref="s_judgeIsLive"/>) behind a budget that
-    /// runs it. A text that is not well formed, and a match that times out, are not cleared here.</para>
+    /// <para><b>Why a clear is exact.</b> The pre-check is a superset of the pattern, so a match in a value is a match in
+    /// the raw text only if the value is a contiguous piece of it. Otherwise the walk runs: any <c>&amp;</c> (decoding,
+    /// nested plans), carriage return (CR LF becomes one character), <c>--</c> (attribute line breaks become spaces, so
+    /// a comment can run further), auto-parameter token or <c>ParameterizedText</c> (assembled statements), or no live
+    /// judge (<see cref="s_judgeIsLive"/>) or budget. Malformed text and a timed-out match are not cleared.</para>
     /// </summary>
     internal static bool RawTextHoldsNothingNamed(JudgeBudget budget, string xml)
     {

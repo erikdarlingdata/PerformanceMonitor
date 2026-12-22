@@ -16,18 +16,12 @@ namespace PerformanceMonitor.Alerting;
 
 /// <summary>
 /// Bounds how long a failing restart-seed read can hold an alert family back (#7295).
-/// <para>A seed step is done only once its load worked, a row or no row. A failed load leaves the step open and the
-/// dependent check skips the sweep, so a briefly unreadable store is not mistaken for an empty one (which would
-/// restart the watermark at 0 and resend a page that already went out). A store that STAYS unreadable while the
-/// collected data is readable (a revoked grant, a missing Lite table) would hold the check back indefinitely, so
-/// the cap is <see cref="MaxFailedLoads"/> failed loads in a row for one server key and step. The load that reaches
-/// it seeds the step as if no row had been found: at worst one duplicate page. Once seeded the step is done for
-/// the life of the process. A success also ends the step, so the counted failures are always consecutive.</para>
-/// <para>One cap per host (the engine and the worker each hold one). It holds a count per key and step and no
-/// clock, so engine tests that drive sweeps, not time, behave as a live worker does.</para>
-/// <para>A rethrown failure is counted in <c>alert_read_health</c> by the caller's catch, and the engine counts
-/// every failed seed read in <c>SeedStepAsync</c>. The one failure the cap swallows is counted here, when the caller
-/// hands in the read name.</para>
+/// <para>A seed step is done once its load works, row or no row; until then the check skips the sweep, so an unreadable
+/// store is not taken as empty (which would resend a page). A store that stays unreadable would hold it forever, so after
+/// <see cref="MaxFailedLoads"/> consecutive failures for one key and step it seeds as empty (at worst one duplicate page)
+/// and the step stays done for the life of the process.</para>
+/// <para>One cap per host, a count per key and step and no clock. The one failure it swallows is counted in
+/// <c>alert_read_health</c> when the caller gives a read name; rethrown ones are counted by the caller.</para>
 /// </summary>
 public sealed class SeedLoadCap
 {
@@ -50,17 +44,15 @@ public sealed class SeedLoadCap
     private readonly ConcurrentDictionary<(string Key, string Step), int> _failedLoads = new();
 
     /// <summary>
-    /// Counts one failed load for <paramref name="key"/> and <paramref name="step"/>. Returns true when it is the
-    /// <see cref="MaxFailedLoads"/>th in a row: the caller then marks the step done and carries on with an empty seed.
-    /// Logs one warning when it returns true, which happens once per key and step.
+    /// Counts one failed load. Returns true on the <see cref="MaxFailedLoads"/>th in a row, logging once: the caller then
+    /// marks the step done with an empty seed.
     /// </summary>
     /// <param name="logger">Where the warning goes; null logs nothing.</param>
     /// <param name="store">The state store the read went to, named in the warning.</param>
     /// <param name="key">The server key.</param>
     /// <param name="step">The seed step, named in the warning.</param>
     /// <param name="error">The exception of the load that just failed.</param>
-    /// <param name="readName">The name this failure is counted under in <c>alert_read_health</c> when it reaches the cap.
-    /// Null counts nothing, for a caller that counts every failure itself.</param>
+    /// <param name="readName">The <c>alert_read_health</c> name counted at the cap; null counts nothing.</param>
     /// <param name="elapsedMilliseconds">How long the failed load ran, for that count.</param>
     public bool RecordFailedLoad(
         ILogger? logger, string store, string key, string step, Exception error, string? readName = null, long elapsedMilliseconds = 0)
@@ -89,10 +81,9 @@ public sealed class SeedLoadCap
     }
 
     /// <summary>
-    /// Runs a seed load for a caller that lets a failure propagate to its own catch (the worker's PostgreSQL passes).
-    /// A failed load rethrows until it is the <see cref="MaxFailedLoads"/>th in a row: that one is counted under
-    /// <paramref name="readName"/> and swallowed, and the answer is <c>default</c>, so <typeparamref name="T"/> is a
-    /// nullable value type. Cancellation always propagates.
+    /// Runs a seed load for a caller whose own catch takes failures. Rethrows until the <see cref="MaxFailedLoads"/>th in a
+    /// row, which is counted and swallowed, returning <c>default</c> (so <typeparamref name="T"/> is nullable).
+    /// Cancellation always propagates.
     /// </summary>
     /// <param name="load">The load.</param>
     /// <param name="logger">Where the warning goes.</param>
