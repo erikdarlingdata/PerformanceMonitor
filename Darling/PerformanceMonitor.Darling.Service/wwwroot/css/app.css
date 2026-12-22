@@ -722,6 +722,8 @@ table.data td.flow-cell .disclosure > .disc-summary { white-space: normal; overf
 table.data td.query-cell { min-width: 16rem; }
 table.data td.pre { white-space: pre-wrap; }
 table.data td.mono { font-family: var(--mono); font-size: 0.78rem; }
+/* A long identifier has no space to wrap at, so it breaks anywhere rather than run into the next column. */
+table.data td.wrap.mono { overflow-wrap: anywhere; }
 table.data td.sev-Warning { color: var(--warn); }
 table.data td.sev-Critical { color: var(--err); }
 table.data td.sev-Healthy { color: var(--ok); }

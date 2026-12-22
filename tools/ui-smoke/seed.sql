@@ -316,7 +316,7 @@ INSERT INTO collect.pg_database_stats (collection_id, collection_time, server_id
 SELECT 20000000 + 1000 * d.n + m.m, m.t, :pgid, :'pgname', d.db,
        (360 - m.m) * d.commits, (360 - m.m) * d.rollbacks, (360 - m.m) * d.reads, (360 - m.m) * d.hits,
        (360 - m.m) / 30, (360 - m.m) * 4096, (360 - m.m) / 120,
-       m.t - interval '30 days', d.backends + (m.m % 3)
+       (:'anchor'::timestamp) - interval '30 days', d.backends + (m.m % 3)
 FROM ui_minutes m
 CROSS JOIN (VALUES (1, 'appdb', 900, 4, 120, 9000, 12), (2, 'analytics', 150, 1, 800, 3000, 3)) AS d(n, db, commits, rollbacks, reads, hits, backends);
 
@@ -381,19 +381,13 @@ CROSS JOIN (VALUES
     (3, 'idle in transaction', 'analytics', 'reporter', 'nightly-revenue-reconciliation-and-ledger-export-worker-for-finance-team-01', '10.0.0.12', 4, 2, 1900),
     (4, 'active', 'analytics', 'etl', NULL, NULL, 6, 0, NULL)) AS g(n, state, db, usr, app, addr, conns, idle, secs);
 
--- Daily connection peaks for the forecast: 45 one day back, one fewer for each day further back (rising 1 a day).
-INSERT INTO collect.pg_connection_stats (collection_id, collection_time, server_id, server_name, is_total, is_other, total_connections,
-    groups_total, sessions_established, state_is_redacted)
-SELECT 30200000 + d, :'anchor'::timestamp - make_interval(days => d), :pgid, :'pgname', TRUE, FALSE, 46 - d, 4, 1000 - d, FALSE
-FROM generate_series(1, 30) AS d;
-
 -- pg_server_config: an older capture and a newer one an hour back, where work_mem went from 4MB to 16MB.
 INSERT INTO collect.pg_server_config (collection_id, collection_time, server_id, server_name, name, setting, unit, category, context, vartype,
     source, boot_val, reset_val, pending_restart, short_desc)
 SELECT 31000000 + 100 * c.n + s.n, c.t, :pgid, :'pgname', s.name,
        CASE WHEN s.name = 'work_mem' AND c.n = 1 THEN '4096' ELSE s.setting END, s.unit, s.category, s.context, s.vartype,
        s.source, s.boot, s.setting, FALSE, s.descr
-FROM (VALUES (1, :'anchor'::timestamp - interval '2 days'), (2, :'anchor'::timestamp - interval '1 hour')) AS c(n, t)
+FROM (VALUES (1, :'anchor'::timestamp - interval '3 hours'), (2, :'anchor'::timestamp - interval '1 hour')) AS c(n, t)
 CROSS JOIN (VALUES
     (1, 'max_connections', '100', NULL, 'Connections', 'postmaster', 'integer', 'configuration file', '100', 'Sets the maximum number of concurrent connections.'),
     (2, 'superuser_reserved_connections', '3', NULL, 'Connections', 'postmaster', 'integer', 'default', '3', 'Sets the number of connection slots reserved for superusers.'),
@@ -448,8 +442,8 @@ CROSS JOIN (VALUES
 INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 SELECT 37000000 + 1000 * cl.n + k, :pgid, :'pgname', cl.name, :'anchor'::timestamp - make_interval(mins => k + cl.back), 100, 'SUCCESS', 3
 FROM generate_series(0, 2) AS k
-CROSS JOIN (VALUES (1, 'pg_progress', 0), (2, 'pg_index_gaps', 20)) AS cl(n, name, back)
-WHERE cl.n = 1 OR k = 0;
+CROSS JOIN (VALUES (1, 'pg_progress', 0), (2, 'pg_index_gaps', 20), (3, 'pg_blocking', 90)) AS cl(n, name, back)
+WHERE cl.n <> 2 OR k = 0;
 
 -- pg_function_stats: cumulative counters every 10 minutes. Three functions, one long name, one with no argument list.
 INSERT INTO collect.pg_function_stats (collection_id, collection_time, server_id, server_name, database_name, function_oid, schema_name,

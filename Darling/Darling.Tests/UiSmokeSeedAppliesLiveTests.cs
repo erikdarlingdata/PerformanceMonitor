@@ -140,8 +140,8 @@ VALUES (101, 'ui-sql', '127.0.0.1,1', 'integrated', TRUE, now() AT TIME ZONE 'UT
         Assert.Equal(3 * 360, await CountAsync("collect.pg_wait_stats", pg));
         Assert.Equal(6 * 36, await CountAsync("collect.pg_statement_stats", pg));
         Assert.Equal(6, await CountAsync("collect.pg_statement_text", pg));
-        Assert.Equal((3 * 72) + 4, await CountAsync("collect.collection_log", pg));
-        Assert.Equal(360 * 5 + 30, await CountAsync("collect.pg_connection_stats", pg));
+        Assert.Equal((3 * 72) + 7, await CountAsync("collect.collection_log", pg));
+        Assert.Equal(360 * 5, await CountAsync("collect.pg_connection_stats", pg));
         Assert.Equal(10, await CountAsync("collect.pg_server_config", pg));
         Assert.Equal(61 * 2, await CountAsync("collect.pg_database_size_stats", pg));
         Assert.Equal(66, await CountAsync("collect.pg_host_stats", pg));

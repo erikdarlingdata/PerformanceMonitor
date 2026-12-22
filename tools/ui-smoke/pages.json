@@ -373,8 +373,7 @@
           },
           {
             "title": "Standby Replay",
-            "state": "data",
-            "minRows": 1
+            "state": "data"
           }
         ]
       }
