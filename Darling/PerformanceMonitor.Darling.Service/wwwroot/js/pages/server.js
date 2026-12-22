@@ -49,7 +49,7 @@ import { keepScroll, refreshGridInPlace, replaceNodes } from "../refresh-in-plac
 import { hasLazyPanels, refreshLazyGrid, watchLazyGrid } from "../lazy-panels.js";
 import { keepLonePanelsWide } from "../panel-layout.js";
 import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, clampTileDetails } from "../util.js";
-import { forgetHeaderHeight, forgetNoteHeight, getDatabaseFilter, hasDatabaseFilter, isEngineEdition, isNoteHeight, isRememberedPostgres, isRememberedReason, rememberEngine, rememberEngineEdition, rememberHeaderHeight, rememberNoteHeight, rememberReason, rememberedEngineEdition, rememberedHeaderHeight, rememberedNoteHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
+import { forgetHeaderHeight, forgetNoteHeight, getDatabaseFilter, hasDatabaseFilter, isEngineEdition, isNoteHeight, isRememberedPostgres, isRememberedReason, rememberEngine, rememberEngineEdition, rememberHeaderHeight, rememberHeaderHeightAt, rememberNoteHeight, rememberReason, rememberedEngineEdition, rememberedHeaderHeight, rememberedHeaderHeightAt, rememberedNoteHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
 import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter, isDatabaseFilterOpen } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
 import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNote } from "./server-tabs.js";
@@ -387,8 +387,6 @@ export function renderServer(main, server, tabId, opts) {
     rangeControl(),
     dbSlot,
   ]);
-  /* #12734: the badges and the database button land with the card and can wrap the range control onto a second line, so the head holds the height it last drew. */
-  if (!lastCard.has(server)) holdHeaderHeight(head, rememberedHeaderHeight(headHeightKey(server)));
 
   /* The bar and the note share one slot because both are decided by the same card. */
   /* #11930: the slot holds the tab bar's height (and the tab note's, for a tab that always has one) while the card that names the tabs is awaited.
@@ -412,6 +410,9 @@ export function renderServer(main, server, tabId, opts) {
     mount(main, [head, whySlot, tabsSlot, reachSlot, gridNode]);
   }
   shellNodes = [head, whySlot, tabsSlot, reachSlot];
+  /* #12734: the badges and the database button land with the card and can wrap the range control onto a second line, so the head holds the height it last drew
+     at this page width (a width it never drew at holds nothing). The width is read once the head is mounted. */
+  if (!lastCard.has(server)) holdHeaderHeight(head, rememberedHeaderHeightAt(headHeightKey(server), head.clientWidth));
 
   /* Seen this server before? Then its engine is already known and the page paints now — no loading strip, and
      the tab's panels start fetching in this tick, which is what keeps the 60s poll and a sub-tab click feeling
@@ -521,7 +522,7 @@ export function renderServer(main, server, tabId, opts) {
       fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason);
       if (card) rememberBandHeight(whySlot, server);
       fillDatabaseFilter(dbSlot, server, card);
-      if (card && !isDatabaseFilterOpen()) rememberHeaderHeight(headHeightKey(server), head.offsetHeight);
+      if (card && !isDatabaseFilterOpen()) rememberHeaderHeightAt(headHeightKey(server), head.offsetHeight, head.clientWidth);
 
       /* Repaint only when there is nothing painted yet, when the fresh card chooses a DIFFERENT registry —
          the two registries are module constants, so that comparison is exact — or when it flips the server's online
@@ -995,8 +996,8 @@ export function fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card,
 /* The header slots holding a height now: a release touches only these. */
 const heldHeaderSlots = new WeakSet();
 
-/** #12486: holds `px` as the slot's minimum height while the band's card loads, or releases the hold for null.
- *  fillServerHead releases it when the band draws. */
+/** #12486, #12734: holds `px` as the slot's minimum height while the card loads, or releases the hold for null. The band's hold ends when fillServerHead
+ *  draws the band. The page head's ends when the fleet read answers, whatever it says: the answer callback releases it before anything else. */
 export function holdHeaderHeight(slot, px) {
   if (px) {
     slot.style.minHeight = px + "px";
@@ -1018,6 +1019,6 @@ export function rememberBandHeight(slot, server) {
 }
 
 /** #12734: the name the page head's height is remembered under, kept apart from the band's height of the same server. */
-function headHeightKey(server) {
+export function headHeightKey(server) {
   return "page-head|" + server;
 }

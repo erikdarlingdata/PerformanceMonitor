@@ -268,11 +268,11 @@ public sealed class WebTileTruthsTests
     }
 
     [Fact]
-    public void TheServerPageHead_HoldsTheHeightItLastDrew_UntilTheCardArrives_AtANarrowAndAWidePageWidth()
+    public void TheServerPageHead_HoldsTheHeightItLastDrewAtThisPageWidth_UntilTheCardArrives_AndHoldsNothingAtAnotherWidth()
     {
         // #12734: at a narrow page width the badges and the database button arrive with the card and wrap the range control onto a second line, which grows the head and moves
-        // every panel below it. The head holds the height it last drew for the server (two lines narrow, one line wide) from the first frame of a revisit, and the card releases it.
-        // A first visit holds nothing, and the band's own remembered height is a separate one.
+        // every panel below it. The head holds the height it last drew for the server at the same page width (two lines narrow, one line wide) from the first frame of a revisit,
+        // and the card releases it. A first visit holds nothing, the band's own remembered height is a separate one, and a height stored with no width holds nothing.
         var x = HeadHeight();
         Assert.Equal(JsonValueKind.Null, x.GetProperty("narrowFirst").GetProperty("held").ValueKind);
         Assert.Equal("141px", x.GetProperty("narrowRevisit").GetProperty("band").GetString());
@@ -283,23 +283,37 @@ public sealed class WebTileTruthsTests
         Assert.Equal("27px", x.GetProperty("wideRevisit").GetProperty("held").GetString());
         Assert.Equal("", x.GetProperty("wideRevisit").GetProperty("after").GetString());
 
-        // The head the card drew replaces the height remembered: the revisit that drew one line still held the last two, the next holds one.
-        Assert.Equal("58px", x.GetProperty("widerRevisit").GetProperty("held").GetString());
+        // A revisit at a wider page than the one the head was drawn at holds nothing, and the head its card drew replaces the stored pair, so the next visit at that width holds it.
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("widerRevisit").GetProperty("held").ValueKind);
         Assert.Equal("27px", x.GetProperty("widerNext").GetProperty("held").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("bareRevisit").GetProperty("held").ValueKind);
+
+        // The stored pair keeps its width through the browser store: read again, it gives the height at that width and nothing at another.
+        Assert.Equal(58, x.GetProperty("reloadedPair").GetProperty("sameWidth").GetInt32());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("reloadedPair").GetProperty("otherWidth").ValueKind);
     }
 
     [Fact]
-    public void TheServerPageHead_GivesUpTheHeldHeight_WhenTheRouteNamesNoCard_AndRemembersNoMeasureThatIsNotAHeight()
+    public void TheServerPageHead_GivesUpTheHeldHeight_WhenTheReadNamesNoCard_KeepsTheStoredPairWhenTheReadFails_AndStoresNoMeasureThatIsNotAHeight()
     {
-        // #12734: a fleet read that names no card for the route ends the wait, so the held minimum goes and the height is forgotten. A measure that is not a height (no layout)
-        // is not remembered, so the next visit holds nothing.
+        // #12734: a fleet read that names no card for the route ends the wait, so the held minimum goes and the height is forgotten. A read that fails releases the hold too, but says
+        // nothing about the server, so the stored pair stays. A measure that is not a height (zero, none) or a page width that is not a width leaves the pair the store holds.
         var x = HeadHeight();
         Assert.Equal("58px", x.GetProperty("goneVisit").GetProperty("held").GetString());
         Assert.Equal("", x.GetProperty("goneVisit").GetProperty("after").GetString());
         Assert.Equal(JsonValueKind.Null, x.GetProperty("goneRevisit").GetProperty("held").ValueKind);
-        Assert.Equal(JsonValueKind.Null, x.GetProperty("noLayoutFirst").GetProperty("held").ValueKind);
-        Assert.Equal(JsonValueKind.Null, x.GetProperty("noLayoutSecond").GetProperty("held").ValueKind);
-        Assert.Equal(JsonValueKind.Null, x.GetProperty("noLayoutRevisit").GetProperty("held").ValueKind);
+
+        Assert.Equal("58px", x.GetProperty("failedVisit").GetProperty("held").GetString());
+        Assert.Equal("", x.GetProperty("failedVisit").GetProperty("after").GetString());
+        Assert.Equal(58, x.GetProperty("failedStored").GetInt32());
+        Assert.Equal("58px", x.GetProperty("failedRevisit").GetProperty("held").GetString());
+
+        var noLayout = x.GetProperty("noLayout");
+        Assert.Equal(JsonValueKind.Null, noLayout.GetProperty("afterZeroFirst").ValueKind);
+        Assert.Equal(58, noLayout.GetProperty("stored").GetInt32());
+        Assert.Equal(58, noLayout.GetProperty("afterZero").GetInt32());
+        Assert.Equal(58, noLayout.GetProperty("afterNoMeasure").GetInt32());
+        Assert.Equal(58, noLayout.GetProperty("afterNoWidth").GetInt32());
     }
 
     [Fact]

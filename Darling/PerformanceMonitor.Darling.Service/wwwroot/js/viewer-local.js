@@ -68,8 +68,10 @@ const DB_PAIR_OVERHEAD = "&database_name=".length;
 const MAX_PG_SERVERS = 500;
 const MAX_REASON_SERVERS = 500;
 const MAX_HEADER_HEIGHTS = 1000;
-/** The tallest band height a stored value may name: a band of a few rows is well under it, so a larger number is not one this code wrote. */
+/** The tallest height a stored value may name, for a header band or a page head: either is a few rows, well under it, so a larger number is not one this code wrote. */
 export const MAX_HEADER_HEIGHT_PX = 600;
+/** The widest page, in pixels, a stored page head height may name: a larger number is not one a browser window gave. */
+export const MAX_HEADER_WIDTH_PX = 20000;
 const MAX_NOTE_HEIGHTS = 100;
 /** The tallest tab note height a stored value may name: a note of several lines is well under it, so a larger number is not one this code wrote. */
 export const MAX_NOTE_HEIGHT_PX = 400;
@@ -109,7 +111,7 @@ let viewGroups = new Set(); // collapsed Custom Views sidebar groups (#6214): "m
 let sidebarGroups = new Set(); // collapsed sidebar groups: tag ids, plus the fixed ids "favourites" and "untagged"
 let pgServers = new Set(); // hashes of the route names of servers a fleet card called PostgreSQL (#8554), oldest first
 let reasonServers = new Set(); // hashes of the route names of servers whose last card drew a reason line (#12394), oldest first
-let headerHeights = new Map(); // hash of the route's server name (band, #12486) or its page head's key (#12734) -> the height in pixels last drawn, oldest first
+let headerHeights = new Map(); // hash of the route's server name (band, #12486) or its page head's key (#12734) -> { height in pixels last drawn, page width it was drawn at (a head only, else null) }, oldest first
 let noteHeights = new Map(); // note key (engine and id) -> the height in pixels the note last drew (#12588), oldest first
 let serverIds = new Map(); // hash of the route's server name -> the server id its fleet card gave (#8554), oldest first
 let engineEditions = new Map(); // hash of the route's server name -> the engine edition its fleet card gave (#12569), oldest first
@@ -217,7 +219,7 @@ export function reload() {
   const hh = readJson(KEY_HEADER_HEIGHTS);
   if (hh && Array.isArray(hh.heights)) {
     for (const pair of hh.heights.slice(-MAX_HEADER_HEIGHTS)) {
-      if (Array.isArray(pair) && Number.isInteger(pair[0]) && isHeaderHeight(pair[1])) headerHeights.set(pair[0], pair[1]);
+      if (Array.isArray(pair) && Number.isInteger(pair[0]) && isHeaderHeight(pair[1])) headerHeights.set(pair[0], { height: pair[1], width: isHeaderWidth(pair[2]) ? pair[2] : null });
     }
   }
 
@@ -449,28 +451,53 @@ export function isHeaderHeight(n) {
   return Number.isInteger(n) && n > 0 && n <= MAX_HEADER_HEIGHT_PX;
 }
 
-/** The height in pixels the header band last drew for the server named by the route in this browser (#12486), or null when none is remembered. */
-export function rememberedHeaderHeight(routeName) {
-  const h = headerHeights.get(nameHash(routeName));
-  return h === undefined ? null : h;
+/** True for a page width this code could have stored beside a page head's height: a whole number of pixels from 1 to MAX_HEADER_WIDTH_PX. */
+export function isHeaderWidth(n) {
+  return Number.isInteger(n) && n > 0 && n <= MAX_HEADER_WIDTH_PX;
 }
 
-/** Notes the height the header band or the page head just drew, in whole pixels. A value that is not a height (no band on screen reads 0, or past the cap) leaves what was there.
+/** The height in pixels the header band last drew for the server named by the route in this browser (#12486), or null when none is remembered. */
+export function rememberedHeaderHeight(routeName) {
+  const entry = headerHeights.get(nameHash(routeName));
+  return entry === undefined ? null : entry.height;
+}
+
+/** The height the page head last drew at this page width (#12734), or null when none is remembered, it was drawn at another width, or it was stored with no width. */
+export function rememberedHeaderHeightAt(routeName, width) {
+  const entry = headerHeights.get(nameHash(routeName));
+  return entry !== undefined && isHeaderWidth(width) && entry.width === width ? entry.height : null;
+}
+
+/** Notes the height the header band just drew, in whole pixels. A value that is not a height (no band on screen reads 0, or past the cap) leaves what was there.
  *  Every call moves the server to the newest end, so the entry dropped at the cap is the server opened longest ago. */
 export function rememberHeaderHeight(routeName, px) {
+  setHeaderHeight(routeName, px, null);
+}
+
+/** Notes the height the page head just drew with the page width it drew it at (#12734), replacing the pair held. A height or a width that is not one leaves what was there. */
+export function rememberHeaderHeightAt(routeName, px, width) {
+  if (isHeaderWidth(width)) setHeaderHeight(routeName, px, width);
+}
+
+function setHeaderHeight(routeName, px, width) {
   const height = typeof px === "number" ? Math.round(px) : NaN;
   if (!isHeaderHeight(height)) return;
   const h = nameHash(routeName);
   headerHeights.delete(h);
-  headerHeights.set(h, height);
+  headerHeights.set(h, { height, width });
   if (headerHeights.size > MAX_HEADER_HEIGHTS) headerHeights.delete(headerHeights.keys().next().value);
-  writeJson(KEY_HEADER_HEIGHTS, { heights: [...headerHeights] });
+  writeHeaderHeights();
 }
 
 /** Drops the height remembered for the server named by the route, so its next visit holds none. */
 export function forgetHeaderHeight(routeName) {
   if (!headerHeights.delete(nameHash(routeName))) return;
-  writeJson(KEY_HEADER_HEIGHTS, { heights: [...headerHeights] });
+  writeHeaderHeights();
+}
+
+/** A band's entry is [hash, height]; a page head's is [hash, height, width]. */
+function writeHeaderHeights() {
+  writeJson(KEY_HEADER_HEIGHTS, { heights: [...headerHeights].map(([h, v]) => (v.width === null ? [h, v.height] : [h, v.height, v.width])) });
 }
 
 /** True for a tab note key this code could have stored: the engine, a slash and a tab id (#12588). */

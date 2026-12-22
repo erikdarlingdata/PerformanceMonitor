@@ -37,6 +37,8 @@ class FakeNode {
   /* A height set on the node is its measure. The note slot the page creates for a tab reads the height the harness gives it in tabNoteSlotHeight. */
   get offsetHeight() { return this.measured !== undefined ? this.measured : this.className === "tab-note-slot" ? tabNoteSlotHeight : undefined; }
   set offsetHeight(px) { this.measured = px; }
+  /* The page head's width is the page width the harness gives it in headWidth. */
+  get clientWidth() { return this.className === "page-head" ? headWidth : undefined; }
   get firstChild() { return this.children[0] || null; }
   get parentNode() { return null; }
   appendChild(child) { this.children.push(child); return child; }
@@ -49,6 +51,7 @@ class FakeNode {
 }
 
 let tabNoteSlotHeight;
+let headWidth;
 const scrolled = [];
 globalThis.Node = FakeNode;
 globalThis.location = { hash: "", pathname: "/", search: "", href: "http://localhost/", origin: "http://localhost" };
@@ -623,8 +626,8 @@ try {
     }
   })();
 
-  /* #12734: the page head holds the height it last drew until the card lands, so the badges and the database button wrapping the range control do not move the panels.
-     This section has no browser store: each visit loads the shipped server.js afresh over the one in-memory viewer-local.js, which stands in for the store a reloaded tab reads, and sets the head node's measure (two lines when narrow, one when wide).
+  /* #12734: the page head holds the height it last drew at its page width until the card lands, so the badges and the database button wrapping the range control do not move the panels.
+     This section has no browser store: each visit loads the shipped server.js afresh over the one in-memory viewer-local.js, which stands in for the store a reloaded tab reads, and sets the head node's measure (two lines when narrow, one when wide) and its page width.
      The section runs before noteSlot, whose fleet reads stay parked on a gate that never opens. A report here is `error` so the tests fail by their own assertion. */
   const headHeight = await (async () => {
     try {
@@ -632,8 +635,10 @@ try {
       const serverUrl = pathToFileURL(path.join(realScripts, "pages", "server.js")).href;
       const otherCard = { server_name: "srv-other", display_name: "srv-other", is_online: true, collector_count: 4, band: "green", status: "Healthy" };
       let visits = 0;
-      const visit = async (name, measure, answer) => {
+      /* The answer is a card for the route, a card for another server, or a failed read, which releases the hold and is seen done once the minimum is gone. */
+      const visit = async (name, measure, answer, width = 1000) => {
         const page = await import(serverUrl + "?visit" + ++visits);
+        headWidth = width;
         let release;
         fleetGate = new Promise((r) => (release = r));
         const main = new FakeNode("main");
@@ -643,11 +648,15 @@ try {
         const frame = { held: head.style.minHeight ?? null, band: main.children[1].style.minHeight ?? null };
         head.offsetHeight = measure;
         const own = { server_name: name, display_name: name, is_online: true, collector_count: 4, band: "green", status: "Healthy" };
-        fleetReply = { cards: [answer === "card" ? own : otherCard], worst_servers: [] };
-        const answered = answer === "card" ? () => head.children[2].children.length > 0 : () => tabsSlot.children.length === 1 && hasClass(tabsSlot.children[0], "error");
+        fleetReply = answer === "failed" ? { error: "The fleet read failed." } : { cards: [answer === "card" ? own : otherCard], worst_servers: [] };
+        fleetStatus = answer === "failed" ? 500 : 200;
+        const answered = answer === "card"
+          ? () => head.children[2].children.length > 0
+          : answer === "failed" ? () => head.style.minHeight === "" : () => tabsSlot.children.length === 1 && hasClass(tabsSlot.children[0], "error");
         release();
         for (let i = 0; i < 1000 && !answered(); i++) await wait(5);
         fleetGate = null;
+        fleetStatus = 200;
         return { ...frame, after: head.style.minHeight ?? null };
       };
 
@@ -657,17 +666,45 @@ try {
       const narrowRevisit = await visit("srv-head-narrow", 58, "card");
       const bandAfter = realLocal.rememberedHeaderHeight("srv-head-narrow");
 
-      /* A page width that no longer wraps draws one line: the revisit still holds the last height, and the next one holds the new. */
-      const widerRevisit = await visit("srv-head-narrow", 27, "card");
-      const widerNext = await visit("srv-head-narrow", 27, "card");
+      /* A wider page no longer wraps and draws one line: the revisit at that width holds nothing, as the height held is the one drawn at the other width, and its answer
+         replaces the stored pair, so the next visit at the wider width holds one line. */
+      const widerRevisit = await visit("srv-head-narrow", 27, "card", 1440);
+      const widerNext = await visit("srv-head-narrow", 27, "card", 1440);
 
-      const wideFirst = await visit("srv-head-wide", 27, "card");
-      const wideRevisit = await visit("srv-head-wide", 27, "card");
+      const wideFirst = await visit("srv-head-wide", 27, "card", 1440);
+      const wideRevisit = await visit("srv-head-wide", 27, "card", 1440);
 
-      /* A measure that is not a height (no layout, zero) is not remembered. */
-      const noLayoutFirst = await visit("srv-head-nolayout", 0, "card");
-      const noLayoutSecond = await visit("srv-head-nolayout", undefined, "card");
-      const noLayoutRevisit = await visit("srv-head-nolayout", 58, "card");
+      /* A height stored with no width (the band's shape) holds nothing for the head. */
+      realLocal.rememberHeaderHeight(serverPage.headHeightKey("srv-head-bare"), 58);
+      const bareRevisit = await visit("srv-head-bare", 58, "card");
+
+      /* A measure that is not a height (no layout, zero) or a width that is not a width leaves what the store holds: nothing before a height is stored, the stored pair after. */
+      const noLayoutKey = serverPage.headHeightKey("srv-head-nolayout");
+      const noLayout = {};
+      await visit("srv-head-nolayout", 0, "card");
+      noLayout.afterZeroFirst = realLocal.rememberedHeaderHeightAt(noLayoutKey, 1000);
+      await visit("srv-head-nolayout", 58, "card");
+      noLayout.stored = realLocal.rememberedHeaderHeightAt(noLayoutKey, 1000);
+      await visit("srv-head-nolayout", 0, "card");
+      noLayout.afterZero = realLocal.rememberedHeaderHeightAt(noLayoutKey, 1000);
+      await visit("srv-head-nolayout", undefined, "card");
+      noLayout.afterNoMeasure = realLocal.rememberedHeaderHeightAt(noLayoutKey, 1000);
+      await visit("srv-head-nolayout", 27, "card", 0);
+      noLayout.afterNoWidth = realLocal.rememberedHeaderHeightAt(noLayoutKey, 1000);
+
+      /* A fleet read that fails releases the hold and keeps the stored pair, though the head it left measures differently. */
+      await visit("srv-head-failed", 58, "card");
+      const failedVisit = await visit("srv-head-failed", 27, "failed");
+      const failedStored = realLocal.rememberedHeaderHeightAt(serverPage.headHeightKey("srv-head-failed"), 1000);
+      const failedRevisit = await visit("srv-head-failed", 58, "card");
+
+      /* The pair goes through the browser store: a store read again returns the height only at the page width it was drawn at. */
+      const storedKey = serverPage.headHeightKey("srv-head-stored");
+      const persisted = await loadViewerLocal("head-persisted", {});
+      persisted.mod.rememberHeaderHeightAt(storedKey, 58, 1000);
+      const storeKey = persisted.mod.KEY_HEADER_HEIGHTS;
+      const reloaded = await loadViewerLocal("head-reloaded", { [storeKey]: persisted.data.get(storeKey) });
+      const reloadedPair = { sameWidth: reloaded.mod.rememberedHeaderHeightAt(storedKey, 1000), otherWidth: reloaded.mod.rememberedHeaderHeightAt(storedKey, 1440) };
 
       /* A fleet read that names no card for the route gives up the held height and forgets it. */
       await visit("srv-head-gone", 58, "card");
@@ -677,6 +714,7 @@ try {
       /* One page instance keeps its remembered card across renders, as a tab does within a session. A render answers with a card that has an id, so the head draws its database control,
          and is done once that control has been replaced by the one the answered card draws. */
       const render = async (page, name, serverId, measure) => {
+        headWidth = 1000;
         let release;
         fleetGate = new Promise((r) => (release = r));
         const main = new FakeNode("main");
@@ -718,7 +756,7 @@ try {
       const afterClose = await visit("srv-head-popover", 27, "card");
 
       return {
-        narrowFirst, narrowRevisit, bandAfter, widerRevisit, widerNext, wideFirst, wideRevisit, noLayoutFirst, noLayoutSecond, noLayoutRevisit, goneVisit, goneRevisit,
+        narrowFirst, narrowRevisit, bandAfter, widerRevisit, widerNext, wideFirst, wideRevisit, bareRevisit, reloadedPair, noLayout, failedVisit, failedStored, failedRevisit, goneVisit, goneRevisit,
         sessionFirst: { held: sessionFirst.held }, sessionRevisit, sessionReload,
         popover: { opened, keptOpen, whileOpen, closed, afterClose },
       };
@@ -726,7 +764,9 @@ try {
       return { error: String((e && e.stack) || e) };
     } finally {
       fleetGate = null;
+      fleetStatus = 200;
       databaseListGate = null;
+      headWidth = undefined;
     }
   })();
 
