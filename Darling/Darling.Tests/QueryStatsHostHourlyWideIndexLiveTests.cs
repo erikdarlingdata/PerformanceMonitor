@@ -321,7 +321,7 @@ INCLUDE (total_spills, max_dop, total_executions, total_cpu_us, raw_rows) NULLS 
         }
 
         await QueryStoreBackgroundIndexes.EnsureAsync(c, QueryStoreBackgroundIndexes.HostHourlyUnique, NullLogger.Instance, ct);
-        await ExecAsync(c, "VACUUM (ANALYZE) " + Table, ct);
+        await LiveVisibilityMap.VacuumUntilAllVisibleAsync(c, Table, ct);
 
         foreach (var statement in AnalysisStatements)
         {

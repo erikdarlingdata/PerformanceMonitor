@@ -94,7 +94,7 @@ public sealed class FinOpsInventoryCpuWindowCoverLiveTests
 
         /* The product's own pass builds the index, and a vacuum sets the visibility map the index only scan reads, as the store's insert autovacuum does. */
         await PgTableTuning.ApplyAsync(connection, null, ct);
-        await ExecAsync(connection, "VACUUM (ANALYZE) cpu_utilization_stats", ct);
+        await LiveVisibilityMap.VacuumUntilAllVisibleAsync(connection, "cpu_utilization_stats", ct);
 
         var rowsAfter = await ReadFleetRowsAsync(connection, now, ct);
         var pagesAfter = await WindowPagesAsync(connection, now, ct);
