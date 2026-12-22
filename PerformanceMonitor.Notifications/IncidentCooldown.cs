@@ -25,7 +25,7 @@ public sealed class IncidentCooldown
     private readonly ConcurrentDictionary<string, DateTime> _cooldowns = new();
 
     /* ClearMetric's sticky half: the clear instant per metric-level key. Written ONLY by ClearMetric
-       (the key shape is "{prefix}{server}:{metric}" for the fallback key, or "{prefix}{server}:{metric}:{scope}"
+       (the key shape is "{prefix}{server}:{metric}" for the fallback key, or "{prefix}{metric}:{scope}"
        for a #5469 replica-scoped one; a scoped key is never seeded, so the seed never reads it back. A
        fingerprinted key shares the scoped shape and is never found here either: the pairs carry no
        incidents, and the seed's lookup of one is a miss feeding the "no clear" answer). Read by
@@ -61,8 +61,8 @@ public sealed class IncidentCooldown
     /// <see cref="Decision.DeliverableDedupKeys"/>, so the render does not re-deliver an incident that rode along.</para>
     /// </summary>
     /// <param name="scope">
-    /// #5469: an identity folded into the metric-level fallback key only ("{server}:{metric}:{scope}"), so two incidents of one
-    /// metric on one server hold separate windows. A scoped key is never seeded from the alert history, which carries no scope, so a
+    /// #5469: an identity that keys the metric-level fallback ("{metric}:{scope}"), so two incidents of one metric hold separate
+    /// windows. The key names no server, so every server that sees one scoped incident shares its window (#12577). A scoped key is never seeded from the alert history, which carries no scope, so a
     /// seed would hand one replica's send time to its siblings. After a restart a scoped key starts as a first notice, which can
     /// re-post once inside a window and never swallows a notice.
     /// </param>
@@ -204,18 +204,20 @@ public sealed class IncidentCooldown
     /// </para>
     /// <para>
     /// The clear is metric-level unless <paramref name="scope"/> names the identity <see cref="EvaluateAsync"/> keyed the entry with
-    /// (#5469: the AG pair's replica, under PagerDuty auto-resolve). Then it forgets only that replica's entry, so one replica's
-    /// reconnect does not re-arm a sibling that is still down.
+    /// (#5469: the AG pair's replica, under PagerDuty auto-resolve). Then it forgets only that replica's entry, whichever server
+    /// stamped it (#12577), so one replica's reconnect does not re-arm a sibling that is still down.
     /// </para>
     /// </summary>
     public void ClearMetric(string serverId, string metricName, string? scope = null)
     {
-        var key = scope is null
-            ? $"{_keyPrefix}{serverId}:{metricName}"
-            : $"{_keyPrefix}{serverId}:{metricName}:{scope}";
+        var key = FallbackKey(serverId, metricName, scope);
         _clearedAtUtc[key] = DateTime.UtcNow;
         _cooldowns.TryRemove(key, out _);
     }
+
+    /* #12577: a scoped incident (an AG replica) is one whichever server saw it, so its key names no server. */
+    private string FallbackKey(string serverId, string metricName, string? scope) =>
+        scope is null ? $"{_keyPrefix}{serverId}:{metricName}" : $"{_keyPrefix}{metricName}:{scope}";
 
     // Distinct non-blank fingerprints -> one "{prefix}{server}:{metric}:{dedupKey}" key each; no
     // fingerprint -> the single "{prefix}{server}:{metric}" fallback key (pre-#1154 behavior). A blank
@@ -237,11 +239,7 @@ public sealed class IncidentCooldown
 
         /* #5469: the scope joins the fallback key only. The AG pair is stateless (no incidents), so it always
            lands here; a null scope is the pre-existing key byte for byte. */
-        return new List<(string, string?)>
-        {
-            (scope is null ? $"{_keyPrefix}{serverId}:{metricName}" : $"{_keyPrefix}{serverId}:{metricName}:{scope}",
-             (string?)null)
-        };
+        return new List<(string, string?)> { (FallbackKey(serverId, metricName, scope), null) };
     }
 
     /* Drop entries past 2x the window so the per-fingerprint dict stays bounded — any entry past 1x is
