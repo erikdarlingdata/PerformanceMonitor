@@ -21,12 +21,10 @@ namespace PerformanceMonitorLite.Controls;
 public partial class ServerTab
 {
     /// <summary>
-    /// #6651 (#5633): the Top Procedures grid's read. With no database chosen the ranking leaves out databases the server DROPPED,
-    /// as get_top_procedures_by_cpu does (in the statement, so the top-N is not filled by a dropped database). A named database is
-    /// read as asked, and an unknown set (no recent snapshot) leaves out nothing. A custom range or slicer window that ended in the
-    /// past is anchored at its end, as the MCP tool's as_of read is, so a database dropped since still ranks for a window it existed in.
-    /// #7725: what the limit leaves is filled from the left-out databases, ranked the same way and marked IsDropped ("(dropped)"),
-    /// as the Viewer and get_top_procedures_by_cpu do. The banner then names only the left-out databases with no row in the grid.
+    /// #6651 (#5633): the Top Procedures grid's read. With no database chosen the ranking leaves out DROPPED databases (in the
+    /// statement, so they don't fill the top-N), as get_top_procedures_by_cpu does. A named database is read as asked, and an
+    /// unknown set leaves out nothing. A past window is anchored at its end, so a database dropped since still ranks for it.
+    /// #7725: leftover limit is filled from left-out databases, marked "(dropped)", and the banner names only those with no row.
     /// </summary>
     private async Task<(List<ProcedureStatsRow> Rows, IReadOnlyList<string>? LeftOut)> ReadTopProceduresAsync(
         int hoursBack, DateTime? fromDate, DateTime? toDate)

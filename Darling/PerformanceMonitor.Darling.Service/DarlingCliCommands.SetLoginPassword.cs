@@ -239,14 +239,13 @@ public static partial class DarlingCliCommands
             : $"{SqlServerPasswordTooLongText} {CountOf(servers, "server that would get it is", "servers that would get it are")} SQL Server.";
     }
 
-    /// <summary>PURE: what the verb does with each saved password of each server that uses <paramref name="username"/> (compared exactly, as the service compares a login).
-    /// A server appears for its own login and, on its own line, for its remediation login when that name matches.
-    /// A server in <paramref name="disabledServerIds"/> is planned and its lines say it is switched off.
-    ///
-    /// <para>A password from an <c>env:</c> or <c>file:</c> reference or from darling.json is skipped, because a saved value would replace the source the operator chose.
-    /// A saved value that opens with <paramref name="ring"/> and equals <paramref name="password"/> is unchanged.
-    /// Every other password is set, including one sealed with another key, one in the old Windows format, and any when the ring cannot open anything.
-    /// A remediation login with a name and no saved password is skipped: the verb only replaces a password one already has.</para></summary>
+    /// <summary>PURE: the plan for each saved password of each server using <paramref name="username"/> (compared exactly, as
+    /// the service compares a login), own login and, on its own line, a matching remediation login. Servers in
+    /// <paramref name="disabledServerIds"/> are planned and marked switched off.
+    /// <para>A password from <c>env:</c>, <c>file:</c> or darling.json is skipped, so the operator's source is not replaced.
+    /// A saved value that opens with <paramref name="ring"/> and equals <paramref name="password"/> is unchanged. Every
+    /// other one is set, including another key's, the old Windows format, and any the ring cannot open. A remediation
+    /// login with no saved password is skipped.</para></summary>
     internal static IReadOnlyList<LoginPasswordPlanLine> PlanLoginPassword(
         IEnumerable<MonitoredServer> servers, string username, string password, IPasswordKeyRing ring,
         LoginPasswordContext? context = null)

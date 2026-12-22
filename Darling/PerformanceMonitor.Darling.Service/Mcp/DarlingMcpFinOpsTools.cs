@@ -32,10 +32,8 @@ public sealed partial class DarlingMcpFinOpsTools
         UtilizationView,
         IndexAnalysisView,
         // FinOps web parity (#4843), set A ends.
-        // Two series of changes append here, each to its own set only, so they never edit the same lines.
-        // A view line is the view name plus one short clause, about 60 characters; field lists go in the view's guide constant.
-        //
-        //
+        // Two series append here, each to its own set only. A view line is the view name plus one short clause (about 60
+        // characters). Field lists go in the view's guide constant.
         //
         // FinOps web parity (#4843), set B: append new FinOps entries below this line only.
         HighImpactView,
@@ -52,11 +50,9 @@ public sealed partial class DarlingMcpFinOpsTools
     internal const string SetAValid = UtilizationView + ", " + IndexAnalysisView + ", ";
     internal const string SetAGuides = " " + UtilizationViewGuide + " " + IndexAnalysisViewGuide;
     // FinOps web parity (#4843), set A ends.
-    // Two series append here, each to its own set only. View lines and guide tails each start with a space;
-    // Valid entries in set A each end with ", ", and set B's are joined with ", " after the first.
-    // A view line is the view name plus one short clause, about 60 characters; field lists go in the view's guide constant.
-    //
-    //
+    // Two series append here, each to its own set only. View lines and guide tails each start with a space.
+    // Set A's Valid entries each end with ", ". Set B's are joined with ", " after the first.
+    // A view line is the view name plus one short clause (about 60 characters). Field lists go in the view's guide constant.
     //
     // FinOps web parity (#4843), set B: append new FinOps entries below this line only.
     internal const string SetBViewLines = " " + HighImpactViewLine + " " + DatabaseResourcesViewLine + " " + ApplicationConnectionsViewLine + " " + OptimizationViewLine + " " + StorageGrowthViewLine;
@@ -170,10 +166,8 @@ public sealed partial class DarlingMcpFinOpsTools
                 case IndexAnalysisView:
                     return await ReadIndexAnalysisAsync(postgres, resolved, hours_back, limit, database_name, full_text, cancellationToken, logger);
                 // FinOps web parity (#4843), set A ends.
-                // Two series append here, each to its own set only, so they never edit the same lines.
-                // A view line is the view name plus one short clause, about 60 characters; field lists go in the view's guide constant.
-                //
-                //
+                // Two series append here, each to its own set only. A view line is the view name plus one short clause (about 60
+                // characters). Field lists go in the view's guide constant.
                 //
                 // FinOps web parity (#4843), set B: append new FinOps entries below this line only.
                 case HighImpactView:

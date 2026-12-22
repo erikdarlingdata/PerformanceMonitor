@@ -18,13 +18,17 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>One recorded change a watch names: what it was, when it happened and a key that never repeats for the same change.</summary>
-/// <param name="Key">Stable per change (kind, subject, capture time), so the same change on a later pass records once.</param>
-/// <param name="Kind"><c>server_config</c>, <c>database_config</c>, <c>database_scoped_config</c>, <c>trace_flag</c>, <c>plan_force</c>, <c>query_store_hint</c> (#6581), <c>restart</c> (#10253, the instance's start time moved) or <c>resize</c> (#10253, memory or cores moved under the same start time).</param>
-/// <param name="ChangeTimeUtc">When the change is dated: the capture that first shows it, except a restart and a setting found across one, dated at the instance's start time (#10253).</param>
+/// <param name="Key">Stable per change (kind, subject, capture time), so a later pass records it once.</param>
+/// <param name="Kind"><c>server_config</c>, <c>database_config</c>, <c>database_scoped_config</c>, <c>trace_flag</c>, <c>plan_force</c>,
+/// <c>query_store_hint</c> (#6581), <c>restart</c> (#10253, start time moved) or <c>resize</c> (#10253, memory or cores moved, same start
+/// time).</param>
+/// <param name="ChangeTimeUtc">The capture that first shows it, except a restart and a setting found across one, dated at the instance's
+/// start time (#10253).</param>
 /// <param name="Description">One line in words, for the investigation brief.</param>
 /// <param name="DatabaseName">The database a plan change belongs to, or null.</param>
-/// <param name="QueryId">The Query Store query a plan change belongs to, or null. A watch of plan or hint changes alone measures these queries.</param>
-/// <param name="PlanId">The Query Store plan a plan change forced or unforced, or null. The agent-only test (#6239) matches an agent's action to a change by server, database and this id.</param>
+/// <param name="QueryId">A plan change's Query Store query, or null. A watch of plan or hint changes alone measures these queries.</param>
+/// <param name="PlanId">The plan a plan change forced or unforced, or null. The agent-only test (#6239) matches it by server, database and
+/// this id.</param>
 public sealed record ChangeWatchChange(string Key, string Kind, DateTime ChangeTimeUtc, string Description, string? DatabaseName = null, long? QueryId = null, long? PlanId = null)
 {
     /// <summary>
@@ -557,11 +561,9 @@ WHERE c.watch_id = $1", watchId);
     }
 
     /// <summary>
-    /// True when the watch has changes and every one is an agent's plan force or unforce made while it handled a change-watch request: an
-    /// <c>action_called</c> journal row of kind <c>plan_force</c> or <c>plan_unforce</c>, on a change-watch request of the change's server,
-    /// targeting the change's database and plan (#6239: matched by plan, not by time alone), up to <paramref name="reach"/> before the capture
-    /// that saw the change (#6234: the forced-plans collector's capture gap, the larger of 30 minutes and twice its frequency plus 5 minutes, so
-    /// a person's change is told apart from the agent's). Such a watch is recorded and measured but opens no request.
+    /// True when every change on the watch is an agent's own plan force or unforce (#6239): an <c>action_called</c> journal row on a
+    /// change-watch request of that server, matched by database and plan, up to <paramref name="reach"/> before the capture that saw it
+    /// (#6234: the collector's capture gap). Such a watch is recorded and measured but opens no request.
     /// </summary>
     public async Task<bool> IsAgentOnlyAsync(Guid watchId, TimeSpan reach, CancellationToken cancellationToken = default)
     {

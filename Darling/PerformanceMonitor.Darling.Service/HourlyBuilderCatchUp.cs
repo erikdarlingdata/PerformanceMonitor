@@ -16,13 +16,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #9993: runs the capped hourly builders of <c>query_stats</c> (the host rollup and the Query Heatmap's cells) one tick at a time, and gives a
-/// builder whose tick left work behind further ticks until it has caught up or the catch-up budget ends. Each catch-up tick is the builder's own
-/// tick under its own caps.
-///
-/// <para>One gate covers the hourly tick's own tick and the catch-up's, so two builders never read the same raw rows at once and a builder never
-/// runs twice at once. Nothing waits at the gate. When a catch-up tick holds it, the hourly tick records its own tick of that builder as skipped.
-/// When the hourly tick holds it, the catch-up run ends.</para>
+/// #9993: runs the capped hourly builders of <c>query_stats</c> (host rollup, Query Heatmap cells) one tick at a time, giving a
+/// builder left behind further ticks, under its own caps, until caught up or the budget ends.
+/// <para>One gate covers hourly and catch-up ticks, so builders never overlap. Nothing waits at it: an hourly tick finding a
+/// catch-up tick holding it records a skip, and a catch-up run finding the hourly tick holding it ends.</para>
 /// </summary>
 internal sealed class HourlyBuilderCatchUp
 {

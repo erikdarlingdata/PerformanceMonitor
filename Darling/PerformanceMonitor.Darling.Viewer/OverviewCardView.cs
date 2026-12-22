@@ -78,12 +78,11 @@ public static class OverviewCardView
     }
 
     /// <summary>
-    /// The fleet roll-up above the cards, narrowed by the search box so the panel and grid agree. With no search it is
-    /// <see cref="FleetRollup.Build"/> over every card and the enabled fleet size. With one it reduces only the matching
-    /// cards and <see cref="FleetRollup.FilteredOfTotal"/> carries the enabled fleet size ("Monitoring 2 of 9 enabled
-    /// servers"). The blocking and deadlock totals follow the search by summing the matching cards' own counts. A null
-    /// <paramref name="totals"/> is a failed fleet-wide read: with no search the roll-up says the totals are unavailable,
-    /// and with one the matched cards' counts stand alone. The needs-attention toggle does not narrow it.
+    /// The fleet roll-up above the cards, narrowed by the search box so panel and grid agree. With no search it is
+    /// <see cref="FleetRollup.Build"/> over every card. With one it reduces only matching cards, sums their blocking and deadlock
+    /// counts, and <see cref="FleetRollup.FilteredOfTotal"/> carries the enabled fleet size. A null <paramref name="totals"/> is
+    /// a failed fleet-wide read: with no search the totals show unavailable, with one the matched cards' counts stand. The
+    /// needs-attention toggle does not narrow it.
     /// </summary>
     public static FleetRollup BuildRollup(
         IReadOnlyList<ServerSummaryItem> cards, FleetTotals? totals, int registeredCount, string? search)

@@ -64,12 +64,10 @@ public sealed record StageTimeCuts(
 }
 
 /// <summary>
-/// #9879: the time an on-demand <c>analyze_server</c> pass gives the stages the family budget (<see cref="FamilyTimeBudget"/>)
-/// does not reach, and what the reply says when one is cut. Each is an instant counted from the start of the pass, so the reads
-/// ahead of a stage come out of it. The anomaly detectors run beside the family reads and end with them. The configuration
-/// change compare ends a fixed step after them and the drill-downs the same step after the compare, so the stated budgets of
-/// one pass add up to <see cref="OnDemandDrillDowns"/>. The reads no stage owns (opening reads, configuration snapshots, prior
-/// weeks' findings, mute rules) end at <see cref="OnDemandPassEnd"/>. The scheduled pass has none of them.
+/// #9879: the time an on-demand <c>analyze_server</c> pass gives the stages outside <see cref="FamilyTimeBudget"/>, as instants
+/// from the pass start. The detectors end with the family reads. The compare ends a step after them, drill-downs a step after
+/// the compare (<see cref="OnDemandDrillDowns"/>). Reads no stage owns end at <see cref="OnDemandPassEnd"/>. The scheduled pass
+/// has none of these.
 /// </summary>
 public static class StageTimeBudget
 {
@@ -190,11 +188,9 @@ public static class StageTimeBudget
     }
 
     /// <summary>
-    /// <paramref name="payload"/> itself when the pass cut none of the stages, so such a reply keeps its bytes. Otherwise the payload
-    /// as a <see cref="JsonObject"/> with <c>detectors_left_out</c>, <c>compares_left_out</c> and then <c>drill_downs_left_out</c>
-    /// appended last, each only when it has an entry: one per detector in detector order, one per finding whose compare was left
-    /// out, one per root fact key in finding order with the number of findings it stands for. <c>reads_left_out</c> follows, one
-    /// entry per read no stage owns that the pass left out.
+    /// <paramref name="payload"/> itself when nothing was cut, so the reply keeps its bytes. Otherwise a <see cref="JsonObject"/>
+    /// with <c>detectors_left_out</c>, <c>compares_left_out</c>, <c>drill_downs_left_out</c> (one per root fact key, with its
+    /// finding count) then <c>reads_left_out</c> appended last, each only when it has entries.
     /// </summary>
     public static object Attach(object payload, StageTimeCuts cuts, JsonSerializerOptions options)
     {

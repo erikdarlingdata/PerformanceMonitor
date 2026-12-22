@@ -30,12 +30,12 @@ public sealed record ColumnStatsStateRow(
     DateTime? LastFullReadAt);
 
 /// <summary>
-/// Column selectivity (#8798): the reads and writes of <c>collect.column_stats</c> (the current density vector rows, one per statistic and
-/// leading-column prefix) and <c>collect.column_stats_state</c> (the per-server, per-database cursor). Only names, densities, counts and update
-/// times are stored, never a value, histogram or filter expression.
-/// <para>Current rows are keyed by <c>history_key</c>, never by the server that wrote them: the replicas of an availability group share one set of
-/// rows, so every load, delete and change check goes by (history key, database), and a new primary's reads replace the old primary's.
-/// <c>server_id</c> on a row is provenance only.</para>
+/// Reads and writes of <c>collect.column_stats</c> (current density vector rows, one per statistic and leading-column prefix)
+/// and <c>collect.column_stats_state</c> (per-server, per-database cursor) for column selectivity (#8798). Only names, densities,
+/// counts and update times are stored, never a value, histogram or filter expression.
+/// <para>Rows are keyed by <c>history_key</c>, not by the writing server: availability group replicas share one set, so loads,
+/// deletes and change checks go by (history key, database), and a new primary's reads replace the old one's. <c>server_id</c> is
+/// provenance only.</para>
 /// </summary>
 internal static class ColumnStatsStore
 {

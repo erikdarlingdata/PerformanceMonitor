@@ -13,12 +13,10 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #12050: the "one database runs the same statement many times slower than its siblings" signal. An entry (one server and
-/// database of <c>get_query_fleet_summary</c>'s PostgreSQL arm) is flagged when its mean time over the window is at least
-/// <see cref="MinRatio"/> times the median mean of the fingerprint's entries, and it and every entry in the median ran the
-/// statement at least <see cref="MinCalls"/> times, since fewer calls make the mean too noisy.
-/// <para>The bars are a judgement. Two entries cannot flag (the median of two is their average), so a flag needs three
-/// entries with enough calls.</para>
+/// The "one database runs a statement many times slower than its siblings" signal (#12050). An entry (server and database of
+/// <c>get_query_fleet_summary</c>'s PostgreSQL arm) is flagged when its window mean is at least <see cref="MinRatio"/> times the
+/// median mean of the fingerprint's entries, and it and every entry in the median ran at least <see cref="MinCalls"/> times
+/// (fewer makes the mean noisy). The median of two is their average, so a flag needs three such entries.
 /// </summary>
 public static class PgFingerprintSignal
 {

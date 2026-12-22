@@ -55,14 +55,8 @@ internal static class AlertSeverity
     public static AlertSeverityLevel RouteTierOf(string metricName, AlertContext? context) =>
         context?.RouteSeverity ?? RouteLevelOf(metricName, context?.SeverityOverride);
 
-    /// <param name="overrideLevel">
-    /// When non-null, forces the tier regardless of <paramref name="metricName"/> — for metrics
-    /// graded at runtime (#1136). <c>null</c> uses the per-metric map below.
-    /// </param>
-    /// <returns>
-    /// (HexColor, BadgeText, Emoji) for the metric. Unknown metrics fall back to INFO-blue.
-    /// Email ignores the emoji; webhooks use all three.
-    /// </returns>
+    /// <param name="overrideLevel">Non-null forces the tier for metrics graded at runtime (#1136).</param>
+    /// <returns>(HexColor, BadgeText, Emoji), INFO-blue for unknown metrics. Email ignores the emoji.</returns>
     public static (string HexColor, string BadgeText, string Emoji) ForMetric(
         string metricName,
         AlertSeverityLevel? overrideLevel = null) => overrideLevel switch

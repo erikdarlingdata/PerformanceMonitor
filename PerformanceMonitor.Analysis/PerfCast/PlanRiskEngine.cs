@@ -15,12 +15,11 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis.PerfCast;
 
 /// <summary>
-/// #10535: the plan risk section's pure engine. Each of the server's top queries by CPU is judged on two signals. A memory grant scales
-/// with rows when its row-dependent part (serial desired less serial required) is at least <see cref="ScalingPartMinimumKb"/> and a sort
-/// or hash in its plan reads a base object access that grows with data. Its projected grant at data multiplier m is
-/// required + (desired - required) x m, and it is listed at the smallest m, in 0.1x steps, at which that is strictly over the per-query
-/// grant cap. A query that spills today is listed at 1.0x whether or not its grant scales. Every figure is integer tenths, so a boundary
-/// is exact. Every sentence names a risk, never the plan SQL Server picks.
+/// #10535: the plan risk engine, judging each top CPU query on two signals. A memory grant scales with rows when serial desired less
+/// required is at least <see cref="ScalingPartMinimumKb"/> and a sort or hash reads a base object that grows with data. Its projected
+/// grant at multiplier m is required + (desired - required) x m, listed at the smallest m in 0.1x steps strictly over the per-query
+/// cap. A query that spills today is listed at 1.0x. Figures are integer tenths, so boundaries are exact. Sentences name a risk, never a
+/// plan.
 /// </summary>
 public static class PlanRiskEngine
 {

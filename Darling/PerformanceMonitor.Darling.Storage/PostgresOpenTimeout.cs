@@ -13,11 +13,10 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one test for "this store open ran out of time" (#5016). Every timed-out open in Npgsql 10.0.3 carries a
-/// <see cref="TimeoutException"/> (or a <see cref="SocketError.TimedOut"/> socket error) somewhere in its chain, and no outer
-/// type or message says so, because "Exception while reading from stream" also covers a server reset. The chain is walked as
-/// <see cref="PostgresTransportFault"/> walks it. A <see cref="PostgresException"/>, an <see cref="OperationCanceledException"/>
-/// (the driver turns its own timer's cancellation into a <see cref="TimeoutException"/> first) and every other failure answer false.
+/// The one test for "this store open ran out of time" (#5016). Npgsql 10.0.3 carries a <see cref="TimeoutException"/> or a
+/// <see cref="SocketError.TimedOut"/> somewhere in the chain, and no outer type or message says so (a server reset reads the
+/// same). The chain is walked as <see cref="PostgresTransportFault"/> walks it. A <see cref="PostgresException"/>, an
+/// <see cref="OperationCanceledException"/> and every other failure answer false.
 /// </summary>
 internal static class PostgresOpenTimeout
 {
@@ -49,12 +48,10 @@ internal static class PostgresOpenTimeout
     internal static readonly TimeSpan ClockSlack = TimeSpan.FromMilliseconds(100);
 
     /// <summary>
-    /// True when a driver failure came only after the open had used its whole <c>Timeout</c>. The driver's own timer can tear
-    /// the socket down under a read, so the failure is an <see cref="NpgsqlException"/> over an aborted or interrupted socket
-    /// that no shape rule sees, but the clock does. A <see cref="PostgresException"/> in the chain, a cancelled caller or a
-    /// failure well before the timeout is never a timed-out open. A nested <see cref="OperationCanceledException"/> is not an
-    /// exclusion: the caller's cancellation is <paramref name="callerCancelled"/>, so a nested one is the driver's timer.
-    /// Used beside <see cref="IsTimedOutOpen"/>, not instead of it.
+    /// True when a driver failure came only after the open used its whole <c>Timeout</c>: the driver's timer can tear the socket
+    /// down, leaving an <see cref="NpgsqlException"/> no shape rule sees. Never for a <see cref="PostgresException"/>, a cancelled
+    /// caller (<paramref name="callerCancelled"/>) or an early failure. A nested <see cref="OperationCanceledException"/> does not
+    /// exclude it: that is the driver's timer. Used beside <see cref="IsTimedOutOpen"/>, not instead of it.
     /// </summary>
     internal static bool IsTimedOutByClock(Exception exception, TimeSpan elapsed, TimeSpan timeout, bool callerCancelled)
     {

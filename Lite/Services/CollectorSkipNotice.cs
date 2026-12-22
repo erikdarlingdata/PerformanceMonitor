@@ -14,12 +14,10 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The log line for a collector a target's gate turns off, written at INFO once per server and collector (#9938).
-/// <see cref="CollectorCatalog.AppliesTo(string, CollectorTargetInfo)"/> decides whether it runs. The line names every
-/// fact a gate reads, so a skip on an RDS instance reads as RDS.
-/// <para><see cref="ShouldLogAtInfo"/> is true for the first line of a server and collector, and when its text changes
-/// (a reconnect finds a different platform). The caller writes other repeats at DEBUG. State is in memory, so a restart
-/// logs each line once more. <see cref="Forget"/> and <see cref="ForgetExcept"/> drop a removed server's entries.</para>
+/// The INFO log line for a collector a target's gate turns off, once per server and collector (#9938). It names every
+/// fact a gate reads. <see cref="ShouldLogAtInfo"/> is true on the first line and when the text changes (a reconnect finds
+/// a different platform), other repeats go to DEBUG. State is in memory. <see cref="Forget"/> and
+/// <see cref="ForgetExcept"/> drop a removed server's entries.
 /// </summary>
 internal sealed class CollectorSkipNotice
 {

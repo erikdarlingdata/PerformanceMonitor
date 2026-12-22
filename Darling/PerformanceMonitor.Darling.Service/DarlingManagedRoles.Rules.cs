@@ -25,13 +25,11 @@ namespace PerformanceMonitor.Darling.Service;
 
 public static partial class DarlingManagedRoles
 {
-    /// <summary>
-    /// The journal rows only the store owner writes (#6003). <c>mcp</c> and <c>admin</c> hold INSERT on <c>config.investigation_journal</c>
-    /// (<see cref="JournalWriterColumns"/>), so this <c>BEFORE INSERT</c> trigger refuses a row from any other role that is an owner event
-    /// (<see cref="JournalOwnerEventList"/>), except the one <c>opened</c> row of a practice request (#5918), or carries a once key outside
-    /// <see cref="JournalWriterOnceKeyPrefixes"/>. A row dated ahead of the store's clock is clamped to it, or a future date would move every
-    /// long-poll cursor past real events. The owner is exempt. The same text is in <c>tools/provision-roles.sql</c>.
-    /// </summary>
+    /// <summary>The journal rows only the store owner writes (#6003). <c>mcp</c> and <c>admin</c> hold INSERT on
+    /// <c>config.investigation_journal</c>, so this <c>BEFORE INSERT</c> trigger refuses a non-owner's owner event
+    /// (except the one <c>opened</c> row of a practice request, #5918) or a once key outside
+    /// <see cref="JournalWriterOnceKeyPrefixes"/>. A future date is clamped to the store clock, or it would move long-poll
+    /// cursors past real events. The owner is exempt. The same text is in <c>tools/provision-roles.sql</c>.</summary>
     internal static string BuildJournalEventRulesSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.investigation_journal_owner_rows()
 RETURNS trigger
@@ -252,14 +250,11 @@ CREATE OR REPLACE TRIGGER trg_monitored_server_password_rules
    BEFORE INSERT OR UPDATE ON {config}.config_monitored_servers
    FOR EACH ROW EXECUTE FUNCTION {config}.monitored_server_password_rules();";
 
-    /// <summary>
-    /// A self-managed store gets its password rules from <c>tools/provision-roles.sql</c> alone, so a store upgraded without re-running the
-    /// script has none. This runs <see cref="BuildServerPasswordRulesSql"/> on every start and never fails the start: when the connection may
-    /// not create them, one warning names <c>provision-roles.sql</c>. Rules already in place are left alone with no table lock. The check and
-    /// command run under the provisioning advisory lock (#5560, <see cref="ProvisioningLockKey"/>), and the <c>edit_monitored_server</c>
-    /// overloads (#6170) and the journal's owner-row function (<see cref="BuildJournalEventRulesSql"/>, #6569) are replaced the same way.
-    /// Returns whether the rules are in place.
-    /// </summary>
+    /// <summary>Runs <see cref="BuildServerPasswordRulesSql"/> on every start, since a self-managed store otherwise gets
+    /// the rules only from <c>tools/provision-roles.sql</c>. Never fails the start: if it may not create them, one warning
+    /// names that script. Rules in place are left with no table lock. Runs under the provisioning advisory lock (#5560).
+    /// The <c>edit_monitored_server</c> overloads (#6170) and the journal function (#6569) are replaced the same way.
+    /// Returns whether the rules are in place.</summary>
     public static async Task<bool> EnsureServerPasswordRulesAsync(
         NpgsqlDataSource dataSource, ILogger logger, CancellationToken cancellationToken = default)
     {

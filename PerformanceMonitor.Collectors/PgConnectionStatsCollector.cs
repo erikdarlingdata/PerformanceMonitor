@@ -15,12 +15,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Who holds the server's connections, from <c>pg_stat_activity</c> (#12769): one row per state, database, user, application and client
-/// address, the largest <see cref="MaxGroups"/> of them, plus one "others" row per state for the rest.
-/// <para>Every capture also has one totals row (<c>is_total</c>), so a server with no groups still has a capture. The totals row is told
-/// apart by that column only, since a hidden login or a local socket also gives null keys.</para>
-/// <para>Every client connection counts, this service's own and the collecting session included, because each uses a slot.</para>
-/// <para>Without <c>pg_read_all_stats</c> another login's session reads state <c>(hidden)</c> and a null client.</para>
+/// Who holds the connections, from <c>pg_stat_activity</c> (#12769): a row per state, database, user, application and client
+/// address for the largest <see cref="MaxGroups"/>, plus an "others" row per state.
+/// <para>A totals row (<c>is_total</c>) keeps an empty capture present. Only that column tells it apart, since a hidden login or
+/// local socket also gives null keys. Every client connection counts, this service's own included, as each uses a slot.</para>
+/// <para>Without <c>pg_read_all_stats</c> another login's session reads <c>(hidden)</c> with a null client.</para>
 /// </summary>
 public sealed class PgConnectionStatsCollector : PostgresCollectorDefinitionBase<PgConnectionStatsCollector.Row>
 {

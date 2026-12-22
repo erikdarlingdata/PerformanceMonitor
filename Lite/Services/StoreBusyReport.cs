@@ -5,12 +5,9 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// What to tell the user, and what to write to the log, when a store write gave up waiting for the process-wide lock
-/// (#5650). Kept out of the WPF handlers so the wording can be tested.
-///
-/// <para>The text says only what the code knows: the database was busy and the action did not happen. It names a holder
-/// only when the lock registry recorded one (<see cref="StoreLockTimeoutException.Holders"/>), and calls it the startup
-/// repair only when that is the holder's name.</para>
+/// The user and log wording when a store write gave up waiting for the process-wide lock (#5650). The text says only
+/// that the database was busy and the action did not happen. It names a holder only when the lock registry recorded one
+/// (<see cref="StoreLockTimeoutException.Holders"/>), and calls it the startup repair only when that is its name.
 /// </summary>
 internal static class StoreBusyReport
 {

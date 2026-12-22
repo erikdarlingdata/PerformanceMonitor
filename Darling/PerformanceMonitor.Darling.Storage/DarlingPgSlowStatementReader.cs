@@ -15,11 +15,9 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The two analysis reads over <c>collect.pg_log_events</c> that <c>get_pg_log_events</c> sets beside its event page (#12049):
-/// slowest executions, per-statement roll-up and hourly trend, and the cancel and timeout lines counted by reason and database.
-/// <para>Same window rules as <see cref="DarlingPgLogEventReader"/>: windowed on <c>occurred_at</c>, bounded on
-/// <c>collection_time</c>, deduped on <c>raw_line_hash</c> because the <c>pg_read_file</c> route re-reads an overlapping tail.
-/// The keyed <c>statement_fingerprint</c> groups the roll-up and never leaves the store.</para>
+/// The two analysis reads over <c>collect.pg_log_events</c> beside <c>get_pg_log_events</c>' event page (#12049). Same window rules as
+/// <see cref="DarlingPgLogEventReader"/>: windowed on <c>occurred_at</c>, bounded on <c>collection_time</c>, deduped on
+/// <c>raw_line_hash</c> because <c>pg_read_file</c> re-reads an overlapping tail. <c>statement_fingerprint</c> never leaves the store.
 /// </summary>
 public static class DarlingPgSlowStatementReader
 {
@@ -58,12 +56,11 @@ public static class DarlingPgSlowStatementReader
         """;
 
     /// <summary>
-    /// The slowest executions (<c>kind</c> slowest), the per-statement roll-up (statement) and the hourly trend (trend) in one
-    /// statement, each list in its own <c>ord</c> order. $4 bounds the first two lists.
-    /// <para>The statement sample is the SLOWEST execution of its group, picked with DISTINCT ON and carrying the group's counts
-    /// as window aggregates, so no message array is built per group. A NULL database or user groups together.</para>
-    /// <para>The group key includes whether the line is a parse or bind (<c>prep</c>): an extended-protocol statement logs parse,
-    /// bind and execute lines under one fingerprint, so without it one execution counts up to three times.</para>
+    /// Slowest executions, per-statement roll-up and hourly trend in one statement, each in its own <c>ord</c> order. $4 bounds the first
+    /// two.
+    /// <para>The sample is the group's SLOWEST execution (DISTINCT ON with window counts, so no message array is built). NULL database or
+    /// user groups together. The group key includes <c>prep</c> (parse or bind): extended-protocol statements log parse, bind and execute
+    /// under one fingerprint, so without it one execution counts up to three times.</para>
     /// </summary>
     public const string SlowStatementsSql = SlowRowsCte + """
 

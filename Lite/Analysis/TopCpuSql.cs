@@ -13,12 +13,11 @@ namespace PerformanceMonitorLite.Analysis;
 internal static class TopCpuSql
 {
     /// <summary>
-    /// Pass 1: the five (database, query_hash) groups that spent the most CPU in the window, with no text and no window function.
-    /// <c>$1</c> server_id, <c>$2</c> and <c>$3</c> the window. The newest row of a group (#3648) is the largest struct of
-    /// (collection_time, creation_time, delta_worker_time). DuckDB compares a NULL field as the greatest, so the
-    /// <c>creation_time IS NOT NULL</c> field puts a NULL compile time last, as Darling's <c>creation_time DESC NULLS LAST</c>
-    /// does. The newest row's <c>max_dop</c> may be NULL and then stays NULL. The cross-plan maximum and when it was last seen
-    /// come from one struct over the rows that have a <c>max_dop</c>.
+    /// Pass 1: the top (database, query_hash) groups by CPU in the window, with no text and no window function. $1 server_id,
+    /// $2 and $3 the window. The newest row of a group (#3648) is the largest struct of (collection_time, creation_time,
+    /// delta_worker_time). DuckDB compares a NULL field as greatest, so <c>creation_time IS NOT NULL</c> puts a NULL compile time
+    /// last, as Darling's <c>creation_time DESC NULLS LAST</c> does. Its <c>max_dop</c> stays NULL if NULL. The cross-plan maximum
+    /// and when it was last seen come from one struct over rows with a <c>max_dop</c>.
     /// </summary>
     internal const string Figures = @"
 WITH top_queries AS

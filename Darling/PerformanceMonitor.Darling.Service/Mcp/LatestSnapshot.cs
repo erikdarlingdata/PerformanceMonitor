@@ -12,13 +12,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The rows of one latest-snapshot read with the instant that snapshot was captured (#3541). A latest read is
-/// <c>WHERE collection_time = (SELECT MAX(collection_time) ...)</c>, so every row shares one stamp and the stamp belongs
-/// to the snapshot. It is not on each row because that would widen positional records or default a <c>DateTime</c>
-/// on a row never stamped. The reader takes the stamp from the first row (the SELECT carries the column) because a
-/// separate <c>SELECT MAX(collection_time)</c> can disagree with the rows when a collection lands between the two.
-/// <see cref="CapturedAt"/> is null exactly when <see cref="Rows"/> is empty, so a tool tests <see cref="Count"/> or
-/// <see cref="IsEmpty"/> before reading it.
+/// The rows of one latest-snapshot read with its capture instant (#3541). The stamp is read from the first row, since a
+/// separate <c>SELECT MAX(collection_time)</c> can disagree if a collection lands between. It is not on each row, to avoid
+/// widening records or defaulting a <c>DateTime</c>. <see cref="CapturedAt"/> is null exactly when <see cref="Rows"/> is empty.
 /// </summary>
 internal sealed class LatestSnapshot<TRow>
 {

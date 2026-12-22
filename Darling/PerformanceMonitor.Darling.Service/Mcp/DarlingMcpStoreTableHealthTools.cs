@@ -149,12 +149,10 @@ public sealed class DarlingMcpStoreTableHealthTools
         GetStoreTableHealth(postgres, top, candidates_only, section, offset, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// The read with its response budget. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>. The web route passes null,
-    /// because the Store Health page asks for one section at a time and draws every row. <paramref name="indexSource"/> is the store the
-    /// index reads use (the tool's own when null), and <paramref name="coverageSource"/> the same for the partition index coverage read
-    /// (the index source when null). Tests use them to trip the deadline. <paramref name="cache"/> holds the reads (#8924), and null is the
-    /// process's cache (<see cref="DarlingStoreTableHealthCache.For"/>). top, offset, candidates_only and section cut the held rows, so
-    /// calls that differ only in those share one store read.
+    /// The read with its response budget: the MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>, the web route null
+    /// (it draws every row of one section). Tests use <paramref name="indexSource"/> (null: the tool's own store) and
+    /// <paramref name="coverageSource"/> (null: the index source) to trip the deadline. <paramref name="cache"/> holds the reads (#8924,
+    /// null: <see cref="DarlingStoreTableHealthCache.For"/>), and top, offset, candidates_only and section only cut the held rows.
     /// </summary>
     internal static async Task<string> GetStoreTableHealth(
         NpgsqlDataSource postgres, int top, bool candidates_only, string? section, int offset, int? responseByteBudget, CancellationToken cancellationToken,

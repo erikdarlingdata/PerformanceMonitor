@@ -16,13 +16,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Where the MCP <c>new_password_key</c> tool writes a new password key (#9644): the service-owned
-/// <c>pending-password-keys</c> folder inside the folder holding the active key file, with a service-made name
-/// (<c>new-password-key-&lt;fingerprint&gt;.key</c>). The caller names no path. The folder is created owner-only (Unix) or
-/// with a hardened ACL (Windows) at creation. An existing one is used only when it is a real folder owned by the service's
-/// account that nobody else can read or change, otherwise it is refused and left alone. A credentials folder on a network
-/// location is refused before anything is made. On Windows the folders from the volume root down are held open without
-/// following links until the key file is made, so the folder written into is the folder checked.
+/// Where the MCP <c>new_password_key</c> tool writes a new key (#9644): the service-owned <c>pending-password-keys</c> folder
+/// beside the active key file, with a service-made name. The caller names no path. The folder is created owner-only (Unix) or
+/// with a hardened ACL (Windows). An existing one is used only if a real folder owned by the service account that nobody else
+/// can read or change, else refused and left alone. A network location is refused before anything is made. On Windows the
+/// folders from the volume root are held open without following links until the key file is made.
 /// </summary>
 internal static class DarlingPendingPasswordKeys
 {

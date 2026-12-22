@@ -25,9 +25,8 @@ internal sealed record AgentMuteRulesSetting(bool Allowed);
 /// <summary>
 /// #7414: an agent token writes a mute or digest rule with no investigation claim. A digest may name one server or all and any metric.
 /// A mute names one server by id and a metric that is not one of the service's own alerts (<see cref="MuteScopeRefusal"/>), the claim
-/// path's own scope rule, so omitting <c>agent_action</c> never widens what a mute can silence (#8473). The rule must expire in the future
-/// and at most <see cref="MaxExpiryDays"/> days ahead, a <c>reason</c> is required, and the write and its agent change journal row commit
-/// in one transaction.
+/// path's scope rule, so omitting <c>agent_action</c> never widens what a mute can silence (#8473). The rule must expire in the future
+/// within <see cref="MaxExpiryDays"/> days, needs a <c>reason</c>, and commits with its agent change journal row in one transaction.
 /// <para>Only the investigations arm gets here (<see cref="Applies"/>). A call with an <c>agent_action</c> is the claim path
 /// (<see cref="DarlingMcpAgentActions"/>), and the repeat schedule and <c>starts_at</c> refusals are its own, on every verb here.</para>
 /// </summary>
@@ -323,11 +322,10 @@ SELECT EXISTS (
     }
 
     /// <summary>
-    /// Whether an agent made a rule with this match (server, metric, action) in the last <see cref="RepeatLookbackDays"/> days, or changed
-    /// a rule onto it. Read from the agent change journal so a deleted or expired rule still counts, by the after image of a create or
-    /// update row. Without it, delete then create again, or updating a rule onto another metric, gives the same match a fresh 7 days.
-    /// One server by id and by name is one match (<see cref="ServerIdentityAsync"/>). A different match (another metric, a server instead
-    /// of all servers, digest instead of mute) or an operator re-creating the rule is a different rule, still bounded, journaled and rate limited.
+    /// Whether an agent made or updated a rule onto this match (server, metric, action) within <see cref="RepeatLookbackDays"/> days.
+    /// Read from the agent change journal, so deleted or expired rules count, else delete-and-recreate or re-pointing a rule gives a
+    /// fresh 7 days. A server by id and by name is one match (<see cref="ServerIdentityAsync"/>). A different match or an operator
+    /// re-creating the rule is a different rule, still bounded, journaled and rate limited.
     /// </summary>
     private static async Task<bool> MadeRecentlyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, MuteRule rule, DateTime now, CancellationToken ct)
     {

@@ -76,13 +76,11 @@ internal static class DarlingMcpHeadroomPlanRisk
     internal sealed record PlanRiskSection(object Node, PlanRiskResult? Result);
 
     /// <summary>
-    /// The section for one projection over [<paramref name="windowEnd"/> - <paramref name="lookbackDays"/>, <paramref name="windowEnd"/>].
-    /// A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or runs past <paramref name="commandTimeoutSeconds"/>
-    /// answers <see cref="StateFailed"/>, and only the caller's cancellation propagates. <paramref name="knownEngineKind"/> is the engine kind
-    /// the limits read found, null reads it here. <paramref name="toolName"/> is the calling tool, named in a failure's warning.
-    /// <paramref name="cpuSampleHours"/> are the hours the projection's CPU read found holding a SQL Server CPU sample (#11048), so the ranking does
-    /// not read the raw CPU rows again. <paramref name="lineBesidePlans"/> reads the semaphores and grant cap beside the plan read (#11212), for a
-    /// caller that budgets three connections.
+    /// One projection's section over <paramref name="lookbackDays"/> ending <paramref name="windowEnd"/>. A PostgreSQL target answers
+    /// <see cref="StateNotCollected"/>, a throw or a run past <paramref name="commandTimeoutSeconds"/> answers
+    /// <see cref="StateFailed"/>, only caller cancellation propagates. Null <paramref name="knownEngineKind"/> reads it here.
+    /// <paramref name="toolName"/> names the caller in warnings. <paramref name="cpuSampleHours"/> (#11048) saves re-reading raw
+    /// CPU rows. <paramref name="lineBesidePlans"/> (#11212) reads semaphores and grant cap beside the plans (three connections).
     /// </summary>
     internal static async Task<PlanRiskSection> ReadSectionAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string toolName, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,

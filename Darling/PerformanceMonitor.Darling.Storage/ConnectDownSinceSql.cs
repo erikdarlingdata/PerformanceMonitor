@@ -9,12 +9,9 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #7590, #8464: the registry's <c>connect_down_since</c> as every reader takes it, healed in the statement that reads it. A collector
-/// row newer than the flag proves a later connect worked (a collector runs only over an open connection), so a flag older than the
-/// server's newest collector row reads as NULL. Any collector row proves the connect, a failed one included: a login that connects but
-/// lacks VIEW SERVER STATE writes a PERMISSIONS row every cycle. <c>MarkConnectFailedSql</c> and <c>get_collection_health</c> apply the same
-/// test, so every surface agrees on whether the service can connect. The newest SUCCESS run
-/// (<c>CollectionRunSql.SuccessfulCollectorRun</c>) answers a different question: a server can connect and still collect nothing.
+/// #7590, #8464: <c>connect_down_since</c> as every reader takes it. A newer collector row, failed ones included (a login lacking VIEW
+/// SERVER STATE writes PERMISSIONS rows), proves a later connect, so the flag reads NULL. <c>MarkConnectFailedSql</c> and
+/// <c>get_collection_health</c> apply the same test. The newest SUCCESS run answers a different question.
 /// </summary>
 public static class ConnectDownSinceSql
 {

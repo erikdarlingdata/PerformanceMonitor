@@ -279,14 +279,11 @@ public partial class ServerTab : UserControl
     /// <summary>What the Query Store panel says over a window that holds no rows.</summary>
     internal const string QueryStoreEmptyWindowText = "No Query Store data in the selected time window.";
 
-    /// <summary>
-    /// #8541: the step after the Query Store panel says its window is empty. It asks the store why and shows the answer on the
-    /// slicer. A readable secondary Lite does not collect Query Store from gets the <c>get_query_store_top</c> sentence. Otherwise
-    /// a server whose newest <c>query_store_health</c> capture is older than <see cref="QueryStoreSnapshotStaleness.Threshold"/>
-    /// gets the stale-capture sentence, with the schedule state (<paramref name="healthCollectorEnabled"/>) and cadence
-    /// (<paramref name="healthIntervalMinutes"/>). Reads run off the UI thread. The empty-window sentence stays when the store has
-    /// no reason or a read fails, and nothing shows when the slicer moved on meanwhile.
-    /// </summary>
+    /// <summary>Asks the store why the Query Store panel's window is empty and shows it on the slicer (#8541). A readable
+    /// secondary Lite does not collect from gets the <c>get_query_store_top</c> sentence. Otherwise a
+    /// <c>query_store_health</c> capture older than <see cref="QueryStoreSnapshotStaleness.Threshold"/> gets the stale
+    /// sentence. Reads run off the UI thread. The empty sentence stays if there is no reason or a read fails, and nothing
+    /// shows if the slicer moved on.</summary>
     internal static async System.Threading.Tasks.Task ShowQueryStoreEmptyReasonAsync(
         Controls.TimeRangeSlicerControl slicer, LocalDataService dataService, int serverId, string serverName, bool healthCollectorEnabled, int healthIntervalMinutes)
     {

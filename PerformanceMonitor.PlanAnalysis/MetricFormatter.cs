@@ -50,13 +50,9 @@ public static class MetricFormatter
         => executions.ToString("#,##0.#", provider ?? CultureInfo.CurrentCulture);
 
     /// <summary>
-    /// The same ladder the statements grid uses ("847ms", "3.5s", "20m 35s") for a duration that can be finer than a
-    /// millisecond.
+    /// The statements grid's duration ladder ("847ms", "3.5s", "20m 35s"), for a duration that can be finer than a millisecond.
     /// </summary>
-    /// <remarks>
-    /// Whole milliseconds would round an average CPU of 0.4ms to "0ms", reporting a query that ran as one that did not.
-    /// Query Store keeps microseconds, so fractions get two extra rungs below 1ms.
-    /// </remarks>
+    /// <remarks>Query Store keeps microseconds, and whole milliseconds would show a 0.4ms average as "0ms".</remarks>
     public static string FormatDuration(double ms, IFormatProvider? provider = null)
     {
         provider ??= CultureInfo.CurrentCulture;

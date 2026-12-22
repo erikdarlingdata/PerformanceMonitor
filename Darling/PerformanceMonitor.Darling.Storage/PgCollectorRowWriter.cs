@@ -181,14 +181,9 @@ public sealed class PgCollectorRowWriter : ICollectorRowWriter
         }
     }
 
-    /// <summary>
-    /// The binary COPY command for one collector's destination table, prefix columns first in the order the host writes them (id column
-    /// omitted for running_jobs' no-id prefix).
-    ///
-    /// <para>A payload column that diverts into a dimension table (#1767) is named by its digest column instead, in place. The diversion is
-    /// derived from the schema here, not passed in, so the command and the writer cannot be built from different plans and no overload can
-    /// reinstate inline payload writes.</para>
-    /// </summary>
+    /// <summary>The binary COPY command for a collector's table, prefix columns first in host write order (no id for
+    /// running_jobs). A dimension-diverted payload column (#1767) is named by its digest column, derived from the schema,
+    /// so command and writer share one plan and no overload can write payloads inline.</summary>
     public static string CopyCommandFor(ICollectorSchemaInfo schema)
     {
         if (schema is null)
@@ -268,13 +263,10 @@ public sealed class PgCollectorRowWriter : ICollectorRowWriter
         return this;
     }
 
-    /// <summary>
-    /// A payload the host already knows the store holds: when <paramref name="knownDigest"/> is set and <paramref name="content"/> is null,
-    /// the row's digest column gets that digest directly with no dim insert, and the digest joins the batch's touch set so the flush keeps the
-    /// dim row alive. Anything else is <see cref="Value(string?)"/>. <paramref name="knownDigest"/> is the 64-character hex of
-    /// <see cref="PayloadDimensions.Digest"/>. A malformed one throws rather than writing a digest that resolves to nothing, and so does a
-    /// known digest at a position with no diverted payload.
-    /// </summary>
+    /// <summary>A payload the store already holds: with <paramref name="knownDigest"/> set and <paramref name="content"/>
+    /// null, the digest is written with no dim insert and joins the batch's touch set so the dim row stays alive.
+    /// Otherwise <see cref="Value(string?)"/>. A malformed digest (64-hex of <see cref="PayloadDimensions.Digest"/>) throws,
+    /// as does one at a position with no diverted payload.</summary>
     public ICollectorRowWriter PayloadOrDigest(string? content, string? knownDigest)
     {
         if (knownDigest is null || content is not null)

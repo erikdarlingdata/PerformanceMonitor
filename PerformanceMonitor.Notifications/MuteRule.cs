@@ -233,14 +233,9 @@ public class MuteRule
         ? (IsExpired ? "Expired" : ExpiresAtUtc.Value.ToLocalTime().ToString("g"))
         : "Never";
 
-    /// <summary>
-    /// The match dimensions this rule constrains, one per entry. The single enumeration behind both <see cref="Summary"/> and
-    /// <see cref="MatchesEveryAlert"/>, naming the fields <see cref="MatchesAt"/> tests (the server dimension is the id when the rule
-    /// has one, else the name).
-    ///
-    /// <para>One list rather than two copies: a dimension added to <see cref="MatchesAt"/> but missed by a copied "is this rule
-    /// unconstrained" predicate would make a rule narrowed only by it read as matching every alert.</para>
-    /// </summary>
+    /// <summary>The match dimensions this rule constrains, one per entry, naming the fields <see cref="MatchesAt"/> tests.
+    /// <see cref="Summary"/> and <see cref="MatchesEveryAlert"/> share it: a dimension missed here would make a rule
+    /// narrowed only by it read as matching every alert.</summary>
     private List<string> MatchDescriptions()
     {
         var parts = new List<string>();
@@ -501,13 +496,11 @@ public class AlertMuteContext
     /// <summary>The longest query-text pattern a mute dialog pre-fills from an alert.</summary>
     public const int SeedQueryTextMax = 200;
 
-    /// <summary>The query-text pattern a mute dialog pre-fills for this alert, or null for none. A withheld
-    /// statement (<see cref="WithheldStatementMarker.Text"/>) seeds nothing (#4348). A stored alert's text may
-    /// predate the statement filter, so the whole text goes through <paramref name="judgeStatement"/> before
-    /// the cut to <see cref="SeedQueryTextMax"/> (#5320). This project cannot reference the judge's project,
-    /// so each dialog passes <c>SensitiveStatements.Text</c>.</summary>
-    /// <param name="judgeStatement">The shared statement judge: returns the text unchanged when clean and
-    /// the withheld marker (or null) when named. Required, there is no unjudged overload.</param>
+    /// <summary>The query-text pattern a mute dialog pre-fills, or null. A withheld statement seeds nothing (#4348).
+    /// Stored text may predate the statement filter, so the whole text goes through <paramref name="judgeStatement"/>
+    /// before the cut to <see cref="SeedQueryTextMax"/> (#5320). Dialogs pass <c>SensitiveStatements.Text</c>.</summary>
+    /// <param name="judgeStatement">The shared statement judge: returns clean text unchanged, else the withheld marker
+    /// or null. Required, there is no unjudged overload.</param>
     public string? SeedQueryTextPattern(Func<string?, string?> judgeStatement)
     {
         ArgumentNullException.ThrowIfNull(judgeStatement);
@@ -532,13 +525,10 @@ public class AlertMuteContext
         return judged.Substring(0, cut);
     }
 
-    /// <summary>
-    /// Extracts context fields (Database, Query, Wait Type, Job Name) from the structured detail_text:
-    /// label/value pairs indented two spaces, e.g. "  Database: MyDB". Query values may span lines and
-    /// use variant labels (Blocked Query, Blocking Query, Victim SQL).
-    /// </summary>
-    /// <param name="metricName">The alert's metric name, when known. A custom alert rule
-    /// (<c>"Custom:&lt;id&gt;"</c>) has no such dimensions, so its detail_text is not parsed (#3309).</param>
+    /// <summary>Extracts Database, Query, Wait Type and Job Name from the two-space-indented label/value pairs of
+    /// detail_text. Query values may span lines and use variant labels (Blocked Query, Blocking Query, Victim SQL).</summary>
+    /// <param name="metricName">The alert's metric name, when known. A custom alert rule (<c>"Custom:&lt;id&gt;"</c>)
+    /// has no such dimensions, so its detail_text is not parsed (#3309).</param>
     public void PopulateFromDetailText(string? detailText, string? metricName = null)
     {
         if (string.IsNullOrEmpty(detailText)) return;

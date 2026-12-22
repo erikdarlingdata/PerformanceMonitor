@@ -265,14 +265,11 @@ public sealed partial class DarlingMcpDataTools
 
     /* ─────────────────────────── list_servers helpers ─────────────────────────── */
 
-    /// <summary>
-    /// The freshness-derived status: Fresh is Online, Stale is Warning, long-dead is Offline, never-collected is AwaitingFirstCollection
-    /// (a bootstrap state, not an outage). Both instants are UTC.
-    /// <para>The ladder is shared with every other status surface (#2473), but <see cref="ServerCollectionStatusRules.McpToken"/> keeps the
-    /// one-word never-collected spelling clients already key on.</para>
-    /// <para>#3967: the collection log's retention bounds the read, so a server with no history inside it comes back null and its registration
-    /// tells Offline from AwaitingFirstCollection.</para>
-    /// </summary>
+    /// <summary>The freshness status: Fresh is Online, Stale is Warning, long-dead is Offline, never-collected is
+    /// AwaitingFirstCollection (bootstrap, not an outage). Instants are UTC. The ladder is shared with other status
+    /// surfaces (#2473), but <see cref="ServerCollectionStatusRules.McpToken"/> keeps the one-word spelling clients key on.
+    /// The read is bounded by collection log retention, so a server with no history comes back null and its registration
+    /// tells Offline from AwaitingFirstCollection (#3967).</summary>
     internal static string FreshnessStatus(
         DateTime? lastCollectionUtc, DateTime? registeredAtUtc, DateTime nowUtc, DateTime? connectDownSinceUtc = null, bool attempted = false) =>
         ServerCollectionStatusRules

@@ -16,12 +16,10 @@ using System.Text.Json.Serialization;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #5307: names the keys under <c>web</c>, <c>web.network</c>, <c>mcp.network</c> (with their <c>tls</c> and <c>web.network.oidc</c>),
-/// each <c>mcp.tokens</c> entry (#7023) and each <c>servers</c> entry (#8239) that no config class declares. A mistyped key
-/// such as <c>ssl</c> for <c>tls</c> is otherwise dropped at load.
-/// <para>Known keys come from the config classes' <c>[JsonPropertyName]</c> attributes. A key starting with <c>// </c> is a
-/// sample-file comment and is never reported. The result is key paths only, never values, on an internal <c>[JsonIgnore]</c>
-/// property, so neither the log nor a diagnostics bundle can carry what a mistyped key held.</para>
+/// #5307: names keys under <c>web</c>, <c>web.network</c>, <c>mcp.network</c> (with their <c>tls</c> and <c>web.network.oidc</c>),
+/// <c>mcp.tokens</c> entries (#7023) and <c>servers</c> entries (#8239) that no config class declares, such as <c>ssl</c> for
+/// <c>tls</c>. Known keys come from <c>[JsonPropertyName]</c>. A key starting with <c>// </c> is a sample comment.
+/// The result is paths only, never values, on an internal <c>[JsonIgnore]</c> property, so no log or diagnostics bundle carries them.
 /// </summary>
 internal static class DarlingUnknownKeys
 {

@@ -22,12 +22,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for ESTIMATED index bloat and column distribution statistics, from the <c>pg_index_bloat</c> and <c>pg_column_stats</c> collectors (#2629).
-/// <para><c>get_pg_index_bloat</c> and <c>get_pg_table_bloat</c> both estimate from catalog statistics (#3234) and suppress the figure when the statistics
-/// cannot support one. A row with <c>skipped_reason</c> has NO answer, not a healthy one. Remediable reasons (never analyzed, invisible widths) differ from
-/// structural ones (a PARTIAL or DEDUPLICATED index), which <c>exact_measurement_command</c> covers with <c>pgstatindex</c>.</para>
-/// <para>Row counts differ from <c>get_pg_index_usage</c> by design (#3158): <c>pg_index_bloat</c> is the complete btree census, while
-/// <c>pg_index_usage_stats</c> reports only indexes of at least 64 kB (plus any invalid index). Neither is missing objects.</para>
+/// The MCP surface for ESTIMATED index bloat and column statistics, from <c>pg_index_bloat</c> and <c>pg_column_stats</c> (#2629).
+/// <para><c>get_pg_index_bloat</c> and <c>get_pg_table_bloat</c> estimate from catalog statistics (#3234) and suppress the figure
+/// the statistics cannot support: a row with <c>skipped_reason</c> has NO answer, not a healthy one. Reasons can be remediable
+/// (never analyzed, invisible widths) or structural (PARTIAL or DEDUPLICATED index), which <c>exact_measurement_command</c> covers
+/// with <c>pgstatindex</c>.</para>
+/// <para>Row counts differ from <c>get_pg_index_usage</c> by design (#3158): it reports only indexes of at least 64 kB plus
+/// invalid ones, <c>pg_index_bloat</c> every btree. Neither is missing objects.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgIndexTools

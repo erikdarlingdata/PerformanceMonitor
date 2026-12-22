@@ -72,12 +72,11 @@ public static class FinOpsIoHourlyRoute
     }
 
     /// <summary>
-    /// True when every whole hour of <paramref name="route"/>'s rollup range that the raw rows of server <paramref name="serverId"/> hold has a bucket of that server in the rollup
-    /// (<see cref="TimescaleSupport.RollupServerHoleFreeAsync"/>, one range probe per hour). A measured ceiling says the rollup was refreshed up to an hour, not that every hour below it
-    /// was built, so a refresh outage inside raw retention leaves hours that raw still answers exactly. Only hours at or after the oldest raw row are probed: older hours have no raw fallback.
-    /// <para>#11213: the store-wide scan (<see cref="TimescaleSupport.RollupHoleFreeAsync"/>) read every server's index pages of each hour of a 168 hour window to rank one server,
-    /// so a cold first call on a busy store took several times the 5 second bar. The scan is bound to the one server (as #10563 did for top procedures), so another server's
-    /// missing bucket does not send this one to raw and a bucket lost for this server still does.</para>
+    /// True when every whole hour of <paramref name="route"/>'s rollup range that server <paramref name="serverId"/> has raw rows
+    /// for also has that server's bucket (<see cref="TimescaleSupport.RollupServerHoleFreeAsync"/>): a measured ceiling does not
+    /// prove every hour below it was built, so a refresh outage leaves hours only raw answers. Hours before the oldest raw row have
+    /// no fallback. One server only, because the store-wide <see cref="TimescaleSupport.RollupHoleFreeAsync"/> is too slow (#11213,
+    /// #10563).
     /// </summary>
     public static Task<bool> HasNoHoleAsync(NpgsqlDataSource dataSource, int serverId, Route route, CancellationToken cancellationToken)
     {

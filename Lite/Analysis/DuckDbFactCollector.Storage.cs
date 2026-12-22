@@ -14,14 +14,10 @@ namespace PerformanceMonitorLite.Analysis;
 
 public partial class DuckDbFactCollector
 {
-    /// <summary>
-    /// Collects total database data size from file_io_stats: the latest size_mb across files seen within
-    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896).
-    /// A file counts at its size in the newest of three snapshots of the lookback that holds it: the newest, the one
-    /// just before it, and the oldest (#9049). Same two accepted differences as Darling's: a file seen only strictly
-    /// between the oldest and the second-newest snapshot is not counted, and a dropped file last seen between them
-    /// counts at the oldest snapshot's size. The total has no scoring weight.
-    /// </summary>
+    /// <summary>Total database data size from file_io_stats within the collector's lookback of the window end (#3896).
+    /// A file counts at its size in the newest of three snapshots holding it: newest, the one before, and oldest (#9049).
+    /// As in Darling, a file seen only strictly between the oldest and second-newest is not counted, and a dropped file last
+    /// seen there counts at the oldest size. No scoring weight.</summary>
     private async Task CollectDatabaseSizeFactAsync(AnalysisContext context, List<Fact> facts)
     {
         try

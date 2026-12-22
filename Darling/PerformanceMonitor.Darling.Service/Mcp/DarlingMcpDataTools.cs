@@ -85,12 +85,12 @@ public sealed partial class DarlingMcpDataTools
 
 
     /// <summary>
-    /// #7010: an <c>empty</c> or <c>unavailable</c> answer with the window floor added under <c>hints</c>. Other statuses, answers whose
-    /// hints already say <c>window_truncated</c>, and every answer when the probe failed are left alone.
-    /// <para>#7442: an <c>empty</c> answer that counts the collector's successful runs (<paramref name="ran"/>, <paramref name="requestedStart"/>,
-    /// <paramref name="table"/>) must not say the store holds no collection, since a run that stored nothing leaves no row for the probe.
-    /// Coverage starts at the earliest run: within <see cref="DurationTrendRouting.TruncationSlack"/> of the start is covered, later is
-    /// truncated. The procedure tools pass none, because their probe counts logged runs toward coverage (#5449).</para>
+    /// An <c>empty</c> or <c>unavailable</c> answer with the window floor under <c>hints</c> (#7010). Other statuses, hints already
+    /// saying <c>window_truncated</c>, and a failed probe are left alone.
+    /// <para>An <c>empty</c> answer counting successful runs (<paramref name="ran"/>, <paramref name="requestedStart"/>,
+    /// <paramref name="table"/>) must not say the store holds no collection, since a run that stored nothing leaves no row (#7442).
+    /// Coverage starts at the earliest run: within <see cref="DurationTrendRouting.TruncationSlack"/> of the start is covered,
+    /// later is truncated. The procedure tools pass none: their probe counts logged runs (#5449).</para>
     /// </summary>
     private static string WithWindowHints(string statusJson, McpWindowNotice notice, CollectorRunFacts? ran = null, DateTime requestedStart = default, string table = "")
     {

@@ -83,12 +83,11 @@ internal static partial class DarlingDataReader
         io ? TimescaleSupport.ProcedureStatsIoHourlyView : coverage.IoServedHourlyFor(TimescaleSupport.ProcedureStatsHourlyView, startUtc);
 
     /// <summary>
-    /// The top-N groups by CPU, ranked over the population that passes every filter. <paramref name="minMaxDop"/> is the lifetime
-    /// <c>max_dop</c> floor a group must reach (#3541): 0 for none, 2 for <c>parallel_only</c>, else the caller's <c>min_dop</c>.
-    /// <para>A window aged past raw's floor routes to the hourly rollup (#4231) via
-    /// <see cref="RetentionTierRouter.Resolve(DateTime,DateTime,bool,bool,TierCoverage)"/> over <see cref="RollupCoverage.For"/>'s
-    /// pair, Daily clamped to Hourly. <paramref name="minMaxDop"/> and <paramref name="rollUpByHostObject"/> need raw-only columns, so a
-    /// read that sets either is forced to raw and reports <see cref="TopQueriesReadResult.RawForced"/>.</para>
+    /// The top-N groups by CPU over the rows that pass every filter. <paramref name="minMaxDop"/> is the lifetime <c>max_dop</c> floor
+    /// (#3541).
+    /// <para>A window past raw's floor routes to the hourly rollup (#4231), Daily clamped to Hourly. <paramref name="minMaxDop"/> and
+    /// <paramref name="rollUpByHostObject"/> need raw-only columns, so they force raw
+    /// (<see cref="TopQueriesReadResult.RawForced"/>).</para>
     /// </summary>
     public static Task<List<TopQueryRow>> GetTopQueriesByCpuAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, string? databaseName,

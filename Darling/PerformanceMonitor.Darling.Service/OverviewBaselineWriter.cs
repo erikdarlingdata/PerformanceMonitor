@@ -20,13 +20,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #10435: the writer of <see cref="OverviewBaselineEntries.Table"/>, a tenant of the hourly store-maintenance tick. From the first tick at or
-/// after <see cref="WriteMargin"/> past the UTC midnight, each tick writes the entries still missing for today's key day: the I/O lane for every
-/// server with file I/O rows in the last day, then the CPU lane, one serial pass that skips entries already written. A compute that failed or timed
-/// out is not written, so the next tick computes it again.
-/// <para>A tick stops starting entries once <see cref="TickBudget"/> has passed, so it is held for the budget plus the compute under way
-/// (limited by <see cref="PgBaselineProvider.SharedComputeTimeout"/>). The pass holds one store connection, and a failed entry that leaves it closed is
-/// followed by a reopen (the #10431 pattern).</para>
+/// The writer of <see cref="OverviewBaselineEntries.Table"/>, run on the hourly store-maintenance tick (#10435). From the first
+/// tick at or after <see cref="WriteMargin"/> past UTC midnight, each tick writes the day's missing entries: the I/O lane (servers
+/// with file I/O rows in the last day), then the CPU lane, serially, skipping written ones. A failed or timed-out compute is not
+/// written and is retried next tick.
+/// <para>No entry starts once <see cref="TickBudget"/> has passed, so a tick runs that long plus the compute under way
+/// (<see cref="PgBaselineProvider.SharedComputeTimeout"/>). One store connection is held, and reopened if a failed entry leaves
+/// it closed (#10431).</para>
 /// </summary>
 internal static class OverviewBaselineWriter
 {

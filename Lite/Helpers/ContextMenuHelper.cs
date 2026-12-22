@@ -193,12 +193,11 @@ public static class ContextMenuHelper
     }
 
     /// <summary>
-    /// Sets up a context menu for a ScottPlot chart: Copy Image, Save Image As, Open in New Window, Revert, Export Data to CSV.
-    /// <paramref name="revertAction"/> lets a windowed caller (ServerTab) re-pin the X axis to its settable time window on Revert or double-click
-    /// instead of AutoScale(), which re-introduces ScottPlot's side dead-space. Windowless callers omit it.
-    /// <paramref name="displayZone"/> is the zone the chart's axis labels use (#4766). The CSV export writes each time in it and names it in the header
-    /// (<see cref="ChartCsvLine"/>, <see cref="ChartCsvHeader"/>). It is a function so the export reads the zone as it is at click time.
-    /// Required: every chart plots the naive-UTC instant as X, so none can export it unconverted.
+    /// Sets up a context menu for a ScottPlot chart: copy, save, open in a window, revert, export CSV.
+    /// <paramref name="revertAction"/> lets a windowed caller (ServerTab) re-pin the X axis to its time window instead of
+    /// AutoScale(), which re-introduces ScottPlot's side dead-space.
+    /// <paramref name="displayZone"/> is the zone of the axis labels, which the CSV export writes times in and names in the header
+    /// (#4766). It is a function so it is read at click time, and required because every chart plots naive UTC as X.
     /// </summary>
     public static ContextMenu SetupChartContextMenu(WpfPlot chart, string chartName, Func<TimeZoneInfo> displayZone, string? dataSource = null, Action<WpfPlot>? revertAction = null)
     {

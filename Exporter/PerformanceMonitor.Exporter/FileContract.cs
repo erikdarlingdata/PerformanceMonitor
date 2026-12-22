@@ -2,11 +2,9 @@ namespace PerformanceMonitor.Exporter;
 
 /// <summary>
 /// The version of the file contract (Parquet layout, file names, manifest shape) a consumer reads.
-/// <see cref="ManifestWriter"/> writes it as the first key (<c>contract_version</c>) of every manifest. A manifest with
-/// none counts as version 1.
-/// Does NOT bump it: adding a column, table or manifest field.
-/// Bumps it: removing, renaming or retyping a column, changing a column's units or meaning, the key layout or file
-/// names, or what an existing manifest field means.
+/// <see cref="ManifestWriter"/> writes it first (<c>contract_version</c>). A manifest without it counts as version 1.
+/// Adding a column, table or manifest field does NOT bump it. Removing, renaming or retyping a column, changing a column's
+/// units or meaning, the key layout, file names or an existing manifest field's meaning does.
 /// </summary>
 public static class FileContract
 {

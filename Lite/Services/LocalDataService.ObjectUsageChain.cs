@@ -18,21 +18,18 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The persisted read behind Lite's <c>get_object_usage</c> (#9596, twinning Darling's <c>DarlingObjectUsageReader</c> of #9349).
-/// The window is replayed over the chain's per-snapshot facts (<see cref="ObjectUsageWindowReplay"/>, shared with Darling) and the
-/// stored deltas are summed. When the chain cannot prove the full fold's answer (no chain, a chain behind the newest snapshot,
-/// an older step version, a step the window decides differently, a stored row missing) <see cref="GetObjectUsageWindowAsync"/>
-/// takes the full fold.
+/// Lite's persisted read behind <c>get_object_usage</c> (#9596), twin of Darling's <c>DarlingObjectUsageReader</c> (#9349).
+/// It replays the window over the chain's facts (<see cref="ObjectUsageWindowReplay"/>, shared with Darling). When the chain
+/// cannot prove the full fold's answer, <see cref="GetObjectUsageWindowAsync"/> takes the full fold.
 /// </summary>
 public partial class LocalDataService
 {
     /// <summary>
-    /// The window's baseline (<see cref="ObjectUsageWindowRead.BaselineCte"/> itself, else the first snapshot at or after the start),
-    /// the newest raw snapshot of one database, and how many distinct snapshots lie between them, both ends included. The newest
-    /// snapshot is read only from the baseline's earliest possible time onward, so archive files before the window stay closed.
-    /// The count is what the chain's facts must equal (#9596): a snapshot landing at or before the chain's newest time (a late
-    /// write, a clock stepped back) is a hole the facts' links do not show.
-    /// $1 server_id, $2 database_name, $3 the window start.
+    /// The window's baseline (<see cref="ObjectUsageWindowRead.BaselineCte"/>, else the first snapshot at or after the start),
+    /// the newest raw snapshot of one database and the distinct snapshot count between them, inclusive. The newest is read only
+    /// from the baseline's earliest possible time, so archive files before the window stay closed. The chain's fact count must
+    /// equal it: a late write or a clock stepped back leaves a hole the links do not show (#9596).
+    /// $1 server_id, $2 database_name, $3 window start.
     /// </summary>
     internal static readonly string ObjectUsageBoundsSql = ObjectUsageWindowRead.BaselineCte + $"""
     ,

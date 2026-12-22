@@ -22,12 +22,11 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The <c>heartbeat</c> block of darling.json (#5450): an outbound GET to a dead-man's-switch URL so a check outside the box
-/// notices when the service stops or no longer collects. Off by default.
-/// <para>File-only, like <see cref="PeersConfig"/>. No read surface returns it, because <see cref="Url"/> usually carries the check's token.
-/// It takes the same <c>env:</c>/<c>file:</c> reference as other secrets (<see cref="DarlingSecretSource"/>, #1804).
-/// Validation checks only the shape of a reference. The loop resolves it every tick, so a rotated token file is picked up.
-/// The URL is never logged: logs name scheme and host only.</para>
+/// darling.json's <c>heartbeat</c> block (#5450): an outbound GET to a dead-man's-switch URL so an outside check notices
+/// when the service stops or stops collecting. Off by default.
+/// <para>File-only, like <see cref="PeersConfig"/>: no read surface returns it, since <see cref="Url"/> usually carries a token.
+/// It takes <c>env:</c>/<c>file:</c> references (<see cref="DarlingSecretSource"/>, #1804). Validation checks only their shape,
+/// and the loop resolves them every tick so a rotated token is picked up. Logs name the URL's scheme and host only.</para>
 /// </summary>
 public sealed class HeartbeatConfig
 {
@@ -342,11 +341,12 @@ internal sealed class HeartbeatFailureGate
 }
 
 /// <summary>
-/// The outbound heartbeat loop (#5450). Each interval it reads the newest <c>collection_log</c> time across enabled servers
-/// (#5454) and GETs the URL only when the service is provably collecting: no enabled servers, or the newest time inside
-/// <see cref="DarlingSelfAlertEvaluator.CollectionGapAtStartThreshold"/>. A stale or failed read skips the ping.
-/// <para>A ping never raises an alert and never blocks collection. It follows no redirect and counts only a 2xx as success.
-/// The URL is a secret: warnings name the scheme, host and a reason (status code, timeout or exception type), never a message.</para>
+/// The outbound heartbeat loop (#5450). Each interval it pings only when the service is provably collecting: no enabled
+/// servers, or the newest <c>collection_log</c> time across them inside
+/// <see cref="DarlingSelfAlertEvaluator.CollectionGapAtStartThreshold"/>
+/// (#5454). A stale or failed read skips the ping.
+/// <para>A ping never raises an alert or blocks collection, follows no redirect and counts only a 2xx.
+/// The URL is secret: warnings name scheme, host and a reason (status, timeout or exception type), never a message.</para>
 /// </summary>
 internal sealed class DarlingHeartbeat
 {

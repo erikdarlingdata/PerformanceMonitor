@@ -25,12 +25,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_server_trend</c> (#4843): the per-server instance trends the desktop viewer charts, behind one tool with a
-/// <c>metric</c> switch. Every metric reads the viewer's SQL (<see cref="ServerTrendSql"/>), windowed on both sides and
-/// bucketed by <see cref="TrendBuckets"/>.
-///
-/// <para>Points are stamped at the bucket's start. A field with no value is omitted rather than written as null,
-/// except a cpu_scheduler count, which the shared SQL averages as 0 when a collection did not report it.</para>
+/// <c>get_server_trend</c> (#4843): the desktop viewer's per-server instance trends behind one tool with a <c>metric</c> switch.
+/// Reads the viewer's SQL (<see cref="ServerTrendSql"/>), windowed both sides, bucketed by <see cref="TrendBuckets"/>.
+/// <para>Points are stamped at bucket start. A field with no value is omitted, not null, except a cpu_scheduler count, which the
+/// shared SQL averages as 0 when a collection did not report it.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpServerTrendTools
