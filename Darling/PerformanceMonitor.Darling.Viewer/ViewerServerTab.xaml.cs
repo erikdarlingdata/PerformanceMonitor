@@ -430,12 +430,10 @@ public partial class ViewerServerTab : UserControl
     }
 
     /// <summary>
-    /// Loads the active inner tab with an overlap guard. A trigger that arrives mid-load (a range pick, an inner-tab switch, a
-    /// filter change) sets <see cref="_refreshRequested"/>, so the running loop reloads once more and no tab is left stranded. The
-    /// auto-refresh tick is dropped instead while a load runs (<see cref="AutoRefreshTickAsync"/>, #8810).
-    /// <para>The load runs through <see cref="Dispatcher.Invoke{TResult}(Func{TResult})"/> so the code after each await resumes
-    /// on this thread even when the host drives the tab on its dispatcher thread with no synchronization context installed.
-    /// Without that, the load would resume on the thread pool and touch the time range picker from the wrong thread (#8506).</para>
+    /// Loads the active inner tab with an overlap guard: a trigger mid-load sets <see cref="_refreshRequested"/> so the loop
+    /// reloads. The auto-refresh tick is dropped instead (<see cref="AutoRefreshTickAsync"/>, #8810).
+    /// <para>Runs through <see cref="Dispatcher.Invoke{TResult}(Func{TResult})"/> so awaits resume on this thread even without a
+    /// synchronization context, or the load would touch the time range picker from the wrong thread (#8506).</para>
     /// </summary>
     public Task RefreshActiveInnerTabAsync() => Dispatcher.Invoke(RefreshActiveInnerTabUnderDispatcherContextAsync);
 

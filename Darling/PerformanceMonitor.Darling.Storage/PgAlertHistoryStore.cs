@@ -154,12 +154,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
     }
 
     /// <summary>
-    /// Writes one custom-alert teardown resolution row (#3334) through the <c>SECURITY DEFINER</c> <c>config.record_custom_alert_resolution</c>
-    /// function. A caller-initiated rule delete runs on the least-privilege viewer/mcp pool, which may not INSERT the history table. The
-    /// function (owned by the store owner, EXECUTE-granted to viewer/mcp) confines the write to a no-channel resolution row (<c>alert_sent</c>
-    /// false, <c>notification_type</c> 'none'), so this passes only the four values that vary. Not failure-isolated: the sole caller
-    /// (<c>CustomAlertEvaluator.WriteTeardownResolutionAsync</c>) already wraps it best-effort, and swallowing here would hide a missing
-    /// grant or function.
+    /// Writes a custom-alert teardown resolution row (#3334) via the <c>SECURITY DEFINER</c>
+    /// <c>config.record_custom_alert_resolution</c>: the viewer/mcp pool may not INSERT history. The owner-held function
+    /// (EXECUTE to viewer/mcp) only writes a no-channel resolution row. Not failure-isolated: the caller
+    /// (<c>CustomAlertEvaluator.WriteTeardownResolutionAsync</c>) wraps it, and swallowing would hide a missing grant or function.
     /// </summary>
     internal async Task RecordCustomAlertResolutionAsync(
         int serverId, string serverName, string metricName, string detailText, System.Threading.CancellationToken cancellationToken = default)
