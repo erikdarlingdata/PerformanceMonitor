@@ -37,11 +37,9 @@ public sealed record RdsInstanceEvent(
     string Message);
 
 /// <summary>
-/// Reads the control-plane events of one instance or cluster with <c>DescribeEvents</c> (#12056): failover, restart,
-/// parameter changes, maintenance and low storage, the changes a database connection cannot see.
-/// A refused call raises <see cref="RdsControlPlaneUnavailableException"/> with its authorization flag set and the
-/// action named (<c>rds:DescribeEvents</c> may not be granted), which the worker records as a precondition.
-/// The client comes from <see cref="AwsRoleClients.Rds"/>, like the log and Performance Insights readers.
+/// Reads an instance's or cluster's control-plane events with <c>DescribeEvents</c> (#12056), the changes a database
+/// connection cannot see. A refused call raises <see cref="RdsControlPlaneUnavailableException"/> with the authorization flag and
+/// action set (<c>rds:DescribeEvents</c> may not be granted), which the worker records as a precondition.
 /// </summary>
 public static class RdsEventsReader
 {
@@ -95,11 +93,10 @@ public static class RdsEventsReader
     /// <param name="sourceId">The instance or cluster identifier.</param>
     /// <param name="sinceUtc">The newest event time already stored, or null for the first read.</param>
     /// <param name="nowUtc">The window's end.</param>
-    /// <param name="memberInstanceIds">
-    /// The instances of an Aurora cluster (#12056). A cluster read asks only for cluster events, while AWS reports a
-    /// restart, low storage or patch against the instance, so each member is asked by its own id.
-    /// </param>
-    /// <returns>Every event from <see cref="StartFor"/> to <paramref name="nowUtc"/>, oldest first. The caller skips what is already stored.</returns>
+    /// <param name="memberInstanceIds">Aurora cluster instances (#12056): AWS reports restart, low storage and patch events against
+    /// the instance, so each member is asked by its own id.</param>
+    /// <returns>Every event from <see cref="StartFor"/> to <paramref name="nowUtc"/>, oldest first. The caller skips what is
+    /// stored.</returns>
     public static async Task<IReadOnlyList<RdsInstanceEvent>> ReadAsync(
         IAmazonRDS rds, bool isCluster, string sourceId, DateTime? sinceUtc, DateTime nowUtc, CancellationToken cancellationToken,
         IReadOnlyList<string>? memberInstanceIds = null)

@@ -27,15 +27,11 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The fleet sweep MCP tool (#3466): <c>get_sweep_reports</c>. It serves the same <see cref="FleetSweepPresentation"/> builders and
-/// <see cref="FleetSweepStore"/> reads as the web feed's <c>/api/sweeps</c> routes, so an agent and a browser cannot disagree.
-///
-/// <para>The timeline half validates its window through <see cref="McpHelpers.ValidateWindow"/> and REFUSES an out-of-range span rather than
-/// clamping it. The watch-state filter goes through <see cref="DarlingFleetSweepEndpoints.ValidateWatchState"/>, the web feed's validator.</para>
-///
-/// <para><c>sweep_id</c> is TEXT (#2548's rule, #3487): sweep ids are tick-scale integers past 2^53, where a JSON number loses low-order digits
-/// in a double-based client and the store would answer "no such sweep". The tool rejects an id it cannot parse exactly, and the shared builders
-/// emit every sweep id as a string.</para>
+/// <c>get_sweep_reports</c> (#3466): the same <see cref="FleetSweepPresentation"/> builders and <see cref="FleetSweepStore"/> reads as
+/// the web <c>/api/sweeps</c>, so an agent and a browser cannot disagree. The timeline window goes through
+/// <see cref="McpHelpers.ValidateWindow"/> (out of range is refused, not clamped) and the watch state through
+/// <see cref="DarlingFleetSweepEndpoints.ValidateWatchState"/>.
+/// <para><c>sweep_id</c> is TEXT (#2548, #3487): ids exceed 2^53, where a JSON number loses digits. Builders emit it as a string.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpFleetSweepTools

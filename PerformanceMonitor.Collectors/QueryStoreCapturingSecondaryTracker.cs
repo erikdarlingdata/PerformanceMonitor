@@ -13,13 +13,10 @@ using System.Linq;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-server tracker of which databases have a capturing secondary (#6279), learned from rows the collector already
-/// reads: a database has one when a row it read in the last 24 hours belongs to a replica group other than the
-/// primary's (<see cref="QueryStoreCollector.Row.ReplicaRole"/> is set and not the primary's name). No statement of
-/// its own runs against the monitored server, because <c>sys.query_store_replicas</c> is a static roster whether or
-/// not a secondary captures. The flag lapses after <see cref="Lapse"/> without such a row. After a restart nothing is
-/// known until the host seeds it (<see cref="Seed"/>) or the first read sees such a row. One instance per server, safe
-/// for one runner at a time.
+/// Per-server tracker of which databases have a capturing secondary (#6279), from rows the collector already reads: a
+/// non-primary <see cref="QueryStoreCollector.Row.ReplicaRole"/> within <see cref="Lapse"/>. No statement of its own, because
+/// <c>sys.query_store_replicas</c> is a static roster whether or not a secondary captures. After a restart nothing is known
+/// until <see cref="Seed"/> or the first read. One instance per server, one runner at a time.
 /// </summary>
 public sealed class QueryStoreCapturingSecondaryTracker
 {

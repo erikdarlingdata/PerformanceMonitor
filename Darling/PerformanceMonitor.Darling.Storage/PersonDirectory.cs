@@ -103,10 +103,9 @@ public sealed record PersonRow(long PersonId, string DisplayName, bool Enabled, 
     IReadOnlyList<PersonIdentityRow> Identities, IReadOnlyList<PersonGrantRow> Grants);
 
 /// <summary>
-/// The one writer of <c>config.person</c>, <c>config.person_identity</c> and <c>config.person_grant</c> (#7107). Every surface calls it
-/// with the store owner's data source, because no other role holds a write on the three tables. No MCP tool, chat message or agent token
-/// reaches it. Each write checks its input, changes the row and journals its event (<see cref="PersonEvents"/>) in one transaction, with the
-/// administrator as the actor (<c>person:&lt;login&gt;</c>) and the surface in the detail. A refusal changes nothing and never throws.
+/// The one writer of <c>config.person</c>, <c>person_identity</c> and <c>person_grant</c> (#7107), always with the store owner's data
+/// source (no other role can write them), so no MCP tool, chat message or agent token reaches it. Each write checks input, changes
+/// the row and journals (<see cref="PersonEvents"/>) in one transaction. A refusal changes nothing and never throws.
 /// <para>Only an <c>approve</c> grant is read (#7109): it decides who can approve an agent-proposed action.</para>
 /// </summary>
 public static class PersonDirectory
@@ -218,13 +217,11 @@ SELECT EXISTS (SELECT 1 FROM config.person_identity WHERE person_id = $1)
     OR EXISTS (SELECT 1 FROM config.person_grant WHERE person_id = $1)";
 
     /// <summary>
-    /// Deletes a person with nothing attached (#8777). A person with history (a row in <c>config.investigation_request_askers</c> or
-    /// <c>config.investigation_person_messages</c>) is refused with <see cref="PersonHasHistoryCode"/>, because the first table's foreign key
-    /// cascades and the second's sets null. History is checked first, since removing sign-ins and grants does not make such a person
-    /// deletable. A person with a sign-in or grant is refused with <see cref="PersonInUseCode"/>.
-    /// <para>The row lock comes before the checks. An insert that references the person takes a key-share lock the row lock conflicts with,
-    /// so a concurrent sign-in, grant, asker or message row either commits first and the checks read it, or waits and then fails on its
-    /// foreign key.</para>
+    /// Deletes a person with nothing attached (#8777). History (<c>investigation_request_askers</c>, <c>investigation_person_messages</c>)
+    /// refuses with <see cref="PersonHasHistoryCode"/> (one foreign key cascades, the other sets null), and is checked first because
+    /// removing sign-ins does not make such a person deletable. Sign-ins or grants refuse with <see cref="PersonInUseCode"/>.
+    /// <para>The row lock comes before the checks: a referencing insert's key-share lock conflicts with it, so it commits first
+    /// and is read, or waits and fails on its foreign key.</para>
     /// </summary>
     public static Task<PersonWriteResult> DeletePersonAsync(NpgsqlDataSource owner, long personId, string actor, string surface,
         CancellationToken cancellationToken = default) =>

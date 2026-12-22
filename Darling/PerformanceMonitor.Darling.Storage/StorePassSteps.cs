@@ -17,15 +17,10 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #9411: the record of what the service's background passes did, one row per step: the pass, the step, when it started and
-/// finished, whether it worked, and the counts the step's own log line carries.
-///
-/// <para>The columns are generic on purpose. <c>built</c> is what the step made (rows, hours, days or snapshots),
-/// <c>removed</c> what it deleted, and <c>detail</c> a short text for what a count cannot say (why a step failed, how many a
-/// cut-short step left).</para>
-///
-/// <para>Retention is one bounded DELETE of rows older than <see cref="RetentionDays"/>, run by the recorder at most once an
-/// hour, like <c>collect.store_metrics</c>. The table is plain, so the catalog purge never reaches it.</para>
+/// #9411: one row per step of the service's background passes: pass, step, start, finish, success and the step's log counts.
+/// <para><c>built</c> is what the step made, <c>removed</c> what it deleted, <c>detail</c> what a count cannot say.</para>
+/// <para>The recorder deletes rows older than <see cref="RetentionDays"/>, at most hourly. The table is plain, so the catalog
+/// purge never reaches it.</para>
 /// </summary>
 public static class StorePassSteps
 {
