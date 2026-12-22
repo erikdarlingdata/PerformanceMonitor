@@ -105,11 +105,11 @@ public sealed class FinOpsRecommendationsCharacterizationTests
                 "Enterprise Edition may not be required", Modern2019Detail + AgCaveat, forty);
 
             var preStandalone = ViewerDataService.BuildEditionAuditRecommendations(Enterprise, 13, 16, none, monthly, "Standalone", false);
-            AssertRow(Assert.Single(preStandalone), "Licensing", "High", "High",
-                "Enterprise Edition with no Enterprise-only features detected", PreTdeDetail, forty);
+            AssertRow(Assert.Single(preStandalone), "Licensing", "High", "Medium",
+                "Enterprise Edition: no database uses TDE (only TDE was checked)", PreTdeDetail, forty);
 
             var prePrimary = ViewerDataService.BuildEditionAuditRecommendations(Enterprise, 13, 16, none, monthly, "Primary", true);
-            AssertRow(Assert.Single(prePrimary), "Licensing", "High", "Medium",
+            AssertRow(Assert.Single(prePrimary), "Licensing", "High", "Low",
                 "Enterprise Edition: review Availability Group requirements before downgrading", PreTdeDetail + AgCaveat, forty);
 
             var preTde = ViewerDataService.BuildEditionAuditRecommendations(Enterprise, 13, 16, new[] { "app_tde_a", "app_tde_b" }, monthly, "Standalone", false);

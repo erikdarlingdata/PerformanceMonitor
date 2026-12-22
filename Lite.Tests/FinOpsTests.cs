@@ -98,8 +98,10 @@ public class FinOpsTests : IClassFixture<SharedDuckDbFixture>
         var cpu = Assert.Single(recs, r => r.Finding.StartsWith("CPU over-provisioned", StringComparison.Ordinal)
                                          || r.Finding.StartsWith("CPU: reduce", StringComparison.Ordinal));
         Assert.StartsWith("CPU: reduce from 32 to 8 logical CPUs", cpu.Finding, StringComparison.Ordinal);
-        // The memory row beside it is not a CPU row and stays.
-        Assert.Contains(recs, r => r.Finding.StartsWith("Memory: reduce from 256GB", StringComparison.Ordinal));
+        // One memory row too: both rules keep 80 GB of a 40 GB P95, so the compute row stays.
+        var memory = Assert.Single(recs, r => r.Finding.StartsWith("Memory", StringComparison.Ordinal));
+        Assert.StartsWith("Memory over-provisioned", memory.Finding, StringComparison.Ordinal);
+        Assert.Contains("Consider reducing to ~80GB", memory.Detail, StringComparison.Ordinal);
     }
 
     [Fact]

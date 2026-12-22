@@ -396,7 +396,7 @@ VALUES ($1, $2, $3, $4, $5,
         var idA = FinOpsRecommendationsGoldenLiveTests.ServerIdA;
 
         var withCpu = await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, idA, 1000m, TimeoutSeconds, cancellationToken: ct);
-        Assert.Contains(withCpu, r => r.Finding.StartsWith("Memory: reduce from", StringComparison.Ordinal));
+        Assert.Single(withCpu, r => r.Finding.StartsWith("Memory", StringComparison.Ordinal));
 
         await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
         {

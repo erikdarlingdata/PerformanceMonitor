@@ -232,17 +232,18 @@ public static class FinOpsRecommendationFigures
         }
         else if (tdeDbNames.Count == 0)
         {
-            // Pre-2019: TDE is the only commonly-used feature still restricted to Enterprise since 2016 SP1.
+            // Pre-2019: only TDE is checked, so the other Enterprise-only features keep the confidence down.
             recommendations.Add(new FinOpsRecommendation
             {
                 Category = "Licensing",
                 Severity = "High",
-                Confidence = hasAdvancedAg ? "Medium" : "High",
+                Confidence = hasAdvancedAg ? "Low" : "Medium",
                 Finding = hasAdvancedAg
                     ? "Enterprise Edition: review Availability Group requirements before downgrading"
-                    : "Enterprise Edition with no Enterprise-only features detected",
-                Detail = "No databases use Transparent Data Encryption (TDE), the only feature " +
-                         "still restricted to Enterprise Edition since SQL Server 2016 SP1. " +
+                    : "Enterprise Edition: no database uses TDE (only TDE was checked)",
+                Detail = "No databases use Transparent Data Encryption (TDE). Only TDE was checked: other features, " +
+                         "such as Resource Governor, online index operations, or more cores or memory than Standard Edition can use, " +
+                         "can also need Enterprise Edition on this version. " +
                          "Review whether Standard Edition would meet workload requirements for potential license savings." +
                          agDowngradeCaveat,
                 EstMonthlySavings = monthlyCost > 0 ? monthlyCost * 0.40m : null
@@ -340,6 +341,26 @@ public static class FinOpsRecommendationFigures
         };
     }
 
+    /// <summary>The memory the compute row (<see cref="MemoryRightSizing"/>) advises keeping, and the floor of the prescriptive row.</summary>
+    public static int MemoryRightSizingTargetMb(int p95Mb) => Math.Max(8192, p95Mb * 2);
+
+    /// <summary>The memory the prescriptive row (<see cref="VmRightSizing"/>) advises keeping, or null when it advises nothing.</summary>
+    public static int? VmMemoryTargetMb(int physMb, int p95MemMb, long memSampleCount)
+    {
+        if (physMb < 4096 || memSampleCount < 16) return null;
+        var memRatio = (decimal)p95MemMb / physMb;
+        if (memRatio >= 0.40m) return null;
+        var targetMb = Math.Max(memRatio < 0.25m ? physMb / 4 : physMb / 2, MemoryRightSizingTargetMb(p95MemMb));
+        return targetMb / 1024 < physMb / 1024 ? targetMb : null;
+    }
+
+    /// <summary>
+    /// The memory twin of <see cref="PrescriptiveCpuRowWins"/>: the prescriptive row stands alone or replaces the compute row when it keeps
+    /// MORE memory. At a tie the compute row stays.
+    /// </summary>
+    public static bool PrescriptiveMemoryRowWins(int? computeTargetMb, int prescriptiveTargetMb) =>
+        computeTargetMb is not int compute || prescriptiveTargetMb > compute;
+
     /// <summary>The memory right-sizing advice: the 7-day P95 SQL Server memory against the physical RAM, or null when there are too few samples or the memory is already close to its use. The caller gates out an Azure SQL Database and a host of 8 GB or less.</summary>
     public static FinOpsRecommendation? MemoryRightSizing(UtilizationEfficiencyDto util, int p95Mb, long sampleCount, string window, decimal monthlyCost)
     {
@@ -347,7 +368,7 @@ public static class FinOpsRecommendationFigures
         if (sampleCount >= 16)
         {
             var memRatio = (decimal)p95Mb / util.PhysicalMemoryMb;
-            var targetMb = Math.Max(8192, p95Mb * 2);
+            var targetMb = MemoryRightSizingTargetMb(p95Mb);
             // Compared in the whole GB the text prints, so the advice never reads "of 8GB RAM ... reducing to ~8GB".
             if (memRatio < 0.50m && targetMb / 1024 < util.PhysicalMemoryMb / 1024)
             {
@@ -380,7 +401,8 @@ public static class FinOpsRecommendationFigures
     /// On an Availability Group secondary (<paramref name="isAgSecondary"/>, #7705) neither row is given and one informational row stands in: the
     /// replica's load is only its work as a secondary, not the load it must carry after a failover.</summary>
     public static List<FinOpsRecommendation> VmRightSizing(decimal p95Cpu24h, string cpuWindow, int cpuCount, int physMb,
-        int p95MemMb, long memSampleCount, string memWindow, decimal monthlyCost, bool includeCpuRow = true, bool isAgSecondary = false)
+        int p95MemMb, long memSampleCount, string memWindow, decimal monthlyCost, bool includeCpuRow = true, bool isAgSecondary = false,
+        bool includeMemoryRow = true)
     {
         if (isAgSecondary)
             return new List<FinOpsRecommendation> { SecondaryReplicaSizing() };
@@ -403,31 +425,22 @@ public static class FinOpsRecommendationFigures
             });
         }
 
-        // Memory prescription: needs >= 4 GB physical and a handful of samples.
-        if (physMb >= 4096 && physMb > 0 && memSampleCount >= 16)
+        // Memory prescription. includeMemoryRow is false when the compute row already settled the memory advice.
+        if (includeMemoryRow && VmMemoryTargetMb(physMb, p95MemMb, memSampleCount) is int targetMb)
         {
             var memRatio = (decimal)p95MemMb / physMb;
-            int targetMb = 0;
-            if (memRatio < 0.25m)
-                targetMb = Math.Max(4096, physMb / 4);
-            else if (memRatio < 0.40m)
-                targetMb = Math.Max(4096, physMb / 2);
-
-            if (targetMb > 0 && targetMb / 1024 < physMb / 1024)
+            recommendations.Add(new FinOpsRecommendation
             {
-                recommendations.Add(new FinOpsRecommendation
-                {
-                    Category = "Hardware",
-                    Severity = "Medium",
-                    Confidence = "Medium",
-                    Finding = $"Memory: reduce from {physMb / 1024}GB to {targetMb / 1024}GB (P95 SQL memory uses {PercentText.Of(memRatio)})",
-                    Detail = $"P95 SQL Server memory from {memWindow} is {p95MemMb:N0} MB of {physMb:N0} MB physical RAM ({PercentText.Of(memRatio)}). " +
-                             $"Reducing to {targetMb / 1024}GB would still leave headroom.",
-                    EstMonthlySavings = monthlyCost > 0
-                        ? monthlyCost * (1m - (decimal)targetMb / physMb) * 0.30m
-                        : null
-                });
-            }
+                Category = "Hardware",
+                Severity = "Medium",
+                Confidence = "Medium",
+                Finding = $"Memory: reduce from {physMb / 1024}GB to {targetMb / 1024}GB (P95 SQL memory uses {PercentText.Of(memRatio)})",
+                Detail = $"P95 SQL Server memory from {memWindow} is {p95MemMb:N0} MB of {physMb:N0} MB physical RAM ({PercentText.Of(memRatio)}). " +
+                         $"Reducing to {targetMb / 1024}GB would still leave headroom.",
+                EstMonthlySavings = monthlyCost > 0
+                    ? monthlyCost * (1m - (decimal)targetMb / physMb) * 0.30m
+                    : null
+            });
         }
         return recommendations;
     }

@@ -43,7 +43,7 @@ public static class FinOpsHealthCalculator
     public static int Overall(int? cpu, int memory, int storage)
     {
         if (cpu is int cpuScore)
-            return (int)(cpuScore * 0.40 + memory * 0.30 + storage * 0.30);
+            return (cpuScore * 40 + memory * 30 + storage * 30) / 100;
 
         /* integer weights, so no floating-point error can truncate 100 to 99 */
         return (memory * 30 + storage * 30) / 60;
