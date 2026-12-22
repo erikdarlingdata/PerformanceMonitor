@@ -866,8 +866,8 @@ WITH ";
     /// (<see cref="PlanRegressionDaily.BuiltDaysSql"/>), $4 live floor (<see cref="PlanRegressionLiveFloor"/>), $5 M - 1
     /// day, $6 each built day's watermark (#5812).
     /// <para>The edge moves in whole days to M (<c>AnalysisContext.PlanRegressionWindowStart</c>, which the drill-down reads
-    /// too), so it differs from the exact-bound read by less than a day, and only for a snapshot collected more than a
-    /// day late.</para>
+    /// too), so an edge that is not day-aligned differs from the exact-bound read by less than a day. The two routes differ
+    /// only for a snapshot collected more than a day before its interval's last execution.</para>
     /// <para>The built-days statement and this one run in one REPEATABLE READ READ ONLY transaction, so a day is read from
     /// totals only if the totals the read sees made it valid. $4 stays a bound parameter so a hypertable drops chunks while
     /// planning.</para>
@@ -1091,10 +1091,11 @@ WITH statement_split AS
 
     /// <summary>
     /// The live floor the daily read binds: one interval length below the first unbuilt day
-    /// (<see cref="QueryStoreIntervalWide.ResolveLongestIntervalSpanAsync"/>), not a whole day, which read an entire
-    /// partition. A partial day's watermark sets the floor exactly, and an untrusted interval length keeps the whole day
-    /// (#9225). The walk over built days starts at the later of the window floor and the server's oldest row in the latest
-    /// table, which keeps 15 days: earlier days are unbuilt and empty and would bind a floor below every row (#11408).
+    /// (<see cref="QueryStoreIntervalWide.ResolveLongestIntervalSpanAsync"/>). A whole day below reads an entire
+    /// partition for the few rows that cross midnight. A partial day's watermark sets the floor exactly, and an untrusted
+    /// interval length keeps the whole day (#9225). The walk over built days starts at the later of the window floor and
+    /// the server's oldest row in the latest table, which keeps 15 days: earlier days are unbuilt and empty and would bind
+    /// a floor below every row (#11408).
     /// </summary>
     internal static async Task<DateTime> ResolvePlanRegressionLiveFloorAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime windowFloor,
