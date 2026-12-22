@@ -68,9 +68,10 @@ public sealed class ComposeMeasureTotalsLiveTests
         }
 
         /* The overlay is not a total: two files on one volume do not have twice its free space. */
+        await AssertAsync(connection, "database_size_stats", "\"measure\":\"dbsize_used_mb\",\"aggregate\":\"max\",\"groupBy\":[\"database_name\"]",
+            ("db1", 90, null), ("db2", 5, null));
         await AssertAsync(connection, "database_size_stats",
-            "\"measure\":\"dbsize_used_mb\",\"aggregate\":\"max\",\"groupBy\":[\"database_name\"],\"overlay\":{\"measure\":\"dbsize_volume_free_mb\",\"aggregate\":\"min\"}",
-            ("db1", 90, 1000), ("db2", 5, 500));
+            "\"measure\":\"dbsize_used_mb\",\"aggregate\":\"max\",\"overlay\":{\"measure\":\"dbsize_volume_free_mb\",\"aggregate\":\"min\"}", ("", 95, 500));
 
         /* Semaphore 1 is the small-query semaphore, which the panels leave out (#7676). */
         foreach (var (pool, semaphore, granted, used, waiters, timeouts) in new[]
