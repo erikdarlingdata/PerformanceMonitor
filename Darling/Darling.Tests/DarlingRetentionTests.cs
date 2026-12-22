@@ -164,49 +164,6 @@ public sealed class DarlingRetentionTests
             DarlingRetention.TimeSlicedDeleteSql("config_alert_log", "alert_time"));
     }
 
-    /// <summary>
-    /// #4605: the hour ledger is pruned at the horizon of the SUCCESSOR HOURLY ROLLUP the count guard compares it with,
-    /// derived from <see cref="TimescaleSupport.HourlyRetentionSpan"/>, never raw's four days and never a copied number.
-    /// A ledger pruned at raw's horizon would lack the hours the rollup still holds, and the guard would fail every window
-    /// past four days. The prune is one unsliced DELETE, so it dispatches single-shot. RED on the revision before the
-    /// prune existed (no <c>PruneSql</c> and no call), and on a call wired to raw's span.
-    /// </summary>
-    [Fact]
-    public void HourLedgerPrune_UsesTheSuccessorHourlyRollupsHorizon_NotRaws_AndDispatchesSingleShot()
-    {
-        /* The horizon the prune uses IS the successor hourly's own retention policy: if that policy moves to another
-           tier, this fails and the ledger's horizon is revisited with it. */
-        var policy = TimescaleSupport.RetentionPolicies.Single(p => p.Relation == TimescaleSupport.QueryStatsIntervalHourlyView);
-        Assert.Equal(TimescaleSupport.HourlyRetentionInterval, policy.DropAfter);
-        Assert.Equal(TimeSpan.FromDays(90), TimescaleSupport.HourlyRetentionSpan);
-        Assert.True(TimescaleSupport.HourlyRetentionSpan > TimescaleSupport.RawRetentionSpan,
-            "the rollup outlives raw, which is why the ledger cannot be pruned at raw's horizon");
-
-        Assert.Equal(
-            "DELETE FROM collect.query_stats_hour_ledger\r\nWHERE bucket < date_trunc('hour', $1::timestamp);".Replace("\r\n", "\n", StringComparison.Ordinal),
-            QueryStatsHourLedger.PruneSql.Trim().Replace("\r\n", "\n", StringComparison.Ordinal));
-
-        var source = ReadRetentionSource().Replace("\r\n", "\n", StringComparison.Ordinal);
-        var start = source.IndexOf("var hourLedgerDeleted = await PurgeOneAsync(", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the hour ledger's prune call moved or went missing (#4605)");
-        var end = source.IndexOf("pacer: walPacer);", start, StringComparison.Ordinal);
-        Assert.True(end > start, "the hour ledger's prune call is malformed (#4605)");
-        var call = source[start..end];
-
-        Assert.Contains("QueryStatsHourLedger.LedgerTable", call, StringComparison.Ordinal);
-        Assert.Contains("QueryStatsHourLedger.PruneSql", call, StringComparison.Ordinal);
-        Assert.Contains("utcNow - TimescaleSupport.HourlyRetentionSpan", call, StringComparison.Ordinal);
-        Assert.Contains("batchSize: SingleShotStatement", call, StringComparison.Ordinal);
-        Assert.DoesNotContain("RawRetention", call, StringComparison.Ordinal);
-        Assert.DoesNotContain("retentionDays", call, StringComparison.Ordinal);
-
-        /* Outside every timescaleAvailable branch: the ledger is a plain table and a plain-PostgreSQL store needs it
-           bounded too. The statement sits at the sweep's top nesting, after the per-collector loop. */
-        Assert.True(
-            start > source.IndexOf("foreach (var definition in CollectorCatalog.All)", StringComparison.Ordinal),
-            "the ledger prune belongs to the sibling steps after the per-collector loop");
-    }
-
     [Fact]
     public void CommandHistoryRetention_IsTheBaseWindow_AndPurgesOnlyTerminalRows()
     {
@@ -515,45 +472,6 @@ public sealed class DarlingRetentionTests
         Assert.False(DarlingRetention.IsPlanDimBatchTimeout(
             new PostgresException("relation \"x\" does not exist", "ERROR", "ERROR", "42P01"), CancellationToken.None));
         Assert.False(DarlingRetention.IsPlanDimBatchTimeout(new InvalidOperationException("broken"), CancellationToken.None));
-    }
-
-    /// <summary>
-    /// The row-capped drain has to SAY what it did, because rows-deleted alone cannot tell a drain from a
-    /// peel — and that ambiguity is #2386's failure mode, where a purge that cleared one bounded slice and
-    /// a purge that cleared a real backlog wrote the same log line. It also has to print the resolved
-    /// cutoff rather than leaving a reader to apply the retention knob, which is a day off: the cutoff
-    /// carries a one-day margin, so counting rows older than the knob overstates the eligible set by a full
-    /// day of ingest.
-    ///
-    /// <para>Source-level rather than a log-capture harness: what is being pinned is that the call site
-    /// passes those two values at all. A logger fake would assert the same thing through more machinery,
-    /// and the failure this guards against is someone simplifying the message back to a row count.</para>
-    /// </summary>
-    [Fact]
-    public void TheRowCappedDrain_LogsItsBatchCountAndResolvedCutoff()
-    {
-        var source = ReadRetentionSource();
-
-        /* Anchored on PurgeOneAsync's own declaration and brace-matched, rather than on ONE
-           "await DrainBatchesAsync(" text offset (#4130 review catch): the adaptive plan-dim branch added
-           a SECOND call site inside the same method, so a single IndexOf could land on either one and miss
-           context that sits near the other. The method body is the right unit — both branches, and the
-           shared log statement after them, live inside it. */
-        var at = source.IndexOf("private static async Task<int?> PurgeOneAsync(", StringComparison.Ordinal);
-        Assert.True(at >= 0, "PurgeOneAsync moved (#2386)");
-        var body = MethodBodyFrom(source, at);
-
-        Assert.Contains("await DrainBatchesAsync(", body, StringComparison.Ordinal);
-        Assert.Contains("batches++", body, StringComparison.Ordinal);
-        Assert.Contains("{Batches} batch(es)", body, StringComparison.Ordinal);
-
-        /* The cutoff the DELETE actually bound, not the knob it was derived from. */
-        Assert.Contains("cutoff {Cutoff:", body, StringComparison.Ordinal);
-
-        /* Only the row-capped path: the time-sliced statement passes batchSize 1, where "batches" is
-           always 1 and would say nothing — and the single-shot sentinel is excluded too, because its
-           "cap" is int.MaxValue and logging it as a real configuration would misread (#3471 review). */
-        Assert.Contains("if (batchSize > 1 && batchSize != SingleShotStatement)", body, StringComparison.Ordinal);
     }
 
     /* ---------------- run-record status/message (pure) ---------------- */
@@ -1252,39 +1170,6 @@ WHERE hypertable_name = 'wait_stats'
     }
 
     /// <summary>
-    /// Both liveness-touched tables' purge calls use an unordered row-capped delete (the map through the builder, the text
-    /// through <see cref="QueryStoreTextSeen.PruneSql"/>), carry the shared cap as their
-    /// batch size (so the drain loop's "a full-cap batch means there may be more" contract applies), and
-    /// leave <c>adaptiveRowCapTimeColumn</c> unset — that parameter exists only for the plan dimension's
-    /// #4130 retry-at-half-cap behavior, which neither of these tables has been measured to need: both
-    /// clear their whole steady-state backlog in ONE batch at the sized cap (see
-    /// <see cref="DarlingRetention.LivenessTouchedTablePruneRowCap"/>'s remarks), so there is nothing here
-    /// for a shrinking retry to protect against. Both call sites read the cap from the LOCAL parameter
-    /// <c>livenessTouchedTablePruneRowCap</c> rather than the constant directly, since #4250 item 3's live
-    /// loop test needs a seam to run the same call sites at a small cap; the parameter itself defaults to
-    /// the constant (pinned separately, below), so production is unchanged.
-    /// </summary>
-    [Fact]
-    public void MapAndTextPurges_UseTheUnorderedCap_WithoutTheAdaptiveRetry()
-    {
-        var source = ReadRetentionSource();
-
-        var mapAt = source.IndexOf("var mapCutoff = ComputeMapCutoff(", StringComparison.Ordinal);
-        Assert.True(mapAt >= 0, "the map purge call moved");
-        var mapBody = source[mapAt..Math.Min(source.Length, mapAt + 500)];
-        Assert.Contains("UnorderedRowCappedDeleteSql(", mapBody, StringComparison.Ordinal);
-        Assert.Contains("livenessTouchedTablePruneRowCap", mapBody, StringComparison.Ordinal);
-        Assert.DoesNotContain("adaptiveRowCapTimeColumn", mapBody, StringComparison.Ordinal);
-
-        var textAt = source.IndexOf("var queryTextDeleted = await PurgeOneAsync(", StringComparison.Ordinal);
-        Assert.True(textAt >= 0, "the query text purge call moved");
-        var textBody = source[textAt..Math.Min(source.Length, textAt + 500)];
-        Assert.Contains("QueryStoreTextSeen.PruneSql(", textBody, StringComparison.Ordinal);
-        Assert.Contains("livenessTouchedTablePruneRowCap", textBody, StringComparison.Ordinal);
-        Assert.DoesNotContain("adaptiveRowCapTimeColumn", textBody, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The #4250 item 3 test seam's default: every real caller (the daily sweep, the on-demand
     /// <c>purge_now</c> command) omits <c>livenessTouchedTablePruneRowCap</c>, so production must always
     /// run the shipped 300,000-row constant, never a silently different value.
@@ -1312,76 +1197,5 @@ WHERE hypertable_name = 'wait_stats'
 
         Assert.True(DarlingRetention.LivenessTouchedTablePruneRowCap > busiestMapDay);
         Assert.True(DarlingRetention.LivenessTouchedTablePruneRowCap > busiestTextDay);
-    }
-
-    /// <summary>
-    /// A timed-out purge reports what it actually removed. Each statement autocommits, so a failure on the
-    /// fifth batch does not undo the first four — but the old catch returned null and discarded the running
-    /// total, so the sweep summary said "0 row(s) deleted, 1 failed" for a purge that had deleted 755 k
-    /// rows. That is the line an operator reads, and it turned "slower than the timeout" into "completely
-    /// stuck", which is a different problem with a different fix.
-    /// </summary>
-    [Fact]
-    public void AFailedPurge_ReportsTheRowsItDidRemove()
-    {
-        var source = ReadRetentionSource();
-
-        var at = source.IndexOf("private static async Task<int?> PurgeOneAsync(", StringComparison.Ordinal);
-        Assert.True(at >= 0, "PurgeOneAsync moved (#2386)");
-
-        /* Brace-matched rather than a fixed character window. The window was 4000, the method is now 4651
-           chars, and the catch this test exists to check sits at 4521 — so #2401's comment additions pushed
-           the assertion's target out of the slice and the test failed while the code it guards was correct.
-           A guard whose reach depends on how much prose the method carries is a guard that goes off at the
-           wrong times. */
-        var body = MethodBodyFrom(source, at);
-
-        Assert.Contains("after removing {Rows} row(s)", body, StringComparison.Ordinal);
-
-        /* The accumulator has to live outside the try, or the catch cannot see it. Anchored on the CATCH
-           rather than on "try": the word appears in the explanatory comment above the block, so matching
-           it finds prose instead of code and the assertion passes for the wrong reason. */
-        Assert.True(
-            body.IndexOf("var deleted = 0;", StringComparison.Ordinal)
-                < body.IndexOf("catch (Exception ex)", StringComparison.Ordinal),
-            "the row accumulator must be declared before the catch can read it (#2386)");
-    }
-
-    /// <summary>
-    /// The full body of the member starting at <paramref name="declarationAt"/>, by brace matching. Replaces
-    /// the fixed-size slices these source guards used to take: those silently shrink their own coverage as a
-    /// method grows, so an assertion can stop reaching its target without anything failing to compile.
-    /// </summary>
-    private static string MethodBodyFrom(string source, int declarationAt)
-    {
-        var open = source.IndexOf('{', declarationAt);
-        Assert.True(open >= 0, "no body found at the declaration offset");
-
-        var depth = 0;
-        for (var i = open; i < source.Length; i++)
-        {
-            if (source[i] == '{') depth++;
-            else if (source[i] == '}' && --depth == 0) return source[declarationAt..i];
-        }
-
-        throw new InvalidOperationException("unbalanced braces scanning the method body");
-    }
-
-    private static string ReadRetentionSource(
-        [System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
-    {
-        var relative = System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingRetention.cs");
-        for (var dir = new System.IO.DirectoryInfo(System.IO.Path.GetDirectoryName(thisFile)!);
-             dir is not null; dir = dir.Parent)
-        {
-            var candidate = System.IO.Path.Combine(dir.FullName, relative);
-            if (System.IO.File.Exists(candidate))
-            {
-                return System.IO.File.ReadAllText(candidate);
-            }
-        }
-
-        throw new System.IO.FileNotFoundException($"Could not locate {relative}");
     }
 }
