@@ -17,13 +17,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #10929: the Query Store statement list over a window with no whole built UTC day, read by interval-start hour. The summary
-/// (<see cref="QueryStoreComposeStamp.TopHourlyTable"/>) groups each collection hour's rows by <c>start_hour</c>, so the whole interval-start
-/// hours <c>[S, E)</c> are the summary rows with <c>start_hour</c> in <c>[S, E)</c> of the collection hours <c>[S - 1 h, E + reach)</c>.
-/// A collection hour is read from the summary when the ledger says it was built with <c>start_hour</c> against its current <c>late_seq</c>
-/// (<c>top_start_built_seq</c>), and from the wide table otherwise. The partial end hours keep the
-/// <see cref="DarlingDataReader.QueryStoreTopTableSplitSql"/> arms. Every row is in exactly one arm and the ranking and tail are the daily
-/// form's (<see cref="DarlingDataReader.QueryStoreTopDailyRankedSql"/>), so the answer is the split statement's.
+/// #10929: the Query Store statement list over a window with no whole built UTC day, by interval-start hour. The summary
+/// (<see cref="QueryStoreComposeStamp.TopHourlyTable"/>) rows for interval-start hours <c>[S, E)</c> lie in the collection hours
+/// <c>[S - 1 h, E + reach)</c>. A collection hour comes from it only if built with <c>start_hour</c> against its current
+/// <c>late_seq</c> (<c>top_start_built_seq</c>), else from the wide table. Partial end hours use the
+/// <see cref="DarlingDataReader.QueryStoreTopTableSplitSql"/> arms. Every row is in exactly one arm, and ranking and tail are
+/// the daily form's (<see cref="DarlingDataReader.QueryStoreTopDailyRankedSql"/>).
 /// </summary>
 internal static class QueryStoreTopStartHours
 {
@@ -211,14 +210,13 @@ internal static class QueryStoreTopStartHours
     }
 
     /// <summary>
-    /// The split statement's two arms over one partial edge, <c>[from, to)</c>: rows with an interval start placed by it, rows without one by
-    /// <c>collection_time</c>. The arm with a start bounds <c>first_execution_time</c> above by <c>from + longest span + the hour slack</c>
-    /// so the leading edge does not reread the window's rows. The split statement's own ceiling follows as a residual.
-    /// <para>That arm also bounds <c>collection_time</c> (#11203) by the reach <see cref="Needed"/> rests on, which keeps the planner off an
-    /// index-order read of <c>(server_id, first_execution_time)</c> over the whole range. The ceiling is
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> past the edge's end so <see cref="QueryStoreIntervalWide.WithEdgeMargin"/> can narrow it.
-    /// The margin already carries the terms of <see cref="QueryStoreCollectionCeiling.Span"/> (#11207), so none is added after it.
-    /// The clock-ahead case turns this route off before the statement is built.</para>
+    /// The split statement's two arms over one partial edge <c>[from, to)</c>: rows with an interval start placed by it, rows
+    /// without by <c>collection_time</c>. The first bounds <c>first_execution_time</c> above so the leading edge does not reread
+    /// the window, and the split statement's ceiling follows as a residual.
+    /// <para>It also bounds <c>collection_time</c> (#11203) by the reach <see cref="Needed"/> rests on, avoiding an index-order
+    /// read of <c>(server_id, first_execution_time)</c>. The ceiling is <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>
+    /// past the end so <see cref="QueryStoreIntervalWide.WithEdgeMargin"/> can narrow it. The margin already carries the terms
+    /// of <see cref="QueryStoreCollectionCeiling.Span"/> (#11207). A clock-ahead case turns this route off before the build.</para>
     /// </summary>
     private static string EdgeArms(string from, string to, string startFloor, TimeSpan longestSpan)
     {
@@ -247,11 +245,10 @@ internal static class QueryStoreTopStartHours
     internal const string EdgesHead = "WITH edges AS MATERIALIZED (\n";
 
     /// <summary>
-    /// The statement: <c>parts</c> as the summary arm, one wide arm per run and the two edges' arms, then the daily form's two-step rank and
-    /// shared tail. <c>top_keys</c> follows <c>parts</c>, the form <see cref="QueryStoreTopModuleParts.Apply"/> rewrites for a module call.
-    /// <para>The tail reads <c>parts</c> twice and it is <c>NOT MATERIALIZED</c>, so each arm runs twice. The edges read the wide table and
-    /// their filters drop most of it (the second run was 12.9 of 18.8 thousand buffer hits on a 48-server store, #10941), so they are one
-    /// <c>MATERIALIZED</c> CTE that <c>parts</c> reads back.</para>
+    /// The statement: <c>parts</c> as the summary arm, one wide arm per run and the edge arms, then the daily form's two-step
+    /// rank and shared tail. <c>top_keys</c> follows <c>parts</c>, as <see cref="QueryStoreTopModuleParts.Apply"/> needs.
+    /// <para>The tail reads <c>parts</c> twice and it is <c>NOT MATERIALIZED</c>, so the edges, which filter most of the wide
+    /// table, are one <c>MATERIALIZED</c> CTE (#10941).</para>
     /// </summary>
     internal static string BuildSql(Plan plan)
     {

@@ -19,16 +19,13 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Point-in-time snapshot of currently running queries. <see cref="BuildSnapshotQuery"/> is public because Lite's
-/// live-snapshot button builds the same SQL, in the unbounded form (the default). The live-query-plan gate is
-/// 2016 SP1+/MI and off on Azure SQL DB, where DB-scoped logins trip error 300 (#857). The Azure #req-staging
-/// variant keeps the sql_text/plan DMFs away from master-scoped rows (#857).
-/// <para>The collector's bounded form (<c>boundPlans</c>, #9529) renders at most <see cref="MaxPlansPerRun"/>
-/// distinct estimated plans and as many live plans, highest CPU first. It skips plans held in
-/// <see cref="CollectorContext.SnapshotPlanCache"/>. Requests sharing a plan key have it rendered once
-/// (<see cref="PlansSharedMeasurement"/>). A live plan is never reused, only capped. A row past the cap is stored
-/// with a NULL plan, counted in the run's note (<see cref="PlansOverCapMeasurement"/>,
-/// <see cref="LivePlansOverCapMeasurement"/>) so a skipped plan reads differently from a request with none.</para>
+/// Point-in-time snapshot of running queries. <see cref="BuildSnapshotQuery"/> is public because Lite's live-snapshot
+/// button builds the same SQL, unbounded. The live-plan gate is 2016 SP1+/MI, off on Azure SQL DB where DB-scoped logins
+/// trip error 300, and the Azure #req-staging variant keeps the sql_text/plan DMFs off master-scoped rows (#857).
+/// <para>The bounded form (<c>boundPlans</c>, #9529) renders at most <see cref="MaxPlansPerRun"/> estimated and live plans,
+/// highest CPU first, skipping ones in <see cref="CollectorContext.SnapshotPlanCache"/>. One plan key renders once
+/// (<see cref="PlansSharedMeasurement"/>). A live plan is never reused. A row past the cap stores a NULL plan and is counted
+/// (<see cref="PlansOverCapMeasurement"/>, <see cref="LivePlansOverCapMeasurement"/>).</para>
 /// </summary>
 public sealed class QuerySnapshotsCollector : CollectorDefinitionBase<QuerySnapshotsCollector.Row>
 {
@@ -833,12 +830,10 @@ OUTER APPLY
     private const string SessionUserDeallocWithoutDeferred = "dssu.user_objects_dealloc_page_count";
 
     /// <summary>
-    /// Builds the query snapshots SQL with or without live query plan support, the single source for both the
-    /// scheduled collector and Lite's live snapshot button (#857 for the Azure #req staging).
-    /// <para><paramref name="boundPlans"/> false (default) is the button's form: every request renders its own plans,
-    /// no cap, no sharing. True is the collector's form (#9529): at most <see cref="MaxPlansPerRun"/> plans of each
-    /// kind, one estimated plan per plan key, and the plan_state, live_plan_over_cap and plan_key columns that
-    /// <see cref="ReadAsync"/> reads to give requests the plan the target did not send.</para>
+    /// Builds the query snapshots SQL, the one source for the scheduled collector and Lite's live snapshot button (#857).
+    /// <para><paramref name="boundPlans"/> false (the button) renders every request's plans. True (the collector, #9529) caps
+    /// plans at <see cref="MaxPlansPerRun"/> of each kind, one estimated plan per plan key, and adds the plan_state,
+    /// live_plan_over_cap and plan_key columns <see cref="ReadAsync"/> uses.</para>
     /// </summary>
     public static string BuildSnapshotQuery(
         bool supportsLiveQueryPlan,
