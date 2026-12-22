@@ -90,4 +90,43 @@ public sealed class ViewerIoRollupRouteTests
         Assert.Contains("ORDER BY SUM(CAST(elapsed_time_sum AS double precision)) DESC", ViewerDataService.BuildTopQueriesHourlySql(From, withIo: true), StringComparison.Ordinal);
         Assert.Contains("ORDER BY SUM(elapsed_time_sum) DESC", ViewerDataService.BuildTopProceduresHourlySql(From, withIo: true), StringComparison.Ordinal);
     }
+
+    /// <summary>Source pin: both arms name the io view only through <c>StitchedRelationSql</c> (the standing
+    /// no-literal-relation-name rule), never a literal. The live store is unstitched, so a literal name would pass
+    /// the live test. That the arms decide with <c>IoHourlyCoversWindow</c> is run by
+    /// <c>ViewerIoRollupRouteLiveTests</c>.</summary>
+    [Theory]
+    [InlineData("ViewerDataService.QueryStats.cs", "GetTopQueriesByCpuHourlyAsync")]
+    [InlineData("ViewerDataService.ProcedureStats.cs", "GetTopProceduresByCpuHourlyAsync")]
+    public void HourlyArm_NamesTheIoViewOnlyThroughTheStitch(string file, string method)
+    {
+        var source = File.ReadAllText(FindViewerSource(file));
+        var start = source.IndexOf("> " + method + "(", StringComparison.Ordinal);
+        Assert.True(start >= 0, method + " not found");
+        var end = source.IndexOf("internal static string BuildTop", start, StringComparison.Ordinal);
+        var body = source.Substring(start, end - start);
+
+        Assert.Contains("coverage.StitchedRelationSql(answeringView", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("_io_hourly", StripComments(body), StringComparison.Ordinal);
+    }
+
+    private static string StripComments(string text) =>
+        System.Text.RegularExpressions.Regex.Replace(text, @"/\*.*?\*/|//[^\n]*", "", System.Text.RegularExpressions.RegexOptions.Singleline);
+
+    private static string FindViewerSource(string file)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "PerformanceMonitor.Darling.Viewer", file);
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+
+            dir = dir.Parent;
+        }
+
+        throw new FileNotFoundException("Could not locate " + file + " above " + AppContext.BaseDirectory);
+    }
 }
