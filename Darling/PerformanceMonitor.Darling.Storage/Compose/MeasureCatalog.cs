@@ -238,10 +238,19 @@ public sealed record ComposeMeasure
     /// Null for every measure that needs none.</summary>
     public string? Note { get; init; }
 
-    /// <summary>Scalar gauge only: the column is one row per entity (one per database) and a capture's figure is the
-    /// SUM across those rows. The compiler's fact relation sums <see cref="Column"/> within each (server, collection_time)
-    /// first, so every aggregate (avg, min, max) runs over the per-capture sums and never across captures (#8573).</summary>
+    /// <summary>A scalar count or size only, never a ratio or a percentage: the source holds one row per entity (database, program,
+    /// pool, file) and a capture's figure is the SUM across those rows. The compiler's fact relation sums the measure's column within
+    /// each (server, collection_time, grouped dimension) first, so every aggregate runs over the per-capture sums and never across
+    /// captures (#8573, #12594). A panel grouped by the row's own dimension still reads each one's own value.</summary>
     public bool SumPerCapture { get; init; }
+
+    /// <summary>The collector stores -1 in this column for a value it could not measure (#12594). The compiler reads that -1 as NULL, so
+    /// panels, alert rules and backtests all see no data. A real 0 stays 0 and the stored rows do not change.</summary>
+    public bool MinusOneIsNoData { get; init; }
+
+    /// <summary>The collector stores -1 in this column for a slot that holds nothing back: it has no xmin (#12594). The
+    /// compiler reads that -1 as 0, so an alert rule on the measure clears when the slot lets go.</summary>
+    public bool MinusOneIsZero { get; init; }
 
     public required string NativeUnit { get; init; }
     public required string DefaultUnit { get; init; }
@@ -851,21 +860,21 @@ public static class MeasureCatalog
         new ComposeMeasure
         {
             Key = "plan_cache_total_plans", DisplayName = "Cached plans", Category = CatPlanCache, SourceTable = "plan_cache_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "total_plans",
+            Archetype = MeasureArchetype.Gauge, Column = "total_plans", SumPerCapture = true,
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Avg, ValidAggs = GaugeAggs, AllowedDimensions = PlanCacheDims,
         },
         new ComposeMeasure
         {
             Key = "plan_cache_single_use_plans", DisplayName = "Single-use plans", Category = CatPlanCache, SourceTable = "plan_cache_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "single_use_plans",
+            Archetype = MeasureArchetype.Gauge, Column = "single_use_plans", SumPerCapture = true,
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Avg, ValidAggs = GaugeAggs, AllowedDimensions = PlanCacheDims,
         },
         new ComposeMeasure
         {
             Key = "plan_cache_size_mb", DisplayName = "Plan-cache size", Category = CatPlanCache, SourceTable = "plan_cache_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "total_size_mb",
+            Archetype = MeasureArchetype.Gauge, Column = "total_size_mb", SumPerCapture = true,
             NativeUnit = "mb", DefaultUnit = "mb", UnitFamily = FamilyBytes,
             DefaultTimeAgg = ComposeAggregate.Avg, ValidAggs = GaugeAggs, AllowedDimensions = PlanCacheDims,
         },
@@ -904,7 +913,7 @@ public static class MeasureCatalog
         new ComposeMeasure
         {
             Key = "clerk_memory_mb", DisplayName = "Memory-clerk allocation", Category = CatMemory, SourceTable = "memory_clerks",
-            Archetype = MeasureArchetype.Gauge, Column = "memory_mb",
+            Archetype = MeasureArchetype.Gauge, Column = "memory_mb", SumPerCapture = true,
             NativeUnit = "mb", DefaultUnit = "mb", UnitFamily = FamilyBytes,
             DefaultTimeAgg = ComposeAggregate.Avg, ValidAggs = GaugeAggs, AllowedDimensions = ClerkDims,
         },
@@ -913,28 +922,28 @@ public static class MeasureCatalog
         new ComposeMeasure
         {
             Key = "grant_granted_mb", DisplayName = "Granted query memory", Category = CatMemory, SourceTable = "memory_grant_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "granted_memory_mb",
+            Archetype = MeasureArchetype.Gauge, Column = "granted_memory_mb", SumPerCapture = true,
             NativeUnit = "mb", DefaultUnit = "mb", UnitFamily = FamilyBytes,
             DefaultTimeAgg = ComposeAggregate.Avg, ValidAggs = GaugeAggs, AllowedDimensions = NoDims,
         },
         new ComposeMeasure
         {
             Key = "grant_used_mb", DisplayName = "Used query memory", Category = CatMemory, SourceTable = "memory_grant_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "used_memory_mb",
+            Archetype = MeasureArchetype.Gauge, Column = "used_memory_mb", SumPerCapture = true,
             NativeUnit = "mb", DefaultUnit = "mb", UnitFamily = FamilyBytes,
             DefaultTimeAgg = ComposeAggregate.Avg, ValidAggs = GaugeAggs, AllowedDimensions = NoDims,
         },
         new ComposeMeasure
         {
             Key = "grant_waiters", DisplayName = "Memory-grant waiters", Category = CatMemory, SourceTable = "memory_grant_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "waiter_count",
+            Archetype = MeasureArchetype.Gauge, Column = "waiter_count", SumPerCapture = true,
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = NoDims,
         },
         new ComposeMeasure
         {
             Key = "grant_timeouts", DisplayName = "Memory-grant timeouts", Category = CatMemory, SourceTable = "memory_grant_stats",
-            Archetype = MeasureArchetype.Cumulative, Column = "timeout_error_count", DeltaColumn = "timeout_error_count_delta",
+            Archetype = MeasureArchetype.Cumulative, Column = "timeout_error_count", DeltaColumn = "timeout_error_count_delta", SumPerCapture = true,
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Sum, ValidAggs = CumulativeAggs, AllowedDimensions = NoDims,
         },
@@ -966,14 +975,14 @@ public static class MeasureCatalog
         new ComposeMeasure
         {
             Key = "dbsize_total_mb", DisplayName = "Database file size", Category = CatDatabaseSize, SourceTable = "database_size_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "total_size_mb",
+            Archetype = MeasureArchetype.Gauge, Column = "total_size_mb", SumPerCapture = true,
             NativeUnit = "mb", DefaultUnit = "mb", UnitFamily = FamilyBytes,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = DbSizeDims,
         },
         new ComposeMeasure
         {
             Key = "dbsize_used_mb", DisplayName = "Database space used", Category = CatDatabaseSize, SourceTable = "database_size_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "used_size_mb",
+            Archetype = MeasureArchetype.Gauge, Column = "used_size_mb", SumPerCapture = true,
             NativeUnit = "mb", DefaultUnit = "mb", UnitFamily = FamilyBytes,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = DbSizeDims,
         },
@@ -1054,14 +1063,14 @@ public static class MeasureCatalog
         new ComposeMeasure
         {
             Key = "session_connection_count", DisplayName = "Connections", Category = CatSessions, SourceTable = "session_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "connection_count",
+            Archetype = MeasureArchetype.Gauge, Column = "connection_count", SumPerCapture = true,
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Avg, ValidAggs = GaugeAggs, AllowedDimensions = SessionStatsDims,
         },
         new ComposeMeasure
         {
             Key = "session_running_count", DisplayName = "Running sessions", Category = CatSessions, SourceTable = "session_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "running_count",
+            Archetype = MeasureArchetype.Gauge, Column = "running_count", SumPerCapture = true,
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Avg, ValidAggs = GaugeAggs, AllowedDimensions = SessionStatsDims,
         },
@@ -1851,28 +1860,28 @@ public static class MeasureCatalog
         new ComposeMeasure
         {
             Key = "pg_slot_retained_wal_bytes", DisplayName = "Slot retained WAL", Category = CatPgReplication, SourceTable = "pg_replication_slot_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "retained_wal_bytes",
+            Archetype = MeasureArchetype.Gauge, Column = "retained_wal_bytes", MinusOneIsNoData = true,
             NativeUnit = "bytes", DefaultUnit = "mb", UnitFamily = FamilyBytes,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = PgSlotDims,
         },
         new ComposeMeasure
         {
             Key = "pg_slot_safe_wal_size_bytes", DisplayName = "Slot safe WAL headroom", Category = CatPgReplication, SourceTable = "pg_replication_slot_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "safe_wal_size_bytes",
+            Archetype = MeasureArchetype.Gauge, Column = "safe_wal_size_bytes", MinusOneIsNoData = true,
             NativeUnit = "bytes", DefaultUnit = "mb", UnitFamily = FamilyBytes,
             DefaultTimeAgg = ComposeAggregate.Min, ValidAggs = GaugeAggs, AllowedDimensions = PgSlotDims,
         },
         new ComposeMeasure
         {
             Key = "pg_slot_xmin_age", DisplayName = "Slot xmin age", Category = CatPgReplication, SourceTable = "pg_replication_slot_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "xmin_age",
+            Archetype = MeasureArchetype.Gauge, Column = "xmin_age", MinusOneIsZero = true,
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = PgSlotDims,
         },
         new ComposeMeasure
         {
             Key = "pg_slot_catalog_xmin_age", DisplayName = "Slot catalog xmin age", Category = CatPgReplication, SourceTable = "pg_replication_slot_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "catalog_xmin_age",
+            Archetype = MeasureArchetype.Gauge, Column = "catalog_xmin_age", MinusOneIsZero = true,
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = PgSlotDims,
         },
@@ -1902,7 +1911,7 @@ public static class MeasureCatalog
         new ComposeMeasure
         {
             Key = "pg_av_inserts_since_vacuum", DisplayName = "Inserts since vacuum", Category = CatPgVacuum, SourceTable = "pg_autovacuum_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "inserts_since_vacuum",
+            Archetype = MeasureArchetype.Gauge, Column = "inserts_since_vacuum", MinusOneIsNoData = true,
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = PgTableDims,
         },
@@ -1988,21 +1997,21 @@ public static class MeasureCatalog
         new ComposeMeasure
         {
             Key = "pg_sess_state_duration_ms", DisplayName = "Session state duration", Category = CatPgSessions, SourceTable = "pg_session_states",
-            Archetype = MeasureArchetype.Gauge, Column = "state_duration_ms",
+            Archetype = MeasureArchetype.Gauge, Column = "state_duration_ms", MinusOneIsNoData = true,
             NativeUnit = "ms", DefaultUnit = "ms", UnitFamily = FamilyDuration,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = PgSessionDims,
         },
         new ComposeMeasure
         {
             Key = "pg_sess_xact_duration_ms", DisplayName = "Session transaction duration", Category = CatPgSessions, SourceTable = "pg_session_states",
-            Archetype = MeasureArchetype.Gauge, Column = "xact_duration_ms",
+            Archetype = MeasureArchetype.Gauge, Column = "xact_duration_ms", MinusOneIsNoData = true,
             NativeUnit = "ms", DefaultUnit = "ms", UnitFamily = FamilyDuration,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = PgSessionDims,
         },
         new ComposeMeasure
         {
             Key = "pg_sess_query_duration_ms", DisplayName = "Session query duration", Category = CatPgSessions, SourceTable = "pg_session_states",
-            Archetype = MeasureArchetype.Gauge, Column = "query_duration_ms",
+            Archetype = MeasureArchetype.Gauge, Column = "query_duration_ms", MinusOneIsNoData = true,
             NativeUnit = "ms", DefaultUnit = "ms", UnitFamily = FamilyDuration,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = PgSessionDims,
         },
@@ -2031,7 +2040,7 @@ public static class MeasureCatalog
         new ComposeMeasure
         {
             Key = "pg_sess_xmin_age", DisplayName = "Session xmin age", Category = CatPgSessions, SourceTable = "pg_session_states",
-            Archetype = MeasureArchetype.Gauge, Column = "xmin_age",
+            Archetype = MeasureArchetype.Gauge, Column = "xmin_age", MinusOneIsNoData = true,
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = PgSessionDims,
         },
@@ -2174,6 +2183,7 @@ public static class MeasureCatalog
         "dmv_blocking_snapshots",
         "pg_lock_stats",
         "pg_xmin_horizon",
+        "pg_session_states",
     };
 
     /// <summary>Whether a window with no rows on <paramref name="source"/> means nothing is happening (#10193), so a custom alert rule

@@ -1404,7 +1404,7 @@ public static class DailySummarySql
     /// <summary>
     /// <see cref="RangeSqlFor(RetentionTier)"/> with the HOURLY relation the caller resolved (#3653 Q12): <paramref name="hourlyRelation"/>
     /// is <c>query_stats_hourly</c> or its interval-honest successor <c>query_stats_interval_hourly</c>
-    /// (<see cref="RollupCoverage.HourlyRelationFor"/>). The successor leaves out the restart row the legacy counted as a query seen that day,
+    /// (<see cref="RollupCoverage.HourlyRelationNameFor"/>). The successor leaves out the restart row the legacy counted as a query seen that day,
     /// as raw's count does (#8651). The daily tier here always reads the legacy <c>query_stats_daily</c> unstitched, whatever
     /// <paramref name="hourlyRelation"/> carries. The stitch lives in the three-argument overload.
     /// <para>The two texts differ in the relation name and the not-carried probe's source filter (<c>IntervalHonestHourlyRollupTests</c>

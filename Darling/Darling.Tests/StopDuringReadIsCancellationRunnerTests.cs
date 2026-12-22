@@ -128,7 +128,7 @@ public sealed class StopDuringReadIsCancellationRunnerTests
             throw new NotSupportedException();
     }
 
-    private sealed class FakeConnection(string connectionString) : DbConnection
+    internal sealed class FakeConnection(string connectionString) : DbConnection
     {
         private string _cs = connectionString;
 
@@ -147,7 +147,7 @@ public sealed class StopDuringReadIsCancellationRunnerTests
     }
 
     /// <summary>The read: answers through the provider, which stops the service mid-command and raises SqlClient's SqlException for the cancelled command.</summary>
-    private sealed class FakeCommand(string text, FakeConnection owner, Func<DbDataReader> read) : DbCommand
+    internal sealed class FakeCommand(string text, FakeConnection owner, Func<DbDataReader> read) : DbCommand
     {
         [System.Diagnostics.CodeAnalysis.AllowNull]
         public override string CommandText { get; set; } = text;

@@ -62,8 +62,6 @@ public sealed class ServerTimeHelperCollectionTests
     /// </summary>
     private static readonly Dictionary<string, string> NamesWithoutReading = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["ComparisonWindowUtcTests.cs"] =
-            "names ServerTimeHelper.UtcOffsetMinutes inside a string it searches the product source for",
     };
 
     /// <summary>

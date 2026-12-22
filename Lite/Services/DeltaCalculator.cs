@@ -26,8 +26,7 @@ public class DeltaCalculator : CollectorDeltaCalculator
        in the shared dialect (the (server_id, collection_time) row-value latest-row form, DISTINCT ON
        for the latest-row-per-key form, and the reused $1 positional placeholder, all of which run on
        either engine as-is). Held as constants so LiteDeltaSeederTests can pin the same shape
-       DarlingDeltaSeederTests pins on the other side, and so Lite.Tests' DeltaFamilySeedingCensusTests
-       can read both hosts' sources and prove every family has a seeder on each.
+       DarlingDeltaSeederTests pins on the other side. Every delta family Lite monitors needs a seed here (#3540).
 
        $1 is CollectorDeltaCalculator.SeedCutoff(), bound on BOTH the outer read and the inner MAX():
        either one left unbounded reads the whole table. #1772 was the Postgres half of that on a

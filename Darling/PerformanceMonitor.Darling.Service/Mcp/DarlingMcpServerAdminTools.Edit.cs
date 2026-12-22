@@ -1627,7 +1627,8 @@ LIMIT 1";
         int ServerId, string Name, string Host, int Port, string? Database, bool ReadOnlyIntent, string Engine, string Auth,
         string? Username, string EncryptMode, bool TrustServerCertificate, bool MultiSubnetFailover, decimal MonthlyCostUsd,
         DateTime ModifiedAt, string? AwsRoleArn = null, bool AwsExternalIdSet = false, string? QueryStoreReplica = null,
-        bool? CapturePlans = null, string? AlertDeliveryModeOverride = null, string? AzureResourceId = null);
+        bool? CapturePlans = null, string? AlertDeliveryModeOverride = null, string? AzureResourceId = null,
+        bool IsEnabled = true, IReadOnlyList<string>? ExcludedDatabases = null);
 
     /// <summary><c>Occupied</c>: another definition holds the address the edit moves to. <c>ActualOccupied</c>: another
     /// definition holds the storage key the probe's connected database gives (#5240), the refusal
@@ -1667,7 +1668,7 @@ LIMIT 1";
     internal const string ReadEditRowSql = @"
 SELECT server_id, name, host, port, database, read_only_intent, engine, auth, username, encrypt_mode,
        trust_server_certificate, multi_subnet_failover, monthly_cost_usd, modified_at, aws_role_arn, aws_external_id_set,
-       query_store_replica, capture_plans, alert_delivery_mode_override, azure_resource_id
+       query_store_replica, capture_plans, alert_delivery_mode_override, azure_resource_id, is_enabled, excluded_databases
 FROM config_monitored_servers WHERE server_id = $1";
 
     internal const string OtherServersSql =
@@ -1772,7 +1773,8 @@ FROM config_monitored_servers WHERE server_id = $1";
                 reader.IsDBNull(14) ? null : reader.GetString(14), !reader.IsDBNull(15) && reader.GetBoolean(15),
                 reader.IsDBNull(16) ? null : reader.GetString(16),
                 reader.IsDBNull(17) ? null : reader.GetBoolean(17), reader.IsDBNull(18) ? null : reader.GetString(18),
-                reader.IsDBNull(19) ? null : reader.GetString(19));
+                reader.IsDBNull(19) ? null : reader.GetString(19),
+                reader.IsDBNull(20) || reader.GetBoolean(20), reader.IsDBNull(21) ? null : reader.GetFieldValue<string[]>(21));
         }
 
         public async Task<List<string>> LoadOtherStorageKeysAsync(int serverId, CancellationToken cancellationToken)

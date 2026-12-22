@@ -347,8 +347,8 @@ public sealed class StartupCommandTimeoutTests
             + "LoadViewAsync's five commands at 16.1 ms together, SyncServerEnabledStatesAsync's two at "
             + "3.8 ms, and the disk check's newest-row store_metrics lookup — on a thread whose reload "
             + "body silently LOSES an "
-            + "operator's config change if it fires, because the beacon advances _lastConfigVersion "
-            + "before the reload runs");
+            + "operator's config change if it fires, because a read after the config swap that dies "
+            + "still lets the config_version watermark advance");
 
         Assert.True(
             seconds < 30,
