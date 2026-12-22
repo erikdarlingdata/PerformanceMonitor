@@ -14,9 +14,10 @@ namespace PerformanceMonitor.Common;
 /// <summary>
 /// The error text when master cannot be read on Azure SQL Database and the connection has no target database to fall back to.
 /// One copy for both products (#5647).
-/// 40615 is a firewall rejection, so the message leads with the firewall and the reported client IP, then says that IF the user
-/// relies on a database-level IP rule, setting the database fixes it. Other known numbers (4060, 18456) get only the
-/// set-a-database advice, and a caller with no number gets the combined message.
+/// 40615 is a firewall rejection, so the message leads with the firewall and the reported client IP. Azure checks a
+/// database-level IP rule only for connections to that database, so it adds that IF such a rule allows the user, setting
+/// the database fixes it. Other known numbers (4060, 18456) get only the set-a-database advice, and a caller with no
+/// number gets the combined message.
 /// The choice is made on the error number, never the message text, so a translated message cannot change the advice.
 /// </summary>
 public static class AzureMasterFallbackMessage
