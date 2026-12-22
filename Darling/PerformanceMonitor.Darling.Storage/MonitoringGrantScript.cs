@@ -237,7 +237,8 @@ public static class MonitoringGrantScript
     {
         var text = BareHost(host);
         return text.EndsWith(".rds.amazonaws.com", StringComparison.OrdinalIgnoreCase)
-            || text.EndsWith(".rds.amazonaws.com.cn", StringComparison.OrdinalIgnoreCase);
+            || text.EndsWith(".rds.amazonaws.com.cn", StringComparison.OrdinalIgnoreCase)
+            || System.Text.RegularExpressions.Regex.IsMatch(text, @"\.rds\.cn-[a-z]+-\d\.amazonaws\.com\.cn$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
 
     /// <summary>The host name alone: no <c>tcp:</c> prefix, no <c>,port</c>, no surrounding space.</summary>
