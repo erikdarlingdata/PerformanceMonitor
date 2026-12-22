@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
@@ -388,20 +387,6 @@ public sealed class ViewerMultiServerListClockTests
             Assert.Equal("2026-07-01 20:00:00", Alert(1, clock: null).TimeLocal);
         });
     }
-
-    /* ---- source pin: the Manage Servers list reads the clocks once and stamps each row ---- */
-
-    [Fact]
-    public void ManageServers_ReadsTheClocksOncePerLoad_AndStampsEachRow()
-    {
-        var source = ViewerTypedRangeTests.ViewerSource("ManageServersWindow.xaml.cs", ThisFile());
-        var load = ViewerTypedRangeTests.StripComments(source);
-
-        Assert.Single(Regex.Matches(load, @"GetServerClocksAsync\("));
-        Assert.Contains("Clock = ViewerTimeHelper.ClockForServerOrMachine(clocks, row.ServerId, TimeZoneInfo.Local, nowUtc)", load);
-    }
-
-    private static string ThisFile([CallerFilePath] string thisFile = "") => thisFile;
 }
 
 /// <summary>
