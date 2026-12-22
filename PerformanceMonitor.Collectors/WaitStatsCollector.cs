@@ -15,14 +15,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Wait statistics from sys.dm_os_wait_stats. Extracted verbatim from Lite's RemoteCollectorService.WaitStats.cs
-/// (WaitStatsCollectorDefinitionTests pins the query text, filtering, delta policy and payload order).
-///
-/// <para>The first identity-epoch carrier for SQL Server targets (#3653). The instance identity
-/// (<c>sqlserver_start_time</c>, <c>@@SERVERNAME</c>) rides as a second result set, and <see cref="ReadAsync"/> hands
-/// it to <see cref="ServerEpoch.ObserveInstance"/> before <see cref="WritePayload"/> subtracts any row, so a restart
-/// is forgotten before any delta family subtracts from the dead instance's baseline. The CPU carrier stays because an
-/// operator can disable this collector. Not carried on Azure SQL DB (#3694).</para>
+/// Wait statistics from sys.dm_os_wait_stats.
+/// <para>The first identity-epoch carrier for SQL Server targets (#3653): <c>sqlserver_start_time</c> and <c>@@SERVERNAME</c>
+/// ride as a second result set, and <see cref="ReadAsync"/> hands them to <see cref="ServerEpoch.ObserveInstance"/> before
+/// <see cref="WritePayload"/> subtracts any row, so no delta family subtracts a dead instance's baseline after a restart.
+/// The CPU carrier stays because an operator can disable this collector. Not carried on Azure SQL DB (#3694).</para>
 /// </summary>
 public sealed class WaitStatsCollector : CollectorDefinitionBase<WaitStatsCollector.Row>
 {
@@ -113,16 +110,12 @@ FROM sys.dm_os_sys_info AS dosi;";
     internal const int MinBaselinedTypesForClear = 20;
 
     /// <summary>
-    /// #4428: true when this pass looks like a server-wide <c>DBCC SQLPERF(..., CLEAR)</c> rather than ordinary accrual.
-    /// Both must hold, and any ambiguity fails toward "not a clear" because a false positive silently discards
-    /// baselines for hundreds of wait types:
-    ///
-    /// <para>(a) among wait types with a cached <c>wait_time_ms</c> baseline &gt; 0 (a peek, not an update, via
-    /// <see cref="ICollectorDeltaCalculator.PeekBaselines"/>), at least <see cref="MinBaselinedTypesForClear"/> of them
-    /// and at least half read lower now;</para>
-    ///
-    /// <para>(b) this pass's SUM of <c>wait_time_ms</c> is lower than the SUM of every cached baseline. Idle time dwarfs
-    /// the rest and rarely shrinks, so ordinary accrual keeps the sum rising.</para>
+    /// #4428: true when this pass looks like a server-wide <c>DBCC SQLPERF(..., CLEAR)</c> rather than ordinary accrual. Any
+    /// ambiguity reads as "not a clear", as a false positive silently discards the baselines of hundreds of wait types. Both must hold:
+    /// <para>(a) at least <see cref="MinBaselinedTypesForClear"/> wait types have a cached <c>wait_time_ms</c> baseline &gt; 0 (a peek,
+    /// <see cref="ICollectorDeltaCalculator.PeekBaselines"/>), and at least half of those read lower now.</para>
+    /// <para>(b) this pass's summed <c>wait_time_ms</c> is lower than the sum of every cached baseline. Idle time dwarfs the rest and
+    /// rarely shrinks, so ordinary accrual keeps the sum rising.</para>
     /// </summary>
     internal static bool DetectClear(IReadOnlyList<Row> rows, IReadOnlyDictionary<string, long> baselines)
     {

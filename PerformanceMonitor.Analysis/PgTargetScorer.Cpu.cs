@@ -11,26 +11,18 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_cpu</c>: instance CPU (Aurora / Performance Insights only). <c>PG_CPU_PERCENT</c> is the measured confirmer the
-/// load-family anomaly arm reads and the saturation arm asks "did it fire". On stock there is no CPU series, the fact is
-/// absent, both arms are inert, and the advice must not imply CPU was checked (D6).
-///
-/// <para>Only a capacity reading is graded (#3281): percent of the CONFIGURED ceiling (<c>acu_utilization_percent</c>),
-/// which the collector puts in <see cref="Fact.Value"/> and marks with <see cref="CpuCapacityMeasuredKey"/> = 1. A fact
-/// without a capacity sample holds the RAW <c>cpu_percent</c>, percent of the capacity currently allocated, which on the
-/// serverless class reads 100 whenever one core is busy for a minute. It scores 0 here ("Unknown, never Healthy", #3271).
-/// The advice still states it as "was a core pinned".</para>
-///
-/// <para>Self-gating below the warning line, as the session family does: <see cref="FactScorer.ApplyThresholdFormula"/>
-/// grades any positive value below the concerning bar as a fraction of it, and the saturation amplifier and the load
-/// confirmer both ask <c>BaseSeverity &gt; 0</c>. So the fact is zero below the warning bar, 0.5 at it and 1.0 at the
-/// critical bar.</para>
-///
-/// <para>Lineage: the two bars repeat the fleet card's CPU ladder on the same quantity
-/// (<c>ServerHealthThresholds.CpuWarningPercent</c> / <c>CpuCriticalPercent</c>, repeated because this assembly
-/// references nothing), and <c>PgTargetAnomalyTests</c> pins each pair equal, so the card, the High CPU alert and this
-/// pass agree. They are also MEASURED (#3691 fleet calibration on Aurora Serverless v2, the only engine that emits this
-/// fact), and every graded fact carries <c>threshold_lineage = 1</c>.</para>
+/// <c>pg_cpu</c>: instance CPU (Aurora / Performance Insights only). <c>PG_CPU_PERCENT</c> is the confirmer the load-family
+/// anomaly arm reads and the saturation arm asks "did it fire". On stock there is no CPU series, so both arms are inert and the
+/// advice must not imply CPU was checked.
+/// <para>Only a capacity reading is graded (#3281): percent of the CONFIGURED ceiling (<c>acu_utilization_percent</c>), in
+/// <see cref="Fact.Value"/> with <see cref="CpuCapacityMeasuredKey"/> = 1. Without a capacity sample the fact holds RAW
+/// <c>cpu_percent</c> (of the capacity allocated now), which on serverless reads 100 whenever one core is busy for a minute, and
+/// scores 0 ("Unknown, never Healthy", #3271). The advice still states it as "was a core pinned".</para>
+/// <para>Self-gated: zero below the warning bar, 0.5 at it, 1.0 at critical, as <see cref="FactScorer.ApplyThresholdFormula"/>
+/// grades any positive value below the concerning bar, and the saturation amplifier and load confirmer ask <c>BaseSeverity &gt; 0</c>.</para>
+/// <para>The bars repeat the fleet card's (<c>ServerHealthThresholds.CpuWarningPercent</c> / <c>CpuCriticalPercent</c>, as this
+/// assembly references nothing) and <c>PgTargetAnomalyTests</c> pins them equal, so card, High CPU alert and this pass agree.
+/// Measured (#3691), so every graded fact carries <c>threshold_lineage = 1</c>.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {

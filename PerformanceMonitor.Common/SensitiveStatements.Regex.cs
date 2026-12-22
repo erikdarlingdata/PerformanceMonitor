@@ -123,11 +123,9 @@ public static partial class SensitiveStatements
     private const string WordStart = "(?<!" + WordChars + ")(?=" + WordChars + ")";
 
     /// <summary>
-    /// Hoists the word-start assertion that most top-level alternatives begin with into one group:
-    /// <c>S a|S b|c</c> becomes <c>(?:S (?:a|b))|c</c>. The same strings match. With the assertion repeated on every
-    /// alternative .NET tries all of them at every position, and a 1,000,000-character statement runs past the
-    /// 250 ms match timeout and would be withheld. The judge factors each of its two parts
-    /// (<see cref="JudgeHeadAlternatives"/>) on its own, and a part with fewer than two such alternatives is left as is.
+    /// Hoists the word-start assertion shared by top-level alternatives into one group (<c>S a|S b|c</c> to <c>(?:S (?:a|b))|c</c>). Same
+    /// matches. Repeated per alternative, .NET tries them all at every position and a very long statement times out and is withheld.
+    /// The judge factors each of its parts (<see cref="JudgeHeadAlternatives"/>) alone, leaving one with under two such alternatives as is.
     /// </summary>
     private static string FactorWordStart(string translated)
     {
@@ -353,11 +351,9 @@ public static partial class SensitiveStatements
     private const string WarmUpText = "create user warm_up password 'x'";
 
     /// <summary>
-    /// A compiled regex built at several match timeouts, each half the one above, so one value can be matched
-    /// against what is left of a shared time budget (#5320 M1). A <see cref="Regex"/> has no per-call limit, so the
-    /// rung that runs is the largest whose limit fits the time left, and none (a timeout) when less than the
-    /// smallest is left. The two largest rungs are compiled, the two smallest interpreted to avoid compile and JIT
-    /// time at build. Every rung is built and warmed outside any budget.
+    /// One regex built at several match timeouts, each half the one above, because <see cref="Regex"/> has no per-call limit (#5320 M1).
+    /// The rung that runs is the largest that fits the time left, none (a timeout) when even the smallest does not. The smaller rungs are
+    /// interpreted to avoid compile and JIT time at build. Every rung is built and warmed outside any budget.
     /// </summary>
     internal sealed class BudgetedRegex
     {
@@ -409,15 +405,11 @@ public static partial class SensitiveStatements
                 | (compiled ? RegexOptions.Compiled : RegexOptions.None),
             timeout);
 
-    /// <summary>Builds a judge for a pattern source. A failed guard, or a translation .NET cannot compile,
-    /// gives a judge that names every value. <paramref name="factor"/> and <paramref name="prefilter"/> let
-    /// a test build the unfactored form and the judge without the pre-check.
-    /// <para><paramref name="headAlternatives"/> above zero compiles the source as two regexes (#5320 M1): its
-    /// first <paramref name="headAlternatives"/> top-level alternatives, then the rest (see
-    /// <see cref="JudgeHeadAlternatives"/>). A value is named when either matches. Both run inside the one
-    /// <paramref name="timeout"/>: the second gets only what the first left, and a value the pair cannot finish is
-    /// <see cref="Verdict.TimedOut"/>. Zero compiles one regex. <paramref name="clock"/> reads the elapsed time the
-    /// budget is charged with, so a test can say how long the first part took.</para></summary>
+    /// <summary>Builds a judge for a pattern source. A failed guard or an uncompilable translation gives one that names every value.
+    /// <para><paramref name="headAlternatives"/> above zero compiles two regexes split after that many alternatives (#5320 M1,
+    /// <see cref="JudgeHeadAlternatives"/>). A match in either names the value. They share one <paramref name="timeout"/>, and an
+    /// unfinished value is <see cref="Verdict.TimedOut"/>. <paramref name="factor"/>, <paramref name="prefilter"/> and
+    /// <paramref name="clock"/> are for tests.</para></summary>
     internal static Func<string, Verdict> CreateJudge(
         string source,
         TimeSpan timeout,
@@ -606,16 +598,10 @@ public static partial class SensitiveStatements
     }
 
     /// <summary>
-    /// Runs a judge under an elapsed-time budget. Once <see cref="Elapsed"/> reaches the limit
-    /// (<see cref="Spent"/>), every later value is returned as named without running the judge and is counted
-    /// unjudged.
-    /// <para><b>Growth (#5477).</b> The constructor's limit is the floor. Each distinct document that enters through
-    /// <c>SensitiveStatements.Xml</c>, <c>Json</c> or <c>TextUnder</c> (<see cref="Earn"/>) adds
-    /// <see cref="EarnPerMegabyte"/> per 1,048,576 characters, up to <see cref="MaxLimit"/> (a floor above the cap
-    /// stays). Values nested in a document add nothing, nor does a document already judged. So a blocking alert whose
-    /// incidents each carry a large report is not starved by the first.</para>
-    /// <para><b>Memo (#5477).</b> A repeat of the same document text returns what the first call returned, a withheld
-    /// marker included, and charges nothing. The memo dies with the budget.</para>
+    /// Runs a judge under an elapsed-time budget: once <see cref="Spent"/>, later values are returned as named, unjudged and counted. The
+    /// limit is a floor that each new document adds to by size (<see cref="Earn"/>, up to <see cref="MaxLimit"/>,
+    /// nested values add nothing), so one large
+    /// report does not starve the rest (#5477). A repeated document returns the first result, withheld marker included, at no charge.
     /// </summary>
     internal sealed class JudgeBudget(
         TimeSpan limit,

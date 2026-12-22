@@ -14,18 +14,13 @@ using System.Linq;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The store side of the Instance Restarted and Memory Dumps alerts (#8884).
-/// <para>Restart collects nothing new. <see cref="ServerEpoch"/> persists, for each identity carrier (<c>wait_stats</c> and
-/// <c>cpu_utilization</c>), the instance's start time and <c>@@SERVERNAME</c> as the pair <see cref="ServerEpoch.IdentityStateKey"/>
-/// beside the pair it replaced (<see cref="ServerEpoch.IdentityPreviousStateKey"/>) in <c>collector_state</c>.
-/// <see cref="JudgeRestart"/> reads it: a restart is a start time that moved later while the name did not. A name that moved is
-/// a failover or a rename, which the Availability Group alerts cover.</para>
-/// <para><c>cpu_utilization</c> reads <c>sys.dm_server_memory_dumps</c> in its existing round trip and hands
-/// <see cref="ObserveMemoryDumps"/> the total, the newest creation time (UTC) and the count of the last ten minutes. The stamp is
-/// persisted as <see cref="MemoryDumpsStateKey"/>, the stamp it replaced as <see cref="MemoryDumpsPreviousStateKey"/>, and
-/// <see cref="JudgeMemoryDumps"/> reads that pair.</para>
-/// <para>The judges are pure and take the rows both stores return for <see cref="StateSql"/>, so the Lite (DuckDB) and Darling
-/// (PostgreSQL) read adapters only execute SQL (the <see cref="BaselineDiscontinuities.Compose"/> idiom).</para>
+/// The store side of the Instance Restarted and Memory Dumps alerts (#8884). The judges are pure and take the
+/// <see cref="StateSql"/> rows, so the Lite (DuckDB) and Darling (PostgreSQL) read adapters only execute SQL.
+/// <para>Restart: <see cref="ServerEpoch"/> persists start time and <c>@@SERVERNAME</c> per identity carrier (<c>wait_stats</c>,
+/// <c>cpu_utilization</c>), current and previous, in <c>collector_state</c>. <see cref="JudgeRestart"/> calls it a restart when
+/// the start time moved later and the name did not. A moved name is a failover or rename (the Availability Group alerts).</para>
+/// <para>Dumps: <c>cpu_utilization</c> reads <c>sys.dm_server_memory_dumps</c> in its existing round trip, and
+/// <see cref="JudgeMemoryDumps"/> reads the persisted stamp pair.</para>
 /// </summary>
 public static class InstanceEvents
 {
@@ -107,12 +102,11 @@ public static class InstanceEvents
 
     /// <summary>
     /// The memory dump observation for a SQL Server target. <paramref name="current"/> is null when the read failed or the engine
-    /// has no dump view (Azure SQL Database, no permission): nothing is compared or persisted, so a failed pass can neither fire nor
-    /// erase the stored stamp. A newest creation time later than the stored one is a rise, and the run's note gets
-    /// <see cref="MemoryDumpsNewMeasurement"/>. The first observation is only recorded. The stamp is staged only when its newest time
-    /// or total changed, so the last-ten-minutes figure ageing out does not refresh it. A staged stamp over a stored one stages the
-    /// replaced stamp under <see cref="MemoryDumpsPreviousStateKey"/>, rise or not, so after a drop <see cref="JudgeMemoryDumps"/>
-    /// never reads the pair as a rise. Returns true on a rise.
+    /// has no dump view (Azure SQL Database, no permission): nothing is compared or persisted. A creation time newer than the
+    /// stored one is a rise, noted as <see cref="MemoryDumpsNewMeasurement"/>. The first observation is only recorded. The stamp
+    /// is staged only when its newest time or total changed, not when the last-ten-minutes count ages out. Staging over a stored
+    /// stamp also stages the replaced one, rise or not, so after a drop <see cref="JudgeMemoryDumps"/> never reads the pair as a
+    /// rise. Returns true on a rise.
     /// </summary>
     public static bool ObserveMemoryDumps(CollectorContext context, MemoryDumpStamp? current)
     {

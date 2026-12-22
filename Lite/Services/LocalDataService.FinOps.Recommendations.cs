@@ -115,14 +115,12 @@ SELECT @count;";
         (await GetRecommendationsWithNoteAsync(serverId, connectionString, utilityConnectionString, monthlyCost)).Rows;
 
     /// <summary>
-    /// The recommendations plus the note for databases the per-database rules skipped (#5558). A database this node holds only as an
-    /// Availability Group secondary copy is judged on the primary, because its settings and contents replicate and each node would raise the
-    /// same idle, dev/test, TDE and compression finding. The set comes from the stored AG snapshots and fails open (no rows, stale rows, NULL or
-    /// RESOLVING roles, a standalone server, Azure SQL Database: nothing is skipped). The low IO latency rule keeps every database, because each
-    /// replica's storage is its own cost. Live SQL results are filtered here in C#, so no AG query is added.
-    /// <para>The Enterprise edition note still keys on <c>GetAgReplicaRoleAsync</c>, because an edition is one decision for the whole group.
-    /// The per-database set replaces it only for the TDE blocker list, where an instance primary for one group and secondary for another
-    /// still lists the databases it holds as primary.</para>
+    /// The recommendations plus the note for databases the per-database rules skipped (#5558). An AG secondary copy is judged on the
+    /// primary, or every node would repeat the same findings. The AG snapshots fail open. The low IO latency rule keeps every
+    /// database, since each replica's storage is its own cost.
+    /// <para>The Enterprise edition note keys on <c>GetAgReplicaRoleAsync</c>, because edition is one decision for the whole group. Its
+    /// TDE blocker list alone uses the per-database set, so an instance primary for one group and secondary for another still lists the
+    /// databases it holds as primary.</para>
     /// </summary>
     public async Task<(List<RecommendationRow> Rows, string? SkippedNote)> GetRecommendationsWithNoteAsync(
         int serverId, string connectionString, string utilityConnectionString, decimal monthlyCost)
@@ -992,26 +990,19 @@ AND   sqlserver_cpu_utilization IS NOT NULL";
         : "Idle databases cannot be judged yet: query stats do not cover each of the last 7 days.";
 
     /// <summary>
-    /// True when the server's query stats cover a full 7 days: the oldest sample is at or before now minus 7 days AND each of the 7 complete
-    /// UTC days before today holds a sample. The advice claims "no query activity in 7 days", so all 7 must have been watched. The oldest
-    /// sample alone fails after a collection gap (it is old, yet the days since hold none, and every database reads as idle). The per-day
-    /// check alone fails too: seven dates can hold a sample after six days of history. Today is not required, so a covered server stays
-    /// covered just after 00:00 UTC. Without coverage there is no idle row at all.
+    /// True when query stats cover 7 days: the oldest sample is at or before now minus 7 days AND each of the 7 complete UTC days
+    /// before today holds a sample. The advice claims "no query activity in 7 days". The oldest sample alone fails after a collection
+    /// gap (every database reads as idle), and the per-day check alone fails because seven dates can follow six days of history. Today
+    /// is not required, so coverage holds just after 00:00 UTC. Without coverage there is no idle row at all.
     /// </summary>
     internal async Task<bool> HasQueryStatsCoverageAsync(int serverId) =>
         (await IdleCoveredServerIdsAsync(DateTime.UtcNow, serverId)).Contains(serverId);
 
     /// <summary>
-    /// The servers (all, or just <paramref name="serverId"/>) whose query stats meet the idle-coverage rule at <paramref name="nowUtc"/>, the
-    /// one place the per-server check and the fleet read take it from (#7014). Two conditions, each reading only what it needs:
-    /// <list type="number">
-    /// <item>Each of the 7 complete UTC days holds a sample: a count over a WHERE range, so the archive side reads only the Parquet row groups
-    /// whose <c>collection_time</c> statistics overlap that window.</item>
-    /// <item>The oldest sample is at or before now minus 7 days: an existence question, not a MIN. The hot <c>query_stats</c> table answers it
-    /// for a server with a row at or before the cutoff. For the rest, one probe per server over the archive stops at the first matching row.</item>
-    /// </list>
-    /// The hot read and the windowed day count share one connection and the archive probes run on a second one. The profile reports only the
-    /// last statement per connection, which is harmless for the hot read because it touches no Parquet.
+    /// The servers meeting the idle-coverage rule at <paramref name="nowUtc"/>, shared by the per-server check and the fleet read
+    /// (#7014): each of the 7 complete UTC days holds a sample (a range count, so Parquet row groups prune), and the oldest sample is
+    /// at or before now minus 7 days (an existence probe, not a MIN). The hot read and day count share one connection and the archive
+    /// probes use a second. The profile reports only the last statement per connection, harmless for the hot read (no Parquet).
     /// </summary>
     internal async Task<HashSet<int>> IdleCoveredServerIdsAsync(DateTime nowUtc, int? serverId)
     {

@@ -16,17 +16,14 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The pure half of <c>get_query_store_clutter</c> (#3797): turns the four arms <see cref="DarlingQueryStoreClutterReader"/> reads
-/// into per-database rows with a verdict, and the fleet reference those rows are read against. No store access.
-///
-/// <para>The verdict is a <see cref="HealthSeverity"/> band (#3703) plus <c>verdict_reasons</c> naming the arm and threshold crossed,
-/// never a weighted score. Rows are ordered by band, then by the arms' raw figures.</para>
-///
-/// <para>Unknown means unmeasured and never escalates: no runtime rows, no fan-out run, and no configuration row or Query Store OFF
-/// (<see cref="ReasonNotMeasured"/>). A replica is Unknown by architecture, with the reason on the row.</para>
-///
-/// <para>The thresholds are stated bars, not measured ones. Each is a named constant the payload echoes, and the fleet median beside
-/// every headline figure is the reference to trust when the two disagree.</para>
+/// The pure half of <c>get_query_store_clutter</c> (#3797): turns the arms of
+/// <see cref="DarlingQueryStoreClutterReader"/> into per-database rows with a verdict and a fleet reference. No store
+/// access.
+/// <para>The verdict is a <see cref="HealthSeverity"/> band (#3703) with <c>verdict_reasons</c>, never a weighted
+/// score. Unknown means unmeasured and never escalates (<see cref="ReasonNotMeasured"/>). A replica is Unknown by
+/// architecture.</para>
+/// <para>Thresholds are stated bars, not measured. The payload echoes them, and the fleet median is the reference when
+/// they disagree.</para>
 /// </summary>
 public static class QueryStoreClutter
 {
@@ -484,12 +481,8 @@ public static class QueryStoreClutter
     /* ─────────────────────────── recommendations ─────────────────────────── */
 
     /// <summary>
-    /// The prose for one database's reasons, worded as the product words the same remedies elsewhere. The MCP payload, web server tab
-    /// and Viewer grid all read this method, so a remedy has one wording.
-    ///
-    /// <para><c>query_capture_mode</c> (V137, #3796) picks the wording: <c>ALL</c> beside churn is "switch to AUTO", <c>AUTO</c> points
-    /// at the workload, <c>CUSTOM</c> is AUTO with thresholds the health row does not carry, <c>NONE</c> means the churn is inside
-    /// queries the store already holds. A NULL mode is said as unread. The mode steers the wording, never the verdict.</para>
+    /// The prose for one database's reasons, the one wording the MCP payload, web server tab and Viewer grid all read.
+    /// <c>query_capture_mode</c> (V137, #3796) picks the wording (a NULL is said as unread), never the verdict.
     /// </summary>
     public static IReadOnlyList<string> Recommendations(DatabaseClutter row)
     {
