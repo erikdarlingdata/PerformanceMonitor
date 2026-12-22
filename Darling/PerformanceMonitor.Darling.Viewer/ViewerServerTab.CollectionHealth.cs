@@ -125,7 +125,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>The web's tooltip for "Run all collectors now" while the server is unreachable (collector-run.js OFFLINE_TIP).</summary>
-    internal const string OfflineRunTip = "This server is offline: the service has no connection to it, so a collector run would be skipped. Collection resumes on its own when the server is reachable again.";
+    internal const string OfflineRunTip = "This server is offline, so collector runs are skipped until it is reachable again.";
 
     /// <summary>
     /// #7590: while the service's connect to this server has failed, the tab says collection is waiting on the connection and
@@ -358,19 +358,16 @@ public partial class ViewerServerTab
         if (_dataService.IsReadOnly)
         {
             MessageBox.Show(
-                "Purging asks the service to run the retention purge, which it does by running a command: a " +
-                "read-only viewer seat can't enqueue commands. The command is queued in the MONITORING STORE, " +
-                "and the purge only ever deletes from the store, never from a monitored server. Reconnect " +
-                "with a read-write store profile to purge.",
+                "This viewer is read-only, so it can't ask the service to purge. A purge deletes only from the monitoring store, "
+                + "never from a monitored server. Reconnect with a read-write store profile.",
                 "Read-Only Viewer", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
         var confirm = MessageBox.Show(
             "Run the retention purge now?\n\n" +
-            "This permanently deletes collected data older than the configured retention horizons across ALL " +
-            "monitored servers (the purge is fleet-wide over the shared store). It is exactly what the service " +
-            "does automatically once a day. Running it now just does it immediately. This cannot be undone.",
+            "This permanently deletes data older than the retention settings for ALL monitored servers, " +
+            "as the daily purge does. It cannot be undone.",
             "Purge Now", MessageBoxButton.YesNo, MessageBoxImage.Warning);
         if (confirm != MessageBoxResult.Yes)
         {

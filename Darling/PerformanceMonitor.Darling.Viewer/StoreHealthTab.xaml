@@ -106,7 +106,7 @@
 
             <!-- Under the tables: the estimate note, then Measure and its result. -->
             <StackPanel Grid.Row="3" Margin="10,4,10,0">
-                <TextBlock Text="The empty space figure is an estimate from statistics. Measure gives a measured figure for one table."
+                <TextBlock Text="Empty space is estimated. Measure reads one table for a measured figure."
                            TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DockPanel Margin="0,6,0,0" LastChildFill="True">
                     <Button x:Name="MeasureButton" DockPanel.Dock="Left" Content="Measure" Click="MeasureButton_Click"

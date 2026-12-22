@@ -21,7 +21,7 @@
 
         <TextBlock Grid.Row="1" x:Name="DescriptionText" TextWrapping="Wrap" FontSize="11"
                    Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,12"
-                   Text="Databases marked here are skipped by per-database collectors (query_store, file_io_stats, etc.) on this server. System databases (master/tempdb/model/msdb) are always excluded."/>
+                   Text="Checked databases are skipped by per-database collectors." ToolTip="For collectors such as query_store and file_io_stats, on this server. System databases (master, tempdb, model, msdb) are always skipped."/>
 
         <Border Grid.Row="2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="4">
             <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="8">

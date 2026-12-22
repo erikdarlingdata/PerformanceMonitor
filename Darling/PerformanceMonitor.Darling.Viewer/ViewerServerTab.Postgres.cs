@@ -360,9 +360,9 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL host stats grid build", () => PgHostStatsGrid.ItemsSource = rows);
         var hostMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_host_stats", 5));
         PgHostStatsNote.Text = PanelNote("pg_host_stats", rows.Count,
-            "This panel reads the optional system_stats extension. If it is not installed, run CREATE EXTENSION system_stats in the database the collector "
-            + "connects to, then GRANT monitor_system_stats TO the monitoring login: pg_monitor does not cover it. "
-            + $"The collector samples {CollectorCadenceText.Every(hostMinutes)}, and each CPU figure is a short sample taken then, with I/O wait counted as idle, not an average.");
+            "Needs the system_stats extension: run CREATE EXTENSION system_stats in the collector's database, "
+                + "then GRANT monitor_system_stats TO the monitoring login. pg_monitor does not cover it. "
+                + $"CPU figures are short samples taken {CollectorCadenceText.Every(hostMinutes)}, with I/O wait counted as idle.");
     }
 
     /// <summary>
@@ -523,10 +523,9 @@ public partial class ViewerServerTab
         var instrumented = audit.Facets.Count(f => f.Verdict == DarlingPgLoggingAudit.Instrumented);
         var partial = audit.Facets.Count(f => f.Verdict == DarlingPgLoggingAudit.Partial);
         PgLoggingAuditNote.Text =
-            $"From the newest configuration snapshot ({PgDisplay.SnapshotTime(audit.CapturedAt)}), not the live server. "
-            + $"{CountText.Plural(instrumented, "setting")} {(instrumented == 1 ? "writes" : "write")} every line "
-            + $"{(instrumented == 1 ? "it" : "they")} can, {partial} {(partial == 1 ? "is" : "are")} partial (a threshold "
-            + "is filtering, which is the recommended posture for log_min_duration_statement), "
+            $"Configuration as of {PgDisplay.SnapshotTime(audit.CapturedAt)}. "
+                + $"{CountText.Plural(instrumented, "setting")} {(instrumented == 1 ? "writes" : "write")} every line "
+                + $"{(instrumented == 1 ? "it" : "they")} can, {partial} {(partial == 1 ? "is" : "are")} filtered by a threshold, "
             + $"{off.Count} {(off.Count == 1 ? "is" : "are")} off and {unknown.Count} {(unknown.Count == 1 ? "is" : "are")} not in the snapshot."
             + (off.Count > 0 ? "  Off: " + string.Join(", ", off) + "." : string.Empty)
             + (unknown.Count > 0 ? "  Not in the snapshot: " + string.Join(", ", unknown) + "." : string.Empty);
@@ -1458,8 +1457,7 @@ public partial class ViewerServerTab
                 "No autovacuum worker sample was collected for this server in this window. The collector runs every minute, so a server it has not reached yet has none. "
                 + "It does not run on a read replica, which has no autovacuum.")
             : unreadableNewest
-                ? new PanelNoteText("The newest sample was taken by a login that cannot see other backends, so how many workers ran is unknown, not zero. "
-                    + "GRANT pg_monitor TO <the monitoring login>; makes it readable. " + windowLine + ".", null)
+                ? new PanelNoteText("This login cannot see other backends, so the worker count is unknown. GRANT pg_monitor TO <the monitoring login>; fixes it. " + windowLine + ".", null)
                 : rows.Count == 0
                     ? new PanelNoteText((autovacuumOff ? "autovacuum is off on this server and no worker was running" : "No autovacuum worker was running") + " in the newest sample. " + windowLine + ".", null)
                     : new PanelNoteText($"{CountText.Plural(rows.Count, "worker")} running in the newest sample, longest first. " + windowLine + ".", "A run is one worker in one transaction on one table."));
@@ -1523,10 +1521,9 @@ public partial class ViewerServerTab
 
         var unmet = facets.Where(f => !f.IsSatisfied && engineLimited?.Contains(f.Facet) != true).Select(f => PlanCaptureFacetLabel(f.Facet)).ToList();
         var limitText = engineLimited?.Contains("log_capture") == true
-            ? "Azure Database for PostgreSQL keeps the server log out of reach of SQL, and no setting or grant changes that."
+            ? "Azure Database for PostgreSQL does not let SQL read the server log. No setting or grant changes that."
             : engineLimited is { Count: > 0 }
-            ? "Query ids in the log are an Aurora engine limit before PostgreSQL 14, not a setting you can change. Its parameter group does not let log_line_prefix carry %Q, "
-              + "and its csvlog has no query id, so no plan can be joined to a statement. PostgreSQL 14 or later can use csvlog."
+            ? "Aurora before PostgreSQL 14 cannot log query ids, so no plan can be joined to a statement. This is an engine limit."
             : null;
         if (unmet.Count == 0 && limitText is not null)
         {
@@ -1647,9 +1644,8 @@ public partial class ViewerServerTab
         }
 
         PgBufferUsageNote.Text = rows.Count == 0
-            ? "Nothing recorded. This panel needs the pg_buffercache extension: without it the collector "
-              + "reports the object as missing rather than failing, and the Overview tab's extension panel "
-              + "says whether it is available on this server and one CREATE EXTENSION away."
+            ? "Nothing recorded. This panel needs the pg_buffercache extension. The Extensions panel on the Overview tab "
+                + "says whether CREATE EXTENSION can add it here."
             : (rows[0].RelationsInSnapshot > rows.Count
                   ? $"Showing the largest {rows.Count:N0} of {rows[0].RelationsInSnapshot:N0} relations in the snapshot. "
                   : string.Empty)

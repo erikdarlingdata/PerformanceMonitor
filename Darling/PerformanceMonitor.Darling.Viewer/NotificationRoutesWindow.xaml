@@ -29,7 +29,7 @@
 
         <TextBlock Grid.Row="0" Text="Notification Routes" FontSize="18" FontWeight="Bold" HorizontalAlignment="Left" Margin="0,0,0,4"/>
         <TextBlock Grid.Row="1"
-                   Text="Send alert families to different channels. A route names a family (self-monitor, reports, agent-jobs, performance) or one exact metric name, a scope (all servers, one server, or a tag with its sub-tags) and a destination per channel. An empty channel on a route inherits the Notifications section's channel; a filled one replaces it for that family only, or enables a channel the parent does not have. The most specific route wins: server, then tag, then all servers; then an exact metric over a family. A route whose server or tag is gone matches nothing. With no routes every alert goes to every configured channel. Routing changes where a post lands, never whether it is sent."
+                   Text="Send alert families to their own channels." ToolTip="A route names a family (self-monitor, reports, agent-jobs, performance) or one metric name, a scope (all servers, one server, or a tag with its sub-tags) and a destination per channel. An empty channel inherits the channel in Notifications. A filled one replaces it for that family only, or adds a channel Notifications lacks. The most specific route wins: server, then tag, then all servers, then a metric over a family. A route whose server or tag is gone matches nothing. Routing changes where a post lands, never whether it is sent."
                    Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,0,0,12"/>
 
         <Grid Grid.Row="2">
@@ -67,7 +67,7 @@
                 </DataGrid.Columns>
             </DataGrid>
             <TextBlock x:Name="NoRoutesMessage"
-                       Text="No routes yet: every alert goes to every channel configured in Notifications. Add a route to send a family somewhere else."
+                       Text="No routes yet. Every alert goes to every channel in Notifications."
                        Foreground="{DynamicResource ForegroundMutedBrush}"
                        HorizontalAlignment="Center" VerticalAlignment="Center"
                        TextWrapping="Wrap" TextAlignment="Center" MaxWidth="460"

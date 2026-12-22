@@ -26,7 +26,7 @@
         <!-- Format hint -->
         <TextBlock Grid.Row="1" TextWrapping="Wrap" FontSize="11" Margin="0,0,0,10"
                    Foreground="{DynamicResource ForegroundMutedBrush}"
-                   Text="Paste one server per line as: server[, display name][, database]. A non-default port rides the server name SQL Server style (sql01,2433) and is told apart from a display name by being a pure number. Fields separate on a comma, or on a tab for spreadsheet pastes (a display name with a comma, or one that is only digits, needs the tab form). Blank lines and lines starting with # are ignored. All servers share the authentication and encryption settings below. SQL / service-principal credentials are entered once as a single shared credential profile. Duplicates of servers you already monitor are skipped."/>
+                   Text="One per line: server[, display name][, database]. Duplicates are skipped." ToolTip="Add a port as server,port (sql01,2433). A tab also separates fields, as in a spreadsheet paste. Use tabs when a display name has a comma or is only digits. Blank lines and lines starting with # are ignored. All servers share the authentication and encryption settings below. SQL and service principal credentials are entered once, as one shared credential profile."/>
 
         <!-- Paste box -->
         <TextBlock Grid.Row="2" Text="Servers" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
@@ -139,7 +139,7 @@
         <!-- #8645: an empty grid says what fills it, as Credential Profiles does. -->
         <TextBlock x:Name="NoRowsMessage" Style="{DynamicResource EmptyHint}" Margin="12,30,12,0" VerticalAlignment="Top"
                    Visibility="Visible"
-                   Text="Nothing to list yet. Paste one server per line in the box above and each one is listed here."/>
+                   Text="Paste one server per line above to list them here."/>
         </Grid>
 
         <!-- Status -->

@@ -14,7 +14,7 @@
         </Grid.RowDefinitions>
 
         <TextBlock Grid.Row="0" Margin="0,0,0,10"
-                   Text="Organize your fleet into tags. Tags are folders in the sidebar; a server can carry any number of them. Nesting goes up to four levels. Deleting a tag never touches collected data."
+                   Text="Tags are folders in the sidebar. A server can have several." ToolTip="Tags nest up to four levels. Deleting a tag never deletes collected data."
                    TextWrapping="Wrap"
                    Foreground="{DynamicResource ForegroundMutedBrush}"/>
 

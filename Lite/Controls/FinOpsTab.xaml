@@ -156,7 +156,7 @@
                                Margin="10,0,10,4" FontSize="11"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <TextBlock Style="{DynamicResource EmptyHint}" x:Name="RecommendationsNoDataMessage"
-                               Text="No recommendations: all checks passed or insufficient data for analysis."
+                               Text="No recommendations, or not enough data yet."
                                Margin="10,0" Visibility="Collapsed"/>
                 </StackPanel>
 
@@ -261,7 +261,7 @@
                                     <Setter Property="HorizontalAlignment" Value="Right"/>
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding EstMonthlySavings}" Value="{x:Null}">
-                                            <Setter Property="ToolTip" Value="No estimate: set this server's Monthly Cost ($) in the Edit SQL Server dialog to see estimated savings."/>
+                                            <Setter Property="ToolTip" Value="No estimate: set this server's Monthly Cost ($) to see savings."/>
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
@@ -743,7 +743,7 @@
                 <!-- Empty State -->
                 <TextBlock x:Name="NoUtilizationMessage"
                            Grid.Row="1"
-                           Text="No utilization data collected yet. Select a server above."
+                           Text="No utilization data yet."
                            FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
                            HorizontalAlignment="Center" VerticalAlignment="Top"
                            Margin="0,20,0,0"
@@ -927,7 +927,7 @@
 
                     <!-- Empty State -->
                     <TextBlock x:Name="NoDatabaseResourcesMessage"
-                               Text="No database resource data collected yet. Select a server above."
+                               Text="No database resource data yet."
                                FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                Visibility="Collapsed"/>
@@ -1114,7 +1114,7 @@
                       </Grid.RowDefinitions>
                       <TextBlock Grid.Row="0" x:Name="ObjectSubstrateCaveat" TextWrapping="Wrap" Margin="0,0,0,4"
                                  FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                 Text="Object / reserved footprint (daily). This is per-object reservation, not file allocation, so it may not fully explain a database's file-level growth (log / free space)."/>
+                                 Text="Reserved space per object, daily. Log and free space are not included." ToolTip="File growth can be larger than the object growth shown here."/>
                       <ui:ChartPanel Title="Object Growth Heatmap" Grid.Row="1">
                           <ScottPlot:WpfPlot x:Name="ObjectGrowthHeatmapChart"
                                              MouseMove="ObjectHeatmapChart_MouseMove"
@@ -1143,7 +1143,7 @@
                           </DataGrid.Columns>
                       </DataGrid>
                       <TextBlock Grid.Row="1" Grid.RowSpan="2" x:Name="ObjectGrowthNoDataMessage"
-                                 Text="No object size data for this database yet. Index/object stats are collected daily."
+                                 Text="No object size data yet. It is collected daily."
                                  FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
                                  HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
                   </Grid>
@@ -1209,7 +1209,7 @@
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <ComboBox x:Name="LockingDbSelector" Width="200" FontSize="11" Padding="4,2"
                               SelectionChanged="LockingDbSelector_Changed"/>
-                    <TextBlock Text="Cumulative since restart; cells shaded per-column by wait time" Margin="12,0,0,0" VerticalAlignment="Center"
+                    <TextBlock Text="Totals since restart. Cells are shaded per column by wait time." Margin="12,0,0,0" VerticalAlignment="Center"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 </WrapPanel>
                 <StackPanel Grid.Row="1">
@@ -1556,7 +1556,7 @@
                 <StackPanel Grid.Row="1">
                     <TextBlock Margin="10,0,10,8" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"
-                               Text="PVS sizes count OFF-ROW versions only and do not include row versions stored in-row. When a large PVS will not shrink, the skipped-page counters attribute it: Secondary means a query on a secondary replica, Snapshot means a long-running snapshot scan, Aborted means space still held by aborted transactions. Requires SQL Server 2019 or later; always on for Azure SQL Database."/>
+                               Text="PVS size counts off-row row versions only." ToolTip="In-row versions are not included. When a large PVS will not shrink, the skipped-page counters say why: Secondary is a query on a secondary replica, Snapshot a long-running snapshot scan, Aborted space held by aborted transactions. Needs SQL Server 2019 or later, and is always on in Azure SQL Database."/>
                     <!-- #7706: a database this server holds only as an availability group secondary copy has no row here; the same sentence get_pvs_stats and Darling carry. -->
                     <TextBlock x:Name="PvsSecondaryNoteText" Visibility="Collapsed" TextWrapping="Wrap" Margin="10,0,10,8" FontSize="11"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -1764,7 +1764,7 @@
 
                     <!-- Empty State -->
                     <TextBlock x:Name="NoPvsStatsMessage"
-                               Text="No persistent version store data collected yet (SQL Server 2019+ only)"
+                               Text="No persistent version store data yet. Needs SQL Server 2019 or later."
                                FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                Visibility="Collapsed"/>
@@ -3052,7 +3052,7 @@
 
                     <!-- Empty State -->
                     <TextBlock x:Name="NoAppConnectionsMessage"
-                               Text="No application connection data collected yet. Select a server above."
+                               Text="No application connection data yet."
                                FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                Visibility="Collapsed"/>

@@ -248,7 +248,7 @@
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <TextBlock Grid.Row="0" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,8"
-                               Text="Only approved notes that have not expired reach a brief. An agent's proposed note waits here until a person approves or rejects it; a note you write is approved as written."/>
+                               Text="Only approved, unexpired notes reach a brief." ToolTip="An agent's proposed note waits here until a person approves or rejects it. A note you write is approved as written."/>
                     <DataGrid Grid.Row="1" x:Name="NotesGrid" Style="{StaticResource DarkGrid}" CanUserDeleteRows="False" SelectionMode="Single">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="State" Binding="{Binding State}" Width="70"/>
@@ -296,7 +296,7 @@
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <TextBlock Grid.Row="0" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,8"
-                               Text="What your agent should know about this environment: the fleet's profile, then the server's or its tag's. The brief states it as written. Darling enforces only the route limits; a profile is guidance, not a limit. Save a blank profile to remove it."/>
+                               Text="What your agent should know about the fleet and this server." ToolTip="The fleet's profile, then the server's or its tag's. The brief states it as written. A profile is guidance. Darling enforces only the route limits. Save a blank profile to remove it."/>
                     <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,6">
                         <TextBlock Text="Scope:" VerticalAlignment="Center" Margin="0,0,6,0"/>
                         <ComboBox x:Name="ProfileScopeBox" Width="260" DisplayMemberPath="Label"

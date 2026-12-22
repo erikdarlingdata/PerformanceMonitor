@@ -112,7 +112,7 @@ public partial class FleetSweepsTab : UserControl
                 _binding = false;
             }
 
-            NoRunsMessage.Text = "No sweeps in this span. Widen the span, or check that fleet_sweep.enabled is on: a gap in this timeline is a missed sweep, with its cause on the service log.";
+            NoRunsMessage.Text = "No sweeps in this span. Widen it, or check that fleet_sweep.enabled is on. The service log says why a sweep was missed.";
             NoRunsMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             LastRefreshedIndicator.Text = "Last refreshed " + ViewerTimeHelper.RefreshedStamp();
             _timelineLoaded = true;

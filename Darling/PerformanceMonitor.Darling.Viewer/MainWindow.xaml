@@ -490,7 +490,7 @@
 
                 <TextBlock x:Name="ServersHintText"
                            DockPanel.Dock="Bottom"
-                           Text="no servers registered: is the Darling service running?"
+                           Text="No servers yet. Is the Darling service running?"
                            Foreground="{DynamicResource ForegroundMutedBrush}"
                            TextWrapping="Wrap"
                            Margin="2,8,2,0"
@@ -1674,7 +1674,7 @@
                     <TextBlock Text="No Servers Registered"
                                FontSize="24" FontWeight="Light"
                                Foreground="{DynamicResource ForegroundMutedBrush}" HorizontalAlignment="Center"/>
-                    <TextBlock Text="Click Add Server to register the first server. Once the Darling service is running, double-click it to open its dashboard."
+                    <TextBlock Text="Add a server. With the Darling service running, double-click it to open it."
                                FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
                                Margin="0,8,0,0" HorizontalAlignment="Center"
                                TextAlignment="Center" MaxWidth="480" TextWrapping="Wrap"/>

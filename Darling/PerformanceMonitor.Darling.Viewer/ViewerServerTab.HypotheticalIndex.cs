@@ -29,8 +29,7 @@ public partial class ViewerServerTab
         if (PgPredicateStatsGrid.SelectedItem is not PgDisplay.PredicateStatRow selected)
         {
             MessageBox.Show(
-                "Select a predicate row first. The experiment is about one column on one table, taken from " +
-                "the row you are looking at.",
+                "Select a predicate row first.",
                 "Test an index", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -40,9 +39,7 @@ public partial class ViewerServerTab
         if (string.IsNullOrWhiteSpace(row.SchemaName) || string.IsNullOrWhiteSpace(row.TableName) || string.IsNullOrWhiteSpace(row.ColumnName))
         {
             MessageBox.Show(
-                "This row does not name a schema, table and column, so there is no candidate to test. That " +
-                "happens when the predicate could not be attributed to a single column: an expression, or a " +
-                "join condition.",
+                "This row does not name one table and column, so there is nothing to test.",
                 "Test an index", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -53,17 +50,13 @@ public partial class ViewerServerTab
         var estimateWarning = row.WorstEstimateErrorRatio >= 10
             ? "\n\nNote: this predicate's worst estimate error is "
               + row.WorstEstimateErrorRatio.ToString("N1", CultureInfo.CurrentCulture)
-              + "x, which means the planner is working from a wrong row count. An index does not fix a plan "
-              + "built on a bad estimate; statistics or correlated columns are the likelier story, and the "
-              + "answer below may be a confident 'no' for that reason."
+              + "x, so the planner is working from a wrong row count. An index will not fix that, and the test may answer no."
             : string.Empty;
 
         var confirm = MessageBox.Show(
             $"Ask {_server.DisplayName} whether the planner would use an index on "
             + $"{row.SchemaName}.{row.TableName} ({row.ColumnName})?\n\n"
-            + "Nothing is executed and no index is built. The candidate is visible only inside one session "
-            + "on the server, the statement is PLANNED rather than run, and the session is reset before the "
-            + "answer comes back."
+            + "The statement is only planned, never run, and no index is built."
             + estimateWarning,
             "Test an index", MessageBoxButton.OKCancel, MessageBoxImage.Question);
 
@@ -118,9 +111,8 @@ public partial class ViewerServerTab
         if (result is null)
         {
             MessageBox.Show(
-                "The service has started the experiment and has not answered within 90 seconds. It plans a statement twice, "
-                + "which is normally instant; a wait this long usually means the service cannot reach that server. "
-                + "Nothing is left behind on it: the session is reset even when the call is abandoned. Try again later.",
+                "No answer after 90 seconds, so the service may not be able to reach that server. "
+                + "Nothing is left behind on it. Try again later.",
                 "Test an index", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }

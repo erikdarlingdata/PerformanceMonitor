@@ -37,10 +37,10 @@
         <StackPanel Grid.Row="0" Margin="0,0,0,10">
             <TextBlock x:Name="HeaderText" Text="Collector Schedules" FontSize="18" FontWeight="Bold"/>
             <TextBlock x:Name="SubHeaderText" FontSize="12" Foreground="{StaticResource DimTextBrush}" Margin="0,4,0,0" TextWrapping="Wrap"
-                       Text="Override how often the Darling service collects each metric, and how long it keeps it. Blank overrides fall back to the built-in defaults."/>
+                       Text="How often each metric is collected, and how long it is kept." ToolTip="A blank override uses the built-in default."/>
             <TextBlock x:Name="ReadOnlyBanner" FontSize="12" Foreground="{DynamicResource WarningTextBrush}" Margin="0,6,0,0" TextWrapping="Wrap"
                        Visibility="Collapsed"
-                       Text="This viewer is connected with a read-only role, so collector schedules can't be changed here."/>
+                       Text="Read-only role: collector schedules can't be changed here."/>
         </StackPanel>
 
         <!-- Scope + use-default -->
@@ -125,7 +125,7 @@
         <!-- The delta cadence cap sentence is appended in code from the shared gap-policy constants, so the
              shown numbers can't drift from what ValidateSchedule enforces (#3532). -->
         <TextBlock Grid.Row="7" x:Name="FooterHintText" Margin="0,8,0,0" FontSize="11" Foreground="{StaticResource DimTextBrush}" TextWrapping="Wrap"
-                   Text="Every (min): 0 collects once on server load. Keep (days) must be at least 1. Run at: a 24-hour time such as 02:00 on the monitored server's own clock, for a collector that runs once a day or less often. Use default takes the fleet-wide time, and on a server None stops a fleet-wide time. Databases: comma-separated allow-list for per-database collectors: blank collects every database, and a server's excluded databases always stay excluded. Changes apply on the service's next reload."/>
+                   Text="Every 0 collects once on server load. Changes apply at the service's next reload." ToolTip="Keep (days) must be at least 1. Run at is a 24-hour time such as 02:00 on the monitored server's own clock, for a collector that runs once a day or less often. Use default takes the fleet-wide time, and on a server None stops a fleet-wide time. Databases is a comma-separated allow-list for per-database collectors. Blank collects every database, and a server's excluded databases always stay excluded."/>
 
         <DockPanel Grid.Row="8" Margin="0,12,0,0" LastChildFill="False">
             <!-- Fleet-scale bulk reset: clears every server's per-server override in one write so they all fall

@@ -20,7 +20,7 @@
         <TextBlock Grid.Row="0" Text="Notification Routes" FontSize="18" FontWeight="Bold"
                    Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
         <TextBlock Grid.Row="1" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundDimBrush}" Margin="0,0,0,12"
-                   Text="Send one server's or one tag's alerts to their own destinations. A route names the alerts it covers (an exact metric, a family, or every metric) and, optionally, one server or one tag with all the tags under it. A destination on a route replaces the app-wide one for that channel only; a channel left empty keeps using the app-wide setting. A route whose server or tag was removed matches nothing."/>
+                   Text="Send one server's or one tag's alerts to their own destinations." ToolTip="A route names the alerts it covers (one metric, a family or every metric) and, optionally, one server or one tag with the tags under it. A route's channel replaces the app-wide one. An empty channel keeps the app-wide setting. A route whose server or tag was removed matches nothing."/>
 
         <Grid Grid.Row="2">
             <DataGrid x:Name="RoutesGrid"
@@ -65,7 +65,7 @@
                 </DataGrid.Columns>
             </DataGrid>
             <TextBlock x:Name="NoRoutesMessage"
-                       Text="No routes yet. Every alert goes to the app-wide destinations. Add a route to send one server's or one tag's alerts somewhere else."
+                       Text="No routes yet. Every alert goes to the app-wide destinations."
                        Foreground="{DynamicResource ForegroundDimBrush}"
                        HorizontalAlignment="Center" VerticalAlignment="Center"
                        TextWrapping="Wrap" TextAlignment="Center" MaxWidth="460"

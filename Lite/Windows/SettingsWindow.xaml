@@ -64,7 +64,7 @@
                                  nothing to do with Query Store history. Mirrors where Darling puts it, next to plan
                                  capture in its collection group. -->
                             <CheckBox x:Name="QueryStoreBackfillCheckBox" Content="Fill Query Store history gaps"
-                                      Margin="0,10,0,0" Foreground="{DynamicResource ForegroundBrush}" ToolTip="Catches up Query Store history the live path never sees: a newly added server's recent&#x0a;tail, gaps left by an outage, and a freshly restored database's imported catalog. Runs in&#x0a;bounded background slices. Turn it off when a heavy catch-up is costing a monitored server&#x0a;more than the history is worth. Live collection is unaffected, and re-enabling resumes&#x0a;exactly where it left off."/>
+                                      Margin="0,10,0,0" Foreground="{DynamicResource ForegroundBrush}" ToolTip="Fills in missed Query Store history in the background, for example for a new server,&#x0a;after an outage or after a restore. Turn it off if it loads a monitored server too much.&#x0a;Live collection continues, and turning it back on resumes where it stopped."/>
                                 <TextBlock Text="Adds load on a monitored server while it catches up." FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="24,2,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
@@ -194,13 +194,13 @@
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <CheckBox x:Name="AlertBlockingCheckBox" Content="Blocking events &#x2265;" VerticalAlignment="Center"
-                                              Foreground="{DynamicResource ForegroundBrush}" ToolTip="Pages when this many blocking events land in the last hour and the longest wait among them&#x0a;is 15 seconds or more (the 15 is fixed). Each blocked session counts as one event, at its&#x0a;longest wait."/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertBlockingCheckBox}" x:Name="AlertBlockingThresholdBox" Width="45" Text="3" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="Pages when this many blocking events land in the last hour and the longest wait among them&#x0a;is 15 seconds or more (the 15 is fixed). Each blocked session counts as one event, at its&#x0a;longest wait."/>
+                                              Foreground="{DynamicResource ForegroundBrush}" ToolTip="Pages when this many blocking events land in the last hour and the longest wait is&#x0a;15 seconds or more. The 15 seconds is fixed. Each blocked session counts once."/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertBlockingCheckBox}" x:Name="AlertBlockingThresholdBox" Width="45" Text="3" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="Pages when this many blocking events land in the last hour and the longest wait is&#x0a;15 seconds or more. The 15 seconds is fixed. Each blocked session counts once."/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <TextBlock x:Name="AlertBlockingWaitSecondsLabel" TextWrapping="Wrap" Text="Long blocking wait &#x2265;" VerticalAlignment="Center" Margin="24,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertBlockingWaitSecondsLabel}" x:Name="AlertBlockingWaitSecondsBox" Width="45" Text="60" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="One blocked session that waits this long pages at once, whatever the count above. It is&#x0a;also the bar for the total blocked wait across the latest blocking snapshot (the Blocking&#x0a;Wait Time alert). 0 turns both off."/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertBlockingWaitSecondsLabel}" x:Name="AlertBlockingWaitSecondsBox" Width="45" Text="60" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="One session blocked this long pages at once. Total blocked wait in the latest snapshot&#x0a;uses the same value. 0 turns both off."/>
                                     <TextBlock Text="seconds, 0 = off. 0 also turns off the Blocking Wait Time alert." VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 </WrapPanel>
@@ -297,10 +297,10 @@
                                      clears that default for good, and "Reset to defaults" puts the seeds back. -->
                                 <TextBlock Text="Exclude program names that start with, comma-separated:"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,6,0,4" FontSize="12"/>
-                                <TextBox AutomationProperties.Name="Excluded program name prefixes" x:Name="AlertLrqExcludedProgramNamePrefixesBox" Margin="20,0,0,4" ToolTip="Not case-sensitive. No wildcards.&#x0a;By default, the alert excludes SQL Agent T-SQL job steps (program names that start with&#x0a;'SQLAgent - TSQL JobStep') and the NT AUTHORITY\SYSTEM and NT AUTHORITY\NETWORK SERVICE&#x0a;logins. These sessions run long as expected background work. The defaults never include a&#x0a;person's login, because long-running queries from people are what this alert is for. The&#x0a;alert never evaluates an excluded session, unlike a mute, which silences an alert that&#x0a;already fired. The alert card shows how many sessions each list removed. To turn off a&#x0a;default, empty its box."/>
+                                <TextBox AutomationProperties.Name="Excluded program name prefixes" x:Name="AlertLrqExcludedProgramNamePrefixesBox" Margin="20,0,0,4" ToolTip="Program name prefixes. Not case-sensitive. No wildcards.&#x0a;By default this skips SQL Agent T-SQL job steps (program names that start with&#x0a;'SQLAgent - TSQL JobStep') and the NT AUTHORITY\SYSTEM and NT AUTHORITY\NETWORK SERVICE&#x0a;logins. Excluded sessions are never checked. The alert card shows how many each list&#x0a;removed. Empty a box to turn off its default."/>
                                 <TextBlock Text="Exclude logins, comma-separated:"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4" FontSize="12"/>
-                                <TextBox AutomationProperties.Name="Excluded logins" x:Name="AlertLrqExcludedLoginsBox" Margin="20,0,0,4" ToolTip="Whole login name. Not case-sensitive.&#x0a;By default, the alert excludes SQL Agent T-SQL job steps (program names that start with&#x0a;'SQLAgent - TSQL JobStep') and the NT AUTHORITY\SYSTEM and NT AUTHORITY\NETWORK SERVICE&#x0a;logins. These sessions run long as expected background work. The defaults never include a&#x0a;person's login, because long-running queries from people are what this alert is for. The&#x0a;alert never evaluates an excluded session, unlike a mute, which silences an alert that&#x0a;already fired. The alert card shows how many sessions each list removed. To turn off a&#x0a;default, empty its box."/>
+                                <TextBox AutomationProperties.Name="Excluded logins" x:Name="AlertLrqExcludedLoginsBox" Margin="20,0,0,4" ToolTip="Whole login names. Not case-sensitive.&#x0a;By default this skips SQL Agent T-SQL job steps (program names that start with&#x0a;'SQLAgent - TSQL JobStep') and the NT AUTHORITY\SYSTEM and NT AUTHORITY\NETWORK SERVICE&#x0a;logins. Excluded sessions are never checked. The alert card shows how many each list&#x0a;removed. Empty a box to turn off its default."/>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <CheckBox x:Name="AlertTempDbSpaceCheckBox" Content="tempdb space usage over" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"/>
@@ -418,11 +418,11 @@
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,14,0,4"/>
                                 <TextBlock x:Name="AlertExcludedDatabasesLabel" Text="Databases excluded from alerts, one per line:"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4" FontSize="12"/>
-                                <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertExcludedDatabasesLabel}" x:Name="AlertExcludedDatabasesBox" Margin="20,0,0,4" AcceptsReturn="True" TextWrapping="NoWrap" Height="60" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" ToolTip="e.g. DBAtools, msdb and tempdb on three lines; a name may hold a comma. * matches any run&#x0a;of characters, so archive_* skips every database whose name starts with archive_. It&#x0a;applies to blocking, deadlock, and long-running query alerts"/>
+                                <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertExcludedDatabasesLabel}" x:Name="AlertExcludedDatabasesBox" Margin="20,0,0,4" AcceptsReturn="True" TextWrapping="NoWrap" Height="60" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" ToolTip="One name per line, for example DBAtools. A name may hold a comma.&#x0a;The * wildcard works, so archive_* skips every name starting with archive_.&#x0a;Applies to blocking, deadlock and long-running query alerts."/>
                                 <TextBlock Text="* matches any characters. Applies to blocking, deadlock and long-running query alerts." FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="20,0,0,0" TextWrapping="Wrap"/>
                                 <TextBlock x:Name="AlertExcludedVolumesLabel" Text="Volumes excluded from the free space alert, one per line:"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,10,0,4" FontSize="12"/>
-                                <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertExcludedVolumesLabel}" x:Name="AlertExcludedVolumesBox" Margin="20,0,0,4" AcceptsReturn="True" TextWrapping="NoWrap" Height="60" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" ToolTip="e.g. S:\, T:\ and /mnt/scratch on three lines (a comma-separated paste also works). It&#x0a;matches the whole mount point, in any case, and ignores a trailing \ or /. It applies to&#x0a;every server"/>
+                                <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertExcludedVolumesLabel}" x:Name="AlertExcludedVolumesBox" Margin="20,0,0,4" AcceptsReturn="True" TextWrapping="NoWrap" Height="60" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" ToolTip="One mount point per line or comma-separated, for example S:\ or /mnt/scratch.&#x0a;Matches the whole path, ignoring case and a trailing \ or /. Applies to every server."/>
                                 <TextBlock Text="Whole mount points, such as S:\ or /mnt/scratch. Applies to every server." FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="20,0,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
@@ -473,7 +473,7 @@
                             <StackPanel>
                                 <TextBlock Text="Email Alerts (Optional)" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <CheckBox x:Name="SmtpEnabledCheckBox" Content="Enable email alerts" Margin="0,8,0,0"
-                                          Foreground="{DynamicResource ForegroundBrush}" Checked="SmtpEnabledCheckBox_Changed" Unchecked="SmtpEnabledCheckBox_Changed" ToolTip="Send email notifications alongside system tray alerts. Requires an SMTP server."/>
+                                          Foreground="{DynamicResource ForegroundBrush}" Checked="SmtpEnabledCheckBox_Changed" Unchecked="SmtpEnabledCheckBox_Changed" ToolTip="Sends email as well as tray alerts. Needs an SMTP server."/>
                                 <Grid Margin="20,6,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="100"/>
@@ -534,7 +534,7 @@
                                 <!-- Microsoft Teams -->
                                 <TextBlock Text="Microsoft Teams Notifications" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <CheckBox x:Name="TeamsWebhookEnabledCheckBox" Content="Enable Teams notifications" Margin="0,8,0,0"
-                                          Foreground="{DynamicResource ForegroundBrush}" Checked="TeamsWebhookEnabledCheckBox_Changed" Unchecked="TeamsWebhookEnabledCheckBox_Changed" ToolTip="Send alert notifications to a Teams channel via incoming webhook. Color-coded accent bars&#x0a;indicate alert severity."/>
+                                          Foreground="{DynamicResource ForegroundBrush}" Checked="TeamsWebhookEnabledCheckBox_Changed" Unchecked="TeamsWebhookEnabledCheckBox_Changed" ToolTip="Sends alerts to a Teams channel by incoming webhook, colored by severity."/>
                                 <Grid Margin="20,6,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="110"/>
@@ -574,7 +574,7 @@
                                 <TextBlock Text="Slack Notifications" FontSize="14" FontWeight="SemiBold"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,20,0,0"/>
                                 <CheckBox x:Name="SlackWebhookEnabledCheckBox" Content="Enable Slack notifications" Margin="0,8,0,0"
-                                          Foreground="{DynamicResource ForegroundBrush}" Checked="SlackWebhookEnabledCheckBox_Changed" Unchecked="SlackWebhookEnabledCheckBox_Changed" ToolTip="Send alert notifications to a Slack channel via incoming webhook. Color-coded sidebar&#x0a;indicates alert severity."/>
+                                          Foreground="{DynamicResource ForegroundBrush}" Checked="SlackWebhookEnabledCheckBox_Changed" Unchecked="SlackWebhookEnabledCheckBox_Changed" ToolTip="Sends alerts to a Slack channel by incoming webhook, colored by severity."/>
                                 <Grid Margin="20,6,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="110"/>
@@ -611,7 +611,7 @@
                                 <TextBlock Text="Generic Webhook (HTTP POST)" FontSize="14" FontWeight="SemiBold"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,20,0,0"/>
                                 <CheckBox x:Name="GenericWebhookEnabledCheckBox" Content="Enable generic webhook" Margin="0,8,0,0"
-                                          Foreground="{DynamicResource ForegroundBrush}" Checked="GenericWebhookEnabledCheckBox_Changed" Unchecked="GenericWebhookEnabledCheckBox_Changed" ToolTip="POST alerts as JSON to any endpoint, for example PagerDuty, Opsgenie, n8n, or a GitHub&#x0a;repository_dispatch that re-runs a workflow. Use this to trigger automation when an alert&#x0a;fires (for example, re-adding your IP to an Azure SQL firewall rule after a connection is&#x0a;lost)."/>
+                                          Foreground="{DynamicResource ForegroundBrush}" Checked="GenericWebhookEnabledCheckBox_Changed" Unchecked="GenericWebhookEnabledCheckBox_Changed" ToolTip="POSTs alerts as JSON to any endpoint, such as PagerDuty, Opsgenie, n8n or a GitHub&#x0a;repository_dispatch. Use it to automate a response, for example adding your IP to an&#x0a;Azure SQL firewall rule again."/>
                                 <Grid Margin="20,6,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="110"/>
@@ -697,7 +697,7 @@
                                 <TextBlock Text="PagerDuty Notifications" FontSize="14" FontWeight="SemiBold"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,20,0,0"/>
                                 <CheckBox x:Name="PagerDutyWebhookEnabledCheckBox" Content="Enable PagerDuty notifications" Margin="0,8,0,0"
-                                          Foreground="{DynamicResource ForegroundBrush}" Checked="PagerDutyWebhookEnabledCheckBox_Changed" Unchecked="PagerDutyWebhookEnabledCheckBox_Changed" ToolTip="Send alert notifications to PagerDuty via the Events API v2. Alerts trigger a PagerDuty&#x0a;incident; repeated alerts for the same condition correlate into the same incident."/>
+                                          Foreground="{DynamicResource ForegroundBrush}" Checked="PagerDutyWebhookEnabledCheckBox_Changed" Unchecked="PagerDutyWebhookEnabledCheckBox_Changed" ToolTip="Sends alerts to PagerDuty (Events API v2). Repeats of the same condition join&#x0a;the same incident."/>
                                 <Grid Margin="20,6,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="110"/>
@@ -746,7 +746,7 @@
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,20,0,0"/>
                                 <Button x:Name="ManageNotificationRoutesButton" Content="Manage Notification _Routes..."
                                         Click="ManageNotificationRoutesButton_Click" HorizontalAlignment="Left"
-                                        Padding="12,4" Margin="0,8,0,0" ToolTip="Send one server's or one tag's alerts to their own Teams, Slack, generic webhook,&#x0a;PagerDuty or email destinations. A route replaces the destinations above for the channels&#x0a;it fills in; everything else keeps using them."/>
+                                        Padding="12,4" Margin="0,8,0,0" ToolTip="Sends one server's or tag's alerts to other destinations. A route replaces only the&#x0a;channels it fills in."/>
                                 <TextBlock Text="A route sends some alerts to other destinations than the ones above." FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
 
                                 <!-- Agent notes (#5903): a note an agent proposes waits here for a person to approve or reject it -->
@@ -754,7 +754,7 @@
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,20,0,0"/>
                                 <Button x:Name="ReviewAgentNotesButton" Content="Review Agent _Notes..."
                                         Click="ReviewAgentNotesButton_Click" HorizontalAlignment="Left"
-                                        Padding="12,4" Margin="0,8,0,0" ToolTip="An agent can propose a note with its investigation report. Approve a note for later briefs&#x0a;to carry it, or reject it to keep it out."/>
+                                        Padding="12,4" Margin="0,8,0,0" ToolTip="Agents can propose notes with a report. Only notes you approve reach later briefs."/>
 
                                 <!-- Severity Color Reference -->
                                 <TextBlock Text="Alert Severity Colors" FontWeight="SemiBold" FontSize="12"

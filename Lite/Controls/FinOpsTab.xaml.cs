@@ -299,7 +299,7 @@ public partial class FinOpsTab : UserControl
     {
         if (asOfUtc is not { } asOf) return null;
         var when = ServerTimeHelper.FormatInstant(asOf, zone, "yyyy-MM-dd HH:mm");
-        return $"Databases as of {when}, from the newest size snapshot. There is no recent database list, so a database dropped since may be listed";
+        return ", from the newest size snapshot. Dropped databases may still be listed";
     }
 
     private int GetSelectedServerId()
@@ -958,11 +958,8 @@ public partial class FinOpsTab : UserControl
                     var only = data.Select(d => d.DatabaseName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
                     scopeNote = only.Count == 1
-                        ? $". Azure SQL Database: only the CONNECTED database ('{only[0]}') is visible from "
-                          + "this connection, so its siblings are not missing, they are unreachable. Add a server "
-                          + "entry per database to see more."
-                        : ". Azure SQL Database: each connection sees only its own database, so this grid "
-                          + "covers the databases you have registered rather than every database on the server.";
+                        ? $". Azure SQL Database: only '{only[0]}' is visible on this connection. Add a server entry per database to see more."
+                        : ". Azure SQL Database: this grid covers only the databases you registered.";
                 }
             }
 

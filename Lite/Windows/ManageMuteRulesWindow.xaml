@@ -18,7 +18,7 @@
         <!-- Header -->
         <TextBlock Grid.Row="0" Text="Mute Rules" FontSize="18" FontWeight="Bold"
                    Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
-        <TextBlock Grid.Row="1" Text="Muted alerts are still collected and logged, but suppressed from tray notifications and email alerts."
+        <TextBlock Grid.Row="1" Text="Muted alerts are collected and logged, but send no notification or email."
                    Foreground="{DynamicResource ForegroundDimBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
 
         <!-- Rules Grid -->
@@ -73,7 +73,7 @@
             </DataGrid.Columns>
         </DataGrid>
         <TextBlock x:Name="NoRulesMessage"
-                   Text="No mute rules yet. Add one here, or right-click an alert in Alert History to mute it."
+                   Text="No mute rules yet. Add one, or right-click an alert in Alert History."
                    Foreground="{DynamicResource ForegroundMutedBrush}"
                    HorizontalAlignment="Center" VerticalAlignment="Center"
                    TextWrapping="Wrap" TextAlignment="Center" MaxWidth="640"

@@ -16,7 +16,7 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <TextBlock Grid.Row="0" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,8"
-                   Text="What agents changed, newest first. Undo restores what the setting was before the agent's change, but only if nobody has changed it since; otherwise it says so and leaves the setting alone. Undo works for 365 days."/>
+                   Text="Undo works for 365 days, unless the setting changed since." ToolTip="Newest first. Undo restores the setting from before the agent's change. If someone changed it since, it says so and leaves it alone."/>
         <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
             <TextBlock x:Name="SwitchText" VerticalAlignment="Center" Margin="0,0,12,0" AutomationProperties.Name="Agent changes switch state"/>
             <Button x:Name="SwitchButton" Content="Turn off agent changes" Height="26" Padding="10,0" Click="Switch_Click"/>
@@ -49,7 +49,7 @@
         <!-- #7109: the actions agents proposed. The Viewer is an administrator path with no person, so it approves only on a route that allows
              single-person approval: first press (the fresh facts), then confirm. On any other route a mapped person approves in the web. -->
         <TextBlock x:Name="ProposalsLabel" Grid.Row="5" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,8,0,8"
-                   Text="Actions agents proposed, newest first. The agent's reason is the agent's own words. Approve here works on a route set to single-person approval: the first press reads the facts again and shows them, and the confirm runs the action only if they still match."/>
+                   Text="Each reason is the agent's own words." ToolTip="Actions agents proposed, newest first. Approve works on a route set to single-person approval. The first press reads the facts again and shows them, and the confirm runs the action only if they still match."/>
         <DataGrid Grid.Row="6" x:Name="ProposalsGrid" Style="{DynamicResource DarkGrid}" IsReadOnly="True" SelectionMode="Single" AutomationProperties.Name="Proposed agent actions">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="150"/>

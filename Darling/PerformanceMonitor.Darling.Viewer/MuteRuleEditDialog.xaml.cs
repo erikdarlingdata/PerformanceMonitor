@@ -469,12 +469,11 @@ public partial class MuteRuleEditDialog : Window
 internal static class MuteRuleDialogText
 {
     public static string Intro(bool digest) => digest
-        ? "Alerts matching all specified fields are recorded and sent to the Daily Digest instead of paging."
-        : "Alerts matching all specified fields will be suppressed from notifications.";
+        ? "Matching alerts go to the Daily Digest instead of paging."
+        : "Matching alerts are muted.";
 
     public static string Window(bool digest) => (digest ? "Send to the daily digest" : "Mute")
-        + " only inside a daily window. Leave the times blank for a one-off rule. With no day ticked, every day counts."
-        + " A window that ends before it starts crosses midnight and belongs to the day it starts.";
+        + " only inside a daily window.";
 
     public static string NoFilterConfirmation(bool digest) => digest
         ? "This rule has no filters and will send ALL alerts to the Daily Digest. Are you sure?"

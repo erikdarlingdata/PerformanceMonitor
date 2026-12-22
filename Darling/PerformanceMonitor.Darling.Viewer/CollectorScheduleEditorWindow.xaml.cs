@@ -140,16 +140,16 @@ public partial class CollectorScheduleEditorWindow : Window
         var deltaNames = CollectorSchedulePresets.BuildDefaultSchedule()
             .Where(s => CollectorDeltaCalculator.IsDeltaFamily(s.Name))
             .Select(s => s.Name);
-        FooterHintText.Text +=
-            $" Delta collectors ({string.Join(", ", deltaNames)}) accept at most {CollectorDeltaCalculator.MaxDeltaFrequencyMinutes} minutes: " +
-            $"past the {CollectorDeltaCalculator.DefaultMaxGapSeconds / 60}-minute delta gap policy every reading would be discarded as stale and recorded as zero.";
+        FooterHintText.ToolTip +=
+            $" Delta collectors ({string.Join(", ", deltaNames)}) accept at most {CollectorDeltaCalculator.MaxDeltaFrequencyMinutes} minutes. " +
+            $"Past {CollectorDeltaCalculator.DefaultMaxGapSeconds / 60} minutes every reading is discarded as stale and recorded as zero.";
 
         /* #11043: the collectors whose raw rows the anomaly baselines read keep at least the baseline window, so the hint names them. */
         var baselineNames = CollectorSchedulePresets.BuildDefaultSchedule()
             .Where(s => CollectorScheduleBounds.RetentionFloorDays(s.Name) > 1)
             .Select(s => s.Name);
-        FooterHintText.Text +=
-            $" Keep (days) is at least {BaselineMath.BaselineWindowDays} for {string.Join(", ", baselineNames)}: the anomaly baselines read {BaselineMath.BaselineWindowDays} days of their rows, so a lower value is refused.";
+        FooterHintText.ToolTip +=
+            $" Keep (days) is at least {BaselineMath.BaselineWindowDays} for {string.Join(", ", baselineNames)}, which the anomaly baselines read.";
 
         await ReloadSchedulesAsync();
         await ReloadRunTimesAsync();
@@ -251,7 +251,7 @@ public partial class CollectorScheduleEditorWindow : Window
         if (isServerScope)
         {
             HeaderText.Text = $"Collector Schedules: {(ScopeCombo.SelectedItem as ComboBoxItem)?.Content}";
-            SubHeaderText.Text = "This server's custom schedule. Uncheck 'Use default schedule' to override the fleet-wide defaults for it. Keep (days) is fleet-wide: change it under All servers.";
+            SubHeaderText.Text = "This server's custom schedule. Keep (days) is fleet-wide: change it under All servers.";
             var hasOverride = CollectorScheduleOverlay.ServerHasOverride(_allOverrides, _runTimes, _scopeServerId!.Value);
 
             _suppressPresetChange = true;
@@ -261,7 +261,7 @@ public partial class CollectorScheduleEditorWindow : Window
         else
         {
             HeaderText.Text = "Collector Schedules: All servers";
-            SubHeaderText.Text = "The fleet-wide default schedule. Every server without its own override collects on this schedule.";
+            SubHeaderText.Text = "The schedule for every server without its own override.";
         }
 
         /* The run time is read on the scope's own server clock, so a server scope reads that server's clock and engine
@@ -428,7 +428,7 @@ public partial class CollectorScheduleEditorWindow : Window
         {
             ShowStatus(writable
                 ? "Custom schedule. Changes apply only to this server."
-                : "Using the fleet-wide default (read-only). Uncheck 'Use default schedule' to customize this server.");
+                : "Using the fleet-wide default, read only. Uncheck 'Use default schedule' to customize this server.");
         }
     }
 

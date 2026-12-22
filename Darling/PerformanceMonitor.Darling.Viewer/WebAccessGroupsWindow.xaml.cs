@@ -112,10 +112,10 @@ public partial class WebAccessGroupsWindow : Window
         if (TagList is null || ScopeNote is null) return;
         TagList.IsEnabled = Scope != WebAccessGroupScope.AllServers;
         ScopeNote.Text = Scope == WebAccessGroupScope.AllServers
-            ? "All registered servers, including untagged and newly added servers. The group reads as a named reader token does and can change nothing."
+            ? "All registered servers, including untagged and new ones. The group can change nothing."
             : TagIds.Length == 0
                 ? "No tags selected: no server access. This never means All servers."
-                : "Selected tag subtrees are combined. Parent-only and sibling servers are excluded; future tag-assignment changes apply automatically.";
+                : "Only the selected tags and their subtags. Later tag changes apply automatically.";
     }
 
     private async Task RunAsync(Func<Task> action)

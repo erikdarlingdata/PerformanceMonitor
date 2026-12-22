@@ -15,7 +15,7 @@
         </Grid.RowDefinitions>
 
         <TextBlock Grid.Row="0" Margin="0,0,0,10" TextWrapping="Wrap"
-                   Text="Tag queries by hand or by rule. A hand assignment beats any rule; rules apply by priority, lowest first. Nesting goes up to four levels. A change reaches the grids when the tag map next runs."
+                   Text="Tag queries by hand or by rule. Changes show after the tag map next runs." ToolTip="A hand assignment beats any rule. Rules apply by priority, lowest first. Tags nest up to four levels."
                    Foreground="{DynamicResource ForegroundMutedBrush}"/>
 
         <Grid Grid.Row="1" x:Name="WorkArea">
