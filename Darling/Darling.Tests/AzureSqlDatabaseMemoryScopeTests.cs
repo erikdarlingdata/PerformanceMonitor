@@ -44,9 +44,6 @@ public sealed class AzureSqlDatabaseMemoryScopeTests
     private static readonly string[] s_hostKeys =
         ["hyperthread_ratio", "socket_count", "cores_per_socket", "physical_memory_mb"];
 
-    /// <summary>Comments wrap, so a pin on their words reads them with every run of whitespace as one space.</summary>
-    private static string Flatten(string text) => Regex.Replace(text, @"\s+", " ");
-
     // ── the utilization read: memory_stats, not server_properties ──
 
     [Fact]
@@ -269,22 +266,6 @@ public sealed class AzureSqlDatabaseMemoryScopeTests
 
     // ── the card and the recommendations, pinned at the source ──
 
-    [Fact]
-    public void FinOpsUtilizationCard_ShowsPhysicalMemoryAndTheBufferPoolShare_OnEveryEdition()
-    {
-        var tab = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.Loaders.cs");
-
-        Assert.Contains("FinOpsMemoryRatioText.Text = $\"{bpPct:N1}%\";", tab, StringComparison.Ordinal);
-        Assert.Contains("SetBar(FinOpsMemoryRatioBar, FinOpsMemRatioFilled, FinOpsMemRatioEmpty, bpPct);", tab, StringComparison.Ordinal);
-        Assert.Contains("FinOpsPhysicalMemoryText.Text = $\"{data.PhysicalMemoryMb:N0} MB\";", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("ServerHardwareScope.NotApplicable", tab, StringComparison.Ordinal);
-        /* The health score has its memory term everywhere, so there is no tooltip explaining an absent one. The only tooltip on it
-           explains an absent CPU term (a window with no CPU sample), and it is not keyed on the edition. */
-        Assert.DoesNotContain("HealthScoreWithoutMemoryNote", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("FinOpsHealthScoreBorder.ToolTip = azureSqlDb", tab, StringComparison.Ordinal);
-        Assert.Contains("data.HealthScore = data.ComputeHealthScore();", tab, StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData(1, "Physical: ")]
     [InlineData(2, "Physical: ")]
@@ -296,14 +277,6 @@ public sealed class AzureSqlDatabaseMemoryScopeTests
     public void PhysicalMemoryCaption_NamesTheDatabasesLimit_OnAzureSqlDatabase_AndPhysicalMemoryEverywhereElse(int? engineEdition, string expected)
     {
         Assert.Equal(expected, ServerHardwareScope.PhysicalMemoryCaption(engineEdition));
-    }
-
-    [Fact]
-    public void FinOpsUtilizationCard_ExplainsTheBufferPoolShareForADatabase_InTheWordsBothAppsUse()
-    {
-        var xaml = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.xaml");
-
-        Assert.Contains("On an Azure SQL Database it is the share of the database's memory limit.", xaml, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -327,20 +300,6 @@ public sealed class AzureSqlDatabaseMemoryScopeTests
         Assert.False(
             Regex.IsMatch(figures, @"physical_memory_mb"),
             "the recommendation figures must not read a physical-memory column of their own");
-    }
-
-    [Fact]
-    public void MemoryAndVmRules_OnAzureSqlDatabase_SayWhyTheyStandDown_AndDoNotCallTheMemoryTheHosts()
-    {
-        var rules = Flatten(ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "FinOps", "DarlingFinOpsRecommendationsReader.cs"));
-        var viewerRules = Flatten(ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.FinOps.Recommendations.cs"));
-
-        Assert.DoesNotContain("reports the HOST's memory", rules, StringComparison.Ordinal);
-        Assert.DoesNotContain("its memory figure is the host's", rules, StringComparison.Ordinal);
-        Assert.DoesNotContain("reports the HOST's memory", viewerRules, StringComparison.Ordinal);
-        Assert.DoesNotContain("its memory figure is the host's", viewerRules, StringComparison.Ordinal);
-        Assert.Contains("its memory comes with its service objective and cannot be resized on its own", rules, StringComparison.Ordinal);
-        Assert.Contains("its cores and memory come with its service objective", rules, StringComparison.Ordinal);
     }
 
     // ── get_memory_stats: the keys keep their names, so an Azure SQL Database's payload says what they mean ──

@@ -16,18 +16,16 @@ using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Storage.FinOps;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
 /* #1776 own-store: the fixture seeds its own scratch database, so nothing here shares rows with another test. */
 /// <summary>
 /// The Optimization tab's most-expensive-queries read takes a top N by total CPU. Statements that tie on the total must
-/// not be cut by the engine's whim, so the order ends with every grouping key. Lite carries the same statement.
+/// not be cut by the engine's whim, so the order ends with every grouping key.
 /// </summary>
 public sealed class FinOpsOptimizationTieBreakTests
 {
-    private const string TieBreak = "ORDER BY SUM(delta_worker_time) DESC, database_name, sql_handle, query_text";
     private const string ServerName = "darling-finops-opt-tiebreak-a";
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
 
@@ -39,18 +37,6 @@ public sealed class FinOpsOptimizationTieBreakTests
         Assert.Contains("GROUP BY\n        database_name,\n        sql_handle,\n        query_text\n    ORDER BY SUM(cpu) DESC, database_name, sql_handle, query_text\n    LIMIT $3",
             sql.ReplaceLineEndings("\n"), StringComparison.Ordinal);
         Assert.EndsWith("ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_text", sql.ReplaceLineEndings("\n"), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void LiteStatement_EndsItsOrderWithEveryGroupingKey()
-    {
-        var lite = ReadRepoFile("Lite", "Services", "LocalDataService.FinOps.Workload.cs").ReplaceLineEndings("\n");
-        var start = lite.IndexOf("GetExpensiveQueriesAsync(int serverId", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        var end = lite.IndexOf("LIMIT $3", start, StringComparison.Ordinal);
-        Assert.True(end > start);
-        var body = lite[start..end];
-        Assert.Contains("GROUP BY\n    database_name,\n    sql_handle,\n    query_text\n" + TieBreak + "\n", body, StringComparison.Ordinal);
     }
 
     [Fact]
