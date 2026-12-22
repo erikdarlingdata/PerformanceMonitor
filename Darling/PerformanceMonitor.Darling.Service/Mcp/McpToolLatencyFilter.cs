@@ -24,27 +24,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Times every <c>tools/call</c> and records it into the shared <see cref="ReadLatencyAccumulator"/> under
-/// <see cref="ReadSurface.Mcp"/> (#4442), the accumulator the <c>/api/read/*</c> loop and <c>RunComposedPanelAsync</c>
-/// also feed. Registered once (<c>DarlingMcpHostService.ConfigureMcpServices</c>) beside the unknown-argument guard and
-/// the GCF filter, so it covers every tool including <c>/core</c> calls: a call-tool filter runs for every mapped path,
-/// and the <c>/core</c> narrowing only changes which names dispatch. Darling registers no fallback
-/// <c>CallToolHandler</c>, so a <c>/core</c> call for a name outside the closure never reaches
-/// <paramref name="next"/> and records nothing, because no tool ran.
-///
-/// <para>run_custom_view_panel is skipped: its body calls <c>RunComposedPanelAsync</c>, which already records one
-/// <c>Compose</c> sample per call, so recording here would count it as both <c>Compose</c> and <c>Mcp</c>.</para>
-///
-/// <para>The tools in <see cref="UntimedTools"/> pass straight through, each for the reason it lists.</para>
-///
-/// <para>Outcome: a thrown exception (a binding-layer throw the tool's own catch missed) classifies through
-/// <see cref="ReadOutcomeClassifier.Classify"/>, as the web loop's backstop arm does. A normal return with
-/// <see cref="CallToolResult.IsError"/> set, or a lone text block holding the tool's caught-error envelope
-/// (<c>McpHelpers.FormatError</c>), classifies through <see cref="ReadOutcomeClassifier.ClassifySentence"/>, so a 57014
-/// envelope counts as <see cref="ReadOutcome.Timeout"/> as on the web surface. Anything else is
-/// <see cref="ReadOutcome.Ok"/>.</para>
-///
-/// <para>Recording never throws into the call: failures are swallowed and logged at Debug.</para>
+/// Times every <c>tools/call</c>, including <c>/core</c>, into <see cref="ReadLatencyAccumulator"/> under
+/// <see cref="ReadSurface.Mcp"/> (#4442). run_custom_view_panel is skipped because <c>RunComposedPanelAsync</c> records it, and
+/// <see cref="UntimedTools"/> pass through.
+/// <para>Caught-error envelopes and <see cref="CallToolResult.IsError"/> classify through
+/// <see cref="ReadOutcomeClassifier.ClassifySentence"/>, so a 57014 is a <see cref="ReadOutcome.Timeout"/>. Recording never
+/// throws into the call.</para>
 /// </summary>
 public sealed class McpToolLatencyFilter
 {
@@ -328,11 +313,10 @@ public sealed class McpToolLatencyFilter
     }
 
     /// <summary>
-    /// #5506: a heavy read through the read cache. A stored answer is returned at once and records <c>cache_hit</c>.
-    /// Otherwise the caller joins the identical read running now, or starts it. The starter records the read's real outcome
-    /// through <see cref="RunReadAsync"/>. A joiner records only its own outcome and elapsed time
-    /// (<see cref="ReadResultCache.JoinedOutcome"/>), so one read counts once. Neither a hit nor a joiner counts as a read
-    /// in flight.
+    /// #5506: a heavy read through the read cache. A stored answer returns at once and records <c>cache_hit</c>. Otherwise the caller
+    /// joins the identical running read or starts it. The starter records the real outcome through <see cref="RunReadAsync"/>, and a
+    /// joiner only its own (<see cref="ReadResultCache.JoinedOutcome"/>), so one read counts once. Neither a hit nor a joiner counts
+    /// as a read in flight.
     /// </summary>
     private async Task<CallToolResult> ServeCachedAsync(ReadAdmission admission, McpRequestHandler<CallToolRequestParams, CallToolResult> next,
         RequestContext<CallToolRequestParams> request, string toolName, string windowBand, bool fleetRead, string? view, bool serverHeld,

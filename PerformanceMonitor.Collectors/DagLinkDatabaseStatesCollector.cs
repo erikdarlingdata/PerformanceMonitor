@@ -15,26 +15,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Distributed availability group (DAG) link DATABASE state (#12342): one row per distributed AG, member AG and database, from
-/// <c>sys.dm_hadr_database_replica_states</c> for the DAG's own group_id. The database-grain half of the DAG link, beside
-/// <see cref="DagLinkStatesCollector"/>. On the global primary the rows describe the forwarder's copy of each database (log send
-/// queue, redo queue, secondary lag). The forwarder reads ZERO rows here: against a real DAG its
-/// <c>sys.dm_hadr_database_replica_states</c> carries rows for its own ordinary group only, none for the DAG's group_id (#12342).
-///
-/// <para>A separate collector and table from <see cref="AgDatabaseReplicaStatesCollector"/>, which keeps its
-/// <c>COALESCE(ag.is_distributed, 0) = 0</c> filter so no ordinary-group reader changes its answer (#12342).</para>
-///
-/// <para>The queue sizes and rates are instantaneous gauges, not counters, so there is no delta. Every suspended-database rule
-/// in <see cref="AgDatabaseReplicaStatesCollector"/> holds here too, because it is the same DMV: while a database is suspended a
-/// reading may raise an alarm and may never clear one, <c>log_send_queue_size</c> reads NULL, <c>redo_queue_size</c> and the
-/// *_time columns freeze, and <c>secondary_lag_seconds</c> measures staleness rather than the volume at risk. <c>is_suspended</c>
-/// is stored beside them so a reader can tell. Zero rows is the NORMAL result on a server with no distributed availability group.</para>
-///
-/// <para>The DMV and the two catalog views are staged into #temp tables before the join (#8889), and every column reads
-/// null-tolerantly because the catalog returns only cached metadata under WSFC quorum loss. Version floor and the Azure SQL Database
-/// gate are those of <see cref="DagLinkStatesCollector"/>. On a forwarder the DAG has no database rows at all, so the link's database
-/// figures need the global primary monitored. While the link is down the global primary's row reads NOT SYNCHRONIZING and NOT_HEALTHY
-/// with <c>log_send_queue_size</c> NULL, and <c>secondary_lag_seconds</c> keeps growing as staleness once writes are pending.</para>
+/// Distributed AG link database state (#12342), from <c>sys.dm_hadr_database_replica_states</c> for the DAG's group_id. On the
+/// global primary the rows describe the forwarder's copy. The forwarder reads ZERO rows, so the figures need the global primary
+/// monitored. Separate from <see cref="AgDatabaseReplicaStatesCollector"/>, which filters distributed groups out.
+/// <para>While suspended a reading may raise an alarm and never clear one: <c>log_send_queue_size</c> is NULL, redo and time
+/// columns freeze, <c>secondary_lag_seconds</c> measures staleness. Staged into #temp tables (#8889) and read null-tolerantly
+/// (cached catalog metadata under WSFC quorum loss). While the link is down the global primary's row reads NOT SYNCHRONIZING with
+/// a NULL send queue. Zero rows is normal on a server with no distributed AG.</para>
 /// </summary>
 public sealed class DagLinkDatabaseStatesCollector : CollectorDefinitionBase<DagLinkDatabaseStatesCollector.Row>
 {
