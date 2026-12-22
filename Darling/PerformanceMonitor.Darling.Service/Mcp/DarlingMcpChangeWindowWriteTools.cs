@@ -25,18 +25,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #9485: <c>declare_change_window</c> and <c>clear_change_window</c>. A request that opens inside a window, or inside the
-/// <see cref="InvestigationChangeWindows.TailMinutes"/> minute tail after it, is created held (<see cref="InvestigationChangeWindows"/>).
-/// Pages and alert history do not change, which sets a window apart from <c>set_quiet_window</c>.
-/// <para>
-/// Callers: the writes arm (<c>mcp.allowWrites</c>), and an agent token under <c>mcp.allowAgentMuteRules</c> (#7414) with the limits of
-/// <see cref="DarlingMcpAgentMuteDirect"/> and the hourly cap shared with the mute rule verbs. An agent MAY set a future <c>starts_at</c>
-/// and clears only a window it declared.
-/// </para>
-/// <para>
-/// The window and its agent change journal row (<see cref="AgentChangeKinds.ChangeWindow"/>) are written in one transaction, so a refused
-/// or failed write leaves nothing.
-/// </para>
+/// #9485: <c>declare_change_window</c> and <c>clear_change_window</c>. A request that opens inside a window or its
+/// <see cref="InvestigationChangeWindows.TailMinutes"/> minute tail is created held. Unlike <c>set_quiet_window</c>,
+/// pages and alert history do not change.
+/// <para>Callers: the writes arm (<c>mcp.allowWrites</c>), and an agent token under <c>mcp.allowAgentMuteRules</c> (#7414) with the
+/// limits of <see cref="DarlingMcpAgentMuteDirect"/> and the hourly cap shared with the mute rule verbs. An agent may set a
+/// future <c>starts_at</c> and clears only a window it declared.</para>
+/// <para>The window and its journal row (<see cref="AgentChangeKinds.ChangeWindow"/>) are written in one transaction.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpChangeWindowWriteTools

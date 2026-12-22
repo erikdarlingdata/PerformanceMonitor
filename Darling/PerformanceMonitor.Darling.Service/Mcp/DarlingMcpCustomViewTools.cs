@@ -23,19 +23,11 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The Custom Views v2 (#1563) management tools: list, read, validate, create, update and delete the views in <c>config.custom_views</c>
-/// (the table and composer the web editor writes), and run one composed panel's data so a generated view can be checked end to end.
-///
-/// <para>Every tool routes through the existing authority. Persistence is <see cref="CustomViewStore"/>. Validation is
-/// <see cref="DarlingWebEndpoints.ValidateDefinition"/> (<c>ComposeSpec.TryParsePanel</c> and the measure catalog), and runs before persistence,
-/// so a stored view always compiles and renders. The panel run is <see cref="DarlingWebEndpoints.RunComposedPanelAsync"/>, shared with the web
-/// <c>/api/compose/run</c>. The view shape is <see cref="DarlingWebEndpoints.BuildFullViewNode"/> and
-/// <see cref="DarlingWebEndpoints.BuildSummariesNode"/>, shared with the REST surface.</para>
-///
-/// <para>The tools connect as the least-privilege <c>mcp</c> role, which holds INSERT/UPDATE/DELETE on only <c>config.custom_views</c>
-/// (<see cref="DarlingManagedRoles"/>), so a token holder cannot reach the <c>config_command</c> credential pivot or the carved secret columns.
-/// A composed query names only <c>collect.*</c> tables and the view JSON carries no secrets. The README's MCP blast-radius section documents
-/// the widened write.</para>
+/// Custom Views v2 (#1563) MCP tools over <c>config.custom_views</c>. Persistence is <see cref="CustomViewStore"/>. Validation
+/// (<see cref="DarlingWebEndpoints.ValidateDefinition"/>) runs before it. The panel run and view shapes are shared with the web/REST.
+/// <para>The tools connect as the least-privilege <c>mcp</c> role, whose writes are only <c>config.custom_views</c>
+/// (<see cref="DarlingManagedRoles"/>), so a token holder cannot reach the <c>config_command</c> credential pivot or the carved
+/// secret columns. A composed query names only <c>collect.*</c> tables, and view JSON carries no secrets.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpCustomViewTools

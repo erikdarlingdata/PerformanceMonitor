@@ -34,18 +34,16 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #8994: the inline form of the deferred fetch's shape bookkeeping. For each row that carries plan XML and a usable
-    /// shape (<see cref="QueryStatsPlanShapeKey"/>):
+    /// The inline form of the deferred fetch's shape bookkeeping (#8994). For each row with plan XML and a usable shape
+    /// (<see cref="QueryStatsPlanShapeKey"/>):
     /// <list type="bullet">
-    /// <item>The shape's plan is committed: the row links to that digest (<see cref="QueryStatsCollector.Row.KnownPlanDigest"/>)
-    /// and drops its XML but keeps its own measured size.</item>
-    /// <item>An earlier row of this batch stored the shape's plan: the row carries that same XML, so the batch stores one
-    /// digest for the shape.</item>
-    /// <item>Otherwise, when the XML is the statement's real plan, it becomes the shape's plan, pending until the commit
-    /// (<see cref="RecordFetchedShape"/>). A row whose XML is the filter's marker
-    /// (<see cref="QueryStatsCollector.Row.QueryPlanXmlIsPlaceholder"/>) never enters the shape cache.</item>
+    /// <item>Shape committed: the row links to that digest (<see cref="QueryStatsCollector.Row.KnownPlanDigest"/>), drops its XML
+    /// and keeps its own measured size.</item>
+    /// <item>An earlier row of this batch stored it: the row carries the same XML, so the batch stores one digest.</item>
+    /// <item>Otherwise a real plan becomes the shape's plan, pending until commit (<see cref="RecordFetchedShape"/>). The filter's
+    /// marker (<see cref="QueryStatsCollector.Row.QueryPlanXmlIsPlaceholder"/>) never enters the shape cache.</item>
     /// </list>
-    /// A row with no plan XML, or with missing or all-zero hashes, is left alone.
+    /// A row with no plan XML, or missing or all-zero hashes, is left alone.
     /// </summary>
     internal static List<QueryStatsPlanShapeKey> LinkInlineQueryStatsPlansByShape(
         int serverId,

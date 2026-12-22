@@ -12,19 +12,14 @@ using System.Threading;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #8539: when a due scheduled analysis pass may start. The pass runs inside its server's fleet collection slot and holds it
-/// for its whole length, and after a restart every server's first pass comes due within minutes. Two rules keep collection
-/// ahead of the passes:
+/// When a due scheduled analysis pass may start (#8539). A pass holds its server's fleet collection slot for its whole length.
 /// <list type="bullet">
-/// <item>passes hold at most <see cref="SlotShare"/> of the fleet's slots at once: half of them, and the only slot of a gate
-/// one wide;</item>
+/// <item>passes hold at most <see cref="SlotShare"/> of the slots at once: half, or the only slot of a gate one wide;</item>
 /// <item>a due pass does not start while a collection body has waited <see cref="WaitFloor"/> or longer for a slot, for up to
 /// <see cref="YieldLimit"/> past its due time. After that it starts within the share.</item>
 /// </list>
-/// A shorter wait holds nothing back: on a fleet larger than its gate all but the first few bodies park briefly on every tick.
-/// A pass that does not start keeps its due stamp, and the server's next body asks again. Both rules count from the pass's due
-/// time, so a stamp that has none gets one from the first body that finds it due (<see cref="DueSince"/>). A pass refused for
-/// more than one analysis interval is reported once per interval (<see cref="WarnsLate"/>).
+/// A refused pass keeps its due stamp and asks again. Both rules count from the due time (<see cref="DueSince"/>). A pass
+/// refused for over one analysis interval is reported once per interval (<see cref="WarnsLate"/>).
 /// </summary>
 internal static class ScheduledAnalysisAdmission
 {

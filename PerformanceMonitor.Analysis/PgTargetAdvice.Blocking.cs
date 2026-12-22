@@ -13,17 +13,15 @@ using System.Text;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the blocking / active-query family. Value-stated from the facts, with a remedy per ROOT STATE: an
-/// <c>idle in transaction</c> root is an application defect, an <c>active</c> root is query tuning (the
-/// <c>get_pg_blocking</c> tool's rule). Never a <c>CREATE INDEX</c> statement. Every chain card states the sample caveat.
+/// Advice for the blocking / active-query family, with a remedy per ROOT STATE: an <c>idle in transaction</c> root is an
+/// application defect, an <c>active</c> root is query tuning (the <c>get_pg_blocking</c> rule). Never a <c>CREATE INDEX</c>
+/// statement. Every chain card states the sample caveat.
 /// </summary>
 /// <remarks>
-/// Levers, each with its counter-objective: <c>lock_timeout</c> makes the WAITER fail its statement.
-/// <c>idle_in_transaction_session_timeout</c> ends a parked holder and ROLLS ITS WORK BACK. <c>deadlock_timeout</c>
-/// trades detection speed against check frequency. <c>log_lock_waits = on</c> costs one log line per wait. Taking
-/// locks in the same order is the only lever that removes the wait instead of moving it.
-/// Metadata is doubles, so the head's application and role ride <see cref="Fact.ObjectName"/> /
-/// <see cref="Fact.DatabaseName"/>, and the statement text is one <c>get_pg_blocking</c> call away.
+/// Counter-objectives: <c>lock_timeout</c> fails the WAITER's statement. <c>idle_in_transaction_session_timeout</c> ends the
+/// holder and ROLLS ITS WORK BACK. <c>deadlock_timeout</c> trades detection speed for check frequency.
+/// <c>log_lock_waits = on</c> costs a log line per wait. Only consistent lock order removes the wait instead of moving it.
+/// Metadata is doubles, so application and role ride <see cref="Fact.ObjectName"/> / <see cref="Fact.DatabaseName"/>.
 /// </remarks>
 public static partial class PgTargetAdvice
 {

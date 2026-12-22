@@ -12,17 +12,12 @@ using System.Threading;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Per-(server, collector) single-flight gate for a collector detached from the sequential per-server body (Darling's
-/// <c>RunDueCollectorsAsync</c>) because its cost is bimodal, with occasional heavy-tailed runs driven by data volume on the
-/// monitored server. Awaited inline, such a run blocks every other due collector and can push the sweep past its 60-second
-/// budget (BODY_OVERRUN). #2701 detached <c>query_store</c> and #2717 <c>plan_correction</c> for this reason.
-///
-/// <para>Generic on purpose and not <see cref="QueryStoreServerGate"/>, whose exclusion is between two specific loops. Keyed
-/// by (server, collector) so different detached collectors never share a gate. Only two overlapping runs of the same
-/// collector on the same server need excluding, to avoid doubling load and writing overlapping rows.</para>
-///
-/// <para>Never blocks: <see cref="TryAcquire"/> only, and a held gate skips the tick. Add a collector here only if a skipped
-/// tick defers work rather than losing it. A collector with a wall-clock-derived window must not be detached this way.</para>
+/// Per-(server, collector) single-flight gate for a collector detached from the sequential per-server body, whose occasional
+/// heavy-tailed runs would block the others and overrun the sweep (BODY_OVERRUN, #2701, #2717).
+/// <para>Unlike <see cref="QueryStoreServerGate"/>, which excludes two specific loops, it only stops overlapping runs of one
+/// collector on one server.</para>
+/// <para>Never blocks: a held gate skips the tick. Add a collector only if a skipped tick defers work rather than losing it.
+/// One with a wall-clock-derived window must not be detached this way.</para>
 /// </summary>
 public sealed class DetachedCollectorGate
 {

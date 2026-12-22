@@ -19,19 +19,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #3896: stamps <see cref="AnalysisContext.LatestValueStarts"/> for a SQL Server-target pass: the lower bound of every latest-value read,
-/// from the EFFECTIVE cadence of the collector feeding it. A day, or twice the interval when an operator has scheduled the collector slower
-/// than twice a day (<see cref="AnalysisContext.LatestValueLookbackFor"/>), or the newest capture at or before the window's end when it
-/// runs on load only.
-///
-/// <para>The cadence comes from the rows the scheduler reads (<c>config_collector_schedules</c>, per-server over fleet-wide) through
-/// <see cref="CollectorScheduleDefaults.ResolveFrequencyMinutes"/>, the rule <c>StoreConfigProvider.ResolveSchedule</c> runs the collector
-/// by, so the bound follows the cadence the collector is on, not the shipped default. The bounds are resolved before any read and bound as
-/// plain timestamps, because an interval computed inside the statement would cost TimescaleDB its plan-time chunk exclusion.</para>
-///
-/// <para>Shared by <see cref="PgFactCollector"/>, which stamps right after the coverage witness, and <see cref="PgDrillDownCollector"/>,
-/// which stamps only when handed a context the fact collector never saw. One context carries one set of bounds to both, so a fact and its
-/// drill-down agree on which rows are current.</para>
+/// Stamps <see cref="AnalysisContext.LatestValueStarts"/> for a SQL Server-target pass (#3896): the lower bound of every
+/// latest-value read, from the EFFECTIVE cadence of its collector (<see cref="AnalysisContext.LatestValueLookbackFor"/>), or
+/// the newest capture at or before the window's end for a load-only collector.
+/// <para>Cadence resolves through <see cref="CollectorScheduleDefaults.ResolveFrequencyMinutes"/>, the rule
+/// <c>StoreConfigProvider.ResolveSchedule</c> uses. Bounds are bound as plain timestamps, because an interval computed in the
+/// statement would cost TimescaleDB its plan-time chunk exclusion.</para>
+/// <para><see cref="PgFactCollector"/> and <see cref="PgDrillDownCollector"/> share one context's bounds, so a fact and its
+/// drill-down agree. The drill-down stamps only when handed a context the fact collector never saw.</para>
 /// </summary>
 internal static class PgLatestValueBounds
 {

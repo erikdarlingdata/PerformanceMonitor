@@ -29,17 +29,14 @@ internal sealed record StoreGrowthReading(IReadOnlyList<StoreGrowthSeries> Serie
 
 /// <summary>One line the Store Growth alert judged: the last day's growth and the object's typical day, in bytes.
 /// <see cref="BaselineBytes"/> is null with fewer than <see cref="StoreGrowthJudge.MinBaselineDays"/> daily values.
-/// <see cref="TakingIn"/>: crossed but not shown to be a daily rate. The day before did not also grow by at least half the
-/// last day's growth (see <see cref="StoreGrowthJudge.GrewTheDayBefore"/>), whether usual, smaller or unknown, or below an
-/// older high the last day is not known to climb. A day mean absorbs a change over the next 24 hours (#10868, #10871, #10881).
-/// <see cref="Held"/>: would have crossed on every test but the day before, whose growth is unknown, or below an older high
-/// it grew two days running and its last day's rise is unknown. The rate is unknown, not usual (#10871, #10897).
-/// <see cref="Stepped"/>: below an older high, grew two days running over its line but the last day is known not to climb and
-/// no open alert holds it, a change that has ended and is still in the day mean. An open line there stays crossed as taking
-/// in (#10881, #10897). Only the judge tests read it (#10915).
-/// <see cref="Kept"/>: crossed only as an open line, below an older high with its last day not known to climb (#10897).
-/// <see cref="NotSteady"/>: true unless the last day is a known steady climb (see
-/// <see cref="StoreGrowthJudge.Judge(StoreGrowthSeries, int, bool)"/>). Every stepped and held line is one (#10900, #10915).
+/// <see cref="TakingIn"/>: crossed but not shown to be a daily rate: the day before did not also grow by at least half the last
+/// day's growth (<see cref="StoreGrowthJudge.GrewTheDayBefore"/>), or below an older high it is not known to climb (#10868, #10871, #10881).
+/// <see cref="Held"/>: would have crossed but for an unknown day before, or below an older high it grew two days running and its
+/// last day's rise is unknown. The rate is unknown, not usual (#10871, #10897).
+/// <see cref="Stepped"/>: below an older high, grew two days running over its line, known not to climb and held by no open alert.
+/// An open line there stays crossed as taking in (#10881, #10897). Only the judge tests read it (#10915).
+/// <see cref="Kept"/>: crossed only as an open line, below an older high and not climbing (#10897).
+/// <see cref="NotSteady"/>: true unless the last day is a known steady climb. Every stepped and held line is one (#10900, #10915).
 /// <see cref="Kind"/> is its series' kind.</summary>
 internal sealed record StoreGrowthLine(string Name, bool IsStore, long GrowthBytes, long? BaselineBytes, bool Crossed, bool TakingIn = false, bool Held = false, bool Stepped = false, bool Kept = false, string Kind = "", bool NotSteady = false);
 
@@ -167,13 +164,10 @@ internal static class StoreGrowthJudge
     /// kinds that share a name never share a mark (#10897). A kind holds no colon, so the key reads back one way.</summary>
     internal static string LineKey(bool isStore, string name, string kind = "") => isStore ? "store" : "object:" + kind + ":" + name;
 
-    /// <summary>A line crosses when the last day grew by at least <see cref="BaselineMultiple"/> times its typical day and by
-    /// the floor, and either the last day's size is above every day of the <see cref="BaselineDays"/> before it or the day
-    /// before also grew (see <see cref="GrewTheDayBefore"/>) while the last day still climbs (see <see cref="ClimbRiseShare"/>).
-    /// A sawtooth table is back at a size it has held and does not grow two days running, so it does not fire.
-    /// The climb check starts a below-high alert and does not end one (#10897): an <paramref name="open"/> line (crossed on
-    /// the standing alert, not since judged neither crossed nor held) stays crossed, as taking in, while it grows two days
-    /// running over its line. An unknown rise below an older high keeps the state: crossed when open, held otherwise.</summary>
+    /// <summary>Crosses when the last day grew by at least <see cref="BaselineMultiple"/> times its typical day and by the floor, and
+    /// either its size tops every day of the <see cref="BaselineDays"/> before, or the day before also grew and it still climbs.
+    /// The climb check starts a below-high alert but does not end one (#10897): an <paramref name="open"/> line stays crossed while
+    /// it grows two days running over its line. An unknown rise below an older high is crossed if open, else held.</summary>
     internal static StoreGrowthLine? Judge(StoreGrowthSeries series, int floorGb, bool open = false)
     {
         if (DayGrowth(series.Sizes, 0) is not long growth)

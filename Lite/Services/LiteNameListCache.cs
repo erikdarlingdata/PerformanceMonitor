@@ -13,18 +13,10 @@ using System.Collections.Generic;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #4234: TTL memoization for the Wait Stats and Perfmon pickers' name-list reads
-/// (<see cref="LocalDataService.GetDistinctWaitTypesForPickerAsync"/>,
-/// <see cref="LocalDataService.GetDistinctPerfmonCountersForPickerAsync"/>), each a full-window <c>DISTINCT</c>. MCP
-/// calls the underlying reads directly, uncached. The list is cached per (server, window length) for <see cref="Ttl"/>.
-/// Window length, not bounds, because a sliding preset's bounds move every tick and would never hit. The Darling twin is
-/// <c>ViewerNameListCache</c> (#4234).
-///
-/// <para>A hit also needs the cached window's end within <see cref="Ttl"/> of the requested end, in both directions
-/// (<c>Duration()</c>), because a length-keyed slot would otherwise answer a custom range from last month with this
-/// week's list.</para>
-///
-/// <para>One instance per <see cref="LocalDataService"/>.</para>
+/// #4234: TTL cache for the Wait Stats and Perfmon pickers' full-window <c>DISTINCT</c> name lists. MCP reads are uncached.
+/// Keyed by (server, window length), not bounds, which move every tick. The Darling twin is <c>ViewerNameListCache</c> (#4234).
+/// <para>A hit also needs the cached window's end within <see cref="Ttl"/> of the requested end, either direction, or a custom
+/// range from last month would get this week's list. One instance per <see cref="LocalDataService"/>.</para>
 /// </summary>
 internal sealed class LiteNameListCache
 {
