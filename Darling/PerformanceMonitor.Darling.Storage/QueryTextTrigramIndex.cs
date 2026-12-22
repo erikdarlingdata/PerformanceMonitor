@@ -267,9 +267,8 @@ public sealed class QueryTextTrigramIndexTracker
 /// (<see cref="QueryStoreTextTrigramIndex"/>).
 /// <para><see cref="RunPassAsync"/> does nothing while another backend builds on the table. Otherwise it drops the
 /// index when the option is off and keeps a valid one. Else it creates <c>pg_trgm</c> (<see cref="TrigramIndexStatus.WaitingOnExtension"/>
-/// when
-/// the login cannot), drops an INVALID index and builds. A failed build drops its INVALID leftover (every write still
-/// maintains it) and waits <see cref="Backoff"/>.</para>
+/// when the login cannot), drops an INVALID index and builds. A failed build drops its INVALID leftover (every write
+/// still maintains it) and waits <see cref="Backoff"/>.</para>
 /// <para>#7849: <see cref="SampleIndexName"/> on <c>collect.query_stats</c> is built after the trigram index is valid
 /// and dropped with it. A hypertable refuses CONCURRENTLY, so on TimescaleDB the build is
 /// <c>WITH (timescaledb.transaction_per_chunk)</c> and the drop is a plain <c>DROP INDEX</c>.</para>
