@@ -181,6 +181,9 @@ public static class DarlingPgServerConfigReader
            so an override row cannot move the anchor. */
         AND   c.database_name IS NULL
         AND   c.role_name IS NULL
+        /* #12642: an older snapshot also holds ALTER ROLE ALL SET as a second server-wide row, source
+           'database' with no vartype (pg_settings always has one). */
+        AND   NOT (coalesce(c.source, '') = 'database' AND c.vartype IS NULL)
         /* #3653: the default view's population, decided here rather than after the cut. */
         AND   ($2::boolean
                OR coalesce(c.source, 'default') <> 'default'
@@ -214,7 +217,8 @@ public static class DarlingPgServerConfigReader
                 c.source,
                 c.short_desc,
                 LAG(c.setting) OVER (PARTITION BY c.name ORDER BY c.collection_time) AS prev_setting,
-                LAG(c.collection_time) OVER (PARTITION BY c.name ORDER BY c.collection_time) AS prev_time
+                LAG(c.collection_time) OVER (PARTITION BY c.name ORDER BY c.collection_time) AS prev_time,
+                LAG(c.source) OVER (PARTITION BY c.name ORDER BY c.collection_time) AS prev_source
             FROM pg_server_config AS c
             WHERE c.server_id = $1
             AND   c.collection_time >= $2
@@ -230,6 +234,9 @@ public static class DarlingPgServerConfigReader
                rows and their order stay exactly what they were. */
             AND   c.database_name IS NULL
             AND   c.role_name IS NULL
+            /* #12642: the second ALTER ROLE ALL row of an older snapshot, see CurrentConfigSql. Left in, it
+               and the setting's own row swap places and each swap reads as a change. */
+            AND   NOT (coalesce(c.source, '') = 'database' AND c.vartype IS NULL)
         )
         SELECT
             collection_time,
@@ -243,6 +250,9 @@ public static class DarlingPgServerConfigReader
         FROM ordered
         WHERE prev_time IS NOT NULL
         AND   setting IS DISTINCT FROM prev_setting
+        /* #12642: an older row could hold the collector's own role or database value where a newer one holds the
+           ALTER ROLE ALL value. That is the collector reading it differently, not a change. */
+        AND   NOT (coalesce(source, '') = 'global' AND coalesce(prev_source, '') IN ('database', 'user', 'database user'))
         ORDER BY collection_time DESC, name
         LIMIT $4
         """;
@@ -524,6 +534,7 @@ public static class DarlingPgServerConfigReader
             AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
             AND   c.database_name IS NULL
             AND   c.role_name IS NULL
+            AND   NOT (coalesce(c.source, '') = 'database' AND c.vartype IS NULL)
             ORDER BY c.collection_time DESC
             LIMIT 1
         ) AS prev
