@@ -18,7 +18,7 @@ namespace PerformanceMonitor.Ui;
 /// </summary>
 public static class PlanPanelLayout
 {
-    /// <summary>The width, in px, the Statements panel opens at.</summary>
+    /// <summary>The width, in px, the Statements panel opens at unless its grid's columns need more.</summary>
     public const double DefaultStatementsWidth = 450;
 
     /// <summary>The width, in px, the Statements panel is not narrowed below to make room for the canvas.</summary>
