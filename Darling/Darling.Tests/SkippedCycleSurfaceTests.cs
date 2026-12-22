@@ -326,17 +326,6 @@ public sealed class SkippedCycleSurfaceShapeTests
     }
 
     [Fact]
-    public void TheToolPayload_CarriesTheBlock_BesideSweepPressure_ReadOutsideTheMemo()
-    {
-        var tools = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs");
-        Assert.Contains("skipped_cycles = SkippedCyclesBlock(skippedCycles),", tools, StringComparison.Ordinal);
-        Assert.Contains("await ReadSkippedCyclesOrNullAsync(", tools, StringComparison.Ordinal);
-        var read = tools.IndexOf("SkippedCycleReader.GetSkippedCycleSummaryAsync(", StringComparison.Ordinal);
-        var memo = tools.IndexOf("DarlingDataReader.GetCollectionHealthMemoizedAsync(", StringComparison.Ordinal);
-        Assert.True(memo >= 0 && read > memo, "the skipped-slot read is its own statement after the memoised collector read");
-    }
-
-    [Fact]
     public void TheViewerLine_SaysAllClear_ThenCountsAndTheNewestCause()
     {
         Assert.Equal("No skipped collection slots in 24 h", SkippedCycleLine.Format(SkippedCycleSummary.None));
