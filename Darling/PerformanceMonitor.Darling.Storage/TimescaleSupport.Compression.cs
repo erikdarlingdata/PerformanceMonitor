@@ -878,8 +878,10 @@ WHERE j.job_id = $1::integer";
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
         => ConvergeCompressionScheduleAsync(connection, logger, CompressionPolicyStateSql, cancellationToken);
 
+    /// <summary>
+    /// #4510: warns when a heavy table is on 6-hour chunks, because it then also becomes eligible at N+6 and N+18
     /// (<see cref="RawChunkIntervalPlanner"/>), which can land on another heavy table's hour. The compile-time map cannot
-    /// see real chunk widths, so it warns. A failed read costs only the warning.
+    /// see real chunk widths. A failed read costs only the warning.
     /// </summary>
     internal static async Task WarnIfHeavyTableOnNarrowChunksAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken)
