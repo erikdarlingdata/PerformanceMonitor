@@ -15,19 +15,13 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The distributed availability group (DAG) link reads (#12342): the newest <c>dag_link_states</c> snapshot and the newest
-/// <c>dag_link_db_states</c> snapshot of each monitored server. The ordinary AG reads (<see cref="DarlingAgStatesReader"/>) are
-/// unchanged and never see these rows, because the AG collectors skip <c>is_distributed = 1</c> groups.
-///
-/// <para>Same two steps as <see cref="DarlingAgStatesReader"/> (#4228), for the same reason: step one finds each server's newest
-/// instant by an ordered descent per server, and step two reads the rows at that instant with a literal lower bound on
-/// <c>collection_time</c> so TimescaleDB can exclude chunks. The staleness split is the AG reader's own
-/// (<see cref="DarlingAgStatesReader.SplitCurrentAndStale"/>), so a server whose DAG collection stopped days ago does not drag the
-/// shared floor back. Both tables are keyed by the reporting server, and each is windowed independently, as the two collectors
-/// sweep separately. The <c>servers.is_enabled</c> join and the unregistered-server exclusion are the AG reads' too.</para>
-///
-/// <para>A server with no DAG has no rows (the collectors write nothing), so a store with no DAG costs one empty ordered descent
-/// per server.</para>
+/// The distributed AG link reads (#12342): each monitored server's newest <c>dag_link_states</c> and <c>dag_link_db_states</c> snapshots.
+/// <see cref="DarlingAgStatesReader"/> never sees these rows, because the AG collectors skip <c>is_distributed = 1</c> groups.
+/// <para>Two steps like that reader (#4228): newest instant per server by ordered descent, then rows with a literal lower bound on
+/// <c>collection_time</c> so TimescaleDB can exclude chunks. It shares <see cref="DarlingAgStatesReader.SplitCurrentAndStale"/>, so a
+/// server whose DAG collection stopped does not drag the floor back, and the <c>servers.is_enabled</c> and
+/// unregistered-server exclusions. The two tables are windowed independently, as their collectors sweep
+/// separately.</para>
 /// </summary>
 public static class DarlingDagLinkReader
 {

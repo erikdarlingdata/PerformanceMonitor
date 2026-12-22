@@ -11,19 +11,15 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetBaselineProvider
 {
     /// <summary>
-    /// <c>pg_database_growth_bytes_per_day</c>: the instance total's growth between consecutive hourly <c>pg_database_size_stats</c> samples, rated per DAY.
-    /// A size is a level, not a counter, so there is no reset trap and a drop is a real shrink. One <c>total_bytes</c> per <c>collection_time</c>
-    /// (<c>DISTINCT ON</c>, since the collector denormalises it onto every row). NULL totals are excluded because the collector writes NULL on every
-    /// row when any database could not be sized, and a sum over the sized ones is not the instance total. Shrinks are clamped to zero, since a
-    /// VACUUM FULL's reclaim is not a growth event.
-    ///
-    /// <para>The arm ends in <c>clean(collection_time, v)</c> then the one <see cref="PgBaselineProvider.RobustTierScaffold"/>, with no
-    /// <c>EXTRACT</c> of its own (the scaffold keys through <c>$4..$6</c>). <c>pg_database_size_stats</c> is in
-    /// <c>DarlingRetentionHorizons.BaselineServingRawCollectors</c> because BaselineSupplyTests derives that set from the arms' text (#3691).</para>
-    ///
-    /// <para>The bucket is thin by construction. The collector is hourly, so 30 days hold about 720 samples, about four per hour-of-week bucket.
-    /// <c>BaselineMath.SelectBucket</c> collapses to the hour-only or flat tier for months, and the advice states the tier and leans on
-    /// <c>AnomalyThresholds.PgDatabaseGrowthFloorBytesPerDay</c> until the bucket matures.</para>
+    /// <c>pg_database_growth_bytes_per_day</c>: instance total growth between hourly <c>pg_database_size_stats</c> samples, rated per
+    /// day. A size is a level, so a drop is a real shrink, clamped to zero (VACUUM FULL reclaim is not growth). One
+    /// <c>total_bytes</c> per <c>collection_time</c> (<c>DISTINCT ON</c>, it repeats on every row). NULL totals are excluded: any
+    /// unsized database makes it NULL, and a partial sum is not the instance total.
+    /// <para>The arm ends in <c>clean(collection_time, v)</c> then <see cref="PgBaselineProvider.RobustTierScaffold"/> with no
+    /// <c>EXTRACT</c> of its own (keys via <c>$4..$6</c>). <c>DarlingRetentionHorizons.BaselineServingRawCollectors</c> lists the table because
+    /// BaselineSupplyTests derives that set from the arms' text (#3691).</para>
+    /// <para>Buckets are thin (hourly collector), so <c>BaselineMath.SelectBucket</c> falls back to hour-only or flat tiers for months,
+    /// and the advice states the tier and leans on <c>AnomalyThresholds.PgDatabaseGrowthFloorBytesPerDay</c>.</para>
     /// </summary>
     private static partial string? DatabaseGrowthBytesPerDayBaselineQuery() => @"
 WITH totals AS (

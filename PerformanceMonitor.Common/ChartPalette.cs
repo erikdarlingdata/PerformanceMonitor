@@ -12,18 +12,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// The one source of truth for chart COLOR IDENTITY across Dashboard and Lite. No ScottPlot or WPF dependency, so it
-    /// returns plain hex strings that callers wrap with <c>ScottPlot.Color.FromHex(...)</c> or
-    /// <c>ColorConverter.ConvertFromString(...)</c>.
-    ///
-    /// Four resolvers:
-    ///   - <see cref="SeriesColor"/>  : a fixed, enumerable-meaning data series (Buffer Pool, SQL CPU, ...).
-    ///   - <see cref="AccentColor"/>  : thresholds, pressure zones, anomaly accents.
-    ///   - <see cref="WaitColor"/>    : a value in the wait taxonomy (use with <see cref="WaitCategory"/>).
-    ///   - <see cref="CyclingColor"/> : an unbounded, data-driven member set. Assign by a STABLE index (sorted-key position).
-    ///
-    /// Colors are constant across themes, except a light/CoolBreeze override for the few wait colors near-invisible on a
-    /// light background (<see cref="WaitColor"/>'s <c>lightBackground</c> parameter).
+    /// The one source of chart color identity across Dashboard and Lite: plain hex strings, no ScottPlot or WPF dependency.
+    /// <see cref="SeriesColor"/> is for fixed-meaning series, <see cref="AccentColor"/> for thresholds and accents,
+    /// <see cref="WaitColor"/> for wait categories (<see cref="WaitCategory"/>), <see cref="CyclingColor"/> for unbounded sets
+    /// (assign by a stable sorted-key index). Colors are theme-constant except light overrides for a few wait colors
+    /// (<see cref="WaitColor"/>'s <c>lightBackground</c>).
     /// </summary>
     public static class ChartPalette
     {

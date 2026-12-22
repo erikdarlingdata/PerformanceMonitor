@@ -14,18 +14,14 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's writes to <c>config.config_notification</c>, the single-row (id=1) desired state for SMTP and Teams/Slack
-/// alert delivery that <c>StoreConfigProvider</c> hot-swaps into the service's <c>SmtpConfig</c> and <c>WebhooksConfig</c>.
-///
-/// <para>SQL is public-const (Darling.Tests pin column parity with <c>StoreConfigProvider.ReadNotificationAsync</c>) with
-/// bound <c>$N</c> parameters. Writes go through <see cref="ExecuteWriteAsync"/>, so a read-only seat gets
-/// <see cref="ViewerReadOnlyException"/>. <c>modified_at</c> is server-side naive UTC.</para>
-///
-/// <para><c>smtp_encrypted_password</c> is never plaintext: the viewer seals it to the service's key
-/// (<see cref="ViewerPasswordSealer.SealSmtp"/>) for the host, port, SSL flag and user name it is written with, and
-/// <c>DarlingAlertSettings.GetSmtpPassword</c> opens it for those same four values (#5366). A value saved before sealing is
-/// kept until a new password is typed. Webhook URLs are plain text in <c>teams_url</c> and <c>slack_url</c> as in
-/// darling.json. The service treats a non-empty URL as an enabled channel, so a disabled channel writes an empty URL.</para>
+/// The viewer's writes to <c>config.config_notification</c>, the single-row (id=1) SMTP and Teams/Slack settings that
+/// <c>StoreConfigProvider</c> hot-swaps into the service.
+/// <para>SQL is public-const because Darling.Tests pin column parity with <c>StoreConfigProvider.ReadNotificationAsync</c>.
+/// Writes go through <see cref="ExecuteWriteAsync"/>. <c>modified_at</c> is server-side naive UTC.</para>
+/// <para><c>smtp_encrypted_password</c> is never plaintext: it is sealed to the service's key for its host, port, SSL flag and
+/// user name (<see cref="ViewerPasswordSealer.SealSmtp"/>), and <c>DarlingAlertSettings.GetSmtpPassword</c> opens it for those
+/// same four (#5366). A value saved before sealing is kept until a new password is typed. Webhook URLs are plain text,
+/// and the service treats a non-empty URL as enabled, so a disabled channel writes an empty URL.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -128,11 +124,9 @@ ON CONFLICT (id) DO UPDATE SET
     }
 
     /// <summary>
-    /// The Settings save (#5998): reads the signing key state and the routes holding a key, hands them to
-    /// <paramref name="refuseWhenKeysWouldBreak"/> (a returned sentence refuses the save), and writes the row, in one
-    /// transaction. The two reads take <c>FOR UPDATE</c> locks, so a Generate in another viewer waits, then finds the URL
-    /// changed and is refused, instead of leaving a key tied to the old URL. A read-only seat cannot read the key columns, so
-    /// it skips the check and fails on the write.
+    /// The Settings save (#5998): checks the signing keys and writes the row in one transaction. A sentence from
+    /// <paramref name="refuseWhenKeysWouldBreak"/> refuses the save. The reads take <c>FOR UPDATE</c> locks, so a Generate in
+    /// another viewer waits and is refused. A read-only seat cannot read the key columns, so it skips the check and fails on write.
     /// </summary>
     public async Task UpsertNotificationCheckingSigningKeysAsync(
         NotificationRow row, Func<ViewerSigningKeyState?, System.Collections.Generic.IReadOnlyList<int>, string?> refuseWhenKeysWouldBreak,

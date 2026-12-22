@@ -26,20 +26,19 @@ namespace PerformanceMonitor.Darling.Viewer;
 public static class ViewerActualPlanFlow
 {
     /// <summary>
-    /// Runs the shared flow and returns the captured plan XML with the statement text that ran, or null when it should not be
-    /// opened (every null path has already shown a message). Callers hand <see cref="ActualPlanCapture.QueryText"/> to the plan
-    /// host, never the grid row's text: for a <paramref name="queryStatsHash"/> request that is the stored statement the service
-    /// ran (#5639). Consent runs BEFORE <paramref name="onStarted"/>, and the two callbacks bracket the enqueue.
+    /// Runs the shared flow and returns the captured plan XML with the statement that ran, or null when it should not be opened (every null
+    /// path has shown a message). Hand <see cref="ActualPlanCapture.QueryText"/> to the plan host, never the grid row's text: for a
+    /// <paramref name="queryStatsHash"/> request it is the stored statement the service ran (#5639). Consent runs BEFORE
+    /// <paramref name="onStarted"/>.
     /// </summary>
     /// <param name="serverDisplayName">The server the prompt names (and the query runs on).</param>
-    /// <param name="fetchPlanXml">Reads the stored estimated plan for modification detection BEFORE the prompt. Null, a null
-    /// result, a failed read or an unparseable plan fail safe to "modifying" (#5639). Ignored for a
-    /// <paramref name="queryStatsHash"/> request.</param>
-    /// <param name="databaseCount">How many databases the row's figures cover (FinOps High Impact, #7695). Above 1, the prompt says the query also ran in the others.</param>
-    /// <param name="queryStatsHash">Set for a <c>query_stats</c> request. The flow reads the latest stored text for this hash and
-    /// <paramref name="databaseName"/> and uses it for the prompt, the modification check and the request digest.
-    /// <paramref name="queryText"/>, <paramref name="fetchPlanXml"/> and <paramref name="argsJson"/> are not used (#5639).
-    /// Query Store and snapshot requests leave it null.</param>
+    /// <param name="fetchPlanXml">Reads the stored estimated plan BEFORE the prompt to detect modification. Null, a null result, a failed
+    /// read or an unparseable plan count as "modifying" (#5639). Ignored for a <paramref name="queryStatsHash"/> request.</param>
+    /// <param name="databaseCount">How many databases the row's figures cover (#7695). Above 1, the prompt says the query also ran in the
+    /// others.</param>
+    /// <param name="queryStatsHash">Set for a <c>query_stats</c> request: the flow uses the latest stored text for this hash and
+    /// <paramref name="databaseName"/> for prompt, modification check and request digest, ignoring <paramref name="queryText"/>,
+    /// <paramref name="fetchPlanXml"/> and <paramref name="argsJson"/> (#5639). Null for Query Store and snapshot requests.</param>
     public static async Task<ActualPlanCapture?> RequestActualPlanAsync(
         Window owner,
         ViewerDataService dataService,

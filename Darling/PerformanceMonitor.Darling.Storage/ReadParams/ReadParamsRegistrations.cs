@@ -13,17 +13,10 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The Custom Views half of a read tool's registration (#9477): its read name and the parameters a panel may pass. One small class per
-/// tool in <c>ReadParams/</c> with a public parameterless constructor. <see cref="CustomViewValidation"/> finds every implementation in
-/// this assembly, so the Viewer, the web, MCP and tests see the same set:
-/// <code>
-/// internal sealed class ThingReadParams : IReadParamsRegistration
-/// {
-///     public string Read =&gt; "get_thing";
-///     public IReadOnlyList&lt;ReadPanelParam&gt; Params { get; } = new ReadPanelParam[] { new("hours", false) };
-/// }
-/// </code>
-/// The Service registers the web handler and catalog entry in its own file, and a test pins the two parameter lists equal.
+/// The Custom Views half of a read tool's registration (#9477): read name and the parameters a panel may pass. One small class per
+/// tool in <c>ReadParams/</c> with a public parameterless constructor. <see cref="CustomViewValidation"/> finds every
+/// implementation in this assembly, so Viewer, web, MCP and tests see the same set.
+/// The Service registers the web handler and catalog entry separately, and a test pins the two parameter lists equal.
 /// </summary>
 internal interface IReadParamsRegistration
 {

@@ -58,18 +58,16 @@ public sealed partial class PgFactCollector
     };
 
     /// <summary>
-    /// #8570: the sources a read may narrow to, each with the families its facts need for scoring beyond the families that write it.
-    /// <c>FactScorer.ScoreAll</c> scores a fact from its own value (layer 1), then from the facts its key's amplifiers read (layer 2), then
-    /// caps the tuning-class keys unless a THREADPOOL, SOS_SCHEDULER_YIELD or RESOURCE_SEMAPHORE wait co-fired (layer 3). A source not
-    /// listed reads every family, and so does any request that holds one.
+    /// #8570: the sources a read may narrow to, each with the extra families its facts need for scoring. <c>FactScorer.ScoreAll</c> scores
+    /// a fact's value, then the facts its amplifiers read, then caps tuning-class keys unless a THREADPOOL, SOS_SCHEDULER_YIELD or
+    /// RESOURCE_SEMAPHORE wait co-fired. A source not listed reads every family, and so does any request that holds one.
     /// <list type="bullet">
-    /// <item><description><c>queries</c>: QUERY_SPILLS reads MEMORY_GRANT_PENDING and the RESOURCE_SEMAPHORE wait,
-    /// PARAMETER_SENSITIVITY reads MEMORY_GRANT_PENDING, PLAN_REGRESSION reads CPU_SPIKE and CPU_SQL_PERCENT, and
-    /// QUERY_HIGH_DOP is a tuning-class key (the three waits). The rest have no amplifier. None reads an ANOMALY_* fact.</description></item>
-    /// <item><description><c>bad_actor</c> and <c>jobs</c>: BAD_ACTOR_&lt;hash&gt; and RUNNING_JOBS have no amplifier and
-    /// are not tuning-class.</description></item>
-    /// <item><description><c>sessions</c> and <c>coverage</c>: context sources, scored 0, so no amplifier runs. The coverage
-    /// fact is the stamp that runs ahead of every family.</description></item>
+    /// <item><description><c>queries</c>: QUERY_SPILLS reads MEMORY_GRANT_PENDING and the RESOURCE_SEMAPHORE wait, PARAMETER_SENSITIVITY
+    /// reads MEMORY_GRANT_PENDING, PLAN_REGRESSION reads CPU_SPIKE and CPU_SQL_PERCENT, QUERY_HIGH_DOP is tuning-class (the three waits).
+    /// None reads an ANOMALY_* fact.</description></item>
+    /// <item><description><c>bad_actor</c>, <c>jobs</c>: no amplifier, not tuning-class.</description></item>
+    /// <item><description><c>sessions</c>, <c>coverage</c>: context sources scored 0. The coverage fact is stamped ahead of every
+    /// family.</description></item>
     /// </list>
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string[]> ScoringFamiliesBySource = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)

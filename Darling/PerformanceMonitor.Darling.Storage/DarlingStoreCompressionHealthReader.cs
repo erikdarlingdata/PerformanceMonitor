@@ -16,19 +16,12 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store's compression backlog per hypertable, read live (#9428). The hourly store tick already counts the chunks past their
-/// compression delay that are still uncompressed. This is the same count, from the same statement
-/// (<see cref="TimescaleSupport.CompressionActivitySql"/>), on the read surface, with what a reader needs to judge it:
-/// the oldest waiting chunk's range end, the policy's <c>compress_after</c>, the range end of the newest compressed chunk (the
-/// horizon a reader that must not touch compressed chunks stays after), and the job's own last run, last success, next start and
-/// last error. Nothing is stored: the statement reads the TimescaleDB catalog and job stats when asked.
-///
-/// <para>The last error is the one fact the role may not see. <c>timescaledb_information.job_errors</c> shows a row only to
-/// a member of the database owner's role or of the job's owner, and the store's <c>mcp</c> and <c>viewer</c> roles are neither
-/// (see <c>DarlingStoreMetricsReader.JobHistoryEvidenceSql</c>). So the read asks per job
-/// (<see cref="CompressionActivity.ErrorsVisible"/>) and reports an error as unreadable rather than absent.
-/// <c>last_run_status</c> comes from <c>job_stats</c>, which every role can read, so a failing job still shows as
-/// <c>Failed</c>.</para>
+/// The store's compression backlog per hypertable, read live (#9428): the same statement the hourly store tick counts with
+/// (<see cref="TimescaleSupport.CompressionActivitySql"/>), plus chunk horizons and job state. Nothing is stored.
+/// The newest compressed chunk's range end is the horizon for a reader that must not touch compressed chunks.
+/// <para><c>timescaledb_information.job_errors</c> shows a row only to members of the database owner's or job owner's role, and
+/// the <c>mcp</c> and <c>viewer</c> roles are neither. So the read asks per job (<see cref="CompressionActivity.ErrorsVisible"/>)
+/// and reports an error as unreadable, not absent. <c>job_stats</c> is readable by all, so a failing job still shows.</para>
 /// </summary>
 public static class DarlingStoreCompressionHealthReader
 {

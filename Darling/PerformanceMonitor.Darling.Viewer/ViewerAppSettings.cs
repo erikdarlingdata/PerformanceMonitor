@@ -17,19 +17,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's per-user application settings, the Darling counterpart of Lite's <c>App.*</c> statics: the model that
-/// <see cref="SettingsWindow"/> reads and writes. Defaults mirror Lite's <c>App.*</c>.
-///
-/// <para>Distinct from <see cref="ViewerPreferences"/> (toolbar-seed defaults) and <see cref="ViewerSettings"/> (the service's
-/// darling.json Postgres connection).</para>
-///
-/// <para>Most values drive the SERVICE, which reads darling.json, not this file, so a change here does not reach the running
-/// service. Acting inside the viewer: Manage Mute Rules, Send Test Email / Notification, the viewer preferences,
-/// <see cref="MinimizeToTray"/> and the in-app alert toasts.</para>
-///
-/// <para>Secrets (SMTP password, Teams/Slack webhook URLs) go to Windows Credential Manager via
-/// <see cref="ViewerSecretStore"/>, not this file. <see cref="Normalize"/> clamps hand-edited or forward-version values
-/// back into range on load.</para>
+/// The viewer's per-user settings, which <see cref="SettingsWindow"/> reads and writes. Darling counterpart of Lite's
+/// <c>App.*</c> statics, with mirrored defaults.
+/// <para>Most values drive the SERVICE, which reads darling.json, not this file, so a change here does not reach it. Acting
+/// inside the viewer: mute rules, test email / notification, viewer preferences, <see cref="MinimizeToTray"/> and toasts.</para>
+/// <para>Secrets (SMTP password, webhook URLs) go to Windows Credential Manager via <see cref="ViewerSecretStore"/>.
+/// <see cref="Normalize"/> clamps out-of-range values on load.</para>
 /// </summary>
 public sealed class ViewerAppSettings
 {

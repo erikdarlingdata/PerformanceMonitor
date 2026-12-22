@@ -1,20 +1,12 @@
 using System.Diagnostics;
 using System.Globalization;
 
-// Behaviour comes from `--tc-*` flags anywhere in the argument list. Every other argument is only recorded.
-//   --tc-record <file>      append the whole argument list (space-joined, one line) to the file
-//   --tc-sleep-ms <n>       sleep n ms before exiting
-//   --tc-alloc-mb <n>       allocate and touch n MB, held until exit
-//   --tc-print <text>       print a line to stdout            (repeatable)
-//   --tc-stderr <text>      print a line to stderr            (repeatable)
-//   --tc-exit <code>        the exit code (default 0)
-//   --tc-exit-if <s>=<code> exit with code when the joined arguments contain s (first match wins, before --tc-exit)
-//   --tc-sleep-if <s>=<ms>  sleep ms when the joined arguments contain s
-//   --tc-print-priority x   after any sleep, print "priority=<ProcessPriorityClass>"
-//   --tc-write-file <path>  write the pid to the file at start (the lock test reads it)
-//   --tc-ready-file <path>  after the allocation, write the file: the test's signal that the child holds its memory
-//   --tc-wait-file <path>   after the ready file, block until this file exists (at most 120 s), so the test decides when the
-//                           child may exit and a slow host cannot end it before the sampler has read
+// Behaviour comes from `--tc-*` flags anywhere in the arguments, and every other argument is only recorded.
+// --tc-record <file>, --tc-sleep-ms <n>, --tc-alloc-mb <n> (held until exit), --tc-print <text> and --tc-stderr <text>
+// (repeatable), --tc-exit <code> (default 0), --tc-exit-if <s>=<code> (first match wins, before --tc-exit),
+// --tc-sleep-if <s>=<ms>, --tc-print-priority x (after any sleep), --tc-write-file <path> (pid at start),
+// --tc-ready-file <path> (after allocating: the child holds its memory),
+// --tc-wait-file <path> (after ready, block until it exists, at most 120 s, so a slow host cannot exit before sampling).
 var tc = new List<(string Key, string Value)>();
 for (var i = 0; i < args.Length; i++)
 {

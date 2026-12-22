@@ -13,18 +13,13 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// When an alert that no channel delivered is due again (#4795), per alert key. A connection or availability group
-/// alert is an edge with no state machine to bring it back, so the app records here what its send reported.
-///
-/// <para><see cref="Record"/> takes the send's <see cref="AlertDelivery"/>. When every channel failed
-/// (<see cref="FailedSendBackoff.EveryChannelFailed"/>) the key is due again after
-/// <see cref="AlertEngine.ChannelFailureRetryDelay"/>: a minute, doubling, never more than the caller's cap (the alert
-/// cooldown). Any other answer clears the key and its streak, because a retry of a partly delivered alert would send
-/// it twice down the channel that worked. <see cref="Clear"/> ends a key without a send, and
-/// <see cref="ClearPrefix"/> ends every key of one scope.</para>
-///
-/// <para>In memory only, and thread-safe (Lite records from the continuation of a send task). A restart forgets every
-/// pending retry, as it does the edge itself.</para>
+/// When an alert that no channel delivered is due again (#4795), per alert key. Connection and AG alerts are edges with no state
+/// machine to bring them back.
+/// <para><see cref="Record"/> takes the send's <see cref="AlertDelivery"/>. If every channel failed
+/// (<see cref="FailedSendBackoff.EveryChannelFailed"/>) the key is due after <see cref="AlertEngine.ChannelFailureRetryDelay"/>,
+/// doubling, capped by the caller (the alert cooldown). Any other answer clears it, because retrying a partly delivered alert
+/// would send twice on the channel that worked. <see cref="Clear"/> and <see cref="ClearPrefix"/> drop keys without a send.</para>
+/// <para>In memory and thread-safe (Lite records from a send task's continuation). A restart forgets pending retries.</para>
 /// </summary>
 public sealed class FailedSendRetryTracker
 {

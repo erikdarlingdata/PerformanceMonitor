@@ -18,19 +18,13 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V359 (#11247): <c>collect.collection_log_daily</c>, the per-day run and error counts of <c>collect.collection_log</c> that the Daily
-/// Summary's <c>coll</c> family reads for the closed days of its window. One row per (server, closed day). The read plans only the chunks of the
-/// days the table does not hold, so a 366-day window does not plan every raw chunk.
-/// <para>A row holds <c>runs</c> and <c>errs</c> with the raw arm's filter (<see cref="CollectionCycleRow.NotCycleRowSql"/>, which
-/// <see cref="CollectionLogHourly"/> also bakes in). A day with no run holds <c>runs = 0</c> so the stored run of days stays contiguous, and the
-/// read filters <c>runs &gt; 0</c> to equal the raw read.</para>
-/// <para><see cref="RollUpAsync"/> runs after <see cref="CollectionLogHourly.RollUpAsync"/>. It finds the closed days the table lacks from the
-/// primary key and stores one day per statement, so each statement's bounds are plain parameters and only that day's chunks are planned. A day
-/// reads the hourly rows where the hourly table covers an hour for the server, and the raw log only for the rest, so only the first backfill
-/// reads raw. A day is stored once its last hour is <see cref="CollectionLogHourly.RecomputeHours"/> old. The trim deletes days whose raw rows
-/// the raw retention may have removed.</para>
-/// <para><see cref="ReadRunAsync"/> returns the contiguous run of stored days in a window as <c>[lo, hi)</c>, bound as plain parameters so the raw
-/// arms outside the run plan only their own chunks.</para>
+/// V359 (#11247): <c>collect.collection_log_daily</c>, per (server, closed day) run and error counts for the Daily Summary's
+/// <c>coll</c> family, so a long window does not plan every raw chunk.
+/// <para><c>runs</c> and <c>errs</c> use the raw arm's filter (<see cref="CollectionCycleRow.NotCycleRowSql"/>). A day with no run
+/// holds <c>runs = 0</c> so the stored run of days stays contiguous, and the read filters <c>runs &gt; 0</c>.</para>
+/// <para><see cref="RollUpAsync"/> runs after <see cref="CollectionLogHourly.RollUpAsync"/>, one day per statement so only that
+/// day's chunks are planned. <see cref="ReadRunAsync"/> returns <c>[lo, hi)</c>, bound as plain parameters for the same reason.
+/// A day is stored once its last hour is <see cref="CollectionLogHourly.RecomputeHours"/> old.</para>
 /// </summary>
 public static class CollectionLogDaily
 {

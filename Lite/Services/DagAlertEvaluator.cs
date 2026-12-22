@@ -17,17 +17,14 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Lite's distributed availability group alert state machine (#12342), the twin of Darling's
-/// <c>DarlingSelfAlertEvaluator</c> DAG section, over the SAME <see cref="DagAlertPolicy"/> judgements, wording and metric names.
-///
-/// <para>Three standing conditions per LINK (DAG + member AG): "Distributed AG Link Disconnected", "Distributed AG Link Not Healthy"
-/// and "Distributed AG Lag", each with a recovery notice. State is keyed by the link alone, never by server, and one monitored
-/// server judges each DAG (<see cref="DagAlertPolicy.ClassifyVantage"/>), so the global primary's and the forwarder's views of one
-/// link alert once. The disconnect alert repeats on the AG disconnect re-fire interval, the other two on the connection re-fire
-/// interval, and a repeat of an alert no channel took is the failed-send retry (#4795), as for the AG alerts.</para>
-///
-/// <para>The result is returned for the caller to deliver, as <see cref="AgAlertEvaluator"/> does; the caller hands each
-/// delivery's answer back through <see cref="NoteSent"/>, which is what opens the re-fire window (#2426). WPF-free and clock-injected for tests.</para>
+/// Lite's distributed AG alert state machine (#12342), the twin of the DAG section of Darling's <c>DarlingSelfAlertEvaluator</c>,
+/// over the same <see cref="DagAlertPolicy"/> judgements, wording and metric names.
+/// <para>Three standing conditions per LINK (DAG + member AG): Disconnected, Not Healthy and Lag, each with a recovery notice. State is
+/// keyed by link, never by server, and one server judges each DAG (<see cref="DagAlertPolicy.ClassifyVantage"/>), so the global primary's
+/// and forwarder's views alert once. Disconnect repeats on the AG disconnect re-fire interval, the others on the
+/// connection one. A repeat of an alert no channel took is the failed-send retry (#4795).</para>
+/// <para>The caller delivers the result and reports each answer through <see cref="NoteSent"/>, which opens the re-fire window
+/// (#2426).</para>
 /// </summary>
 public sealed class DagAlertEvaluator
 {

@@ -80,18 +80,15 @@ public static class OperatorVerbForm
     private const string BareCharacters = "._:/=-";
 
     /// <summary>
-    /// One word of a printed command, safe to paste into bash or zsh or, when <paramref name="isWindows"/> is true, into PowerShell (#9693).
+    /// One word of a printed command, safe to paste into bash or zsh, or PowerShell when <paramref name="isWindows"/> (#9693).
     /// Null when the word cannot be printed safely, and the caller prints no command.
-    ///
-    /// <para>bash and zsh: a word of only ASCII letters, digits and <c>. _ : / = -</c> that does not start with <c>-</c>, <c>@</c> or <c>=</c> (zsh expands a leading <c>=</c>) is printed as is.
-    /// Any other word is in single quotes (a quote in the word is written <c>'\''</c>). Null for a control character, a line or paragraph separator, a format character such as
-    /// a right-to-left override, an unassigned or private-use code point, a lone surrogate and U+FFFD: no quoting makes those safe.</para>
-    ///
-    /// <para>PowerShell: the word is always in single quotes (a single quote is written as two, a backslash as is, because PowerShell has no backslash escape and a named instance
-    /// such as <c>SQL01\INST</c> must reach the executable with its one backslash). Printed only when every character is an ASCII letter, a digit, one of <c>. _ : / = - '</c>, a space or a backslash,
-    /// and the word is not empty and does not end in a backslash: Windows PowerShell 5.1 and PowerShell before 7.3 pass a <c>"</c> unescaped, drop an empty word and let a last backslash
-    /// swallow the quote they add around a word with a space, so those words become other arguments. The characters cmd.exe acts on (<c>&amp; | &lt; &gt; ^ %</c>) and every other character
-    /// PowerShell reads (<c>` $ ; , ( ) { } @ #</c>, curly quotes, anything outside ASCII) get no command either, so a line pasted into the wrong shell runs nothing a name or host put there.</para>
+    /// <para>bash and zsh: ASCII letters, digits and <c>. _ : / = -</c> not starting <c>-</c>, <c>@</c> or <c>=</c> print as is. Others are
+    /// single-quoted (a quote is <c>'\''</c>). Null for control, line or paragraph separator, format (such as a right-to-left
+    /// override), unassigned, private-use, lone surrogate and U+FFFD characters: no quoting makes those safe.</para>
+    /// <para>PowerShell: always single-quoted (a quote doubled, a backslash as is). Printed only for ASCII letters, digits,
+    /// <c>. _ : / = - '</c>, space and backslash, not empty and not ending in a backslash: Windows PowerShell 5.1 and pwsh before 7.3
+    /// mangle those into other arguments. Characters cmd.exe or PowerShell act on get no command, so a line pasted into the wrong
+    /// shell runs nothing a name or host put there.</para>
     /// </summary>
     public static string? ShellWord(string text, bool isWindows)
     {

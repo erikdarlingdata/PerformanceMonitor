@@ -16,24 +16,20 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Executes a query against SQL Server with SET STATISTICS XML ON to capture the actual execution plan. All data
-/// result sets are consumed and discarded, only the plan XML is returned.
-/// <para>Shared by every edition and parameterized by <c>productName</c> for the repro header (built by
-/// <see cref="ReproScriptBuilder"/>). This ALWAYS re-runs the query and applies its side effects, so callers must gate
-/// it behind informed consent (see <see cref="QueryModificationDetector"/>).</para>
+/// Runs a query with SET STATISTICS XML ON and returns only the actual plan XML, discarding the data result sets.
+/// <para>Shared by every edition. It ALWAYS re-runs the query and applies its side effects, so callers must gate it
+/// behind informed consent (see <see cref="QueryModificationDetector"/>).</para>
 /// </summary>
 public static class ActualPlanExecutor
 {
     /// <summary>The repro-header product name used when a caller does not pass one (the Dashboard's original value).</summary>
     public const string DefaultProductName = "SQL Server Performance Monitor";
 
-    /// <summary>
-    /// Executes the given query text and captures the actual execution plan XML.
-    /// </summary>
+    /// <summary>Executes the query text and captures the actual execution plan XML.</summary>
     /// <param name="connectionString">Connection string to the target server.</param>
     /// <param name="databaseName">Database context for execution.</param>
     /// <param name="queryText">The query text to execute.</param>
-    /// <param name="planXml">Optional estimated plan XML (used to extract SET options and parameters).</param>
+    /// <param name="planXml">Optional estimated plan XML, for SET options and parameters.</param>
     /// <param name="isolationLevel">Optional transaction isolation level.</param>
     /// <param name="isAzureSqlDb">If true, skips USE [database] in the repro script.</param>
     /// <param name="timeoutSeconds">Command timeout in seconds (0 = no timeout).</param>

@@ -23,18 +23,18 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The web agent setup writes (#6264): a notification route's agent channel, match, scope, enabled flag, resolution override,
-/// fallback and deletion, and the environment profiles. Routes save through <see cref="NotificationRouteWriter"/> and profiles
-/// through <see cref="InvestigationRequestStore.SaveProfileAsync"/>, the Viewer's own code.
-/// A change to a route's agent level, limits, scope or match writes a <c>route_agent_changed</c> journal row, as the Viewer does.
-/// <para>Only a signed-in admin (<see cref="Hosting.DarlingWebSeat.IsSignedInAdmin"/>) may write (#6274). Anyone else is refused 403
-/// with <see cref="DarlingWebEndpoints.InvestigationWriteSignInMessage"/>. A login with no write grant gets SQLSTATE 42501, answered
-/// 403 with a fixed sentence. The agent's token is not a web credential.</para>
-/// <para>An edit carries <c>expected_modified_at</c>. A route changed since is refused 409 with
-/// <see cref="NotificationRouteWriter.ConflictText"/> (#6274).</para>
-/// <para>Destination webhook URLs and the routing key are sealed (<see cref="DarlingMcpAlertTools.RouteSealer"/>, then
-/// <see cref="NotificationRouteWriter.SaveAsync"/>) and never answered, the page sees only <c>configured_channels</c>. A field left
-/// out, null or blank keeps the route's value, <c>-</c> removes it. A refused value is named by field and never echoed.</para>
+/// Web agent setup writes (#6264): a notification route's agent channel, match, scope, enabled, resolution override, fallback
+/// and deletion, plus environment profiles, saved through <see cref="NotificationRouteWriter"/> and
+/// <see cref="InvestigationRequestStore.SaveProfileAsync"/> (the Viewer's code). A change to a route's agent level, limits, scope
+/// or match writes a <c>route_agent_changed</c> journal row, as the Viewer does.
+/// <para>Only a signed-in admin (<see cref="Hosting.DarlingWebSeat.IsSignedInAdmin"/>) may write (#6274), else 403 with
+/// <see cref="DarlingWebEndpoints.InvestigationWriteSignInMessage"/>. A login without the write grant gets 42501, answered 403 with
+/// a fixed sentence. The agent's token is not a web credential.</para>
+/// <para>An edit carries <c>expected_modified_at</c>, and a route changed since is refused 409
+/// (<see cref="NotificationRouteWriter.ConflictText"/>, #6274).</para>
+/// <para>Webhook URLs and the routing key are sealed (<see cref="DarlingMcpAlertTools.RouteSealer"/>) and never answered, only
+/// <c>configured_channels</c>. A field left out, null or blank keeps its value, <c>-</c> removes it. A refused value is named by
+/// field and never echoed.</para>
 /// </summary>
 internal static class DarlingWebAgentSetup
 {
