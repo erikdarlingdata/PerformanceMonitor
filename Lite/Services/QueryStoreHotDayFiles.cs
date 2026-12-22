@@ -23,17 +23,12 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The day files of closed days the hot table still holds rows of (#9994). The hot table keeps <see cref="ArchiveService.HotDataDays"/>
-/// days, so the newest closed days are read interval by interval, since the archive pass builds a day file only from derived files,
-/// which hold a day's rows once archived. This builds the file of such a day from the hot rows and the derived files together, with the
-/// same newest row of each interval the read by day takes (<see cref="QueryStoreDayFiles.BuildCopySql(DateOnly, string, string)"/>).
-/// <para>The name is the validity check. It carries <see cref="Fingerprint"/> of the day's hot rows besides the hash of the derived files
-/// that hold the day (<see cref="QueryStoreDayFiles.NameFor"/>). The read computes the fingerprint in its hot count hold and lists the
-/// file of a day with hot rows under that name only, so a file built before a hot row arrived or left is never read.</para>
-/// <para>A build takes the store's read lock for one day: it reads the fingerprints, the day's newest rows and bounds from the newest
-/// table, the pending rows and the derived files, and writes one Parquet file, in one read transaction, so the name and rows are of one
-/// snapshot. It holds the folder gate the derived and day file passes hold, so a pass never sweeps its temp. A store whose newest table
-/// is not ready builds nothing, and the day is read as intervals.</para>
+/// Day files for closed days the hot table still holds rows of (#9994), built from the hot rows and derived files together,
+/// taking the same newest row of each interval as the read by day (<see cref="QueryStoreDayFiles.BuildCopySql(DateOnly, string, string)"/>).
+/// <para>The name is the validity check: it carries <see cref="Fingerprint"/> of the day's hot rows besides the derived files' hash,
+/// so a file built before a hot row arrived or left is never read.</para>
+/// <para>A build reads and writes in one read transaction under the store's read lock, so name and rows share a snapshot. It holds
+/// the folder gate of the derived and day file passes, so they never sweep its temp. A newest table not ready builds nothing.</para>
 /// </summary>
 internal static class QueryStoreHotDayFiles
 {
@@ -110,11 +105,8 @@ GROUP BY 1";
     }
 
     /// <summary>
-    /// True when a closed day the hot table holds rows of (<see cref="QueryStoreDayFiles.IsHotFileDay"/>) has no file under its current
-    /// name (#9994), so a start builds them instead of leaving the first reads to build one day each. It is the check
-    /// <see cref="BuildNextDay"/> makes before it builds: one hold of the read lock, the fingerprints and a file-exists test per day.
-    /// False while the newest table is not ready or the derived files cannot be told (a source with no derived file or day map), since
-    /// the pass that builds those follows, and then the hot build.
+    /// True when a closed hot-table day (<see cref="QueryStoreDayFiles.IsHotFileDay"/>) has no file under its current name (#9994),
+    /// so a start builds them. False while the newest table is not ready or the derived files cannot be told: that pass runs first.
     /// </summary>
     internal static bool AnyClosedDayLacksFile(DuckDbInitializer duckDb, string archivePath, DateOnly? today, CancellationToken cancellationToken)
     {

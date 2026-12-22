@@ -15,14 +15,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Replication slot state. An abandoned slot can take a server down by itself in two independent ways.
-/// <para>Disk exhaustion: a slot retains every WAL segment its consumer has not confirmed. With
-/// <c>max_slot_wal_keep_size</c> at its default of <c>-1</c> an inactive slot holds WAL until the volume fills, which
+/// Replication slot state. An abandoned slot can take a server down two ways.
+/// <para>Disk: it retains unconfirmed WAL, without limit at the default <c>max_slot_wal_keep_size = -1</c>, which
 /// <see cref="PgXminHorizonCollector"/> cannot see.</para>
-/// <para>Vacuum starvation: the slot pins <c>xmin</c>/<c>catalog_xmin</c>, so nothing is reclaimed cluster-wide. Both
-/// counters are recorded here so slot state is legible without a join.</para>
-/// <para>Orphans are rarely deliberate: a removed CDC task, a finished blue/green deployment (one slot per database),
-/// a decommissioned Debezium consumer, a failed major-version upgrade.</para>
+/// <para>Vacuum: it pins <c>xmin</c>/<c>catalog_xmin</c>, so nothing is reclaimed cluster-wide.</para>
 /// <para>Core catalog only, so it runs on any PostgreSQL target.</para>
 /// </summary>
 public sealed class PgReplicationSlotsCollector : PostgresCollectorDefinitionBase<PgReplicationSlotsCollector.Row>
@@ -152,12 +148,10 @@ ORDER BY s.slot_name";
     public override string Name => "pg_replication_slots";
 
     /// <summary>
-    /// Not <c>pg_replication_slots</c>, which is the system view <c>pg_catalog.pg_replication_slots</c> this collector reads.
-    /// <c>pg_catalog</c> is searched first, so an unqualified reference resolves to the view whatever the store contains:
-    /// <c>CREATE INDEX</c> on it fails loudly (42809), and a reader's <c>FROM pg_replication_slots</c> silently returns the
-    /// store's own empty slot list, so the retention alert would never fire.
-    /// <para>Name and TargetTable differ elsewhere too (query_store to query_store_stats, cpu_utilization to
-    /// cpu_utilization_stats).</para>
+    /// Not <c>pg_replication_slots</c>: <c>pg_catalog</c> is searched first, so that name resolves to the system view whatever the store
+    /// holds.
+    /// <c>CREATE INDEX</c> would fail (42809), and a reader would silently get the store's own empty slot list, so the retention alert
+    /// never fires.
     /// </summary>
     public override string TargetTable => "pg_replication_slot_stats";
 

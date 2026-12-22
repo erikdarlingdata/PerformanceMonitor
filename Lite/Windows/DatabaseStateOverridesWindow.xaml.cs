@@ -105,16 +105,10 @@ public partial class DatabaseStateOverridesWindow : Window
 
     /// <summary>
     /// Loads the selected server's database states into the grid.
-    ///
-    /// <para>The scope is captured before the read and verified after it (#2924). One grid and one <see cref="_rows"/> model
-    /// carry every server's answer, and <see cref="ServerCombo_SelectionChanged"/> starts a load with no single-flight guard,
-    /// so two combo changes inside one read leave two loads in flight and the last to complete paints. A mismatching answer is
-    /// stale and its replacement is already in flight. <see cref="_rows"/> is the model <see cref="Save_Click"/> writes from,
-    /// so one server's rows edited under another's selection would be saved against the wrong server.</para>
-    ///
-    /// <para>The read is also ordered by generation (#2933): after server A to B and back to A, the third read's scope equals
-    /// the first's, so a first read still in flight compares current and lands last. The scope check and the generation check
-    /// are not redundant. The same idiom as the picker charts (<c>ServerTab.Pickers.cs</c>).</para>
+    /// <para>The scope is checked after the read (#2924): two combo changes can leave two loads in flight, and
+    /// <see cref="_rows"/>, which <see cref="Save_Click"/> writes from, could be saved against the wrong server.</para>
+    /// <para>A generation check also orders reads (#2933): after A, B, A the first read's scope matches again. Neither check
+    /// replaces the other (same idiom as <c>ServerTab.Pickers.cs</c>).</para>
     /// </summary>
     private async System.Threading.Tasks.Task LoadAsync()
     {

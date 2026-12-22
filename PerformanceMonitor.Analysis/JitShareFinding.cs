@@ -11,17 +11,12 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The decision behind <see cref="PgTargetFactKeys.JitShare"/> (#12054): a statement whose JIT compile time is a large
-/// share of its execution plus JIT time in the window. The remedy is a setting: raise <c>jit_above_cost</c>, or turn
-/// <c>jit</c> off for the statement's role or database.
-///
-/// <para>The share is JIT time over execution plus JIT time, so it never passes 100 percent: generation is not in the
-/// extension's <c>total_exec_time</c> while optimization and emission are (#12054). A statement counts at
-/// <see cref="MinShare"/> AND <see cref="MinJitMs"/>, so a once-run statement does not fire. A statement with no JIT
-/// figure (a target below PostgreSQL 15, or rows stored before the columns existed) is not counted.</para>
-///
-/// <para>unmeasured: both bars are chosen, not measured. Calibrate against the fired rate of <c>PG_JIT_SHARE</c>
-/// before relying on them.</para>
+/// The decision behind <see cref="PgTargetFactKeys.JitShare"/> (#12054): a statement whose JIT time is a large share of execution plus
+/// JIT time. The remedy is a setting: raise <c>jit_above_cost</c>, or turn <c>jit</c> off for the role or database.
+/// <para>The share never passes 100 percent: generation is not in <c>total_exec_time</c>, optimization and emission are (#12054).
+/// A statement must reach <see cref="MinShare"/> AND <see cref="MinJitMs"/>. One with no JIT figure (below PostgreSQL 15, or older rows) is
+/// not counted.</para>
+/// <para>unmeasured: both bars are chosen. Calibrate against the fired rate of <c>PG_JIT_SHARE</c> before relying on them.</para>
 /// </summary>
 public static class JitShareFinding
 {

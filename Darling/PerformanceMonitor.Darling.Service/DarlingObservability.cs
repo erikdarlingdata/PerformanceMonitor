@@ -369,13 +369,8 @@ ON CONFLICT (server_id) DO UPDATE SET
         }
     }
 
-    /// <summary>
-    /// Records one collector run's outcome in collection_log. duration_ms is the SQL fetch plus the storage phase.
-    /// </summary>
-    /// <param name="fanout">
-    /// The per-database rollup for a run that fanned out, null otherwise (#2472). Required, not defaulted, so a success
-    /// site cannot silently omit it.
-    /// </param>
+    /// <summary>Records one collector run in collection_log. duration_ms is SQL fetch plus storage.</summary>
+    /// <param name="fanout">Per-database rollup of a fanned-out run, else null (#2472). Required so no success site omits it.</param>
     public static Task LogCollectionAsync(
         NpgsqlDataSource postgres,
         ServerRuntime server,
@@ -398,11 +393,10 @@ ON CONFLICT (server_id) DO UPDATE SET
             sweepPeerMaxMs, logger, cancellationToken, readSource);
 
     /// <summary>
-    /// #5735: records the collection slots a server's loop skipped as one <c>collection_log</c> row through the usual insert.
-    /// <c>collector_name</c> is <see cref="CollectionCycleRow.CollectorName"/>, <c>status</c> is
-    /// <see cref="CollectionCycleRow.Status"/>, <c>fanout_item_count</c> the slots skipped, <c>slowest_item</c> /
-    /// <c>slowest_item_ms</c> the cause, <c>duration_ms</c> the cause's length (NULL if unmeasured). Stamped
-    /// <paramref name="stampUtc"/>. Returns whether the row landed so the caller keeps its pending counts if not.
+    /// #5735: writes one <c>collection_log</c> row for the collection slots a server's loop skipped, naming
+    /// <see cref="CollectionCycleRow.CollectorName"/> and <see cref="CollectionCycleRow.Status"/>: <c>fanout_item_count</c> is the slots,
+    /// <c>slowest_item</c> / <c>slowest_item_ms</c> the cause, <c>duration_ms</c> the cause's length (NULL if unmeasured).
+    /// Stamped <paramref name="stampUtc"/>. Returns whether it landed, so the caller keeps its pending counts if not.
     /// </summary>
     internal static Task<bool> LogCycleSkipAsync(
         NpgsqlDataSource postgres,
@@ -679,18 +673,14 @@ ON CONFLICT (server_id) DO UPDATE SET
     }
 
     /// <summary>
-    /// Records one oversized-plan backlog sweep tick in collection_log as an <c>oversized_plan_sweep</c> run-record (#3399),
-    /// under the <see cref="FleetServerId"/> sentinel with the SUCCESS / WARNING vocabulary of <see cref="LogRetentionRunAsync"/>.
-    ///
-    /// <para>An empty-backlog tick still writes a row with <c>rows_collected = 0</c>, so "has the sweep run in the last N
-    /// hours" has an answer. An absent row past <c>OversizedPlanBacklogSweep.SweepInterval</c> is the signal.</para>
-    ///
-    /// <para><paramref name="plansCaptured"/> lands in <c>rows_collected</c>. The other counts go in
-    /// <paramref name="message"/>, not the V110 fetch-phase columns: that half is all-five-or-none and
-    /// <c>plan_fetch_probe_ids</c> has no counterpart here.</para>
-    ///
-    /// <para><paramref name="targetMs"/> is the time inside monitored-server fetches (<c>sql_duration_ms</c>). The residual
-    /// is the storage phase, so the two sum to <paramref name="durationMs"/>.</para>
+    /// #3399: one oversized-plan sweep tick as an <c>oversized_plan_sweep</c> row under <see cref="FleetServerId"/>, with the
+    /// SUCCESS / WARNING vocabulary of <see cref="LogRetentionRunAsync"/>.
+    /// <para>An empty backlog still writes <c>rows_collected = 0</c>, so no row past <c>OversizedPlanBacklogSweep.SweepInterval</c> is the
+    /// signal.</para>
+    /// <para><paramref name="plansCaptured"/> is <c>rows_collected</c>. Other counts go in <paramref name="message"/>: the V110
+    /// fetch-phase columns are all-five-or-none and <c>plan_fetch_probe_ids</c> has no counterpart here.</para>
+    /// <para><paramref name="targetMs"/> is monitored-server fetch time (<c>sql_duration_ms</c>). The rest of
+    /// <paramref name="durationMs"/> is storage.</para>
     /// </summary>
     public static async Task LogOversizedPlanSweepRunAsync(
         NpgsqlDataSource postgres,
@@ -777,11 +767,8 @@ ON CONFLICT (server_id) DO UPDATE SET
     }
 
     /// <summary>
-    /// Splits one sweep tick's elapsed time into the total, the target phase and the storage residual.
-    ///
-    /// <para>The elapsed and per-fetch times come off separate stopwatches, so the target phase is clamped to between zero
-    /// and the total. That keeps the storage residual non-negative and the identity
-    /// <c>duration_ms = sql_duration_ms + duckdb_duration_ms</c> true on these rows.</para>
+    /// Splits one sweep tick's time into total, target and storage. The stopwatches are separate, so target is clamped to 0..total,
+    /// which keeps <c>duration_ms = sql_duration_ms + duckdb_duration_ms</c> true and storage non-negative.
     /// </summary>
     internal static (int Elapsed, int TargetMs, int StorageMs) SplitSweepPhases(long durationMs, long targetMs)
     {

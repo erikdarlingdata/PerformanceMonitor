@@ -22,18 +22,13 @@ using PerformanceMonitor.Darling.Service.Mcp;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The read behind the web Manage Servers grid (#5239): every configured server, enabled or not, with the facts the desktop's
-/// Manage Servers window shows beside the engine, version and freshness the grid already had.
-///
-/// <para>It starts from <c>config.config_monitored_servers</c> and left-joins the collected registry row, so a configured server that
-/// has not connected yet still has a row. <c>list_servers</c> filters <c>WHERE s.is_enabled</c> for every consumer and must keep
-/// doing so, so it cannot serve this grid.</para>
-///
-/// <para><b>Credentials never leave the store.</b> The statement names its columns, and none is a credential (no <c>username</c>,
-/// <c>encrypted_password</c> or remediation login). <c>auth</c> is a mode label. Every column is in the <c>viewer</c> role's column grant
+/// The read behind the web Manage Servers grid (#5239): every configured server, enabled or not, with the desktop window's facts.
+/// <para>It left-joins the registry row onto <c>config.config_monitored_servers</c>, so a never-connected server still shows.
+/// <c>list_servers</c> must keep filtering <c>WHERE s.is_enabled</c>, so it cannot serve this grid.</para>
+/// <para><b>Credentials never leave the store.</b> The statement names its columns, none a credential (no <c>username</c>,
+/// <c>encrypted_password</c> or remediation login), <c>auth</c> is a mode label, and every column is in the <c>viewer</c> role's grant
 /// (<see cref="DarlingManagedRoles.ViewerRestrictedConfigTables"/>).</para>
-///
-/// <para>The browser computes nothing: status, auth and cost arrive as display words and the rows arrive in a total order.</para>
+/// <para>The browser computes nothing: status, auth and cost arrive as display words, rows in a total order.</para>
 /// </summary>
 internal static class DarlingAdminServersReader
 {

@@ -11,19 +11,12 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The partition-column floor a read windowed on an event's own timestamp carries beside that window (#3895).
-///
-/// <para><c>blocked_process_reports</c>, <c>dmv_blocking_snapshots</c> and <c>deadlocks</c> are hypertables partitioned on
-/// <c>collection_time</c>. A count bounded only on <c>event_time</c> or <c>deadlock_time</c> gives TimescaleDB nothing to exclude a
-/// chunk on, so it opens every retained chunk. With this floor it opens only the chunks the window can reach (#3895).</para>
-///
-/// <para>It cannot drop a qualifying row: a row is collected after its event, so <c>collection_time</c> is at or after the event
-/// stamp except for clock skew between the monitored server and the collector host. Blocked-process reports land seconds to about
-/// a minute after their <c>event_time</c>, and a DMV blocking snapshot's <c>event_time</c> is its <c>collection_time</c>.
-/// <see cref="SkewAllowance"/> is one day.</para>
-///
-/// <para>No upper bound on <c>collection_time</c>: an event collected late, such as the catch-up after an outage, is still inside
-/// the window and an upper bound would lose it.</para>
+/// The partition-column floor carried beside an event-timestamp window (#3895): <c>blocked_process_reports</c>,
+/// <c>dmv_blocking_snapshots</c> and <c>deadlocks</c> are hypertables on <c>collection_time</c>, so bounding only
+/// <c>event_time</c> or <c>deadlock_time</c> opens every chunk.
+/// <para>It drops no qualifying row: <c>collection_time</c> is at or after the event stamp except for clock skew, which
+/// <see cref="SkewAllowance"/> (one day) covers.</para>
+/// <para>No upper bound on <c>collection_time</c>: an event collected late, such as catch-up after an outage, would be lost.</para>
 /// </summary>
 public static class EventWindowFloor
 {

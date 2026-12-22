@@ -46,18 +46,14 @@ public enum DagHealthJudgement
 }
 
 /// <summary>
-/// The single definition of when a distributed availability group alert fires, shared by Darling's headless self-alert evaluator
-/// and Lite's alert path (#12342), the <see cref="AgAlertPolicy"/> discipline: pure decisions and the alert wording live here, and
-/// each app owns its own state and its own delivery.
-///
-/// <para>Three alerts, all keyed by one LINK (the DAG name and a member AG name, never a server): <b>Distributed AG Link
-/// Disconnected</b> (the link's <c>connected_state_desc</c> is DISCONNECTED), <b>Distributed AG Link Not Healthy</b> (its
-/// <c>synchronization_health_desc</c> is NOT_HEALTHY or PARTIALLY_HEALTHY) and <b>Distributed AG Lag</b> (the worst database
-/// <c>secondary_lag_seconds</c> on the link reaches the AG lag threshold). Each is a standing condition with a recovery notice.</para>
-///
-/// <para>The global primary and the forwarder each report the same link, so the apps judge each DAG from ONE monitored server, chosen
-/// by <see cref="ClassifyVantage"/>, which is <see cref="AgAlertPolicy.ClassifyVantage"/>'s rule over link rows (#1696): the
-/// global primary's view is the complete one and wins, and a tie keeps the incumbent.</para>
+/// When a distributed availability group alert fires, shared by Darling's self-alert evaluator and Lite's alert path (#12342).
+/// Like <see cref="AgAlertPolicy"/>, decisions and wording live here and each app owns its state and delivery.
+/// <para>Three alerts per LINK (DAG name and member AG, never a server), each with a recovery notice: <b>Distributed AG Link
+/// Disconnected</b>, <b>Distributed AG Link Not Healthy</b> (NOT_HEALTHY or PARTIALLY_HEALTHY) and <b>Distributed AG Lag</b>
+/// (worst database <c>secondary_lag_seconds</c> reaches the AG lag threshold).</para>
+/// <para>The global primary and forwarder both report a link, so each DAG is judged from ONE monitored server
+/// (<see cref="ClassifyVantage"/>, the rule of <see cref="AgAlertPolicy.ClassifyVantage"/>, #1696): the global primary wins,
+/// and a tie keeps the incumbent.</para>
 /// </summary>
 public static class DagAlertPolicy
 {

@@ -18,17 +18,14 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #11361: whether the Severe Error alert would page for a server now, so the Agent alerts check can count what it covers
-/// (<see cref="AgentAlertStatus.Evaluate(IReadOnlyList{AgentAlertFact}, bool)"/>). The one resolver the Agent Alert Gaps alert, the
-/// fleet card, <c>get_agent_alerts</c>, the Agent Alerts tab and the Viewer chip share. It reads only the store, so the Viewer and the
-/// service answer the same.
-///
-/// <para>A server is covered only when the master alerts switch (<c>enabled</c>) and the global <c>severe_error_enabled</c> switch are
-/// both on, the server is not an Azure SQL Database (no system_health session), its system_health collector is enabled, and no mute
-/// rule matches the Severe Error alert for it. The engine's "suppressed" input is always false in Darling.</para>
-///
-/// <para>Any matching mute rule removes coverage, even one limited to a database, which is read as naming every database. Showing
-/// the gap is the safe side. The rule is judged by <see cref="MuteRule.MatchesAt"/>, the engine's matcher.</para>
+/// #11361: whether the Severe Error alert would page for a server now, for the Agent alerts check
+/// (<see cref="AgentAlertStatus.Evaluate(IReadOnlyList{AgentAlertFact}, bool)"/>). The one resolver shared by the Agent Alert Gaps alert,
+/// fleet card, <c>get_agent_alerts</c>, Agent Alerts tab and Viewer chip. Reads only the store, so Viewer and service agree.
+/// <para>Covered only when <c>enabled</c> and <c>severe_error_enabled</c> are both on, the server is not Azure SQL Database (no
+/// system_health), its system_health collector is enabled and no mute rule matches. Darling's engine "suppressed" input is always
+/// false.</para>
+/// <para>Any matching mute rule (<see cref="MuteRule.MatchesAt"/>) removes coverage, even a database-limited one: showing the gap is the
+/// safe side.</para>
 /// </summary>
 public static class SevereErrorCoverage
 {

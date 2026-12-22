@@ -18,19 +18,14 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// #12277 part B: the batch form of <see cref="HypotheticalIndexExperiment"/>. One sign-in and one read-only transaction check several
-/// index candidates: for each, the hypothetical index is created, every statement it serves is planned with <c>EXPLAIN (GENERIC_PLAN)</c>,
-/// the total cost is read before and after, and the index is dropped before the next candidate.
-/// <para>The safety measures are the single check's own (<see cref="HypotheticalIndexExperiment.ExplainAsync"/>, the SELECT-only guards,
-/// statement timeout, command deadlines, the rolled-back read-only transaction, <c>hypopg_reset()</c> in the <c>finally</c>). The plan before
-/// is read once per statement and shared.</para>
-/// <para>A failed EXPLAIN does not end the batch. PostgreSQL aborts a transaction on any error, so each EXPLAIN and index creation runs under
-/// a savepoint rolled back on failure. hypopg keeps its indexes in the session, not the transaction, so the reset after each candidate
-/// removes them, not the rollback.</para>
-/// <para>One time budget (<see cref="TimeBudgetSeconds"/>) covers the batch because the command has one lease. It is checked before every
-/// statement, not once per candidate (#12330). A statement starts only when the time used plus its client deadline
-/// (<see cref="HypotheticalIndexExperiment.ForwardCommandTimeoutSeconds"/>) stays under it. A candidate cut part way, or never started, is
-/// reported <c>budget</c>.</para>
+/// #12277: the batch form of <see cref="HypotheticalIndexExperiment"/>, one sign-in and read-only transaction for several
+/// candidates, each index dropped before the next. The safety measures are the single check's
+/// (<see cref="HypotheticalIndexExperiment.ExplainAsync"/>).
+/// <para>PostgreSQL aborts a transaction on any error, so each EXPLAIN and index creation runs under a savepoint. hypopg
+/// keeps indexes in the session, so <c>hypopg_reset()</c> removes them, not the rollback.</para>
+/// <para>The command has one lease, so one budget (<see cref="TimeBudgetSeconds"/>) covers the batch, checked before every
+/// statement (#12330): it starts only if time used plus its client deadline fits. A candidate cut or never started is
+/// <c>budget</c>.</para>
 /// </summary>
 public static class HypotheticalIndexBatch
 {

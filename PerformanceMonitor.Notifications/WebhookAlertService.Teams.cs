@@ -161,11 +161,10 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// An Adaptive Card <c>TextBlock</c>, and a fact's title and value, render markdown, so alert text has the
-    /// characters that form links, images, emphasis and mentions backslash-escaped: <c>[ ] * `</c>, a <c>_</c> not
-    /// inside a word, a <c>~</c> in a <c>~~</c> pair, and a backslash before punctuation. <c>&amp;</c>, <c>&lt;</c>
-    /// and <c>&gt;</c> become entities (ampersand first, so none is escaped twice). A <c>TextBlock</c> has no
-    /// plain-text mode. A record's text goes in a <c>TextRun</c>, which is not markdown.
+    /// Adaptive Card <c>TextBlock</c>s and fact titles and values render markdown (no plain-text mode), so link, image,
+    /// emphasis and mention characters are backslash-escaped, <c>_</c> only outside a word and <c>~</c> only in <c>~~</c>.
+    /// <c>&amp;</c> (first, so nothing is escaped twice), <c>&lt;</c> and <c>&gt;</c> become entities. A <c>TextRun</c> is not
+    /// markdown.
     /// </summary>
     internal static string TeamsEscape(string? text)
     {
@@ -387,18 +386,13 @@ public partial class WebhookAlertService
     private static object TeamsSection(List<object> items) => new { type = "Container", separator = true, items };
 
     /// <summary>
-    /// Builds the Teams payload: one Adaptive Card in the message envelope a Teams webhook takes. A Workflows webhook
-    /// shows a MessageCard's text but not its buttons, and shows an Adaptive Card whole, so every Teams URL gets this
-    /// format.
-    /// <para>#2710: a non-null <paramref name="triageUrl"/> adds an <c>Action.OpenUrl</c> button. Null sends a card
-    /// with no <c>actions</c>.</para>
-    /// <para>#3297: <paramref name="detailText"/> is the alert's flat prose detail, its own <c>Details</c> section
-    /// ahead of the per-incident ones, because a multi-paragraph remedy in a fact renders as an unreadable column.</para>
-    /// <para>#3612: no Slack-style block budget. An Adaptive Card has no element-count limit, and the one ceiling is
-    /// bytes: a card over <see cref="TeamsPayloadFitBytes"/> drops whole detail items from the end and says how many
-    /// (#12629).</para>
-    /// <para>#7202: a flat detail can run to hundreds of kilobytes, so the Details prose is cut by
-    /// <see cref="CapTeamsProse"/> to <see cref="TeamsProseMaxBytes"/>.</para>
+    /// The Teams payload: one Adaptive Card in a message envelope, for every Teams URL, because a Workflows webhook shows a
+    /// MessageCard's text but not its buttons.
+    /// <para>#2710: a non-null <paramref name="triageUrl"/> adds an <c>Action.OpenUrl</c> button.</para>
+    /// <para>#3297: <paramref name="detailText"/> gets its own <c>Details</c> section ahead of the per-incident ones.</para>
+    /// <para>#3612, #12629: the only limit is bytes. A card over <see cref="TeamsPayloadFitBytes"/> drops whole detail items
+    /// from the end and says how many.</para>
+    /// <para>#7202: <see cref="CapTeamsProse"/> cuts the Details prose to <see cref="TeamsProseMaxBytes"/>.</para>
     /// </summary>
     internal static string BuildTeamsPayload(
         string metricName,

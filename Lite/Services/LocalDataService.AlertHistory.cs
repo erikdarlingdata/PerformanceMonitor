@@ -23,17 +23,10 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// Gets alert history from the config_alert_log table, newest first. Excludes dismissed alerts unless
-    /// <paramref name="includeDismissed"/> is set.
-    ///
-    /// <para>The <c>dismissed = FALSE</c> filter is the caller's choice (#3541 A3): dismissal hides a row from the grid
-    /// but is not a fact about whether the alert fired, so an agent reconstructing an incident through
-    /// <c>get_alert_history</c> must be able to switch it off. Spelled <c>(dismissed = FALSE OR $N)</c> so the two scopes
-    /// stay one statement.</para>
-    ///
-    /// <para>The flag reaches only the live table's dismissed rows. Alerts dismissed after aging into the parquet archive
-    /// are removed by <c>v_config_alert_log</c> itself (the <c>dismissed_archive_alerts</c> sidecar), so no read through
-    /// the view can return or count them.</para>
+    /// Alert history from config_alert_log, newest first. Excludes dismissed alerts unless <paramref name="includeDismissed"/> is set.
+    /// <para>Dismissal hides a row from the grid but the alert still fired, so <c>get_alert_history</c> can switch the filter off
+    /// (#3541 A3). The flag reaches only the live table: archived dismissed alerts are removed by <c>v_config_alert_log</c>
+    /// itself (the <c>dismissed_archive_alerts</c> sidecar).</para>
     /// </summary>
     public async Task<List<AlertHistoryRow>> GetAlertHistoryAsync(int hoursBack = 24, int limit = 500, int? serverId = null, DateTime? asOfUtc = null, bool includeDismissed = false,
         string? metricName = null, string? family = null)
@@ -630,10 +623,9 @@ AND    dismissed = FALSE";
     }
 
     /// <summary>
-    /// How long a <c>dismissed_archive_alerts</c> row is kept, keyed on the alert's <c>alert_time</c>. It must outlive the
-    /// parquet archives: purge a row while its alert is still readable through <c>v_config_alert_log</c> and a dismissed
-    /// alert reappears. Parquet is pruned at 3 months (<see cref="RetentionService.CleanupOldArchives"/>) on the file's
-    /// archive date, which is newer than the rows inside it, so real lifetime runs past 3 months from alert_time. 180 days
+    /// How long a <c>dismissed_archive_alerts</c> row is kept, by <c>alert_time</c>. It must outlive the parquet archives, or a
+    /// dismissed alert reappears while still readable through <c>v_config_alert_log</c>. Parquet is pruned at 3 months by archive
+    /// date (<see cref="RetentionService.CleanupOldArchives"/>), so alerts stay readable past 3 months from alert_time. 180 days
     /// clears that (#1651).
     /// </summary>
     internal const int DismissedArchiveAlertRetentionDays = 180;

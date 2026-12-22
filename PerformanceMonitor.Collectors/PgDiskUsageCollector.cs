@@ -18,19 +18,18 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Disk a self-hosted PostgreSQL server uses and whether its WAL archiver keeps up, one row per server per snapshot (#12096, #12097).
-/// A failing <c>archive_command</c> piles WAL into <c>pg_wal</c>, so the backlog and the directory sizes are read together.
-///
-/// <para>Archiving comes from <c>pg_stat_archiver</c> and the <c>.ready</c> files of <c>pg_ls_archive_statusdir()</c> (PostgreSQL 12 and later,
-/// <c>pg_monitor</c>). <c>archive_mode</c> is stored so the read can say archiving is off. Disk sizes are measured at most once an hour per target (#12107)
-/// and carried onto the rows between. Free space on the volume is not in core PostgreSQL.</para>
-///
-/// <para>An unreadable part is NULL, never zero. A directory function the login may not execute raises 42501 and would fail the whole row, so each listing
-/// is a string handed to <c>query_to_xml</c> behind a <c>has_function_privilege</c> test inside a <c>CASE</c> (lazy), and the <c>*_readable</c> flag says which it was.
-/// A plain <c>FROM pg_ls_waldir()</c> is checked for EXECUTE when the plan starts, even behind a one-time filter (#12190). The log directory is also gated on
-/// <c>logging_collector</c>, because <c>pg_ls_logdir()</c> raises 58P01 when the directory does not exist (as <see cref="PgDeadlocksCollector"/> does).</para>
-///
-/// <para>Aurora has no local <c>pg_wal</c> and no meaningful archiver, so <see cref="AppliesTo"/> is false there and the read answers not_collected.</para>
+/// Disk a self-hosted PostgreSQL server uses and whether its WAL archiver keeps up (#12096, #12097): a failing <c>archive_command</c> piles
+/// WAL into <c>pg_wal</c>.
+/// <para>The archive backlog is the <c>.ready</c> files of <c>pg_ls_archive_statusdir()</c> (PostgreSQL 12+, <c>pg_monitor</c>), NULL
+/// below 12. <c>archive_mode</c> is stored so the read can say archiving is off. Disk sizes are measured at most hourly (#12107) and
+/// carried onto rows between. Core PostgreSQL has no free-space figure.</para>
+/// <para>An unreadable part is NULL, never zero. A directory function without EXECUTE raises 42501 and fails the whole row, so each listing
+/// is a string passed to <c>query_to_xml</c> behind <c>has_function_privilege</c> in a lazy <c>CASE</c>, with a
+/// <c>*_readable</c> flag: a plain <c>FROM pg_ls_waldir()</c> is checked at plan
+/// start, even behind a one-time filter (#12190). <c>pg_ls_logdir()</c> raises 58P01 without the directory, so it is also gated on
+/// <c>logging_collector</c>.</para>
+/// <para>Aurora has no local <c>pg_wal</c> or meaningful archiver, so <see cref="AppliesTo"/> is false and the read answers
+/// not_collected.</para>
 /// </summary>
 public sealed class PgDiskUsageCollector : PostgresCollectorDefinitionBase<PgDiskUsageCollector.Row>
 {
@@ -41,12 +40,13 @@ public sealed class PgDiskUsageCollector : PostgresCollectorDefinitionBase<PgDis
     }
 
     /// <param name="ArchiveMode"><c>off</c>, <c>on</c> or <c>always</c>.</param>
-    /// <param name="ArchiveReadyFiles">The <c>.ready</c> files waiting in <c>archive_status</c>, NULL when the login cannot list it.</param>
-    /// <param name="Tablespaces">A JSON array of <c>{"name":..., "bytes":...}</c>, NULL when the login may not size them. Measured at most once an
-    /// hour per target (#12107) and carried onto the rows in between.</param>
-    /// <param name="TablespaceMeasuredAt">The collection time of the run that measured <paramref name="Tablespaces"/>, NULL when they are not stored on this row.</param>
-    /// <param name="BaseBackup">#12190: the newest <c>.backup</c> history file of <c>pg_wal</c>, merged into <c>tablespaces</c> by <see cref="WithBaseBackup"/>
-    /// in <see cref="WritePayload"/>. It has no store column. NULL when the main statement did not return it.</param>
+    /// <param name="ArchiveReadyFiles">The <c>.ready</c> files in <c>archive_status</c>, NULL when it cannot be listed.</param>
+    /// <param name="Tablespaces">JSON array of <c>{"name":..., "bytes":...}</c>, NULL when the login may not size them. Measured at most
+    /// hourly (#12107).</param>
+    /// <param name="TablespaceMeasuredAt">Collection time of the run that measured <paramref name="Tablespaces"/>, NULL when not on this
+    /// row.</param>
+    /// <param name="BaseBackup">#12190: newest <c>.backup</c> history file of <c>pg_wal</c>, merged into <c>tablespaces</c> by
+    /// <see cref="WithBaseBackup"/> in <see cref="WritePayload"/>. No store column. NULL when the main statement did not return it.</param>
     public readonly record struct Row(
         string? ArchiveMode,
         long? ArchivedCount,

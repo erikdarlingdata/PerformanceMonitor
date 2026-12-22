@@ -15,18 +15,13 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// A small process-wide limit on how many EXPENSIVE archive reads run at once (#5377): the cache-miss reads of the <c>v_{table}</c>
-/// archive views and the forced-plan alert's read of <c>v_query_store_stats</c>. One DuckDB engine serves the process and a read over
-/// the Parquet-backed views scans the whole archive. Concurrent reads share its threads, so each finishes later than in line.
-/// Waiters queue as an <c>await</c> holding no lock and no thread.
-///
-/// <para>Lock order: this limiter FIRST, then the process-wide database read lock, and the read lock is released first. A read that
-/// held the read lock while waiting here would deadlock a pending CHECKPOINT or archive writer (<c>ReaderWriterLockSlim</c> parks
-/// new readers behind a waiting writer), because only a read behind the writer could free the slot. In this order no wait-for cycle
-/// forms. The slot is taken with a token, so a cancelled waiter leaves promptly and releases nothing.</para>
-///
-/// <para>Not thread-affine: a <see cref="SemaphoreSlim"/> slot may be released from any thread. The read lock is entered only AFTER
-/// the slot, on the thread that runs the read (the premise <c>DuckDbInitializer.LockReleaser</c> documents).</para>
+/// Process-wide limit on concurrent expensive archive reads (#5377): cache-miss reads of the <c>v_{table}</c> views and the
+/// forced-plan alert's <c>v_query_store_stats</c> read, which share one DuckDB engine's threads.
+/// <para>Lock order: this limiter FIRST, then the database read lock, released in reverse. A read holding the read lock while
+/// waiting here deadlocks a pending CHECKPOINT or archive writer (<c>ReaderWriterLockSlim</c> parks new readers behind a
+/// waiting writer). Waiters await, holding no lock or thread, and a cancelled one releases nothing.</para>
+/// <para>A <see cref="SemaphoreSlim"/> slot may be released on any thread. Enter the read lock only after the slot, on the
+/// thread that runs the read (see <c>DuckDbInitializer.LockReleaser</c>).</para>
 /// </summary>
 internal sealed class ArchiveReadLimiter
 {

@@ -18,18 +18,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One-time heal of the daily rollup days an earlier hourly hole repair left short (#4716). A repaired hourly hole left the day above it partial in
-/// every daily that already held a bucket for that day. A day older than the daily policy's window is never refreshed again, so it stayed short and
-/// becomes the only copy when the hourly ages out. This checks the existing cases, once per daily.
-/// <para>The work is in <see cref="TimescaleSupport.HealPartialDailyAsync"/>: per daily, walk each complete day older than the daily policy's window,
-/// compare <c>sum(sample_count)</c> against the relation it is built on, and rebuild each short day one at a time. This class orders the dailies
-/// (<see cref="TimescaleSupport.PartialDailyHealOrder"/>), keeps the per-daily marker, and adds up the run.</para>
-/// <para>The marker reuses <c>collect.collector_state</c> under the fleet-sentinel <c>server_id</c> (<see cref="DarlingObservability.FleetServerId"/>),
-/// as <see cref="PlanForceActionDetailScrub"/> does, so no migration. <c>state_key</c> is the daily's view name and <c>state_value</c> is
-/// <see cref="DoneStateValue"/>. It is written only when the whole walk and every refresh succeeded, so a failed or cancelled daily is walked again
-/// on the next start.</para>
-/// <para>Failure is isolated per daily: it is logged once at Warning, counted in <see cref="Summary.Failures"/>, and the next daily runs.
-/// Cancellation propagates and writes no marker.</para>
+/// One-time heal of daily rollup days an earlier hourly hole repair left short (#4716). A day older than the daily policy's
+/// window is never refreshed again, so it would become the only, short, copy when the hourly ages out.
+/// <para><see cref="TimescaleSupport.HealPartialDailyAsync"/> compares <c>sum(sample_count)</c> with the source for each complete
+/// old day and rebuilds short ones one at a time. This class orders the dailies (<see cref="TimescaleSupport.PartialDailyHealOrder"/>),
+/// keeps the markers and totals the run.</para>
+/// <para>The marker is in <c>collect.collector_state</c> under the fleet <c>server_id</c>
+/// (<see cref="DarlingObservability.FleetServerId"/>), as in <see cref="PlanForceActionDetailScrub"/>: <c>state_key</c> is the view, <c>state_value</c> is <see cref="DoneStateValue"/>.
+/// It is written only after the whole walk and every refresh succeed, else the daily is walked again next start.</para>
+/// <para>A failed daily logs one Warning, counts in <see cref="Summary.Failures"/> and the next runs. Cancellation propagates
+/// and writes no marker.</para>
 /// </summary>
 public static class PartialDailyHeal
 {

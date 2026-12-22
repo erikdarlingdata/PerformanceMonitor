@@ -14,19 +14,14 @@ using System.Threading;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The deadline on a store COPY's start phase, <c>BeginBinaryImportAsync</c>, which awaits the server's
-/// <c>CopyInResponse</c> before any row is written (#3142).
-/// <para>The backend takes its table locks while executing the COPY, so a lock wait stalls here.
-/// <c>NpgsqlBinaryImporter.Timeout</c> does not cover this phase and Npgsql 10.0.3 offers no per-call timeout, so the
-/// cancellation token is the only bound.</para>
-/// <para>A breach is re-raised as a <see cref="TimeoutException"/> (see <see cref="Breach"/>). Npgsql's own
-/// <see cref="OperationCanceledException"/> reads as a service stop: the COPY's fault arm does not stamp it and
-/// <see cref="StoreWriteReattempt.RunAsync"/> refuses to re-attempt through one. A <see cref="TimeoutException"/> is a
-/// transport fault (<see cref="PostgresTransportFault.IsTransportFault"/>), skips the <c>DarlingWorker</c>
-/// PostgreSQL-target timeout arm and the <c>PostgresException</c> arm, and lands in the general arm that renders the
-/// stamped phase.</para>
-/// <para>The arm stamps it <see cref="StoreCopyPhase.Start"/> and <see cref="StoreWriteReattempt.IsSafeToReattempt"/>
-/// accepts it: no row was started, so the COPY cannot have committed and no delta baseline moved.</para>
+/// The deadline on a store COPY's start phase (<c>BeginBinaryImportAsync</c>), where a lock wait stalls (#3142).
+/// <c>NpgsqlBinaryImporter.Timeout</c> does not cover it, so the cancellation token is the only bound.
+/// <para>A breach is re-raised as a <see cref="TimeoutException"/> (<see cref="Breach"/>): an
+/// <see cref="OperationCanceledException"/> reads as a service stop and <see cref="StoreWriteReattempt.RunAsync"/> will not
+/// re-attempt through it. It is a transport fault (<see cref="PostgresTransportFault.IsTransportFault"/>) and lands in the
+/// general arm that renders the stamped phase.</para>
+/// <para>Stamped <see cref="StoreCopyPhase.Start"/>, which <see cref="StoreWriteReattempt.IsSafeToReattempt"/> accepts: no row
+/// started, so nothing committed and no delta baseline moved.</para>
 /// </summary>
 internal sealed class StoreCopyStartDeadline : IDisposable
 {

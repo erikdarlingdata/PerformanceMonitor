@@ -28,17 +28,15 @@ public readonly record struct FetchedQueryText(long QueryId, string? QueryText, 
 public static class QueryStoreTextWriter
 {
     /// <summary>
-    /// Lands a fetch's statement text for one database, returning the <c>query_id</c>s that stored, in the order supplied. The caller
-    /// uses them to clear its budget-carry-over set (#2312).
-    ///
-    /// <para>Rows with null text are stored as null: a null means "we fetched and there was nothing", the readers <c>COALESCE</c>
-    /// onto the fact row's own column, and the stored row stops the probe from re-selecting the id as missing.</para>
-    ///
-    /// <para>#4348: each text goes through the statement filter and the filtered value is stored (a named statement is the marker).
-    /// A text the filter could not judge because its per-batch budget ran out (<see cref="SensitiveStatements.Session.TryText"/>
-    /// false) is DROPPED, not stored: the store is write-once per (query_id, query_hash), so a stored marker would stand for good,
-    /// while an absent row reads as "fetch me again" under the next cycle's fresh budget. A dropped id is not in the returned list.
-    /// <paramref name="scrub"/> is the cycle's session, and null starts a standalone one.</para>
+    /// Stores a fetch's statement text for one database and returns the stored <c>query_id</c>s in supplied order, which the
+    /// caller clears from its budget-carry-over set (#2312).
+    /// <para>Null text is stored as null (fetched, nothing there): readers <c>COALESCE</c> onto the fact row, and the row stops
+    /// the probe re-selecting the id.</para>
+    /// <para>Each text goes through the statement filter and the filtered value is stored, a named statement as the marker (#4348).
+    /// A text the filter could not judge because its batch budget ran out (<see cref="SensitiveStatements.Session.TryText"/>
+    /// false) is DROPPED: the store is write-once per (query_id, query_hash), so a stored marker would stand for good, while an
+    /// absent row is fetched again. A dropped id is not returned. <paramref name="scrub"/> is the cycle's session, null starts
+    /// a standalone one.</para>
     /// </summary>
     public static async Task<IReadOnlyList<long>> WriteAsync(
         NpgsqlConnection connection,

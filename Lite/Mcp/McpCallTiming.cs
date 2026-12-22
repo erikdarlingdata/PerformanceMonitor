@@ -36,17 +36,13 @@ public sealed record McpToolFigures(
     string Tool, long Count, long TotalMs, long MaxMs, long P50Ms, long P95Ms, long P99Ms, long SlowCalls, long Errors, long SlowRowsUnwritten);
 
 /// <summary>
-/// Times every MCP <c>tools/call</c> (#9423, #9424), the twin of Darling's <c>McpToolLatencyFilter</c> and <c>ReadLatencyAccumulator</c>
-/// (#4442). Per-tool figures stay in memory. A call that took at least <see cref="SlowThreshold"/> also writes one
-/// <c>mcp_slow_calls</c> row off the call's own path. A failed write is retried when the store lock was busy, then logged and counted
-/// in <c>SlowRowsUnwritten</c> (#9544), and never reaches the caller.
-///
-/// <para>The row never holds an argument value. The one argument kept is the window (<c>hours_back</c> or <c>hours</c>). The server
-/// and rows returned are read from the reply, and only for a slow call.</para>
-///
-/// <para>Memory: the process working set and DuckDB's <c>duckdb_memory()</c> are sampled every <see cref="SampleInterval"/> once a
-/// call has run for <see cref="SamplingStartDelay"/> (see <see cref="McpMemorySampler"/>), and the highest reading is kept.
-/// DuckDB reports no per-statement peak, so both figures are process-wide and overlapping calls share them.</para>
+/// Times every MCP <c>tools/call</c> (#9423, #9424), the twin of Darling's <c>McpToolLatencyFilter</c> and
+/// <c>ReadLatencyAccumulator</c> (#4442). A call of at least <see cref="SlowThreshold"/> writes one <c>mcp_slow_calls</c> row
+/// off the call's path. A busy store lock is retried. An unwritten row is logged, counted in <c>SlowRowsUnwritten</c>
+/// (#9544), and never reaches the caller.
+/// <para>No argument value is stored except the window (<c>hours_back</c> or <c>hours</c>).</para>
+/// <para>Memory (working set and <c>duckdb_memory()</c>) is sampled for long calls (<see cref="McpMemorySampler"/>). Both are
+/// process-wide, since DuckDB reports no per-statement peak.</para>
 /// </summary>
 public sealed class McpCallTimingRecorder
 {

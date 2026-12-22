@@ -21,18 +21,12 @@ using System.Xml.Linq;
 namespace PerformanceMonitor.Exporter.Vendor.PerformanceMonitor
 {
     /// <summary>
-    /// Shreds the raw <c>system_health</c> Extended Event XML into the warning-category record types, a C# port of
-    /// <c>sp_HealthParser</c>'s xpath extraction. Static, driven by <see cref="System.Xml.Linq"/>, and a bad event yields
-    /// null or no record rather than throwing.
-    ///
-    /// <para>Parse-on-read: it reads stored raw event XML so events can be reprocessed without re-collecting. It does not
-    /// apply sp_HealthParser's warning, severity, duration or ignore-list WHERE predicates, and every field needed to
-    /// re-apply them is kept on the records.</para>
-    ///
-    /// <para>Dispatch is by <c>event_type</c>. An <c>sp_server_diagnostics_component_result</c> event routes on its component,
-    /// and each component parser gates on its own node (<c>&lt;system&gt;</c>, <c>&lt;resource&gt;</c>,
-    /// <c>&lt;queryProcessing&gt;</c>, <c>&lt;ioSubsystem&gt;</c>). IO issues is the one many-per-event category,
-    /// so its parser returns a list.</para>
+    /// Shreds raw <c>system_health</c> XE XML into warning-category records, a C# port of <c>sp_HealthParser</c>'s xpath
+    /// extraction. A bad event yields null or no record, never a throw.
+    /// <para>It reads stored XML, so events can be reprocessed. It does not apply sp_HealthParser's warning, severity, duration or
+    /// ignore-list predicates, and keeps every field needed to re-apply them.</para>
+    /// <para>Dispatch is by <c>event_type</c>. <c>sp_server_diagnostics_component_result</c> routes on its component, and only
+    /// the IO issues parser returns many records per event.</para>
     /// </summary>
     public static class SystemHealthParser
     {

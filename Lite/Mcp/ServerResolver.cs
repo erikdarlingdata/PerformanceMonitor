@@ -110,11 +110,9 @@ internal static class ServerResolver
                 : $"{c.ServerName} [{c.Kind}] ({c.DisplayName})"));
 
     /// <summary>
-    /// Resolves a server name to the (server_id, name), or a ready-to-return error string listing the available servers.
-    /// <c>resolved</c> is meaningless whenever <c>error</c> is non-null, so bail on error first.
-    ///
-    /// <para>The miss is the <c>invalid</c> envelope from <see cref="McpHelpers.Refusal"/> (#3739), the same bytes Darling's resolver builds.
-    /// Read the sentence back through <see cref="McpHelpers.ErrorMessageOf"/>.</para>
+    /// Resolves a server name, or returns an error listing the servers (bail on <c>error</c> first: <c>resolved</c> is then
+    /// meaningless). The miss is the <c>invalid</c> envelope (<see cref="McpHelpers.Refusal"/>, #3739), byte for byte
+    /// Darling's. Read the sentence back through <see cref="McpHelpers.ErrorMessageOf"/>.
     /// </summary>
     public static ((int ServerId, string ServerName, string DisplayName) resolved, string? error) ResolveOrError(
         ServerManager serverManager,
@@ -139,16 +137,12 @@ internal static class ServerResolver
 
     /// <summary>
     /// Every enabled server a name answers to, by Darling's <c>mute_analysis_finding</c> rule (#4734). Tiers, first hit wins:
-    /// the one registration whose storage name equals the name (case-sensitive), then every exact match (case-insensitive) on server name,
-    /// display name or storage name, then every partial match (<c>Contains</c>) on server name or display name.
-    /// Only the read tools pass <paramref name="storageNameIgnoresCase"/>.
-    ///
-    /// <para>The first tier is case-sensitive and stops at one: a plain registration's storage name is the machine name its read-only and
-    /// per-database siblings share as <c>ServerName</c>, so without the tier no name could pick it (#4734).</para>
-    ///
-    /// <para>Entries that share a storage name hash to one server_id, so they are a single candidate.</para>
-    ///
-    /// <para>Pure, so the rule unit-tests without a <see cref="ServerManager"/>. A null or blank name has no candidates.</para>
+    /// the one registration whose storage name equals it (case-sensitive), then every exact match (any case) on server, display
+    /// or storage name, then every partial match on server or display name. Only the read tools pass
+    /// <paramref name="storageNameIgnoresCase"/>.
+    /// <para>The first tier exists because a plain registration's storage name is the machine name its read-only and
+    /// per-database siblings share as <c>ServerName</c>. Entries sharing a storage name hash to one server_id and count once.
+    /// A null or blank name has no candidates.</para>
     /// </summary>
     internal static CandidateMatch MatchCandidates(
         IReadOnlyList<ServerConnection> servers, string? serverName, bool storageNameIgnoresCase = false)
@@ -197,11 +191,11 @@ internal static class ServerResolver
     internal const string ServerIdNamePrefix = "id:";
 
     /// <summary>
-    /// The registrations a name answers to for <c>edit_server</c> (#9693), the rule Darling's <c>ResolveForEdit</c> applies.
-    /// A name matches a display name, host or storage name (case-insensitive), or <c>id:&lt;server_id&gt;</c>. Two or more candidates are all
-    /// returned as <c>exact</c> and the caller refuses, because an edit can change where a saved password is sent, so a storage name does not
-    /// win here, unlike <see cref="MatchCandidates"/>. The id form is the name that always picks one registration. A name that matches none
-    /// of those is matched against part of a host or display name, except the id form. Pure.
+    /// The registrations a name answers to for <c>edit_server</c> (#9693), by the rule of Darling's <c>ResolveForEdit</c>:
+    /// display, host or storage name (any case), or <c>id:&lt;server_id&gt;</c> (always one). Two or more are all returned as
+    /// <c>exact</c> and the caller refuses, because an edit can change where a saved password is sent, so unlike
+    /// <see cref="MatchCandidates"/> a storage name does not win. No match falls back to part of a host or display name,
+    /// except the id form.
     /// </summary>
     internal static CandidateMatch MatchForEdit(IReadOnlyList<ServerConnection> servers, string? serverName)
     {

@@ -14,17 +14,15 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the <c>CONFIG_PG_*</c> checks: the current setting in its own unit, the evidence that fired beside it,
-/// and the value the evidence argues for (the <c>ComposeConfigMaxdop</c> pattern).
+/// Advice for the <c>CONFIG_PG_*</c> checks: the current setting, the evidence that fired, and the value it argues for
+/// (the <c>ComposeConfigMaxdop</c> pattern).
 /// </summary>
 /// <remarks>
-/// This file composes the convention cards (<c>effective_cache_size</c>, <c>random_page_cost</c>,
-/// <c>track_io_timing</c>) and the context keys <c>checkpoint_timeout</c> and <c>wal_compression</c>.
-/// <c>CONFIG_PG_SHARED_BUFFERS</c> composes in <c>PgTargetAdvice.Buffer.cs</c> and <c>CONFIG_PG_MAX_WAL_SIZE</c> in
-/// <c>PgTargetAdvice.Write.cs</c>. Every block names its counter-objective and has no DDL. The static shape names "the
-/// default" without a number.
-/// <c>effective_cache_size</c> is a planner HINT, not memory, so the string appears only in its own card
-/// (pinned by <c>PgTargetKnobsTests</c>).
+/// Composes the convention cards (<c>effective_cache_size</c>, <c>random_page_cost</c>, <c>track_io_timing</c>) and the context
+/// keys <c>checkpoint_timeout</c> and <c>wal_compression</c>. <c>CONFIG_PG_SHARED_BUFFERS</c> is in <c>PgTargetAdvice.Buffer.cs</c>
+/// and <c>CONFIG_PG_MAX_WAL_SIZE</c> in <c>PgTargetAdvice.Write.cs</c>. Every block names its counter-objective and has no DDL.
+/// The static shape names "the default" without a number. <c>effective_cache_size</c> is a planner hint, not memory, so
+/// the string appears only in its own card (pinned by <c>PgTargetKnobsTests</c>).
 /// </remarks>
 public static partial class PgTargetAdvice
 {

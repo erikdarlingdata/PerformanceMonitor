@@ -18,18 +18,19 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #11757: what a kept Query Store by Duration answer is compared with. Each field is read at one moment, so two probes that agree
-/// mean the rows the read ranks and their labels are the ones the kept answer came from.
+/// #11757: what a kept Query Store by Duration answer is compared with. Each field is read at one moment, so two agreeing probes
+/// mean the ranked rows and labels are those the answer came from.
 /// </summary>
-/// <param name="Generation">The archive view generation: it rises when an archive pass moves rows out of the hot table, retention removes a file or a view is rebuilt.</param>
+/// <param name="Generation">Archive view generation: rises when an archive pass moves rows, retention removes a file or a view is
+/// rebuilt.</param>
 /// <param name="HotNewestId">The server's newest hot row, by collection id.</param>
 /// <param name="HotNewestTime">The server's newest hot row, by collection time.</param>
-/// <param name="HotRows">How many hot rows the server has: a delete that leaves the newest row alone lowers it.</param>
-/// <param name="TagRulesVersion">The query tag state's rules version: every tag, assignment and rule write raises it.</param>
-/// <param name="TagBuiltVersion">The version the tag map was built at: the labels change when it catches up.</param>
-/// <param name="TagMapRows">How many tag map rows the server has.</param>
-/// <param name="TagMapNewest">When the newest tag map row of the server was built.</param>
-/// <param name="Files">The archive files the read picks at its collection floor, with their length and last write.</param>
+/// <param name="HotRows">The server's hot row count, lowered by a delete that leaves the newest row.</param>
+/// <param name="TagRulesVersion">Query tag rules version, raised by every tag, assignment and rule write.</param>
+/// <param name="TagBuiltVersion">Version the tag map was built at: labels change when it catches up.</param>
+/// <param name="TagMapRows">The server's tag map row count.</param>
+/// <param name="TagMapNewest">When the server's newest tag map row was built.</param>
+/// <param name="Files">The archive files picked at the collection floor, with length and last write.</param>
 internal sealed record QueryStoreGridProbe(
     long Generation,
     long? HotNewestId,

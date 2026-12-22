@@ -14,18 +14,11 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #8647: what a sub-tab shows between being picked and its first read returning. A surface that has not been read must
-/// not look like one that was read and found nothing.
-///
-/// <para><see cref="Show"/> walks the logical tree under a tab's content and gives each chart
-/// (<see cref="ChartRenderHelper.RefreshLoadingChart"/>), grid (<see cref="EmptyState.ShowLoadingUntilRead"/>) and
-/// <see cref="PerformanceCalendar"/> the loading look. The read that follows replaces it with rows or the empty-state sentence.</para>
-///
-/// <para><see cref="Resolve"/> runs when the pass that read the tab ends. An on-screen surface still loading was never
-/// drawn on, so it becomes the empty look or loses the text. An off-screen one is left for the pass that reads it.</para>
-///
-/// <para>A surface is given the look once. Composite controls with a first-paint look of their own (the Overview lanes,
-/// the time-range slicers) are not entered.</para>
+/// #8647: what a sub-tab shows before its first read returns, so unread does not look like read and empty.
+/// <para><see cref="Show"/> gives each chart, grid and <see cref="PerformanceCalendar"/> under a tab the loading look, once.
+/// Composite controls with their own first-paint look (Overview lanes, time-range slicers) are not entered.</para>
+/// <para><see cref="Resolve"/> runs when the pass that read the tab ends: an on-screen surface still loading becomes empty or
+/// loses the text. An off-screen one is left for the pass that reads it.</para>
 /// </summary>
 public sealed class FirstPaintLoading
 {

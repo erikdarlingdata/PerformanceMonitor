@@ -19,19 +19,15 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// Lite's store of Level 1 investigations (#5820): the DuckDB port of Darling's <c>InvestigationRequestStore</c> behind
-/// <see cref="IInvestigationRequestStore"/>. Each statement keeps the name of the Darling statement it ports. The semantics are
-/// Darling's: the sliding 30-minute grouping window (up to 4 hours after the first alert), route limits with
-/// <c>limit_reached</c> journaled once per route-hour, a claim as one conditional UPDATE, and a sweep that only expires.
-///
-/// <para><b>Locking.</b> DuckDB has no advisory or row locks, so every write holds <see cref="DuckDbInitializer.AcquireWriteLock"/>
-/// (budget <see cref="LocalDataService.DefaultWriteLockBudget"/>) for its whole transaction. That covers what Darling's three
-/// PostgreSQL locks cover, and every max + 1 id is assigned under it. The lock is NoRecursion, so no store method calls another
-/// while holding it. A read takes the read lock before it opens its connection (#7217), because the archive reset takes the write
-/// lock to re-create the database and only a read holding the read lock is waited for.</para>
-///
-/// <para><b>Times.</b> Every time is bound from the injected clock, truncated to the microsecond DuckDB keeps, and read back as
-/// <see cref="DateTimeKind.Utc"/>. DuckDB's <c>current_timestamp</c> is local-zone, so it is never used.</para>
+/// Lite's store of Level 1 investigations (#5820), the DuckDB port of Darling's <c>InvestigationRequestStore</c>: same
+/// statement names and semantics (30-minute sliding grouping up to 4 hours after the first alert, route limits journaling
+/// <c>limit_reached</c> once per route-hour, a claim as one conditional UPDATE, a sweep that only expires).
+/// <para><b>Locking.</b> DuckDB has no advisory or row locks, so every write holds
+/// <see cref="DuckDbInitializer.AcquireWriteLock"/> for its whole transaction, and max + 1 ids are assigned under it. The lock
+/// is NoRecursion, so no store method calls another while holding it. A read takes the read lock before opening its
+/// connection (#7217), because the archive reset waits only for readers that hold it.</para>
+/// <para><b>Times</b> come from the injected clock, truncated to microseconds, read back as <see cref="DateTimeKind.Utc"/>.
+/// DuckDB's <c>current_timestamp</c> is local, so it is never used.</para>
 /// </summary>
 public sealed partial class DuckDbInvestigationStore : IInvestigationRequestStore, IInvestigationNoteStore
 {

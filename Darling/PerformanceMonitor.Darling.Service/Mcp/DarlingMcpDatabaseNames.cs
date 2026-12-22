@@ -20,17 +20,14 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// #9065: Darling's read behind <see cref="McpDatabaseNameFilter"/>: the stored spellings of a database name on one server, from
-/// its <c>database_states</c> snapshot (SQL Server) or <c>pg_database_stats</c> snapshot (PostgreSQL target, read only when the first holds no list).
-/// Lite's twin is <c>McpDatabaseNames</c>.
-///
-/// <para>The newest list gives the spellings equal to the name ignoring case. When none is the given spelling, one more read
-/// (<see cref="SeenSql"/>) checks the hourly lists in the look-back for it exactly, so history stored under an earlier letter case stays
-/// reachable. Hourly lists, not every list: lists arrive as often as once a minute and no index holds the name. A spelling held for
-/// under an hour can be missed.</para>
-///
-/// <para>The server is resolved as the tool resolves it (<see cref="DarlingServerResolver.ResolveOrErrorAsync"/>, with
-/// <see cref="NameClash.Refuse"/> for a tool that changes state). A server with no list in
-/// <see cref="DarlingMcpFindDatabaseTools.LookBack"/> has nothing to resolve against. Every statement carries the lookup's own short timeout.</para>
+/// <c>database_states</c> (SQL Server) or, only when that holds no list, <c>pg_database_stats</c> (PostgreSQL). Lite's twin is
+/// <c>McpDatabaseNames</c>.
+/// <para>The newest list gives spellings equal to the name ignoring case. If none matches exactly, <see cref="SeenSql"/> checks the hourly
+/// lists in the look-back, so history under an earlier letter case stays reachable. Not every list: they arrive up to once a minute and no
+/// index holds the name, so a spelling held under an hour can be missed.</para>
+/// <para>The server resolves through <see cref="DarlingServerResolver.ResolveOrErrorAsync"/> (<see cref="NameClash.Refuse"/> for a tool
+/// that changes state). A server with no list in <see cref="DarlingMcpFindDatabaseTools.LookBack"/> resolves nothing.
+/// Every statement has a short timeout.</para>
 /// </summary>
 internal static class DarlingMcpDatabaseNames
 {

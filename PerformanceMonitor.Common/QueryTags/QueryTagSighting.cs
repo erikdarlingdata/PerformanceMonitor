@@ -49,18 +49,17 @@ public static class QueryTagKeyRule
 }
 
 /// <summary>
-/// What one collected row saw, for one key: the key plus the caller fields and a sample of the query text (#5980).
+/// What one collected row saw for one key: the key, caller fields and a query text sample (#5980).
 /// </summary>
-/// <param name="KeyKind">Which kind of key this sighting is for.</param>
-/// <param name="Key">The key itself: the query_hash text for a hash key, the qualified object name for an
-/// object key, or a caller key's own text.</param>
+/// <param name="KeyKind">The kind of key.</param>
+/// <param name="Key">The query_hash text, the qualified object name, or a caller key's text.</param>
 /// <param name="Database">The database the row ran in, if known.</param>
 /// <param name="ObjectRef">The object (procedure, function, trigger) the row ran under, if any.</param>
 /// <param name="Application">The client application name, if known.</param>
 /// <param name="Login">The login name, if known.</param>
 /// <param name="Host">The client host name, if known.</param>
-/// <param name="TextSample">The query text, or the start of it. The resolver reads at most
-/// <see cref="QueryTagLimits.TextSampleCap"/> characters, so a collector need not cut it first.</param>
+/// <param name="TextSample">The query text or its start. The resolver reads at most
+/// <see cref="QueryTagLimits.TextSampleCap"/> characters, so a collector need not cut it.</param>
 public sealed record QueryTagSighting(
     QueryTagKeyKind KeyKind,
     string Key,

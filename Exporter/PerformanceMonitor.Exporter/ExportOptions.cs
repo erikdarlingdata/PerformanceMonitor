@@ -99,18 +99,15 @@ public static class SystemHealthTables
 }
 
 /// <summary>
-/// The tables that may be exported over a window that is not a whole UTC hour (--from or --to off the hour, on a whole UTC
-/// minute). <see cref="ExportOptions.Validate"/> refuses a sub-hour window for any table not in it.
-/// IN: the store read is a plain `collection_time >= @from AND collection_time &lt; @to` range with no bucketing, baseline or
-/// snapshot window, so any [from, to) slice is exact and adjacent slices neither overlap nor leave a gap
-/// (<see cref="RawTables.All"/> via <c>SqlBuilder.BuildRawSelect</c>, <see cref="SystemHealthTables.All"/> via
-/// <c>SystemHealthExporter.WindowSql</c>). The compressed-chunk and straggler guards are correct for any range.
-/// OUT (whole-hour windows only):
-///   * <see cref="HourlyTables.All"/>: date_trunc('hour', collection_time) would yield a partial bucket.
-///   * <see cref="QueryStoreTables.All"/>: selects whole Query Store intervals, with a to + 2h completeness margin.
-///   * <see cref="DimensionTables.All"/> and the plan_features companions: derived from the hourly windows.
-///   * every optional table: change-only tables diff against a UTC-midnight baseline (ChangeOnlyExporter.IsUtcMidnightWindow),
-///     daily snapshots use the midnight window (OptionalTableExporter.IsDailySnapshotWindow), rollups bucket by hour.
+/// Tables exportable over a window that is not a whole UTC hour (--from or --to off the hour, on a whole minute).
+/// <see cref="ExportOptions.Validate"/> refuses a sub-hour window for any other.
+/// IN: a plain `collection_time >= @from AND collection_time &lt; @to` read, so any slice is exact and adjacent slices neither
+/// overlap nor gap (<see cref="RawTables.All"/>, <see cref="SystemHealthTables.All"/>).
+/// OUT (whole hours only):
+///   * <see cref="HourlyTables.All"/>: date_trunc would yield a partial bucket.
+///   * <see cref="QueryStoreTables.All"/>: whole Query Store intervals, with a to + 2h completeness margin.
+///   * <see cref="DimensionTables.All"/> and plan_features companions: derived from hourly windows.
+///   * optional tables: UTC-midnight baselines (change-only), midnight windows (daily snapshots) or hourly rollups.
 /// </summary>
 public static class SubHourTables
 {
