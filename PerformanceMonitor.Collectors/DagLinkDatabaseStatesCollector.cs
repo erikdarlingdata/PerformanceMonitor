@@ -67,6 +67,11 @@ public sealed class DagLinkDatabaseStatesCollector : CollectorDefinitionBase<Dag
 SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
+/* An unparameterised batch runs at session scope, so a #temp table left on this connection is dropped first (#12725). */
+DROP TABLE IF EXISTS #pm_dag_database_replica_states;
+DROP TABLE IF EXISTS #pm_dag_replicas;
+DROP TABLE IF EXISTS #pm_dag_groups;
+
 SELECT /* PerformanceMonitorLite */
     database_id = CONVERT(integer, hdrs.database_id),
     group_id = CONVERT(uniqueidentifier, hdrs.group_id),
@@ -130,7 +135,11 @@ ORDER BY
     ag.name,
     ar.replica_server_name,
     d.name
-OPTION(RECOMPILE);";
+OPTION(RECOMPILE);
+
+DROP TABLE IF EXISTS #pm_dag_groups;
+DROP TABLE IF EXISTS #pm_dag_replicas;
+DROP TABLE IF EXISTS #pm_dag_database_replica_states;";
 
     public override string Name => "dag_link_db_states";
 

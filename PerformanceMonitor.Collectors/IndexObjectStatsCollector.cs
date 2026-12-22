@@ -139,6 +139,16 @@ SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 SET LOCK_TIMEOUT " + LockTimeoutMilliseconds.ToString(CultureInfo.InvariantCulture) + @";
 
+/* A body that runs directly on a connection (an Azure database) can find its #temp tables from an earlier run, so they are dropped first (#12725). */
+DROP TABLE IF EXISTS #sizes;
+DROP TABLE IF EXISTS #usage;
+DROP TABLE IF EXISTS #ops;
+DROP TABLE IF EXISTS #index_columns;
+DROP TABLE IF EXISTS #index_definitions;
+DROP TABLE IF EXISTS #foreign_key_supporting;
+DROP TABLE IF EXISTS #foreign_key_referenced;
+DROP TABLE IF EXISTS #index_compression;
+
 /* #9526: the two DMV stagings below wait behind a schema modification lock (a DDL open on any user object). A lock timeout there is
    rethrown as it is, so the host sees error 1222 and records a yield. Without the TRY the failed SELECT INTO is only a statement error:
    the batch carries on and ends on a missing temp table instead. */
@@ -480,7 +490,16 @@ LEFT JOIN #index_compression AS comp
 WHERE o.is_ms_shipped = 0
 AND   o.type IN (N'U', N'V')
 AND   o.name NOT LIKE N'#%' /* #5633 item 15: tempdb temp tables (this collector's own #usage, #ops, #index_columns and the rest) are not user tables */
-OPTION(RECOMPILE);";
+OPTION(RECOMPILE);
+
+DROP TABLE IF EXISTS #index_compression;
+DROP TABLE IF EXISTS #foreign_key_referenced;
+DROP TABLE IF EXISTS #foreign_key_supporting;
+DROP TABLE IF EXISTS #index_definitions;
+DROP TABLE IF EXISTS #index_columns;
+DROP TABLE IF EXISTS #ops;
+DROP TABLE IF EXISTS #usage;
+DROP TABLE IF EXISTS #sizes;";
     }
 
     /// <summary>

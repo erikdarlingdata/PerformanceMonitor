@@ -30,6 +30,9 @@ public sealed class TraceFlagsCollector : CollectorDefinitionBase<TraceFlagsColl
     private const string QueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
+/* An unparameterised batch runs at session scope, so a #temp table left on this connection is dropped first (#12725). */
+DROP TABLE IF EXISTS #trace_flags;
+
 CREATE TABLE
     #trace_flags
 (
@@ -56,7 +59,9 @@ SELECT /* PerformanceMonitorLite */
     tf.is_session
 FROM #trace_flags AS tf
 ORDER BY tf.trace_flag
-OPTION(RECOMPILE);";
+OPTION(RECOMPILE);
+
+DROP TABLE IF EXISTS #trace_flags;";
 
     public override string Name => "trace_flags";
 
