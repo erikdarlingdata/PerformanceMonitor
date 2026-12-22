@@ -130,7 +130,7 @@ WHERE server_id = $1";
         {
             try
             {
-                var setting = (await ReadConfigAsync()).FirstOrDefault(r => string.Equals(r.Name, "autovacuum_vacuum_max_threshold", StringComparison.Ordinal))?.Setting;
+                var setting = (await ReadConfigAsync()).FirstOrDefault(r => string.Equals(r.Name, "autovacuum_vacuum_max_threshold", StringComparison.Ordinal)).Setting;
                 if (long.TryParse(setting, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var max))
                 {
                     vacuumMaxThreshold = max;
