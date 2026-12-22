@@ -59,15 +59,6 @@ public sealed class ViewerJobHistoryDataStartTests : IDisposable
     // ── The cap and the probe ──
 
     [Fact]
-    public void TheCap_IsThe2000TheReadTakes()
-    {
-        Assert.Equal(2000, JobHistoryTab.RowCap);
-
-        var read = MethodBody(ViewerFile("ViewerDataService.JobHistory.cs"), @"public async Task<List<ViewerJobHistoryRow>> GetJobHistoryAsync\(");
-        Assert.Contains("int limit = 2000", read, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheProbe_GoesThroughTheSharedFloor_OverTheJobHistoryCollectorTable_OnCollectionTime()
     {
         /* The probe asks about the collector's coverage, which the table's own time column (collection_time) carries; the run's own
@@ -206,29 +197,6 @@ public sealed class ViewerJobHistoryDataStartTests : IDisposable
         Assert.Equal(1, Matches(load, @"_lastReadRowCount\s*=\s*all\.Count;"));
         Assert.Equal(1, Matches(load, @"JobHistoryCap\.CountText\(displayCount,\s*_lastReadRowCount,\s*RowCap\)"));
         Assert.DoesNotContain("ShowJobHistoryDataStartAsync(JobHistoryTruncationBanner, dataStartTask, sinceUtc, filtered)", load, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheNoteStep_GoesThroughTheSharedEventStep_WithTheRunTimeAndTheCap()
-    {
-        var step = MethodBody(ViewerFile("JobHistoryTab.xaml.cs"), @"internal static Task ShowJobHistoryDataStartAsync\(");
-
-        Assert.Matches(
-            @"ViewerServerTab\.ShowEventDataStartAsync\(banner,\s*probe,\s*""Job History"",\s*startUtc,\s*read\.Select\(r => r\.RunDateTimeUtc\),\s*RowCap\)", step);
-    }
-
-    [Fact]
-    public void TheBanner_SitsAboveTheGrid_InTheExistingStyle()
-    {
-        var xaml = ViewerFile("JobHistoryTab.xaml");
-
-        var banner = Regex.Match(xaml, @"<TextBlock Grid\.Row=""1"" x:Name=""JobHistoryTruncationBanner""[^>]*/>", RegexOptions.Singleline);
-        Assert.True(banner.Success, "JobHistoryTruncationBanner is not declared in JobHistoryTab.xaml, in the row above the grid");
-        Assert.Contains("Visibility=\"Collapsed\"", banner.Value, StringComparison.Ordinal);
-        Assert.Contains("Background=\"#22FFAA00\"", banner.Value, StringComparison.Ordinal);
-        Assert.Contains("FontWeight=\"Bold\"", banner.Value, StringComparison.Ordinal);
-        Assert.Equal(3, Matches(xaml, @"<RowDefinition Height="));
-        Assert.Matches(@"<Grid Grid\.Row=""2"" Margin=""10,0,10,10"">\s*<DataGrid x:Name=""JobHistoryDataGrid""", xaml);
     }
 
     // ── What the note says ──

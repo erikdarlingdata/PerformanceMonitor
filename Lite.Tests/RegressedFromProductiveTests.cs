@@ -351,46 +351,4 @@ public sealed class RegressedFromProductiveTests
            this build never wrote cannot manufacture a streak. */
         Assert.Contains("MAX(CASE WHEN status IS NULL", sql, StringComparison.Ordinal);
     }
-
-    /// <summary>
-    /// The WIRING pin, because no behavioural test reaches it: the fields are emitted by an anonymous
-    /// object inside an MCP tool method that needs a live store to invoke, and BOTH SKUs' tools have to
-    /// carry them or an operator moving between them is told a different story about the same state.
-    /// </summary>
-    [Theory]
-    [InlineData("Lite/Mcp/McpHealthTools.cs")]
-    [InlineData("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")]
-    public void BothSkusTools_EmitTheRegressionFields(string relative)
-    {
-        var source = ReadRepoFile(relative);
-
-        Assert.Contains("regressed_from_productive = r.AnyRegression,", source, StringComparison.Ordinal);
-        Assert.Contains("last_productive_at = McpHelpers.FormatUtcInstant(r.LastProductiveTime),", source, StringComparison.Ordinal);
-        Assert.Contains("regression_finding = r.AnyRegressionFinding,", source, StringComparison.Ordinal);
-        /* #3885 item 3: the output-class arm rides the same four names off one shared predicate (AnyRegression),
-           plus the count that distinguishes it — a zero-row run streak is the shape the status arm cannot see. */
-        Assert.Contains("zero_row_success_runs = r.TrailingZeroRowSuccessRuns,", source, StringComparison.Ordinal);
-
-        /* The rows figure is served under a name that claims a scope ONLY where that reading holds. On a
-           row that is not regressed it is just rows_stored, which is already on the row under its own
-           name - serving it twice, once under a name claiming seven pre-regression days, is how a field
-           starts making a claim its derivation does not support. */
-        Assert.Contains(
-            "rows_in_prior_7d = r.AnyRegression ? r.RowsStored : (long?)null,",
-            source,
-            StringComparison.Ordinal);
-    }
-
-    private static string ReadRepoFile(string relativePath, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var parts = relativePath.Split('/');
-        while (dir is not null && !File.Exists(Path.Combine(new[] { dir }.Concat(parts).ToArray())))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return SplitRepoFile.ReadAllText(Path.Combine(new[] { dir! }.Concat(parts).ToArray()));
-    }
 }

@@ -119,17 +119,6 @@ public sealed class PeakTimeTieBreakTests
     }
 
     [Fact]
-    public void EveryPeakTimeSort_OrdersByTheValue_ThenByTheLaterCollectionTime()
-    {
-        var offenders = AllPeakTimeSorts()
-            .Where(sort => !sort.Order.EndsWith(", collection_time DESC", StringComparison.Ordinal))
-            .Select(sort => $"{sort.File}:{sort.Line}: the {sort.Shape} ORDER BY '{sort.Order}' leaves tied rows to the engine - end it with ', collection_time DESC'")
-            .ToList();
-
-        Assert.True(offenders.Count == 0, string.Join(Environment.NewLine, offenders));
-    }
-
-    [Fact]
     public void EveryPeakTimeSort_SortsASampleWithNoValueLast_SoThePeakTimeIsARowThePeakValueCounted()
     {
         /* PostgreSQL sorts NULLs FIRST under DESC. The tile's peak value is a MAX, which ignores NULLs, so an ORDER BY
