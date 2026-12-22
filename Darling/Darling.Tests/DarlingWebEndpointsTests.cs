@@ -558,16 +558,17 @@ public sealed class DarlingWebEndpointsTests
 
     /// <summary>
     /// #5644 W22: every whole-number parameter with a catalog default is one the refusal looks at, so <c>?knob=abc</c> is
-    /// never read as that default and answered 200. <c>blocked_ecid</c> is the exception: it is read with OptionalInt,
-    /// which refuses an unreadable value itself. That the /api/read refusal runs before the handler is run by
+    /// never read as that default and answered 200. The exceptions are read with OptionalInt, which refuses an unreadable
+    /// value itself. That the /api/read refusal runs before the handler is run by
     /// ReadCacheWebEndToEndTests.ANonIntegerWindow_OnAHeavyRouteWithNoFreeSlot_Answers400AtOnce.
     /// </summary>
     [Fact]
     public void EveryIntegerParameterTheCatalogDeclares_IsOneTheNonIntegerRefusalChecks()
     {
+        string[] refusedByTheReadItself = ["blocked_ecid", "blocking_ecid", "request_id"];
         var declared = DarlingWebEndpoints.CatalogDescriptors.Values
             .SelectMany(read => read.Params)
-            .Where(p => p.Type == DarlingWebEndpoints.PHours(1).Type && p.Default is not null && p.Name != "blocked_ecid")
+            .Where(p => p.Type == DarlingWebEndpoints.PHours(1).Type && p.Default is not null && !refusedByTheReadItself.Contains(p.Name))
             .Select(p => p.Name)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
