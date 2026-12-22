@@ -16,25 +16,24 @@ using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
-/// <summary>One sample hour of a server's CPU, combined from every <see cref="CpuHourlyRollup"/> row that holds a piece of it (#10530).</summary>
+/// <summary>One sample hour of a server's CPU, combined from every <see cref="CpuHourlyRollup"/> row holding part of it (#10530).</summary>
 /// <param name="ServerId">The server.</param>
 /// <param name="SampleHourUtc">The UTC hour the minutes measure.</param>
-/// <param name="SampleCount">The rows stored for the hour, one per sampled minute unless a minute is stored twice.</param>
+/// <param name="SampleCount">The rows stored for the hour.</param>
 /// <param name="MeanCpu">The mean CPU percent over the hour's rows.</param>
 /// <param name="MaxCpu">The highest CPU percent of the hour.</param>
-/// <param name="P95Cpu">The hour's p95 CPU percent (<c>percentile_disc(0.95)</c>) from the combined histogram: exact for SQL Server, the
-/// whole percent at or below the exact value for PostgreSQL. Null when the histogram is empty or NULL.</param>
-/// <param name="OverCounted">The hour holds more rows than its engine writes (<see cref="CpuHourlyRollup.MaxRowsPerSampleHourFor"/>), so a
-/// sample is stored twice and counted twice in every value above. Flagged, never trimmed.</param>
-/// <param name="CpuCount">The server's CPU count for the hour, from the newest <c>server_properties</c> row collected before the hour ends,
-/// through <see cref="ServerHardwareScope.OwnCpuCount"/> with the engine edition carried across rows that record none. Null before the
-/// server's first stored row, null for an Azure SQL Database without vCores, and always null for PostgreSQL.</param>
-/// <param name="MeanCoresUsed">CPU percent times the hour's CPU count over 100, from the mean. Null when the CPU count is.</param>
-/// <param name="P95CoresUsed">The same from the p95. Null when the CPU count or the p95 is.</param>
-/// <param name="OtherSampleCount">The SQL Server rows of the hour carrying an other-process CPU value. Zero for PostgreSQL, and zero for
-/// Azure SQL Database, whose collector writes a literal 0 that measures nothing.</param>
-/// <param name="MeanOtherCpu">The mean other-process CPU percent over those rows, null when there are none.</param>
-/// <param name="MaxOtherCpu">The highest other-process CPU percent of the hour, null when there is none.</param>
+/// <param name="P95Cpu">The hour's p95 from the combined histogram: exact for SQL Server, the whole percent at or below
+/// exact for PostgreSQL. Null when the histogram is empty or NULL.</param>
+/// <param name="OverCounted">More rows than the engine writes (<see cref="CpuHourlyRollup.MaxRowsPerSampleHourFor"/>), so
+/// a sample is counted twice above. Flagged, never trimmed.</param>
+/// <param name="CpuCount">The server's own CPU count for the hour (<see cref="ServerHardwareScope.OwnCpuCount"/>). Null
+/// before the first stored row, for Azure SQL Database without vCores, and always for PostgreSQL.</param>
+/// <param name="MeanCoresUsed">Mean CPU percent times CPU count over 100. Null when the count is.</param>
+/// <param name="P95CoresUsed">The same from the p95. Null when the count or p95 is.</param>
+/// <param name="OtherSampleCount">SQL Server rows carrying an other-process value. Zero for PostgreSQL and for Azure SQL
+/// Database, whose collector writes a literal 0.</param>
+/// <param name="MeanOtherCpu">The mean other-process percent over those rows, null when none.</param>
+/// <param name="MaxOtherCpu">The highest other-process percent, null when none.</param>
 public sealed record CpuHourlyRollupHour(
     int ServerId,
     DateTime SampleHourUtc,
@@ -51,23 +50,14 @@ public sealed record CpuHourlyRollupHour(
     double? MaxOtherCpu);
 
 /// <summary>
-/// The read side of <see cref="CpuHourlyRollup"/> (#10530): one server's sample hours in <c>[from, to)</c>, each combined from its rollup
-/// rows (one sample hour can sit in several). Counts and sums add, maxima take the max, histograms add slot by slot. A sample hour with
-/// more rows than its engine writes (<see cref="CpuHourlyRollup.MaxRowsPerSampleHourFor"/>) comes back with
-/// <see cref="CpuHourlyRollupHour.OverCounted"/> set. A plain view under the rollup's name answers the same rows.
-/// <para>The engine edition is the newest one a <c>server_properties</c> snapshot names, carried across snapshots whose
-/// <c>engine_edition</c> is NULL. It sets the row bound, whether the other-process CPU is measured, and the CPU count rule. With no
-/// snapshot naming one in the read, the newest older stored row names it (<see cref="SqlServerOlderEngineSql"/>, the engine only, never its
-/// CPU count). With none at all the server is taken as not an Azure SQL Database: the 60-row bound, the other-process CPU measured, the
-/// stored cpu_count.</para>
-/// <para>The hour's CPU count comes from <c>collect.server_properties</c>: one query per server reads the newest snapshot at or before the
-/// window start and every snapshot inside it, and each hour takes the newest one collected before it ends
-/// (<see cref="ServerHardwareScope.OwnCpuCount"/>). A server with no row in the 396 days before the window start, and none inside it,
-/// reads no count.</para>
-/// <para>The window is the <c>sample_hour</c> range plus a lower bound on <c>bucket</c>, the chunk column, so TimescaleDB excludes older
-/// chunks. A row's bucket is at or after its sample hour, so <c>bucket &gt;= date_trunc('hour', from) - 1 hour</c> keeps every row, the hour
-/// of margin covering a collection stamp a little behind its sample stamp. There is no upper bound: a sample can be collected hours after
-/// the minute it measures (the ring buffer holds about 4 hours).</para>
+/// The read side of <see cref="CpuHourlyRollup"/> (#10530): one server's sample hours in <c>[from, to)</c>, combined
+/// across rollup rows (counts add, maxima max, histograms add by slot).
+/// <para>The engine edition is the newest one a <c>server_properties</c> snapshot names, skipping NULLs, else the newest
+/// older one (<see cref="SqlServerOlderEngineSql"/>, the engine only, never its CPU count). With none, the server is
+/// not an Azure SQL Database. Each hour's CPU count is the newest collected before it ends
+/// (<see cref="ServerHardwareScope.OwnCpuCount"/>), looking back 396 days.</para>
+/// <para>The lower bound on <c>bucket</c>, the chunk column, lets TimescaleDB exclude older chunks, with an hour of
+/// margin for stamp skew. No upper bound: a sample can be collected hours after its minute.</para>
 /// </summary>
 public static class CpuHourlyRollupReader
 {

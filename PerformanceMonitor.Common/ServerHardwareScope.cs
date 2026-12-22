@@ -14,35 +14,13 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Whose hardware the collected <c>server_properties</c> hardware columns describe.
-///
-/// <para>On an Azure SQL Database (<c>SERVERPROPERTY('EngineEdition')</c> 5) <c>sys.dm_os_sys_info</c> mixes two kinds
-/// of figure. <c>cpu_count</c> and <c>max_workers_count</c> are the database's own, but <c>cpu_count</c> is the number
-/// of schedulers the database can see, which can exceed its vCores. <c>physical_memory_mb</c>, <c>socket_count</c>,
-/// <c>cores_per_socket</c> and <c>hyperthread_ratio</c> are the HOST's. What the database is GIVEN is its service
-/// objective (<c>DATABASEPROPERTYEX('ServiceObjective')</c>, for example <c>GP_S_Gen5_1</c>) and the
-/// <c>vcore_count</c> the collector parses out of it.</para>
-///
-/// <para>Every surface that SHOWS the four host figures asks this class first, so the rule and the words live in one
-/// place for both apps. The collector keeps storing the values as read.</para>
-///
-/// <para>Every calculation that DIVIDES BY a CPU count asks this class too (<see cref="CpuAttribution"/>, the FinOps
-/// utilization card). CPU percent is measured against the vCores the service objective gives, so those use
-/// <c>vcore_count</c> and are NOT APPLICABLE where the objective names none (a DTU-model objective or an elastic
-/// pool). Neither falls back to <c>cpu_count</c>, because a percentage spread over a count above the vCores reads
-/// low.</para>
-///
-/// <para><b>The host's memory is only what <c>server_properties</c> holds.</b> On an Azure SQL Database
-/// <c>memory_stats.total_physical_memory_mb</c> is filled from <c>committed_target_kb</c>, the database's own memory
-/// limit, and its buffer pool and server-memory counters are the database's too. So what reads <c>memory_stats</c>
-/// (the FinOps utilization card, its verdict sentences, the health score's memory term) is shown and scored on every
-/// edition alike, and only the words change. <c>get_memory_stats</c> keeps its key names and adds a
-/// <c>memory_note</c> on an Azure SQL Database (see <see cref="McpMemoryNote"/>).</para>
-///
-/// <para><b>Two <c>memory_stats</c> facts have no source on an Azure SQL Database.</b> The collector stores 0 for both
-/// page-file columns and the constant "Available" for the memory state. Neither is a reading, so every surface reads
-/// n/a there, and <c>get_memory_stats</c> publishes the state as null with <see cref="MemoryStateNote"/> beside it
-/// (<see cref="MemoryStateOrNull"/>). No analysis fact, alert rule, FinOps figure or health score reads either column.</para>
+/// Whose hardware the collected <c>server_properties</c> hardware columns describe. On an Azure SQL Database
+/// <c>physical_memory_mb</c>, <c>socket_count</c>, <c>cores_per_socket</c> and <c>hyperthread_ratio</c> are the HOST's,
+/// and <c>cpu_count</c> is visible schedulers, which can exceed the vCores. Surfaces that show them ask this class.
+/// <para>Calculations that divide by a CPU count use <c>vcore_count</c> and are not applicable when the service
+/// objective names none. No fallback to <c>cpu_count</c>: that reads low.</para>
+/// <para><c>memory_stats</c> memory there is the database's own limit, so it is scored as on any edition. Its two
+/// page-file columns and memory state have no source (0 and "Available"), so they read n/a.</para>
 /// </summary>
 public static class ServerHardwareScope
 {
@@ -53,11 +31,9 @@ public static class ServerHardwareScope
     public static bool HardwareIsTheHosts(int? engineEdition) => engineEdition == AzureSqlDatabaseEngineEdition;
 
     /// <summary>
-    /// The physical memory the max server memory audit quotes (#7552 item 7), shared by Darling's and Lite's
-    /// <c>audit_config</c>. The Configuration tab prints Server Properties' physical memory beside this audit, and the
-    /// memory facts read the same RAM a moment apart, so the audit quotes the stored server property whenever the store
-    /// holds one. On an Azure SQL Database the property is the host's, so the fact stays. The edition is the properties
-    /// row's own <c>EngineEdition</c>, so a missing <c>SERVER_EDITION</c> fact cannot let a database quote its host's RAM.
+    /// The physical memory the max server memory audit quotes (#7552): the stored server property, except on an Azure SQL
+    /// Database, where it is the host's. The edition is the property row's own, so a missing <c>SERVER_EDITION</c> fact
+    /// cannot quote the host's RAM.
     /// </summary>
     public static double AuditPhysicalMemoryMb(double factMb, int? propertiesEngineEdition, long? propertyMb)
         => !HardwareIsTheHosts(propertiesEngineEdition) && propertyMb is > 0 ? propertyMb.Value : factMb;
@@ -160,11 +136,8 @@ public static class ServerHardwareScope
         engineEdition == AzureSqlDatabaseEngineEdition ? MemoryStateNote : null;
 
     /// <summary>
-    /// The CPU count a calculation that divides CPU percent by it may use. Off an Azure SQL Database it is the stored
-    /// <paramref name="cpuCount"/>. On one the stored count is the schedulers the database can see, which can exceed
-    /// its vCores, and CPU percent is measured against the vCores. So the answer is the
-    /// <paramref name="vcoreCount"/> parsed from the service objective, and <c>null</c> (not applicable) when the
-    /// objective names none (a DTU-model objective, or an elastic pool). Never the scheduler count.
+    /// The CPU count that CPU percent may be divided by: <paramref name="cpuCount"/>, or on an Azure SQL Database
+    /// <paramref name="vcoreCount"/>, null when the service objective names none. Never the scheduler count.
     /// </summary>
     public static int? OwnCpuCount(int? engineEdition, int? cpuCount, int? vcoreCount) =>
         HardwareIsTheHosts(engineEdition)
@@ -231,14 +204,11 @@ public static class ServerHardwareScope
         HardwareIsTheHosts(engineEdition) ? "Available under limit" : "Available Physical";
 
     /// <summary>
-    /// The FinOps utilization verdict sentence for a server whose provisioning is RIGHT_SIZED, when the average CPU is
-    /// at or above <see cref="ProvisioningVerdict.IdleAvgCpuPercent"/> and the buffer pool holds at least
-    /// <see cref="ProvisioningVerdict.WellUtilizedBufferPoolPercent"/> of the memory basis. On an Azure SQL Database the
-    /// share is named against the database's memory limit and "database" replaces "server".
-    /// <para>#6646: RIGHT_SIZED is also the answer for a server whose average is below that bar, so the CPU clause names
-    /// the test that decided: one sample at or above <see cref="ProvisioningVerdict.IdleMaxCpuPercent"/> is real peak
-    /// demand, otherwise the measured grant utilization held it back. "Well-utilized" is said only when the buffer
-    /// pool holds at least <see cref="ProvisioningVerdict.WellUtilizedBufferPoolPercent"/> of the basis.</para>
+    /// The FinOps verdict sentence for RIGHT_SIZED with the buffer pool's share of the memory basis. On an Azure SQL
+    /// Database the share is of the database's memory limit.
+    /// <para>#6646: an average below <see cref="ProvisioningVerdict.IdleAvgCpuPercent"/> is also RIGHT_SIZED, so the CPU
+    /// clause names the test that decided (peak sample or grant utilization). "Well-utilized" is said only at
+    /// <see cref="ProvisioningVerdict.WellUtilizedBufferPoolPercent"/> or more.</para>
     /// </summary>
     public static string RightSizedExplanation(decimal avgCpuPct, decimal p95CpuPct, int maxCpuPct, decimal grantUtilizationPct, double bufferPoolPct, bool azureSqlDatabase)
     {

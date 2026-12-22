@@ -24,17 +24,11 @@ public enum RetentionTier
 }
 
 /// <summary>
-/// Picks the retention tier that can answer a window, by the age of the window's oldest point.
-///
-/// <para>Lives in Storage because the service's composer (<c>ComposeSourceRouter</c>) and the viewer's built-in tabs both need
-/// it and neither references the other (#1661).</para>
-///
-/// <para>Age is measured from a caller-supplied <c>nowUtc</c>, not the window's end, because retention drops chunks by wall-clock
-/// now. Thresholds sit inside the retention horizon so a route never lands on an about-to-drop chunk.</para>
-///
-/// <para>A rollup carries no <c>query_text</c> or <c>query_plan</c> (the text lives in <c>query_text_dim</c> and
-/// <c>query_plan_dim</c> since #1767, pinned to the fact tables' horizon). A reader that projects either is limited to the raw
-/// horizon: see <see cref="RawTextHorizon"/>.</para>
+/// Picks the retention tier that can answer a window, by the age of its oldest point against a caller-supplied
+/// <c>nowUtc</c>, since retention drops chunks by wall clock. In Storage because the service and the viewer both need
+/// it (#1661).
+/// <para>A rollup has no <c>query_text</c> or <c>query_plan</c> (#1767), so a reader projecting either is limited to
+/// <see cref="RawTextHorizon"/>.</para>
 /// </summary>
 public static class RetentionTierRouter
 {
@@ -108,32 +102,13 @@ public static class RetentionTierRouter
     }
 
     /// <summary>
-    /// The coverage-gated form (#1759): the availability decision degraded again to what each tier has materialized.
-    /// A rollup created <c>WITH NO DATA</c> over existing history serves only its materialized span, because the watermark is a hard
-    /// partition (materialized below, raw at-or-above), so age alone routed windows onto rollups that returned empty.
-    ///
-    /// <para>A tier is abandoned only when a LOWER tier is measured to reach further back (<see cref="TierCoverage.ReachesFurtherBack"/>).
-    /// Unknown coverage never moves a window: a failed probe, a plain store and a partly built one all produce nulls.</para>
-    ///
-    /// <para>Daily degrades to hourly before either degrades to raw, so a daily still empty while its hourly has materialized
-    /// does not push a 30-day window onto 4-day raw.</para>
-    ///
-    /// <para>The floor is a depth measure, not a completeness guarantee. Do not infer "the coverage gate passed, so the result is
-    /// complete". Two shapes slip through:</para>
-    ///
-    /// <para>A mid-window HOLE is invisible, because coverage is one number (the oldest materialized bucket). A service down longer
-    /// than the refresh policy's <c>start_offset</c> (<see cref="TimescaleSupport.HourlyRefreshStartOffset"/>) resumes at now minus
-    /// that offset and never backfills the skipped interval. What goes missing is the raw between the last pre-outage refresh's
-    /// window end (<c>end_offset</c> behind the clock) and the moment collection stopped, about two hours at the hourly cadence
-    /// (#3653 A6). <see cref="TimescaleSupport.RepairMaterializationHolesAsync"/> repairs it at the next service start, capped at one
-    /// policy window per aggregate (#3731). The daily summary's <c>unique_queries</c> prints NULL with the day in <c>days_missing[]</c>
-    /// instead of 0 (<see cref="DailySummarySql"/>).</para>
-    ///
-    /// <para>A window STRADDLING the floor is served partially with no signal from here. The daily summary's not-carried probe
-    /// lists the straddled days (#3653 A6). The other routed readers still carry this gap.</para>
-    ///
-    /// <para>Both gaps are accepted because age-only routing served the entire window as empty. Closing them needs a coverage probe
-    /// that detects gaps and a partial-coverage notice, tracked separately.</para>
+    /// The coverage-gated form (#1759): a tier is abandoned only when a lower tier is measured to reach further back
+    /// (<see cref="TierCoverage.ReachesFurtherBack"/>), because a <c>WITH NO DATA</c> rollup serves only its materialized
+    /// span. Unknown coverage never moves a window. Daily degrades to hourly before either degrades to raw.
+    /// <para>Coverage is depth, not completeness. A mid-window hole is invisible: after an outage longer than
+    /// <see cref="TimescaleSupport.HourlyRefreshStartOffset"/> the skipped interval is missing until
+    /// <see cref="TimescaleSupport.RepairMaterializationHolesAsync"/> runs at the next start (#3731, #3653 A6). A window
+    /// straddling the floor is served partially with no signal from here. See <see cref="DailySummarySql"/>.</para>
     /// </summary>
     public static RetentionTier Resolve(
         DateTime nowUtc,

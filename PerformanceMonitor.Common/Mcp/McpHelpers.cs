@@ -904,14 +904,12 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// The one wire shape a tool failure takes, on both SKUs: the <see cref="Status"/> envelope with <c>status</c> = <c>error</c>,
-    /// the sentence <c>Error during {operation}: {ex.Message}</c> as <c>message</c>, and the operation under
-    /// <c>hints.operation</c> (#3653 Q11). The four miss words are answers about the data and are never produced here. Data
-    /// results never carry a top-level <c>message</c>, which the web dashboard's <c>classifyResponse</c> relies on. A refusal goes
-    /// through <see cref="Refusal"/> with status <c>invalid</c> (#3739).
+    /// The wire shape of a tool failure on both SKUs: a <c>status</c> = <c>error</c> envelope with the operation under
+    /// <c>hints.operation</c> (#3653). Data results never carry a top-level <c>message</c>: the web's
+    /// <c>classifyResponse</c> relies on it. A refusal uses <see cref="Refusal"/> (#3739).
     /// </summary>
-    /// <param name="operation">The tool name; echoed in the sentence and as <c>hints.operation</c>.</param>
-    /// <param name="ex">The caught exception; only its <see cref="Exception.Message"/> reaches the wire.</param>
+    /// <param name="operation">The tool name, echoed in the sentence and in <c>hints.operation</c>.</param>
+    /// <param name="ex">Only its <see cref="Exception.Message"/> reaches the wire.</param>
     public static string FormatError(string operation, Exception ex)
     {
         return Status("error", ErrorSentence(operation, ex), new { operation });
@@ -941,13 +939,11 @@ internal static class McpHelpers
         ex is TimeoutException || (ex is System.Data.Common.DbException && ex.InnerException is TimeoutException);
 
     /// <summary>
-    /// The one wire shape a tool refusal takes, on both SKUs: <see cref="FormatError"/>'s twin for a request that cannot be served
-    /// as given. The envelope has <c>status</c> = <c>invalid</c>, the validator's sentence as <c>message</c>, and the refused
-    /// parameter under <c>hints.parameter</c>. The word is <c>invalid</c> (#3739), which the web surfaces map to HTTP 400,
-    /// where <c>error</c> maps to 500.
+    /// The wire shape of a tool refusal on both SKUs: <c>status</c> = <c>invalid</c> (#3739), which the web maps to HTTP
+    /// 400 (<c>error</c> maps to 500), with the refused parameter under <c>hints.parameter</c>.
     /// </summary>
-    /// <param name="parameter">The parameter that was refused, by its wire name; echoed as <c>hints.parameter</c>.</param>
-    /// <param name="sentence">The refusal itself: what was refused and what is accepted. Reaches the wire as <c>message</c>, verbatim.</param>
+    /// <param name="parameter">The refused parameter's wire name, echoed in <c>hints.parameter</c>.</param>
+    /// <param name="sentence">What was refused and what is accepted. Reaches the wire verbatim in <c>message</c>.</param>
     public static string Refusal(string parameter, string sentence)
     {
         return Status("invalid", sentence, new { parameter });
@@ -1029,21 +1025,20 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// Builds the JSON envelope for a non-data outcome so an LLM consumer can branch on the kind of nothing it got back.
-    /// Data-bearing results must not use this. <c>error</c> (<see cref="FormatError"/>, #3739) and <c>invalid</c>
-    /// (<see cref="Refusal"/>) ride this envelope too and are not misses.
+    /// The JSON envelope for a non-data outcome, so a consumer can branch on the kind of nothing. Data results must not
+    /// use it. <c>error</c> (<see cref="FormatError"/>) and <c>invalid</c> (<see cref="Refusal"/>) use it too (#3739).
     /// </summary>
     /// <param name="status">
     /// One word from the miss vocabulary:
     /// <list type="bullet">
-    /// <item><c>empty</c> — a true negative: we looked and there is nothing.</item>
-    /// <item><c>not_collected</c> — the input names something this server does not collect.</item>
-    /// <item><c>unavailable</c> — it existed but is not retrievable now.</item>
-    /// <item><c>precondition</c> — a setup step on the monitored server is unsatisfied, and the message says which (#2546).</item>
+    /// <item><c>empty</c>: a true negative, we looked and there is nothing.</item>
+    /// <item><c>not_collected</c>: the input names something this server does not collect.</item>
+    /// <item><c>unavailable</c>: it existed but is not retrievable now.</item>
+    /// <item><c>precondition</c>: a setup step on the monitored server is unsatisfied, named in the message (#2546).</item>
     /// </list>
     /// </param>
     /// <param name="message">The human-readable explanation.</param>
-    /// <param name="hints">Optional structured payload to help the caller recover. Omitted from the JSON when null.</param>
+    /// <param name="hints">Optional recovery payload, omitted from the JSON when null.</param>
     public static string Status(string status, string message, object? hints = null)
     {
         return hints is null
@@ -1184,11 +1179,9 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// #10250: <paramref name="emptyAnswer"/> as the <c>unavailable</c> answer for a collector that has never run for the server,
-    /// because "nothing found" is not an all-clear when nobody looked. Any other answer comes back unchanged. The caller asks the
-    /// never-ran probe only when <see cref="IsEmptyEnvelope"/> says it matters (twins: <c>McpRuntimePrecondition.NeverRanAsync</c>
-    /// on Lite, <c>DarlingRuntimePrecondition.NeverRanAsync</c> on Darling). <paramref name="message"/> overrides the generic
-    /// sentence (get_pvs_stats, #7699).
+    /// #10250: turns an <c>empty</c> answer into <c>unavailable</c> for a collector that never ran for the server: nothing
+    /// found is no all-clear when nobody looked. Other answers pass through. Callers probe (<c>NeverRanAsync</c>) only
+    /// when <see cref="IsEmptyEnvelope"/> is true. <paramref name="message"/> overrides the sentence (#7699).
     /// </summary>
     public static string NeverRanUnavailable(string emptyAnswer, string serverName, string collectorName, string? message = null)
     {
