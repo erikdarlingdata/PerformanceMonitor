@@ -45,6 +45,9 @@ internal sealed class RdsRotationFakeRds : AmazonRDSClient
     public List<DownloadDBLogFilePortionRequest> Downloads { get; } = new();
     public string Body { get; set; } = string.Empty;
 
+    /// <summary>When set, a download answers with no Marker.</summary>
+    public bool OmitMarker { get; set; }
+
     public override Task<DescribeDBLogFilesResponse> DescribeDBLogFilesAsync(
         DescribeDBLogFilesRequest request, CancellationToken cancellationToken = default)
         => Task.FromResult(new DescribeDBLogFilesResponse
@@ -61,7 +64,7 @@ internal sealed class RdsRotationFakeRds : AmazonRDSClient
         return Task.FromResult(new DownloadDBLogFilePortionResponse
         {
             LogFileData = Body,
-            Marker = "M" + (++_markers),
+            Marker = OmitMarker ? null : "M" + (++_markers),
             AdditionalDataPending = Pending.Contains(request.LogFileName),
         });
     }

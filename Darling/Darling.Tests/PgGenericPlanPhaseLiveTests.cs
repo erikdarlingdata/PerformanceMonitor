@@ -237,6 +237,44 @@ public sealed class PgGenericPlanPhaseLiveTests
         }
     }
 
+    [Fact]
+    public async Task AConnectionThatBreaksWhilePlanning_RemembersOnlyTheStatementBeingPlanned()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        PgGenericPlanPhase.ForgetFailures(ServerId);
+        try
+        {
+            /* The planner folds an IMMUTABLE call, so planning the first statement ends its own backend. */
+            const string Define = "CREATE OR REPLACE FUNCTION public.pm_drop_12634() RETURNS oid LANGUAGE plpgsql IMMUTABLE AS $f$ BEGIN ";
+            await ExecAsync(store, Define + "PERFORM pg_catalog.pg_terminate_backend(pg_catalog.pg_backend_pid()); PERFORM pg_catalog.pg_sleep(5); RETURN 1; END $f$", ct);
+
+            var now = LiveClock.NowNotAfterReal();
+            await SeedStatementAsync(store, scratch.DatabaseName, now, 1, 6001, 9000, "select relname from pg_catalog.pg_class where oid = public.pm_drop_12634()");
+            await SeedStatementAsync(store, scratch.DatabaseName, now, 2, 6002, 8000, "select relname from pg_catalog.pg_class where oid = $1");
+            await SeedStatementAsync(store, scratch.DatabaseName, now, 3, 6003, 7000, "select nspname from pg_catalog.pg_namespace where oid = $1");
+
+            var first = await RunPhaseAsync(store, scratch.ConnectionString, 17, now, ct);
+            Assert.NotNull(first);
+            Assert.True(first!.Value.Planned == 0 && first.Value.Failed == 3, first.Value.Note());
+
+            await ExecAsync(store, Define + "RETURN 1; END $f$", ct);
+            var second = await RunPhaseAsync(store, scratch.ConnectionString, 17, now.AddMinutes(56), ct);
+            Assert.NotNull(second);
+            Assert.True(second!.Value.Planned == 2 && second.Value.FailedEarlier == 1, second.Value.Note());
+        }
+        finally
+        {
+            PgGenericPlanPhase.ForgetFailures(ServerId);
+        }
+    }
+
     /// <summary>
     /// #12378: a pass of several rounds on one database signs in once. Ten of the costliest statements fail planning, so the first round gates twenty
     /// (the ten that fail and the top ten of the fifteen good ones) and stores ten plans, and a second round gates and plans the five left. The sign-in

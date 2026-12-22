@@ -235,6 +235,9 @@ public partial class WebhookAlertService
         if (error is null)
         {
             _cooldown.ClearMetric(serverId, firingMetric, null);
+            /* #12629: a fingerprinted alert is stamped under its incident's own key, which the metric-level clear leaves in
+               place, so the same object coming back inside the window would page nobody. */
+            _cooldown.ClearIncident(serverId, firingMetric, dedupKey);
         }
 
         return error;
@@ -451,6 +454,14 @@ public partial class WebhookAlertService
 
         var customDetails = BuildPagerDutyCustomDetails(
             isTest, branding, context, triageUrl, AlertDetailText.ProseForDelivery(detailText, context));
+        var detailKeys = new List<List<string>>();
+        if (!isTest && context?.Details is { } items)
+        {
+            foreach (var detail in items)
+            {
+                detailKeys.Add(AddPagerDutyDetail(customDetails, detail));
+            }
+        }
 
         /* Derive dedup_key from the incident fingerprint when not explicitly provided, falling back to a
            stable metric+server key. This ensures PagerDuty correlates repeated alerts for the same incident.
@@ -485,7 +496,10 @@ public partial class WebhookAlertService
             payload["links"] = new object[] { new { href = triageUrl, text = TriageLink.LinkLabel(triageUrl) } };
         }
 
-        return JsonSerializer.Serialize(payload, s_jsonOptions);
+        var json = JsonSerializer.Serialize(payload, s_jsonOptions);
+        return DropPagerDutyDetails(customDetails, detailKeys, Encoding.UTF8.GetByteCount(json))
+            ? JsonSerializer.Serialize(payload, s_jsonOptions)
+            : json;
     }
 
     /// <summary>
@@ -551,33 +565,91 @@ public partial class WebhookAlertService
         if (context?.Details is null || context.Details.Count == 0)
         {
             details["Sent by"] = branding.EditionName;
-            return details;
-        }
-
-        foreach (var detail in context.Details)
-        {
-            if (detail.IsCodeBlock)
-            {
-                /* Remediation T-SQL: point at the email / in-app dialog, never inline it. */
-                details[detail.Heading] = TsqlWebhookHint;
-                continue;
-            }
-
-            if (!string.IsNullOrEmpty(detail.Body))
-            {
-                /* Advice prose: flatten paragraphs into a single string (PD custom_details values are strings). */
-                details[detail.Heading] = detail.Body.Replace("\n\n", " | ", StringComparison.Ordinal)
-                                                      .Replace("\n", " ", StringComparison.Ordinal);
-                continue;
-            }
-
-            foreach (var (label, value) in detail.Fields)
-            {
-                details[$"{detail.Heading} — {label}"] = value;
-            }
         }
 
         return details;
+    }
+
+    /// <summary>
+    /// Adds one detail item's entries to custom_details and returns the keys it added. A key is the heading, or
+    /// "heading — label" for each field. When any of them is taken (every single-occurrence blocking chain has the heading
+    /// "Blocking chain"), the heading is numbered, "Blocking chain 2", so no detail overwrites another (#12629).
+    /// </summary>
+    private static List<string> AddPagerDutyDetail(Dictionary<string, object> details, AlertDetailItem detail)
+    {
+        var entries = new List<(string? Label, string Value)>();
+        if (detail.IsCodeBlock)
+        {
+            /* Remediation T-SQL: point at the email / in-app dialog, never inline it. */
+            entries.Add((null, TsqlWebhookHint));
+        }
+        else if (!string.IsNullOrEmpty(detail.Body))
+        {
+            /* Advice prose: flatten paragraphs into a single string (PD custom_details values are strings). */
+            entries.Add((null, detail.Body.Replace("\n\n", " | ", StringComparison.Ordinal)
+                                          .Replace("\n", " ", StringComparison.Ordinal)));
+        }
+        else
+        {
+            foreach (var (label, value) in detail.Fields)
+            {
+                entries.Add((label, value));
+            }
+        }
+
+        static string Key(string heading, string? label) => label is null ? heading : $"{heading} — {label}";
+
+        var heading = detail.Heading;
+        for (var number = 2; entries.Any(e => details.ContainsKey(Key(heading, e.Label))); number++)
+        {
+            heading = string.Create(CultureInfo.InvariantCulture, $"{detail.Heading} {number}");
+        }
+
+        var added = new List<string>(entries.Count);
+        foreach (var (label, value) in entries)
+        {
+            var key = Key(heading, label);
+            details[key] = value;
+            added.Add(key);
+        }
+
+        return added;
+    }
+
+    /// <summary>The most bytes one PagerDuty event may take. Events API v2 documents a limit of 512 KB; the margin covers how
+    /// that kilobyte is counted.</summary>
+    internal const int PagerDutyPayloadMaxBytes = 500_000;
+
+    /// <summary>
+    /// Drops whole detail items from the end of <paramref name="details"/> until the event, now
+    /// <paramref name="payloadBytes"/> long, fits <see cref="PagerDutyPayloadMaxBytes"/>, and says how many were left out.
+    /// False when it already fits or there is no detail item to drop.
+    /// </summary>
+    private static bool DropPagerDutyDetails(Dictionary<string, object> details, List<List<string>> detailKeys, int payloadBytes)
+    {
+        if (payloadBytes <= PagerDutyPayloadMaxBytes || detailKeys.Count == 0)
+        {
+            return false;
+        }
+
+        /* Room for the "left out" entry added below. */
+        const int NoticeBytes = 200;
+        var bytes = payloadBytes + NoticeBytes;
+        var dropped = 0;
+        for (var i = detailKeys.Count - 1; i >= 0 && bytes > PagerDutyPayloadMaxBytes; i--, dropped++)
+        {
+            foreach (var key in detailKeys[i])
+            {
+                /* The member's own bytes: its key, a colon, its value and a comma. */
+                bytes -= JsonSerializer.SerializeToUtf8Bytes(key, s_jsonOptions).Length
+                    + JsonSerializer.SerializeToUtf8Bytes(details[key], s_jsonOptions).Length + 2;
+                details.Remove(key);
+            }
+        }
+
+        details["Left out"] = string.Create(CultureInfo.InvariantCulture,
+            $"{dropped} more detail{(dropped == 1 ? " is" : "s are")} left out to fit PagerDuty's size limit.");
+        return true;
     }
 
     /// <summary>

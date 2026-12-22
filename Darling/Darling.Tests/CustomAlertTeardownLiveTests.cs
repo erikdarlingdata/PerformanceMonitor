@@ -101,6 +101,30 @@ public sealed class CustomAlertTeardownLiveTests
     }
 
     [Fact]
+    public async Task Delete_WhenTheFiringServersCannotBeRead_StillDeletesTheRule()
+    {
+        var baseConnectionString = RequireLivePostgres();
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var rules = new CustomAlertRuleStore(dataSource, StorageCommandDeadlines.McpReadSeconds);
+
+        var created = Assert.IsType<CustomAlertRuleResult.Ok>(
+            await rules.CreateAsync("car_unreadable", null, SampleDefinition, true, "test", ct));
+        var ruleId = created.Rule!.Id;
+
+        /* Only the firing-servers read joins the server registry's name, so it alone fails. */
+        await using (var breakRead = dataSource.CreateCommand("ALTER TABLE config_monitored_servers RENAME COLUMN name TO name_moved"))
+        {
+            await breakRead.ExecuteNonQueryAsync(ct);
+        }
+
+        Assert.IsType<CustomAlertRuleResult.Ok>(
+            await CustomAlertEvaluator.ResolveAndDeleteRuleAsync(dataSource, ruleId, logger: null, ct));
+        Assert.IsNotType<CustomAlertRuleResult.Ok>(await rules.GetAsync(ruleId, ct));
+    }
+
+    [Fact]
     public async Task Delete_FiringRule_WritesRecoveryRow_ThenCascadesStateAway()
     {
         var connectionString = RequireLivePostgres();
