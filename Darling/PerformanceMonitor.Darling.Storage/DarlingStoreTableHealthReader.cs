@@ -22,30 +22,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The health of the monitoring store's OWN tables (#8787), read live from the catalogs. One row per store table, shared by the service
-/// (the <c>get_store_table_health</c> MCP tool and its web read) and by the Darling Viewer, which reads the store directly.
-///
-/// <para>Why: #8570 found a plain table whose file was about ten times its live data after heavy delete churn. Autovacuum kept dead rows
-/// low, so the dead-row count looked healthy, but the pages were never returned. <c>get_store_metrics</c> covers hypertables,
-/// continuous aggregates, payload dimensions and jobs, not plain tables.</para>
-///
-/// <para>The empty-space figure is an ESTIMATE from table statistics, the extension-free estimate the PostgreSQL target table bloat
-/// collector runs (<see cref="PgTableBloatStatsCollector.QueryText"/>, spliced in whole), with the same trust rules
-/// (<see cref="DarlingPgTableBloatReader.UnpublishableConditionSql"/>): missing, stale or unusable statistics give NULL with a reason,
-/// never zero. It is NOT <c>n_live_tup / (n_live_tup + n_dead_tup)</c>, which reads 100 percent right after a vacuum and says nothing
-/// about pages a vacuum could not return. A measured figure needs <c>pgstattuple</c>, which this read never installs or calls.</para>
-///
-/// <para>Roll-ups: a hypertable's chunks and the relations holding a chunk's compressed data roll up to the hypertable
-/// (<see cref="KindHypertable"/>). A continuous aggregate's materialization hypertable rolls up to the aggregate's view name
-/// (<see cref="KindContinuousAggregate"/>), as <c>StoreSelfMetrics</c> names it. A partitioned table's leaf partitions roll up to the top
-/// parent (<see cref="KindPartitioned"/>, <see cref="StoreTableHealthRow.LeafCount"/> the leaf count, found from <c>relkind = 'p'</c> roots
-/// through <c>pg_partition_tree</c>, so a sub-partitioned leaf is walked). Every other relation is its own row (<see cref="KindTable"/>).</para>
-///
-/// <para>Only a relation whose heap is at least <see cref="EstimateMinimumHeapBytes"/> (the collector's floor) gets an estimate, and
-/// relations holding compressed data never do. <see cref="StoreTableHealthRow.EstimateRelations"/> counts the heap relations tried and
-/// <see cref="StoreTableHealthRow.EstimateRelationsUsable"/> how many returned a usable one.
-/// <see cref="StoreTableHealthRow.EstimatedEmptyBytes"/> sums the usable ones and <see cref="StoreTableHealthRow.EstimatedEmptyShare"/>
-/// divides that by the usable relations' own heap size, so a roll-up's share is of the part that could be estimated.</para>
+/// The health of the monitoring store's own tables (#8787), read live from the catalogs for the service and the Viewer.
+/// <para>The empty-space figure is an estimate from table statistics (<see cref="PgTableBloatStatsCollector.QueryText"/>),
+/// NULL with a reason when they are unusable. A low dead-row count does not show pages VACUUM never returned (#8570).</para>
+/// <para>Chunks, compressed data and leaf partitions roll up to their parent, so a share covers the estimable part only.</para>
 /// </summary>
 public static class DarlingStoreTableHealthReader
 {
@@ -67,9 +47,8 @@ public static class DarlingStoreTableHealthReader
     public const long EstimateMinimumHeapBytes = 1048576;
 
     /// <summary>
-    /// A table is a rewrite candidate when its estimated empty share is at least this fraction AND its estimated empty bytes are at least
-    /// <see cref="RewriteCandidateMinEmptyBytes"/>. Half is the line the target table bloat tool grades Critical at
-    /// (<c>DarlingMcpPgTableBloatTools</c>), so the two surfaces agree on "most of this table is empty".
+    /// The empty share a rewrite candidate must reach, with <see cref="RewriteCandidateMinEmptyBytes"/>. It matches the line
+    /// the target bloat tool grades Critical (<c>DarlingMcpPgTableBloatTools</c>).
     /// </summary>
     public const double RewriteCandidateMinShare = 0.5;
 
@@ -94,9 +73,8 @@ public static class DarlingStoreTableHealthReader
     public const string NoEstimateRowReason = "The estimate returned no figure for this index.";
 
     /// <summary>
-    /// The plain sentence for an index estimate's stored reason. The index bloat collector writes reasons for people who read PostgreSQL
-    /// catalogs ("reltuples = -1", "pg_stats", "name-typed") and the collected data keeps that text, so this read maps each known reason to
-    /// a sentence the store health page, the Viewer tab and the MCP tool can show as it is. An unrecognized reason passes through unchanged.
+    /// The plain sentence for an index estimate's stored reason, which the collector words in catalog terms. An unknown reason
+    /// passes through.
     /// </summary>
     public static string? PlainEstimateReason(string? stored)
     {
@@ -139,93 +117,69 @@ public static class DarlingStoreTableHealthReader
     public const string ReasonNoChunks = "no_chunks";
 
     /// <summary>
-    /// One store table (or roll-up). <c>EstimatedEmpty*</c> are ESTIMATES from table statistics and are NULL, never zero, when no relation
-    /// of the object had a usable estimate. <see cref="EstimateUnavailableReason"/> then says why (a <c>Reason*</c> constant). Sizes are
-    /// measured: <c>TotalBytes = HeapBytes + IndexBytes + ToastBytes</c> over every relation of the object, compressed data included.
+    /// One store table or roll-up. <c>EstimatedEmpty*</c> are estimates, NULL and never zero when no relation had a usable
+    /// one. Sizes are measured: <c>TotalBytes = HeapBytes + IndexBytes + ToastBytes</c>.
     /// </summary>
-    /// <param name="SchemaName">The object's schema (<c>collect</c> or <c>config</c> on a product store).</param>
-    /// <param name="TableName">The table, hypertable, or the aggregate's view name.</param>
-    /// <param name="Kind"><see cref="KindTable"/>, <see cref="KindPartitioned"/>, <see cref="KindHypertable"/> or <see cref="KindContinuousAggregate"/>.</param>
-    /// <param name="TotalBytes">Heap, indexes and TOAST, measured from the files.</param>
+    /// <param name="SchemaName">The object's schema.</param>
+    /// <param name="TableName">The table, hypertable, or aggregate view name.</param>
+    /// <param name="Kind">One of the <c>Kind*</c> constants.</param>
+    /// <param name="TotalBytes">Heap, indexes and TOAST.</param>
     /// <param name="HeapBytes">The heap files only.</param>
-    /// <param name="IndexBytes">Every index of every relation of the object.</param>
+    /// <param name="IndexBytes">Every index of every relation.</param>
     /// <param name="ToastBytes">The TOAST tables and their indexes.</param>
-    /// <param name="EstimatedRows">The planner's row estimate (<c>reltuples</c>) summed over the object's UNCOMPRESSED heap relations that
-    /// have one, so a compressed hypertable reads low. NULL when none has been analyzed or vacuumed.</param>
-    /// <param name="ChunkCount">Chunks of a hypertable or aggregate, 0 for every other kind.</param>
-    /// <param name="LeafCount">Leaf partitions of a partitioned table, 0 for every other kind.</param>
-    /// <param name="EstimatedEmptyBytes">Estimated bytes of pages that hold no live row, summed over the relations with a usable estimate. NULL when none has one.</param>
-    /// <param name="EstimatedEmptyShare">Estimated empty bytes over the same relations' catalog heap bytes, 0 to 1. NULL when <see cref="EstimatedEmptyBytes"/> is.</param>
-    /// <param name="EstimateRelations">How many heap relations the estimate was tried on.</param>
-    /// <param name="EstimateRelationsUsable">How many of them returned a usable estimate.</param>
-    /// <param name="EstimateUnavailableReason">NULL when the object has an estimate. Otherwise the most actionable reason among its relations (a <c>Reason*</c> constant).</param>
-    /// <param name="DeadRows">Dead tuples the statistics collector counts, summed.</param>
-    /// <param name="RowsChangedSinceAnalyze">Rows inserted, updated or deleted since the last analyze, summed.</param>
-    /// <param name="LastVacuum">Latest manual vacuum of any relation of the object (UTC), or NULL.</param>
-    /// <param name="LastAutovacuum">Latest autovacuum (UTC), or NULL.</param>
-    /// <param name="LastAnalyze">Latest manual analyze (UTC), or NULL.</param>
-    /// <param name="LastAutoanalyze">Latest autoanalyze (UTC), or NULL.</param>
-    /// <param name="AutovacuumDisabled">True when any relation of the object sets <c>autovacuum_enabled</c> off.</param>
-    /// <param name="GrowthBytes7d">Latest minus earliest <c>total_bytes</c> in <c>collect.store_metrics</c> over the last 7 days, over rows of one sizing form
-    /// (estimate or exact). NULL when the object is not recorded there or has fewer than two rows in the window.</param>
-    /// <param name="RewriteCandidate">True when <see cref="PastRewriteFloors"/> AND <see cref="TailOccupied"/> is true: the estimated empty space is
-    /// large AND plain VACUUM cannot give it back (see <see cref="DarlingVacuumTruncateRule"/>). False when VACUUM can give it back, and when the tail was
-    /// not read or could not be judged.</param>
-    /// <param name="RelPages">Visibility map: <c>pg_class.relpages</c> summed over the object's heap relations, as of the last vacuum or analyze.</param>
-    /// <param name="RelAllVisible">Visibility map: <c>pg_class.relallvisible</c>, summed likewise. Pages marked all-visible.</param>
-    /// <param name="RelAllFrozen">Visibility map: <c>pg_class.relallfrozen</c> (PostgreSQL 18 and later), summed likewise. NULL on an older major.</param>
-    /// <param name="PctAllVisible">Visibility map coverage, 0 to 100: <c>100 * RelAllVisible / RelPages</c>. NULL when there are no pages. Low coverage makes
-    /// index-only scans visit the heap.</param>
-    /// <param name="VacuumTriggerRows">Distance to the next autovacuum: <c>threshold + scale_factor * reltuples</c> per heap relation, from the relation's own
-    /// <c>autovacuum_vacuum_*</c> options when set and the server settings otherwise, capped by <c>autovacuum_vacuum_max_threshold</c> where the server has it
-    /// (PostgreSQL 18), summed. For a plain table it compares directly with <see cref="DeadRows"/>. For a roll-up it is the sum of its relations' triggers and
-    /// <see cref="RelationsPastVacuumTrigger"/> says how many are individually past theirs.</param>
-    /// <param name="RelationsPastVacuumTrigger">Heap relations whose dead rows exceed their own vacuum trigger, so autovacuum is due on them. Zero means every
-    /// relation is below its trigger, however many dead rows there are.</param>
-    /// <param name="InsertTriggerRows">The insert-driven autovacuum trigger the same way (<c>autovacuum_vacuum_insert_threshold</c> and <c>_scale_factor</c>, with
-    /// the unfrozen-page share PostgreSQL 18 applies), summed. NULL when insert-driven vacuums are off (threshold -1).</param>
-    /// <param name="InsertsSinceVacuum"><c>n_ins_since_vacuum</c>, summed: compare with <see cref="InsertTriggerRows"/>.</param>
-    /// <param name="RelationsPastInsertTrigger">Heap relations whose inserts since vacuum exceed their own insert trigger.</param>
-    /// <param name="LiveRows"><c>n_live_tup</c>, summed over the heap relations (the statistics counter, not the planner estimate).</param>
-    /// <param name="TuplesInserted"><c>n_tup_ins</c> since the statistics were reset, summed over the heap relations.</param>
+    /// <param name="EstimatedRows"><c>reltuples</c> over uncompressed heaps, so a compressed hypertable reads low.</param>
+    /// <param name="ChunkCount">Chunks of a hypertable or aggregate, else 0.</param>
+    /// <param name="LeafCount">Leaf partitions of a partitioned table, else 0.</param>
+    /// <param name="EstimatedEmptyBytes">Estimated bytes of pages with no live row.</param>
+    /// <param name="EstimatedEmptyShare">Those bytes over the same relations' heap bytes, 0 to 1.</param>
+    /// <param name="EstimateRelations">Heap relations the estimate was tried on.</param>
+    /// <param name="EstimateRelationsUsable">How many returned a usable one.</param>
+    /// <param name="EstimateUnavailableReason">NULL when estimated, else the most actionable <c>Reason*</c> constant.</param>
+    /// <param name="DeadRows">Dead tuples, summed.</param>
+    /// <param name="RowsChangedSinceAnalyze">Rows modified since the last analyze.</param>
+    /// <param name="LastVacuum">Latest manual vacuum (UTC).</param>
+    /// <param name="LastAutovacuum">Latest autovacuum (UTC).</param>
+    /// <param name="LastAnalyze">Latest manual analyze (UTC).</param>
+    /// <param name="LastAutoanalyze">Latest autoanalyze (UTC).</param>
+    /// <param name="AutovacuumDisabled">Any relation sets <c>autovacuum_enabled</c> off.</param>
+    /// <param name="GrowthBytes7d">7-day <c>total_bytes</c> change in <c>collect.store_metrics</c>, over one sizing form.</param>
+    /// <param name="RewriteCandidate">Past the floors and <see cref="TailOccupied"/> true, so plain VACUUM cannot give the
+    /// space back (see <see cref="DarlingVacuumTruncateRule"/>).</param>
+    /// <param name="RelPages"><c>relpages</c> summed, as of the last vacuum or analyze.</param>
+    /// <param name="RelAllVisible"><c>relallvisible</c> summed.</param>
+    /// <param name="RelAllFrozen"><c>relallfrozen</c> summed, NULL before PostgreSQL 18.</param>
+    /// <param name="PctAllVisible">All-visible share, 0 to 100. Low coverage makes index-only scans visit the heap.</param>
+    /// <param name="VacuumTriggerRows">Each heap's autovacuum trigger summed, so a roll-up's is not comparable to
+    /// <see cref="DeadRows"/>. See <see cref="RelationsPastVacuumTrigger"/>.</param>
+    /// <param name="RelationsPastVacuumTrigger">Heaps whose dead rows exceed their own vacuum trigger.</param>
+    /// <param name="InsertTriggerRows">The insert-driven trigger summed, NULL when off (threshold -1).</param>
+    /// <param name="InsertsSinceVacuum"><c>n_ins_since_vacuum</c> summed.</param>
+    /// <param name="RelationsPastInsertTrigger">Heaps past their own insert trigger.</param>
+    /// <param name="LiveRows"><c>n_live_tup</c> summed.</param>
+    /// <param name="TuplesInserted"><c>n_tup_ins</c> since the reset.</param>
     /// <param name="TuplesUpdated"><c>n_tup_upd</c> since the reset.</param>
     /// <param name="TuplesHotUpdated"><c>n_tup_hot_upd</c> since the reset.</param>
-    /// <param name="TuplesNewPageUpdated"><c>n_tup_newpage_upd</c> since the reset: updates that put the new row version on a different page. NULL before PostgreSQL 16.</param>
+    /// <param name="TuplesNewPageUpdated"><c>n_tup_newpage_upd</c>, NULL before PostgreSQL 16.</param>
     /// <param name="TuplesDeleted"><c>n_tup_del</c> since the reset.</param>
-    /// <param name="AutovacuumCount"><c>autovacuum_count</c> since the reset, summed.</param>
-    /// <param name="AutoanalyzeCount"><c>autoanalyze_count</c> since the reset, summed.</param>
-    /// <param name="StatsSince">When the counters above began (UTC): <c>pg_stat_database.stats_reset</c> for the store database, or the postmaster start when
-    /// the statistics were never reset (see <see cref="StatsSinceSource"/>). Only a real reset dates the counters, so no rate is worked out from the
-    /// postmaster start (see <see cref="RatesKnown"/>).</param>
-    /// <param name="StatsSinceSource"><see cref="StatsSourceReset"/> or <see cref="StatsSourcePostmasterStart"/>. The postmaster start is NOT when the
-    /// counters began (statistics survive a clean restart), so with that source the per-day rates are NULL (#8823).</param>
-    /// <param name="StatsHours">Hours between <see cref="StatsSince"/> and the read. Rates over a short window are noisy. Not the age of the counters when
-    /// the source is the postmaster start.</param>
-    /// <param name="PastRewriteFloors">True when <see cref="EstimatedEmptyShare"/> is at least <see cref="RewriteCandidateMinShare"/> and
-    /// <see cref="EstimatedEmptyBytes"/> at least <see cref="RewriteCandidateMinEmptyBytes"/>.</param>
-    /// <param name="TailRelationsEligible">For an object past the floors: how many of its heap relations are estimated at half empty or more, the pool the
-    /// tail check picks from. Otherwise 0.</param>
-    /// <param name="TailRelationsChecked">How many of those could be judged: the emptiest first, at most <see cref="TailProbeMaxRelations"/>, leaving out a
-    /// relation whose window was over <see cref="TailProbeMaxWindowPages"/> pages or whose read failed. 0 when the object is not past the floors.</param>
-    /// <param name="TailRelationsOccupied">How many of the checked relations VACUUM cannot give the space back for: a live row sits in the window at the end
-    /// of the file, or the table's <c>vacuum_truncate</c> option is off.</param>
-    /// <param name="TailOccupied">True when a checked relation's space VACUUM cannot give back, so only a rewrite returns it. False when every eligible
-    /// relation was checked and VACUUM can give each one back. NULL when the object is not past the floors, or when no relation was found occupied and some
-    /// could not be judged (a window over the cap, a failed read, or more eligible relations than are checked): the tail is then unknown, never "VACUUM can
-    /// shrink it".</param>
-    /// <param name="AutovacuumCancels">Autovacuums of the object's relations cancelled in the <see cref="CancelWindow"/> before the read, from the store log
-    /// (<c>collect.store_log_events</c>, class <c>autovacuum_cancel</c>). A cancel on a TOAST table counts for its owner, and a cancel on a chunk or partition
-    /// for its hypertable or partitioned table. A cancel whose relation is gone (a dropped chunk) counts for no table.</param>
-    /// <param name="LastAutovacuumCancel">When the latest of those cancels was captured (UTC). NULL when there were none.</param>
-    /// <param name="RelationsPastTrigger">Heap relations past their vacuum trigger, or past their insert trigger on a plain table, with autovacuum on.
-    /// A relation with autovacuum turned off is left out.</param>
-    /// <param name="Behind">True when a relation counted in <see cref="RelationsPastTrigger"/> has had no vacuum, automatic or manual, complete within
-    /// <see cref="BehindWindow"/> before the read: autovacuum is not keeping up with it.</param>
-    /// <param name="BehindSince">The oldest last completed vacuum among the relations past a trigger (UTC), or when the statistics began
-    /// (<see cref="StatsSince"/>) when one of them has had no vacuum since. NULL when no relation is past a trigger.</param>
-    /// <param name="BehindSinceSource"><see cref="BehindSourceLastVacuum"/> or <see cref="BehindSourceStatsSince"/>, saying which <see cref="BehindSince"/> is. NULL with it.</param>
-    /// <param name="BehindHours">Hours from <see cref="BehindSince"/> to the read: how long the relation past its trigger has gone without a completed
-    /// vacuum. The statistics do not say when it crossed the trigger, so it has been past it for at most that long.</param>
+    /// <param name="AutovacuumCount"><c>autovacuum_count</c> summed.</param>
+    /// <param name="AutoanalyzeCount"><c>autoanalyze_count</c> summed.</param>
+    /// <param name="StatsSince">When the counters began (UTC): <c>stats_reset</c>, else the postmaster start.</param>
+    /// <param name="StatsSinceSource">Statistics survive a clean restart, so a postmaster-start source gives no rates (#8823).</param>
+    /// <param name="StatsHours">Hours from <see cref="StatsSince"/> to the read.</param>
+    /// <param name="PastRewriteFloors">Past <see cref="RewriteCandidateMinShare"/> and <see cref="RewriteCandidateMinEmptyBytes"/>.</param>
+    /// <param name="TailRelationsEligible">Past the floors: heaps half empty or more, else 0.</param>
+    /// <param name="TailRelationsChecked">Eligible heaps the tail check could judge.</param>
+    /// <param name="TailRelationsOccupied">Checked heaps with a live row at the file's end or <c>vacuum_truncate</c> off.</param>
+    /// <param name="TailOccupied">NULL means unknown (not past the floors, or some eligible heap unjudged and none occupied),
+    /// never that VACUUM can shrink it.</param>
+    /// <param name="AutovacuumCancels">Cancels in <see cref="CancelWindow"/> from the store log. TOAST, chunk and partition
+    /// cancels count for their owner.</param>
+    /// <param name="LastAutovacuumCancel">The latest of them (UTC).</param>
+    /// <param name="RelationsPastTrigger">Heaps past a vacuum or insert trigger, autovacuum on.</param>
+    /// <param name="Behind">A heap past its trigger has had no vacuum within <see cref="BehindWindow"/>.</param>
+    /// <param name="BehindSince">Oldest last vacuum among heaps past a trigger (UTC), or <see cref="StatsSince"/>.</param>
+    /// <param name="BehindSinceSource">Which of those <see cref="BehindSince"/> is.</param>
+    /// <param name="BehindHours">Hours since <see cref="BehindSince"/>, an upper bound on the time past the trigger.</param>
     public sealed record StoreTableHealthRow(
         string SchemaName,
         string TableName,
@@ -361,40 +315,34 @@ public static class DarlingStoreTableHealthReader
     public const int RarelyUsedMinStatsDays = 7;
 
     /// <summary>
-    /// One index of the store, rolled up like the table rows: chunk or leaf indexes that are clones of one parent index become one row
-    /// named for the parent index, with <see cref="LeafCount"/> the number rolled up. Sizes are measured.
+    /// One index, with chunk or leaf clones of a parent index rolled into one row. Sizes are measured.
     /// </summary>
     /// <param name="SchemaName">The owning object's schema.</param>
-    /// <param name="TableName">The owning table, hypertable, partitioned table or aggregate view name (as the table row).</param>
-    /// <param name="Kind">The owning object's kind (the table row's <c>Kind</c>).</param>
-    /// <param name="IndexName">The index. For a hypertable the chunk indexes are grouped by their name with the chunk's name prefix removed, which is the
-    /// parent index's name unless PostgreSQL truncated a long name. For a partitioned table the leaf indexes are grouped under the parent index they are attached to.</param>
-    /// <param name="OnCompressedData">True for indexes on the relations that hold a hypertable's compressed data.</param>
+    /// <param name="TableName">The owning object, as on the table row.</param>
+    /// <param name="Kind">The owning object's kind.</param>
+    /// <param name="IndexName">Chunk indexes group by name less the chunk prefix, which differs where PostgreSQL truncated it.</param>
+    /// <param name="OnCompressedData">The index is on a hypertable's compressed data.</param>
     /// <param name="IndexCount">Physical indexes in this row.</param>
-    /// <param name="LeafCount">Of those, how many are on a chunk, a leaf partition or a compressed relation (0 for a plain table).</param>
+    /// <param name="LeafCount">Those on a chunk, leaf or compressed relation.</param>
     /// <param name="Bytes">Index size summed.</param>
-    /// <param name="HeapBytes">The heap size of the tables these indexes are on, summed over the same indexes.</param>
-    /// <param name="IndexScans"><c>idx_scan</c> since <see cref="StatsSince"/>, summed.</param>
-    /// <param name="IndexToHeapRatio"><see cref="Bytes"/> over <see cref="HeapBytes"/>. NULL when the heaps are empty.</param>
-    /// <param name="IsPrimaryKey">Any index in the row backs a primary key.</param>
-    /// <param name="IsUnique">Any index in the row is unique.</param>
-    /// <param name="Valid">Every index in the row is valid.</param>
-    /// <param name="LargerThanHeap">At least one index in the row is larger than its own table's heap and at least <see cref="IndexFlagMinimumBytes"/>.</param>
-    /// <param name="LargerThanHeapCount">How many indexes in the row are.</param>
-    /// <param name="RarelyUsed">Scans below <see cref="RarelyUsedMaxScans"/> in a statistics window at least <see cref="RarelyUsedMinStatsDays"/> days old,
-    /// never for a primary key or unique index.</param>
-    /// <param name="StatsSince">When the scan counters began (UTC), as on the table row.</param>
+    /// <param name="HeapBytes">Heap size under the same indexes.</param>
+    /// <param name="IndexScans"><c>idx_scan</c> since <see cref="StatsSince"/>.</param>
+    /// <param name="IndexToHeapRatio">Index over heap bytes, NULL when the heaps are empty.</param>
+    /// <param name="IsPrimaryKey">Any index backs a primary key.</param>
+    /// <param name="IsUnique">Any index is unique.</param>
+    /// <param name="Valid">Every index is valid.</param>
+    /// <param name="LargerThanHeap">An index is larger than its heap and at least <see cref="IndexFlagMinimumBytes"/>.</param>
+    /// <param name="LargerThanHeapCount">How many are.</param>
+    /// <param name="RarelyUsed">Below <see cref="RarelyUsedMaxScans"/> over at least <see cref="RarelyUsedMinStatsDays"/>
+    /// days, never a primary key or unique index.</param>
+    /// <param name="StatsSince">When the scan counters began (UTC).</param>
     /// <param name="StatsSinceSource">As on the table row.</param>
-    /// <param name="EstimatedReclaimableBytes">The extension-free btree bloat estimate the PostgreSQL target index bloat collector runs
-    /// (<see cref="PgIndexBloatCollector.QueryText"/>, spliced in whole), summed over the indexes in the row it could estimate. NULL when none could be, with
-    /// <see cref="EstimateSkippedReason"/>.</param>
-    /// <param name="EstimatedBloatShare">Estimated reclaimable bytes over the same indexes' size, 0 to 1.</param>
-    /// <param name="EstimateIndexesUsable">How many of the row's indexes the estimate covered.</param>
-    /// <param name="EstimateSkippedReason">NULL when any index in the row has an estimate. Otherwise the estimate's own reason, or the note that fits the
-    /// index: not valid or not ready (<see cref="InvalidIndexReason"/>), another access method than btree (<see cref="NonBtreeIndexReasonFormat"/>), or no
-    /// figure returned (<see cref="NoEstimateRowReason"/>).</param>
-    /// <param name="EstimatedBasisBytes">The size, as the estimate saw it, of the indexes it covered: what <see cref="EstimatedBloatShare"/> is a share of.
-    /// Under <see cref="Bytes"/> when the estimate covered only some of the row's copies. NULL when nothing was estimated.</param>
+    /// <param name="EstimatedReclaimableBytes">Btree bloat estimate (<see cref="PgIndexBloatCollector.QueryText"/>), NULL
+    /// with <see cref="EstimateSkippedReason"/>.</param>
+    /// <param name="EstimatedBloatShare">Reclaimable bytes over the estimated indexes' size, 0 to 1.</param>
+    /// <param name="EstimateIndexesUsable">Indexes the estimate covered.</param>
+    /// <param name="EstimateSkippedReason">NULL when any index was estimated, else why not.</param>
+    /// <param name="EstimatedBasisBytes">Size of the estimated indexes, under <see cref="Bytes"/> when only some were.</param>
     public sealed record StoreIndexHealthRow(
         string SchemaName,
         string TableName,
@@ -422,18 +370,18 @@ public static class DarlingStoreTableHealthReader
         long? EstimatedBasisBytes = null);
 
     /// <summary>
-    /// Leaf index coverage for one index of a declarative partitioned parent (#8549: a missing or invalid leaf index was silent).
+    /// Leaf index coverage for one index of a partitioned parent (#8549).
     /// </summary>
     /// <param name="SchemaName">The parent's schema.</param>
     /// <param name="TableName">The partitioned parent.</param>
     /// <param name="IndexName">The parent's index.</param>
-    /// <param name="ParentIndexValid">False for a parent index created <c>ON ONLY</c> and not yet attached everywhere.</param>
-    /// <param name="LeafCount">Leaf partitions of the parent.</param>
-    /// <param name="LeavesWithIndex">Leaves that have an index attached to this one.</param>
-    /// <param name="LeavesMissingIndex">Leaves that do not (<c>LeafCount - LeavesWithIndex</c>).</param>
-    /// <param name="MissingLeaves">Up to <see cref="CoverageNamesCap"/> of the leaves that lack it, schema-qualified.</param>
+    /// <param name="ParentIndexValid">False for an <c>ON ONLY</c> index not yet attached everywhere.</param>
+    /// <param name="LeafCount">Leaf partitions.</param>
+    /// <param name="LeavesWithIndex">Leaves with an attached index.</param>
+    /// <param name="LeavesMissingIndex">Leaves without one.</param>
+    /// <param name="MissingLeaves">Up to <see cref="CoverageNamesCap"/> of them.</param>
     /// <param name="LeavesInvalidIndex">Leaves whose index is invalid or not ready.</param>
-    /// <param name="InvalidLeaves">Up to <see cref="CoverageNamesCap"/> of them, schema-qualified.</param>
+    /// <param name="InvalidLeaves">Up to <see cref="CoverageNamesCap"/> of them.</param>
     public sealed record StoreIndexCoverageRow(
         string SchemaName,
         string TableName,
@@ -449,13 +397,12 @@ public static class DarlingStoreTableHealthReader
     /// <summary>The most leaf names listed per coverage row.</summary>
     public const int CoverageNamesCap = 10;
 
-    /// <summary>The roll-up the header of every surface reads (<see cref="Summarize"/>).</summary>
+    /// <summary>The roll-up every surface's header reads (<see cref="Summarize"/>).</summary>
     /// <param name="TableCount">Rows read.</param>
-    /// <param name="TotalBytes">Sum of the rows' <c>TotalBytes</c>.</param>
+    /// <param name="TotalBytes">Sum of <c>TotalBytes</c>.</param>
     /// <param name="RewriteCandidates">Rows flagged <see cref="StoreTableHealthRow.RewriteCandidate"/>.</param>
     /// <param name="WithoutEstimate">Rows with no usable estimate.</param>
-    /// <param name="WithoutEstimateByReason">Those rows, counted by <see cref="StoreTableHealthRow.EstimateUnavailableReason"/>,
-    /// most common first.</param>
+    /// <param name="WithoutEstimateByReason">Those rows by reason, most common first.</param>
     /// <param name="Behind">Rows flagged <see cref="StoreTableHealthRow.Behind"/>.</param>
     /// <param name="RepeatedlyCancelled">Rows flagged <see cref="StoreTableHealthRow.RepeatedlyCancelled"/>.</param>
     public sealed record StoreTableHealthSummary(
@@ -1074,10 +1021,7 @@ ORDER BY (SELECT count(*) FROM pleaves AS l WHERE l.root_oid = p.root_oid)
          p.nspname, p.relname, p.index_name";
 
     /// <summary>
-    /// One object's autovacuum progress, from <see cref="BuildVacuumSql"/>: its cancels in the window and its relations past a trigger.
-    /// <see cref="OldestVacuumWhilePast"/> is the oldest last completed vacuum (automatic or manual) among the relations past a trigger,
-    /// <see cref="RelationsPastNeverVacuumed"/> counts those with none since the statistics began, and <see cref="StatsSince"/> is when
-    /// the statistics began (as <see cref="StoreTableHealthRow.StatsSince"/>).
+    /// One object's autovacuum progress, from <see cref="BuildVacuumSql"/>.
     /// </summary>
     public sealed record StoreVacuumObjectRow(
         string SchemaName,
@@ -1095,9 +1039,7 @@ ORDER BY (SELECT count(*) FROM pleaves AS l WHERE l.root_oid = p.root_oid)
     }
 
     /// <summary>
-    /// Whether an object is behind on autovacuum as of a read (<see cref="BehindAsOf"/>). <see cref="Since"/> is the oldest last completed
-    /// vacuum among its relations past a trigger, or when the statistics began when one has had none (<see cref="Source"/> says which).
-    /// <see cref="Hours"/> is the time from <see cref="Since"/> to the read.
+    /// Whether an object is behind on autovacuum (<see cref="BehindAsOf"/>), since when, and by which source.
     /// </summary>
     public readonly record struct StoreVacuumBehind(bool Behind, DateTime? Since, string? Source, double? Hours);
 
@@ -1135,10 +1077,8 @@ ORDER BY (SELECT count(*) FROM pleaves AS l WHERE l.root_oid = p.root_oid)
     }
 
     /// <summary>
-    /// The statement for the autovacuum progress read: per object, the autovacuum cancels the store log holds between <c>@cancel_since</c>
-    /// and <c>@cancel_until</c> (naive UTC, like <c>capture_time</c>) and the relations past a trigger. It reads the catalog,
-    /// <c>pg_stat_all_tables</c> and one day of one class of the store log through its (event_class, capture_time) index, and calls no size
-    /// function. Only objects with a cancel or a relation past a trigger come back.
+    /// The autovacuum progress statement: store-log cancels between <c>@cancel_since</c> and <c>@cancel_until</c> (naive UTC,
+    /// like <c>capture_time</c>) and relations past a trigger. It calls no size function.
     /// </summary>
     public static string BuildVacuumSql(bool timescale, int serverVersion = int.MaxValue)
     {
@@ -1210,9 +1150,8 @@ HAVING sum(r.cancels) > 0 OR bool_or(r.is_past)";
     private const string AutovacuumCancelKeyPattern = "canceling autovacuum task: ";
 
     /// <summary>
-    /// Reads every store object's autovacuum progress as of <paramref name="asOfUtc"/>: cancels in the <see cref="CancelWindow"/> ending
-    /// there, and relations past a trigger. Each statement is bounded by <see cref="StorageCommandDeadlines.McpReadSeconds"/> and throws
-    /// <see cref="StoreTableHealthTimeoutException"/> past it.
+    /// Reads every store object's autovacuum progress as of <paramref name="asOfUtc"/>. Throws
+    /// <see cref="StoreTableHealthTimeoutException"/> past the read deadline.
     /// </summary>
     public static async Task<List<StoreVacuumObjectRow>> GetVacuumAsync(
         NpgsqlDataSource postgres, DateTime asOfUtc, CancellationToken cancellationToken = default)
@@ -1282,19 +1221,14 @@ HAVING sum(r.cancels) > 0 OR bool_or(r.is_past)";
     }
 
     /// <summary>
-    /// The store's autovacuum settings as they apply (the <c>autovacuum_*</c> value, or the plain <c>vacuum_*</c> or
-    /// <c>maintenance_work_mem</c> value it falls back to at -1), the autovacuum workers running at the read (any role can count them in
-    /// <c>pg_stat_activity</c>), and every autovacuum cancel the store log holds in the <see cref="CancelWindow"/>.
+    /// The store's effective autovacuum settings (a -1 falls back to the plain setting), running workers, and every cancel
+    /// in the <see cref="CancelWindow"/>.
     /// </summary>
-    /// <param name="CostLimit">The cost budget all running autovacuum workers share between sleeps.</param>
-    /// <param name="CostDelayMs">How long a worker sleeps when the budget is spent. 0 means no sleep: vacuum is not throttled.</param>
-    /// <param name="WriteBudgetMBps">The most autovacuum can dirty per second across all its workers: <c>CostLimit /
-    /// vacuum_cost_page_dirty</c> pages per <c>CostDelayMs</c>, in MB (2^20 bytes). NULL when <c>CostDelayMs</c> is 0
-    /// (unthrottled) or the page cost is 0.</param>
-    /// <param name="CancelsInWindow">Every autovacuum cancel the store log holds in the window, whatever relation it names.</param>
-    /// <param name="CancelsUnresolved">Those of <paramref name="CancelsInWindow"/> whose relation the catalog does not have: a relation
-    /// since dropped (a chunk a retention policy removed), one in another database, or an entry that names none. They count for no table.
-    /// A cancel on a system catalog resolves but is not a store table, so it is in neither figure.</param>
+    /// <param name="CostLimit">The cost budget all workers share between sleeps.</param>
+    /// <param name="CostDelayMs">Worker sleep when the budget is spent, 0 for unthrottled.</param>
+    /// <param name="WriteBudgetMBps">Most autovacuum can dirty per second in MiB, NULL when unthrottled or the page cost is 0.</param>
+    /// <param name="CancelsInWindow">All cancels in the window.</param>
+    /// <param name="CancelsUnresolved">Those naming no relation in the catalog (dropped, another database or none).</param>
     public sealed record StoreAutovacuumSettings(
         bool AutovacuumOn,
         int MaxWorkers,
@@ -1433,11 +1367,8 @@ WHERE s.name IN ('autovacuum', 'autovacuum_max_workers', 'autovacuum_naptime', '
         => GetAsync(postgres, DateTime.UtcNow, cancellationToken);
 
     /// <summary>
-    /// Reads every store table's health as of <paramref name="asOfUtc"/>, in the order the surfaces show it: objects behind on autovacuum
-    /// first (<see cref="StoreTableHealthRow.Behind"/>), then objects whose autovacuum was cancelled repeatedly in the
-    /// <see cref="CancelWindow"/>, then rewrite candidates, then objects past the floors whose tail could not be judged, then estimated
-    /// empty bytes descending (rows with no estimate last), then total bytes descending. Each statement is bounded by
-    /// <see cref="StorageCommandDeadlines.McpReadSeconds"/> and throws <see cref="StoreTableHealthTimeoutException"/> past it.
+    /// Reads every store table's health as of <paramref name="asOfUtc"/>: behind, repeatedly cancelled, rewrite candidates,
+    /// unjudged tails, then empty and total bytes descending. Throws <see cref="StoreTableHealthTimeoutException"/>.
     /// </summary>
     public static async Task<List<StoreTableHealthRow>> GetAsync(
         NpgsqlDataSource postgres, DateTime asOfUtc, CancellationToken cancellationToken = default)
@@ -1481,9 +1412,8 @@ FROM members AS m
 JOIN pg_catalog.pg_index AS x ON x.indrelid = m.rel_oid";
 
     /// <summary>
-    /// The main-fork size of every relation either read sizes, in one statement (#9364). A row carries the relation's oid, the heap it
-    /// hangs under (0 for a heap) and <c>pg_relation_size(oid)</c>: the per-index read's size for an index and its heap, and the per-table
-    /// read's heap bytes. The per-index read waits only for this part. $1 the relation oids.
+    /// Main-fork size of every relation either read sizes, with the heap an index hangs under (0 for a heap) (#9364). The
+    /// per-index read waits only for this. $1 the relation oids.
     /// </summary>
     private const string MainSizesSql = @"
 SELECT s.rel_oid,
@@ -1494,10 +1424,8 @@ JOIN pg_catalog.pg_class AS c ON c.oid = s.rel_oid::oid
 LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
 
     /// <summary>
-    /// What only the per-table read needs, in one statement (#9364). An index row carries its other forks (free space, visibility and
-    /// init): the main fork plus those is what <c>pg_indexes_size</c> adds up for the heap. A heap row carries its TOAST total. On a store
-    /// with thousands of chunks the per-relation stats are the time the reads take, and the non-main forks are most of them, so the
-    /// per-index read does not wait for this statement. $1 the relation oids.
+    /// The sizes only the per-table read needs (#9364): an index's other forks and a heap's TOAST total. Separate because they
+    /// are slow with many chunks. $1 the relation oids.
     /// </summary>
     private const string ExtraSizesSql = @"
 SELECT s.rel_oid,
@@ -1517,9 +1445,8 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
     private const int SizeReadMinPerConnection = 200;
 
     /// <summary>
-    /// How long one sizing pass serves the next read (#9224). The tables and indexes reads each hold their rows for
-    /// <see cref="DarlingStoreTableHealthCache.Lifetime"/>, so a size taken up to this much earlier is well inside that. It is long enough
-    /// for the second of the two reads, which starts when the first ends.
+    /// How long one sizing pass serves the next read (#9224): long enough for the second of the two reads, and well inside
+    /// <see cref="DarlingStoreTableHealthCache.Lifetime"/>.
     /// </summary>
     internal static readonly TimeSpan SizePassLifetime = TimeSpan.FromSeconds(15);
 
@@ -1619,12 +1546,8 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
     }
 
     /// <summary>
-    /// The one limit on the store connections the size passes of a data source hold (#9364). The main and extras passes each run slices on
-    /// up to <see cref="SizeReadParallelism"/> connections and the tables read starts both together, so without a shared limit a cold read
-    /// holds twice that. The data source's pool is shared (the service's worker pool carries collection too, and the web admin pool is
-    /// small). A waiter holds nothing while it waits: the caller takes its connection after the grant and returns the grant after closing it.
-    /// The main pass goes first: a queued main slice is granted ahead of every queued extras slice, and no extras slice is granted while a
-    /// caller waits on the main pass (the tables read counts as one from the moment it asks), so the indexes read never waits behind extras.
+    /// The one limit on store connections the size passes hold (#9364), since the pool is shared with collection and the web.
+    /// A waiter holds no connection. Main slices are granted ahead of extras, so the indexes read never waits behind extras.
     /// </summary>
     internal sealed class SizeGate(int limit)
     {
@@ -1779,10 +1702,8 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
     internal static void OnSizePassGrantOn(NpgsqlDataSource postgres, Func<SizePassPart, Task>? hook) => SlotFor(postgres).SliceHook = hook;
 
     /// <summary>
-    /// The main-fork size of every relation the two reads use: the member heaps and every index on one (<see cref="IndexRelationsSql"/>),
-    /// on up to <see cref="SizeReadParallelism"/> connections at once (#9170). The pass is held for <see cref="SizePassLifetime"/> and
-    /// shared by callers in flight. A relation created after the pass has no size and counts as empty. One dropped since is not read.
-    /// The per-index read waits for this pass only (#9364).
+    /// Main-fork sizes of every heap and index the two reads use, read in parallel (#9170) and shared for
+    /// <see cref="SizePassLifetime"/>. A relation created after the pass counts as empty. The indexes read waits for this only (#9364).
     /// </summary>
     private static Task<MainSizePass> GetMainSizePassAsync(NpgsqlDataSource postgres, bool timescale, CancellationToken cancellationToken)
     {
@@ -2110,10 +2031,8 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
     }
 
     /// <summary>
-    /// The tail statement: one row per relation, true when the relation holds a live row at or after the first block of its window (the
-    /// last <c>WindowPages</c> pages). A TID range scan reads only those pages, but only when the bound is a sub-select:
-    /// <c>pg_relation_size</c> is volatile, and a volatile bound in the filter makes PostgreSQL scan the whole table (a minute on a cold
-    /// 1 GB table). The qualified names come from <c>format('%I.%I')</c> in the read, already quoted.
+    /// The tail statement: true when a relation holds a live row in its last <c>WindowPages</c> pages. The TID bound must be
+    /// a sub-select, because <c>pg_relation_size</c> is volatile and a volatile filter bound scans the whole table.
     /// </summary>
     public static string BuildTailProbeSql(IReadOnlyList<(string QualifiedName, long WindowPages)> probes)
     {
