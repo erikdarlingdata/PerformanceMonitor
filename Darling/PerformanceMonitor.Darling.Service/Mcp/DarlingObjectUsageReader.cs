@@ -100,18 +100,13 @@ internal static class DarlingObjectUsageReader
         """;
 
     /// <summary>
-    /// The names Query Store statements referenced over the window that can be objects of THIS database (#8784 part 2): names
-    /// statements run in it wrote with no database part (or its own), and names statements run in any other database of the server
-    /// wrote with its name as the database part, so a view read only from another database counts. The database part is compared
-    /// ignoring case, as SQL Server does on a default collation: the summary stores it folded by
-    /// <c>ObjectReferenceAggregator.FoldName</c> and $4 is the asked name folded the same way. Schema and name come back as first seen
-    /// where the build kept that spelling, else folded. $1 server_id, $2 database_name, $3 the first day, $4 the database name folded.
+    /// The names Query Store statements referenced over the window that can be objects of this database (#8784): unqualified or
+    /// own-database names written in it, and names written in other databases with its name, compared ignoring case
+    /// (stored folded by <c>ObjectReferenceAggregator.FoldName</c>, $4 folded the same way). $1 server_id, $2
+    /// database_name, $3 first day, $4 database name folded.
     ///
-    /// <para>Two arms, each on its own index (#8784): one <c>OR</c> over both could seek only on <c>server_id</c> and read every
-    /// database's rows. The same-database arm seeks the primary key on <c>(server_id, database_name, referenced_database)</c>, the
-    /// cross-database arm seeks <c>idx_object_references_daily_cross_database</c>
-    /// <c>(server_id, referenced_database, day) WHERE referenced_database &lt;&gt; ''</c> and repeats that predicate so the planner
-    /// can prove the partial index applies.</para>
+    /// <para>Two arms, each on its own index, because one <c>OR</c> could seek only on <c>server_id</c>. The cross-database arm repeats
+    /// <c>referenced_database &lt;&gt; ''</c> so the planner can use the partial index.</para>
     /// </summary>
     internal static readonly string ReferencesSql = $"""
         SELECT
@@ -205,19 +200,14 @@ internal static class DarlingObjectUsageReader
         """;
 
     /// <summary>
-    /// The rows of the other databases' newest dependency lists on the same server that name the asked database by a three-part name
-    /// (#8784): a reporting database's <c>A.dbo.vReport</c> reading <c>B.dbo.vCustomer</c> counts for B, so <c>vCustomer</c> is not
-    /// called unused when only <c>vReport</c> is queried. $1 server id, $2 database name. The database part is matched ignoring case,
-    /// as SQL Server does on a case-insensitive server. A linked-server row is never the same server's database.
+    /// Rows of other databases' newest dependency lists that name the asked database by a three-part name, so an object used only through
+    /// them is not called unused (#8784). Matched ignoring case. A linked-server row is never this server's database.
+    /// $1 server id, $2 database name.
     ///
-    /// <para>Only each database's newest capture is read (#8784). <c>max(collection_time) ... GROUP BY database_name</c> reads every
-    /// row kept over 30 days because PostgreSQL has no skip scan (about 13.5 million rows a call for 150 databases of 3,000 rows). So
-    /// the names come from a recursive skip scan over <c>idx_object_dependencies_database</c> (one seek per name), each newest
-    /// <c>collection_time</c> from a <c>LATERAL</c> top-1 on the same index, and only those captures' rows are read.</para>
+    /// <para>PostgreSQL has no skip scan, so a recursive one finds the database names and a <c>LATERAL</c> top-1 each newest capture,
+    /// instead of reading every retained row.</para>
     ///
-    /// <para>Only the rows that name another database (#8784): the second <c>LATERAL</c> seeks
-    /// <c>idx_object_dependencies_cross_database</c>, partial on <c>COALESCE(referenced_database, '') &lt;&gt; ''</c>, and repeats
-    /// that predicate so the planner can prove the index applies.</para>
+    /// <para>The second <c>LATERAL</c> repeats <c>COALESCE(referenced_database, '') &lt;&gt; ''</c> so the partial index applies.</para>
     /// </summary>
     internal const string InboundDependenciesSql = """
         WITH RECURSIVE

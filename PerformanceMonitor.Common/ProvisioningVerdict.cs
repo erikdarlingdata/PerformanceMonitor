@@ -11,18 +11,12 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The FinOps provisioning verdict for one server (over-provisioned, right-sized, under-provisioned, or not applicable for a
-/// logical server's master) as a single predicate both apps call.
-/// <para>Shared because the earlier rule was copied four times with one defect: it tested
-/// <c>total_server_memory_mb / target_server_memory_mb &gt; 0.95</c>. Those perfmon counters converge at 1.0 once an
-/// instance is warm, so every server read UNDER_PROVISIONED and <c>OVER_PROVISIONED</c> was unreachable (#2246).</para>
-/// <para>The thresholds (<see cref="HighCpuP95Percent"/>, <see cref="HighWorkerRatio"/>,
-/// <see cref="IdleGrantUtilizationPercent"/>) were set from fleet distributions so a healthy fleet stays clear of them. That
-/// history held no grant pressure (waiters, timeouts, forced grants, Memory Grants Pending), so real data shows the memory
-/// term stays quiet when it should and cannot show it fires. The tests drive each pressure input directly.</para>
-/// <para>Pressure outranks idleness: <see cref="Evaluate"/> tests under-provisioning first. A server can be quiet on CPU
-/// while queries queue for workspace memory, and calling it over-provisioned would recommend taking away the resource it
-/// is short of.</para>
+/// The FinOps provisioning verdict for one server, one predicate both apps call.
+/// <para>Never test total over target server memory: it converges at 1.0 on a warm instance, so every server would read
+/// under-provisioned (#2246). The thresholds come from fleet distributions with no grant pressure in them, so only the tests
+/// show the memory term can fire.</para>
+/// <para>Pressure outranks idleness: <see cref="Evaluate"/> tests under-provisioning first, since a CPU-quiet server can still
+/// queue for workspace memory.</para>
 /// </summary>
 public static class ProvisioningVerdict
 {
@@ -170,24 +164,22 @@ public static class ProvisioningVerdict
         string.Equals(agReplicaRole?.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The verdict for one server from one window's measurements. A logical server's <c>master</c>
-    /// (<see cref="ServerHardwareScope.IsLogicalServerMaster"/>) gets <see cref="NotApplicable"/> whatever it measured.
+    /// The verdict for one server over one window. A logical server's <c>master</c>
+    /// (<see cref="ServerHardwareScope.IsLogicalServerMaster"/>) is <see cref="NotApplicable"/> whatever it measured.
     /// </summary>
     /// <param name="avgCpuPercent">Mean SQL Server CPU over the window.</param>
     /// <param name="maxCpuPercent">Peak SQL Server CPU over the window.</param>
     /// <param name="p95CpuPercent">95th-percentile SQL Server CPU over the window.</param>
-    /// <param name="maxGrantWaiters">Peak <c>waiter_count</c> from the resource semaphore. Any waiter at all
-    /// means a query could not get workspace memory when it asked.</param>
-    /// <param name="grantTimeouts">Grant timeouts accrued over the window (delta, not cumulative).</param>
-    /// <param name="forcedGrants">Forced grants accrued over the window (delta, not cumulative).</param>
-    /// <param name="grantUtilizationPercent">Peak granted-over-target workspace memory, as a percentage.</param>
-    /// <param name="maxWorkers">The instance's worker-thread ceiling; 0 or negative means unknown, which
-    /// cannot imply saturation.</param>
-    /// <param name="currentWorkers">Workers in use at the latest sample; <c>null</c> where the collector cannot read it (an
-    /// Azure SQL Database), which is unknown: it never counts as zero in use and it cannot imply saturation.</param>
+    /// <param name="maxGrantWaiters">Peak resource semaphore <c>waiter_count</c>.</param>
+    /// <param name="grantTimeouts">Grant timeouts over the window (delta).</param>
+    /// <param name="forcedGrants">Forced grants over the window (delta).</param>
+    /// <param name="grantUtilizationPercent">Peak granted-over-target workspace memory, percent.</param>
+    /// <param name="maxWorkers">Worker-thread ceiling. 0 or negative is unknown and cannot imply saturation.</param>
+    /// <param name="currentWorkers">Latest workers in use. Null (Azure SQL Database) is unknown, never zero, and cannot imply
+    /// saturation.</param>
     /// <param name="engineEdition">The target's engine edition, when known.</param>
     /// <param name="edition">The target's stored edition, when known.</param>
-    /// <param name="isAgSecondary">The server is an Availability Group secondary replica (#7705): it gets <see cref="NotJudgedSecondary"/>.</param>
+    /// <param name="isAgSecondary">An Availability Group secondary (#7705) gets <see cref="NotJudgedSecondary"/>.</param>
     public static string Evaluate(
         decimal avgCpuPercent,
         decimal maxCpuPercent,

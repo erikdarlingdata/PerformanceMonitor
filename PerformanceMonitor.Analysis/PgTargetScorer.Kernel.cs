@@ -12,27 +12,16 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_kernel</c>: the kernel-time family. <c>PG_CPU_BURN_CORES</c> is user-plus-system-plus-plan CPU seconds per WALL
-/// second from the reset-aware <c>pg_kernel_stats</c> (<c>pg_stat_kcache</c>) differences summed across statements:
-/// cores busy, the self-hosted CPU PROXY where the Aurora capacity percent does not exist. <c>PG_CPU_DECOMPOSITION</c> is
-/// kernel CPU time against the wait profile over the window (burning versus waiting). The extension's availability is read
-/// from <c>pg_extension_availability</c>, never inferred from rows.
+/// <c>pg_kernel</c>: <c>PG_CPU_BURN_CORES</c> is kernel CPU seconds per wall second from <c>pg_kernel_stats</c>
+/// (<c>pg_stat_kcache</c>), the self-hosted stand-in for Aurora's capacity percent. <c>PG_CPU_DECOMPOSITION</c> compares it with
+/// the wait profile. Availability comes from <c>pg_extension_availability</c>, never from rows.
 ///
-/// <para><c>PG_CPU_BURN_CORES</c> is context, graded only through its anomaly. No core count is collected (<c>pg_settings</c>
-/// has none), so "4.2 cores busy" has no percentage and no absolute bar: the same 4 cores is idle on a 64-core host and
-/// saturation on a 4-core one. The fact scores 0 here ALWAYS (the <c>PG_WAL_VOLUME_SHIFT</c> rule) and the collector
-/// stamps <c>threshold_lineage = 1</c>. The grade is <c>ANOMALY_PG_CPU_BURN</c>'s: peak AND mean cores busy against this
-/// server's own hour-of-week bucket through the shared deviation ramp (<c>IsDeviationScoredAnomalyKey</c>), whose floor and
-/// fallback are unmeasured. The <c>unavailable</c> shape (extension not installed) scores 0 by the same rule.</para>
+/// <para>No core count is collected, so cores busy has no absolute bar: it scores 0 and is graded by
+/// <c>ANOMALY_PG_CPU_BURN</c> against this server's own baseline.</para>
 ///
-/// <para><c>PG_CPU_DECOMPOSITION</c> roots at the informational base and nothing walks to it. It crosses the incident line
-/// only when one side DOMINATES and that side's own instrument fired in the same window: compute-bound (burn share at or
-/// past <see cref="CpuDecompositionDominantShare"/> AND the CPU-burn anomaly fired) or wait-bound (wait share at or past
-/// the same line AND a <c>PG_WAIT_*</c> fact is itself a finding). Both amplifiers read the sibling's verdict
-/// (<c>BaseSeverity &gt; 0</c>). Every number is unmeasured, because Aurora does not ship <c>pg_stat_kcache</c> and the
-/// fleet calibration had no population for this family. The calibrating read is the per-server distribution of
-/// <c>burn_share</c> over <c>pg_kernel_stats</c> × the wait source on a stock population. Gates are shares and rates, never
-/// absolute-ms totals.</para>
+/// <para><c>PG_CPU_DECOMPOSITION</c> roots at the informational base. It crosses the incident line only when one side dominates
+/// (<see cref="CpuDecompositionDominantShare"/>) AND that side fired: the CPU-burn anomaly, or a <c>PG_WAIT_*</c> finding.
+/// All numbers are unmeasured (Aurora has no <c>pg_stat_kcache</c>). Gates are shares and rates, never absolute-ms totals.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -149,12 +138,9 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// The kernel family's Layer-2 amplifiers: <c>PG_CPU_DECOMPOSITION</c>'s two co-fires. Compute-bound when its
-    /// <c>burn_share</c> is at or past the dominant line AND <c>ANOMALY_PG_CPU_BURN</c> fired (the <c>anomaly</c> source is in
-    /// <c>FactScorer.ScoreAll</c>'s lookup, so its <c>BaseSeverity &gt; 0</c> is readable like a regular fact's). Wait-bound
-    /// when its <c>wait_share</c> is at or past the same line AND a <c>PG_WAIT_*</c> fact is itself a finding (a PostgreSQL
-    /// wait scores 0 below its concerning bar). The two are exclusive by arithmetic (the shares sum to one and the line is
-    /// above a half), so the fact reaches 0.6 and no higher. <c>PG_CPU_BURN_CORES</c> has no amplifier: base 0.
+    /// <c>PG_CPU_DECOMPOSITION</c>'s co-fires: compute-bound (<c>burn_share</c> dominant and <c>ANOMALY_PG_CPU_BURN</c> fired, which
+    /// <c>FactScorer.ScoreAll</c>'s lookup includes) or wait-bound (<c>wait_share</c> dominant and a <c>PG_WAIT_*</c> finding). The
+    /// shares sum to one and the line is above half, so the two are exclusive. <c>PG_CPU_BURN_CORES</c> has none: base 0.
     /// </summary>
     private static partial List<AmplifierDefinition> KernelAmplifiers(string key)
     {

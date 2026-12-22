@@ -11,20 +11,16 @@ using System;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// What the target server said about a bot-placed force when the review ran. The caller runs the verify read (the same
-/// questions <c>StructuredForcePlanTarget.VerifySql</c> asks: did the force stick, what has the query cost since) and
-/// hands the numbers here.
+/// What the target server said about a bot-placed force at review time: the <c>StructuredForcePlanTarget.VerifySql</c>
+/// questions, read by the caller.
 /// </summary>
 /// <param name="ForcedAtUtc">When the bot's force was journaled.</param>
-/// <param name="BaselineCpuPerExecUs">The regressed plan's cpu/exec at decision time. It is the evidence snapshot
-/// from the journal, never re-derived at review time, so the review judges the force against the numbers that
-/// justified it.</param>
-/// <param name="PlanIsStillForced">Whether <c>sys.query_store_plan.is_forced_plan</c> still reports
-/// the bot's plan forced.</param>
+/// <param name="BaselineCpuPerExecUs">The regressed plan's cpu/exec from the journal's decision-time evidence, never
+/// re-derived at review.</param>
+/// <param name="PlanIsStillForced">Whether <c>sys.query_store_plan.is_forced_plan</c> still reports the plan forced.</param>
 /// <param name="ForceFailureCount"><c>force_failure_count</c> for the forced plan.</param>
 /// <param name="ExecutionsSinceForce">Executions of the query (all plans) since the force.</param>
-/// <param name="ObservedCpuPerExecUs">Execution-weighted cpu/exec of the query (all plans) since
-/// the force, or null when the window returned no rows.</param>
+/// <param name="ObservedCpuPerExecUs">Execution-weighted cpu/exec (all plans) since the force, null with no rows.</param>
 public sealed record ForcePlanReviewInput(
     DateTime ForcedAtUtc,
     double BaselineCpuPerExecUs,
@@ -59,18 +55,15 @@ public sealed record ForcePlanReviewVerdict(
     string Reason);
 
 /// <summary>
-/// The post-force self-review (#2138, pure): checkpoints at +<see cref="ForcePlanBotSettings.FirstReviewMinutes"/> and
-/// +<see cref="ForcePlanBotSettings.FinalReviewMinutes"/> re-judge the query's actual cost against the baseline the
-/// force was sold on, and take the force back when it is not a net benefit. Clockless like
-/// <see cref="ForcePlanBotPolicy"/>: the caller reads the server, passes <c>nowUtc</c>, and persists the verdict.
+/// The post-force self-review (#2138, pure): at +<see cref="ForcePlanBotSettings.FirstReviewMinutes"/> and
+/// +<see cref="ForcePlanBotSettings.FinalReviewMinutes"/> re-judges actual cost against the force's baseline and takes the
+/// force back if it is no net benefit. Clockless: the caller reads the server, passes <c>nowUtc</c> and persists.
 ///
-/// <para>The flap guard is structural: an unforce verdict's reason is journaled, the journal read counts it into the
-/// failure-memory window, and <see cref="ForcePlanBotPolicy.Evaluate"/> blocks re-forcing while the window holds. So
-/// oscillation is bounded by <see cref="ForcePlanBotSettings.FailedForceThreshold"/> per
-/// <see cref="ForcePlanBotSettings.FailedForceCooldownHours"/> (#2677).</para>
+/// <para>Flap guard: an unforce verdict counts into the failure-memory window and
+/// <see cref="ForcePlanBotPolicy.Evaluate"/> blocks re-forcing while it holds (<see cref="ForcePlanBotSettings.FailedForceThreshold"/>
+/// per <see cref="ForcePlanBotSettings.FailedForceCooldownHours"/>, #2677).</para>
 ///
-/// <para>The caller that reads the server and executes the unforce arrives with the write path (#2731).
-/// <c>ForcePlanSelfReviewTests</c> specs the verdict table.</para>
+/// <para>The unforcing caller comes with the write path (#2731). <c>ForcePlanSelfReviewTests</c> specs the verdicts.</para>
 /// </summary>
 public static class ForcePlanSelfReview
 {

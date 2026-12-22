@@ -88,15 +88,13 @@ public static class MonitoredServerConnection
     }
 
     /// <summary>
-    /// #6254: the connection string for reading Query Store from the server's readable replica, or null when the server has none, is a PostgreSQL
-    /// target, or is an Azure SQL Database (<paramref name="isAzureSqlDatabase"/>, the gate Lite's runner applies). It is the server's own
-    /// (<see cref="BuildConnectionString"/>) with the host replaced by the replica (taken as typed) and <c>ApplicationIntent=ReadOnly</c>.
-    /// The one place the replica connection is built. Opens nothing.
-    /// <para>The replica is read from <see cref="MonitoredServer.ConnectionIdentity"/>, the identity the stored password's seal is opened with
-    /// (<see cref="PasswordBinding.ForServer"/>), and the password is resolved here from the same server object
-    /// (<see cref="DarlingSecrets.ResolvePassword(MonitoredServer, out bool, IPasswordKeyRing?)"/>), so a password opened for one replica host cannot be
-    /// sent to another. A stored <c>env:</c>/<c>file:</c> reference has no seal, so it is used only when darling.json declares it
-    /// (<see cref="MonitoredServer.EncryptedPasswordDeclaredByFile"/>). A refused or unresolvable password throws <see cref="InvalidOperationException"/>.</para>
+    /// #6254: the connection string for reading Query Store from the readable replica, or null with no replica, a PostgreSQL
+    /// target or <paramref name="isAzureSqlDatabase"/> (Lite's gate). It is <see cref="BuildConnectionString"/> with the host
+    /// replaced and <c>ApplicationIntent=ReadOnly</c>. The one place the replica connection is built. Opens nothing.
+    /// <para>The replica comes from <see cref="MonitoredServer.ConnectionIdentity"/>, which the password seal is opened with
+    /// (<see cref="PasswordBinding.ForServer"/>), and the password from the same server object, so a password opened for one
+    /// replica host cannot be sent to another. A stored <c>env:</c>/<c>file:</c> reference has no seal, so it is used only when
+    /// darling.json declares it. A refused or unresolvable password throws <see cref="InvalidOperationException"/>.</para>
     /// </summary>
     public static string? BuildQueryStoreReplicaConnectionString(MonitoredServer server, bool isAzureSqlDatabase, IPasswordKeyRing? ring = null)
     {
@@ -128,16 +126,10 @@ public static class MonitoredServerConnection
     }
 
     /// <summary>
-    /// The connection string for a #2138 phase-1 REMEDIATION action: the posture of <see cref="BuildConnectionString"/> on the server's second,
-    /// opt-in remediation identity.
-    /// <para>A separate function, not a flag on the main builder, because the credential is always SQL auth, the identity is not the monitoring
-    /// one and the application name differs. A flag would put the write identity one mistyped argument from every collector.</para>
-    /// <para>The ApplicationName is the audit trail on the server's side: a DBA reading <c>sys.dm_exec_sessions</c> or filtering an XE session must
-    /// tell this connection from the collection connections.</para>
-    /// <para>No MARS and a 30-second command budget: a remediation runs one statement, and a <c>sp_query_store_force_plan</c> not back in 30
-    /// is not coming back.</para>
-    /// <para>PostgreSQL targets throw: Query Store plan forcing is a SQL Server concept, so reaching here skipped the engine gate, and the failure
-    /// must be loud at the boundary (#2213).</para>
+    /// The connection string for a #2138 REMEDIATION action, on the server's opt-in remediation identity (always SQL auth).
+    /// <para>A separate function, not a flag, which would put the write identity one mistyped argument from every collector.</para>
+    /// <para>The ApplicationName is the server-side audit trail (<c>sys.dm_exec_sessions</c>, XE). No MARS, and a 30-second
+    /// command budget for a single statement. PostgreSQL targets throw: reaching here skipped the engine gate (#2213).</para>
     /// </summary>
     public static string BuildRemediationConnectionString(
         MonitoredServer server, string resolvedRemediationPassword)
@@ -206,11 +198,9 @@ public static class MonitoredServerConnection
     public const string RemediationApplicationName = "PerformanceMonitorDarling-Remediation";
 
     /// <summary>
-    /// The PostgreSQL equivalent: a 15-second connect budget, a 60-second command budget, TLS required unless explicitly relaxed, and an
-    /// application name visible in <c>pg_stat_activity</c>.
-    /// <para>No MARS, no ApplicationIntent (a PostgreSQL read replica is a separate endpoint, so point the entry at the reader's host) and no
-    /// MultiSubnetFailover. Integrated auth is rejected because a Windows service account authenticating to Aurora is not a configured path,
-    /// and a connection string that cannot authenticate would fail later and less clearly.</para>
+    /// The PostgreSQL connection string: TLS required unless relaxed. A read replica is a separate endpoint, so point the entry
+    /// at its host, not ApplicationIntent. Integrated auth is rejected: a Windows service account to Aurora is not a configured
+    /// path and would fail later, less clearly.
     /// </summary>
     private static string BuildPostgresConnectionString(MonitoredServer server, string? resolvedPassword)
     {
@@ -260,12 +250,9 @@ public static class MonitoredServerConnection
     public const string PinnedSearchPathOption = "-c search_path=pg_catalog,pg_temp";
 
     /// <summary>
-    /// Adds <see cref="PinnedSearchPathOption"/> to a connection's startup <c>Options</c>, keeping any option already there (#6143).
-    /// <para>A database or role <c>search_path</c> setting would otherwise decide how each unqualified name in the collectors' SQL resolves.
-    /// A setting sent at sign-in takes precedence over both, so collector SQL resolves against pg_catalog, with pg_temp last. Extension objects are
-    /// named by their schema (<c>CollectorContext.PgExtensionSchema</c>).</para>
-    /// <para>The pin is always the LAST option because the server applies them in order, so a later <c>-c search_path=...</c> replaces an earlier one.
-    /// An existing option that merely contains the pin's text (<c>-c search_path=pg_catalog,pg_temp,public</c>) is overridden.</para>
+    /// Adds <see cref="PinnedSearchPathOption"/> to a connection's startup <c>Options</c>, keeping the others (#6143).
+    /// <para>Otherwise a database or role <c>search_path</c> decides how unqualified names in collector SQL resolve. The pin is
+    /// always LAST because a later <c>-c search_path=...</c> wins, even over an option that contains the pin's text.</para>
     /// </summary>
     public static string PinSearchPath(string? options)
     {

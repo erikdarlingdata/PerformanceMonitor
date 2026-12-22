@@ -23,16 +23,10 @@ public enum BoundSide
 }
 
 /// <summary>
-/// The display-zone side of a chart or picker (#4766): a time is a naive-UTC instant, and the user's zone applies only
-/// when text is drawn or typed text is read back. Every function is pure in the instant and the <see cref="TimeZoneInfo"/>
-/// the caller passes, and none reads the machine's zone. A DST change makes one wall time happen twice or never:
-/// <list type="bullet">
-///   <item><see cref="ToDisplay"/> renders any instant as its own wall clock.</item>
-///   <item><see cref="AmbiguousOffsetSuffix"/> tells the two occurrences of a repeated wall time apart.</item>
-///   <item><see cref="ToUtcBound"/> turns a typed wall time into the widest instant range it can mean.</item>
-///   <item><see cref="WallTicks"/> places ticks at whole wall times: none in a gap, one per occurrence in a repeat.</item>
-/// </list>
-/// Every DateTime in and out is <see cref="DateTimeKind.Unspecified"/>, the frame the stores keep.
+/// The display-zone side of a chart or picker (#4766): times are naive-UTC instants, and the user's zone applies only when text is drawn or
+/// read back. Every function is pure in its arguments, never reads the machine's zone, and uses <see cref="DateTimeKind.Unspecified"/>.
+/// A DST change makes a wall time happen twice or never (<see cref="ToDisplay"/>, <see cref="AmbiguousOffsetSuffix"/>,
+/// <see cref="ToUtcBound"/>, <see cref="WallTicks"/>).
 /// </summary>
 public static class DisplayZone
 {
@@ -84,10 +78,9 @@ public static class DisplayZone
     }
 
     /// <summary>
-    /// The widest instant range a typed wall-clock bound can name. <see cref="BoundSide.From"/> is the earliest instant whose
-    /// wall clock reads at or after the value, <see cref="BoundSide.To"/> the latest at or before it. In a repeated hour From
-    /// takes the first occurrence and To the second. A skipped wall time gives the change instant for both sides. A shift
-    /// past either end of the calendar is held at that end, not thrown.
+    /// The widest instant range a typed wall-clock bound can name. <see cref="BoundSide.From"/> is the earliest instant whose wall clock
+    /// reads at or after the value, <see cref="BoundSide.To"/> the latest at or before it, so a repeated hour spans both occurrences. A
+    /// skipped wall time gives the change instant for both. A shift past either end of the calendar is held there, not thrown.
     /// </summary>
     /// <param name="wall">The typed wall-clock value.</param>
     /// <param name="zone">The zone the value was typed in.</param>
@@ -150,10 +143,9 @@ public static class DisplayZone
     }
 
     /// <summary>
-    /// The ticks of a time axis over <paramref name="minUtc"/> to <paramref name="maxUtc"/> (both inclusive), at every whole
-    /// wall-clock multiple of <paramref name="step"/> in <paramref name="zone"/>, as (instant, wall clock) pairs in instant
-    /// order. Multiples count from the start of the calendar, so a zone with a half-hour offset gets whole LOCAL hours
-    /// (India's 10:00 sits at 04:30Z). A skipped wall time gets no tick. A repeated one gets a tick per occurrence.
+    /// Time-axis ticks from <paramref name="minUtc"/> to <paramref name="maxUtc"/> (inclusive) at every whole wall-clock multiple of
+    /// <paramref name="step"/> in <paramref name="zone"/>, in instant order. Multiples count from the calendar start, so a half-hour offset
+    /// zone gets whole LOCAL hours. A skipped wall time gets no tick, a repeated one a tick per occurrence.
     /// </summary>
     /// <param name="minUtc">The first visible instant.</param>
     /// <param name="maxUtc">The last visible instant.</param>

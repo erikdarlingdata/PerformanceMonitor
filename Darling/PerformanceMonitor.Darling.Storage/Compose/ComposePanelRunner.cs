@@ -23,13 +23,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>Why a read was refused: the sentence the caller sees, the seconds to wait, and the counts it names.</summary>
 internal sealed record ReadAdmissionRefusal(string Sentence, int RetryAfterSeconds, int Running, int Queued);
 
-/// <summary>The pieces of a composed-panel run only a host can supply. The service and the Viewer each pass their own, and the run
-/// itself, <see cref="ComposePanelRunner.RunComposedPanelCoreAsync"/>, is shared.</summary>
-/// <param name="ResolveServerNames">Places the scoped names through the host's resolver. The second value is the refusal
-/// as the resolver wrote it (several servers match), else null.</param>
-/// <param name="FindUnregistered">The scoped names no registry row carries. The last argument is called when the lookup faulted.</param>
-/// <param name="ResolveComposedQuerySeconds">The operator's compose statement timeout, read from the store once per run.</param>
-/// <param name="AddDataStartInstants">Adds the data-start sentence and the instants it names to the answer (web only).</param>
+/// <summary>What only a host can supply to <see cref="ComposePanelRunner.RunComposedPanelCoreAsync"/> (service and Viewer).</summary>
+/// <param name="ResolveServerNames">Resolves the scoped names. The second value is the resolver's refusal, else null.</param>
+/// <param name="FindUnregistered">The scoped names no registry row carries. The last argument is called on a lookup fault.</param>
+/// <param name="ResolveComposedQuerySeconds">The operator's compose statement timeout, read once per run.</param>
+/// <param name="AddDataStartInstants">Adds the data-start sentence and its instants to the answer (web only).</param>
 internal sealed record ComposeRunHost(
     Func<NpgsqlDataSource, List<string>?, CancellationToken, ILogger?, Task<(List<string>? Scope, string? Refusal)>> ResolveServerNames,
     Func<NpgsqlDataSource, IReadOnlyList<string>?, CancellationToken, ILogger?, Action?, Task<IReadOnlyList<string>?>> FindUnregistered,
@@ -732,11 +730,9 @@ internal static class ComposePanelRunner
     }
 
     /// <summary>
-    /// #11920: cuts a panel's <c>rows</c> to what fits <paramref name="budgetBytes"/> once the whole reply is counted, and sets
-    /// <c>budget_truncated</c> and a <c>budget_note</c>. A panel that fits is untouched. A time series keeps its NEWEST rows, any
-    /// other panel its first rows. The row cap's own <c>notice</c> stays, so a panel can carry both sentences.
-    /// <para>#11949: <c>annotations</c> count toward the budget. When the reply without rows takes over half of it, the overlays are cut
-    /// first to that half, the same newest events per source, so one noisy source cannot crowd out the others.</para>
+    /// #11920: cuts <c>rows</c> to fit <paramref name="budgetBytes"/>, counting the whole reply, and sets <c>budget_truncated</c>
+    /// and <c>budget_note</c>. A time series keeps its NEWEST rows, other panels their first. The row cap's <c>notice</c> stays.
+    /// #11949: <c>annotations</c> count too. Over half the budget, they are cut first, the newest events of each source.
     /// </summary>
     internal static void ApplyResponseBudget(JsonObject payload, PanelMode mode, int budgetBytes)
     {
@@ -873,12 +869,9 @@ internal static class ComposePanelRunner
         "SELECT server_id, server_name, is_enabled FROM collect.servers WHERE ($1::text[] IS NULL OR server_name = ANY($1)) ORDER BY server_id";
 
     /// <summary>
-    /// #4605: whether a composed Query Store panel over <paramref name="start"/>..<paramref name="end"/> may read
-    /// <c>collect.query_store_interval_wide</c> (V145) instead of deduping raw. Decided before <see cref="ComposeCompiler.Compile"/>
-    /// because the compiler never opens a connection. It applies <see cref="QueryStoreIntervalWide.UseTable"/> and
-    /// <see cref="QueryStoreIntervalWide.ReadsTableAsync"/> to every server in scope (a fleet panel, null or empty
-    /// <paramref name="serverScope"/>, must pass for every server with rows). A fault, a schema below V145 or a refusal on any server
-    /// makes the whole panel raw (#3953).
+    /// #4605: whether a composed Query Store panel may read <c>collect.query_store_interval_wide</c> (V145) instead of
+    /// deduping raw. Every server in scope must pass (null or empty <paramref name="serverScope"/>: every server with rows).
+    /// A fault, a schema below V145 or one refusal makes the whole panel raw (#3953).
     /// </summary>
     internal static async Task<(bool Eligible, DateTime? WideStart, QueryStoreIntervalWide.WideStartBound Bound, string? SettingServer, long? GroupMembers, DateTime? StampThrough, IReadOnlyList<int>? RawServerIds, bool FleetReady)> ResolveQueryStoreWideEligibleAsync(
         NpgsqlDataSource postgres, IReadOnlyList<string>? serverScope, DateTime start, DateTime end,
@@ -1045,12 +1038,10 @@ internal static class ComposePanelRunner
     }
 
     /// <summary>
-    /// #5582: the first hour of the window the compose rollup (V173) cannot answer, checked from <c>date_trunc('hour', wideStart)</c>
-    /// to the window end. An hour is unusable when <c>query_store_compose_stamp_hours</c> lacks it. A stale pair
-    /// (<c>built_seq IS DISTINCT FROM late_seq</c>) does not end the rollup (#7762): the statement's stale arm reads those pairs from the
-    /// wide table and the rollup arm leaves them out (see <c>ComposeCompiler.BuildStampRelation</c>).
-    /// Null means no rollup: the schema is below V173, the first hour is already unusable, or the lookup faulted. A usable run is capped
-    /// at the window end, because a later instant makes the rollup arm read rows the outer WHERE throws away.
+    /// #5582: the first hour from <c>date_trunc('hour', wideStart)</c> missing from <c>query_store_compose_stamp_hours</c>
+    /// (rollup V173), capped at <paramref name="end"/> so the rollup arm never reads rows the outer WHERE drops.
+    /// A stale pair (<c>built_seq IS DISTINCT FROM late_seq</c>) does not end the rollup: the stale arm reads it (#7762).
+    /// Null means no rollup: schema below V173, first hour already unusable, or a lookup fault.
     /// </summary>
     internal static async Task<DateTime?> ResolveQueryStoreStampThroughAsync(
         NpgsqlConnection connection, DateTime wideStart, DateTime end, int schemaVersion, System.Threading.CancellationToken cancellationToken)
@@ -1383,19 +1374,13 @@ internal static class ComposePanelRunner
     }
 
     /// <summary>
-    /// #4605: runs <see cref="IntervalRollupCountGuard.QueryStatsSql"/> (or <see cref="IntervalRollupCountGuard.ProcedureStatsSql"/> for
-    /// a procedure_stats cell, #9357) on the run's snapshot connection and returns the verdict for the hourly-plus-raw-edges route, or
-    /// null. The guard runs under its own 15 s <c>statement_timeout</c>, restored to the compose deadline before the panel statement.
-    /// Only a count of 0 passes. Any other count, an uncovered ledger (<see cref="IntervalRollupCountGuard.UncoveredResult"/>, noted
-    /// <see cref="ReadFallback.LedgerUncovered"/>), any fault and any timeout return null, and the panel reads raw.
-    /// A store below the source's ledger rung (<see cref="IntervalRollupCountGuard.RungVersionFor"/>) is found by its schema version
-    /// (<see cref="QueryStoreWideSchemaVersionSql"/>), not by a fault: the guard never runs and the read is noted
-    /// <see cref="ReadFallback.GateFailed"/> with no log line. An undefined table on a store at the rung is a real fault: one Warning.
-    /// The guard's <c>$3</c> is bound from <see cref="ComposeSourceRouter.NormalizeServerScope"/> and the verdict carries that scope,
-    /// so a verdict proven for one scope never serves another. The guard also takes <c>$4</c> (<paramref name="unregisteredServers"/>,
-    /// #5525). <paramref name="resolvedServerIds"/> (#10279) are the registry ids resolved in this transaction: the guard and the panel
-    /// statement bind the same array, so the guard counts exactly the rows the read takes. Null scopes the guard by names. A failed guard
-    /// is undone to its savepoint so the transaction stays usable. If that undo fails, the failure is rethrown and the snapshot is abandoned.
+    /// #4605: runs the <see cref="IntervalRollupCountGuard"/> query or procedure stats SQL (#9357) on the snapshot connection
+    /// under its own <c>statement_timeout</c>. Only a count of 0 passes. Any other count, an uncovered ledger, a fault or a
+    /// timeout returns null and the panel reads raw.
+    /// A store below the source's ledger rung is found by schema version, not by a fault, and logs nothing.
+    /// The verdict carries the normalized scope, so it never serves another scope. <paramref name="unregisteredServers"/> (#5525)
+    /// and <paramref name="resolvedServerIds"/> (#10279, resolved in this transaction) make the guard count the rows the
+    /// panel reads. A failed guard rolls back to its savepoint. If that fails, it rethrows and the snapshot is abandoned.
     /// </summary>
     internal static async Task<ComposeHourlyEdgesVerdict?> ResolveHourlyEdgesVerdictAsync(
         NpgsqlConnection connection, ComposeHourlyEdgesCandidate candidate, IReadOnlyList<string>? serverScope, int composedSeconds,
@@ -1645,11 +1630,9 @@ FROM prior");
     private const string RestoreHashMemMultiplierSql = "SELECT set_config('hash_mem_multiplier', $1, true)";
 
     /// <summary>
-    /// #9960: the hash limit guard of the ad hoc fold. A module pre-aggregate that folds ad hoc handles tests each fact row with an
-    /// uncorrelated IN over m's keys, which PostgreSQL hashes only when its key estimate fits <c>work_mem</c> times
-    /// <c>hash_mem_multiplier</c>, else it scans the keys per fact row. This raises the multiplier in the statement's transaction
-    /// (<see cref="RaiseModuleKeyHashLimitSql"/>) and returns the earlier value, or null (no change) without the fold. The multiplier
-    /// sizes every hash node of the statement, so each may use the raised limit. <c>work_mem</c> is unchanged.
+    /// #9960: the ad hoc fold tests fact rows with an uncorrelated IN, which PostgreSQL hashes only if the key estimate fits
+    /// <c>work_mem</c> times <c>hash_mem_multiplier</c>, else it scans per row. Raises the multiplier for this transaction
+    /// (every hash node of the statement may use it) and returns the earlier value, or null without the fold.
     /// </summary>
     internal static async Task<string?> RaiseModuleKeyHashLimitAsync(
         NpgsqlConnection connection, ComposeCompiled compiled, System.Threading.CancellationToken cancellationToken)
