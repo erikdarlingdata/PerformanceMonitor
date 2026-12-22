@@ -63,10 +63,40 @@ public partial class LocalDataService
         .Replace("w.query_text/*SLICE_COLUMNS*/", "w.query_text,\n    g.query_id,\n    false AS matched", StringComparison.Ordinal);
 
     /// <summary>
-    /// The first and last day of each interval with rows on more than one of the plan's raw days (the seven-column key the reads dedup on).
-    /// $1 server_id, $2 the window start. A summed day holds whole intervals by its build, so only raw days can be tied.
+    /// The days of a window with their rows, for a plan that names no day (#12759). A day is keyed as <see cref="ObjectUsageSlice"/> keys it.
+    /// $1 server_id, $2 the window start.
+    /// </summary>
+    private const string ObjectUsageWindowDaysSql = @"
+SELECT CAST(CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) AS TIMESTAMP) AS day, COUNT(*)
+FROM v_query_store_stats
+WHERE server_id = $1
+AND   COALESCE(interval_start_time_utc, collection_time) >= $2
+AND   collection_time >= $2 - INTERVAL '1 day'
+GROUP BY day
+ORDER BY day";
+
+    /// <summary>
+    /// The intervals (by database and interval id) with rows on more than one of the plan's raw days. Every tied dedup group is in one of
+    /// them, and it is far cheaper than grouping on the seven-column key. $1 server_id, $2 the window start.
+    /// </summary>
+    internal const string ObjectUsageStraddleGroupsSql = @"
+    SELECT database_name, runtime_stats_interval_id
+    FROM v_query_store_stats
+    WHERE server_id = $1
+    AND   COALESCE(interval_start_time_utc, collection_time) >= $2
+    AND   collection_time >= $2 - INTERVAL '1 day'
+    AND   CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) IN (/*DAYS*/)
+    GROUP BY database_name, runtime_stats_interval_id
+    HAVING MIN(CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE)) <> MAX(CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE))";
+
+    /// <summary>
+    /// The first and last day of each dedup group (the seven-column key the reads group on) with rows on more than one of the plan's raw
+    /// days, over the rows of <see cref="ObjectUsageStraddleGroupsSql"/>. A summed day holds whole intervals by its build, so only raw days tie.
     /// </summary>
     internal const string ObjectUsageStraddleSql = @"
+WITH straddling AS
+(" + ObjectUsageStraddleGroupsSql + @"
+)
 SELECT DISTINCT CAST(first_day AS TIMESTAMP), CAST(last_day AS TIMESTAMP)
 FROM
 (
@@ -74,13 +104,16 @@ FROM
     FROM
     (
         SELECT
-            database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role,
-            CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) AS day
-        FROM v_query_store_stats
-        WHERE server_id = $1
-        AND   COALESCE(interval_start_time_utc, collection_time) >= $2
-        AND   collection_time >= $2 - INTERVAL '1 day'
-        AND   CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) IN (/*DAYS*/)
+            r.database_name, r.query_id, r.plan_id, r.runtime_stats_interval_id, r.first_execution_time, r.execution_type_desc, r.replica_role,
+            CAST(COALESCE(r.interval_start_time_utc, r.collection_time) AS DATE) AS day
+        FROM v_query_store_stats AS r
+        JOIN straddling AS s
+          ON  r.database_name IS NOT DISTINCT FROM s.database_name
+          AND r.runtime_stats_interval_id IS NOT DISTINCT FROM s.runtime_stats_interval_id
+        WHERE r.server_id = $1
+        AND   COALESCE(r.interval_start_time_utc, r.collection_time) >= $2
+        AND   r.collection_time >= $2 - INTERVAL '1 day'
+        AND   CAST(COALESCE(r.interval_start_time_utc, r.collection_time) AS DATE) IN (/*DAYS*/)
     )
     GROUP BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
     HAVING MIN(day) <> MAX(day)
@@ -88,13 +121,12 @@ FROM
 
     /// <summary>
     /// The slices of days a window's two reads run in, or null when one hold reads it whole (#12739). A slice takes consecutive days of the
-    /// plan until their rows reach <paramref name="rowBudget"/>, and never fewer than one day. A row with no interval start can tie its
-    /// interval to another day, so a window with one is not sliced. No cut falls inside a <paramref name="tied"/> run of days.
+    /// plan until their rows reach <paramref name="rowBudget"/>, and never fewer than one day. No cut falls inside a <paramref name="tied"/> run of days.
     /// </summary>
     internal static IReadOnlyList<ObjectUsageSlice>? PlanObjectUsageSlices(
         ObjectUsagePlanRead planned, long rowBudget, IReadOnlyList<(DateOnly First, DateOnly Last)>? tied = null)
     {
-        if (planned.Days.Count < 2 || planned.AnyNoStart)
+        if (planned.Days.Count < 2)
         {
             return null;
         }
@@ -126,38 +158,65 @@ FROM
     }
 
     /// <summary>
-    /// <see cref="PlanObjectUsageSlices"/> over the days of a window, with the runs of days that one interval's raw rows are on read first,
-    /// under their own short hold (#12739). Only a window that slices pays for the read.
+    /// <see cref="PlanObjectUsageSlices"/> over the days of a window (#12739). A plan that names no day takes them from the rows (#12759).
+    /// A window that slices reads its tied runs of days first. Each read is its own short hold with a yield after it.
     /// </summary>
     internal async Task<IReadOnlyList<ObjectUsageSlice>?> PlanObjectUsageSlicesTiedAsync(
         int serverId, DateTime windowStartUtc, ObjectUsagePlanRead planned, ReadPhaseSplit? phases, CancellationToken token)
     {
+        var start = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
+
+        async Task<List<T>> ReadAsync<T>(string phase, string sql, Func<System.Data.Common.DbDataReader, T> row)
+        {
+            async Task<List<T>> RunAsync()
+            {
+                var rows = new List<T>();
+                using var connection = await OpenConnectionAsync();
+                using var command = connection.CreateCommand();
+                command.CommandText = sql;
+                command.Parameters.Add(new DuckDBParameter { Value = serverId });
+                command.Parameters.Add(new DuckDBParameter { Value = start });
+                using var reader = await command.ExecuteReaderAsync(token);
+                while (await reader.ReadAsync(token))
+                {
+                    rows.Add(row(reader));
+                }
+
+                return rows;
+            }
+
+            var result = phases is null ? await RunAsync() : await phases.TimeAsync(phase, RunAsync);
+            await _duckDb.YieldToPollingWriterAsync(token);
+            return result;
+        }
+
+        if (planned.Days.Count == 0)
+        {
+            var days = await ReadAsync("window days", ObjectUsageWindowDaysSql, reader => new ObjectUsageDayFingerprint(
+                reader.GetDateTime(0), Convert.ToString(reader.GetValue(1), CultureInfo.InvariantCulture)!, default, default, false));
+            planned = planned with { Days = days };
+        }
+
         var slices = PlanObjectUsageSlices(planned, ObjectUsageSliceRows);
         if (slices is null || planned.Days.Count(d => !d.Summed) < 2)
         {
             return slices;
         }
 
-        async Task<List<(DateOnly First, DateOnly Last)>> ReadTiedAsync()
+        var rawDays = string.Join(", ", planned.Days.Where(d => !d.Summed).Select(d => "DATE '" + d.Day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "'"));
+        var straddling = await ReadAsync(
+            "interval straddle groups",
+            "SELECT 1 FROM (" + ObjectUsageStraddleGroupsSql.Replace("/*DAYS*/", rawDays, StringComparison.Ordinal) + ") LIMIT 1",
+            _ => true);
+        if (straddling.Count == 0)
         {
-            var runs = new List<(DateOnly First, DateOnly Last)>();
-            using var connection = await OpenConnectionAsync();
-            using var command = connection.CreateCommand();
-            var rawDays = string.Join(", ", planned.Days.Where(d => !d.Summed).Select(d => "DATE '" + d.Day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "'"));
-            command.CommandText = ObjectUsageStraddleSql.Replace("/*DAYS*/", rawDays, StringComparison.Ordinal);
-            command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
-            using var reader = await command.ExecuteReaderAsync(token);
-            while (await reader.ReadAsync(token))
-            {
-                runs.Add((DateOnly.FromDateTime(reader.GetDateTime(0)), DateOnly.FromDateTime(reader.GetDateTime(1))));
-            }
-
-            return runs;
+            return slices;
         }
 
-        var tied = phases is null ? await ReadTiedAsync() : await phases.TimeAsync("interval straddle", ReadTiedAsync);
-        await _duckDb.YieldToPollingWriterAsync(token);
+        var tied = await ReadAsync(
+            "interval straddle",
+            ObjectUsageStraddleSql.Replace("/*DAYS*/", rawDays, StringComparison.Ordinal),
+            reader => (First: DateOnly.FromDateTime(reader.GetDateTime(0)), Last: DateOnly.FromDateTime(reader.GetDateTime(1))));
         return tied.Count == 0 ? slices : PlanObjectUsageSlices(planned, ObjectUsageSliceRows, tied);
     }
 

@@ -63,7 +63,7 @@ public sealed class ObjectUsageSlicesTests : IDisposable
     }
 
     private void Snapshot(
-        DuckDBConnection connection, DateTime at, DateTime intervalStart, string database, long? queryId, long intervalId, long executions,
+        DuckDBConnection connection, DateTime at, DateTime? intervalStart, string database, long? queryId, long? intervalId, long executions,
         string module, string? text, bool viaDimension, DateTime? firstExecution = null)
     {
         if (viaDimension && text is not null)
@@ -76,7 +76,7 @@ public sealed class ObjectUsageSlicesTests : IDisposable
             @"INSERT INTO query_store_stats
                 (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
                  execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text, query_text_digest)
-              SELECT $1, $2, $3, 'S', CAST($4 AS VARCHAR), CAST($5 AS BIGINT), 1, 'Regular', $6, CAST($7 AS BIGINT), $2, CAST($8 AS BIGINT), $9, COALESCE(CAST($12 AS TIMESTAMP), $9),
+              SELECT $1, $2, $3, 'S', CAST($4 AS VARCHAR), CAST($5 AS BIGINT), 1, 'Regular', $6, CAST($7 AS BIGINT), $2, CAST($8 AS BIGINT), $9, COALESCE(CAST($12 AS TIMESTAMP), CAST($9 AS TIMESTAMP)),
                      CASE WHEN $11 THEN NULL ELSE CAST($10 AS VARCHAR) END,
                      CASE WHEN $11 AND $10 IS NOT NULL THEN unhex(sha256($10)) END",
             _nextId--, at, ServerId, database, queryId, module, executions, intervalId, intervalStart, text, viaDimension, firstExecution);
@@ -113,8 +113,8 @@ public sealed class ObjectUsageSlicesTests : IDisposable
         }
     }
 
-    /// <summary>Seeds, archives the older days into a parquet file, builds the sums, and opens the read service with one-day slices.</summary>
-    private async Task<LocalDataService> OpenAsync()
+    /// <summary>Seeds, archives the older days into a parquet file, builds the sums when asked, and opens the read service with one-day slices.</summary>
+    private async Task<LocalDataService> OpenAsync(bool buildSums = true)
     {
         Directory.CreateDirectory(_root);
         _store = new DuckDbInitializer(Path.Combine(_root, "monitor.duckdb"));
@@ -131,7 +131,11 @@ public sealed class ObjectUsageSlicesTests : IDisposable
             TimestampForTests = DateTime.UtcNow.AddDays(-4).ToString("yyyyMMdd_HHmm", CultureInfo.InvariantCulture),
         };
         await archive.ArchiveOldDataAsync(hotDataHours: 4 * 24);
-        await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        if (buildSums)
+        {
+            await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        }
+
         return new LocalDataService(_store) { ObjectUsageSliceRows = 1 };
     }
 
@@ -287,11 +291,13 @@ public sealed class ObjectUsageSlicesTests : IDisposable
     /// so it holds the lock before the second slice opens, where one hold over the whole read keeps it waiting until the read ends.
     /// </summary>
     [Theory]
-    [InlineData("executions")]
-    [InlineData("references")]
-    public async Task AWriterPollingAtTheFirstSlice_HoldsTheLockBeforeTheSecondSliceOpens(string read)
+    [InlineData("executions", true)]
+    [InlineData("references", true)]
+    [InlineData("executions", false)]
+    [InlineData("references", false)]
+    public async Task AWriterPollingAtTheFirstSlice_HoldsTheLockBeforeTheSecondSliceOpens(string read, bool sums)
     {
-        var service = await OpenAsync();
+        var service = await OpenAsync(sums);
         var store = _store!;
         store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
         store.NotesNoMeasuredReadHoldForTests = true;
@@ -372,6 +378,76 @@ public sealed class ObjectUsageSlicesTests : IDisposable
                 Assert.DoesNotContain("MidView", kept, StringComparison.OrdinalIgnoreCase);
             }
         }
+    }
+
+    private async Task<System.Collections.Generic.IReadOnlyList<ObjectUsageSlice>> SlicesAsync(LocalDataService service)
+    {
+        var planned = await service.PlanObjectUsageDaysWithFingerprintsAsync(ServerId, WindowStart);
+        var slices = await service.PlanObjectUsageSlicesTiedAsync(ServerId, WindowStart, planned, null, TestContext.Current.CancellationToken);
+        Assert.NotNull(slices);
+        return slices;
+    }
+
+    private int SliceOf(System.Collections.Generic.IReadOnlyList<ObjectUsageSlice> slices, int daysAgo)
+        => slices.Select((slice, i) => (slice, i)).Single(s => s.slice.Contains(DateOnly.FromDateTime(_today.AddDays(-daysAgo)))).i;
+
+    private async Task AssertSlicedReplyIsTheOneStatementReplyAsync(LocalDataService service)
+    {
+        foreach (var database in new[] { "Sales", "Other" })
+        {
+            var scanned = await ScannedReplyAsync(service, database);
+            var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, database, WindowStart);
+            Assert.Equal(scanned.Executions, Canon(executions));
+            Assert.Equal(scanned.References, Canon(references));
+        }
+    }
+
+    /// <summary>#12759: a store with no day sums slices by the days of its rows.</summary>
+    [Fact]
+    public async Task AReadWithNoSums_IsSliced_AndReturnsTheOneStatementReply()
+    {
+        var service = await OpenAsync(buildSums: false);
+
+        var slices = await SlicesAsync(service);
+
+        Assert.NotEqual(SliceOf(slices, 4), SliceOf(slices, 3));
+        await AssertSlicedReplyIsTheOneStatementReplyAsync(service);
+    }
+
+    /// <summary>#12759: a row with no interval start and no interval id ties its interval's days, and no others, into one slice.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARowWithNoStart_TiesOnlyItsIntervalsDaysIntoOneSlice(bool sums)
+    {
+        var service = await OpenAsync(sums);
+        var first = _today.AddDays(-11).AddHours(12);
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Snapshot(c, first.AddMinutes(5), first, "Other", 5, null, 20, "dbo.NoStartProc", "exec dbo.NoStartProc", viaDimension: false, firstExecution: first);
+            Snapshot(c, _today.AddDays(-9).AddHours(1), null, "Other", 5, null, 31, "dbo.NoStartProc", "exec dbo.NoStartProc", viaDimension: false, firstExecution: first);
+        }
+
+        var slices = await SlicesAsync(service);
+
+        Assert.Equal(SliceOf(slices, 11), SliceOf(slices, 9));
+        Assert.NotEqual(SliceOf(slices, 4), SliceOf(slices, 3));
+        await AssertSlicedReplyIsTheOneStatementReplyAsync(service);
+    }
+
+    /// <summary>One interval with started rows on two raw days stays in one slice.</summary>
+    [Fact]
+    public async Task AnIntervalOnTwoRawDays_StaysInOneSlice()
+    {
+        var service = await OpenAsync(buildSums: false);
+
+        var slices = await SlicesAsync(service);
+
+        Assert.Equal(SliceOf(slices, 7), SliceOf(slices, 6));
+        Assert.NotEqual(SliceOf(slices, 4), SliceOf(slices, 3));
+        await AssertSlicedReplyIsTheOneStatementReplyAsync(service);
     }
 
     /// <summary>
