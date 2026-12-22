@@ -15,36 +15,17 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Distributed availability group (DAG) LINK state (#12342): one row per distributed AG and member AG, as this server sees it.
-/// A DAG is a container whose two "replicas" are whole availability groups, so on a DAG's row of
-/// <c>sys.availability_replicas</c> the <c>replica_server_name</c> is the MEMBER AG's name, not a server's. The global primary
-/// carries a row for the forwarder (and itself), and the forwarder carries its own side of the link, each with the connected
-/// state, the synchronization health and the last connection error from <c>sys.dm_hadr_availability_replica_states</c>.
-/// Against a real DAG (#12342) the global primary's row for the forwarder's group has a NULL operational state, and the forwarder reads
-/// ONE row, its own side, fully populated: the other member's catalog row has no DMV row on the forwarder, so the inner join drops it.
-/// A forwarder whose own mirroring endpoint is stopped reads its own row DISCONNECTED with the health still HEALTHY and a last
-/// connection error number of 0 (not NULL).
-///
-/// <para>This is a separate collector and table from <see cref="AgReplicaStatesCollector"/> on purpose: that one filters
-/// <c>COALESCE(ag.is_distributed, 0) = 0</c> so every ordinary-group reader, view and alert keeps its answer, and this one is
-/// the other half of the same catalog (<c>= 1</c>). Remote replicas of the member groups
-/// (<c>sys.fn_hadr_distributed_ag_replica</c>) need a connection per member and are not read: each member server monitored on its
-/// own already reports its own group.</para>
-///
-/// <para>A point-in-time snapshot of current states, no counter and no delta. Zero rows is the NORMAL result on a server with no
-/// distributed availability group (and on one with no Availability Groups at all), and the host records SUCCESS/0 rows.
-/// <c>is_local</c> marks the row describing the replica this collector is connected to, for the same cross-node de-duplication
-/// the ordinary AG alerts use (#1696).</para>
-///
-/// <para>Under WSFC quorum loss the catalog views return only locally cached metadata and the DMV columns can read NULL, so every
-/// column here is read null-tolerantly. Each source is staged into a #temp table first and the final select joins the staged
-/// rows, for the reason <see cref="AgReplicaStatesCollector"/> gives (#8889). The key and flag columns go through CONVERT because
-/// SELECT ... INTO copies a declared NOT NULL, and a NULL arriving there would otherwise fail the insert.</para>
-///
-/// <para>Every column exists on SQL Server 2016 and later, which is the version floor (#9099) and the first version with
-/// <c>is_distributed</c>. Azure SQL Database has no Availability Group surface and the collector does not apply there.
-/// The catalog views need VIEW ANY DEFINITION and hide rows without it, the trap
-/// <see cref="AgReplicaStatesCollector"/> describes.</para>
+/// Distributed AG link state (#12342): one row per distributed AG and member AG as this server sees it. On a DAG's
+/// <c>sys.availability_replicas</c> row, <c>replica_server_name</c> is the MEMBER AG's name. The global primary sees itself and
+/// the forwarder (with a NULL operational state), the forwarder only itself: the other member has no DMV row there, so the
+/// inner join drops it. A forwarder with a stopped endpoint reads DISCONNECTED, health still HEALTHY, last error 0 (not NULL).
+/// <para>Separate from <see cref="AgReplicaStatesCollector"/>, which filters out distributed AGs so ordinary readers keep their
+/// answers. Member groups' remote replicas are not read: each member monitored on its own reports its group.</para>
+/// <para>A snapshot, no delta. Zero rows is normal. <c>is_local</c> drives the cross-node de-duplication (#1696).</para>
+/// <para>Under WSFC quorum loss DMV columns can read NULL, so every column is read null-tolerantly. Sources are staged into
+/// #temp tables first (#8889), and key and flag columns go through CONVERT because SELECT INTO copies NOT NULL.</para>
+/// <para>Every column exists from SQL Server 2016 (#9099). Not on Azure SQL Database. Without VIEW ANY DEFINITION the catalog
+/// views hide rows.</para>
 /// </summary>
 public sealed class DagLinkStatesCollector : CollectorDefinitionBase<DagLinkStatesCollector.Row>
 {
