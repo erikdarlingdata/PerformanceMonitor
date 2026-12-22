@@ -17,17 +17,10 @@ public sealed partial class PgTargetRelationshipGraph
 {
     /// <summary>
     /// Every predicate asks whether the destination FIRED (<c>BaseSeverity &gt; 0</c>), so an amplifier cannot open an edge
-    /// it would then corroborate. The bars live in <c>PgTargetScorer.Write.cs</c>.
-    ///
-    /// <para>On Aurora neither <c>PG_CHECKPOINT_PRESSURE</c> nor <c>CONFIG_PG_MAX_WAL_SIZE</c> can fire (both are
-    /// <c>not_applicable</c>, base 0, #3691), so the predicate is false there. The scorer holds that gate.</para>
-    ///
-    /// <para>No <c>PG_WAL_VOLUME_SHIFT → PG_CHECKPOINT_PRESSURE</c> edge: the shift is a context fact at base 0 (graded only
-    /// through <c>ANOMALY_PG_WAL_VOLUME</c>), and a base-0 fact can neither root a story nor be walked to. Keying the
-    /// edge on the anomaly would root the story on the anomaly, cap it at the 1.49 tuning-class ceiling however hard
-    /// the pressure paged, and flip the root key between passes. The relationship lives in
-    /// <c>PgTargetFactKeys.AnomalyToFamilies</c> (the fold onto the checkpoint incident) and the trigger amplifier in
-    /// <c>PgTargetScorer.Write.cs</c>.</para>
+    /// it would then corroborate. The bars are in <c>PgTargetScorer.Write.cs</c>, which also gates Aurora (#3691).
+    /// <para>No <c>PG_WAL_VOLUME_SHIFT → PG_CHECKPOINT_PRESSURE</c> edge: the shift is a base-0 fact, which can neither root a story
+    /// nor be walked to, and keying on its anomaly would cap the story at the tuning-class ceiling and flip the root key between
+    /// passes. See <c>PgTargetFactKeys.AnomalyToFamilies</c> and the trigger amplifier in <c>PgTargetScorer.Write.cs</c>.</para>
     /// </summary>
     private partial void BuildWriteEdges()
     {

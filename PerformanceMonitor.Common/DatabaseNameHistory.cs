@@ -13,11 +13,8 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Turns a severe error's <c>database_id</c> into the database name that id carried at the error's time (#5373).
-/// Shared by Lite, the Darling service's MCP tool and the Darling viewer.
-///
-/// <para>SQL Server reuses the id of a dropped database, so the latest id-to-name map can name the wrong database.
-/// Each id keeps its history here, as the points where its name changed in the collected database-size snapshots:</para>
+/// Turns a severe error's <c>database_id</c> into the name it carried at the error's time (#5373), as SQL Server reuses the id of
+/// a dropped database. Shared by Lite, the Darling service's MCP tool and the Darling viewer. The name comes from:
 /// <list type="number">
 /// <item>the newest snapshot at or before the error's time that has the id decides the name (same instant counts as before);</item>
 /// <item>if none, the oldest snapshot after the error that has it;</item>

@@ -13,17 +13,13 @@ using System.Linq;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// The text columns Lite keeps ONCE in a dimension table instead of inline on every row (#9241). DuckDB does not dedup a string
-/// across rows (a string of 4,096 bytes or more leaves its whole segment uncompressed) and a collector rewrites the same cached
-/// text each cycle, which made query text and plan XML most of the hot store. Mirrors Darling's <c>PayloadDimensions</c> (#1767).
-///
-/// <para><b>The key is a content digest, <c>unhex(sha256(text))</c>, a 32-byte BLOB computed in DuckDB.</b> Not
-/// <c>query_hash</c>, <c>query_plan_hash</c>, <c>plan_handle</c> or Query Store's <c>query_id</c>: those are shape hashes or ids
-/// Query Store reuses after a reset, so one key can stand for different text. Not <c>hash()</c> or <c>md5_number</c>: they are
-/// not collision-safe for a content key.</para>
-///
-/// <para>A row stored before the digest columns keeps its inline text, so every reader coalesces the inline column with the
-/// dimension (the <c>vh_</c> views). The inline column is never dropped.</para>
+/// Text columns kept once in a dimension table instead of inline on every row (#9241): DuckDB does not dedup strings across rows,
+/// and repeated query text and plan XML filled most of the hot store. Mirrors Darling's <c>PayloadDimensions</c> (#1767).
+/// <para><b>The key is <c>unhex(sha256(text))</c>, a 32-byte BLOB computed in DuckDB.</b> Not <c>query_hash</c>,
+/// <c>query_plan_hash</c>, <c>plan_handle</c> or Query Store <c>query_id</c> (shape hashes or reused ids), and not <c>hash()</c>
+/// or <c>md5_number</c> (not collision-safe).</para>
+/// <para>Older rows keep inline text, so every reader coalesces it with the dimension (the <c>vh_</c> views).
+/// The inline column is never dropped.</para>
 /// </summary>
 internal static class LiteTextDimensions
 {

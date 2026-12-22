@@ -12,18 +12,15 @@ using System.Globalization;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for data-file I/O latency. Value-stated from the <c>pg_io_stats</c> fact, never folklore about storage, and
-/// every recommendation names its counter-objective (#3691).
+/// Advice for data-file I/O latency, value-stated from the <c>pg_io_stats</c> fact. Every recommendation names its
+/// counter-objective (#3691).
 /// </summary>
 /// <remarks>
-/// No rendering prints a latency it does not have (#3541). <c>pg_stat_io</c> is PG 16+ only, so older majors get the
-/// engine's alternative. With <c>track_io_timing</c> off the block says reads were counted and none timed, and points
-/// at <c>CONFIG_PG_TRACK_IO_TIMING</c> rather than duplicating it. Under the operations floor the quotient is marked
-/// not graded.
-/// The Aurora / stock split is in the lever: on <c>aurora-postgres</c> a read is a storage-tier fetch with no disk to
-/// replace, so the remedy is the working set (<c>shared_buffers</c>, the cache-pressure finding) and the query that
-/// misses. On stock PostgreSQL the number can be the disk, the volume class or the filesystem. Neither branch
-/// recommends <c>fsync</c> / <c>synchronous_commit</c> / <c>full_page_writes</c>, and neither emits DDL.
+/// No rendering prints a latency it does not have (#3541): <c>pg_stat_io</c> is PG 16+ only, <c>track_io_timing</c> off means
+/// reads were counted but not timed (point at <c>CONFIG_PG_TRACK_IO_TIMING</c>), and under the operations floor the quotient
+/// is not graded. On <c>aurora-postgres</c> a read is a storage-tier fetch with no disk to replace, so the remedy is the working
+/// set. On stock PostgreSQL it can be disk, volume class or filesystem. Never recommends <c>fsync</c>,
+/// <c>synchronous_commit</c> or <c>full_page_writes</c>, and emits no DDL.
 /// </remarks>
 public static partial class PgTargetAdvice
 {

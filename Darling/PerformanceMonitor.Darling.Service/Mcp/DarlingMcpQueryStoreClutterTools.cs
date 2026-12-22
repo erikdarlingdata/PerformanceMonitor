@@ -26,18 +26,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_query_store_clutter</c> (#3797): the Query Store clutter view over rows the collectors already write. The reader and composition live in
-/// <c>PerformanceMonitor.Darling.Storage</c> (<see cref="DarlingQueryStoreClutterReader"/>, <see cref="QueryStoreClutter"/>) so the web tab and
-/// the WPF grid share one copy of the SQL and the verdict (#2530).
-/// <para>Clutter is per database, so rows are databases, each with three decomposed arms of raw numbers and no weighted score. The verdict is the
-/// band canon (#3703) with the reason tokens and thresholds beside it. Overhead (QDS waits, the memory clerk) is instance-wide, so it is one
-/// per-server block.</para>
-/// <para>A readable secondary's Query Store is READ_ONLY by design (<c>readonly_reason</c> bit 8, the flag <c>QueryStoreCollector</c> gates on),
-/// so such a database reads <c>excluded: true</c>, <c>excluded_reason: qs_read_only_replica</c>, verdict Unknown. Its overhead block is still reported.</para>
-/// <para><c>query_capture_mode</c> (V137, #3796) is published, and <c>capture_mode_known</c> is false for a row written before it existed,
-/// which is never published as <c>NONE</c>.</para>
-/// <para>No Lite twin, by decision. The fleet reference is opt-in (<c>include_fleet_median</c>) because it walks two raw hypertables
-/// fleet-wide and would push the default call past the read deadline (30 s client-side, 15 s <c>statement_timeout</c> on the <c>mcp</c> role).</para>
+/// <c>get_query_store_clutter</c> (#3797). The SQL and verdict live in <see cref="DarlingQueryStoreClutterReader"/> and
+/// <see cref="QueryStoreClutter"/>, shared by the web tab and the WPF grid (#2530).
+/// <para>Rows are databases, each with three arms of raw numbers and no weighted score. The verdict is the band canon (#3703)
+/// with reason tokens and thresholds. Overhead (QDS waits, the memory clerk) is instance-wide, one per-server block.</para>
+/// <para>A readable secondary's Query Store is READ_ONLY by design (<c>readonly_reason</c> bit 8, which
+/// <c>QueryStoreCollector</c> gates on), so it reads <c>excluded: true</c>, <c>qs_read_only_replica</c>, verdict Unknown. Its
+/// overhead block is still reported.</para>
+/// <para>A row without <c>query_capture_mode</c> (V137, #3796) has <c>capture_mode_known</c> false, never <c>NONE</c>.</para>
+/// <para>No Lite twin, by decision. <c>include_fleet_median</c> is opt-in because it walks two raw hypertables fleet-wide and
+/// would pass the read deadline.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpQueryStoreClutterTools

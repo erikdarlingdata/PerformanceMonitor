@@ -17,15 +17,12 @@ namespace PerformanceMonitor.Ui;
 /// #7385: gives charts shown together the same plot rectangle on all four sides.
 /// </summary>
 /// <remarks>
-/// A chart with a two-line caption and a three-line legend gets a plot half the height of an empty chart beside it.
-/// <see cref="LaneAxisAligner"/> fixes only the left gutter of a vertical stack. Here each edge gets a FLOOR (<c>MinimumSize</c>)
-/// on one panel (axis for left, right and bottom, title panel for top), so a chart that needs more room still gets it.
-/// The floor is the group's largest natural total on that edge, less what the chart's other panels there already take.
-/// The legend panel gets no floor: <see cref="WrappedLegendLayout"/> sizes it. One exception (#8086): a chart with a right-hand
-/// legend keeps its spare width in <see cref="WrappedLegendLayout.Spare"/>, so the blank space is beyond the legend.
-/// A chart showing only its empty-state sentence is not part of a group.
-/// This half takes plain <see cref="Plot"/> objects and renders in memory. The WPF half (<c>ChartGroupAligner.Wpf.cs</c>)
-/// finds the group, measures at real size and debounces.
+/// <see cref="LaneAxisAligner"/> fixes only a vertical stack's left gutter. Here each edge gets a floor (<c>MinimumSize</c>) on one
+/// panel (axis for left, right, bottom, title panel for top), so a chart needing more room still gets it.
+/// The floor is the group's largest natural total on that edge, less what the chart's other panels there take.
+/// The legend panel gets none (<see cref="WrappedLegendLayout"/> sizes it), but a right-legend chart keeps spare width in
+/// <see cref="WrappedLegendLayout.Spare"/> (#8086). A chart showing only its empty-state sentence is not in a group.
+/// This half renders plain <see cref="Plot"/> objects in memory. <c>ChartGroupAligner.Wpf.cs</c> finds the group, measures and debounces.
 /// </remarks>
 internal static partial class ChartGroupAligner
 {

@@ -18,17 +18,12 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// What the store login lacks, said once at start (#9698). A login that is not a superuser runs without the continuous
-/// aggregates that need CREATE on <c>_timescaledb_internal</c>, the <c>pg_wal</c> size (<c>pg_ls_waldir()</c>) and the store's
-/// own log capture (<c>pg_ls_logdir()</c> and <c>pg_read_binary_file</c>). This reads the login's privileges from the catalog
-/// and names every missing one with the exact grant, and the caller logs one Warning per start. A superuser logs nothing.
-/// <para>The log capture is named only when <c>logging_collector</c> is on. It asks for <c>pg_monitor</c> (which covers
-/// <c>log_directory</c> through <c>pg_read_all_settings</c>) and an explicit EXECUTE on the three-argument
-/// <c>pg_read_binary_file</c>, because EXECUTE on <c>pg_ls_logdir()</c> alone lists the folder and still fails at the setting.
-/// Not <c>pg_read_server_files</c>: EXECUTE reads any file under the data directory or an absolute <c>log_directory</c>.
-/// A relative <c>log_directory</c> that leads out of the data directory needs that role, which no probe here can grant, and
-/// the capture's own warning names it. The aggregates are named only when a declared aggregate is absent and the login
-/// cannot create in <c>_timescaledb_internal</c>. Function grants are per database, so the line names the database.</para>
+/// What the store login lacks, logged once at start as one Warning with the exact grants (#9698). A superuser logs nothing.
+/// <para>Log capture is named only when <c>logging_collector</c> is on. It asks for <c>pg_monitor</c> and an explicit EXECUTE
+/// on the three-argument <c>pg_read_binary_file</c>, since EXECUTE on <c>pg_ls_logdir()</c> alone fails at the setting. Not
+/// <c>pg_read_server_files</c>: EXECUTE already reads under the data directory or an absolute <c>log_directory</c>. A relative
+/// one leading outside needs that role, and the capture's warning says so. Aggregates are named only when one is absent and
+/// the login cannot create in <c>_timescaledb_internal</c>. Function grants are per database, so the line names it.</para>
 /// </summary>
 public static class StoreLoginReadiness
 {

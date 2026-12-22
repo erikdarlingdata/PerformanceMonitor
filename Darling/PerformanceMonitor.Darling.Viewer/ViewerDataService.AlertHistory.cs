@@ -22,11 +22,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One Alerts-tab row over <c>config_alert_log</c>, mirroring Lite's <c>AlertHistoryRow</c>: the same metric-keyed value
-/// formatting (#1134), the shared <see cref="AlertDeliveryStatus.Describe"/> behind <see cref="StatusDisplay"/> and the shared
-/// <see cref="AlertHistoryRowSeverity"/> / <see cref="AlertMetricClassifier"/> pair for row emphasis. Carries
-/// <see cref="ServerId"/> and <see cref="ServerName"/> so the all-servers view can show a Server column and key the dismiss
-/// write on (alert_time, server_id, metric_name). Darling has no parquet archive tier, so every row is live and dismissable.
+/// One Alerts-tab row over <c>config_alert_log</c>, mirroring Lite's <c>AlertHistoryRow</c> (#1134) and sharing
+/// <see cref="AlertDeliveryStatus.Describe"/>, <see cref="AlertHistoryRowSeverity"/> and <see cref="AlertMetricClassifier"/>.
+/// The dismiss write is keyed on (alert_time, server_id, metric_name). Darling has no parquet archive tier, so every row
+/// is live and dismissable.
 /// </summary>
 public sealed class ViewerAlertRow
 {
@@ -164,17 +163,12 @@ public sealed class ViewerAlertRow
         AlertDetailText.SampleAgeLine(NewestSample) ?? "";
 
     /// <summary>
-    /// This row as the <see cref="AlertMuteContext"/> a <see cref="MuteRule"/> is judged against: the SAME server name and metric
-    /// name the row carries (so a rule keyed on them matches by construction, whatever spelling the producing family used for
-    /// <c>server_name</c>), plus the Database / Wait Type / Job Name / Query dimensions parsed from <see cref="DetailText"/> by
-    /// <see cref="AlertMuteContext.PopulateFromDetailText"/>.
-    ///
-    /// <para>The ONE definition of "what does this row look like to a mute rule" on the viewer side (#3570). Both the "Mute This
-    /// Alert" pre-fill and the tray-toast filter in <see cref="AlertToastCoordinator"/> use it. Two hand-built contexts could
-    /// drift, and a rule authored from a row would then suppress the service's channels but not the toast it came from.</para>
-    ///
-    /// <para>The metric name is passed to the parse so a custom alert (<c>"Custom:&lt;id&gt;"</c>) skips it (#3309): its detail
-    /// text is a user-authored name, not DMV label/value lines, and must not be able to forge a label line.</para>
+    /// This row as the <see cref="AlertMuteContext"/> a <see cref="MuteRule"/> is judged against: the row's own server and
+    /// metric names, plus dimensions parsed from <see cref="DetailText"/>.
+    /// <para>The ONE viewer-side definition (#3570), used by "Mute This Alert" and the toast filter in
+    /// <see cref="AlertToastCoordinator"/>, so a rule authored from a row also suppresses its toast.</para>
+    /// <para>The metric name goes to the parse so a <c>"Custom:&lt;id&gt;"</c> alert skips it (#3309): its user-authored detail
+    /// text must not be able to forge a label line.</para>
     /// </summary>
     public AlertMuteContext ToMuteContext()
     {

@@ -13,17 +13,11 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The fact keys one finding is about, typed (#3859): the chain the traversal walked (<see cref="AnalysisFinding.PathKeys"/>) and
-/// the config levers hanging off it (<see cref="AnalysisFinding.SideLeafKeys"/>), in one object with one rule for reading them
-/// together (<see cref="All"/>).
-/// <para><b>Why a type.</b> A consumer that recovers the chain by splitting the rendered path
-/// (<c>finding.StoryPath.Split(" → ")</c>) corrupts silently if a fact key ever contains the arrow or the join string changes.
-/// The typed list (<see cref="AnalysisStory.Path"/>) is never parsed, so it cannot be mis-parsed.</para>
-/// <para><b>Ephemeral, like <see cref="AnalysisFinding.SideLeafKeys"/>.</b> Neither list has an <c>analysis_findings</c> column.
-/// Both are populated on the write path (the two finding stores copy them off the story) and are empty on a finding read back,
-/// which is safe because both consumers are write-path-only: the drill-down collectors enrich the findings the pass just
-/// produced, and <c>next_tools</c> is rendered by <c>analyze_server</c> from the pass's own findings. The rendered
-/// <see cref="AnalysisFinding.StoryPath"/> string is the persisted, read-back spelling of the chain.</para>
+/// The fact keys one finding is about, typed (#3859): the walked chain (<see cref="AnalysisFinding.PathKeys"/>) and its config
+/// side leaves (<see cref="AnalysisFinding.SideLeafKeys"/>), read together by <see cref="All"/>.
+/// <para>Typed so no consumer splits the rendered <see cref="AnalysisFinding.StoryPath"/> to recover the chain.</para>
+/// <para>Neither list has an <c>analysis_findings</c> column: the finding stores copy them off the story, and they are empty on
+/// read back. That is safe because the consumers (drill-down collectors, <c>next_tools</c>) run on the write path.</para>
 /// </summary>
 public sealed class StoryKeys
 {

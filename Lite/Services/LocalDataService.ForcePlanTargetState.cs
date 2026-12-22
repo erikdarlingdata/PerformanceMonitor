@@ -18,19 +18,16 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The DuckDB read behind <c>FactRemediation.BuildStructuredRemediation</c>'s state-taking overload (#3652): what the
-/// store's two forcing-aware collectors last saw for each (database, query_id, plan_id) force target. Darling's
-/// <c>DarlingForcePlanTargetStateReader</c> is the Postgres twin: the Lite.Tests parity pin holds the two texts equal
-/// but for view names and parameter casts.
-/// <para>One row per requested target (LEFT JOINs from a <c>VALUES</c> list), so a target with nothing collected
-/// comes back with null halves and the caller can tell "no snapshot" from "snapshot says unforced". Four halves:
-/// the target plan's newest <c>query_store_stats</c> row (MAX per plan and collection_time, because forcing columns repeat
-/// across intervals, as in <see cref="LocalDataService.ForcePlanFailuresSql"/>), the newest forced plan of the same query
-/// that is not the target (SQL Server keeps one forced plan per query), the newest <c>plan_correction</c> recommendation row
-/// (<c>recommendation_name IS NOT NULL</c> drops enablement-only rows), and the database's newest FORCE_LAST_GOOD_PLAN
-/// enablement row inside the lookback (#4770).</para>
-/// <para>The lookback start <c>$2</c> is bound, not <c>now() - INTERVAL</c>: <c>collection_time</c> is naive UTC and
-/// <c>now()</c> is TIMESTAMP WITH TIME ZONE, so the mixed comparison would resolve in the host's session zone.</para>
+/// The DuckDB read behind <c>FactRemediation.BuildStructuredRemediation</c>'s state-taking overload (#3652): what the two
+/// forcing-aware collectors last saw per (database, query_id, plan_id) target. Darling's <c>DarlingForcePlanTargetStateReader</c>
+/// is the Postgres twin, and Lite.Tests pins the texts equal but for view names and parameter casts.
+/// <para>One row per requested target (LEFT JOINs from <c>VALUES</c>), so null halves tell "no snapshot" from "unforced".
+/// Halves: the target plan's newest <c>query_store_stats</c> row (MAX per plan and collection_time, as forcing columns repeat
+/// across intervals, as in <see cref="LocalDataService.ForcePlanFailuresSql"/>), the newest other forced plan of the query
+/// (SQL Server keeps one), the newest <c>plan_correction</c> recommendation row (<c>recommendation_name IS NOT NULL</c>
+/// drops enablement rows), and the newest FORCE_LAST_GOOD_PLAN enablement row in the lookback (#4770).</para>
+/// <para><c>$2</c> is bound, not <c>now() - INTERVAL</c>: <c>collection_time</c> is naive UTC, <c>now()</c> is
+/// TIMESTAMP WITH TIME ZONE, and mixing them resolves in the host's session zone.</para>
 /// </summary>
 public static class ForcePlanTargetStateReader
 {

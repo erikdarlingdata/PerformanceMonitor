@@ -26,17 +26,12 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's full Settings window, a section-for-section port of Lite's <c>SettingsWindow</c> that writes the CONTROL-PLANE
-/// store so the running Darling service honors the changes. Notifications (alert engine + automated analysis), Email (SMTP) and
-/// Teams/Slack write <c>config.config_alert_settings</c> + <c>config.config_notification</c>. The MCP toggle/port and the global
-/// plan-capture flag write <c>config.config_service</c>. Pause/Resume drives a <c>pause</c>/<c>resume</c> command. Collection
-/// Schedule opens the per-server/per-collector editor (<see cref="CollectorScheduleEditorWindow"/>) writing
-/// <c>config.config_collector_schedules</c>. Each store write flows through <see cref="ViewerDataService"/> (the shared 42501 gate,
-/// <see cref="ViewerReadOnlyException"/>), and a read-only seat shows a banner.
-/// <para>The viewer-LOCAL preferences stay in <see cref="ViewerAppSettings"/> / <see cref="ViewerPreferences"/>: default time range
-/// and auto-refresh, connection timeout, CSV separator, timestamp-display mode, tray-minimize, the toggles the service has no
-/// column for, and the theme. Send Test Email / Notification render and send from the live UI through the shared
-/// connection-independent renderers, so the operator verifies what they typed before saving.</para>
+/// The viewer's Settings window, a section-for-section port of Lite's <c>SettingsWindow</c> that writes the control-plane store
+/// (<c>config.config_alert_settings</c>, <c>config_notification</c>, <c>config_service</c>, <c>config_collector_schedules</c>)
+/// so the service honors it. Pause/Resume sends a command. Writes go through <see cref="ViewerDataService"/> (the shared 42501
+/// gate, <see cref="ViewerReadOnlyException"/>), and a read-only seat shows a banner.
+/// <para>Viewer-local preferences stay in <see cref="ViewerAppSettings"/> / <see cref="ViewerPreferences"/>. Test email and
+/// notification render from the typed values before saving.</para>
 /// </summary>
 public partial class SettingsWindow : Window
 {

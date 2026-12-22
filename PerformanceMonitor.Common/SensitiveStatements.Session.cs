@@ -105,16 +105,13 @@ public static partial class SensitiveStatements
     }
 
     /// <summary>
-    /// The statement filter for one collector read call. <see cref="Text"/> and <see cref="Xml"/> return the same
-    /// instance when nothing is named, otherwise <see cref="PlaceholderText"/> (or, for a document, the document with
-    /// the named values replaced). They never throw, never observe a cancellation token and never await.
-    ///
-    /// <para><b>Budget.</b> One elapsed budget per session, shared by every value it judges. A value reached after
-    /// the budget is spent is the marker, unjudged, and counted in <see cref="Unjudged"/>. A document that crosses the
-    /// budget part way is withheld whole. <see cref="TryText"/> and <see cref="TryXml"/> return false for such a value
-    /// so a writer that can fetch it next cycle may drop the row instead of storing the marker. A value whose match
-    /// timed out is withheld too (stored as the marker) and remembered process-wide.</para>
-    ///
+    /// The statement filter for one collector read call. <see cref="Text"/> and <see cref="Xml"/> return the same instance when
+    /// nothing is named, else <see cref="PlaceholderText"/> or the document with named values replaced. They never throw, observe a
+    /// cancellation token or await.
+    /// <para><b>Budget.</b> One elapsed budget per session. A value reached after it is spent is the marker, counted in
+    /// <see cref="Unjudged"/>, and a document crossing it is withheld whole. <see cref="TryText"/> and <see cref="TryXml"/> return
+    /// false for such a value so a writer may drop the row and fetch it next cycle. A match that timed out is withheld too and
+    /// remembered process-wide.</para>
     /// <para><b>Not thread-safe.</b> A session belongs to one read call.</para>
     /// </summary>
     public sealed class Session

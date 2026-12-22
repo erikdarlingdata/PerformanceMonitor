@@ -14,18 +14,15 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for temp-file spill and its <c>work_mem</c> co-fire: spilled bytes and files per second of observed time,
-/// the database that spilled the most, <c>work_mem</c> as the host has it, and the overcommit arithmetic with the
-/// host's own <c>max_connections</c>.
+/// Advice for temp-file spill and its <c>work_mem</c> co-fire: spill rates, the top spilling database, <c>work_mem</c> and the
+/// overcommit arithmetic with the host's <c>max_connections</c>.
 /// </summary>
 /// <remarks>
-/// <c>work_mem</c> is a per-sort-node, per-backend allocation, so raising it globally multiplies by
-/// <c>max_connections</c> (and by the nodes in a plan), and the overcommit fails only at peak. Every block states that
-/// arithmetic with numbers from the facts and leads with the statements: <c>pg_temp_spill_statements</c> is where a spill
-/// is fixed, a session-scoped <c>SET work_mem</c> is the targeted lever, and the global knob is last. No DDL, and
-/// <c>effective_cache_size</c> is never named as a memory figure.
-/// <c>PG_TEMP_SPILL</c> roots the story and <c>CONFIG_PG_WORK_MEM</c> composes only as its leaf. A <c>work_mem</c> value
-/// alone is not a finding, so the key without a spill fact describes the gate and renders no verdict.
+/// <c>work_mem</c> is per sort node per backend, so a global raise multiplies by <c>max_connections</c> and fails only at peak.
+/// Every block states that arithmetic and leads with the statements (<c>pg_temp_spill_statements</c>), then a session
+/// <c>SET work_mem</c>, then the global knob. No DDL, and <c>effective_cache_size</c> is never named as memory.
+/// <c>PG_TEMP_SPILL</c> roots the story and <c>CONFIG_PG_WORK_MEM</c> composes only as its leaf. A <c>work_mem</c> value alone
+/// is not a finding, so without a spill fact the key describes the gate and renders no verdict.
 /// </remarks>
 public static partial class PgTargetAdvice
 {

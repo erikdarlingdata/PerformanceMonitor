@@ -13,18 +13,12 @@ using System.Threading.Tasks;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// Keeps the size-triggered database reset from deleting <c>monitor.duckdb</c> out from under a running collection (#2594).
-///
-/// <para>Not the read/write lock: <see cref="DuckDbInitializer.AcquireReadLock()"/> is a <see cref="ReaderWriterLockSlim"/>,
-/// which is thread-affine and cannot be held across an <c>await</c>, and a collection is almost entirely awaits. Holding it
-/// would also block the alert and mute stores, which take the write lock, for as long as the slowest collector runs.</para>
-///
-/// <para>Only <c>CollectionBackgroundService</c> sequences collect-then-archive. <c>MainWindow.ConnectToServer</c> calls
-/// <c>RunAllCollectorsForServerAsync</c> on a bare <c>Task.Run</c>, so a reset could delete and recreate the database under it,
-/// and the collection's final <c>collection_log</c> insert then failed with <c>Table with name collection_log does not exist</c>.</para>
-///
-/// <para>Collections run concurrently with each other and are excluded only by a reset, so this is a many-readers/one-writer
-/// gate on <see cref="SemaphoreSlim"/>, not a mutex.</para>
+/// Keeps the size-triggered database reset from deleting <c>monitor.duckdb</c> under a running collection (#2594).
+/// <para>Not the read/write lock: <see cref="ReaderWriterLockSlim"/> is thread-affine, cannot be held across an <c>await</c>,
+/// and would block the alert and mute stores' write lock for as long as the slowest collector runs.</para>
+/// <para><c>MainWindow.ConnectToServer</c> runs collectors on a bare <c>Task.Run</c>, outside
+/// <c>CollectionBackgroundService</c>'s collect-then-archive sequence. Collections run concurrently and only a reset excludes
+/// them, so this is a many-readers/one-writer gate on <see cref="SemaphoreSlim"/>.</para>
 /// </summary>
 public static class CollectionResetGate
 {

@@ -9,17 +9,12 @@
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// Per-server and per-database threshold overrides for <see cref="AlertEngine"/> (#5910). The engine asks for every
-/// tunable threshold (each <see cref="AlertThresholdKey"/>) through <see cref="Resolve"/>, passing the global value from
-/// <see cref="IAlertEngineSettings"/>. An implementation returns the value for that server, or for that database on that
-/// server, and returns <c>globalValue</c> when it holds no override.
-/// <para>Optional: the engine takes a nullable constructor argument, and null means every threshold is the global one.
-/// Lite passes none.</para>
-/// <para>Called on the sweep path, once per check per server and once per row for database-scoped keys, so it must
-/// answer from memory with no I/O or blocking. The engine uses the returned value as-is, so return only values the
-/// global setting's validation would accept. The two Warning/Critical pairs (runnable queue, client timeouts) need no
-/// care: each bar resolves alone and their evaluators clamp the pair into order. A throw is logged and the engine uses
-/// the global value for that read.</para>
+/// Per-server and per-database threshold overrides for <see cref="AlertEngine"/> (#5910), asked for every
+/// <see cref="AlertThresholdKey"/> through <see cref="Resolve"/>, returning <c>globalValue</c> when there is none. Null means
+/// all global, and Lite passes none.
+/// <para>Called on the sweep path, so answer from memory with no I/O or blocking. The value is used as-is, so return only what
+/// the global setting's validation would accept (the Warning/Critical pairs are clamped into order). A throw is logged and
+/// the global value used.</para>
 /// </summary>
 public interface IAlertThresholdOverrides
 {

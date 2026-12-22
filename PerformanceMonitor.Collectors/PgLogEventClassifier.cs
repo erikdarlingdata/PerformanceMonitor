@@ -12,18 +12,10 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The log-event PIPELINE (#3601): raw server-log text in, classified <see cref="PgLogEvent"/> rows out, identical on both
-/// transports. <see cref="Classify"/> is <see cref="PgLogEntryAssembler.Assemble"/> followed by a walk over the registered
-/// <see cref="IPgLogFamilyParser"/>s, first acceptance wins. <see cref="PgLogEventsCollector"/> hands it the self-hosted
-/// tail's body and <c>RdsLogEventIngestor</c> the RDS chunk's text, so neither knows a family.
-///
-/// <para>The deadlock and plan collectors do not go through this: their block regexes run server-side on the
-/// <c>pg_read_file</c> route and their tables have their own identity columns. They share the TAILER
-/// (<see cref="PgServerLogTail"/>).</para>
-///
-/// <para>One cursor, every parser on every line: one identity per entry (<see cref="PgLogEvent.RawLineHash"/>) and one overlap
-/// to dedupe, with no per-family resume markers on the RDS side. Sibling families (#3602, #3603) register a parser here and
-/// add nullable columns to the same row (V130).</para>
+/// The log-event pipeline (#3601): raw server-log text to classified <see cref="PgLogEvent"/> rows, the same on both transports.
+/// <see cref="Classify"/> assembles entries, then tries each registered <see cref="IPgLogFamilyParser"/>, first acceptance wins.
+/// One cursor serves every parser: one identity per entry (<see cref="PgLogEvent.RawLineHash"/>) and one overlap to dedupe.
+/// Sibling families (#3602, #3603) register a parser here and add nullable columns (V130). The deadlock and plan collectors share only <see cref="PgServerLogTail"/>, not this.
 /// </summary>
 public sealed class PgLogEventClassifier
 {
@@ -79,9 +71,8 @@ public sealed class PgLogEventClassifier
         => Classify(PgLogEntryAssembler.Assemble(logBody));
 
     /// <summary>
-    /// <see cref="Classify(string?)"/> for a caller that read the target's <c>log_timezone</c> with the text (#4046): under a
-    /// setting that renders UTC, a line in another zone is skipped and counted in <paramref name="foreignZoneLines"/>. See
-    /// <see cref="PgLogEntryAssembler.Assemble(string?, bool, out int)"/>.
+    /// <see cref="Classify(string?)"/> with the target's <c>log_timezone</c> read with the text (#4046): under a UTC setting, a line
+    /// in another zone is skipped and counted in <paramref name="foreignZoneLines"/>.
     /// </summary>
     /// <exception cref="PgLogTimezoneUnsupportedException">Only when <paramref name="logTimezoneIsUtc"/> is false: the
     /// log is stamped in a non-UTC zone (#2993).</exception>
@@ -89,9 +80,8 @@ public sealed class PgLogEventClassifier
         => Classify(PgLogEntryAssembler.Assemble(logBody, logTimezoneIsUtc, out foreignZoneLines));
 
     /// <summary>
-    /// <see cref="Classify(string?, bool, out int)"/> for a caller that also read the target's <c>log_line_prefix</c> with the
-    /// text (#4501). It goes to <see cref="PgLogEntryAssembler.Assemble(string?, bool, string?, out int)"/>, which decides from
-    /// it whether the forgery rule applies and what separator it requires. Null (not collected) means no separator check.
+    /// <see cref="Classify(string?, bool, out int)"/> with the target's <c>log_line_prefix</c> too (#4501), which decides whether the
+    /// forgery rule applies and which separator it requires. Null (not collected) means no separator check.
     /// </summary>
     /// <exception cref="PgLogTimezoneUnsupportedException">Only when <paramref name="logTimezoneIsUtc"/> is
     /// false: the log is stamped in a non-UTC zone (#2993).</exception>
