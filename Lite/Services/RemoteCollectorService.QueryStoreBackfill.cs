@@ -67,11 +67,9 @@ public partial class RemoteCollectorService
     private static readonly TimeSpan BackfillSliceDeadline = TimeSpan.FromSeconds(180);
 
     /// <summary>
-    /// Runs at most one backfill slice per enabled server: the first database with a pending hole or an undrained first-contact
-    /// tail gets one byte-budgeted slice. A database that has failed
-    /// <see cref="QueryStoreBackfillState.SkipAfterConsecutiveSliceFailures"/> slices in a row is skipped while any other database
-    /// has work. Per-server failures log and skip, and per-server wedges are abandoned and quarantined (#2148). Called from
-    /// CollectionBackgroundService on its own due-cadence.
+    /// Runs at most one backfill slice per enabled server, for the first database with a pending hole or undrained
+    /// first-contact tail. A repeatedly failing database is skipped while another has work, and a wedged server is
+    /// abandoned and quarantined (#2148).
     /// </summary>
     public async Task RunQueryStoreBackfillTickAsync(CancellationToken cancellationToken)
     {
@@ -577,13 +575,11 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Removes the rows a backfill slice just wrote that the store already held (#9352). A slice whose save failed after its write
-    /// can be walked again, and two passes write the same rows under the same stamp (exact copies) or another stamp. Both inflate
-    /// any total over raw rows, and the read side's dedup only hides them.
+    /// Removes rows a backfill slice wrote that the store already held, and returns how many (#9352). A slice whose save
+    /// failed after its write can be walked again, and duplicate rows inflate totals over raw rows.
     ///
-    /// <para>A row of the slice (stamped <paramref name="stamp"/>) goes when a row with a lower <c>collection_id</c> equals it in
-    /// the dedup key and every measurement, <c>collection_time</c> aside: the copy stored first stays. A row whose interval has
-    /// gained executions is kept as the newer state. Returns the rows removed.</para>
+    /// <para>A row stamped <paramref name="stamp"/> goes only when a lower <c>collection_id</c> row matches it in the dedup
+    /// key and every measurement (<c>collection_time</c> aside). A row whose interval gained executions is kept.</para>
     /// </summary>
     internal static int RemoveStoredBackfillCopies(
         DuckDB.NET.Data.DuckDBConnection connection, int serverId, string databaseName, DateTime stamp)
@@ -751,20 +747,13 @@ public partial class RemoteCollectorService
     internal int GoneReportedCountForTests(int serverId) => _goneReported.Keys.Count(key => key.ServerId == serverId);
 
     /// <summary>
-    /// #5483: removes from <paramref name="candidates"/> every database that is gone from the server, the twin of Darling's
-    /// <c>QueryStoreBackfill.DropGoneDatabasesAsync</c> on the same shared SQL
-    /// (<see cref="QueryStoreBackfillState.NewestSnapshotSql"/>, <see cref="QueryStoreBackfillState.RowAtOrAfterSnapshotSql"/>).
+    /// Removes from <paramref name="candidates"/> every database gone from the server (#5483), as Darling's
+    /// <c>QueryStoreBackfill.DropGoneDatabasesAsync</c> does. Candidates come from stored rows and hole keys, not
+    /// <c>collector_state</c>, so a dropped database would be retried until its rows age out.
     ///
-    /// <para>The candidate list comes from stored rows (<see cref="CandidateSql"/>) and hole keys, so a dropped database stays in
-    /// it until its last row ages out, and each tick opens a slice that fails with "database does not exist". The
-    /// <c>collector_state</c> keys are not the cause: the orphan prune retires them, but the candidate list does not read them.</para>
-    ///
-    /// <para>A candidate is gone when the newest <c>database_states</c> snapshot does not name it and the store holds no row for it
-    /// at or after that snapshot (a snapshot cannot judge a database created after it). No snapshot, or one with no database
-    /// names, drops nothing. A snapshot older than three times <paramref name="databaseStatesIntervalMinutes"/> (floor one hour,
-    /// <see cref="QueryStoreBackfillState.IsSnapshotStale"/>) is unknown too, since it still names a database dropped after it.
-    /// A failed read keeps every candidate and logs one Warning for each run of failures, the rest at Debug. A database found gone
-    /// forgets its in-memory failure counts.</para>
+    /// <para>Gone means the newest <c>database_states</c> snapshot does not name it and no row is stored at or after that
+    /// snapshot (it cannot judge a later database). No snapshot, no names, a stale snapshot
+    /// (<see cref="QueryStoreBackfillState.IsSnapshotStale"/>) or a failed read drops nothing.</para>
     /// </summary>
     internal async Task<List<string>> DropGoneBackfillDatabasesAsync(
         int serverId, List<string> candidates, DateTime floorLimit, CancellationToken cancellationToken, string? serverLabel = null,
@@ -996,22 +985,18 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Retires one collector's per-database <c>collector_state</c> rows for databases that are gone from the server (#2188), the DuckDB
-    /// twin of <c>DarlingCollectorRunner.PruneOrphanedDatabaseStateKeysSql</c>. <c>$1</c> server_id, <c>$2</c> collector_name,
-    /// <c>$3</c> the key prefix, which also reconstructs each live database's key for the anti-join.
+    /// Retires one collector's per-database <c>collector_state</c> rows for databases gone from the server (#2188), as
+    /// <c>DarlingCollectorRunner.PruneOrphanedDatabaseStateKeysSql</c> does. <c>$1</c> server_id, <c>$2</c> collector_name,
+    /// <c>$3</c> key prefix.
     ///
-    /// <para>The existence list is <c>database_states</c>, not query_store's enumeration. The enumeration is filtered (ONLINE only,
-    /// AG primaries, exclusions, vendor names, <c>HAS_DBACCESS</c>, a probe that can fail), so a database missing from one cycle is
-    /// more often offline or unprobeable than dropped, and pruning on it would delete live state. database_states is an
-    /// unfiltered <c>sys.databases</c> read.</para>
+    /// <para>Existence comes from <c>database_states</c> (unfiltered <c>sys.databases</c>), not query_store's enumeration,
+    /// which also omits offline or unprobeable databases and would delete live state.</para>
     ///
-    /// <para>The snapshot must be newer than the row it judges (<c>updated_at &lt; newest</c>). If database_states stops
-    /// collecting, its newest snapshot freezes and every database created after it would be pruned on every tick. Both stamps
-    /// are the service clock's UTC. <c>&lt;</c> against a NULL MAX is NULL, so a server that never collected database_states
-    /// prunes nothing.</para>
+    /// <para>Only rows older than the newest snapshot are judged: a frozen snapshot would prune every database created after
+    /// it. With no snapshot, <c>&lt;</c> against a NULL MAX prunes nothing.</para>
     ///
-    /// <para>The keys come from <see cref="QueryStorePerDatabaseState.PrunableKeys"/>, including prefixes Lite never writes, so
-    /// enabling plan capture later cannot create an orphan class this forgot. Best-effort: a failed prune is retried next tick.</para>
+    /// <para>Prefixes come from <see cref="QueryStorePerDatabaseState.PrunableKeys"/>, including ones Lite never writes, so
+    /// enabling plan capture later cannot leave orphans.</para>
     /// </summary>
     private const string PruneOrphanedDatabaseStateKeysSql = @"
 DELETE FROM collector_state
@@ -1030,11 +1015,8 @@ AND   NOT EXISTS
 RETURNING state_key";
 
     /// <summary>
-    /// The Azure SQL DB variant (#2191), the DuckDB twin of <c>DarlingCollectorRunner.PruneForeignDatabaseStateKeysSql</c>. Prunes
-    /// every per-database state key that is not the one database this registration names.
-    ///
-    /// <para>It has no snapshot and no freshness guard on purpose: the single legitimate name comes from the connection string's own
-    /// catalog, which is current by construction (#2191, #2220).</para>
+    /// The Azure SQL DB variant (#2191): prunes every per-database state key but the one this registration names. No snapshot
+    /// or freshness guard on purpose: the name comes from the connection string's catalog, which is current (#2220).
     /// </summary>
     private const string PruneForeignDatabaseStateKeysSql = @"
 DELETE FROM collector_state
@@ -1114,13 +1096,12 @@ RETURNING state_key";
     }
 
     /// <summary>
-    /// The Azure SQL DB arm of the #2188 prune (#2191), Darling's twin is <c>PruneForeignQueryStoreDatabaseStateAsync</c>, on the
-    /// same shared <see cref="QueryStorePerDatabaseState.PrunableKeys"/> set. It deletes mostly the residue of #2220: each Azure
-    /// registration swept every sibling database and wrote a watermark under its own server_id, and <c>collector_state</c> has no
+    /// The Azure SQL DB arm of the #2188 prune (#2191), as Darling's <c>PruneForeignQueryStoreDatabaseStateAsync</c>, over
+    /// <see cref="QueryStorePerDatabaseState.PrunableKeys"/>. Mostly clears #2220 residue, since <c>collector_state</c> has no
     /// retention.
     /// </summary>
-    /// <param name="ownDatabase">The registration's own database. Callers reach here only when it is non-empty: a registration
-    /// naming none is of the logical server, and a single-name prune there would delete every live watermark.</param>
+    /// <param name="ownDatabase">The registration's own database, non-empty. A registration naming none is of the logical
+    /// server, and a single-name prune there would delete every live watermark.</param>
     protected async Task PruneForeignQueryStoreDatabaseStateAsync(
         int serverId, string ownDatabase, CancellationToken cancellationToken)
     {

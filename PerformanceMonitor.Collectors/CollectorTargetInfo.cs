@@ -9,16 +9,12 @@
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// What a definition may need to know about the monitored server to build its query. Every added field is parity-critical
-/// target logic.
-/// <para>A field a SQL Server <see cref="AppliesTo"/> gate reads must also be swept by
-/// <see cref="CollectorEngineCapability.TargetsWithEngineEdition"/>. That sweep derives whether a collector can ever run on an
-/// engine edition, and a fact it never varies sits at its CLR default in every shape, so the gate matches none and the
-/// derivation announces a permanent engine gap for a collector that runs fine (#2518).
-/// <c>EveryFactASqlServerGateReads_IsVariedBySweepOrFixedByEdition</c> fails the build when the sweep is missed.</para>
-/// <para>The same holds for a PostgreSQL <see cref="AppliesTo"/> gate (#2532): sweep the field in
-/// <see cref="CollectorEngineCapability.TargetsWithEngineKind"/> or fix it by the engine kind as <see cref="IsAurora"/> is.
-/// <c>EveryFactAPostgresGateReads_IsVariedBySweepOrFixedByKind</c> is the twin guard.</para>
+/// What a definition may need to know about the monitored server to build its query. Every field is parity-critical.
+/// <para>A field an <see cref="AppliesTo"/> gate reads must also be varied by
+/// <see cref="CollectorEngineCapability.TargetsWithEngineEdition"/> (SQL Server) or
+/// <see cref="CollectorEngineCapability.TargetsWithEngineKind"/> (PostgreSQL), or fixed by edition or kind. A field never
+/// varied stays at its default, so the derivation reports a permanent engine gap for a collector that runs (#2518,
+/// #2532). Tests fail the build when the sweep is missed.</para>
 /// </summary>
 public sealed class CollectorTargetInfo
 {
@@ -45,11 +41,9 @@ public sealed class CollectorTargetInfo
     public bool IsAwsRds { get; init; }
 
     /// <summary>
-    /// True on an Amazon RDS for SQL Server instance of the Web or Express edition (#6893). RDS refuses every Extended Events
-    /// session create there ("RDS for SQL Server supports extended events only for the Enterprise and Standard editions") and only
-    /// an edition change fixes it. The four XE-session collectors (deadlocks, blocked_process_report, attention,
-    /// long_query_completions) gate off through <see cref="XeSessionSupported"/>. <c>SERVERPROPERTY('EngineEdition')</c> is 2 for
-    /// both Web and Standard, so this is probed from <c>SERVERPROPERTY('Edition')</c>
+    /// True on Amazon RDS for SQL Server Web or Express (#6893), where RDS refuses every Extended Events session create, so
+    /// the XE collectors gate off through <see cref="XeSessionSupported"/>. <c>EngineEdition</c> is 2 for both Web and
+    /// Standard, so this comes from <c>SERVERPROPERTY('Edition')</c>
     /// (<see cref="CollectorEngineCapability.IsWebOrExpressEditionName"/>).
     /// </summary>
     public bool IsAwsRdsWebOrExpress { get; init; }
@@ -81,14 +75,12 @@ public sealed class CollectorTargetInfo
         || IsAzureManagedInstance;
 
     /// <summary>
-    /// True when the monitored login can read msdb (<c>HAS_DBACCESS('msdb') = 1</c>), probed at connect by both hosts. Defaults to
-    /// <c>true</c>, matching the probe's NULL-means-assume-access default.
+    /// True when the login can read msdb (<c>HAS_DBACCESS('msdb')</c>), probed at connect. Defaults to true, matching the
+    /// probe's NULL-means-access.
     ///
-    /// <para>Reported, not dispatched on (#2559). Msdb access is a grant, and this value is probed once and cached for the
-    /// connection's life, so gating running_jobs, job_history and agent_status off it left a user who ran the <c>GRANT</c> waiting for
-    /// a restart. The collectors attempt and fail into <c>PERMISSIONS</c> (error 916 is in <see cref="SqlServerPermissionErrors"/>),
-    /// which <c>CollectorHealthClassifier</c> bands <c>NO_PERMISSIONS</c> before FAILING or STALE, so a server that will never have
-    /// the grant raises no alert. The cost is three fast-failing statements per cycle, and a grant takes effect on the next cycle.</para>
+    /// <para>Reported, not dispatched on (#2559): the cached value would hide a later <c>GRANT</c> until restart. The
+    /// collectors attempt and fail into <c>PERMISSIONS</c>, banded <c>NO_PERMISSIONS</c> before FAILING or STALE, so a missing
+    /// grant raises no alert.</para>
     /// </summary>
     public bool HasMsdbAccess { get; init; } = true;
 
@@ -98,11 +90,9 @@ public sealed class CollectorTargetInfo
        than more parallel properties. ---- */
 
     /// <summary>
-    /// PostgreSQL major version (16, 17), 0 when unknown. Derived from <c>server_version_num / 10000</c>, not from <c>version()</c>
-    /// text, whose format has changed across releases.
-    /// <para>Definitions gate on the 16 to 17 breaks: <c>pg_stat_bgwriter</c> loses five columns to <c>pg_stat_checkpointer</c> and
-    /// deletes two, <c>pg_stat_statements</c> renames <c>blk_*_time</c> to <c>shared_blk_*_time</c>, and
-    /// <c>pg_stat_progress_vacuum</c> renames two columns.</para>
+    /// PostgreSQL major version, 0 when unknown, from <c>server_version_num / 10000</c> (the <c>version()</c> text format
+    /// varies). Definitions gate on the 16 to 17 breaks in <c>pg_stat_bgwriter</c>/<c>pg_stat_checkpointer</c>,
+    /// <c>pg_stat_statements</c> and <c>pg_stat_progress_vacuum</c>.
     /// </summary>
     public int PostgresMajorVersion { get; init; }
 
@@ -142,23 +132,15 @@ public sealed class CollectorTargetInfo
     public bool IsInRecovery { get; init; }
 
     /// <summary>
-    /// True when the <c>pg_wait_sampling</c> extension is created in the database the monitoring connection lands in
-    /// (<c>pg_extension</c>, probed once at connect). It decides which stock-PostgreSQL wait instrument
-    /// <see cref="PgWaitSamplingCollector"/> reads on this target (#3604).
+    /// True when <c>pg_wait_sampling</c> is created in the monitored database (probed at connect). It picks which stock wait
+    /// instrument <see cref="PgWaitSamplingCollector"/> reads (#3604). On Aurora the sampler runs beside the native counters
+    /// for the by-statement view (#12055). Installing it needs a <c>shared_preload_libraries</c> restart, so the tier moves at
+    /// the next connect.
     ///
-    /// <para>A connect-time fact, because the wait tiers (Aurora's cumulative counters, the extension's 10 ms profiler, and the
-    /// service-side sampler beneath both) are one readiness decision made at attach, as <see cref="IsAurora"/> decides
-    /// <c>pg_wait_stats</c>. Aurora's counters serve its server-level history and the sampler runs beside them for the by-statement
-    /// view (#12055). Installing the extension needs a <c>shared_preload_libraries</c> restart, so the next connect is when the tier
-    /// moves.</para>
+    /// <para>A fixable fact, so <c>CollectorEngineCapability.TargetsWithEngineKind</c> varies it and claims no
+    /// permanence.</para>
     ///
-    /// <para>A fixable fact, so the engine-capability sweep varies it (<c>CollectorEngineCapability.TargetsWithEngineKind</c>) and
-    /// makes no permanence claim, like the version floors and <see cref="IsInRecovery"/>.
-    /// <c>EveryFactAPostgresGateReads_IsVariedBySweepOrFixedByKind</c> fails the build if a gate reads this and the sweep leaves it
-    /// at its default.</para>
-    ///
-    /// <para>Default false. An unprobed PostgreSQL target counts as without the extension, which routes it to the sampler arm, a floor
-    /// rather than an empty read.</para>
+    /// <para>Default false: an unprobed target goes to the sampler arm rather than an empty read.</para>
     /// </summary>
     public bool HasPgWaitSamplingExtension { get; init; }
 }

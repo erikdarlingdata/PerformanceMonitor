@@ -18,22 +18,17 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The stored-row half of #1907 (#1912): collapses the rows the collector wrote before #1907 as two separate rows, Query Store's
-/// FLUSHED slice and its still-IN-MEMORY slice of one <c>runtime_stats_interval_id</c>. They are ADDITIVE, and the read-side dedup
-/// keeps one row per key, so it reports a fraction of the interval's work.
+/// Repairs stored split rows (#1907, #1912): Query Store's flushed and in-memory slices of one
+/// <c>runtime_stats_interval_id</c> held as two additive rows, of which the read-side dedup keeps one.
 ///
-/// <para>The pre-fix signature is exact, so a re-run is safe: two or more rows sharing the ENTIRE read-side dedup key AND
-/// <c>collection_time</c> can only be split slices, because since #1907 the collector emits at most one slice per interval per
-/// cycle. A second run finds nothing.</para>
+/// <para>Safe to re-run: rows sharing the entire dedup key and <c>collection_time</c> can only be split slices, since the
+/// collector emits one slice per interval per cycle.</para>
 ///
-/// <para><b>Copies are not slices (#9352).</b> The store has no unique index on the key and the backfill writes it with a binary
-/// COPY, so a row can be stored twice, equal in every column but <c>collection_id</c>. Rows equal in the key and every measurement
-/// (<see cref="IsMeasurement"/>) are reduced to one row before any sum, so copies are dropped, not summed. Lite's collapse follows
-/// the same rule.</para>
+/// <para>Copies are not slices (#9352): with no unique index, a backfill COPY can store a row twice. Rows equal in the key
+/// and every measurement (<see cref="IsMeasurement"/>) become one before any sum. Lite's collapse does the same.</para>
 ///
-/// <para>Column handling is derived from <see cref="CollectorDefinitionBase{TRow}.PayloadColumns"/> with the same classification as
-/// <c>QueryStoreCollector.BuildPayloadBody</c>: <c>execution_count</c> sums, <c>avg_</c> takes the count-weighted mean, <c>min_</c>
-/// and <c>max_</c> take the extreme. A new collector column is classified by its prefix (pinned by #1907's test).</para>
+/// <para>Columns are classified from <see cref="CollectorDefinitionBase{TRow}.PayloadColumns"/> by prefix, as
+/// <c>QueryStoreCollector.BuildPayloadBody</c> does.</para>
 /// </summary>
 public static class QueryStoreSliceRepair
 {
@@ -238,17 +233,12 @@ public static class QueryStoreSliceRepair
     /// <summary>
     /// The collapse for one collection-time slice, as one script.
     ///
-    /// <para>It is staged through a temp table because the DELETE matches on a key with NULLABLE columns
-    /// (<c>runtime_stats_interval_id</c> before #1841 tier 2, <c>replica_role</c> before 2022), and <c>IN</c>/<c>=</c> against NULL
-    /// yields NULL. Every key comparison is <c>IS NOT DISTINCT FROM</c>, so legacy rows are collapsed, not skipped.</para>
+    /// <para>Staged through a temp table because the DELETE matches on nullable key columns (<c>runtime_stats_interval_id</c>,
+    /// <c>replica_role</c>): every comparison is <c>IS NOT DISTINCT FROM</c>, so legacy rows are collapsed, not skipped.</para>
     ///
-    /// <para>The wide payload columns ride through the aggregate on purpose (#2876). Lite's equivalent ran out of memory on
-    /// <c>query_plan_text</c> at 31,426 split intervals, but PostgreSQL 18 spilled instead (125 MB of temp files for 3,033 MB of plan
-    /// text, TOAST keeps the values out of the sort). The full projection is what makes the planner choose <c>GroupAggregate</c>, so
-    /// narrowing it would move toward the risk.</para>
-    ///
-    /// <para>The shipped <see cref="SurveySql"/> over the whole production hypertable returns zero split groups, so the bounded
-    /// slicing plus <see cref="SliceStatementTimeoutSeconds"/> is the permanent answer.</para>
+    /// <para>The wide payload columns stay in the aggregate on purpose (#2876): the full projection makes the planner choose
+    /// <c>GroupAggregate</c>, which spills to disk. Bounded slicing plus <see cref="SliceStatementTimeoutSeconds"/> is the
+    /// limit.</para>
     /// </summary>
     public static string BuildCollapseSql()
     {
@@ -317,11 +307,9 @@ public static class QueryStoreSliceRepair
     /// <summary>
     /// Runs the collapse over one half-open collection-time slice and returns how many rows it removed.
     ///
-    /// <para>One transaction per slice: the DELETE and the INSERT must not be separable, or an abort between them destroys the
-    /// interval. Slicing keeps the chunk locks short for a compression job.</para>
-    ///
-    /// <para>The removed count is <c>deleted - reinserted</c> from the statements' affected-row counts. Two window-wide
-    /// <c>COUNT(*)</c> scans cost about 12 s per day-wide scan on the stores this verb exists for.</para>
+    /// <para>One transaction per slice: an abort between the DELETE and the INSERT would destroy the interval. Slicing keeps
+    /// chunk locks short for a compression job. The count is <c>deleted - reinserted</c>, avoiding window-wide
+    /// <c>COUNT(*)</c> scans.</para>
     /// </summary>
     public static async Task<long> CollapseSliceAsync(
         NpgsqlConnection connection, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken)
