@@ -6,23 +6,15 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Assigns severity to facts: Layer 1 thresholds (base 0.0-1.0), Layer 2 amplifiers (up to 2.0 max), and Layer 3,
-/// which caps tuning-class keys at the WARNING ceiling unless an impact peer co-fired or an anomaly is extreme.
-/// Formula: severity = min(base * (1.0 + sum(amplifiers)), 2.0)
+/// Assigns severity: Layer 1 thresholds, Layer 2 amplifiers, Layer 3 caps tuning-class keys at WARNING unless an impact
+/// peer co-fired or an anomaly is extreme. severity = min(base * (1.0 + sum(amplifiers)), 2.0)
 /// </summary>
 public class FactScorer
 {
     /// <summary>
-    /// Every <see cref="Fact.Source"/> value a collector on either SKU emits, in the spelling the facts carry (#3541 A13).
-    /// The MCP tools publish this list as the accepted filter set and refuse anything outside it. Tests pin it against
-    /// every <c>Source = "..."</c> literal in the collector assemblies and the switch arms below.
-    ///
-    /// <para>Kept sorted because the list is published verbatim. <c>coverage</c> and <c>sessions</c> are emitted but
-    /// not scored (base severity 0) and are still members. <c>perfmon</c> is named in the amplifier context set but no
-    /// collector emits it, so it is not a member.</para>
-    ///
-    /// <para>The <c>pg_</c> members are the PostgreSQL-target vocabulary (D2), declared in <see cref="PgTargetSources"/>
-    /// so a PostgreSQL fact can never wear a SQL Server source.</para>
+    /// Every <see cref="Fact.Source"/> a collector emits, published by the MCP tools as the accepted filter set (#3541).
+    /// Kept sorted because the list is published verbatim. Unscored sources are members too.
+    /// PostgreSQL targets use <see cref="PgTargetSources"/>.
     /// </summary>
     public static readonly IReadOnlyList<string> KnownSources = new[]
     {
@@ -41,9 +33,8 @@ public class FactScorer
     private static readonly HashSet<string> ContextOnlySources = new(StringComparer.Ordinal) { "coverage", "sessions" };
 
     /// <summary>
-    /// #8574: whether the scorer ever grades this fact. A graded fact at severity 0 was judged negligible. A context-only
-    /// fact (<c>SESSION_STATS</c>, <c>PG_TPS</c>, <c>PG_WAL_VOLUME_SHIFT</c>) is at 0 because it is never graded.
-    /// <c>compare_analysis</c> reads the difference.
+    /// Whether the scorer ever grades this fact (#8574). Severity 0 means negligible on a graded fact, but never graded on a
+    /// context-only one. <c>compare_analysis</c> reads the difference.
     /// </summary>
     public static bool IsGraded(Fact fact)
     {
@@ -123,13 +114,9 @@ public class FactScorer
             fact.Severity = Math.Min(fact.BaseSeverity * (1.0 + totalBoost), 2.0);
         }
 
-        // Layer 3: parallelism (CXPACKET) saturates its base at 1.0 and amplifiers push it into CRITICAL on stacking alone,
-        // but parallelism is a tuning opportunity, not an outage. Cap the final severity of tuning-class keys at WARNING.
-        // The cap is released when an impact-bearing peer co-fired: THREADPOOL, SOS_SCHEDULER_YIELD or RESOURCE_SEMAPHORE.
-        // THREADPOOL self-gates (ScoreWaitFact has minimums), so presence is enough. SOS and RS have no minimum guard and
-        // SOS co-occurs with high CXPACKET, so presence would release the cap on exactly the busy servers it targets.
-        // Gate them on HasSignificantWait: SOS 0.25 (the CXPACKET SOS amplifier bar), RS 0.10 (its CRITICAL bar, #3538 A5).
-        // Only numeric Severity is capped. SeverityBand derives from it, so Lite parity holds.
+        // Layer 3: parallelism stacks into CRITICAL on amplifiers alone, but it is tuning work, so cap tuning-class keys at
+        // WARNING unless an impact peer co-fired. SOS and RS need HasSignificantWait, as mere presence would lift the cap
+        // on busy servers (#3538). Only numeric Severity is capped, so SeverityBand keeps Lite parity.
         var impactPeerCoFired =
             (factsByKey.TryGetValue("THREADPOOL", out var tpPeer) && tpPeer.BaseSeverity > 0)
             || HasSignificantWait(factsByKey, "SOS_SCHEDULER_YIELD", 0.25)
@@ -182,17 +169,9 @@ public class FactScorer
     }
 
     /// <summary>
-    /// The hours the collector observed inside the window a fact was summed over. It divides the per-hour wait gates
-    /// (#3538 A7) and the QUERY_SPILLS pages-per-hour grade (#7884), and <c>FactAdvice</c> uses it to state that rate.
-    /// Read from the fact's own metadata because the scorer never sees <see cref="AnalysisContext"/>: the product of
-    /// <c>period_duration_ms</c> and <c>coverage_fraction</c> (see <see cref="FactCollectorHelpers.AddCoverageFraction"/>).
-    ///
-    /// <para>A fact with no <c>period_duration_ms</c> is read as a one-hour window, so the per-hour bars read as plain
-    /// totals. Only a hand-built fact lacks it.</para>
-    ///
-    /// <para>A <c>coverage_fraction</c> of 0 (<c>WindowCoverage.Unobserved</c>) falls back to the nominal window, not a
-    /// near-zero divisor that would turn any trace into an enormous hourly rate. No shipped collector produces that
-    /// fact, and a test pins the choice.</para>
+    /// Observed hours inside a fact's window (<see cref="FactCollectorHelpers.AddCoverageFraction"/>), dividing per-hour
+    /// gates (#3538, #7884). A missing <c>period_duration_ms</c> reads as one hour. A <c>coverage_fraction</c> of 0 falls back
+    /// to the nominal window to avoid a near-zero divisor.
     /// </summary>
     internal static double ObservedHours(Fact fact)
     {
@@ -231,9 +210,8 @@ public class FactScorer
     }
 
     /// <summary>
-    /// Scores a BLOCKING_CHAIN fact: the worst of its structural magnitude (depth, transitive victim count) and its
-    /// duration (longest wait). Max, not average, so one severe dimension is not diluted. Duration matters because a
-    /// head holding locks for thirteen minutes blocks two sessions, not twenty-five.
+    /// BLOCKING_CHAIN scores the worst of depth, victim count and longest wait. Max, not average, so one severe dimension
+    /// is not diluted.
     /// </summary>
     private static double ScoreBlockingChain(Fact fact) =>
         ScoreBlockingChainShape(
@@ -273,10 +251,8 @@ public class FactScorer
     }
 
     /// <summary>
-    /// Scores RUNNABLE_TASKS (Value = total_runnable_tasks_count, latest cpu_scheduler_stats snapshot). Tiers mirror the
-    /// Dashboard's report.cpu_scheduler_pressure CASE (install/47): &gt; 50 CRITICAL, &gt; 20 HIGH, &gt; 10 MEDIUM, else the
-    /// collector's runnable_tasks_warning flag as a small-box HIGH fallback. Base maxes at 1.0 and CRITICAL needs
-    /// corroboration through the runnable-queue to THREADPOOL amplifier (#1494).
+    /// RUNNABLE_TASKS bands mirror report.cpu_scheduler_pressure (install/47). CRITICAL needs corroboration through the
+    /// THREADPOOL amplifier (#1494).
     /// </summary>
     private static double ScoreRunnableTasks(Fact fact)
     {
@@ -327,14 +303,8 @@ public class FactScorer
     }
 
     /// <summary>
-    /// Scores tempdb version-store pressure by absolute reserved size (max_version_store_mb in the TEMPDB_USAGE
-    /// metadata), independent of the space fraction, because long RCSI/snapshot transactions can grow it to gigabytes
-    /// while total tempdb is barely used. Tiers mirror the Dashboard's report.tempdb_pressure CASE (install/47):
-    /// &gt; 5000 MB CRITICAL, &gt; 2000 HIGH, &gt; 1000 MEDIUM. Base maxes at 1.0, CRITICAL needs corroboration. Absent
-    /// metadata scores 0.
-    ///
-    /// <para>The bars are absolute MB (#2515), so they are unreachable on an Azure SQL Database tempdb still at its
-    /// initial size (#2516). The fraction arm covers RCSI there until tempdb grows past a gigabyte.</para>
+    /// Version store scored by absolute size, as long snapshot transactions grow it while tempdb is barely used
+    /// (report.tempdb_pressure, install/47). The bars are unreachable on a fresh Azure SQL Database tempdb (#2515, #2516).
     /// </summary>
     private static double ScoreTempDbVersionStore(Fact fact)
     {
@@ -345,11 +315,7 @@ public class FactScorer
         return 0.0;
     }
 
-    /// <summary>
-    /// Scores memory facts: grant waiters (MEMORY_GRANT_PENDING), security-cache growth (MEMORY_CLERKS),
-    /// plan-cache single-use bloat (PLAN_CACHE_BLOAT), and ring-buffer physical-memory-pressure
-    /// notifications (MEMORY_PRESSURE_EVENTS).
-    /// </summary>
+    /// <summary>Scores grant waiters, security-cache growth, plan-cache single-use bloat and memory-pressure events.</summary>
     private static double ScoreMemoryFact(Fact fact)
     {
         return fact.Key switch
@@ -368,14 +334,8 @@ public class FactScorer
     }
 
     /// <summary>
-    /// Scores plan-cache single-use bloat (Value = single_use_percent over the latest plan_cache_stats snapshot,
-    /// compiled plans only, #7445). Bands and floor are <see cref="PlanCacheBloatRule"/>'s, shared with the live badges
-    /// (mirroring the Dashboard's report.plan_cache_bloat CASE): &gt; 50 CRITICAL, &gt; 30 HIGH, &gt; 20 MEDIUM. Base
-    /// maxes at 1.0 and CRITICAL needs corroboration.
-    ///
-    /// <para>Below <see cref="PlanCacheBloatRule.SingleUseFloorMb"/> of single-use footprint the fact is context-only
-    /// (score 0), since a tiny or idle cache can show a high percentage that is not worth a card. The percentage still
-    /// rides in Value.</para>
+    /// Plan-cache single-use bloat, on <see cref="PlanCacheBloatRule"/>'s bands (#7445). Below
+    /// <see cref="PlanCacheBloatRule.SingleUseFloorMb"/> the fact scores 0, as a tiny cache can show a high percentage.
     /// </summary>
     private static double ScorePlanCacheBloat(Fact fact)
     {
@@ -392,10 +352,8 @@ public class FactScorer
     }
 
     /// <summary>
-    /// Scores ring-buffer memory-pressure notifications (MEMORY_PRESSURE_EVENTS, Value = max of
-    /// memory_indicators_process / memory_indicators_system over the window). Bands mirror the Dashboard's
-    /// report.memory_pressure_events CASE (install/47): &gt;= 3 HIGH, &gt;= 2 MEDIUM, else LOW. HIGH earns the WARNING
-    /// band (0.9), MEDIUM 0.5, which roots via the InferenceEngine incident threshold. LOW scores 0 as a backstop.
+    /// Memory-pressure notifications, on the report.memory_pressure_events bands (install/47). MEDIUM roots via the
+    /// InferenceEngine incident threshold.
     /// </summary>
     private static double ScoreMemoryPressureEvents(Fact fact)
     {
@@ -406,9 +364,7 @@ public class FactScorer
     }
 
     /// <summary>
-    /// Scores TokenAndPermUserStore (security cache) growth off the context-only MEMORY_CLERKS fact, where the cache is
-    /// the USERSTORE_TOKENPERM clerk_type entry. The Dashboard fires one WARNING at &gt;= 1 GB with no escalation
-    /// (install/50), so this is a flat WARNING-band base (0.9). Other clerks score 0.
+    /// TokenAndPermUserStore growth, from the USERSTORE_TOKENPERM clerk. One flat WARNING at 1 GB, as in install/50.
     /// </summary>
     private static double ScoreSecurityCache(Fact fact)
     {
@@ -435,11 +391,8 @@ public class FactScorer
             // #7417: the lead is the regression that lost the most CPU, not the largest factor, so a modest factor on a
             // costly statement scores modestly (2.1x scores 0.51, still past the 0.5 display bar: every kept row is 2x or more).
             "PLAN_REGRESSION" => ApplyThresholdFormula(fact.Value, 2, 10),
-            // WS4: plan-XML advisories (advise-only) parsed from the top collected query plans. Each scores only when
-            // Value (count) is at least 1 and roots a card via InferenceEngine.ConfigAdvisoryRootKeys. Index and warning
-            // detail ride in the finding drill-down because Fact metadata is numeric only. MISSING_INDEX sits on the
-            // Information rung (#3805, MissingIndexCorroborationSeverity) so a request never outranks a standing
-            // misconfiguration.
+            // Plan-XML advisories (advise-only) from the top collected plans, rooted via InferenceEngine.ConfigAdvisoryRootKeys.
+            // Details sit in the drill-down because Fact metadata is numeric only. MISSING_INDEX is Information (#3805).
             "MISSING_INDEX" => fact.Value > 0 ? MissingIndexCorroborationSeverity : 0.0,
             "PLAN_WARNING" => fact.Value > 0 ? 0.4 : 0.0,
             _ => 0.0
@@ -447,12 +400,8 @@ public class FactScorer
     }
 
     /// <summary>
-    /// Scores config-source advisory facts. FILE_AUTOGROWTH_PERCENT (WS3) is a base-0.3 advisory. The server-level
-    /// config keys (WS3) and server-health keys (WS5: CONFIG_IFI_DISABLED, CONFIG_LPIM_DISABLED, SERVER_MEMORY_DUMPS)
-    /// score 0.4 only when the value is bad, so audit_config still sees every CONFIG_* fact but only a bad one roots a
-    /// card (InferenceEngine.ConfigAdvisoryRootKeys). The WS5 keys are advise-only. Edition is not needed to decide
-    /// "bad", only later for the recommended MAXDOP. Every other "config"-source fact is a leaf or amplifier with no
-    /// base severity and scores 0 here.
+    /// Config advisories score only when bad, so audit_config still sees every CONFIG_* fact but only bad ones root a card
+    /// (InferenceEngine.ConfigAdvisoryRootKeys). Other config facts are amplifiers with no base severity.
     /// </summary>
     private static double ScoreConfigFact(Fact fact)
     {
@@ -575,12 +524,8 @@ public class FactScorer
     }
 
     /// <summary>
-    /// Scores disk space facts (Value = the tightest volume's free fraction, <c>min_free_mb</c> = its free MB). Free
-    /// space is a measurement, so it reaches Critical without corroboration (#7583): under the low disk alert's critical
-    /// cut (<see cref="DiskCriticalCut"/>, percent or GB) the score is 1.5, so the alert and the finding agree. Above
-    /// the cut the base stays under Critical: a flat 1.0 under 5% free, easing to 0 at 20% free.
-    /// The cut is the alert's shipped default (3 percent, 2 GB) because the scorer is settings-free and the fact
-    /// carries no alert settings.
+    /// DISK_SPACE free space is a measurement, so under the low disk alert's critical cut (<see cref="DiskCriticalCut"/>)
+    /// it scores 1.5 without corroboration (#7583). The cut is the shipped default because the scorer is settings-free.
     /// </summary>
     private static double ScoreDiskFact(Fact fact)
     {
@@ -631,14 +576,9 @@ public class FactScorer
     }
 
     /// <summary>
-    /// The MISSING_INDEX root's severity (#3805): the Information rung, the same 0.25 as
-    /// <see cref="ConfigChangeAttribution.InformationSeverity"/>. Inside the INFO band (below 0.75), below every
-    /// standing misconfiguration advisory (0.4 CONFIG_*, 0.3 FILE_AUTOGROWTH_PERCENT), and above 0 so the story still
-    /// roots (InferenceEngine.ConfigAdvisoryRootKeys), persists, recurs and mutes under its story_path_hash.
-    /// A request is weak evidence (plan-cache-bounded counters, a statement-scoped estimate) that corroborates a
-    /// measured-slow plan and never drives a finding. It still roots because the graph has no edge from a measured
-    /// root to MISSING_INDEX, so unrooted it would vanish with the drill-down's CREATE statements. Adding those edges
-    /// changes every co-firing story's path hash (every standing mute).
+    /// The MISSING_INDEX root's severity (#3805), equal to <see cref="ConfigChangeAttribution.InformationSeverity"/>.
+    /// A request is weak evidence, but it must stay above 0 to root: no graph edge reaches it, and adding one would change
+    /// co-firing story path hashes and break standing mutes.
     /// </summary>
     public const double MissingIndexCorroborationSeverity = 0.25;
 
@@ -648,11 +588,8 @@ public class FactScorer
     private const double WaitProfileRatioFloor = 4.0;
     private const double WaitProfileRatioSpan = 8.0;
 
-    // Bounded-metric low-quality fallback ramp (see the z-score anomaly arm). On a thin baseline (baseline_low_quality=1)
-    // the stored deviation_sigma is a small real z that the 2σ gate would zero out, so grade off the absolute
-    // exceedance (peak / the absolute-fallback bar, >= 1.0 on a fire): 0.5 at the bar (clears InferenceEngine's 0.5
-    // entry-point), 1.0 at 2x the bar. Uncalibrated: 2x is the span every deviation ramp saturates at, and calibrating
-    // needs a young store's exceedance distribution.
+    // Low-quality fallback ramp: a thin baseline's z is too small for the 2σ gate, so grade peak over the fallback bar,
+    // 0.5 at the bar (clears InferenceEngine's entry point) and 1.0 at 2x. Uncalibrated (#3538).
     private const double LowQualityFallbackSpan = 1.0;
 
     /* #3538 A7: the per-observed-hour gates two wait facts carry before their fraction is graded. Both
@@ -665,11 +602,8 @@ public class FactScorer
        (#3538 A2) keeps collector downtime from deflating the rate the way it deflated the fractions. */
 
     /// <summary>
-    /// THREADPOOL: the wait total per observed hour below which the fact is thread-pool housekeeping, not exhaustion.
-    /// 15 min/hr is an absolute 1 h bar expressed at the 4 h default window, so behavior there is the 1 h bar
-    /// and window-invariant elsewhere. In fraction terms it is 0.25 of observed time (the numerator sums concurrent
-    /// waiters), so THREADPOOL's GetWaitThresholds pair (0.01, null) is dominated by this gate. The bar is set by what
-    /// exhaustion is, not by where a healthy fleet sits.
+    /// THREADPOOL wait per observed hour below which the fact is housekeeping, not exhaustion (#3538). This gate dominates
+    /// the fraction pair from GetWaitThresholds.
     /// </summary>
     private const double ThreadpoolMinWaitMsPerObservedHour = 900_000;
 
@@ -680,22 +614,14 @@ public class FactScorer
     private const double ThreadpoolMinAvgMsPerWait = 1_000;
 
     /// <summary>
-    /// PAGELATCH_UP: the wait total per observed hour above which the fact scores its flat 0.5. 10 s/hr is the ported
-    /// source's own bar at its own window: report.tempdb_contention_analysis sums PAGELATCH_UP for the last hour
-    /// (install/47) and trips at &gt; 10000 ms. A one-hour bar applied to a longer window is more sensitive at
-    /// the default 4 h and far more at a week (#3538 A7). A 2.5 s/hr bar was rejected because it would make the
-    /// default window length the calibration. A 10 s burst inside one hour of a longer window averages out
-    /// (the per-sample-vs-window class, #3538 A8).
+    /// PAGELATCH_UP wait per observed hour above which the fact scores 0.5: the source's own one-hour bar
+    /// (report.tempdb_contention_analysis, install/47, #3538).
     /// </summary>
     private const double PagelatchUpMinWaitMsPerObservedHour = 10_000;
 
     /// <summary>
-    /// QUERY_SPILLS (#7884): spilled 8 KB pages per observed hour at which the fact enters the warning ramp (0.5) and
-    /// saturates (1.0). Value is the window's page total, so <see cref="ScoreQueryFact"/> divides it by
-    /// <see cref="ObservedHours"/> first, from the <c>period_duration_ms</c> and <c>coverage_fraction</c> both
-    /// producers stamp. The pair marks the tail of the fleet (about p90 and p99), because a bar at the median would
-    /// flag half of all server-hours. A total-pages bar cannot work since it scales with hours_back. A spill burst
-    /// inside one hour of a long window averages out (the per-sample-vs-window class, #3538 A8).
+    /// QUERY_SPILLS (#7884) spilled 8 KB pages per observed hour entering the ramp (0.5) and saturating (1.0). Per hour
+    /// because a total bar scales with hours_back, and set in the fleet tail so it does not flag routine hours.
     /// </summary>
     internal const double QuerySpillsWarningPagesPerObservedHour = 57_000;
     internal const double QuerySpillsCriticalPagesPerObservedHour = 173_000;
@@ -734,18 +660,16 @@ public class FactScorer
     private const double ExtremeAnomalyMultiple = 3.0;
 
     /// <summary>
-    /// Tuning-class keys whose final severity is capped at the WARNING ceiling (Layer 3) unless an impact peer
-    /// co-fired: parallelism (CXPACKET/CXCONSUMER), excessive-DOP queries, and every anomaly fact. An anomaly leaves the
-    /// cap only when <see cref="IsExtremeAnomaly"/> holds (#3526). QUERY_HIGH_DOP membership is forward-safety.
+    /// Keys capped at WARNING (Layer 3) unless an impact peer co-fired: parallelism, excessive DOP and anomalies.
+    /// An anomaly leaves the cap only when <see cref="IsExtremeAnomaly"/> holds (#3526).
     /// </summary>
     private static bool IsTuningClassKey(string key) =>
         key is "CXPACKET" or "CXCONSUMER" or "QUERY_HIGH_DOP"
         || key.StartsWith("ANOMALY_", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The deviation-scored anomaly families (z-score / modified-z detectors graded off <c>deviation_sigma</c> against
-    /// <c>fire_threshold</c>, or off <c>fallback_exceedance</c> on the low-quality path). Shared by
-    /// <see cref="ScoreAnomalyFact"/> and <see cref="IsExtremeAnomaly"/> so the two cannot route a key differently.
+    /// Anomaly families graded off <c>deviation_sigma</c> or <c>fallback_exceedance</c>. Shared by
+    /// <see cref="ScoreAnomalyFact"/> and <see cref="IsExtremeAnomaly"/> so they cannot route a key differently.
     /// </summary>
     private static bool IsDeviationScoredAnomalyKey(string key) =>
         /* #3542: the PostgreSQL z-score families are registered in PgTargetScorer, not here — the shared
@@ -770,22 +694,10 @@ public class FactScorer
     }
 
     /// <summary>
-    /// #3526: whether an ANOMALY_* fact's deviation is extreme enough to leave the Layer-3 cap on its own evidence (see
-    /// <see cref="ExtremeAnomalyMultiple"/>). Routes each family off the same metadata its severity ramp grades from:
-    /// <list type="bullet">
-    ///   <item>Deviation-scored, trustworthy baseline: <c>deviation_sigma &gt;= 3 x fire_threshold</c>.</item>
-    ///   <item>Deviation-scored, low-quality baseline: <c>fallback_exceedance &gt;= 3</c>, because the stored sigma is
-    ///     the small z the detector refused to trust.</item>
-    ///   <item>ANOMALY_WAIT_PROFILE on the robust trigger: <c>modified_z &gt;= 3 x 5.0</c>. On the ratio trigger:
-    ///     <c>ratio &gt;= 3 x 4.0</c>. Never for <c>is_new</c>, whose sentinel ratio (NoBaselineRatio, 100) is a scoring
-    ///     device, not a measurement.</item>
-    ///   <item>ANOMALY_PG_WAIT_PROFILE (#3691): the same readings through
-    ///     <see cref="PgTargetScorer.IsExtremeWaitProfileAnomaly"/>, with the ratio arm anchored on the PostgreSQL
-    ///     profile's own firing multiple. The PostgreSQL deadlock-rate ratio family stays capped.</item>
-    /// </list>
-    /// The ratio, count and delta families (blocking and deadlock spikes, day-over-day growth, legacy per-type
-    /// ANOMALY_WAIT_ facts) stay capped: none is graded in sigmas, and the blocking and deadlock classes reach CRITICAL
-    /// through their never-capped impact keys (BLOCKING_EVENTS, BLOCKING_CHAIN, DEADLOCKS).
+    /// Whether an anomaly is extreme enough (<see cref="ExtremeAnomalyMultiple"/>) to leave the Layer-3 cap (#3526, #3691).
+    /// A low-quality baseline reads <c>fallback_exceedance</c> because its sigma is not trusted. <c>is_new</c> never counts:
+    /// its sentinel ratio is not a measurement. Ratio, count and delta families stay capped, as blocking and deadlocks
+    /// reach CRITICAL through their never-capped impact keys.
     /// </summary>
     private static bool IsExtremeAnomaly(Fact fact)
     {
@@ -982,23 +894,9 @@ public class FactScorer
     }
 
     /// <summary>
-    /// #3526: the anomaly co-fire arm, so baseline-engine findings can leave their 1.0 base. A sibling anomaly family
-    /// firing in the same window (BaseSeverity &gt; 0, since the scorer zeroes anything under its cutoff) is a co-fire,
-    /// and so is a measured absolute fact confirming the same pressure (SQL CPU &gt;= 80%, the I/O-latency fact at its
-    /// concerning bar, grant waiters, the buffer-pool and log waits at their own arms' bars).
-    ///
-    /// <para>The magnitudes let corroboration carry an extreme anomaly past the 1.5 notify floor and nothing carry a
-    /// routine one there:</para>
-    /// <list type="bullet">
-    ///   <item>Base at the fire threshold (0.5) with two co-fires: 0.5 x 1.6 = 0.8. Never reaches 1.5, and the Layer-3
-    ///     cap holds because the anomaly is not extreme.</item>
-    ///   <item>Base saturated but routine (2x the anchor, 1.0) with three co-fires: 1.9, capped to 1.49. Saturation is
-    ///     not extremity, and the cap keeps a busy evening from paging.</item>
-    ///   <item>Base extreme (&gt;= 3x the anchor, cap released) alone: 1.0. A lone extreme reading does not page, since
-    ///     it is the shape a collector hiccup or a variance-collapsed baseline produces.</item>
-    ///   <item>Base extreme with one +0.3 co-fire: 1.3, WARNING. With two: 1.6, pages. A +0.3 and a +0.2 land on 1.5
-    ///     exactly, so two independent corroborators is the bar.</item>
-    /// </list>
+    /// The anomaly co-fire arm (#3526): a sibling anomaly (BaseSeverity &gt; 0) or a measured absolute fact confirming the
+    /// same pressure. Boosts are sized so two independent corroborators of an extreme anomaly clear the 1.5 notify floor,
+    /// while a routine one stays capped however many co-fire.
     /// </summary>
     private static List<AmplifierDefinition> AnomalyAmplifiers(string key)
     {
@@ -1033,9 +931,7 @@ public class FactScorer
         facts.TryGetValue(siblingKey, out var sibling) && sibling.BaseSeverity > 0;
 
     /// <summary>
-    /// The load family (sessions, batch requests, CPU, query duration) corroborate one another and are confirmed by
-    /// measured SQL CPU at the 80% bar the SOS and compile-gateway arms use. Each sibling is +0.3 and the root's own
-    /// key is omitted.
+    /// Load anomalies corroborate one another (the root's own key omitted) and are confirmed by measured SQL CPU at 80%.
     /// </summary>
     private static List<AmplifierDefinition> LoadAnomalyAmplifiers(string selfKey)
     {
@@ -1065,9 +961,8 @@ public class FactScorer
     }
 
     /// <summary>
-    /// ANOMALY_READ_LATENCY: a per-server read-latency deviation confirmed by the absolute read-latency fact at its
-    /// concerning bar (20 ms), the wait profile shifting, write latency deviating alongside (a storage-side event, not
-    /// one hot file), and PAGEIOLATCH at the IO_READ_LATENCY_MS arm's own 10% bar.
+    /// ANOMALY_READ_LATENCY corroborators: absolute read latency, wait-profile shift, write latency deviating too (a
+    /// storage-side event, not one hot file) and PAGEIOLATCH.
     /// </summary>
     private static List<AmplifierDefinition> ReadLatencyAnomalyAmplifiers() =>
     [
@@ -1342,10 +1237,8 @@ public class FactScorer
     ];
 
     /// <summary>
-    /// THREADPOOL: thread exhaustion, the impact-bearing escalation path for a parallelism to worker-exhaustion
-    /// meltdown. The CXPACKET amplifier is heavy (+0.5) because CXPACKET is capped at WARNING (Layer-3 cap in ScoreAll),
-    /// so a real meltdown must reach CRITICAL through THREADPOOL, an impact key that is never capped. The runnable-queue
-    /// amplifier reads the RUNNABLE_TASKS fact's runnable_tasks_warning flag (SUM(runnable_tasks_count) >= cpu_count).
+    /// THREADPOOL corroborators. CXPACKET is +0.5 because it is capped at WARNING, so a real meltdown reaches CRITICAL
+    /// through THREADPOOL, which is never capped.
     /// </summary>
     private static List<AmplifierDefinition> ThreadpoolAmplifiers() =>
     [
@@ -1553,9 +1446,8 @@ public class FactScorer
     ];
 
     /// <summary>
-    /// DB_CONFIG: database misconfiguration amplified by related symptoms. RCSI-off amplifiers fire only on
-    /// reader/writer lock contention (LCK_M_S, LCK_M_IS), which RCSI removes. Writer/writer conflicts (LCK_M_X,
-    /// LCK_M_U) are not helped by RCSI and must not trigger it.
+    /// DB_CONFIG corroborators. RCSI-off fires only on reader/writer lock waits (LCK_M_S, LCK_M_IS), since RCSI does not help
+    /// writer/writer conflicts.
     /// </summary>
     private static List<AmplifierDefinition> DbConfigAmplifiers() =>
     [
@@ -1725,17 +1617,9 @@ public class FactScorer
     ];
 
     /// <summary>
-    /// Whether this fact's base severity clears the bar a fact needs to root a story alone
-    /// (<see cref="InferenceEngine.MinimumSeverityThreshold"/>, 0.5). Amplifiers and relationship edges use it on a
-    /// continuously scored peer (wait fraction, latency, CPU %, TEMPDB_USAGE).
-    ///
-    /// <para>#7464: those facts score a tiny positive base on any trace (<see cref="ApplyThresholdFormula"/> grades
-    /// 0.5 * value / concerning below the bar), so <c>BaseSeverity &gt; 0</c> matched 15 ms of LCK_M_S on an idle
-    /// server and the boost lifted a 0.3 settings fact past the root bar it exists to stay under.</para>
-    ///
-    /// <para>Not for a presence fact, whose base is 0 or a real band: an event count that is 0 when nothing happened
-    /// (DEADLOCKS, BLOCKING_EVENTS, MEMORY_PRESSURE_EVENTS), a gated fact (THREADPOOL, see <see cref="ScoreAll"/>), or
-    /// an anomaly that fired. Those keep <c>&gt; 0</c>.</para>
+    /// Whether base severity clears <see cref="InferenceEngine.MinimumSeverityThreshold"/>. Continuously scored facts get a
+    /// tiny base on any trace (<see cref="ApplyThresholdFormula"/>), so <c>BaseSeverity &gt; 0</c> would match an idle server
+    /// (#7464). Presence, gated (<see cref="ScoreAll"/>) and anomaly facts keep <c>&gt; 0</c>.
     /// </summary>
     internal static bool ClearsRootBar(Fact fact) => fact.BaseSeverity >= InferenceEngine.MinimumSeverityThreshold;
 
@@ -1748,19 +1632,9 @@ public class FactScorer
     }
 
     /// <summary>
-    /// Thresholds for wait types: (concerning, critical) as a fraction of the observed period, graded by
-    /// <see cref="ApplyThresholdFormula"/>: 0.5 at concerning (the InferenceEngine root entry point), 1.0 at critical,
-    /// and a null critical saturates at concerning. Null for a wait type with no entry, which scores 0 and never roots.
-    ///
-    /// <para>Every entry carries its measurement lineage (#3538 A5), from the alerting layer's method (ServerHealthBands.cs,
-    /// #3368): the concerning bar sits at the top of the routine mode (about p99 of windows) and the critical bar above
-    /// every window measured. A null critical means the bar is already at p99.9 (SOS) or the fleet never approaches it
-    /// (PAGEIOLATCH, CXPACKET, LCK_M_S, LCK_M_IS), and lowering a bar on one fleet's silence would calibrate to an
-    /// absence. A wait the data never showed says "unmeasured", and its bar is set by what the wait means.</para>
-    ///
-    /// <para>The numerator sums the wait time of every concurrent task, so a fraction above 1.0 is legal and the same
-    /// 0.25 means different things on 4 and on 64 schedulers. The bars use the raw fraction because normalising by
-    /// scheduler count would re-scale every measured figure.</para>
+    /// Wait thresholds (concerning, critical) as fractions of the observed period (<see cref="ApplyThresholdFormula"/>), from
+    /// fleet percentiles (#3538, #3368). A null critical saturates at concerning. A null result never roots.
+    /// The raw fraction sums concurrent waiters and may exceed 1.0. It is not normalised by scheduler count.
     /// </summary>
     private static (double concerning, double? critical)? GetWaitThresholds(string waitType)
     {
@@ -1798,26 +1672,15 @@ public class FactScorer
             // Layer-3 tuning-class cap, not this bar, is what keeps parallelism out of the CRITICAL band.
             "CXPACKET"            => (0.25, null),
 
-            // ── Log I/O ──
-            // WRITELOG (#3538 A5): the inherited (0.10, null) saturated base 1.0 on about a third of routine windows,
-            // because WRITELOG is a commit-heavy OLTP fleet's steady-state cost. Concerning 0.25 is about p99 (the top of
-            // the routine mode) and critical 0.50 is above every window measured: half of observed time in log-flush
-            // waits summed across committers is a log that is not keeping up. The IO_WRITE_LATENCY_MS amplifier's
-            // corroboration bar (HasSignificantWait 0.05) is a different question and is unchanged.
+            // WRITELOG is a commit-heavy workload's steady-state cost, so the ramp sits above the routine mode (#3538).
             "WRITELOG"            => (0.25, 0.50),
 
-            // ── Availability-group synchronous commit ──
-            // HADR_SYNC_COMMIT (#3538 A5): the primary waiting for a synchronous secondary to harden the log, the AG
-            // sibling of WRITELOG. Concerning 0.30 is about p99 and critical 0.50 sits above p99.9, so only the worst
-            // measured window saturates. Ramped because every window carries some of it. The advice (FactAdvice) is
-            // evidence-gated and never says "switch to async", since synchronous commit is a durability policy.
+            // HADR_SYNC_COMMIT: the primary waiting on a synchronous secondary (#3538). The advice never says "switch to async",
+            // since synchronous commit is a durability policy.
             "HADR_SYNC_COMMIT"    => (0.30, 0.50),
 
-            // ── Lock waits: serializable / repeatable-read range-lock modes ──
-            // Ramped (#3538 A5) from the inherited (0.01, null), which saturated base 1.0 on any trace. A range lock is
-            // abnormal (it means SERIALIZABLE), so the 0.01 floor stays and the ramp to 0.10 lets a trace root at 0.5
-            // while only sustained range-locking saturates. The RIn_* and RX_* bars are unmeasured and inherit the
-            // shape of RS_*.
+            // Range locks mean SERIALIZABLE, so a trace can root but only sustained locking saturates (#3538).
+            // The RIn_* and RX_* bars are unmeasured and follow RS_*.
             "LCK_M_RS_S"  => (0.01, 0.10),
             "LCK_M_RS_U"  => (0.01, 0.10),
             "LCK_M_RIn_NL" => (0.01, 0.10),
@@ -1853,12 +1716,7 @@ public class FactScorer
             "LATCH_EX" => (0.25, null),
             "LATCH_SH" => (0.25, null),
 
-            // ── Benign by measurement: no bar, spelled out so nobody adds one ──
-            // PREEMPTIVE_OS_QUERYREGISTRY is present in every window at a uniform rate on every server, unrelated to
-            // workload and to this product's collectors. That is the managed platform's own polling, so a bar on it never
-            // fires or fires on noise. The entry equals the default arm below and records the measurement with the
-            // decision. It is unrelated to sp_HealthParser's #ignore_waits copy in SystemHealthSignificance and to the
-            // collector-side IgnoredWaitDefaults, which decides what is stored.
+            // PREEMPTIVE_OS_QUERYREGISTRY is the managed platform's own polling, uniform and unrelated to workload: no bar.
             "PREEMPTIVE_OS_QUERYREGISTRY" => null,
 
             _ => null
