@@ -687,6 +687,108 @@ try {
       server.renderServer(plain, "SRV1", "other", {});
       out.plainSlot = plain.byClass("subtabs-slot")[0].className;
     },
+    /* #12569: a loading stat panel draws a blank tile for each tile the loaded panel draws, in the same grid columns, so the tiles keep their places when
+       the answer arrives. The list has a tile whose value is absent (it keeps its slot), one that needs a value the page knows (the engine, so it has no
+       tile here) and a page-cut flag (no tile). The grid's width is the stand-in observer's, the same for both states. */
+    async statLoadingTiles() {
+      globalThis.getComputedStyle = () => ({ columnGap: "12px" });
+      globalThis.ResizeObserver = class { constructor(cb) { this.cb = cb; } observe(grid) { grid.clientWidth = 1000; this.cb(); } };
+      const panels = await load("panels.js");
+      const tile = (key, label, extra) => ({ key, label, format: "int", ...extra });
+      const stats = [
+        tile("a", "Alpha"), tile("b", "Beta"), tile("c", "Gamma", { format: "text", small: true }), tile("d", "Delta"), tile("e", "Epsilon"), tile("f", "Zeta"),
+        tile("absent", "Absent value"),
+        tile("g", "Needs the engine", { showWhen: { key: "engine", equals: 5 } }),
+        tile("cut", "Page cut", { pageCut: "The window held more than this page." }),
+      ];
+      const shape = (panel) => {
+        const grid = panel.byClass("stats")[0];
+        return {
+          labels: panel.byClass("stat").map((t) => t.byClass("label")[0].textContent),
+          columns: grid && grid.style.gridTemplateColumns ? grid.style.gridTemplateColumns : null,
+          loading: loadingStrips(panel),
+          body: panel.byClass("panel-body")[0].className,
+        };
+      };
+      const g = gate();
+      state.readGate = g.p;
+      state.readBody = { a: 1, b: 2, c: "text", d: 4, e: 5, f: 6, absent: null, g: 7, cut: false, engine: 3 };
+      const panel = panels.renderPanel({ read: "get_stub", params: { server: "SRV1" }, title: "tiles", viz: "stat", stats, placeholderData: { engine: 3 } });
+      out.loading = shape(panel);
+      g.release();
+      await settle();
+      out.loaded = shape(panel);
+    },
+    /* #12569: a stat panel whose tile count the answer decides (a sentence, a drop-when-empty stat, a stat that needs a value the page does not know)
+       keeps the plain loading strip. */
+    async statLoadingStrips() {
+      const panels = await load("panels.js");
+      const tile = (key, label, extra) => ({ key, label, format: "int", ...extra });
+      const plain = [tile("a", "Alpha"), tile("b", "Beta"), tile("c", "Gamma")];
+      state.readGate = gate().p;
+      const shape = (extra) => {
+        const panel = panels.renderPanel({ read: "get_stub", params: { server: "SRV1" }, title: "tiles", viz: "stat", ...extra });
+        return { tiles: panel.byClass("stat").length, loading: loadingStrips(panel), body: panel.byClass("panel-body")[0].className };
+      };
+      out.sentence = shape({ stats: [...plain, tile("s", "Summary", { format: "text", sentence: true })] });
+      out.hideWhenEmpty = shape({ stats: [...plain, tile("e", "Dropped when empty", { hideWhenEmpty: true })] });
+      out.unknownEngine = shape({ stats: [...plain, tile("x", "Hidden on an engine", { hideWhen: { key: "engine", equals: 5 } })] });
+    },
+    /* #12569: the Overview's Server Properties panel on the real tab. Its blank tiles are the tiles the answer draws, in the same columns, and an answer
+       with one figure absent keeps that tile. An Azure SQL Database draws its own tiles and a page that knows no edition draws the SQL Server set. The tab's other reads are held. */
+    async serverPropertiesTiles() {
+      globalThis.getComputedStyle = () => ({ columnGap: "12px" });
+      globalThis.ResizeObserver = class { constructor(cb) { this.cb = cb; } observe(grid) { grid.clientWidth = 1000; this.cb(); } };
+      const real = await load("pages/server-tabs-real.js");
+      const tab = real.findServerTab("overview", real.SERVER_TABS);
+      state.held = ["get_server_summary", "get_analysis_findings", "get_daily_summary_range", "get_cpu_utilization", "get_server_trend", "get_blocking_trend", "get_deadlock_trend", "get_memory_trend", "get_file_io_trend", "get_overview_baselines"];
+      state.heldGate = gate().p;
+      const propertiesOf = (known) => tab.build("SRV1", { hours: 24, label: "last 24 hours", offline: false, aurora: false, placeholderData: known }).flat().find((n) => n.getAttribute("data-title") === "Server Properties");
+      const shape = (panel) => {
+        const grid = panel.byClass("stats")[0];
+        return {
+          labels: panel.byClass("stat").map((t) => t.byClass("label")[0].textContent),
+          values: panel.byClass("stat").map((t) => t.byClass("value")[0].textContent),
+          columns: grid && grid.style.gridTemplateColumns ? grid.style.gridTemplateColumns : null,
+          loading: loadingStrips(panel),
+          body: panel.byClass("panel-body")[0].className,
+        };
+      };
+      const answer = { product_version: "17.0.1", edition: "Developer", product_level: "RTM", product_update_level: "CU1", cpu_count: 8, socket_count: 1, cores_per_socket: 4, hyperthread_ratio: 8, physical_memory_mb: 16384, is_clustered: false, is_hadr_enabled: false, engine_edition: 3, service_objective: null, vcore_count: null };
+      state.toolBody = answer;
+      const panel = propertiesOf({ engine_edition: 3 });
+      out.loading = shape(panel);
+      await settle();
+      out.loaded = shape(panel);
+      state.toolBody = { ...answer, socket_count: null };
+      const absent = propertiesOf({ engine_edition: 3 });
+      await settle();
+      out.loadedWithAbsent = shape(absent);
+      state.toolBody = { ...answer, engine_edition: 5, socket_count: null, cores_per_socket: null, hyperthread_ratio: null, physical_memory_mb: null, service_objective: "S3", vcore_count: 4 };
+      const azure = propertiesOf({ engine_edition: 5 });
+      out.azureLoading = shape(azure);
+      await settle();
+      out.azureLoaded = shape(azure);
+      state.toolBody = answer;
+      out.noCardLoading = shape(propertiesOf(null));
+    },
+    /* #12569: the Overview timeline and the SQL Server Analysis Findings grid hold a height near the one they draw while they load, the PostgreSQL
+       Overview's findings keep the table height, and the stat panels keep the stat height class. The tab's reads are held and never answer. */
+    async overviewNeighbourHeights() {
+      const real = await load("pages/server-tabs-real.js");
+      const tab = real.findServerTab("overview", real.SERVER_TABS);
+      state.held = ["get_server_summary", "get_server_properties", "get_analysis_findings", "get_daily_summary_range", "get_cpu_utilization", "get_server_trend", "get_blocking_trend", "get_deadlock_trend", "get_memory_trend", "get_file_io_trend", "get_overview_baselines"];
+      state.heldGate = gate().p;
+      const built = tab.build("SRV1", { hours: 24, label: "last 24 hours", offline: false, aurora: false }).flat();
+      const bodyOf = (title) => built.find((n) => n.getAttribute("data-title") === title).byClass("panel-body")[0].className;
+      out.timeline = bodyOf("Overview timeline");
+      out.findings = bodyOf("Analysis Findings");
+      out.overview = bodyOf("Overview");
+      out.properties = bodyOf("Server Properties");
+      const pgTab = real.findServerTab("overview", real.POSTGRES_TABS);
+      const pgBuilt = pgTab.build("SRV1", { hours: 24, label: "last 24 hours", offline: false, aurora: false }).flat();
+      out.pgFindings = pgBuilt.find((n) => n.getAttribute("data-title") === "Analysis Findings").byClass("panel-body")[0].className;
+    },
   };
   if (!scenarios[scenario]) throw new Error("unknown scenario " + scenario);
   await scenarios[scenario]();

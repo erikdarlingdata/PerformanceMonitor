@@ -378,4 +378,92 @@ public sealed class WebRefreshInPlaceTests
         Assert.Equal(0, r.GetProperty("loadingAfter").GetInt32());
         Assert.Equal(3, r.GetProperty("readCalls").GetInt32());
     }
+
+    private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()!).ToArray();
+
+    [Fact]
+    public void LoadingStatPanel_DrawsAsManyTilesAsTheLoadedOne_InTheSameGridColumns()
+    {
+        // #12569: a loading stat panel draws its tiles where the answer draws them, so the panels below it do not move when the answer lands.
+        if (!TryRun("statLoadingTiles", out var r)) return;
+        var loading = r.GetProperty("loading");
+        var loaded = r.GetProperty("loaded");
+        var tiles = Strings(loaded.GetProperty("labels"));
+        Assert.NotEmpty(tiles);
+        Assert.Equal(tiles, Strings(loading.GetProperty("labels")));
+        // a stat with no value keeps its tile, one that needs a value the page knows or is a page-cut flag has none, in both states
+        Assert.Contains("Absent value", tiles);
+        Assert.DoesNotContain("Needs the engine", tiles);
+        Assert.DoesNotContain("Page cut", tiles);
+        Assert.NotNull(loading.GetProperty("columns").GetString());
+        Assert.Equal(loaded.GetProperty("columns").GetString(), loading.GetProperty("columns").GetString());
+        Assert.Equal(1, loading.GetProperty("loading").GetInt32());
+        Assert.Equal("panel-body loading-stat", loading.GetProperty("body").GetString());
+        // the loaded panel is a plain body with no loading element left
+        Assert.Equal(0, loaded.GetProperty("loading").GetInt32());
+        Assert.Equal("panel-body", loaded.GetProperty("body").GetString());
+    }
+
+    [Fact]
+    public void ServerPropertiesPanel_WhileLoading_HoldsTheTilesTheAnswerDraws_AndAnAbsentFigureKeepsItsTile()
+    {
+        // #12569: the Overview's Server Properties tiles keep their widths and rows when the answer arrives.
+        if (!TryRun("serverPropertiesTiles", out var r)) return;
+        var loading = r.GetProperty("loading");
+        var loaded = r.GetProperty("loaded");
+        var tiles = Strings(loaded.GetProperty("labels"));
+        Assert.NotEmpty(tiles);
+        Assert.Equal(tiles, Strings(loading.GetProperty("labels")));
+        Assert.NotNull(loading.GetProperty("columns").GetString());
+        Assert.Equal(loaded.GetProperty("columns").GetString(), loading.GetProperty("columns").GetString());
+        Assert.Equal("panel-body loading-stat", loading.GetProperty("body").GetString());
+        Assert.Equal("panel-body", loaded.GetProperty("body").GetString());
+        // the loaded tiles show the answer's figures, and an answer with the socket count absent has the same tiles with a dash in that one
+        var values = Strings(loaded.GetProperty("values"));
+        Assert.Contains("17.0.1", values);
+        Assert.Contains("Developer", values);
+        var absent = r.GetProperty("loadedWithAbsent");
+        Assert.Equal(tiles, Strings(absent.GetProperty("labels")));
+        Assert.Equal(loaded.GetProperty("columns").GetString(), absent.GetProperty("columns").GetString());
+        var socket = System.Array.IndexOf(tiles, "Sockets");
+        Assert.True(socket >= 0, "the Sockets tile is missing");
+        Assert.NotEqual(values[socket], Strings(absent.GetProperty("values"))[socket]);
+        // an Azure SQL Database (engine edition 5) draws the tiles its answer draws, not the SQL Server set, and a page that knows no edition draws the SQL Server set
+        var azureLoaded = r.GetProperty("azureLoaded");
+        var azureTiles = Strings(azureLoaded.GetProperty("labels"));
+        Assert.Contains("vCores", azureTiles);
+        Assert.DoesNotContain("Sockets", azureTiles);
+        Assert.Equal(azureTiles, Strings(r.GetProperty("azureLoading").GetProperty("labels")));
+        Assert.Equal(azureLoaded.GetProperty("columns").GetString(), r.GetProperty("azureLoading").GetProperty("columns").GetString());
+        var noCard = r.GetProperty("noCardLoading");
+        Assert.Equal(tiles, Strings(noCard.GetProperty("labels")));
+        Assert.Equal(loaded.GetProperty("columns").GetString(), noCard.GetProperty("columns").GetString());
+        Assert.Equal("panel-body loading-stat", noCard.GetProperty("body").GetString());
+    }
+
+    [Fact]
+    public void StatPanelWhoseTilesTheAnswerDecides_KeepsTheLoadingStrip()
+    {
+        // #12569: a sentence, a drop-when-empty stat and a stat that needs a value the page does not know have no blank tile to draw, so the panel keeps its strip.
+        if (!TryRun("statLoadingStrips", out var r)) return;
+        foreach (var name in new[] { "sentence", "hideWhenEmpty", "unknownEngine" })
+        {
+            var p = r.GetProperty(name);
+            Assert.Equal(0, p.GetProperty("tiles").GetInt32());
+            Assert.Equal(1, p.GetProperty("loading").GetInt32());
+            Assert.Equal("panel-body loading-stat", p.GetProperty("body").GetString());
+        }
+    }
+
+    [Fact]
+    public void OverviewTab_WhileLoading_HoldsTheTimelineAndFindingsHeights_AndTheStatPanelsKeepTheirs()
+    {
+        // #12569: the timeline's five strips and the findings grid hold a height near the one they draw, so the panels below do not move down as they land.
+        if (!TryRun("overviewNeighbourHeights", out var r)) return;
+        Assert.Equal("panel-body loading-strips", r.GetProperty("timeline").GetString());
+        Assert.Equal("panel-body loading-grid", r.GetProperty("findings").GetString());
+        Assert.Equal("panel-body loading-table", r.GetProperty("pgFindings").GetString());
+        Assert.Equal("panel-body loading-stat", r.GetProperty("overview").GetString());
+        Assert.Equal("panel-body loading-stat", r.GetProperty("properties").GetString());
+    }
 }

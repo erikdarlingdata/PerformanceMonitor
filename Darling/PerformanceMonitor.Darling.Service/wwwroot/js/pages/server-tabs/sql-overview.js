@@ -15,7 +15,7 @@ import { panelShell, renderInto } from "./shared.js";
 
 /** #6291: the Overview's five stacked strips (CPU, waits, blocking and deadlocks, buffer pool, file I/O latency): see overview-strips.js. */
 export function overviewStripsPanel(server, ctx) {
-  const { panel, body } = panelShell("Overview timeline", ctx.label, 2, "get_file_io_trend", null, null, null, "line");
+  const { panel, body } = panelShell("Overview timeline", ctx.label, 2, "get_file_io_trend", null, null, null, "strips");
   fillOverviewStrips(body, server, ctx);
   return panel;
 }
