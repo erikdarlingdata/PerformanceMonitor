@@ -200,7 +200,8 @@ public static class DarlingPgIndexBloatReader
        than a duplication: they have to agree, and the failure of a disagreement is the ordering raising
        while the projection succeeds - a read that half works, for a reason no reader could see. One
        expression cannot drift from itself. */
-    public const string PgIndexBloatSql = """
+    public const string PgIndexBloatSql = $"""
+        WITH {PgCurrentCapture.IndexBloatCte}
         SELECT database_name, schema_name, table_name, index_name, index_bytes, tree_level,
                empty_pages, deleted_pages,
                NULLIF(avg_leaf_density, 'NaN'::double precision) AS avg_leaf_density,
@@ -240,7 +241,8 @@ public static class DarlingPgIndexBloatReader
                        AS measurement_kind,
                    est_bloat_pct, index_pages, table_rows, fillfactor, est_tuple_bytes, est_leaf_pages,
                    pgstattuple_available,
-                   skipped_reason, collection_time
+                   skipped_reason, collection_time,
+                   max(collection_time) OVER (PARTITION BY database_name, schema_name, table_name, index_name) AS last_seen
             FROM pg_index_bloat
             WHERE server_id = $1
             AND   collection_time > $2
@@ -269,6 +271,8 @@ public static class DarlingPgIndexBloatReader
            still gets - #3278's sort is the thing that stops an unmeasured index reading as a clean one, and
            this parameter exists to give the answers a route rather than to demote it. */
         WHERE (NOT $5 OR latest.skipped_reason IS NULL)
+        /* Present in the newest run (#12636), whichever of its rows represents it. */
+        AND   latest.last_seen > {PgCurrentCapture.CutSql}
         /* Unmeasured first - a skipped index is the likeliest big win and must not be ranked below measured
            ones by a reclaimable figure it does not have. Then by reclaimable bytes, never by density: a
            small index at 40% is worth nothing next to a large one at 70%.
@@ -349,9 +353,11 @@ public static class DarlingPgIndexBloatReader
 
        $1 server_id, $2 window start, $3 window end. */
     public static readonly string CoverageEvidenceSql = @"
-WITH latest AS (
+WITH " + PgCurrentCapture.IndexBloatCte + @",
+latest AS (
     SELECT DISTINCT ON (database_name, schema_name, table_name, index_name)
-           index_bytes, skipped_reason, est_tuple_bytes
+           index_bytes, skipped_reason, est_tuple_bytes,
+           max(collection_time) OVER (PARTITION BY database_name, schema_name, table_name, index_name) AS last_seen
     FROM pg_index_bloat
     WHERE server_id = $1
     AND   collection_time > $2
@@ -376,6 +382,7 @@ grouped AS (
            count(*)::bigint                                   AS index_count,
            COALESCE(sum(latest.index_bytes), 0)::bigint       AS index_bytes
     FROM latest
+    WHERE latest.last_seen > " + PgCurrentCapture.CutSql + @"
     GROUP BY latest.skipped_reason, (latest.est_tuple_bytes IS NOT NULL)
 )
 SELECT probe.evidence_collector_ran,

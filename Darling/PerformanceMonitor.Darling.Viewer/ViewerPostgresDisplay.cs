@@ -294,9 +294,9 @@ internal static class PgDisplay
            than something to work out from two visits. */
         DeadTupleTrend = CountDelta(row.FirstDeadTuples, row.DeadTuples),
         InsertsSinceVacuum = Count(row.InsertsSinceVacuum),
-        /* -1 here is not "no threshold": it is a major with no autovacuum_vacuum_insert_threshold at all. */
+        /* -1 is no insert trigger. A server that counts inserts (PG13+) has it turned off; an older one has no such rule. */
         InsertVacuumThreshold = row.InsertVacuumThreshold <= NotApplicable
-            ? "n/a on this version"
+            ? row.InsertsSinceVacuum > NotApplicable ? "off" : "n/a on this version"
             : Count(row.InsertVacuumThreshold),
         /* Manual and automatic runs are separate columns because they answer different questions: a table
            whose only vacuums are manual is one somebody is nursing, and that is a finding about the

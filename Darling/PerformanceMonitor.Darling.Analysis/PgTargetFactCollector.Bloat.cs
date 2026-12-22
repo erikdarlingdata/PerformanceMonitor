@@ -154,15 +154,21 @@ ORDER BY t.growth_bytes DESC NULLS LAST, t.heap_bytes DESC";
     /// line bytes, <c>$6</c> growth line fraction, <c>$7</c> row limit, <c>$8</c> minimum samples.
     /// </summary>
     public const string PgTargetIndexBloatTrendSql = @"
-WITH rows_in AS (
-    SELECT
-        database_name, schema_name, table_name, index_name, collection_time,
-        index_bytes, est_bloat_pct, est_reclaimable_bytes, skipped_reason,
-        COALESCE(pgstattuple_available, FALSE) AS pgstattuple_available
-    FROM pg_index_bloat
-    WHERE server_id = $1
-    AND   collection_time >= $2
-    AND   collection_time <= $3
+WITH " + PgCurrentCapture.IndexBloatCte + @",
+rows_in AS (
+    /* Only indexes the newest run still found (#12636). */
+    SELECT * FROM (
+        SELECT
+            database_name, schema_name, table_name, index_name, collection_time,
+            index_bytes, est_bloat_pct, est_reclaimable_bytes, skipped_reason,
+            COALESCE(pgstattuple_available, FALSE) AS pgstattuple_available,
+            max(collection_time) OVER (PARTITION BY database_name, schema_name, table_name, index_name) AS last_seen
+        FROM pg_index_bloat
+        WHERE server_id = $1
+        AND   collection_time >= $2
+        AND   collection_time <= $3
+    ) AS seen
+    WHERE last_seen > " + PgCurrentCapture.CutSql + @"
 ),
 latest_any AS (
     SELECT DISTINCT ON (database_name, schema_name, table_name, index_name) *
