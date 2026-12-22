@@ -685,9 +685,8 @@ public static class PgTargetFactKeys
 
     /// <summary>
     /// The PostgreSQL arm of <c>AnomalyIncidentReconciler.AnomalyToFamilies</c>: the regular family an <c>ANOMALY_PG_*</c> story folds
-    /// into,
-    /// in priority order. An absent anomaly stays a solo card (<see cref="AnomalyTps"/> has no regular twin), except wait profiles,
-    /// which resolve per story (<see cref="WaitProfileFamilies"/>).
+    /// into, in priority order. An absent anomaly stays a solo card (<see cref="AnomalyTps"/> has no regular twin),
+    /// except wait profiles, which resolve per story (<see cref="WaitProfileFamilies"/>).
     /// <para><see cref="AnomalyWalVolume"/> folds onto <see cref="CheckpointPressure"/> because WAL volume leads checkpoint pressure.
     /// <see cref="AnomalyCpuBurn"/> also folds onto <see cref="CpuDecomposition"/>, as the cores fact is base-0 context (#3691).</para>
     /// <para><see cref="AnomalyBadActorShare"/> names the <see cref="BadActorFamily"/> alias, which no story path carries. The alias edge

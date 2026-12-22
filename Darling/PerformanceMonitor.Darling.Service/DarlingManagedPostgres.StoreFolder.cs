@@ -370,12 +370,14 @@ public sealed partial class DarlingManagedPostgres
 
     /// <summary>
     /// Why the managed store must not be initialized or started under <paramref name="storeFolder"/>, or null when it may.
-    /// Judges what the service writes and opens each start: the data directory and its entries, its settings files
+    /// Judges what the service writes and opens each start: the data directory, its settings files
     /// (<see cref="StoreConfFileNames"/>), <c>pg.log</c>, <c>server.key</c>, <c>server.crt</c> and the service log folder.
-    /// Each must not be a junction or link and must be owned by SYSTEM, Administrators, TrustedInstaller, the service account
-    /// or this service's own (<c>NT SERVICE\&lt;service name&gt;</c>, which keeps files after a Log On change), since initdb,
-    /// pg_ctl and the key writers open names without asking who made them and PostgreSQL does not check data directory
-    /// ownership on Windows. An item that cannot be opened, listed or read is reported, never skipped as empty.
+    /// Each must be owned by SYSTEM, Administrators, TrustedInstaller, the service account or this service's own
+    /// (<c>NT SERVICE\&lt;service name&gt;</c>, which keeps files after a Log On change) and, settings files aside, must not
+    /// be a link. The data directory's other entries need a trusted owner too, and a link there is allowed when its own
+    /// owner is trusted, because initdb, pg_ctl and the key writers open names without asking who made them and PostgreSQL
+    /// does not check data directory ownership on Windows. An item that cannot be opened, listed or read is reported,
+    /// never skipped as empty.
     /// <para>An item readable by Users, Authenticated Users, Everyone or INTERACTIVE, or a directory writable beyond the
     /// trusted accounts, gets the protected ACL through a handle that follows no links and is judged again. It is refused
     /// only if that fails or the access remains. Unlike <see cref="StoreFolderProblem"/> this judges an existing store too.</para>

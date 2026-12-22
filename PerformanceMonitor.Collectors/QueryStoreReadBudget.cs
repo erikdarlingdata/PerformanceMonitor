@@ -104,9 +104,9 @@ public static class QueryStoreReadBudget
 
     /// <summary>
     /// The per-database, per-pass budget on Darling's statement-text fetch (#6102), separate from <see cref="PlanFetchBudget"/> because
-    /// text
-    /// and plans have their own cost per id. Chunks, backlog and cuts work like the plan side (<see cref="TextFetchWidth"/>): a cut usually
-    /// receives nothing, and the recorded time per id (<see cref="NextMsPerText"/>) halves the next width.
+    /// text and plans have their own cost per id. Chunks, backlog and cuts work like the plan side
+    /// (<see cref="TextFetchWidth"/>): a cut usually receives nothing, and the recorded time per id
+    /// (<see cref="NextMsPerText"/>) halves the next width.
     /// </summary>
     public static readonly TimeSpan TextFetchBudget = TimeSpan.FromSeconds(30);
 
@@ -140,10 +140,9 @@ public static class QueryStoreReadBudget
 
     /// <summary>
     /// The <c>slowest</c> name <c>get_collection_health</c> shows (#5813): adds <see cref="TimedOutMarker"/> for a query_store database
-    /// whose
-    /// cost is exactly <see cref="Budget"/>, which <see cref="ObserveTimeout"/> records. Exactly, not at least, because a completed
-    /// database's read, fetches and write can together pass it. A completed one landing exactly on it reads as timed
-    /// out.
+    /// whose cost is exactly <see cref="Budget"/>, which <see cref="ObserveTimeout"/> records. Exactly, not at least,
+    /// because a completed database's read, fetches and write can together pass it. A completed one landing exactly on
+    /// it reads as timed out.
     /// </summary>
     public static string? RenderSlowestItem(string? collectorName, string? slowestItem, int? slowestItemMs) =>
         slowestItem is not null

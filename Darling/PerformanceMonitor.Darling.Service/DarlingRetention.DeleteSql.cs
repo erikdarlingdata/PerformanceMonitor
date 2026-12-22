@@ -185,10 +185,9 @@ AND   d.collection_time < g.state_time";
 
     /// <summary>
     /// #8719: <see cref="TimeSlicedDeleteSql"/> for a plain table whose only index is <c>(server_id, {col})</c> and whose rows are
-    /// scattered
-    /// through the heap: same rows, one oldest day per execution. A loose index scan finds server ids and one probe finds each oldest
-    /// expired
-    /// time, so the heap is read once. The loose scan is unsafe without that index. Names come from catalog constants.
+    /// scattered through the heap: same rows, one oldest day per execution. A loose index scan finds server ids and one
+    /// probe finds each oldest expired time, so the heap is read once. The loose scan is unsafe without that index. Names
+    /// come from catalog constants.
     /// </summary>
     internal static string ServerIndexedTimeSlicedDeleteSql(string table, string timeColumn)
         => $"WITH RECURSIVE server_ids(server_id) AS ("

@@ -430,8 +430,7 @@ FROM
 
     /// <summary>
     /// The oldest instant job history is held from, as naive UTC, for the picker's "Data starts" note: the earlier of the oldest row's
-    /// collection
-    /// and the oldest run. The note previews any typed range, so it cannot use the window-bounded
+    /// collection and the oldest run. The note previews any typed range, so it cannot use the window-bounded
     /// <see cref="GetJobHistoryDataStartAsync"/>.
     /// Runs go to UTC on each server's clock (#10112). Null when the scope has no row. A failed read throws and the caller keeps what it
     /// had.

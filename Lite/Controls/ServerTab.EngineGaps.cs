@@ -210,8 +210,7 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// A chart's note when its window has no rows and its collector's latest run recorded a named skip such as PERMISSIONS, or it has no
-    /// run
-    /// (#6861). A skip uses <see cref="CollectorRuntimePrecondition.CollectionOutcomeReaderMessage"/>. No run takes
+    /// run (#6861). A skip uses <see cref="CollectorRuntimePrecondition.CollectionOutcomeReaderMessage"/>. No run takes
     /// <see cref="NoRunNote"/>, only
     /// on a server that has collected something. The engine note wins (<see cref="EngineGapState"/>), and a skip displaces the no-run text.
     /// </summary>
@@ -312,8 +311,7 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// #6912: marks rows of collectors this server's engine does not run, so Status reads <c>not_collected</c> with the engine's sentence,
-    /// by
-    /// the <c>get_collection_health</c> gate (<see cref="PerformanceMonitorLite.Mcp.McpEngineCapability.SplitCollectionHealthByEngine"/>).
+    /// by the <c>get_collection_health</c> gate (<see cref="PerformanceMonitorLite.Mcp.McpEngineCapability.SplitCollectionHealthByEngine"/>).
     /// Runs logged ahead of the gate (SESSION_MISSING for <c>attention</c> on RDS Web or Express) stay in the window and band FAILING.
     /// An engine not read yet makes no claim.
     /// </summary>
