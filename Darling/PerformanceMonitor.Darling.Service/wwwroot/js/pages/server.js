@@ -49,7 +49,7 @@ import { keepScroll, refreshGridInPlace, replaceNodes } from "../refresh-in-plac
 import { hasLazyPanels, refreshLazyGrid, watchLazyGrid } from "../lazy-panels.js";
 import { keepLonePanelsWide } from "../panel-layout.js";
 import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, clampTileDetails } from "../util.js";
-import { forgetHeaderHeight, getDatabaseFilter, hasDatabaseFilter, isRememberedPostgres, isRememberedReason, rememberEngine, rememberHeaderHeight, rememberReason, rememberedHeaderHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
+import { forgetHeaderHeight, getDatabaseFilter, hasDatabaseFilter, isEngineEdition, isRememberedPostgres, isRememberedReason, rememberEngine, rememberEngineEdition, rememberHeaderHeight, rememberReason, rememberedEngineEdition, rememberedHeaderHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
 import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
 import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNote } from "./server-tabs.js";
@@ -190,11 +190,13 @@ export function serverIsAurora(server) {
   return !!remembered && !!remembered.card && remembered.card.is_aurora === true;
 }
 
-/** The card's fields a loading stat panel resolves its hideWhen/showWhen tiles against (#12569), or null before a card with an engine edition. */
+/** The fields a loading stat panel resolves its hideWhen/showWhen tiles against (#12569): the remembered card's engine edition, else the one this browser
+ *  remembers for the server, else null. */
 export function serverPlaceholderData(server) {
   const remembered = lastCard.get(server);
-  const edition = remembered && remembered.card ? remembered.card.engine_edition : null;
-  return typeof edition === "number" ? { engine_edition: edition } : null;
+  const fromCard = remembered && remembered.card ? remembered.card.engine_edition : null;
+  const edition = isEngineEdition(fromCard) ? fromCard : rememberedEngineEdition(server);
+  return edition === null ? null : { engine_edition: edition };
 }
 
 /** True when a remembered card is too old for a tab click to reuse; a card with no stamp is stale. */
@@ -470,6 +472,7 @@ export function renderServer(main, server, tabId, opts) {
           rememberEngine(exactName, isPostgresTarget(card));
           rememberReason(exactName, !!reason);
           rememberServerId(exactName, card.server_id);
+          rememberEngineEdition(exactName, card.engine_edition);
           const next = storeHash("#/server/" + encodeURIComponent(exactName)) + (tabId ? "/" + encodeURIComponent(tabId) : "");
           if (typeof history !== "undefined" && history.replaceState) history.replaceState(null, "", next);
           /* #9220: the panels started on the route's partial name read the same one server the exact name does (the read API resolves a name by
@@ -505,6 +508,7 @@ export function renderServer(main, server, tabId, opts) {
         rememberEngine(server, isPostgresTarget(card));
         rememberReason(server, !!reason);
         rememberServerId(server, card.server_id);
+        rememberEngineEdition(server, card.engine_edition);
       }
       fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason);
       if (card) rememberBandHeight(whySlot, server);

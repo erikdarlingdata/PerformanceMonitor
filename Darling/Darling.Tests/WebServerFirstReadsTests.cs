@@ -193,5 +193,13 @@ public sealed class WebServerFirstReadsTests
         Assert.Contains(built, b => b.ValueKind == JsonValueKind.Object && b.GetProperty("engine_edition").GetInt32() == 5);
         Assert.Equal(JsonValueKind.Null, built[^1].ValueKind);
         Assert.DoesNotContain(built, b => b.ValueKind == JsonValueKind.String);
+        // a page load with no card yet builds with the edition this browser remembers from the earlier card
+        var remembered = r.GetProperty("nextLoadRemembered").EnumerateArray().ToList();
+        Assert.NotEmpty(remembered);
+        Assert.All(remembered, b => Assert.Equal(5, b.GetProperty("engine_edition").GetInt32()));
+        // a card with edition 0 is no edition: the draws with it, and the next page load, hand none
+        var zero = r.GetProperty("zeroEdition").EnumerateArray().ToList();
+        Assert.True(zero.Count >= 3, "expected a draw before the card, one after it and one on the next load");
+        Assert.All(zero, b => Assert.Equal(JsonValueKind.Null, b.ValueKind));
     }
 }

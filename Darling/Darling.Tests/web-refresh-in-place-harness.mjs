@@ -715,7 +715,7 @@ try {
       out.unknownEngine = shape({ stats: [...plain, tile("x", "Hidden on an engine", { hideWhen: { key: "engine", equals: 5 } })] });
     },
     /* #12569: the Overview's Server Properties panel on the real tab. Its blank tiles are the tiles the answer draws, in the same columns, and an answer
-       with one figure absent keeps that tile. An Azure SQL Database draws its own tiles and a page with no card yet keeps the strip. The tab's other reads are held. */
+       with one figure absent keeps that tile. An Azure SQL Database draws its own tiles and a page that knows no edition draws the SQL Server set. The tab's other reads are held. */
     async serverPropertiesTiles() {
       globalThis.getComputedStyle = () => ({ columnGap: "12px" });
       globalThis.ResizeObserver = class { constructor(cb) { this.cb = cb; } observe(grid) { grid.clientWidth = 1000; this.cb(); } };

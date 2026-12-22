@@ -122,7 +122,7 @@ export const SERVER_TABS = [
       const dailySummary = dailySummaryPanels(server);
       return [
       stat("Overview", "get_server_summary", { server }, OVERVIEW_STATS, SNAPSHOT, 2),
-      stat("Server Properties", "get_server_properties", { server }, PROPERTY_STATS, SNAPSHOT, 2, undefined, { placeholderData: ctx.placeholderData }),
+      stat("Server Properties", "get_server_properties", { server }, PROPERTY_STATS, SNAPSHOT, 2, undefined, { placeholderData: ctx.placeholderData || {} }), // no known edition: the loading tiles are the SQL Server set (#12569)
       /* #6291: the desktop Overview's five stacked strips on one time axis and one crosshair. The CPU, Memory, Blocked process
          report and Deadlocks charts that sat here live on the CPU, Memory, Blocking and Deadlocks tabs (and the File I/O tab
          keeps both latency charts), so nothing is unreachable; the strips replace the four separate Overview charts and the File I/O panel. */

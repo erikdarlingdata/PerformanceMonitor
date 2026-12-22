@@ -45,6 +45,9 @@ export const KEY_HEADER_HEIGHTS = "darling.local.headerHeights.v1";
 /** The server id a fleet card gave each server this browser has opened (#8554), by hash of the route's server name (a name is never stored).
  *  A saved database filter is keyed by that id, so with it the server page can apply the filter before the card arrives. */
 export const KEY_SERVER_IDS = "darling.local.serverIds.v1";
+/** The engine edition a fleet card gave each server this browser has opened (#12569), by hash of the route's server name (a name is never stored).
+ *  The server page draws a loading stat panel's tiles from it before the card arrives. */
+export const KEY_ENGINE_EDITIONS = "darling.local.engineEditions.v1";
 /** The collapsed sidebar groups of ONE store at a front door (#6840), under this key plus "/" and the store's name. A tag id is
  *  handed out by each store on its own, so tag 5 in one store is not tag 5 in another. Server ids are not scoped this way: they
  *  are a hash of the server's name, the same server has the same id in every store, and favourites, acknowledgements and the
@@ -65,6 +68,7 @@ const MAX_HEADER_HEIGHTS = 500;
 /** The tallest band height a stored value may name: a band of a few rows is well under it, so a larger number is not one this code wrote. */
 export const MAX_HEADER_HEIGHT_PX = 600;
 const MAX_SERVER_IDS = 500;
+const MAX_ENGINE_EDITIONS = 500;
 
 /** The severities with a colour choice, in the order the settings list them, and the palette each falls back to. */
 export const SEVERITIES = ["critical", "warning", "info"];
@@ -101,6 +105,7 @@ let pgServers = new Set(); // hashes of the route names of servers a fleet card 
 let reasonServers = new Set(); // hashes of the route names of servers whose last card drew a reason line (#12394), oldest first
 let headerHeights = new Map(); // hash of the route's server name -> the height in pixels its header band last drew (#12486), oldest first
 let serverIds = new Map(); // hash of the route's server name -> the server id its fleet card gave (#8554), oldest first
+let engineEditions = new Map(); // hash of the route's server name -> the engine edition its fleet card gave (#12569), oldest first
 let storeScope = null; // the front door's picked store, or null (store mode: the keys are what they always were)
 let attention = new Map(); // server_id -> { count, critical, latestMs } from the last alert read
 const listeners = new Set();
@@ -214,6 +219,14 @@ export function reload() {
   if (si && Array.isArray(si.ids)) {
     for (const pair of si.ids.slice(-MAX_SERVER_IDS)) {
       if (Array.isArray(pair) && Number.isInteger(pair[0]) && isServerId(pair[1])) serverIds.set(pair[0], pair[1]);
+    }
+  }
+
+  engineEditions = new Map();
+  const ee = readJson(KEY_ENGINE_EDITIONS);
+  if (ee && Array.isArray(ee.editions)) {
+    for (const pair of ee.editions.slice(-MAX_ENGINE_EDITIONS)) {
+      if (Array.isArray(pair) && Number.isInteger(pair[0]) && isEngineEdition(pair[1])) engineEditions.set(pair[0], pair[1]);
     }
   }
 
@@ -460,6 +473,28 @@ export function rememberServerId(routeName, serverId) {
   serverIds.set(h, serverId);
   if (serverIds.size > MAX_SERVER_IDS) serverIds.delete(serverIds.keys().next().value);
   writeJson(KEY_SERVER_IDS, { ids: [...serverIds] });
+}
+
+/** True for an engine edition a fleet card names (#12569): a whole number above 0. A SQL Server that never connected reports 0, which is no edition. */
+export function isEngineEdition(n) {
+  return Number.isInteger(n) && n > 0;
+}
+
+/** The engine edition a fleet card gave the server named by the route when this browser last saw one, or null. */
+export function rememberedEngineEdition(routeName) {
+  const e = engineEditions.get(nameHash(routeName));
+  return e === undefined ? null : e;
+}
+
+/** Notes the engine edition a fleet card gave the server named by the route (#12569). A card with none, or with 0, leaves what was there. */
+export function rememberEngineEdition(routeName, edition) {
+  if (!isEngineEdition(edition)) return;
+  const h = nameHash(routeName);
+  if (engineEditions.get(h) === edition) return;
+  engineEditions.delete(h);
+  engineEditions.set(h, edition);
+  if (engineEditions.size > MAX_ENGINE_EDITIONS) engineEditions.delete(engineEditions.keys().next().value);
+  writeJson(KEY_ENGINE_EDITIONS, { editions: [...engineEditions] });
 }
 
 /* ─────────────────────────── alert count and acknowledgement ─────────────────────────── */

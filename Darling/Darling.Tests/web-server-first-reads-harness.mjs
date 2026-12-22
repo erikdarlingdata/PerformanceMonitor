@@ -203,8 +203,9 @@ try {
       state.names = [{ server_name: "host1.corp", display_name: "Prod One" }];
       await firstVisit("Prod One");
     },
-    /* #12569: a draw after the card is in hands the tab the card's engine edition, so a loading stat panel knows which tiles it draws. A draw
-       before the card, and a card with no engine edition, hand it none. */
+    /* #12569: a draw after the card is in hands the tab the card's engine edition, so a loading stat panel knows which tiles it draws. A first
+       visit, and a card with no engine edition, hand it none. The next page load of a server (no card yet) hands it the edition this browser
+       remembers from the earlier card, and a card with edition 0 (a SQL Server that never connected) leaves nothing to remember or hand over. */
     async placeholderData() {
       state.engineEdition = 5;
       await firstVisit("SRV1");
@@ -215,7 +216,32 @@ try {
       await firstVisit("SRV2");
       (await load("pages/server.js")).renderServer(root(), "SRV2");
       await settle();
-      out.builtWith = globalThis.builtWith;
+      out.builtWith = globalThis.builtWith.slice();
+      const viewerLocal = await load("viewer-local.js");
+      const nextLoad = async (name, tag) => {
+        viewerLocal.reload();
+        const mark = globalThis.builtWith.length;
+        const mod = await load("pages/server.js", tag);
+        const g = gate();
+        state.fleetGate = g.p;
+        mod.renderServer(root(), name);
+        await settle();
+        const beforeCard = globalThis.builtWith.slice(mark);
+        g.release();
+        await settle();
+        return beforeCard;
+      };
+      state.engineEdition = 5;
+      state.names = [{ server_name: "SRV1", display_name: "SRV1" }];
+      out.nextLoadRemembered = await nextLoad("SRV1", "?nextLoad1");
+      state.engineEdition = 0;
+      state.names = [{ server_name: "SRV3", display_name: "SRV3" }];
+      const zeroMark = globalThis.builtWith.length;
+      await firstVisit("SRV3");
+      (await load("pages/server.js")).renderServer(root(), "SRV3");
+      await settle();
+      await nextLoad("SRV3", "?nextLoad3");
+      out.zeroEdition = globalThis.builtWith.slice(zeroMark);
     },
     /* A roll-up that fails: the early panels stay, and the tab bar is drawn around them with no second read. */
     async fleetFails() {

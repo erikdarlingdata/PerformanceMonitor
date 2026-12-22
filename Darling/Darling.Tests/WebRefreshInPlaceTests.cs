@@ -420,7 +420,7 @@ public sealed class WebRefreshInPlaceTests
         var socket = System.Array.IndexOf(tiles, "Sockets");
         Assert.True(socket >= 0, "the Sockets tile is missing");
         Assert.NotEqual(values[socket], Strings(absent.GetProperty("values"))[socket]);
-        // an Azure SQL Database (engine edition 5) draws the tiles its answer draws, not the SQL Server set, and a page with no remembered card keeps the strip
+        // an Azure SQL Database (engine edition 5) draws the tiles its answer draws, not the SQL Server set, and a page that knows no edition draws the SQL Server set
         var azureLoaded = r.GetProperty("azureLoaded");
         var azureTiles = Strings(azureLoaded.GetProperty("labels"));
         Assert.Contains("vCores", azureTiles);
@@ -428,8 +428,8 @@ public sealed class WebRefreshInPlaceTests
         Assert.Equal(azureTiles, Strings(r.GetProperty("azureLoading").GetProperty("labels")));
         Assert.Equal(azureLoaded.GetProperty("columns").GetString(), r.GetProperty("azureLoading").GetProperty("columns").GetString());
         var noCard = r.GetProperty("noCardLoading");
-        Assert.Empty(Strings(noCard.GetProperty("labels")));
-        Assert.Equal(1, noCard.GetProperty("loading").GetInt32());
+        Assert.Equal(tiles, Strings(noCard.GetProperty("labels")));
+        Assert.Equal(loaded.GetProperty("columns").GetString(), noCard.GetProperty("columns").GetString());
         Assert.Equal("panel-body loading-stat", noCard.GetProperty("body").GetString());
     }
 
