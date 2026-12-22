@@ -74,10 +74,12 @@ let counters = COUNTERS;
 let fleetReply = {};
 let fleetGate = null;
 let fleetStatus = 200;
+let databaseListGate = null;
 let healthReply = {};
 globalThis.fetch = async (url) => {
   const u = new URL(String(url), "http://viewer.test");
   if (u.pathname === "/api/fleet" && fleetGate) await fleetGate;
+  if (u.pathname === "/api/server-databases" && databaseListGate) await databaseListGate;
   const body = u.pathname === "/api/fleet"
     ? fleetReply
     : u.pathname.endsWith("/get_memory_pressure_events")
@@ -622,7 +624,7 @@ try {
   })();
 
   /* #12734: the page head holds the height it last drew until the card lands, so the badges and the database button wrapping the range control do not move the panels.
-     Each visit loads the shipped server.js afresh over the same browser store, as a reloaded tab does, and sets the head node's measure: two lines when narrow, one when wide.
+     This section has no browser store: each visit loads the shipped server.js afresh over the one in-memory viewer-local.js, which stands in for the store a reloaded tab reads, and sets the head node's measure (two lines when narrow, one when wide).
      The section runs before noteSlot, whose fleet reads stay parked on a gate that never opens. A report here is `error` so the tests fail by their own assertion. */
   const headHeight = await (async () => {
     try {
@@ -672,11 +674,59 @@ try {
       const goneVisit = await visit("srv-head-gone", 58, "other");
       const goneRevisit = await visit("srv-head-gone", 58, "other");
 
-      return { narrowFirst, narrowRevisit, bandAfter, widerRevisit, widerNext, wideFirst, wideRevisit, noLayoutFirst, noLayoutSecond, noLayoutRevisit, goneVisit, goneRevisit };
+      /* One page instance keeps its remembered card across renders, as a tab does within a session. A render answers with a card that has an id, so the head draws its database control,
+         and is done once that control has been replaced by the one the answered card draws. */
+      const render = async (page, name, serverId, measure) => {
+        let release;
+        fleetGate = new Promise((r) => (release = r));
+        const main = new FakeNode("main");
+        page.renderServer(main, name, null, { poll: true });
+        const head = main.children[0];
+        const dbSlot = head.children[6];
+        const drawn = dbSlot.children[0];
+        const frame = { held: head.style.minHeight ?? null };
+        head.offsetHeight = measure;
+        fleetReply = { cards: [{ server_name: name, display_name: name, server_id: serverId, is_online: true, collector_count: 4, band: "green", status: "Healthy" }], worst_servers: [] };
+        release();
+        for (let i = 0; i < 1000 && dbSlot.children[0] === drawn; i++) await wait(5);
+        fleetGate = null;
+        return { ...frame, head };
+      };
+      const click = (node) => (node.listeners.click || []).forEach((fn) => fn({ type: "click" }));
+      const databaseButton = (head) => head.children[6].children[0].children[0];
+
+      /* A revisit inside the session paints the head from the card it remembers and fetches nothing, so there is no answer to release a held height: it holds none. */
+      const session = await import(serverUrl + "?session");
+      const sessionFirst = await render(session, "srv-head-session", 43, 58);
+      const revisitMain = new FakeNode("main");
+      session.renderServer(revisitMain, "srv-head-session", null, { poll: false });
+      const sessionRevisit = { held: revisitMain.children[0].style.minHeight ?? null };
+      const sessionReload = await visit("srv-head-session", 58, "card");
+
+      /* The Databases popover is part of the head, so the head measured while it is open is taller than the head itself: that measure is not remembered, and the next visit holds the last one. */
+      databaseListGate = new Promise(() => {});
+      const popover = await import(serverUrl + "?popover");
+      const popoverFirst = await render(popover, "srv-head-popover", 42, 58);
+      click(databaseButton(popoverFirst.head));
+      const opened = databaseButton(popoverFirst.head).getAttribute("aria-expanded");
+      const popoverOpen = await render(popover, "srv-head-popover", 42, 400);
+      const keptOpen = databaseButton(popoverOpen.head).getAttribute("aria-expanded");
+      const whileOpen = await visit("srv-head-popover", 58, "card");
+      click(databaseButton(popoverOpen.head));
+      const closed = databaseButton(popoverOpen.head).getAttribute("aria-expanded");
+      await render(popover, "srv-head-popover", 42, 27);
+      const afterClose = await visit("srv-head-popover", 27, "card");
+
+      return {
+        narrowFirst, narrowRevisit, bandAfter, widerRevisit, widerNext, wideFirst, wideRevisit, noLayoutFirst, noLayoutSecond, noLayoutRevisit, goneVisit, goneRevisit,
+        sessionFirst: { held: sessionFirst.held }, sessionRevisit, sessionReload,
+        popover: { opened, keptOpen, whileOpen, closed, afterClose },
+      };
     } catch (e) {
       return { error: String((e && e.stack) || e) };
     } finally {
       fleetGate = null;
+      databaseListGate = null;
     }
   })();
 

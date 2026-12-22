@@ -67,7 +67,7 @@ export const MAX_DB_QUERY_BYTES = 4096;
 const DB_PAIR_OVERHEAD = "&database_name=".length;
 const MAX_PG_SERVERS = 500;
 const MAX_REASON_SERVERS = 500;
-const MAX_HEADER_HEIGHTS = 500;
+const MAX_HEADER_HEIGHTS = 1000;
 /** The tallest band height a stored value may name: a band of a few rows is well under it, so a larger number is not one this code wrote. */
 export const MAX_HEADER_HEIGHT_PX = 600;
 const MAX_NOTE_HEIGHTS = 100;
@@ -109,7 +109,7 @@ let viewGroups = new Set(); // collapsed Custom Views sidebar groups (#6214): "m
 let sidebarGroups = new Set(); // collapsed sidebar groups: tag ids, plus the fixed ids "favourites" and "untagged"
 let pgServers = new Set(); // hashes of the route names of servers a fleet card called PostgreSQL (#8554), oldest first
 let reasonServers = new Set(); // hashes of the route names of servers whose last card drew a reason line (#12394), oldest first
-let headerHeights = new Map(); // hash of the route's server name -> the height in pixels its header band last drew (#12486), oldest first
+let headerHeights = new Map(); // hash of the route's server name (band, #12486) or its page head's key (#12734) -> the height in pixels last drawn, oldest first
 let noteHeights = new Map(); // note key (engine and id) -> the height in pixels the note last drew (#12588), oldest first
 let serverIds = new Map(); // hash of the route's server name -> the server id its fleet card gave (#8554), oldest first
 let engineEditions = new Map(); // hash of the route's server name -> the engine edition its fleet card gave (#12569), oldest first
@@ -455,7 +455,7 @@ export function rememberedHeaderHeight(routeName) {
   return h === undefined ? null : h;
 }
 
-/** Notes the height the header band just drew, in whole pixels. A value that is not a height (no band on screen reads 0, or past the cap) leaves what was there.
+/** Notes the height the header band or the page head just drew, in whole pixels. A value that is not a height (no band on screen reads 0, or past the cap) leaves what was there.
  *  Every call moves the server to the newest end, so the entry dropped at the cap is the server opened longest ago. */
 export function rememberHeaderHeight(routeName, px) {
   const height = typeof px === "number" ? Math.round(px) : NaN;

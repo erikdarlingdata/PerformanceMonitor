@@ -50,7 +50,7 @@ import { hasLazyPanels, refreshLazyGrid, watchLazyGrid } from "../lazy-panels.js
 import { keepLonePanelsWide } from "../panel-layout.js";
 import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, clampTileDetails } from "../util.js";
 import { forgetHeaderHeight, forgetNoteHeight, getDatabaseFilter, hasDatabaseFilter, isEngineEdition, isNoteHeight, isRememberedPostgres, isRememberedReason, rememberEngine, rememberEngineEdition, rememberHeaderHeight, rememberNoteHeight, rememberReason, rememberedEngineEdition, rememberedHeaderHeight, rememberedNoteHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
-import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter } from "./database-filter.js";
+import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter, isDatabaseFilterOpen } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
 import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNote } from "./server-tabs.js";
 import { metricBands, metricBandsPending } from "./fleet.js";
@@ -521,7 +521,7 @@ export function renderServer(main, server, tabId, opts) {
       fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason);
       if (card) rememberBandHeight(whySlot, server);
       fillDatabaseFilter(dbSlot, server, card);
-      if (card) rememberHeaderHeight(headHeightKey(server), head.offsetHeight);
+      if (card && !isDatabaseFilterOpen()) rememberHeaderHeight(headHeightKey(server), head.offsetHeight);
 
       /* Repaint only when there is nothing painted yet, when the fresh card chooses a DIFFERENT registry —
          the two registries are module constants, so that comparison is exact — or when it flips the server's online

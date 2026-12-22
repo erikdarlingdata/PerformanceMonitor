@@ -303,6 +303,30 @@ public sealed class WebTileTruthsTests
     }
 
     [Fact]
+    public void TheServerPageHead_HoldsNothing_ForARevisitInTheSessionThatAlreadyHasTheCard_AndAReloadedTabStillHolds()
+    {
+        // #12734: a revisit inside the session paints the head from the card the page remembers and fetches nothing, so no answer would release a held minimum.
+        // The head holds nothing there, while a reloaded tab (a page that remembers no card) holds the height the session stored.
+        var x = HeadHeight();
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("sessionFirst").GetProperty("held").ValueKind);
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("sessionRevisit").GetProperty("held").ValueKind);
+        Assert.Equal("58px", x.GetProperty("sessionReload").GetProperty("held").GetString());
+    }
+
+    [Fact]
+    public void TheServerPageHead_RemembersNoMeasure_WhileTheDatabasesPopoverIsOpen_AndRemembersOneOnceItIsClosed()
+    {
+        // #12734: the Databases popover is part of the head, so a head measured while it is open is taller than the head itself. The poll that answers while the reader
+        // keeps it open stores nothing, the next visit holds the height drawn before, and the first answer after it closes stores the head again.
+        var x = HeadHeight().GetProperty("popover");
+        Assert.Equal("true", x.GetProperty("opened").GetString());
+        Assert.Equal("true", x.GetProperty("keptOpen").GetString());
+        Assert.Equal("58px", x.GetProperty("whileOpen").GetProperty("held").GetString());
+        Assert.Equal("false", x.GetProperty("closed").GetString());
+        Assert.Equal("27px", x.GetProperty("afterClose").GetProperty("held").GetString());
+    }
+
+    [Fact]
     public void TheRememberedBandHeight_RoundTripsThroughTheBrowserStore_AndGarbageIsNeverStoredOrRead()
     {
         // #12486: the height is stored per server name hash in whole pixels. A value that is not a height is never stored, a stored one that is not readable as a
