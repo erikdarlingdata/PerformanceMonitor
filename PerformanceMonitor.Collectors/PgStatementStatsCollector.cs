@@ -480,8 +480,7 @@ WHERE calls > 0";
 
     /// <summary>
     /// The delta groups this collector subtracts under, spelled once for the epoch forget. The three
-    /// <c>CalculateDeltaWithInterval</c> calls keep their literals because <c>DeltaFamilySeedingCensusTests</c> reads the
-    /// groups off those call sites, and
+    /// <c>CalculateDeltaWithInterval</c> calls spell them as literals, and
     /// <c>ServerEpochTests.PgStatementStats_ForgetsItsOwnGroupsBeforeItsFirstSubtraction</c> asserts the forgotten groups
     /// match the subtracted ones.
     /// </summary>

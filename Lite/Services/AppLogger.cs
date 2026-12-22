@@ -7,13 +7,12 @@
  */
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
 using System.Threading;
 using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -47,11 +46,14 @@ public static class AppLogger
     /// <see cref="Helpers.MethodProfiler"/>, and covers reproducing a bug and sending the logs.
     /// </summary>
     internal const int RetentionDays = 7;
-    private static readonly ConcurrentQueue<string> s_buffer = new();
+
+    /// <summary>#12590: the most lines kept for a retry while the log file cannot be written.</summary>
+    internal const int MaxHeldLines = SharedLogFile.MaxHeldLines;
+
+    private static readonly SharedLogFile s_logFile = new(message => FormatLine("WARN", "AppLogger", message));
     private static readonly Timer s_flushTimer;
     private static string s_logDirectory = "";
     private static bool s_initialized;
-    private static readonly object s_flushLock = new();
 
     static AppLogger()
     {
@@ -287,76 +289,66 @@ public static class AppLogger
     /// </summary>
     private static void Log(string level, string source, string message)
     {
-        var line = LogLineText.Clean($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{level,-5}] [{source}] {message}");
-        s_buffer.Enqueue(line);
+        s_logFile.Enqueue(FormatLine(level, source, message));
     }
+
+    private static string FormatLine(string level, string source, string message) =>
+        LogLineText.Clean($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{level,-5}] [{source}] {message}");
 
     /// <summary>
     /// Removes and returns everything buffered but not yet written, so a test can observe whether the gate ADMITTED a call.
     /// <see cref="Initialize"/> is not usable from a test: it repoints the process's logging at the caller's directory and starts a
     /// timer (the constraint <c>AppLoggerRetentionTests</c> documents). The app never calls this, <see cref="Flush"/> owns the buffer.
     /// </summary>
-    internal static List<string> DrainBufferedLines()
-    {
-        var lines = new List<string>();
-        while (s_buffer.TryDequeue(out var line))
-        {
-            lines.Add(line);
-        }
-
-        return lines;
-    }
+    internal static List<string> DrainBufferedLines() => s_logFile.Drain();
 
     public static void Flush()
     {
-        if (!s_initialized || s_buffer.IsEmpty) return;
+        if (!s_initialized || s_logFile.HasNothingToWrite) return;
 
         FlushTo(s_logDirectory);
     }
 
     /// <summary>
+    /// <see cref="Flush"/> for a process that is about to exit: a failed write is tried again after a short wait, because
+    /// there is no next flush (#12590).
+    /// </summary>
+    public static void FlushBeforeExit()
+    {
+        if (!s_initialized) return;
+
+        FlushToBeforeExit(s_logDirectory);
+    }
+
+    /// <summary>The write half of <see cref="FlushBeforeExit"/>, also for a process that never ran <see cref="Initialize"/>.</summary>
+    /// <param name="logDirectory">The folder of the log file.</param>
+    /// <param name="pause">Waits between tries. A test passes its own.</param>
+    /// <param name="day">The day that names the file. Today when null.</param>
+    /// <returns>True when nothing is left to write.</returns>
+    internal static bool FlushToBeforeExit(string logDirectory, Action<TimeSpan>? pause = null, DateTime? day = null) =>
+        s_logFile.WriteBeforeExit(LogFilePath(logDirectory, day), pause);
+
+    /// <summary>
     /// The write half of <see cref="Flush"/>, taking the directory so a test can drive a real write without
     /// <see cref="Initialize"/>, which repoints the process's logging and starts the 5s timer (as for <see cref="CleanOldLogs"/>
-    /// and <see cref="DrainBufferedLines"/>, #4281). Never throws: a bad directory or encoding failure is caught and swallowed.
+    /// and <see cref="DrainBufferedLines"/>, #4281). Never throws. A write that fails keeps the batch, in order, for the next
+    /// call, up to <see cref="MaxHeldLines"/> lines (#12590).
     /// </summary>
-    internal static void FlushTo(string logDirectory)
-    {
-        /* Serialize flushes: the 5s timer and Shutdown() can call Flush concurrently, and two
-           File.AppendAllText calls to the same file throw — which the catch below would swallow,
-           silently dropping the lines already dequeued from the buffer. */
-        lock (s_flushLock)
-        {
-            try
-            {
-                var sb = new StringBuilder();
-                while (s_buffer.TryDequeue(out var line))
-                {
-                    sb.AppendLine(line);
-                }
+    /// <returns>True when nothing is left to write.</returns>
+    internal static bool FlushTo(string logDirectory, DateTime? day = null) =>
+        s_logFile.Write(LogFilePath(logDirectory, day));
 
-                if (sb.Length > 0)
-                {
-                    var logFile = Path.Combine(logDirectory, $"lite_{DateTime.Now:yyyyMMdd}.log");
-                    /* #4281 review: AppendAllText's strict UTF-8 encoder throws on a lone surrogate, dropping the whole batch. */
-                    File.AppendAllText(logFile, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-                }
-            }
-            catch
-            {
-                /* Don't let logging failures crash the app */
-            }
-        }
-    }
+    private static string LogFilePath(string logDirectory, DateTime? day) =>
+        Path.Combine(logDirectory, $"lite_{day ?? DateTime.Now:yyyyMMdd}.log");
 
     public static void Shutdown()
     {
         s_flushTimer.Change(Timeout.Infinite, Timeout.Infinite);
-        Flush();
+        FlushBeforeExit();
         s_flushTimer.Dispose();
     }
 
     public static string GetLogDirectory() => s_logDirectory;
 
-    public static string GetCurrentLogFile() =>
-        Path.Combine(s_logDirectory, $"lite_{DateTime.Now:yyyyMMdd}.log");
+    public static string GetCurrentLogFile() => LogFilePath(s_logDirectory, null);
 }

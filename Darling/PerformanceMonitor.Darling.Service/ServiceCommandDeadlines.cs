@@ -198,9 +198,10 @@ public static class ServiceCommandDeadlines
     /// 15 s tick and is a single-row lookup, so it is bounded separately. The twelve here run only after the beacon sees a
     /// version change or on the 5-minute disk-check cadence, and each is heavier.</para>
     ///
-    /// <para><b>The failure asymmetry is the binding one.</b> The beacon advances <c>_lastConfigVersion</c> BEFORE calling the
-    /// reload body, so a read that dies mid-reload fails open to the live config having already consumed the version bump that
-    /// would have retried it, and the operator's change is lost until something bumps the version again. An over-eager deadline
+    /// <para><b>The failure asymmetry is the binding one.</b> A view read that dies is retried, because
+    /// <c>DarlingWorker.ConfigVersionWatermark</c> stays behind. Every read after the config swap isolates its own failure and
+    /// the watermark still advances, so a read that dies there leaves that part of the operator's change unapplied until
+    /// something bumps the version again. An over-eager deadline
     /// swallows a setting change silently, while a late one delays one tick of a rare event. The disk-check read's failure is
     /// milder (null store size at Debug, retried in five minutes), so it rides the reload body's number.</para>
     ///

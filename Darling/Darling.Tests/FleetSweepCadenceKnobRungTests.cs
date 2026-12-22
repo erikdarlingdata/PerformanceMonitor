@@ -149,16 +149,7 @@ public sealed class FleetSweepCadenceKnobRungTests
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
-    /* ---- every settings-row surface names both columns ------------------------------------------------ */
-
-    /// <summary>
-    /// The MCP's ACCEPTED bound, the worker's read-side clamp and the Viewer's save gate are the SAME
-    /// named constants. The MCP bound and the window gate name <see cref="FleetSweepCadence"/>'s floor and
-    /// ceiling rather than carrying matching literals, and the worker clamp is run at both ends below.
-    /// The parity is the "setting did not stick"
-    /// guard every knob on this row holds: a wider bound in any writer lets a value in that another
-    /// surface then silently rewrites.
-    /// </summary>
+    /// <summary>The clamp holds a value between the floor and the ceiling.</summary>
     [Fact]
     public void TheSweepCadence_IsClampedBetweenTheFloorAndTheCeiling()
     {

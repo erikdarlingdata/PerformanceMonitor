@@ -247,6 +247,7 @@ public sealed class ServerAddViewerRoleLiveTests : IDisposable
                 insert.Parameters.Add(new NpgsqlParameter { Value = DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
                 /* $22, the Azure resource id (#12299): a statement bound with fewer parameters than it declares fails 08P01 before the grant is checked. */
                 insert.Parameters.Add(new NpgsqlParameter { Value = DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+                insert.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = true }); // $23, is_enabled (#12595)
                 await insert.ExecuteNonQueryAsync(ct);
             });
             Assert.Equal("42501", denied.SqlState);
@@ -420,6 +421,7 @@ public sealed class ServerAddViewerRoleLiveTests : IDisposable
 
             var changes = new (string Label, DarlingMcpServerAdminTools.EditColumnValue Change)[]
             {
+                ("host", Col("host", NpgsqlTypes.NpgsqlDbType.Text, "moved-host")),
                 ("port", Col("port", NpgsqlTypes.NpgsqlDbType.Integer, 1444)),
                 ("database", Col("database", NpgsqlTypes.NpgsqlDbType.Text, "other")),
                 ("read_only_intent", Col("read_only_intent", NpgsqlTypes.NpgsqlDbType.Boolean, true)),
@@ -429,6 +431,12 @@ public sealed class ServerAddViewerRoleLiveTests : IDisposable
                 ("trust_server_certificate", Col("trust_server_certificate", NpgsqlTypes.NpgsqlDbType.Boolean, true)),
                 ("multi_subnet_failover", Col("multi_subnet_failover", NpgsqlTypes.NpgsqlDbType.Boolean, true)),
             };
+
+            /* A new identity field needs a case here. The edit call cannot change engine, and the replica has its own
+               test (StoreServerPasswordRulesLiveTests). */
+            Assert.Equal(
+                typeof(PerformanceMonitor.Darling.Storage.ServerConnectionIdentity).GetProperties().Length,
+                changes.Length + 2);
 
             foreach (var (label, change) in changes)
             {

@@ -38,12 +38,18 @@ public sealed class McpServerAdminTools
         "azure_tenant_id", "managed_identity_client_id"
     };
 
+    /// <summary>What an edit that changes the server's id says (#12595).</summary>
+    internal const string IdChangedNote =
+        "The host, database and read-only intent make the server's id, and this edit changed it: the server now starts with no history and no tags " +
+        "(unless it had this id before, and then what was stored under it shows again). Editing the host, database and read-only intent back restores them.";
+
     private const string EditTool = "edit_server";
     private const string ExcludedTool = "set_server_excluded_databases";
 
     [McpServerTool(Name = "edit_server"), Description(
-        "Write: edits one monitored server's settings in place, as the Edit Server window's Save does: name, address, database, authentication, TLS posture, cost and the other fields the window sets. The server keeps its id, tags and history. " +
+        "Write: edits one monitored server's settings in place, as the Edit Server window's Save does: name, address, database, authentication, TLS posture, cost and the other fields the window sets. The server keeps its id, tags and history unless the host, database or read-only intent changes. " +
         "<<GUIDE>>" +
+        "The id comes from the host, database and read-only intent. An edit that changes one of them leaves the server with no history and no tags, and editing it back restores them; the answer's note says so. " +
         "Changes ONLY the fields named in changes_json, a JSON object. Keys: display_name, host, database, read_only_intent, auth (\"Windows\", \"SQL\", \"ServicePrincipal\", \"ManagedIdentity\", \"EntraDefault\"), username (a service principal's client id), password, " +
         "encrypt_mode (\"Optional\", \"Mandatory\", \"Strict\"), trust_server_certificate, multi_subnet_failover, query_store_replica (empty or null removes it), monthly_cost_usd (null clears it, stored as 0), " +
         "and the Lite window's own fields: is_enabled (collection on or off), is_favorite, description, utility_database, alert_delivery_mode (\"summary\", \"per_event\" or null to inherit the global default), azure_tenant_id (service principal), managed_identity_client_id (managed identity). " +
@@ -648,7 +654,30 @@ public sealed class McpServerAdminTools
             current[key] = after[key]?.DeepClone();
         }
 
+        /* #12595: the window's sidebar, tab names and server lists follow the edit, as they follow add_servers. */
+        hooks?.ServersChanged?.Invoke();
+
         var storage = RemoteCollectorService.GetServerNameForStorage(written);
+
+        /* #12595: history and tags are stored under the id, which the storage name (host, database, read-only intent) makes. */
+        var notes = new List<string>();
+        /* From `before`, not `stored`: the save above changes the stored instance in place. */
+        var earlier = new ServerConnection
+        {
+            ServerName = (string)before["host"]!, DatabaseName = (string?)before["database"], ReadOnlyIntent = (bool)before["read_only_intent"]!,
+        };
+
+        if (RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(earlier))
+            != RemoteCollectorService.GetDeterministicHashCode(storage))
+        {
+            notes.Add(IdChangedNote);
+        }
+
+        if (useProfile && reachChanged && next.IsEnabled)
+        {
+            notes.Add("This server signs in with a credential profile, so the new settings were not tried first.");
+        }
+
         AppLogger.Info("MCP", $"{EditTool} saved server '{storage}': changed {string.Join(", ", passwordChanged ? changed.Append("password") : changed)}");
         return new JsonObject
         {
@@ -669,9 +698,7 @@ public sealed class McpServerAdminTools
                     ["arguments"] = new JsonObject { ["server_name"] = UndoServerName(serverManager, storage), ["changes_json"] = undoChanges.ToJsonString() },
                 },
             ["undo_note"] = undoNote,
-            ["note"] = useProfile && reachChanged && next.IsEnabled
-                ? "This server signs in with a credential profile, so the new settings were not tried first."
-                : null,
+            ["note"] = notes.Count == 0 ? null : string.Join(" ", notes),
         }.ToJsonString();
     }
 
@@ -706,6 +733,7 @@ public sealed class McpServerAdminTools
         var listChanged = !previous.SequenceEqual(after, StringComparer.Ordinal);
         if (listChanged)
         {
+            hooks?.ServersChanged?.Invoke();
             AppLogger.Info("MCP", $"{ExcludedTool} saved server '{storage}': changed excluded_databases");
         }
 

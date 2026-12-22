@@ -97,8 +97,8 @@ public partial class FinOpsTab : UserControl
     /// <summary>The selector's currently-selected server. Entry points guard on a valid selection before any loader runs, so the loaders read this non-null.</summary>
     private DarlingServer _server => (DarlingServer)ServerSelector.SelectedItem!;
 
-    /// <summary>Wires the data service. Call once, before the tab is first shown.</summary>
-    public void Initialize(ViewerDataService dataService, ViewerServerStore? serverStore = null)
+    /// <summary>Wires the data service. Call once, before the tab is first shown. The store has no default, because a shell that left it out would show every database's figures.</summary>
+    public void Initialize(ViewerDataService dataService, ViewerServerStore? serverStore)
     {
         _dataService = dataService;
         _serverStore = serverStore;
