@@ -604,8 +604,8 @@ LIMIT 1";
     /// the firing it closed is the row of interest.
     /// </summary>
     public static async Task<AlertHistoryReadRow?> GetNewestFiringAtOrBeforeAsync(
-        NpgsqlDataSource postgres, DateTime anchorUtc, int? serverId, string firingMetricName, CancellationToken cancellationToken = default,
-        AlertHistoryReadRow? resolution = null)
+        NpgsqlDataSource postgres, DateTime anchorUtc, int? serverId, string firingMetricName,
+        AlertHistoryReadRow? resolution = null, CancellationToken cancellationToken = default)
     {
         var sql = NewestFiringAtOrBeforeHead
             + (serverId.HasValue ? "\nAND   a.server_id = $3" : "")
@@ -631,24 +631,13 @@ LIMIT 1";
 
     private static async Task<AlertHistoryReadRow?> ReadFirstAlertAfterAsync(
         NpgsqlDataSource postgres, DateTime anchorUtc, DateTime untilUtc, int? serverId,
-        IReadOnlyList<string> metricNames, DateTime? excludedAlertTimeUtc, CancellationToken cancellationToken)
+        string[] metricNames, DateTime? excludedAlertTimeUtc, CancellationToken cancellationToken)
     {
-        if (metricNames.Count == 0)
-        {
-            return null;
-        }
-
         await using var command = postgres.CreateCommand(FirstAlertAfterSql(serverId.HasValue, excludedAlertTimeUtc.HasValue));
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddTimestamp(command, anchorUtc);
         DarlingMcpReadParameters.AddTimestamp(command, untilUtc);
-        var names = new string[metricNames.Count];
-        for (var i = 0; i < names.Length; i++)
-        {
-            names[i] = metricNames[i];
-        }
-
-        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = names });
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = metricNames });
         if (serverId.HasValue)
         {
             DarlingMcpReadParameters.AddInt(command, serverId.Value);

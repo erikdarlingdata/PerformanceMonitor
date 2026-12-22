@@ -1378,7 +1378,7 @@ internal static partial class AlertNotebookEndpoint
         if (resolvedMetric is not null)
         {
             var firing = await DarlingAlertReader.GetNewestFiringAtOrBeforeAsync(
-                postgres, anchor, serverId, resolvedMetric, cancellationToken, resolution: matchedRow);
+                postgres, anchor, serverId, resolvedMetric, matchedRow, cancellationToken);
             if (firing is not null)
             {
                 rows.Add(firing);
