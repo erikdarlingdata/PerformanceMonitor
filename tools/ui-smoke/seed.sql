@@ -460,7 +460,7 @@ FROM generate_series(0, 35) AS c
 CROSS JOIN (VALUES
     (1, 'public', 'order_total', 'p_order_id bigint', 'plpgsql', 100, 2.5::float8, 2.0::float8),
     (2, 'billing', 'recalculate_customer_lifetime_value_including_refunds_and_chargebacks_by_region', 'p_customer_id bigint, p_region text', 'plpgsql', 5, 400, 150),
-    (3, 'public', 'touch_updated_at', NULL, NULL, 1000, 0.1, 0.1)) AS f(n, schema_name, name, args, lang, calls, total_ms, self_ms);
+    (3, 'public', 'touch_updated_at', NULL, 'plpgsql', 1000, 0.1, 0.1)) AS f(n, schema_name, name, args, lang, calls, total_ms, self_ms);
 
 -- pg_replication_slot_stats: a capture every 10 minutes. A logical and a physical slot, and one idle slot holding WAL.
 INSERT INTO collect.pg_replication_slot_stats (collection_id, collection_time, server_id, server_name, slot_name, slot_type, plugin,
@@ -525,7 +525,7 @@ SELECT 44000000 + 100 * s.n + c.n, c.t, :pgid, :'pgname', 'appdb', 'public', s.n
 FROM (VALUES (1, :'anchor'::timestamp, 0), (2, :'anchor'::timestamp - interval '1 day', 1)) AS c(n, t, back)
 CROSS JOIN (VALUES
     (1, 'orders_id_seq', 'public', 'orders', 'id', 'serial', 'integer', 'integer', 1900000000::bigint, 10000000::bigint, 2147483647::bigint, TRUE),
-    (2, 'customer_order_line_adjustment_history_archive_partitioned_adjustment_id_seq', 'public', 'customer_order_line_adjustment_history_archive_partitioned_by_fiscal_month', 'adjustment_id', 'identity', 'bigint', 'bigint', 5000000, 20000, 9223372036854775807, TRUE),
+    (2, 'customer_order_line_adjustment_history_archive_partitioned_adjustment_id_seq', 'public', 'customer_order_line_adjustment_history_archive_partitioned_by_fiscal_month', 'adjustment_id', 'identity', 'integer', 'integer', 500000000, 1000000, 2147483647, TRUE),
     (3, 'ticket_number_seq', NULL, NULL, NULL, NULL, NULL, 'bigint', NULL, NULL, 9223372036854775807, FALSE))
     AS s(n, name, oschema, otable, ocolumn, okind, coltype, dtype, last, step, maxv, readable);
 

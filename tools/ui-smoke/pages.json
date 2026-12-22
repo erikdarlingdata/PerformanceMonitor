@@ -282,7 +282,7 @@
           {
             "title": "Sequence Capacity",
             "state": "data",
-            "minRows": 3
+            "minRows": 2
           },
           {
             "title": "Deadlocks",
@@ -406,7 +406,7 @@
           {
             "title": "Settings",
             "state": "data",
-            "minRows": 5
+            "minRows": 3
           }
         ]
       }
