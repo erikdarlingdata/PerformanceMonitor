@@ -12,20 +12,12 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// What a stored last-fired stamp means when it is AHEAD of the clock (#4732): a cooldown or re-fire window that decides with
-/// <c>now - last &gt;= window</c> has to be able to read the stamp after the wall clock steps backward.
-///
-/// <para>Left alone, a stamp written at T with the clock then stepped back by X reads as "fired X in the future", and the check
-/// waits X plus the window. A read-time <c>min(last, now)</c> does not fix that, because a stamp that stays ahead keeps counting
-/// from the step. The stamp has to be WRITTEN BACK: the first check that finds it ahead of now stores now in its place, so the
-/// next repeat is due one window later. It is never due at once, so a small step (an NTP correction) does not re-send an alert
-/// the operator was just told about.</para>
-///
-/// <para>A stamp at or before now is returned untouched. A window of zero or less keeps its meaning, because this type never
-/// sees the window.</para>
-///
-/// <para>Every stamp seeded from stored state (an alert-history row, a delivery record) goes through this rule when it is read
-/// for a decision: <see cref="TryGet"/> for a stamp in a dictionary, <see cref="Settle"/> for one held anywhere else.</para>
+/// What a stored last-fired stamp means when it is AHEAD of the clock, after the wall clock steps backward (#4732).
+/// <para>Left alone it holds the cooldown for the step plus the window, and a read-time <c>min(last, now)</c> does not help
+/// while the stamp stays ahead. So the first check that finds it ahead WRITES now back: the next repeat is due one window
+/// later, never at once, and a small step (an NTP correction) does not re-send an alert.</para>
+/// <para>A stamp at or before now is untouched. Every stamp seeded from stored state (alert history, delivery record) goes
+/// through <see cref="TryGet"/> (dictionary) or <see cref="Settle"/> (elsewhere) when read for a decision.</para>
 /// </summary>
 public static class LastFiredStamp
 {
@@ -37,8 +29,8 @@ public static class LastFiredStamp
     public static DateTime Settle(DateTime lastUtc, DateTime nowUtc) => lastUtc > nowUtc ? nowUtc : lastUtc;
 
     /// <summary>
-    /// Reads the stamp stored for <paramref name="key"/>, writing <paramref name="nowUtc"/> back in its place when the stored
-    /// one is ahead of it. Returns false when there is no stamp, otherwise <paramref name="lastUtc"/> is the stamp to count from.
+    /// Reads the stamp for <paramref name="key"/>, writing <paramref name="nowUtc"/> back when the stored one is ahead of it.
+    /// Returns false when there is no stamp.
     /// </summary>
     /// <param name="lastFiredUtc">The stamps, keyed the way the caller's cooldown is.</param>
     /// <param name="key">The cooldown's key.</param>

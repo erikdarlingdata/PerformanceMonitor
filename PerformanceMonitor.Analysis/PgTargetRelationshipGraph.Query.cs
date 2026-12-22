@@ -9,30 +9,19 @@
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The query chain: <c>PG_BAD_ACTOR_*</c> is the leaf wherever a statement is the answer, with edges from
-/// <c>PG_TEMP_SPILL</c>, <c>PG_CPU_PERCENT</c> and <c>ANOMALY_PG_BAD_ACTOR_SHARE</c>.
-///
-/// <para><c>PG_TEMP_SPILL → CONFIG_PG_WORK_MEM</c>: the knob is the spill's leaf and fires when the collector stamped
-/// this spill onto it (<c>Severity &gt; 0</c>). The spill has no edge into <c>PG_BAD_ACTOR_*</c>. Its statements come
-/// through the drill-down (<c>pg_temp_spill_statements</c>, <c>PgTargetDrillDownCollector.Queries.cs</c>).</para>
-///
-/// <para><c>PG_TEMP_SPILL → CONFIG_PG_MEMORY_OVERCOMMIT</c> (#3809) is declared here because one source node's edges
-/// live in one place. The predicate reads the sum's <see cref="Fact.BaseSeverity"/>. Traversal picks the
-/// higher-severity destination and skips a consumed leaf, so a host whose <c>PG_HOST_MEMORY_PRESSURE</c> outranks the
-/// spill keeps that story. A stock target has no sum fact, so the edge is inert there.</para>
-///
-/// <para>No edges OUT of a bad actor: it is a leaf, and a bad actor above the story threshold roots its own card.</para>
-///
-/// <para>Edges INTO a bad actor name <see cref="PgTargetFactKeys.BadActorFamily"/> (<c>PG_BAD_ACTOR</c>), because
-/// <see cref="RelationshipGraph.AddEdge"/> takes an exact key and the family's keys are dynamic (one per
-/// <c>queryid</c>). The root graph's <c>GetActiveEdges</c> override resolves the alias to the highest-severity bad
-/// actor present, or drops the edge.</para>
-///
-/// <para><c>ANOMALY_PG_BAD_ACTOR_SHARE → PG_BAD_ACTOR</c> opens only when the alias resolves to the statement the
-/// anomaly names (<see cref="PgTargetScorer.OwnNormalAnomalyNames"/>, the predicate the card's lift also uses). When
-/// the lifted card outranks the anomaly the two stay separate stories, and
-/// <c>InferenceEngine.ClusterIntoIncidents</c> unions them into one incident. The static <c>AnomalyToFamilies</c>
-/// entry cannot fold on the alias (an exact-key lookup), so this edge is the mechanism.</para>
+/// The query chain: <c>PG_BAD_ACTOR_*</c> is the leaf wherever a statement is the answer, so no edge leaves it.
+/// <para><c>PG_TEMP_SPILL → CONFIG_PG_WORK_MEM</c> fires when the collector stamped this spill onto the knob. The spill has
+/// no edge into a bad actor: its statements come through the drill-down (<c>pg_temp_spill_statements</c>).</para>
+/// <para><c>PG_TEMP_SPILL → CONFIG_PG_MEMORY_OVERCOMMIT</c> (#3809) sits here because one source node's edges live in one
+/// place. Traversal takes the higher-severity destination and skips a consumed leaf, so a host whose
+/// <c>PG_HOST_MEMORY_PRESSURE</c> outranks the spill keeps that story. A stock target has no sum fact, so the edge is inert.</para>
+/// <para>Edges INTO a bad actor name <see cref="PgTargetFactKeys.BadActorFamily"/>, since
+/// <see cref="RelationshipGraph.AddEdge"/> takes an exact key and the family's keys are per <c>queryid</c>. The root graph's
+/// <c>GetActiveEdges</c> override resolves the alias to the highest-severity bad actor present, or drops the edge.</para>
+/// <para><c>ANOMALY_PG_BAD_ACTOR_SHARE → PG_BAD_ACTOR</c> opens only when the alias resolves to the statement the anomaly
+/// names (<see cref="PgTargetScorer.OwnNormalAnomalyNames"/>, as the card's lift uses). When the lifted card outranks the
+/// anomaly, <c>InferenceEngine.ClusterIntoIncidents</c> unions the two stories. The static <c>AnomalyToFamilies</c> entry
+/// cannot fold on an alias (an exact-key lookup), so this edge is the mechanism.</para>
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph
 {

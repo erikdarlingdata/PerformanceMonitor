@@ -12,21 +12,13 @@ using System.Globalization;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// How a string server key maps onto <c>config_alert_log</c>'s integer <c>server_id</c> column, write half and
-/// read half in one place because #3456 was those two halves composing into a defect. Shared by Darling's
-/// <c>PgAlertHistoryStore</c> and Lite's <c>DuckDbAlertHistoryStore</c>.
-///
-/// <para>Most server keys are the deterministic storage-name hash rendered as a string, which parses back
-/// losslessly. The self-alert family's are not (<c>cost:&lt;id&gt;:&lt;collector&gt;</c>, the Availability
-/// Group composites, fixed sentinels), and every non-integer key collapses to 0 on write. Reading that
-/// bucket back answered "when did THIS key last deliver?" with the fleet-wide last send of the metric, so one
-/// server's delivery throttled every sibling's (#3456).</para>
-///
-/// <para>Invariant: the seed never answers one key's question with another key's history. <see cref="SeedScope"/>
-/// declines (<c>null</c>) any key not distinguishable by <c>server_id</c> alone, including the literal 0. A
-/// declined seed reads as a first notice and posts. The cost is cross-restart cooldown continuity for the
-/// self-alert family, and restoring it needs an identity that survives the integer column, a schema change.
-/// <see cref="StorageId"/> is the one place the write-side collapse lives.</para>
+/// How a string server key maps onto <c>config_alert_log</c>'s integer <c>server_id</c>, write and read halves together,
+/// shared by Darling's <c>PgAlertHistoryStore</c> and Lite's <c>DuckDbAlertHistoryStore</c>.
+/// <para>Hash keys parse back losslessly. Self-alert keys (<c>cost:&lt;id&gt;:&lt;collector&gt;</c>, AG composites, fixed
+/// sentinels) all collapse to 0, so reading that bucket would let one server's delivery throttle every sibling's (#3456).</para>
+/// <para>Invariant: the seed never answers one key's question with another key's history. <see cref="SeedScope"/> declines
+/// any key not distinguishable by <c>server_id</c> alone, including 0, and a declined seed reads as a first notice and posts.
+/// The self-alert family loses cooldown continuity across restarts. <see cref="StorageId"/> is the one write-side collapse.</para>
 /// </summary>
 public static class AlertHistoryServerIdentity
 {
@@ -39,11 +31,8 @@ public static class AlertHistoryServerIdentity
         int.TryParse(serverId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sid) ? sid : 0;
 
     /// <summary>
-    /// The <c>server_id</c> a cooldown seed may READ, or <c>null</c> when the question cannot be answered
-    /// per-key: an unparseable key, or the literal 0 the write side collapses those keys into. Callers treat
-    /// <c>null</c> as "no seed", a first notice that fails toward posting.
-    /// <para>Zero is excluded even for a key that genuinely is "0", because the bucket's rows are
-    /// indistinguishable from every collapsed key's (#3456).</para>
+    /// The <c>server_id</c> a cooldown seed may READ, or <c>null</c> (no seed: a first notice that fails toward posting) for an
+    /// unparseable key or 0. Even a genuine "0" is excluded: its rows mix with every collapsed key's (#3456).
     /// </summary>
     public static int? SeedScope(string serverId) =>
         int.TryParse(serverId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sid) && sid != 0
@@ -51,13 +40,9 @@ public static class AlertHistoryServerIdentity
             : null;
 
     /// <summary>
-    /// #7068: the fleet alerts that fire under ONE fixed non-numeric key and no other writer uses their metric
-    /// name: "Custom Alert Rules Unhealthy" (<c>customalerts</c>), "External Alerts Undelivered"
-    /// (<c>externalalerts</c>) and "Collection Falling Behind" (<c>fleetgate</c>), all in
-    /// <c>DarlingSelfAlertEvaluator</c>. Their rows land in the <c>server_id</c> 0 bucket, but with the metric
-    /// name they are one key's rows, so a standing-incident read may use them. An alert with several keys under
-    /// one metric does not belong here. The cooldown seeds still decline the bucket (#3456): this list serves
-    /// only <see cref="OpenFireScope"/>.
+    /// #7068: fleet alerts fired under ONE fixed non-numeric key whose metric name no other writer uses. Their
+    /// <c>server_id</c> 0 rows are one key's rows, so a standing-incident read may use them. A metric with several keys does not
+    /// belong here. The cooldown seeds still decline the bucket (#3456): this list serves only <see cref="OpenFireScope"/>.
     /// </summary>
     public static readonly System.Collections.Generic.IReadOnlySet<string> FleetSingleKeyMetrics =
         new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal)
