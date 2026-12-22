@@ -5461,6 +5461,12 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <TextBlock Grid.Row="0" x:Name="PgVacuumNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -5692,10 +5698,10 @@
                     </DataGrid.Columns>
                 </DataGrid>
 
-                <TextBlock Grid.Row="16" Text="6. Autovacuum workers right now: which table each worker is on, how far it has got, and how long it has run" FontWeight="SemiBold" Margin="0,10,0,2"/>
-                <TextBlock Grid.Row="17" x:Name="PgAutovacuumWorkersNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                <TextBlock Grid.Row="19" Text="7. Autovacuum workers right now: which table each worker is on, how far it has got, and how long it has run" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="20" x:Name="PgAutovacuumWorkersNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <DataGrid Grid.Row="18" x:Name="PgAutovacuumWorkersGrid" Style="{StaticResource DarkGrid}"
+                <DataGrid Grid.Row="21" x:Name="PgAutovacuumWorkersGrid" Style="{StaticResource DarkGrid}"
                           MinHeight="90" MaxHeight="220"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True"
                           AutoGenerateColumns="False" IsReadOnly="True">
@@ -5711,10 +5717,37 @@
                     </DataGrid.Columns>
                 </DataGrid>
 
-                <TextBlock Grid.Row="19" Text="7. Recommendations: what to change so autovacuum keeps up (advice only, nothing here is run)" FontWeight="SemiBold" Margin="0,10,0,2"/>
-                <TextBlock Grid.Row="20" x:Name="PgVacuumAdviceNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                <TextBlock Grid.Row="22" Text="8. Operation progress: index builds, ANALYZE, CLUSTER, base backups and COPY" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="23" x:Name="PgProgressNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <DataGrid Grid.Row="21" x:Name="PgVacuumAdviceGrid" Style="{StaticResource DarkGrid}"
+                <DataGrid Grid.Row="24" x:Name="PgProgressGrid" Style="{StaticResource DarkGrid}"
+                          MinHeight="90" MaxHeight="260"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True"
+                          AutoGenerateColumns="False" IsReadOnly="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Operation" Binding="{Binding Operation}" Width="110"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Command" Binding="{Binding Command}" Width="200"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Relation" Binding="{Binding Relation}" Width="220"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Database" Binding="{Binding Database}" Width="140"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Phase" Binding="{Binding Phase}" Width="220"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="State" Binding="{Binding State}" Width="80"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Percent of Phase" Binding="{Binding Percent}" SortMemberPath="PercentSort" Width="130"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Done" Binding="{Binding Done}" SortMemberPath="DoneSort" Width="110"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Total" Binding="{Binding Total}" SortMemberPath="TotalSort" Width="110"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Unit" Binding="{Binding Unit}" Width="70"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Not Moved For" Binding="{Binding NotMovedFor}" SortMemberPath="NotMovedForSort" Width="120"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Waiting On PID" Binding="{Binding WaitingOnPid}" SortMemberPath="WaitingOnPidSort" Width="120"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="PID" Binding="{Binding Pid}" SortMemberPath="PidSort" Width="80"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="First Seen" Binding="{Binding FirstSeen}" SortMemberPath="FirstSeenUtc" Width="140"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Last Seen" Binding="{Binding LastSeen}" SortMemberPath="LastSeenUtc" Width="140"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Last Moved" Binding="{Binding LastMoved}" SortMemberPath="LastMovedUtc" Width="140"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <TextBlock Grid.Row="25" Text="9. Recommendations: what to change so autovacuum keeps up (advice only, nothing here is run)" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="26" x:Name="PgVacuumAdviceNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="27" x:Name="PgVacuumAdviceGrid" Style="{StaticResource DarkGrid}"
                           MinHeight="90" MaxHeight="260"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True"
                           AutoGenerateColumns="False" IsReadOnly="True">

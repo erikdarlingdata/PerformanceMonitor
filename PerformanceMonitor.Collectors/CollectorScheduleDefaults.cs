@@ -488,6 +488,9 @@ public static class CollectorScheduleDefaults
            table for hours shows as the same pid and relation in every sample, and a shorter run still shows when it overlaps a sample. A few rows per server per cycle. THIRTY DAYS
            of retention: the facts read a day and the read shows the last samples. */
         ["pg_autovacuum_workers"] = new(1, 30),
+        /* #12756 running index builds, ANALYZEs, CLUSTERs, base backups and COPYs. ONE MINUTE so a stall shows within a few samples. A sample with nothing running
+           stores no row. SEVEN DAYS of retention: the read shows running and recent operations. */
+        ["pg_progress"] = new(1, 7),
     };
 
     /// <summary>

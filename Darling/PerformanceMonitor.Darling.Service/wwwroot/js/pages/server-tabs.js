@@ -56,7 +56,7 @@ import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
 import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
-import { PG_AUTOVACUUM_WORKER_COLUMNS } from "./server-tabs/pg-activity.js";
+import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs/pg-activity.js";
 import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
 import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_AUDIT_COLUMNS } from "./server-tabs/pg-config.js";
 import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
@@ -1902,6 +1902,16 @@ export const POSTGRES_TABS = [
         PG_AUTOVACUUM_WORKER_COLUMNS,
         ctx.label + ", the workers running in the newest one-minute sample and how far each has got. A second index pass means autovacuum_work_mem is too small for the table.",
         "No autovacuum worker is running in the newest sample. The collector runs every minute on a primary server, and the MCP read says whether the window held any run."
+      ),
+      /* #12756 */
+      tablePanel(
+        "Operation Progress",
+        "get_pg_progress",
+        { server, hours: ctx.hours },
+        "operations",
+        PG_PROGRESS_COLUMNS,
+        ctx.label + ", index builds, ANALYZE, CLUSTER, base backups and COPY, at most 50 with the running ones first. Percent is of the current phase only. Finished means only that the collector no longer sees the operation: it does not tell a finish from a failure or a cancel.",
+        "No index build, ANALYZE, CLUSTER, base backup or COPY was seen in this window."
       ),
     ],
   },

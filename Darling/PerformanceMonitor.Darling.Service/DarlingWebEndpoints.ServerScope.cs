@@ -108,6 +108,7 @@ public static partial class DarlingWebEndpoints
         "/api/read/get_pg_instance_events",
         "/api/read/get_pg_disk_usage",
         "/api/read/get_pg_autovacuum_workers",
+        "/api/read/get_pg_progress",
         "/api/read/get_pg_wraparound_tables",
         "/api/read/get_pg_wait_trend",
         "/api/read/get_pg_wait_load_trend",

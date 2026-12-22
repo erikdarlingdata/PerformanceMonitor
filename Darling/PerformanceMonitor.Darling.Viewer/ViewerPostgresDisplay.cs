@@ -2839,6 +2839,91 @@ internal static class PgDisplay
             .ThenBy(r => r.Table, StringComparer.Ordinal)
             .ToList();
 
+    /// <summary>One operation of the Operation Progress grid (#12756). A figure the operation's phase does not have shows the dash.</summary>
+    internal sealed class ProgressRow
+    {
+        public string Operation { get; init; } = "";
+        public string Command { get; init; } = "";
+        public string Relation { get; init; } = "";
+        public string Database { get; init; } = "";
+        public string Phase { get; init; } = "";
+        /// <summary>Running, or Finished once the collector no longer sees it, however it ended.</summary>
+        public string State { get; init; } = "";
+        public string Percent { get; init; } = "";
+        public double? PercentSort { get; init; }
+        public string Done { get; init; } = "";
+        public long? DoneSort { get; init; }
+        public string Total { get; init; } = "";
+        public long? TotalSort { get; init; }
+        public string Unit { get; init; } = "";
+        public string NotMovedFor { get; init; } = "";
+        public double? NotMovedForSort { get; init; }
+        public string WaitingOnPid { get; init; } = "";
+        public int? WaitingOnPidSort { get; init; }
+        public string Pid { get; init; } = "";
+        public int? PidSort { get; init; }
+        public string FirstSeen { get; init; } = "";
+        public DateTime FirstSeenUtc { get; init; }
+        public string LastSeen { get; init; } = "";
+        public DateTime LastSeenUtc { get; init; }
+        public string LastMoved { get; init; } = "";
+        public DateTime LastMovedUtc { get; init; }
+    }
+
+    /// <summary>The rows of the Operation Progress grid, in the reader's order.</summary>
+    internal static List<ProgressRow> Progress(IEnumerable<DarlingPgProgressReader.PgProgressRow> rows) =>
+        rows.Select(r =>
+        {
+            var unmoved = r.Running ? (r.LastSeen - r.LastMoved).TotalSeconds : (double?)null;
+            string Amount(long? value) => value is not { } v ? NotApplicableText : r.Unit == "bytes" ? Bytes(v) : Count(v);
+            string Id(int? value) => value?.ToString(CultureInfo.InvariantCulture) ?? NotApplicableText;
+            return new ProgressRow
+            {
+                Operation = r.Operation ?? "",
+                Command = r.Command ?? "",
+                Relation = r.Relation ?? "",
+                Database = r.Datname ?? "",
+                Phase = r.Phase ?? "",
+                State = r.Running ? "Running" : "Finished",
+                Percent = r.Percent is { } percent ? string.Create(CultureInfo.CurrentCulture, $"{percent:N1}%") : NotApplicableText,
+                PercentSort = r.Percent,
+                Done = Amount(r.Done),
+                DoneSort = r.Done,
+                Total = Amount(r.Total),
+                TotalSort = r.Total,
+                Unit = r.Unit ?? "",
+                NotMovedFor = unmoved is { } seconds ? DurationText(seconds) : NotApplicableText,
+                NotMovedForSort = unmoved,
+                WaitingOnPid = Id(r.WaitingOnPid),
+                WaitingOnPidSort = r.WaitingOnPid,
+                Pid = Id(r.Pid),
+                PidSort = r.Pid,
+                FirstSeen = Timestamp(r.FirstSeen),
+                FirstSeenUtc = r.FirstSeen,
+                LastSeen = Timestamp(r.LastSeen),
+                LastSeenUtc = r.LastSeen,
+                LastMoved = Timestamp(r.LastMoved),
+                LastMovedUtc = r.LastMoved,
+            };
+        })
+        .ToList();
+
+    /// <summary>
+    /// The note over the Operation Progress grid. With no rows it tells a collector that ran and saw nothing from one with no successful run in the window.
+    /// </summary>
+    internal static string ProgressNote(int shown, int operations, int runs)
+    {
+        if (shown == 0)
+        {
+            return runs > 0
+                ? $"No index build, ANALYZE, CLUSTER, base backup or COPY was running in {CountText.Plural(runs, "sample")} in this window. One shorter than a minute can fall between two samples."
+                : "No successful pg_progress run in this window. The collector runs every minute, so a server it has not reached yet has none.";
+        }
+
+        return (operations > shown ? $"{shown} of {operations} operations shown, running ones first. " : $"{CountText.Plural(shown, "operation")}, running ones first. ")
+            + "Percent is of the current phase only. Finished means only that the collector no longer sees the operation: it does not tell a finish from a failure or a cancel.";
+    }
+
     /// <summary>One recommendation of the vacuum advice (#12362 part C), the same item <c>get_pg_autovacuum_health</c> serves under <c>recommendations</c>. <see cref="Sql"/> is blank for advice a managed engine takes through its parameter group.</summary>
     internal sealed class VacuumAdviceRow
     {

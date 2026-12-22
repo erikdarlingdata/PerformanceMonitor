@@ -1416,6 +1416,8 @@ END $$;";
         new Migration(PgBlockingEdgeWait.Version, "pg-blocking-edge-wait", PgBlockingEdgeWait.MigrationSql),
         /* V397 (#12755): collect.pg_replication_slot_stats gains nine nullable decoding columns with no default and no backfill, a catalog change only. An older build never names them, so a rollback reads nothing differently. */
         new Migration(PgSlotDecodingStats.Version, "pg-slot-decoding-stats", PgSlotDecodingStats.MigrationSql),
+        /* V398 (#12756): collect.pg_progress, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgProgressTable.Version, "pg-progress", PgProgressTable.MigrationSql),
         /* V399 (#12757): collect.pg_function_stats, a new empty table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it. */
         new Migration(PgFunctionStatsTable.Version, "pg-function-stats", PgFunctionStatsTable.MigrationSql),
     };

@@ -109,6 +109,7 @@ public static partial class CustomViewValidation
             ["get_pg_wraparound_tables"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("database_name", false), new("limit", false), new("as_of", false) },
             ["get_pg_disk_usage"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
             ["get_pg_autovacuum_workers"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
+            ["get_pg_progress"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_pg_sequence_capacity"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("min_percent_used", false), new("database_name", false), new("limit", false), new("as_of", false) },
             ["get_pg_column_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_pg_buffer_usage"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },

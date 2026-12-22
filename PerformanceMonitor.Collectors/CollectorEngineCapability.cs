@@ -67,6 +67,7 @@ public static class CollectorEngineCapability
             ["pg_index_gaps"] = "the PostgreSQL index and constraint catalogs (pg_index, pg_constraint)",
             ["pg_subscription_stats"] = "the pg_stat_subscription logical replication subscriber states",
             ["pg_autovacuum_workers"] = "the pg_stat_activity autovacuum workers and their pg_stat_progress_vacuum progress",
+            ["pg_progress"] = "the pg_stat_progress_* views of index builds, ANALYZE, CLUSTER, base backups and COPY",
             ["pg_disk_usage"] = "the WAL archiver and the local pg_wal, temp and log directories of a self-hosted or RDS PostgreSQL server (an Aurora cluster has no local WAL volume or archiver to read)",
             ["pg_host_stats"] = "the host CPU, memory, load and disk of a self-hosted PostgreSQL server, read through the system_stats extension (an Aurora cluster does not allow the extension)",
             ["server_config"] = "the sys.configurations instance settings",
