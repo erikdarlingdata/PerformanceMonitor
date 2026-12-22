@@ -43,10 +43,33 @@ internal static class SecretTextGuard
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         TimeSpan.FromMilliseconds(100));
 
-    /* A key=value pair in a connection string or log line: the value runs to the next ';' or the end of the line.
-       A quoted value runs to its closing quote. */
+    /* The key names of a key=value pair. A key can carry a prefix (access_token, x-api-key), see s_secretPair. */
+    private const string PairKey = @"(?:password|passwd|pwd|encrypted[ _]?password|token|api[ _-]?key|secret)";
+
+    /* Quoted values. A doubled quote is a quote inside the string, as in T-SQL and connection strings. A value with no
+       closing quote (a text cut short) runs to the end of the text. */
+    private const string DoubleQuoted = @"""(?:""""|[^""])*(?:""|\z)";
+    private const string SingleQuoted = @"'(?:''|[^'])*(?:'|\z)";
+
+    /* A JSON value. A backslash escapes the character after it, and a text cut short can end on one. */
+    private const string JsonQuoted = @"""(?:\\[\s\S]|[^""\\])*(?:""|\\?\z)";
+
+    /* A value of JSON held inside a string. Every quote and backslash of the inner JSON has one more backslash there, so a
+       quote inside the value is \\\" and a backslash is \\\\. Both are taken whole, and the first \" left closes the value. */
+    private const string EscapedJsonQuoted = @"\\""(?:\\\\(?:\\[\s\S]|[^""\\])|\\[^""\\]|[^""\\])*\\*(?:""|\z)";
+
+    /* A key=value pair in a connection string, log line or JSON text: an unquoted value runs to the next ';' or the end of
+       the line, and a quoted value (N'...' too) runs to its closing quote. The key may follow '_' or '-' but no letter or
+       digit, and the closing quote of a JSON key is part of the separator. After a JSON key, a backslash escapes a quote.
+       JSON held inside a string has a backslash before each of its quotes.
+       An unquoted value that runs into a later secret key takes that key's quoted value with it, or the value would stay. */
     private static readonly Regex s_secretPair = new(
-        @"(?<key>\b(?:password|passwd|pwd|encrypted[ _]?password|token|api[ _]?key|secret))(?<sep>\s*[=:]\s*)(?<value>""[^""]*""|'[^']*'|[^;\r\n""']*)",
+        @"(?<key>(?<![^\W_])" + PairKey + @")(?<sep>\\?""?\s*[=:]\s*)(?<value>"
+            + EscapedJsonQuoted + "|"
+            + @"(?<=""\s*:\s*)" + JsonQuoted
+            + "|" + DoubleQuoted
+            + "|N?" + SingleQuoted
+            + @"|[^;\r\n""']*(?:(?<=" + PairKey + @"""?\s*[=:]\s*N?)(?:" + DoubleQuoted + "|" + SingleQuoted + "))?)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         TimeSpan.FromMilliseconds(250));
 

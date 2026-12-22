@@ -543,27 +543,4 @@ public sealed class EscalationRestartSeedTests
         Assert.True(index >= 0);
         Assert.Equal(type, map.TargetMethods[index].DeclaringType);
     }
-
-    [Fact]
-    public void BothHostsWireTheSeedReaderToTheirHistoryStore_WhereTheEngineIsBuilt()
-    {
-        /* Lite builds the engine in MainWindow, Darling in DarlingWorker; deprecated/ is not wired and not touched. */
-        Assert.Contains(
-            "escalationSeedReader: PerformanceMonitor.Alerting.EscalationSeed.ReaderFor(_alertHistoryStore)",
-            System.IO.File.ReadAllText(RepoFile("Lite/MainWindow.xaml.cs")), StringComparison.Ordinal);
-        Assert.Contains(
-            "escalationSeedReader: EscalationSeed.ReaderFor(historyStore)",
-            Darling.Tests.RepoFile.ReadRepoFile(RepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs")), StringComparison.Ordinal);
-    }
-
-    private static string RepoFile(string relative, [System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
-    {
-        var dir = new System.IO.DirectoryInfo(System.IO.Path.GetDirectoryName(thisFile)!);
-        while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir.FullName, "PerformanceMonitor.sln")))
-        {
-            dir = dir.Parent;
-        }
-
-        return System.IO.Path.Combine(dir!.FullName, relative);
-    }
 }

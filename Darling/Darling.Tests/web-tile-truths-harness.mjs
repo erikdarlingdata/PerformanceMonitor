@@ -525,6 +525,39 @@ try {
     }
   })();
 
+  /* #12568: the tab bar's slot reserves the tab note's line before the fleet card arrives. The page is the shipped server.js, and the engine this browser remembers for a
+     server goes through the shipped viewer-local.js. The fleet read is held for the whole section, so no card arrives and each class is the slot's first paint. */
+  const noteSlot = await (async () => {
+    try {
+      const realLocal = await import(pathToFileURL(path.join(realScripts, "viewer-local.js")).href);
+      realLocal.rememberEngine("srv-note-pg", true);
+      realLocal.rememberServerId("srv-note-sql", 7);
+      fleetGate = new Promise(() => {});
+      const slotClass = (name, tabId) => {
+        const main = new FakeNode("main");
+        serverPage.renderServer(main, name, tabId, { poll: true });
+        return main.children[2].className;
+      };
+      const result = {
+        pgActivity: slotClass("srv-note-pg", "activity"),
+        pgIo: slotClass("srv-note-pg", "io"),
+        pgOverview: slotClass("srv-note-pg", "overview"),
+        pgQueries: slotClass("srv-note-pg", "queries"),
+        sqlActivity: slotClass("srv-note-sql", "activity"),
+        sqlQueries: slotClass("srv-note-sql", "queries"),
+        unknownActivity: slotClass("srv-note-unseen", "activity"),
+        unknownQueries: slotClass("srv-note-unseen", "queries"),
+      };
+      // Lets the reads these renders start park on the held fleet read before the finally clears the gate.
+      await wait(20);
+      return result;
+    } catch (e) {
+      return { error: String((e && e.stack) || e) };
+    } finally {
+      fleetGate = null;
+    }
+  })();
+
   let protectionRead = null;
   if (process.argv[3]) {
     const input = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
@@ -541,6 +574,7 @@ try {
     protectionRead,
     pending,
     headerHeight,
+    noteSlot,
     alertSetup, quietChips, workersPastCeiling, runnableWarning, engineChips, blockingTile, windowChips, sweepTiles, skippedCycles, recommendations, pools, semaphoreWords, windowCellClasses, windowHeaderClasses, windowHeaderClassesAfterSort, sortedState, fileIoHeaders, runnable, platform, unrateable,
     deadlockRates,
     protectionChip: chipText("Protection"),

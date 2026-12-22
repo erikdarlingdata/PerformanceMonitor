@@ -388,6 +388,39 @@ public sealed class QueryStoreReplicaRunnerTests : IDisposable
         Assert.Contains("' in the " + stage + " stage: Invalid object name.", LoggedText(f), StringComparison.Ordinal);
     }
 
+    /// <summary>A database that cannot be read is named on the run's record, and a run that could read none is not a success.</summary>
+    [Fact]
+    public async Task APartlyFailedRun_CarriesTheNote_AndARunThatReadNoDatabaseIsNotASuccess()
+    {
+        var f = await BuildAsync(replica: null);
+        f.Databases.Add("Orders");
+        f.PrimaryItemReadFails.Add("Orders");
+
+        await RunAsync(f);
+        var partly = await LastRunAsync(f);
+
+        f.PrimaryItemReadFails.Add(Sales);
+        await RunAsync(f);
+        var wholly = await LastRunAsync(f);
+
+        Assert.Equal("SUCCESS", partly.Status);
+        Assert.Contains("1 of 2 database(s) failed", partly.Message, StringComparison.Ordinal);
+        Assert.Equal("ERROR", wholly.Status);
+    }
+
+    private static async Task<(string Status, string Message)> LastRunAsync(Fixture f)
+    {
+        using var readLock = f.DuckDb.AcquireReadLock();
+        using var connection = f.DuckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT status, coalesce(error_message, '') FROM collection_log WHERE server_id = $1 AND collector_name = 'query_store' ORDER BY collection_time DESC LIMIT 1";
+        command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = f.ServerId });
+        using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync(), "the run left no collection_log row");
+        return (reader.GetString(0), reader.GetString(1));
+    }
+
     private sealed class CapturingLogger(List<(LogLevel Level, string Message)> sink) : ILogger<RemoteCollectorService>
     {
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;

@@ -245,7 +245,8 @@ internal sealed class DarlingFrontDoorWebProxy
     /// <summary>The store list with each store's health, and, where the store said so, its <c>admin_writes_off</c> and <c>managed_store</c>: the
     /// page takes both from the store in use, as it does from the store's own <c>/api/session</c> when it is not behind a front door, so a
     /// store running with Admin writes off draws no Admin write controls and names the right switch. Each entry also carries the store's
-    /// <c>service_build</c> (#9203) when it said one. A store that is down or did not say has no such key.</summary>
+    /// <c>service_build</c> (#9203) when it said one. A store that is down or did not say has no such key. <c>postgres_count</c> is how many of the
+    /// store's <c>server_count</c> servers it lists as PostgreSQL, which the Fleet page sizes a section's loading strip by (#12567).</summary>
     private async Task StoresAsync(HttpContext context)
     {
         var states = _directory.Stores;
@@ -259,6 +260,7 @@ internal sealed class DarlingFrontDoorWebProxy
                 ["name"] = state.Store.Name,
                 ["health"] = HealthWord(state.Health),
                 ["server_count"] = state.Servers.Count,
+                ["postgres_count"] = state.PostgresServers,
                 ["last_ok_utc"] = state.LastOkUtc is { } last
                     ? DateTime.SpecifyKind(last, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture)
                     : null,

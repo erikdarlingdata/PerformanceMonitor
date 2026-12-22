@@ -43,7 +43,7 @@ namespace Darling.Tests;
 /// <para><b>Scope: the predicate, not the text.</b> The two stores' SQL diverges legitimately and
 /// permanently — Darling reads <c>server_config</c> directly because its store has no <c>v_</c> views,
 /// where Lite must read <c>v_server_config</c> (its <c>v_</c> views union the live tables with archived
-/// Parquet, and <c>Lite.Tests.AnalysisDataSpanTests.AnalysisPipeline_NeverReadsAnArchivableTableRaw</c>
+/// Parquet, and <c>Lite.Tests.ArchivableTableBareReadSweepTests</c>
 /// positively REQUIRES that form under Lite's analysis tree). The config SOURCE is therefore declared per
 /// file and pinned per store, while the cross-check predicate itself is dialect-free and pinned
 /// identically.</para>

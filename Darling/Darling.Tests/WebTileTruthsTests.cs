@@ -141,6 +141,43 @@ public sealed class WebTileTruthsTests
         Assert.Equal(300, t.GetProperty("afterClose").GetInt32());
     }
 
+    private static JsonElement NoteSlot()
+    {
+        var x = Run().GetProperty("noteSlot");
+        Assert.False(x.TryGetProperty("error", out var error), "the tab-note-slot cases of the tile-truths harness failed: " + error);
+        return x;
+    }
+
+    [Fact]
+    public void TheServerPageTabSlot_ReservesTheNoteLine_ForAServerRememberedAsPostgres_BeforeTheCardArrives()
+    {
+        // #12568: the PostgreSQL Activity and I/O tabs carry a note and the SQL Server ones do not, so the rule over both registries reserves no line for them.
+        // A server this browser remembers as PostgreSQL reserves the line from the PostgreSQL registry alone, so the slot holds the bar and the note from the first frame.
+        var x = NoteSlot();
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("pgActivity").GetString());
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("pgIo").GetString());
+    }
+
+    [Fact]
+    public void TheServerPageTabSlot_ReservesNoLine_ForAPostgresTabWithNoNote_AndKeepsTheRuleForOtherServers()
+    {
+        // #12568: a PostgreSQL tab with no note reserves no line. A server remembered as SQL Server and one not remembered keep the rule that reserves a line only for a tab
+        // with a note in both registries.
+        var x = NoteSlot();
+        Assert.Equal("subtabs-slot", x.GetProperty("pgOverview").GetString());
+        Assert.Equal("subtabs-slot", x.GetProperty("sqlActivity").GetString());
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("sqlQueries").GetString());
+        Assert.Equal("subtabs-slot", x.GetProperty("unknownActivity").GetString());
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("unknownQueries").GetString());
+    }
+
+    [Fact]
+    public void TheServerPageTabSlot_ReservesNoLine_ForARememberedPostgresServerOnATabOnlyTheSqlServerRegistryHas()
+    {
+        // #12568: a tab id only the SQL Server registry has opens on the PostgreSQL Overview, which has no note, so the line the SQL Server tab carries is not reserved.
+        Assert.Equal("subtabs-slot", NoteSlot().GetProperty("pgQueries").GetString());
+    }
+
     [Fact]
     public void TheRememberedBandHeight_RoundTripsThroughTheBrowserStore_AndGarbageIsNeverStoredOrRead()
     {

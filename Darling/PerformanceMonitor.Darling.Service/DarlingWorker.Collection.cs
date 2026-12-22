@@ -737,7 +737,7 @@ public sealed partial class DarlingWorker
             DarlingSecrets.WarnUndeclaredSmtpReference(config.Smtp, _logger);
             _collectorState.SigningStatus.Publish(config.Webhooks, config.NotificationRoutes, DateTime.UtcNow); // #5998: presence and dates for the web page, no key text
             _scheduleOverrides = initialView.ScheduleOverrides;
-            _lastConfigVersion = initialView.ConfigVersion;
+            _configWatermark.Seed(initialView.ConfigVersion);
             /* Stage 2: honor config_service.paused from the very first sweep (a service that was paused
                before a restart comes back up paused). */
             _paused = initialView.Paused;
@@ -1429,54 +1429,45 @@ public sealed partial class DarlingWorker
                seam + the runner's capture provider), the monitored-server set (add/remove/replace
                ServerLoopState), the per-collector schedule overrides + NextDue, and the mute-rule cache. */
             var configVersion = await configProvider.ReadConfigVersionAsync(stoppingToken);
-            if (configVersion.HasValue && configVersion.Value != _lastConfigVersion)
+            /* ConfigVersionWatermark advances AFTER the reload applies, not on detecting the bump. Assigning it
+               first meant a reload whose store read failed had already recorded the version as applied:
+               the operator's change stayed live in the store, absent from this process, and unreported
+               until some LATER write bumped config_version again. Nothing retried it, because the
+               beacon's next tick compared equal.
+
+               That ordering is why a deadline on this thread is not merely a delay — it DISCARDS the
+               change — which is the asymmetry ServiceCommandDeadlines.SerialLoopSeconds is floored
+               against. Fixing the bound without fixing the ordering would have left the silent-loss
+               path intact and only made it rarer.
+
+               Failing to apply now leaves the watermark behind, so the very next tick re-detects the
+               same bump and retries. That is right for the transient case this guards (a store restart,
+               a failover, a blip) and is bounded work — one single-row beacon read plus one view read
+               per 15 s tick. StoreConfigProvider rate-limits its own failure log across the streak so a
+               PERSISTENTLY unreachable store does not turn the retry into a log flood.
+
+               Deliberately NOT a retry POLICY: #2936 owns that question for the adjacent migrate path,
+               where it is a real design decision (which failures are retryable, bounded or forever,
+               re-enter or resume) because that path has no loop of its own and its failure is terminal.
+               This path already re-runs every tick by construction and its failure is recoverable, so
+               the only defect here was the ordering. */
+            /* The watermark takes the version the reload ACTUALLY applied, not the beacon's own earlier read.
+               ReloadFromStoreAsync re-reads config_version inside LoadViewAsync, so a write landing between the
+               two makes the applied view NEWER than configVersion.Value, and recording the older number would
+               cost one redundant re-apply on the next tick. */
+            if (await _configWatermark.ReloadIfBumpedAsync(
+                configVersion, () => ReloadFromStoreAsync(configProvider, config, servers, muteRuleService, runner, stoppingToken)))
             {
-                /* The watermark advances AFTER the reload applies, not on detecting the bump. Assigning it
-                   first meant a reload whose store read failed had already recorded the version as applied:
-                   the operator's change stayed live in the store, absent from this process, and unreported
-                   until some LATER write bumped config_version again. Nothing retried it, because the
-                   beacon's next tick compared equal.
+                /* #2170: the reload swapped the knob into the live config; move the gate to match. Safe
+                   here by construction — top of the sweep, and narrowing never preempts a running body.
+                   Only after an applied reload: one that applied nothing changed no knob. */
+                var reloadedSweepWidth = StoreConfigProvider.ClampConcurrentSweeps(config.MaxConcurrentSweeps);
+                ReconcileSweepGate(serverSweepGate, reloadedSweepWidth, stoppingToken);
 
-                   That ordering is why a deadline on this thread is not merely a delay — it DISCARDS the
-                   change — which is the asymmetry ServiceCommandDeadlines.SerialLoopSeconds is floored
-                   against. Fixing the bound without fixing the ordering would have left the silent-loss
-                   path intact and only made it rarer.
-
-                   Failing to apply now leaves the watermark behind, so the very next tick re-detects the
-                   same bump and retries. That is right for the transient case this guards (a store restart,
-                   a failover, a blip) and is bounded work — one single-row beacon read plus one view read
-                   per 15 s tick. StoreConfigProvider rate-limits its own failure log across the streak so a
-                   PERSISTENTLY unreachable store does not turn the retry into a log flood.
-
-                   Deliberately NOT a retry POLICY: #2936 owns that question for the adjacent migrate path,
-                   where it is a real design decision (which failures are retryable, bounded or forever,
-                   re-enter or resume) because that path has no loop of its own and its failure is terminal.
-                   This path already re-runs every tick by construction and its failure is recoverable, so
-                   the only defect here was the ordering. */
-                /* Stamped from the version the reload ACTUALLY applied, not from the beacon's own earlier
-                   read. ReloadFromStoreAsync re-reads config_version inside LoadViewAsync, so a write
-                   landing in the window between the two makes the applied view NEWER than
-                   configVersion.Value — and recording the older number would leave the watermark behind a
-                   config that is already live, costing one redundant idempotent re-apply on the next tick.
-                   Self-healing rather than lossy, but it is the same class of imprecision as the defect
-                   above ("the version recorded as applied must be the version that was applied"), and the
-                   startup path at :1179 already does it this way. */
-                var appliedVersion = await ReloadFromStoreAsync(configProvider, config, servers, muteRuleService, runner, stoppingToken);
-                if (appliedVersion.HasValue)
-                {
-                    _lastConfigVersion = appliedVersion.Value;
-
-                    /* #2170: the reload swapped the knob into the live config; move the gate to match. Safe
-                       here by construction — top of the sweep, and narrowing never preempts a running body.
-                       Inside the success branch because a reload that applied nothing changed no knob. */
-                    var reloadedSweepWidth = StoreConfigProvider.ClampConcurrentSweeps(config.MaxConcurrentSweeps);
-                    ReconcileSweepGate(serverSweepGate, reloadedSweepWidth, stoppingToken);
-
-                    /* #4999: the daily-run cap is derived from the sweep width, so every reload recomputes it from the
-                       width just applied. A width that moves the cap changes the log once, and one that does not
-                       leaves both alone. */
-                    ApplyDailyRunCap(StorePoolMaxSize(postgres), reloadedSweepWidth);
-                }
+                /* #4999: the daily-run cap is derived from the sweep width, so every reload recomputes it from the
+                   width just applied. A width that moves the cap changes the log once, and one that does not
+                   leaves both alone. */
+                ApplyDailyRunCap(StorePoolMaxSize(postgres), reloadedSweepWidth);
             }
 
             /* Stage 2 pause gate (Lite's IsPaused): while paused, skip ALL collection/alert/analysis/purge

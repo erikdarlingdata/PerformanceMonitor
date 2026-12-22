@@ -1019,7 +1019,42 @@ public sealed partial class DarlingWorker : BackgroundService
     /* The live control-plane state (Stage 1): the last-seen config_version reload beacon and the
        current sparse per-collector schedule overrides. Both updated on startup and on each reload;
        read by the schedule-resolution path (TryConnectAsync / RunDueCollectorsAsync) and the reload. */
-    private long _lastConfigVersion = -1;
+    private readonly ConfigVersionWatermark _configWatermark = new();
+
+    /// <summary>
+    /// The config_version this process has APPLIED. Only a reload that applied something moves it: a reload that
+    /// could not read the store leaves it behind, so the next pass sees the same bump and tries again (#2918).
+    /// Advancing on detection instead would drop the operator's change until some later write bumped the version.
+    /// </summary>
+    internal sealed class ConfigVersionWatermark
+    {
+        public long Applied { get; private set; } = -1;
+
+        /// <summary>The startup view was applied.</summary>
+        public void Seed(long appliedVersion) => Applied = appliedVersion;
+
+        /// <summary>
+        /// Runs <paramref name="reload"/> when the beacon differs from the applied version. The reload returns the
+        /// version it applied, which can be newer than the beacon's read, or null when it applied nothing. True
+        /// when it applied.
+        /// </summary>
+        public async Task<bool> ReloadIfBumpedAsync(long? beaconVersion, Func<Task<long?>> reload)
+        {
+            if (!beaconVersion.HasValue || beaconVersion.Value == Applied)
+            {
+                return false;
+            }
+
+            var appliedVersion = await reload();
+            if (!appliedVersion.HasValue)
+            {
+                return false;
+            }
+
+            Applied = appliedVersion.Value;
+            return true;
+        }
+    }
 
     /* #2918: the compose statement_timeout last WRITTEN onto the viewer/mcp roles, not merely observed.
        Startup provisioning reads the store column itself and applies it, so the baseline is seeded from the

@@ -291,8 +291,7 @@ public class ArchiveService
     ];
 
     /* #12526: the share of the hot store reset point that the object usage sums tables may take, measured in the store's own blocks
-       as the reset point is. Past it the reset copies none of them or their catalog. The builder does not cap the sums it
-       rebuilds, so they can pass the share again (#12536). */
+       as the reset point is. Past it the reset copies none of them or their catalog. The builder stops at ObjectUsageDaySums.BuilderHeadroom of it (#12536). */
     internal const double ObjectUsageSumsResetShare = 0.2;
 
     /* The reset point the share is taken of; the process-wide limit unless a test sets another. */
@@ -1407,10 +1406,11 @@ COPY (
            "never written", the rows would stay in the table and be exported a second time, and the archive
            would hold them twice (#5393). */
         var pendingArchiveFiles = PendingArchiveFileNames();
+        var unfinishedResetFiles = UnfinishedResetFileNames();
 
         var allFiles = Directory.GetFiles(_archivePath, "*.parquet")
             .Select(f => Path.GetFileName(f))
-            .Where(f => !alreadyFolded.Contains(f) && !pendingArchiveFiles.Contains(f))
+            .Where(f => !alreadyFolded.Contains(f) && !pendingArchiveFiles.Contains(f) && !unfinishedResetFiles.Contains(f))
             .ToList();
 
         /* Group files by (month, table). Recognized formats:
@@ -2782,6 +2782,7 @@ COPY (
         }
 
         var removed = 0;
+        var left = 0;
         foreach (var line in File.ReadAllLines(ResetMarkerPath))
         {
             var path = Path.Combine(_archivePath, line.Trim());
@@ -2796,8 +2797,15 @@ COPY (
             }
             catch (Exception ex)
             {
+                left++;
                 _logger?.LogError(ex, "Could not remove {File}, left by an archive-and-reset that did not finish; it duplicates rows still in the database", line);
             }
+        }
+
+        /* #12596: the marker stays while a file it names is left, so a later pass removes it and compaction leaves it alone. */
+        if (left > 0)
+        {
+            return removed;
         }
 
         File.Delete(ResetMarkerPath);
@@ -2812,7 +2820,7 @@ COPY (
     /// </summary>
     private async Task RemoveUnfinishedResetExportsAndRefreshViewsAsync()
     {
-        if (!File.Exists(ResetMarkerPath))
+        if (!File.Exists(ResetMarkerPath) && !File.Exists(RestoreMarkerPath))
         {
             return;
         }
@@ -2825,7 +2833,32 @@ COPY (
                 /* Core, not CreateArchiveViewsAsync: this thread holds the write lock, and the lock does not nest. */
                 await _duckDb.CreateArchiveViewsCoreAsync();
             }
+
+            /* #12596: a reset whose database file delete failed and could not be undone then is undone here. A restore
+               pending after a real reset is not touched: the database has another identity. */
+            if (File.Exists(RestoreMarkerPath))
+            {
+                await _duckDb.TryUndoUnfinishedResetCoreAsync();
+            }
         }
+    }
+
+    /* #12596: the archive files of a reset that has not finished, by either marker. Compaction leaves them under their own
+       names: the recovery removes them by name, and rows merged into another file would stay there twice. */
+    private HashSet<string> UnfinishedResetFileNames()
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (File.Exists(ResetMarkerPath))
+        {
+            names.UnionWith(File.ReadAllLines(ResetMarkerPath).Select(line => line.Trim()));
+        }
+
+        if (PreservedTableRestore.TryReadMarker(_archivePath, out _, out _, out _, out var promotedNames))
+        {
+            names.UnionWith(promotedNames);
+        }
+
+        return names;
     }
 
     /// <summary>
@@ -2838,12 +2871,18 @@ COPY (
         {
             try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { /* best effort */ }
         }
+        var left = false;
         foreach (var path in promoted)
         {
             try { if (File.Exists(path)) File.Delete(path); }
-            catch (Exception ex) { _logger?.LogError(ex, "Could not remove {File} after a failed archive-and-reset; it duplicates rows still in the database", path); }
+            catch (Exception ex)
+            {
+                left = true;
+                _logger?.LogError(ex, "Could not remove {File} after a failed archive-and-reset; it duplicates rows still in the database", path);
+            }
         }
-        try { if (File.Exists(ResetMarkerPath)) File.Delete(ResetMarkerPath); } catch { /* best effort */ }
+        /* #12596: the export marker names the file that is left, so it stays until a later pass removes that file. */
+        try { if (!left && File.Exists(ResetMarkerPath)) File.Delete(ResetMarkerPath); } catch { /* best effort */ }
         /* The restore marker goes before the directory it names (C6), and its side file with it (C0). */
         try { if (File.Exists(RestoreMarkerPath)) File.Delete(RestoreMarkerPath); } catch { /* best effort */ }
         try { if (File.Exists(RestoreMarkerWritingPath)) File.Delete(RestoreMarkerWritingPath); } catch { /* best effort */ }
@@ -2857,20 +2896,15 @@ COPY (
 
     /// <summary>
     /// #12526: true when the sums tables and their catalog (<see cref="ObjectUsageDaySums.AllTables"/>) take no more than
-    /// <see cref="ObjectUsageSumsResetShare"/> of the reset point, counted as it is: the distinct blocks their segments and string overflow
-    /// sit in (a shared block counts whole) times the block size. Run after a CHECKPOINT, since a segment not yet in the file has no block.
-    /// A measure that cannot be taken answers false: the sums rebuild, a reset that never runs does not.
+    /// <see cref="ObjectUsageSumsResetShare"/> of the reset point, measured by <see cref="ObjectUsageDaySums.UsedBytes"/>. Run after a CHECKPOINT,
+    /// since a segment not yet in the file has no block. A measure that cannot be taken answers false: the sums rebuild, a reset that never runs does not.
     /// </summary>
-    private async Task<bool> ObjectUsageSumsWithinResetShareAsync(DuckDBConnection connection)
+    private bool ObjectUsageSumsWithinResetShare(DuckDBConnection connection)
     {
         long usedBytes;
         try
         {
-            var blocks = string.Join(" UNION ALL ", ObjectUsageDaySums.AllTables.Select(t =>
-                $"SELECT unnest(list_prepend(block_id, coalesce(additional_block_ids, [])))::BIGINT AS b FROM pragma_storage_info('{t}')"));
-            using var cmd = connection.CreateCommand();
-            cmd.CommandText = $"SELECT (count(DISTINCT b) * (SELECT block_size FROM pragma_database_size() WHERE database_name = current_database()))::BIGINT FROM ({blocks}) WHERE b >= 0";
-            usedBytes = Convert.ToInt64(await cmd.ExecuteScalarAsync(CancellationToken.None), CultureInfo.InvariantCulture);
+            usedBytes = ObjectUsageDaySums.UsedBytes(connection);
         }
         catch (Exception ex)
         {
@@ -2878,7 +2912,7 @@ COPY (
             return false;
         }
 
-        if (usedBytes <= HotStoreReset.Mb * ObjectUsageSumsResetShare * 1024 * 1024)
+        if (ObjectUsageDaySums.WithinResetShare(usedBytes, HotStoreReset.Mb))
         {
             return true;
         }
@@ -2985,6 +3019,17 @@ COPY (
         try
         {
             await RemoveUnfinishedResetExportsAndRefreshViewsAsync();
+
+            /* #12596: a file of an earlier attempt is still beside the database. This attempt's marker would replace the one
+               that names it, and the reset would leave its rows counted twice for good. */
+            if (File.Exists(ResetMarkerPath))
+            {
+                ResetRetryNotBeforeUtc = DateTime.UtcNow + ResetRetryBackoff;
+                _logger?.LogError("Database reset deferred: archive files of an earlier attempt could not be removed ({Marker}). The next attempt is at {RetryAt:u}",
+                    ResetMarkerPath, ResetRetryNotBeforeUtc);
+                return false;
+            }
+
             await RecoverInterruptedArchiveWorkAsync(unbounded: true);
 
             /* The reset exports every table and checkpoints; the same once-per-pass volume check (#5377). */
@@ -3127,7 +3172,7 @@ COPY (
                         }
 
                         /* #12526: measured before any copy is written. */
-                        var keepSums = await ObjectUsageSumsWithinResetShareAsync(copyConnection);
+                        var keepSums = ObjectUsageSumsWithinResetShare(copyConnection);
                         foreach (var table in PreservedConfigTables)
                         {
                             if (!keepSums && ObjectUsageDaySums.AllTables.Contains(table)) continue;
@@ -3176,7 +3221,16 @@ COPY (
                     resetStarted = true;
                     BeforeDatabaseFileResetForTests?.Invoke();
                     _logger?.LogInformation("Deleting and reinitializing database");
-                    await _duckDb.ResetDatabaseCoreAsync();
+                    try
+                    {
+                        await _duckDb.ResetDatabaseCoreAsync();
+                    }
+                    catch (StoreFileNotDeletedException)
+                    {
+                        /* #12596: the database was not replaced, so the attempt is undone before this lock is released. */
+                        await _duckDb.UndoResetAfterFailedDeleteCoreAsync();
+                        throw;
+                    }
                     storeWasReset = true;
 
                     /* Every live table just lost its rows, so cached archive answers are invalid until re-read. */
@@ -3311,6 +3365,13 @@ COPY (
             _logger?.LogError(ex, "Archive-all-and-reset failed before the database was reset; its archive files were removed and the next attempt is at {RetryAt:u}",
                 ResetRetryNotBeforeUtc);
             RecordReset(StoreHousekeepingHistory.OutcomeFailed, null, null, usedMbAtStart, $"The reset failed before the store was touched. {ex.Message}");
+        }
+        catch (StoreFileNotDeletedException ex)
+        {
+            ResetRetryNotBeforeUtc = DateTime.UtcNow + ResetRetryBackoff;
+            _logger?.LogError(ex, "Archive-all-and-reset could not delete the database file, so no data left the database. The next attempt is at {RetryAt:u}",
+                ResetRetryNotBeforeUtc);
+            RecordReset(StoreHousekeepingHistory.OutcomeFailed, null, null, usedMbAtStart, $"The database file could not be deleted, so the store was not reset. {ex.Message}");
         }
         catch (Exception ex)
         {
