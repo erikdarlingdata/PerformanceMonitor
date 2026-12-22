@@ -749,7 +749,9 @@ public partial class LiteAlertForwardingTests : IDisposable
         Assert.Single(h.Deliverer.Outcomes);
 
         /* A third report climbs past the watermark → fires again (:143 gate), watermark moves. */
-        h.Adapter.Blocking.Add(BlockingRow(53));
+        var third = BlockingRow(53);
+        third.EventTime = third.EventTime!.Value.AddMinutes(1); /* a later wait start, which no page has covered (#12630) */
+        h.Adapter.Blocking.Add(third);
         h.Now = h.Now.AddMinutes(10);
         await engine.EvaluateServerAsync(Harness.Snapshot());
         Assert.Equal(2, h.Deliverer.Outcomes.Count);

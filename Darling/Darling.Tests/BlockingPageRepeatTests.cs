@@ -56,8 +56,14 @@ public sealed class BlockingPageRepeatTests
             await SweepAsync(h, engine);
         }
 
-        await SweepAsync(h, h.Build());
+        var restarted = h.Build();
+        await SweepAsync(h, restarted);
         Assert.Single(h.Deliverer.Outcomes);
+
+        /* The page went out before the restart, so the restarted engine still sends its Cleared. */
+        h.Adapter.Blocking.Clear();
+        await SweepAsync(h, restarted);
+        Assert.Single(h.Resolutions);
     }
 
     [Fact]

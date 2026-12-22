@@ -69,8 +69,9 @@ public static class BlockingPageRule
             bool fire = ((countNew && count > watermark) || longDue) && cooldownElapsed && !suppressed;
             return new Decision(
                 fire,
-                /* Covered waits open nothing, so no Cleared follows a page that never went out. */
-                Active: wasActive || countNew || longDue,
+                /* Covered waits open nothing, so no Cleared follows a page that never went out. A watermark above 0 is a
+                   page not yet cleared: a restart forgets wasActive and keeps the watermark. */
+                Active: wasActive || watermark > 0 || countNew || longDue,
                 Watermark: fire ? count : Math.Min(watermark, count),
                 LongWaitMark: fire ? Math.Max(keptMark, newestLongWaitStamp) : keptMark,
                 CountWaitMark: fire ? Math.Max(keptCountMark, newestCountWaitStamp) : keptCountMark);
