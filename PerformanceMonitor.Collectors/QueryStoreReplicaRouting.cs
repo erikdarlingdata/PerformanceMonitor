@@ -66,8 +66,7 @@ public sealed record QueryStorePrimaryDatabaseState(string Name, int? FlushInter
 /// <summary>What the replica says about one database in its replica-mode enumeration.</summary>
 /// <param name="Name">Database name.</param>
 /// <param name="ActualState">
-/// <c>sys.database_query_store_options.actual_state</c>. A readable, NON-capturing secondary reads 1, or 0 (OFF) on
-/// SQL Server 2025 CU9 (measured, though its Query Store tables are readable); a capturing secondary reads 4.
+/// <c>actual_state</c>: a readable NON-capturing secondary reads 1, or 0 (OFF) on SQL Server 2025 CU9. Capturing reads 4.
 /// </param>
 /// <param name="ReadonlyReason"><c>readonly_reason</c>; bit 8 is "this is a readable secondary".</param>
 /// <param name="FlushIntervalSeconds"><c>flush_interval_seconds</c>; null when unreadable.</param>
@@ -84,15 +83,16 @@ public sealed record QueryStoreReplicaDatabaseState(
 /// <param name="IsPrimaryReplica"><c>is_primary_replica</c>: this side is the primary for the database.</param>
 public sealed record QueryStoreAgRedoState(string Name, Guid GroupDatabaseId, DateTime? LastCommitTime, bool IsPrimaryReplica);
 
-/// <summary>Everything the routing decision for ONE database needs. Built by the host from the reads on both connections.</summary>
+/// <summary>Everything the routing decision for ONE database needs, built by the host from reads on both connections.</summary>
 /// <param name="Database">Database name.</param>
 /// <param name="ReplicaConfigured">The server's <c>query_store_replica</c> setting is not empty.</param>
-/// <param name="IsAzureSqlDb">Azure SQL Database never routes to a replica in this version.</param>
+/// <param name="IsAzureSqlDb">Azure SQL Database never routes to a replica.</param>
 /// <param name="ReplicaUnavailable">The replica connection or its enumeration failed this run.</param>
 /// <param name="PrimaryMajorVersion">Major version of the primary; 0 when unknown.</param>
 /// <param name="ReplicaMajorVersion">Major version of the replica; 0 when unknown.</param>
-/// <param name="Primary">The primary's enumeration facts for the database (its flush interval); null when not read.</param>
-/// <param name="HasCapturingSecondary">A capturing secondary feeds this database (#6279): <see cref="QueryStoreCapturingSecondaryTracker.HasCapturingSecondary"/>.</param>
+/// <param name="Primary">The primary's enumeration facts (flush interval); null when not read.</param>
+/// <param name="HasCapturingSecondary">A capturing secondary feeds this database (#6279):
+/// <see cref="QueryStoreCapturingSecondaryTracker.HasCapturingSecondary"/>.</param>
 /// <param name="Replica">The replica's enumeration facts; null when the replica does not list the database.</param>
 /// <param name="PrimaryRedo">The primary's local AG row; null for a database outside an availability group.</param>
 /// <param name="ReplicaRedo">The replica's local AG row; null when it has none.</param>
@@ -161,18 +161,13 @@ public sealed record QueryStoreRouteDecision
 public sealed record QueryStoreCutoff(DateTime? Cutoff, DateTime? HoleFrom, DateTime? HoleTo, bool ClampFired);
 
 /// <summary>
-/// Which server a database's Query Store read goes to, and from where it starts (#6254, #6279). Pure: no
-/// connections, no clock, no store.
-///
-/// <para><b>Look-back.</b> A readable replica shows rows late: a row first visible at time v has
-/// <c>last_execution_time</c> t &gt;= v - F - R (F flush interval, R redo lag), while every stored row came from an
-/// earlier read, so the stored watermark W is below v. A cutoff of W - (F + 5 min) never skips a row while R stays
-/// under 5 minutes. A capturing secondary (#6279) delivers rows to the primary 3 to 18.5 minutes late at F = 900, so
-/// its margin is F + 10 min, a measured bound and not a proof.</para>
-///
-/// <para><b>Which reads use it.</b> Every replica read, every primary read of an availability group database on a
-/// server whose <c>query_store_replica</c> is set (every fallback reason included), and every primary read of a
-/// database with a capturing secondary. All go through <see cref="QueryStoreShipGuard"/>.</para>
+/// Which server a database's Query Store read goes to, and from where it starts (#6254, #6279). Pure.
+/// <para>A readable replica shows rows late: a row first visible at v has <c>last_execution_time</c> t &gt;= v - F - R (flush
+/// interval, redo lag), and the stored watermark W is below v. A cutoff of W - (F + 5 min) skips no row while R is under
+/// 5 minutes. A capturing secondary (#6279) delivers late to the primary, so its margin is F + 10 min, a measured bound and
+/// not a proof.</para>
+/// <para>Used by every replica read, primary reads of an AG database where <c>query_store_replica</c> is set (fallbacks too)
+/// and of one with a capturing secondary, all through <see cref="QueryStoreShipGuard"/>.</para>
 /// </summary>
 public static class QueryStoreReplicaRouting
 {
@@ -351,18 +346,16 @@ public static class QueryStoreReplicaRouting
     }
 
     /// <summary>
-    /// The cutoff for one read. <paramref name="rawWatermark"/> is the stored per-database watermark before any clamp.
-    /// The catch-up clamp (<see cref="WatermarkPolicy.MaxCatchup"/>) is decided on the raw watermark. An unclamped
-    /// look-back read starts at W - L. A clamped one starts at the clamp floor with the hole starting at W - L, so the
-    /// rows the look-back would re-read are inside the hole rather than lost.
+    /// The cutoff for one read. The catch-up clamp (<see cref="WatermarkPolicy.MaxCatchup"/>) is decided on the raw watermark W.
+    /// An unclamped look-back read starts at W - L. A clamped one starts at the clamp floor with the hole starting at W - L, so
+    /// the look-back rows are inside the hole rather than lost.
     /// </summary>
-    /// <param name="rawWatermark">The stored <c>MAX(last_execution_time)</c> for the database, or null.</param>
+    /// <param name="rawWatermark">The stored <c>MAX(last_execution_time)</c> before any clamp, or null.</param>
     /// <param name="now">The collection time.</param>
-    /// <param name="lookBack">The decision's <see cref="QueryStoreRouteDecision.LookBack"/>; zero keeps today's cutoff.</param>
+    /// <param name="lookBack">The decision's <see cref="QueryStoreRouteDecision.LookBack"/>; zero means no look-back.</param>
     /// <param name="previousReadWasCut">
-    /// The previous read was cut by the row cap or byte budget (<see cref="QueryStoreShipGuard.WasCut"/>): this read
-    /// starts at W with no look-back, so the same full window cannot repeat. The hole (W - L, W) was recorded at the cut
-    /// (<see cref="CutHole"/>).
+    /// The previous read was cut by the row cap or byte budget (<see cref="QueryStoreShipGuard.WasCut"/>): start at W with no
+    /// look-back, so the same full window cannot repeat. The hole (W - L, W) was recorded at the cut (<see cref="CutHole"/>).
     /// </param>
     public static QueryStoreCutoff ComputeCutoff(DateTime? rawWatermark, DateTime now, TimeSpan lookBack, bool previousReadWasCut = false)
     {

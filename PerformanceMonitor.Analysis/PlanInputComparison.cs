@@ -35,18 +35,12 @@ public enum PlanInputOutcome
 }
 
 /// <summary>
-/// #5630/#5631: the PLAN_REGRESSION detector compares a query's newest plan with its cheapest one. The cost can follow
-/// the output (a newer plan that returns far more rows), the statement can recompile on every call
-/// (<c>OPTION (RECOMPILE)</c>), or the cheap plan can have served only other parameter values, and none of those is a
-/// plan that got worse. This class judges a candidate in that order: <see cref="JudgeBeforePlans"/> needs no plan,
-/// <see cref="JudgePlans"/> reads the two stored plans. Only the outcome leaves the judging: a compiled value is a
-/// customer value, so the detector never logs, stores or returns one.
-///
-/// <para>The one exception is <see cref="CompiledValues"/> (#6002): the investigation evidence capture reads a
-/// regression target's good and bad plans through it and freezes their compiled values in the
-/// <c>regression_targets</c> evidence row. Each value sits under the <c>compiled_value</c> key, which
-/// <c>mcp.dataDetail</c> classes as a parameter value, so served evidence masks it like statement text (replaced under
-/// <c>maskLiterals</c>, withheld under <c>metadataOnly</c>).</para>
+/// #5630/#5631: judges a PLAN_REGRESSION candidate, since output growth, <c>OPTION (RECOMPILE)</c> or other parameter values
+/// can explain cost without a worse plan. <see cref="JudgeBeforePlans"/> needs no plan, <see cref="JudgePlans"/> reads two.
+/// Only the outcome leaves the judging: a compiled value is a customer value, so the detector never logs, stores or returns one.
+/// <para>The one exception is <see cref="CompiledValues"/> (#6002): evidence capture stores them under the
+/// <c>compiled_value</c> key, which <c>mcp.dataDetail</c> treats as a parameter value, so <c>maskLiterals</c> and
+/// <c>metadataOnly</c> mask or withhold it.</para>
 /// </summary>
 public static class PlanInputComparison
 {
@@ -123,14 +117,14 @@ public static class PlanInputComparison
 
 
     /// <summary>
-    /// The rule steps that need no plan, in order: a statement with <c>OPTION (... RECOMPILE ...)</c> is
-    /// <see cref="PlanInputOutcome.DropRecompile"/>. A newer plan that returns at least <see cref="OutputGrowthRatio"/>
-    /// times the rows per call of the cheaper one, while its cost per row grew by less than <see cref="PerRowFactor"/>,
-    /// is <see cref="PlanInputOutcome.DropOutputGrew"/>. Anything else, including missing rows, is
-    /// <see cref="PlanInputOutcome.NeedsPlans"/>. Rows per call are floored at <see cref="RowFloor"/>.
+    /// The rule steps that need no plan: <c>OPTION (... RECOMPILE ...)</c> is <see cref="PlanInputOutcome.DropRecompile"/>.
+    /// Output grown at least <see cref="OutputGrowthRatio"/> times with cost per row under <see cref="PerRowFactor"/> is
+    /// <see cref="PlanInputOutcome.DropOutputGrew"/>. Else, missing rows included, <see cref="PlanInputOutcome.NeedsPlans"/>.
+    /// Rows per call are floored at <see cref="RowFloor"/>.
     /// </summary>
     /// <param name="statementText">The statement text, or null / the withheld placeholder when it is unavailable.</param>
-    /// <param name="factor">The detector's regression factor, as both collectors read it from <c>regression_factor</c>: the newer plan's CPU per call divided by the cheaper plan's for a CPU-detected row, and half the duration ratio for a duration-dominant row. The per-row test below is therefore a cost-per-row ratio only for a CPU-detected row.</param>
+    /// <param name="factor">The detector's <c>regression_factor</c>: CPU per call ratio, or half the duration ratio for a
+    /// duration-dominant row, so the per-row test is a cost-per-row ratio only for a CPU-detected row.</param>
     /// <param name="rowsLatest">Rows per call of the newer plan, or null when unknown.</param>
     /// <param name="rowsBest">Rows per call of the cheaper plan, or null when unknown.</param>
     public static PlanInputOutcome JudgeBeforePlans(string? statementText, double factor, double? rowsLatest, double? rowsBest)
@@ -151,14 +145,11 @@ public static class PlanInputComparison
     }
 
     /// <summary>
-    /// The plan-based rule steps, for a candidate <see cref="JudgeBeforePlans"/> did not decide. Never returns
-    /// <see cref="PlanInputOutcome.NeedsPlans"/>. A missing, unreadable or withheld plan, differing parameter names, a
-    /// compiled value on one side only, or (when the values differ) a missing <c>OptimizerStatsUsage</c> is
-    /// <see cref="PlanInputOutcome.KeepUnverified"/>. The same compiled values on every parameter (or none on both
-    /// sides) is <see cref="PlanInputOutcome.KeepSameValues"/>. Different values with a different statistics set,
-    /// update time or cardinality estimator version is <see cref="PlanInputOutcome.KeepStatisticsChanged"/>, and over
-    /// the same statistics is <see cref="PlanInputOutcome.DropValuesOnly"/>. Only the outcome leaves this method (the
-    /// class remarks name the one stored copy, #6002).
+    /// The plan-based steps after <see cref="JudgeBeforePlans"/>, never <see cref="PlanInputOutcome.NeedsPlans"/>. A missing or
+    /// withheld plan, differing parameter names, a value on one side only, or differing values with no
+    /// <c>OptimizerStatsUsage</c> is <see cref="PlanInputOutcome.KeepUnverified"/>. Same values is
+    /// <see cref="PlanInputOutcome.KeepSameValues"/>. Different values are <see cref="PlanInputOutcome.KeepStatisticsChanged"/>
+    /// when statistics or CE version differ, else <see cref="PlanInputOutcome.DropValuesOnly"/>. Only the outcome leaves (#6002).
     /// </summary>
     public static PlanInputOutcome JudgePlans(string? latestPlanXml, string? bestPlanXml)
     {
@@ -210,14 +201,10 @@ public static class PlanInputComparison
         ReadInputs(planXml) is { } inputs ? inputs.InPlanOrder.ToArray() : null;
 
     /// <summary>
-    /// Whether the stored plan of one side is the plan the compare named (#10260), for both products' input checks. The
-    /// plan text's own <c>QueryPlanHash</c> attribute decides, in the <c>0x</c> upper-case text the collectors store
-    /// (<c>CONVERT(varchar(64), query_plan_hash, 1)</c>). <paramref name="mapHash"/> is the hash a store's plan map
-    /// holds, for a store whose map moves its <c>plan_hash</c> and its digest separately so a matching map hash does
-    /// not prove the text matches. It decides when the text carries none, and a product with no plan map passes null.
-    /// False only when a hash is known and none of the plan's hashes equals the compared one (case-insensitive). An
-    /// unnamed compared hash, an absent plan or a plan with no hash anywhere is not a mismatch, so
-    /// <see cref="JudgePlans"/> keeps its own verdict.
+    /// Whether a side's stored plan is the plan the compare named (#10260). The text's <c>QueryPlanHash</c> decides, in the
+    /// collectors' <c>0x</c> upper-case form. <paramref name="mapHash"/> is the plan map's hash (null with no map), used only
+    /// when the text has none, since a map moves hash and digest separately. False only when a known hash differs
+    /// (case-insensitive), so a missing hash leaves <see cref="JudgePlans"/> its verdict.
     /// </summary>
     public static bool IsComparedPlan(string? planXml, string? mapHash, string? comparedHash)
     {
