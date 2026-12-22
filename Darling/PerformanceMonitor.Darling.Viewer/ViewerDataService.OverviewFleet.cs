@@ -449,6 +449,14 @@ CROSS JOIN LATERAL
         return card => card.PgInstance = reads.TryGetValue(card.ServerId, out var read) ? read : null;
     }
 
+    /// <summary>The soonest capacity date (#12770) of every server in <paramref name="serverIds"/>, from one statement. A failed read leaves every card without one.</summary>
+    public async Task<Action<ServerSummaryItem>> ReadPgCapacityExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        var rows = await ExtrasGate.RunAsync(() => PgCapacityForecastStore.ReadFleetAsync(_dataSource, nowUtc, ViewerReadScope.Effective(cancellationToken)), cancellationToken);
+        var soonest = PgCapacityForecastStore.SoonestByServer(rows, nowUtc);
+        return card => card.PgCapacity = serverIds.Contains(card.ServerId) ? soonest.GetValueOrDefault(card.ServerId) : null;
+    }
+
     /// <summary>The agent-alert gaps of every server in <paramref name="serverIds"/>, from one capture read and one coverage read.</summary>
     public async Task<Action<ServerSummaryItem>> ReadAgentAlertGapsExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
     {

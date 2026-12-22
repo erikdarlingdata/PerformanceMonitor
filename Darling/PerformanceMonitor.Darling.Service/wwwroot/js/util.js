@@ -2431,6 +2431,13 @@ export function activeRangeStamp() {
   return range ? [range.server, range.hours, range.asOf || ""].join("|") : "";
 }
 
+/** The end of the page's custom range for `server`, or undefined with none. For a read that takes `as_of` and no `hours`: planCustomRange adds the
+ *  end only to a read that asks for the range's hours. */
+export function activeRangeEnd(server) {
+  const range = liveRange();
+  return range && range.server === server ? range.asOf || undefined : undefined;
+}
+
 /* Marks the retry readWithinKeptHistory sends for fewer hours, with the hours the read first asked for. */
 const NARROWED_FROM = Symbol("narrowedFrom");
 

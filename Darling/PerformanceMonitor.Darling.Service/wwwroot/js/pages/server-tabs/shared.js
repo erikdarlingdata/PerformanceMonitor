@@ -194,7 +194,8 @@ export function fanout(read, params, specs, intro = null) {
            opts.atTimeItem; Active Queries when it names none. */
         /* #7593: `dropWhenNote` names the series and columns the note says are not shown, so the legend and the grid agree with the sentence above them. */
         const drawn = typeof note === "string" && note.trim() && Array.isArray(spec.dropWhenNote) ? withoutKeys(spec, spec.dropWhenNote) : spec;
-        const rendered = VIZ[spec.viz](res.data, { ...drawn, read, windowHours: res.keptHours || (params && params.hours), atTime: spec.atTime === false || !params || !params.server ? null : { server: params.server, item: spec.atTimeItem || "queries" } });
+        /* #12770: `rowsFrom` builds the rows from a nested answer, under the spec's own rowsKey. */
+        const rendered = VIZ[spec.viz](spec.rowsFrom ? { [spec.rowsKey]: spec.rowsFrom(res.data) } : res.data, { ...drawn, read, windowHours: res.keptHours || (params && params.hours), atTime: spec.atTime === false || !params || !params.server ? null : { server: params.server, item: spec.atTimeItem || "queries" } });
 
         applyDataSubtitle(shells[i].panel, res.data, spec);
         markPartialSubtitle(shells[i].panel, res.data, spec);

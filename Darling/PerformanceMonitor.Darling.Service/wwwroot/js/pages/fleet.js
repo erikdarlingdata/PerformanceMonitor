@@ -1187,6 +1187,8 @@ export function metricBands(c, store) {
     /* #12095: a PostgreSQL target's uptime, since the postmaster started. #12094: a chip only when settings wait for a restart. */
     ...pgUptimeChip(c),
     ...pgPendingRestartChip(c),
+    /* #12770: a chip only when a PostgreSQL target has a stored capacity date. It is not a band. */
+    ...pgCapacityChip(c),
   ]);
 }
 
@@ -1199,6 +1201,26 @@ export function pgConnectionsValue(c) {
 export function pgConnectionsDetail(c) {
   if (c.pg_connections == null) return "no recent backend count";
   return c.pg_connection_percent != null ? fmtPct(c.pg_connection_percent) + " of max_connections" : "max_connections not collected";
+}
+
+const PG_CAPACITY_RESOURCES = { disk: "Disk", transaction_ids: "Transaction IDs", multixacts: "MultiXacts", sequences: "Sequence", connections: "Connections" };
+
+export function pgCapacityValue(c) {
+  const f = c.pg_capacity;
+  if (!f) return null;
+  const word = PG_CAPACITY_RESOURCES[f.resource] || f.resource;
+  return word + (f.days === 0 ? " today" : f.days === 1 ? " in 1 day" : " in " + fmtInt(f.days) + " days");
+}
+
+export function pgCapacityDetail(c) {
+  const f = c.pg_capacity;
+  if (!f) return null;
+  return f.name ? f.name + ", " + f.date : f.date;
+}
+
+function pgCapacityChip(c) {
+  if (c.is_postgres !== true || !c.pg_capacity) return [];
+  return [chip("Capacity", pgCapacityValue(c), "Unknown", pgCapacityDetail(c), true)];
 }
 
 /* #12095: whole days and hours, then hours and minutes under a day, then minutes. */

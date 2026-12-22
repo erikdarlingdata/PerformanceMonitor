@@ -294,6 +294,7 @@ public static partial class DarlingWebEndpoints
             ["get_pg_disk_usage"] = (c, pg, an) => DarlingMcpPgDiskUsageTools.GetPgDiskUsage(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_autovacuum_workers"] = (c, pg, an) => DarlingMcpPgAutovacuumWorkersTools.GetPgAutovacuumWorkers(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_progress"] = (c, pg, an) => DarlingMcpPgProgressTools.GetPgProgress(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), as_of: AsOf(c), cancellationToken: c.RequestAborted),
+            ["get_pg_capacity_forecast"] = (c, pg, an) => DarlingMcpPgCapacityForecastTools.GetPgCapacityForecast(pg, Server(c), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_sequence_capacity"] = (c, pg, an) => DarlingMcpPgSequenceCapacityTools.GetPgSequenceCapacity(pg, Server(c), Hours(c, 168), QueryDouble(c, "min_percent_used", 10), Str(c, "database_name"), Rows(c, "limit", 200), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_column_stats"] = (c, pg, an) => DarlingMcpPgIndexTools.GetPgColumnStats(pg, Server(c), Hours(c, 168), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_buffer_usage"] = (c, pg, an) => DarlingMcpPgServerStateTools.GetPgBufferUsage(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
