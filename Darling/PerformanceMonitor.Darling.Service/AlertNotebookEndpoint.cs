@@ -117,12 +117,13 @@ internal static partial class AlertNotebookEndpoint
             int? serverId = null;
             string? serverName = serverQuery;
             var unresolvedLink = false;
+            var externalNoServer = false;
             if (!fleetLevelStore && !string.IsNullOrWhiteSpace(serverQuery))
             {
                 var resolveStopwatch = Stopwatch.StartNew();
                 try
                 {
-                    var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, serverQuery, context.RequestAborted);
+                    var (resolved, error) = await DarlingServerResolver.ResolveLinkAsync(postgres, serverQuery, context.RequestAborted);
                     if (error is null)
                     {
                         serverId = resolved.ServerId;
@@ -134,6 +135,7 @@ internal static partial class AlertNotebookEndpoint
                         notes.Add((JsonNode)(DarlingWebFailureLog.IsStatementTimeoutSentence(error)
                             ? DarlingWebFailureLog.TimeoutMessage
                             : DarlingWebFailureLog.GenericMessage));
+                        unresolvedLink = true;
                     }
                     else if (isExternal)
                     {
@@ -141,6 +143,7 @@ internal static partial class AlertNotebookEndpoint
                            server the row sits in the no-server bucket: no per-server cell can answer for it and the resolver's "Could not
                            resolve server" is no news, so the page keeps the alert's own card, the way a store self-alert does (#2768). */
                         fleetLevelStore = true;
+                        externalNoServer = true;
                     }
                     else
                     {
@@ -152,6 +155,7 @@ internal static partial class AlertNotebookEndpoint
                 {
                     DarlingWebFailureLog.Report(logger, "/api/alert-notebook:resolve-server", resolveStopwatch.ElapsedMilliseconds, ex, context.RequestAborted);
                     notes.Add((JsonNode)"Server resolution failed. The service log names what failed.");
+                    unresolvedLink = true;
                 }
             }
 
@@ -171,6 +175,7 @@ internal static partial class AlertNotebookEndpoint
             DarlingAlertReader.AlertHistoryReadRow? matchedRow = null;
             var alertHistoryStopwatch = Stopwatch.StartNew();
             List<DarlingAlertReader.AlertHistoryReadRow> historyRows = new();
+            var historyServerId = externalNoServer ? 0 : serverId;
             try
             {
                 /* A disabled or removed server's rows still carry its name and id: an exact, unshared match scopes the reads. */
@@ -179,6 +184,12 @@ internal static partial class AlertNotebookEndpoint
                     serverId = await DarlingAlertReader.FindLinkedServerIdAsync(
                         postgres, serverQuery!, anchor - DarlingTriageEndpoint.AlertMatchLookback, windowEnd, context.RequestAborted);
                 }
+
+                /* An external alert with no server of its own reads the no-server bucket (id 0), never another server's rows. */
+                historyServerId = externalNoServer
+                    ? await DarlingAlertReader.FindLinkedServerIdAsync(
+                        postgres, serverQuery!, anchor - DarlingTriageEndpoint.AlertMatchLookback, windowEnd, context.RequestAborted) ?? 0
+                    : serverId;
 
                 /* #7918: dismissed rows are in the match window. Dismissal is the operator's acknowledgement, not a
                    fact about whether the alert fired, and the link names a firing: with the dismissed row left out,
@@ -189,7 +200,7 @@ internal static partial class AlertNotebookEndpoint
                 {
                     /* The metric filters in SQL, so the row cap counts this metric only. */
                     historyRows = await DarlingAlertReader.GetAlertHistoryPageAsync(
-                        postgres, anchor - DarlingTriageEndpoint.AlertMatchLookback, windowEnd, serverId, 200,
+                        postgres, anchor - DarlingTriageEndpoint.AlertMatchLookback, windowEnd, historyServerId, 200,
                         includeDismissed: true,
                         filter: new DarlingAlertReader.AlertHistoryFilter(string.IsNullOrWhiteSpace(metric) ? null : metric.Trim(), null),
                         cancellationToken: context.RequestAborted);
@@ -232,7 +243,7 @@ internal static partial class AlertNotebookEndpoint
             try
             {
                 statusHistoryRows = await ReadStatusRowsAsync(
-                    postgres, serverId, fleetLevelStore, metric, anchor, now, matchedRow, context.RequestAborted);
+                    postgres, historyServerId, fleetLevelStore, metric, anchor, now, matchedRow, context.RequestAborted);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -241,7 +252,7 @@ internal static partial class AlertNotebookEndpoint
             }
 
             var status = await ResolveStatusAsync(
-                postgres, serverId, fleetLevelStore, metric, anchor, now, statusHistoryRows, matchedRow, logger, context.RequestAborted);
+                postgres, historyServerId, fleetLevelStore, metric, anchor, now, statusHistoryRows, matchedRow, logger, context.RequestAborted);
 
             var lookbackHours = FamilyLookbackHours(metric);
             var trimmedMetric = string.IsNullOrWhiteSpace(metric) ? null : metric.Trim();
@@ -268,9 +279,15 @@ internal static partial class AlertNotebookEndpoint
             }
             else
             {
+                /* An unresolved link's panels read the registry name of the server its rows belong to, or nothing: the link's own
+                   text would match part of another server's name, and no server at all picks the only one there is. */
                 (cells, templateId, templateVersion) = await BuildCellsAsync(
-                    metric, serverName, asOf, windowEnd, serverId, anchor, postgres, analysis,
-                    logger, notes, matchedIncident, matchedRow, status, lookbackHours, context.RequestAborted);
+                    metric, unresolvedLink ? scopeServer ?? serverName : serverName, asOf, windowEnd, serverId, anchor, postgres,
+                    analysis, logger, notes, matchedIncident, matchedRow, status, lookbackHours, context.RequestAborted);
+                if (unresolvedLink && scopeServer is null)
+                {
+                    LeaveOutServerCells(cells, notes);
+                }
             }
 
             var body = new JsonObject
@@ -305,8 +322,8 @@ internal static partial class AlertNotebookEndpoint
     /// null when nothing resolves. The matched alert row's <c>server_id</c> names its server exactly, so that
     /// wins: the row's <c>server_name</c> is the display name the snapshot stored, not the registry key the
     /// compose runner filters on. With no matched row the link's own <c>server</c> is resolved the way every
-    /// other server-scoped web read resolves one (<see cref="DarlingServerResolver"/>: the registry name or the
-    /// display name, then a partial match). A name several servers answer to resolves to nothing here: the resolver
+    /// other server-scoped web read resolves one (<see cref="DarlingServerResolver"/>), except that only the whole
+    /// registry name or display name counts (#12681). A name several servers answer to resolves to nothing here: the resolver
     /// refuses it, and no scope beats the wrong scope, so the page leaves <c>scope_server</c> out instead of
     /// scoping the charts to whichever of them sorts first (what it did before the resolver refused such a name).
     /// A blank link server resolves to nothing here, never to the only registered server.</summary>
@@ -326,7 +343,35 @@ internal static partial class AlertNotebookEndpoint
         }
 
         var (resolved, error) = DarlingServerResolver.ResolveOrError(registry, linkServer);
-        return error is null ? resolved.ServerName : null;
+        if (error is not null)
+        {
+            return null;
+        }
+
+        var row = registry.FirstOrDefault(s => s.ServerId == resolved.ServerId);
+        return DarlingServerResolver.IsFullName(linkServer, resolved.ServerName, row?.DisplayName) ? resolved.ServerName : null;
+    }
+
+    internal const string ServerCellsLeftOutNote =
+        "No monitored server matched this link's server by its full name, so the panels that read a server are left out.";
+
+    /// <summary>Removes the read and chart cells, for a link with no monitored server behind it (#12681).</summary>
+    private static void LeaveOutServerCells(JsonArray cells, JsonArray notes)
+    {
+        var removed = false;
+        for (var i = cells.Count - 1; i >= 0; i--)
+        {
+            if ((string?)cells[i]?["type"] is "read" or "panel")
+            {
+                cells.RemoveAt(i);
+                removed = true;
+            }
+        }
+
+        if (removed)
+        {
+            notes.Add((JsonNode)ServerCellsLeftOutNote);
+        }
     }
 
     /// <summary>Reads the enabled registry once and hands it to <see cref="ScopeServerOf"/>. No matched row and
