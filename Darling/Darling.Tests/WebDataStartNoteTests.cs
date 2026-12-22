@@ -95,8 +95,8 @@ public sealed class WebDataStartNoteTests
     {
         Assert.Equal(
             [
-                "get_pg_autovacuum_health", "get_pg_blocking", "get_pg_replication_slots", "get_pg_replication_stats",
-                "get_pg_session_states", "get_pg_xmin_horizon",
+                "get_pg_autovacuum_health", "get_pg_blocking", "get_pg_cron_jobs", "get_pg_progress", "get_pg_replication_slots",
+                "get_pg_replication_stats", "get_pg_session_states", "get_pg_subscriptions", "get_pg_xmin_horizon",
             ],
             WebDataStartNote.CollectorRunsByRead.Keys.Order(StringComparer.Ordinal).ToArray());
 
@@ -181,7 +181,9 @@ public sealed class WebDataStartNoteTests
         await using var store = NeverConnects();
         const string withKeys = """{"server":"pg1","hours_back":24,"effective_start":"2026-01-01T00:00:00Z","window_truncated":true,"truncation_note":"UTC sentence","rows":[{"v":1}]}""";
 
-        Assert.Equal(["get_pg_cpu_utilization"], WebDataStartNote.StripOnlyReads.OrderBy(x => x));
+        Assert.Equal(
+            ["get_pg_cpu_utilization", "get_pg_extensions", "get_pg_index_candidates", "get_pg_index_gaps", "get_pg_wraparound_tables"],
+            WebDataStartNote.StripOnlyReads.Order(StringComparer.Ordinal));
         foreach (var read in WebDataStartNote.StripOnlyReads)
         {
             Assert.DoesNotContain(read, WebDataStartNote.TableByRead.Keys);

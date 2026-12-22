@@ -225,6 +225,23 @@ public sealed class WebDataStartNoteLiveTests
         Assert.Equal(coveredOwn.ToJsonString(), coveredAnswer.ToJsonString());
     }
 
+    /// <summary>The autovacuum tool's own note names answer fields and its table. The web route replaces it with the page's sentence.</summary>
+    [Fact]
+    public async Task TheAutovacuumWorkersRead_GetsThePagesSentenceInPlaceOfTheToolsNote_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string name = "web-data-start-autovacuum";
+        await store.SeedTableAsync("pg_autovacuum_workers", -496640, name, store.End.AddDays(-2), store.End.AddDays(-1), ct);
+
+        var payload = await DarlingMcpPgAutovacuumWorkersTools.GetPgAutovacuumWorkers(store.DataSource, name, 168, cancellationToken: ct);
+        var answered = await WebDataStartNote.AddAsync(store.DataSource, "get_pg_autovacuum_workers", name, 168, null, payload, null, ct);
+
+        var answer = Assert.IsType<JsonObject>(JsonNode.Parse(answered));
+        Assert.StartsWith("partial window: this panel's data starts at", answer["truncation_note"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.NotNull(answer["data_start_utc"]);
+    }
+
     /// <summary>What a PostgreSQL grid's answer looks like to the note: rows, with no status, error or floor of its
     /// own. The note reads the store, not the rows, so a stand-in keeps these two tests on the table each read lists.</summary>
     private const string StandInRows = "{\"server\":\"pg01\",\"rows\":[{\"n\":1}]}";
@@ -288,7 +305,7 @@ public sealed class WebDataStartNoteLiveTests
         }
     }
 
-    /// <summary>The six sparse reads (blocking, session states, replication stats, the xmin horizon holders, the autovacuum backlog and the replication slots) store a row only when something exists,
+    /// <summary>The sparse reads store a row only when something exists,
     /// so their first row says nothing about when collection began. Each is probed on its collector's own logged runs.</summary>
     private static readonly (string Read, string Table, string Collector)[] SparseReads =
     [
@@ -298,6 +315,9 @@ public sealed class WebDataStartNoteLiveTests
         ("get_pg_xmin_horizon", "pg_xmin_horizon", "pg_xmin_horizon"),
         ("get_pg_autovacuum_health", "pg_autovacuum_stats", "pg_autovacuum_stats"),
         ("get_pg_replication_slots", "pg_replication_slot_stats", "pg_replication_slots"),
+        ("get_pg_cron_jobs", "pg_cron_job_runs", "pg_cron_job_runs"),
+        ("get_pg_progress", "pg_progress", "pg_progress"),
+        ("get_pg_subscriptions", "pg_subscription_stats", "pg_subscription_stats"),
     ];
 
     /// <summary>A server registered 30 days ago whose collector ran all week and stored ONE row a day back (the first blocking chain,
