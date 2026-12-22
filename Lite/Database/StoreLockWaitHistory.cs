@@ -15,8 +15,8 @@ using System.Threading;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// #11654: what blocked a read on the store lock, so an MCP call's read lock wait (#9195) can name it (the hold watchdog, #5731, names
-/// only long holds).
+/// #11654: what blocked a read on the store lock, so an MCP call's read lock wait (#9195) can name it.
+/// The hold watchdog (#5731) names only long holds.
 /// <para>Every ended write hold and queued-writer park leaves an immutable span in a ring. A reader that waited past
 /// <see cref="AttributionFloor"/> gets its wait split among overlapping spans, plus any hold still open (a cancelled wait) from the holder
 /// registry. The read path takes no lock: one <see cref="Interlocked"/> increment and one <see cref="Volatile"/> store.</para>

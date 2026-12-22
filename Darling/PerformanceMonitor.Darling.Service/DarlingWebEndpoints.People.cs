@@ -51,8 +51,8 @@ public static partial class DarlingWebEndpoints
     /// and adds <c>people_returned</c> and <c>people</c> (with external ids) only for an administrator, signed-in admin
     /// or the shared web token (<see cref="DarlingWebSeat.IsSignedInAdmin"/>). <c>has_history</c> marks a login that
     /// can decide (#8777). <c>sign_in_key</c> comes from
-    /// the seat (<see cref="PersonDirectoryCommands.WebIdentityOf"/>), never the store, and is null for the shared token, a reads-only
-    /// session or an older cookie.
+    /// the seat (<see cref="PersonDirectoryCommands.WebIdentityOf"/>), never the store, and is null for
+    /// the shared token, a reads-only session or an older cookie.
     /// <c>PUT /api/people/{command}</c> (<see cref="PersonDirectoryCommands.RunForWebSeatAsync"/>) checks in the order of the
     /// server-actions PUT, before touching the store: 415 without <c>application/json</c>, 400 for a non-object body,
     /// 403 unless a signed-in session may edit, 400

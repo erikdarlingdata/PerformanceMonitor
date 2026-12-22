@@ -12,8 +12,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// Which seat this viewer connected with, shown in the status bar (#2479) so a refused write is no surprise. A local seat takes
-/// <c>postgres.connectAs</c> (default <c>admin</c>, read-write), a LAN seat <c>postgres.network.role</c> (default <c>viewer</c>,
-/// read-only).
+/// <c>postgres.connectAs</c> (default <c>admin</c>, read-write), a LAN seat
+/// <c>postgres.network.role</c> (default <c>viewer</c>, read-only).
 /// <para>Unreachable is its own state: <c>DetectReadOnlyAsync</c> fails safe to read-only on an odd response but raises
 /// <see cref="ViewerStoreUnreachableException"/> (#2117), and "read-only" for a down service would mislead.</para>
 /// </summary>
