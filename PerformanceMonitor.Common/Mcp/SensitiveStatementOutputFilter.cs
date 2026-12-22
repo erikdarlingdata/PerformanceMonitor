@@ -17,6 +17,10 @@ using ModelContextProtocol.Server;
 
 namespace PerformanceMonitor.Common;
 
+/// <summary>#12724: the clock a sweep's time budget reads. No product host registers one, so the budget runs on the real clock. A test host
+/// registers a still clock, so that a busy machine cannot make it withhold a clean answer.</summary>
+internal sealed record StatementSweepClock(Func<TimeSpan> Now);
+
 /// <summary>
 /// #4348: the statement filter's one choke point for MCP output. A call-tool filter that runs each tool's result through
 /// <see cref="SensitiveStatements"/> before it leaves the host, so every tool is covered without a per-tool change. Error results are
@@ -38,7 +42,7 @@ public static class SensitiveStatementOutputFilter
         {
             try
             {
-                return Sweep(await next(request, cancellationToken));
+                return Sweep(await next(request, cancellationToken), ClockFrom(request?.Services));
             }
             catch (McpException ex)
             {
@@ -64,7 +68,7 @@ public static class SensitiveStatementOutputFilter
         {
             try
             {
-                return SweepResource(await next(request, cancellationToken), request?.Params?.Uri);
+                return SweepResource(await next(request, cancellationToken), request?.Params?.Uri, ClockFrom(request?.Services));
             }
             catch (McpException ex)
             {
@@ -72,8 +76,13 @@ public static class SensitiveStatementOutputFilter
             }
         };
 
+    private static Func<TimeSpan>? ClockFrom(IServiceProvider? services) =>
+        (services?.GetService(typeof(StatementSweepClock)) as StatementSweepClock)?.Now;
+
     /// <summary>The sweep of one resource read: the same instance when nothing in it is named.</summary>
-    public static ReadResourceResult SweepResource(ReadResourceResult result, string? uri)
+    public static ReadResourceResult SweepResource(ReadResourceResult result, string? uri) => SweepResource(result, uri, clock: null);
+
+    private static ReadResourceResult SweepResource(ReadResourceResult result, string? uri, Func<TimeSpan>? clock)
     {
         if (result is null) return result!;
 
@@ -84,7 +93,7 @@ public static class SensitiveStatementOutputFilter
             asTool.Content.Add(new EmbeddedResourceBlock { Resource = content });
         }
 
-        CallToolResult swept = Sweep(asTool);
+        CallToolResult swept = Sweep(asTool, clock);
         if (ReferenceEquals(swept, asTool)) return result;
 
         if (swept.IsError == true)
@@ -135,7 +144,9 @@ public static class SensitiveStatementOutputFilter
     /// Returns <paramref name="result"/> itself when nothing in it is named, otherwise a copy with each named
     /// string replaced. Never throws and never returns the input after a failure.
     /// </summary>
-    public static CallToolResult Sweep(CallToolResult result)
+    public static CallToolResult Sweep(CallToolResult result) => Sweep(result, clock: null);
+
+    private static CallToolResult Sweep(CallToolResult result, Func<TimeSpan>? clock)
     {
         if (result is null) return result!;
 
@@ -146,7 +157,7 @@ public static class SensitiveStatementOutputFilter
                runs on a pool thread, so the blocking wait is fine. The result is sized only while a warm-up can still make
                the call wait: sizing copies the structured content, and it must not recur for the life of the process. */
             SensitiveStatements.WaitForWarmUp(() => SweptChars(result));
-            var budget = new SensitiveStatements.JudgeBudget(SensitiveStatements.ReadBudget);
+            var budget = new SensitiveStatements.JudgeBudget(SensitiveStatements.ReadBudget, clock: clock);
             bool changed = false;
 
             List<ContentBlock>? content = null;

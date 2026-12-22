@@ -122,6 +122,22 @@ public sealed class DarlingMcpGuideSkillTests
         Assert.Equal(clean, ((TextResourceContents)readable.Contents[0]).Text);
     }
 
+    /// <summary>#12724: the host's filter runs its time budget on the registered clock. With one that passes a minute at each reading, a clean
+    /// guide file comes back withheld, which is what a stalled test machine did to the real clock.</summary>
+    [Fact]
+    public async Task AGuideFileTheFilterHasNoTimeToJudge_IsWithheld()
+    {
+        var now = TimeSpan.Zero;
+        using var server = await DarlingMcpWritePolicyTests.BuildServer(
+            new McpConfig(), BearerToken,
+            configure: services => services.AddSingleton(new StatementSweepClock(() => now += TimeSpan.FromMinutes(1))));
+        await using var client = await ClientFor(server, BearerToken);
+
+        var main = await client.ReadResourceAsync(McpGuideSkill.FileUri(SkillName, "SKILL.md"));
+
+        Assert.Equal(SensitiveStatements.PlaceholderText, TextOf(main));
+    }
+
     private static string ToolText(CallToolResult result) => ((TextContentBlock)result.Content[0]).Text!;
 
     private static string TextOf(ReadResourceResult result) => ((TextResourceContents)result.Contents[0]).Text!;
