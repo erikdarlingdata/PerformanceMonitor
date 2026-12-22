@@ -36,6 +36,7 @@ public sealed class DeltaIdleBaselineTests
     public void APlanThatRunsEveryFewHours_GetsItsDelta_OverTheSpanSinceThePreviousPass(int hours)
     {
         var deltas = new CollectorDeltaCalculator();
+        Passes(deltas, 0, 0);
         Delta(deltas, "nightly", 10, T0, out _);
         Passes(deltas, 5, (hours * 60) - 5);
 
@@ -63,6 +64,7 @@ public sealed class DeltaIdleBaselineTests
     public void ACappedRead_ReportsAnIdleKeysOwnSpan_NotTheSpanSinceThePreviousPass()
     {
         var deltas = new CollectorDeltaCalculator();
+        Passes(deltas, 0, 0);
         Delta(deltas, "cut", 10, T0, out _);
         Passes(deltas, 1, 9, 1);
         deltas.NoteWindowedRead(Server, new[] { Group }, database: null, capped: true, T0.AddMinutes(10));
@@ -99,6 +101,7 @@ public sealed class DeltaIdleBaselineTests
     {
         /* Twelve minutes between reads leave two that no read covers. */
         var deltas = new CollectorDeltaCalculator();
+        Passes(deltas, 0, 0);
         Delta(deltas, "idle", 10, T0, out _);
         Passes(deltas, 5, 10);
         Passes(deltas, 22, 22);
@@ -113,6 +116,7 @@ public sealed class DeltaIdleBaselineTests
         var deltas = new CollectorDeltaCalculator();
         var groups = new[] { Group };
         deltas.NoteSeries(Server, groups, "query_stats_series", "k", T0.AddHours(-1), T0);
+        Passes(deltas, 0, 0);
         Delta(deltas, "k", 100, T0, out _);
         Passes(deltas, 5, 1435);
 
