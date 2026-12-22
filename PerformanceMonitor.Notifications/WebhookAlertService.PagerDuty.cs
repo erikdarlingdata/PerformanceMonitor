@@ -546,7 +546,8 @@ public partial class WebhookAlertService
     /// <c>{{dedup_key}}</c> is not part of the opt-in (#5469): its send derives the key with <c>autoResolve = false</c>.</para>
     /// <para>The AG pair's key is per group and replica, "AG Replica Disconnected:{ag}:{replica}", from
     /// <see cref="AlertContext.AgReplicaIdentity"/>. It names no server, because any monitored node can see either edge
-    /// (#12577). Without the replica, one reconnect would resolve the incident a still-disconnected sibling holds open. The identity is a single "AG:replica" member so it cannot be set half-way. A
+    /// (#12577). Without the replica, one reconnect would resolve the incident a still-disconnected sibling holds open. The identity is a single "AG:replica" member so it cannot be
+    /// set half-way. A
     /// pair that arrives without it keeps the server-level key rather than failing the render.</para>
     /// <para>The rename runs before the incident-fingerprint path, because a closing edge that carried incident
     /// fingerprints would hash them under its own state name and split the pair again. PagerDuty and the triage link share

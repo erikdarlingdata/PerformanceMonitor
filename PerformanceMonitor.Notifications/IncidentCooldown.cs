@@ -27,7 +27,7 @@ public sealed class IncidentCooldown
     /* ClearMetric's sticky half: the clear instant per metric-level key. Written ONLY by ClearMetric
        (the key shape is "{prefix}{server}:{metric}" for the fallback key, or "{prefix}{metric}:{scope}"
        for a #5469 replica-scoped one; a scoped key is never seeded, so the seed never reads it back. A
-       fingerprinted key shares the scoped shape and is never found here either: the pairs carry no
+       fingerprinted key is never found here either: the pairs carry no
        incidents, and the seed's lookup of one is a miss feeding the "no clear" answer). Read by
        EvaluateAsync to keep a pre-clear history row from re-seeding an entry the clear just removed:
        the PR review's point 2, which reproduced as "down, back, down" where the DOWN that follows a
@@ -62,7 +62,8 @@ public sealed class IncidentCooldown
     /// </summary>
     /// <param name="scope">
     /// #5469: an identity that keys the metric-level fallback ("{metric}:{scope}"), so two incidents of one metric hold separate
-    /// windows. The key names no server, so every server that sees one scoped incident shares its window (#12577). A scoped key is never seeded from the alert history, which carries no scope, so a
+    /// windows. The key names no server, so every server that sees one scoped incident shares its window (#12577).
+    /// A scoped key is never seeded from the alert history, which carries no scope, so a
     /// seed would hand one replica's send time to its siblings. After a restart a scoped key starts as a first notice, which can
     /// re-post once inside a window and never swallows a notice.
     /// </param>

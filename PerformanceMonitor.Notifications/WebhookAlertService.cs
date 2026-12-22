@@ -233,7 +233,8 @@ public partial class WebhookAlertService
 
             /* Each AG replica is its own incident, so its cooldown window is its own too (Teams, Slack and the
                generic webhook share it: one notice per replica per window, whichever server saw it, #12577).
-               Null (not applying, not the AG pair, or no identity) is the per-server key. The pair's other edge rides along so the
+               Null (not applying, not the AG pair, or no identity) is the per-server key.
+               The pair's other edge rides along so the
                history seed can tell which incident a stored send belongs to (#5469 restart case). */
             var cooldownScope = PairedReplicaScope(metricName, context, pagerDutyAutoResolve);
             string? pairedEdge = null;
