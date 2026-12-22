@@ -8,9 +8,9 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
@@ -802,8 +802,8 @@ internal static class DarlingTriageEndpoint
                channel still renders as the fleet-level alert it is. */
             var fleetLevelStore = IsFleetLevelStoreServer(serverQuery) || IsFleetLevelStoreMetric(metric);
 
-            /* Server resolution — a failure is a NOTE, not a 500: the page still renders the alert-history
-               match (fleet-wide) and whatever sections can answer without a resolvable server. */
+            /* Server resolution — a failure is a NOTE, not a 500: the page still renders, with the rows
+               of the server the link names in full (#12681) and the sections that need no server. */
             int? serverId = null;
             string? serverName = serverQuery;
             var unresolvedLink = false;
