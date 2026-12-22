@@ -43,31 +43,22 @@ internal static class ServerNameMatcher
 {
     /// <summary>
     /// The registry rows a name answers to, the one rule every read tool (through the service's server resolver),
-    /// <c>remove_server</c> and <c>mute_analysis_finding</c> match with, so a read and a write given the same name see the same
-    /// candidates. Each caller refuses a count other than one. Only the read tools pass <paramref name="storageNameIgnoresCase"/>:
-    /// they also take the storage name in another letter case.
+    /// <c>remove_server</c> and <c>mute_analysis_finding</c> match with. Each caller refuses a count other than one. Only the
+    /// read tools pass <paramref name="storageNameIgnoresCase"/>, to take the storage name in another case.
     ///
-    /// <para>One rule for reads and writes: several databases on one Azure SQL Database server are separate servers whose storage
-    /// names (<c>host:database</c>) all contain the host name, so taking the FIRST partial match let a bare host name answer for
-    /// whichever database sorted first, and a delete remove <c>-01</c> for a fragment both <c>-01</c> and <c>-02</c> contain.</para>
+    /// <para>Never take the FIRST partial match: Azure SQL databases on one server have storage names (<c>host:database</c>)
+    /// that all contain the host, so a read or a delete would hit the wrong one. A unique partial is accepted.</para>
     ///
-    /// <para>Partial matching stays because the tool description promises it and display names are what an operator knows a server
-    /// by. A unique partial is unambiguous. What cannot be honored is a choice, not a fragment.</para>
+    /// <para>Exact matches are all collected: <c>display_name</c> is not unique, so two can answer ambiguous.</para>
     ///
-    /// <para>Exact matches are collected, not first-taken: <c>display_name</c> is not unique, so two registrations can share one.
-    /// Two exact rows answer ambiguous with <c>matched_by: "exact"</c>, and the caller disambiguates on the unique storage name.</para>
+    /// <para>An exact storage name breaks that tie, and only that (#4734), because a sibling can share its display name. The
+    /// tier is narrow since this rule also picks what a delete removes: the storage name only, case-SENSITIVE, and
+    /// anything but exactly one registration falls through to the matching above.</para>
     ///
-    /// <para>An exact storage name breaks the tie, and only that (#4734). The plain registration's storage name is the machine name
-    /// and its display name defaults to the same text, so its read-only and per-database siblings tied with it and no name could
-    /// pick it. The tier is narrow because this rule also chooses what a delete removes: it is case-SENSITIVE, and a display-name
-    /// match, a partial, or a tier finding other than exactly one registration falls through to the matching above.</para>
-    ///
-    /// <para>A storage name that is also another server's display name (#6230) is the caller's choice,
-    /// <paramref name="nameClash"/>. <see cref="NameClash.Refuse"/> (the default, passed by every caller that changes state) answers
-    /// ambiguous with both registrations listed when the single storage-name match is also the display name of a registration of a
-    /// different host (a colon-suffixed sibling, or the same name in another case), so a write never silently picks one of two
-    /// servers. <see cref="NameClash.StoredNameWins"/> is for a read: the exact stored name keeps winning (#5633), so a saved Custom
-    /// View scope and a read tool that named the stored name keep working.</para>
+    /// <para>A storage name that is also the display name of a different host (a colon-suffixed sibling, or the same
+    /// name in another case, #6230) follows <paramref name="nameClash"/>.
+    /// <see cref="NameClash.Refuse"/> (default, every state-changing caller) answers ambiguous, so a write never picks one of
+    /// two servers. <see cref="NameClash.StoredNameWins"/> is for reads (#5633), so saved Custom View scopes keep working.</para>
     /// </summary>
     internal static ServerNameMatch Match(
         IReadOnlyList<RegisteredServer> servers, string serverName, bool storageNameIgnoresCase = false,

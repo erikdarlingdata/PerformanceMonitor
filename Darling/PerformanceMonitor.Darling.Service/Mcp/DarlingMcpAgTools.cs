@@ -20,31 +20,20 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The Availability Group health MCP tool (#991) — the AG topology across the whole monitored fleet in one call.
-/// It reads through the SHARED <see cref="DarlingAgReader"/>, the SAME reader (and the SAME banding) that powers
-/// the web dashboard's <c>/api/ag</c> and Availability Groups page, so an MCP client and a browser see one
-/// consistently-banded topology. A STORED read (no live monitored-server hit).
+/// The fleet-wide Availability Group health tool (#991), a stored read through <see cref="DarlingAgReader"/>, the SAME
+/// reader and banding as <c>/api/ag</c> and the web page.
 ///
-/// <para>Each result group is ONE MONITORED SERVER'S VIEW of one AG. Because every replica of an AG reports the
-/// whole AG's replica set, an AG whose replicas are all monitored appears once per monitored replica — deliberately
-/// not merged, since the perspectives genuinely differ (several columns are populated only for the LOCAL replica).
-/// The group's <c>server_name</c> names whose view it is.</para>
+/// <para>Each group is ONE MONITORED SERVER'S VIEW of one AG, deliberately not merged: several columns are populated only
+/// for the LOCAL replica, and <c>server_name</c> says whose view it is.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpAgTools
 {
     /// <summary>
-    /// #4471/#4474: the fleet-wide page cap ARGUMENT default on groups (one card per reporting server's view of
-    /// one AG), the same shape as <c>get_analysis_findings</c>' <c>limit</c>. It no longer decides how many
-    /// groups come back on its own: <see cref="DarlingAgReader.Build"/> fills the page most-severe-first while
-    /// the SERIALIZED response stays under the shared <see cref="McpResponseBudget.DefaultBytes"/> (32 KB),
-    /// skipping any group that would cross it (always keeping at least one group, even an oversized one, and, #5042, at least one view of each availability group first). Only this MCP path applies the budget; /api/ag passes none.
-    /// A fixed count could not do that: #4471 sized 11 from a 2.7 KB/group fixture, and a real 42-group
-    /// production fleet (2 replicas plus 6-14 databases per group, ~6 KB/group) measured 63,333 characters at
-    /// that cap — about 2x over budget, because real groups ran more than double the fixture's assumed size.
-    /// This constant now only bounds <c>limit</c>'s own default and range (1-1000, see <see cref="McpHelpers.MaxTop"/>);
-    /// the byte budget still applies underneath it. See <c>DarlingMcpAgToolsTests</c> / <c>DarlingAgReaderTests</c>
-    /// for the measured before/after.
+    /// #4471/#4474: the default of the <c>limit</c> argument on groups. It only bounds that argument:
+    /// <see cref="DarlingAgReader.Build"/> fills most severe first under <see cref="McpResponseBudget.DefaultBytes"/>
+    /// (a fixed count cannot, since group sizes vary), skipping a group that would cross it but always keeping at least one,
+    /// and one view of each availability group first (#5042). Only MCP applies the budget, /api/ag passes none.
     /// </summary>
     public const int DefaultGroupLimit = 11;
 

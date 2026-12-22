@@ -36,19 +36,15 @@ internal enum AliasKind
 internal sealed record BundleLeak(string Section, string Field, string Class);
 
 /// <summary>
-/// Replaces every known name in a diagnostics bundle with an ordinal alias, and then proves none survived.
+/// Replaces every known name in a diagnostics bundle with an ordinal alias, then proves none survived.
 ///
-/// <para>Ordinals, never hashes: <c>server-1</c>, <c>db-3</c> are derived from nothing, so there is nothing to reverse.
-/// Aliases are stable for a given order of registration. The alias map leaves this class only through
+/// <para>Ordinals, never hashes, so there is nothing to reverse. The alias map leaves only through
 /// <see cref="AliasMapLines"/>, for the opt-in map file.</para>
 ///
-/// <para>The scan rewrites string values, never keys, with one compiled alternation, longest token first, with
-/// word-character boundaries so <c>sales</c> does not match inside <c>wholesales</c>. It runs in one pass, so an alias is
-/// never re-scanned. <see cref="Finish"/> scans the serialized bytes and the JSON-unescaped text for every known token of
-/// <see cref="VerifyMinimumLength"/> characters or more as a plain substring, replaces a glued hit, and reports anything
-/// that survives. A hit counts when the name is a whole sub-token of the identifier it sits in
-/// (<see cref="EdgeIsSubTokenBoundary"/>). A name buried in an ordinary run of letters (<c>data</c> in <c>database</c>) is
-/// neither a leftover nor rewritten (#6256).</para>
+/// <para>One pass rewrites string values, never keys, longest token first and on word boundaries, so an alias is never
+/// re-scanned. <see cref="Finish"/> scans the serialized bytes and the JSON-unescaped text for every token of
+/// <see cref="VerifyMinimumLength"/> characters or more as a substring, replaces a glued hit and reports any survivor.
+/// A hit counts only when the name is a whole sub-token (<see cref="EdgeIsSubTokenBoundary"/>, #6256).</para>
 /// </summary>
 internal sealed class BundleAliaser
 {
@@ -69,11 +65,9 @@ internal sealed class BundleAliaser
     };
 
     /// <summary>
-    /// The words the service log uses for its own listeners and for a reverse proxy, skipped only as the first label of a host
-    /// name. A configured host that starts with one (<c>mcp.corp.example</c>, <c>https://web.corp.example</c>) is aliased whole,
-    /// but its first label is not registered on its own, so the log's own words are not rewritten (#5288). They are not in
-    /// <see cref="KeptNames"/>: a server, database or domain literally called <c>web</c> is aliased, and privacy wins over
-    /// readability.
+    /// The service log's own words for its listeners and a reverse proxy, skipped only as a host name's first label: the host
+    /// is still aliased whole (#5288). Not in <see cref="KeptNames"/>: a server, database or domain called <c>web</c> is
+    /// aliased, because privacy wins over readability.
     /// </summary>
     internal static readonly string[] KeptFirstLabels = { "mcp", "web", "dashboard", "proxy" };
 
@@ -571,11 +565,10 @@ internal sealed class BundleAliaser
     }
 
     /// <summary>
-    /// #4348: one string of a section through the statement filter, before the alias pass, since the filter reads the text the
-    /// store held. A value that opens with <c>&lt;</c> goes to <see cref="SensitiveStatements.Xml(string?, int)"/>. One that
-    /// opens with <c>{</c> or <c>[</c> and parses goes to <see cref="SensitiveStatements.Json(string)"/>. Anything else of five
-    /// characters or more goes to <see cref="SensitiveStatements.Text"/>, so a log line that opens with a bracket is judged as
-    /// text. Each value has its own budget (<see cref="NewJudgeBudget"/>), so a long section never runs a later value out of time.
+    /// #4348: one section string through the statement filter, BEFORE the alias pass (the filter reads the stored text).
+    /// <c>&lt;</c> goes to <see cref="SensitiveStatements.Xml(string?, int)"/>, <c>{</c> or <c>[</c> that parses to
+    /// <see cref="SensitiveStatements.Json(string)"/>, anything else long enough to <see cref="SensitiveStatements.Text"/>.
+    /// Each value has its own budget (<see cref="NewJudgeBudget"/>), so one never runs a later one out of time.
     /// </summary>
     internal static string JudgeStatementText(string text)
     {
@@ -949,15 +942,12 @@ internal sealed class BundleAliaser
         s_aliasShape.Replace(text, m => minted.Contains(m.Value) ? new string('\u0001', m.Length) : m.Value);
 
     /// <summary>
-    /// True when the match of <paramref name="length"/> characters at <paramref name="at"/> in <paramref name="text"/> is a
-    /// whole sub-token of the identifier it sits in (#6256). A match that holds anything but letters (a digit, <c>-</c>,
-    /// <c>_</c>, <c>.</c>, a path separator) always is. A letters-only match is one when both edges are boundaries. An edge is a
-    /// boundary unless the name's edge character and its neighbour are both ASCII letters in one ordinary run. Letters still
-    /// split a run at a case change (<c>Sales|Report</c>) and after an escape sequence (<c>\n</c>, <c>\u003C</c>, <c>%3D</c>),
-    /// whose last character belongs to the escape. A name of <see cref="AlwaysReplacedLetterCount"/> letters or more is always
-    /// a sub-token. Whitespace and the ends of the text are boundaries. The match is case-insensitive. <c>wholesales</c>,
-    /// <c>database</c> and <c>administrator</c> do not hit for <c>sales</c>, <c>data</c> and <c>admin</c>. <c>prod01</c> and
-    /// <c>SalesReport</c> do.
+    /// True when the match is a whole sub-token of the identifier it sits in (#6256). One holding anything but letters, or
+    /// <see cref="AlwaysReplacedLetterCount"/> letters or more, always is. A letters-only one needs both edges to be
+    /// boundaries: an edge is one unless its character and the neighbour are ASCII letters of one run. A case change
+    /// and an escape sequence (<c>\n</c>, <c>\u003C</c>, <c>%3D</c>, whose last character belongs to the escape) split
+    /// a run.
+    /// So <c>sales</c> misses <c>wholesales</c> but hits <c>SalesReport</c>.
     /// </summary>
     internal static bool EdgeIsSubTokenBoundary(string text, int at, int length)
     {

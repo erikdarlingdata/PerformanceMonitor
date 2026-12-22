@@ -13,17 +13,15 @@ using System.Text;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Builds the per-alert triage-page URL every webhook channel links to (#2710, option 2).
+/// Builds the per-alert triage-page URL every webhook channel links to (#2710).
 /// <para>
-/// The URL is computed, never provisioned. The link carries (server, metric, firing instant, dedup key) and the Darling
-/// web host's <c>GET /api/triage</c> assembles the page on read, so nothing is written or garbage collected. The key is
-/// dedup-key plus timestamp, not an alert-history row id, because the history row is written after delivery
+/// Computed, never provisioned: <c>GET /api/triage</c> assembles the page on read. The key is dedup key plus timestamp,
+/// not an alert-history row id, because that row is written after delivery
 /// (<c>DarlingAlertDeliverer.SendAndRecordAsync</c>).
 /// </para>
 /// <para>
-/// The base URL comes from <see cref="IAlertSettings.TriageBaseUrl"/> (Darling: <c>web.publicBaseUrl</c> in darling.json,
-/// Lite always supplies empty). Empty or invalid gives null and every channel omits the link, so a link is never the reason
-/// an alert fails to deliver.
+/// The base is <see cref="IAlertSettings.TriageBaseUrl"/> (Darling: <c>web.publicBaseUrl</c>, Lite: empty). Empty or
+/// invalid omits the link, so a link never stops an alert delivering.
 /// </para>
 /// </summary>
 public static class TriageLink
@@ -43,15 +41,11 @@ public static class TriageLink
     internal const string FleetSweepRollupMetric = "Fleet Sweep Rollup";
 
     /// <summary>
-    /// PURE: the link for one alert firing, or null when there is nothing to link to. Callers treat null as "omit the
-    /// link", so a blank or garbage <c>web.publicBaseUrl</c> ships no dead href. <see cref="AlertFamily.Reports"/> metrics
-    /// other than the rollup return null: a scheduled document names no single incident to anchor on.
-    /// <para>#4223: the Fleet Sweep Rollup links to the sweep timeline, <c>#/sweeps</c>, which takes no query. Every other
-    /// metric keeps the triage-page URL below.</para>
-    /// <para>Only absolute http/https bases are accepted, and a trailing slash is trimmed. <paramref name="firedUtc"/>
-    /// stamps the firing instant (second precision, trailing Z) so the page anchors its windows at the incident, not at
-    /// click time. <paramref name="dedupKey"/> is the #1140 fingerprint (the key PagerDuty dedups on) and is optional,
-    /// because an incident-less alert (CPU, low disk) has only the metric and server identity.</para>
+    /// PURE: the link for one alert firing, or null when there is nothing to link to: a bad base URL, or a
+    /// <see cref="AlertFamily.Reports"/> metric other than the rollup.
+    /// <para>#4223: the Fleet Sweep Rollup links to <c>#/sweeps</c>, which takes no query.</para>
+    /// <para>Only absolute http/https bases. <paramref name="firedUtc"/> anchors the page's windows at the incident, not at
+    /// click time. <paramref name="dedupKey"/> (the #1140 fingerprint) is optional: an incident-less alert has none.</para>
     /// </summary>
     public static string? Build(string? baseUrl, string serverName, string metricName, DateTime firedUtc, string? dedupKey = null)
     {
@@ -91,11 +85,9 @@ public static class TriageLink
     }
 
     /// <summary>
-    /// PURE: the host component of <paramref name="baseUrl"/> when it has the absolute http/https shape
-    /// <see cref="Build"/> accepts, or null. No port, scheme or credentials.
-    /// <para>#4220: the web host passes this to its Host-header allowlist as one extra admitted value (see
-    /// <c>DarlingHostBinding.IsAllowedHost</c>). The configured host is not attacker-reachable, and without it the guard
-    /// would refuse every request naming the DNS name <c>darling.sample.json</c> suggests for <c>publicBaseUrl</c>.</para>
+    /// PURE: the host of <paramref name="baseUrl"/> when <see cref="Build"/> would accept its shape, else null.
+    /// <para>#4220: the web host admits it in its Host-header allowlist (<c>DarlingHostBinding.IsAllowedHost</c>). It is
+    /// operator config, not attacker input, and without it requests naming that DNS name are refused.</para>
     /// </summary>
     public static string? TryGetHost(string? baseUrl)
     {

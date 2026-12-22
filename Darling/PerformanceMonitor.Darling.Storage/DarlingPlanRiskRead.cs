@@ -21,13 +21,9 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #10535, #10977: the plan risk read of one SQL Server target, shared by <c>get_headroom_projection</c>'s plan_risk section and the Viewer's
-/// PerfCast tab. The server's 10 queries with the most CPU over the lookback's hours holding a CPU sample (ranked by
-/// <see cref="DarlingHeadroomReader.ReadPlanRiskCandidatesAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyList{DateTime}, int, int, CancellationToken)"/>),
-/// each one's plan from its newest <see cref="DarlingHeadroomReader.PlanRiskRecentRows"/> samples at or before as_of, parsed to its grant facts
-/// (<see cref="PlanRiskFacts.From"/>), its spilling query_stats rows in the spill reach, and the per-query grant cap
-/// (<see cref="DarlingResourceSemaphoreReader.GetLatestAsync"/>) go to the pure <see cref="PlanRiskEngine"/>. The caller owns the deadline,
-/// the engine kind and the shape of the answer.
+/// #10535, #10977: the plan risk read of one SQL Server target, shared by <c>get_headroom_projection</c>'s plan_risk section
+/// and the Viewer's PerfCast tab. The top CPU queries' plans, their spill rows and the per-query grant cap feed the pure
+/// <see cref="PlanRiskEngine"/>. The caller owns the deadline, the engine kind and the shape of the answer.
 /// </summary>
 internal static class DarlingPlanRiskRead
 {
@@ -120,23 +116,22 @@ internal static class DarlingPlanRiskRead
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
-    /// <summary>The engine's answer over [<paramref name="windowEnd"/> - <paramref name="lookbackDays"/>, <paramref name="windowEnd"/>]. Every
-    /// statement runs under <paramref name="commandTimeoutSeconds"/> and <paramref name="token"/>, and a failure throws.</summary>
+    /// <summary>The engine's answer over [<paramref name="windowEnd"/> - <paramref name="lookbackDays"/>,
+    /// <paramref name="windowEnd"/>]. Every statement runs under <paramref name="commandTimeoutSeconds"/> and
+    /// <paramref name="token"/>, and a failure throws.</summary>
     /// <param name="rollupsOf">The rollup probe the ranking and the spill floor take. Null reads the store's.</param>
-    /// <param name="beforePlanParse">Runs just before the plans are parsed, with <paramref name="token"/>. Null in the product.</param>
-    /// <param name="beforePlansRead">Runs just before the plan read, with the plan read's own token: linked to <paramref name="token"/>, and
-    /// also cancelled when the line read fails while the plan read runs (#11320). Null in the product.</param>
-    /// <param name="beforeSpillsRead">Runs at the start of the spills read, with the spills read's own token. Null in the product.</param>
+    /// <param name="beforePlanParse">Runs just before the plans are parsed. Null in the product.</param>
+    /// <param name="beforePlansRead">Runs before the plan read with that read's token, also cancelled when the line read fails
+    /// while it runs (#11320). Null in the product.</param>
+    /// <param name="beforeSpillsRead">Runs at the start of the spills read with its token. Null in the product.</param>
     /// <param name="spillsReadDeadline">The spills read's own deadline. Null takes <see cref="SpillsReadSeconds"/>.</param>
-    /// <param name="spillsBeforePlans">True reads the spills, then the plans and semaphores, one after the other, for a caller that holds
-    /// one pooled connection for the read (#11075). False reads them side by side.</param>
-    /// <param name="cpuSampleHours">The UTC hours holding a SQL Server CPU sample over the same [start, end), as the projection's CPU read
-    /// (<see cref="DarlingHeadroomReader.CpuHoursSql"/>) found them (#11048). Given, the ranking takes them and does not read the raw CPU
-    /// rows again. Null ranks over the hours the statement reads itself.</param>
-    /// <param name="beforeSemaphoresRead">Runs just before the semaphore read, with that read's token. Null in the product.</param>
-    /// <param name="lineBesidePlans">True reads the semaphores and the grant cap beside the plan read on a connection of their own, for a
-    /// caller that budgets three connections for the read (#11212). Ignored with <paramref name="spillsBeforePlans"/>. False reads them
-    /// after the plans.</param>
+    /// <param name="spillsBeforePlans">True reads spills, then plans and semaphores, in sequence, for a caller holding one
+    /// pooled connection (#11075). False reads them side by side.</param>
+    /// <param name="cpuSampleHours">UTC hours with a CPU sample over the same [start, end), from the projection's CPU read
+    /// (<see cref="DarlingHeadroomReader.CpuHoursSql"/>, #11048), so the ranking skips the raw CPU rows. Null reads them.</param>
+    /// <param name="beforeSemaphoresRead">Runs just before the semaphore read with its token. Null in the product.</param>
+    /// <param name="lineBesidePlans">True reads semaphores and grant cap beside the plan read on their own connection, for a
+    /// caller that budgets three connections (#11212). Ignored with <paramref name="spillsBeforePlans"/>.</param>
     internal static async Task<PlanRiskResult> ComputeAsync(
         NpgsqlDataSource postgres, int serverId, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,
         Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>>? rollupsOf,

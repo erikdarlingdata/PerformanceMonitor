@@ -99,15 +99,13 @@ internal sealed class ObjectUsageWindowReplay
     /// <summary>The collection times to read raw: the chain's first snapshot and each boundary step.</summary>
     public IReadOnlyList<DateTime> RawTimes => new[] { ChainFrom }.Concat(_boundaries.Select(b => b.Time)).ToList();
 
-    /// <summary>
-    /// Replays the window over the stored facts.
-    /// </summary>
+    /// <summary>Replays the window over the stored facts.</summary>
     /// <param name="facts">The pair's facts from the baseline to the newest raw snapshot, oldest first.</param>
     /// <param name="baseline">The baseline snapshot the full fold would start from.</param>
     /// <param name="newest">The newest raw snapshot.</param>
     /// <param name="currentVersion">The chain version the reader accepts.</param>
-    /// <param name="prefix">When the chain's first facts row is after the baseline (#11909): the fold of the snapshots from the baseline through
-    /// that first facts row. The replay carries on from where the fold ended, and the facts start at the snapshot the fold ended on.</param>
+    /// <param name="prefix">Set when the chain's first facts row is after the baseline (#11909): the fold from the baseline
+    /// through that row. The facts start at the snapshot the fold ended on.</param>
     public static ObjectUsageWindowReplay Run(
         IReadOnlyList<ObjectUsageSnapshotFact> facts, DateTime baseline, DateTime newest, short currentVersion, ObjectUsageFoldPrefix? prefix = null)
     {
@@ -201,13 +199,13 @@ internal sealed class ObjectUsageWindowReplay
     }
 
     /// <summary>
-    /// Puts the window's answer together from the three stored sums and the raw rows of the baseline and the boundary steps. Null, with a reason,
+    /// Builds the window's answer from the stored sums and the raw rows of the baseline and boundary steps. Null, with a reason,
     /// when the stored rows do not cover an object that has use.
     /// </summary>
     /// <param name="deltas">The stored deltas summed per object, boundary steps and the baseline left out.</param>
     /// <param name="runs">The pair's runs that overlap the window.</param>
     /// <param name="raw">The raw rows of <see cref="RawTimes"/>.</param>
-    /// <param name="fallbackReason">Why the answer cannot be built; null when it can.</param>
+    /// <param name="fallbackReason">Why the answer cannot be built, null when it can.</param>
     public ObjectUsageWindowResult? Assemble(
         IReadOnlyList<ObjectUsageDeltaTotals> deltas, IReadOnlyList<ObjectUsageRun> runs, IReadOnlyList<ObjectUsageSample> raw, out string? fallbackReason)
     {

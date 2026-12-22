@@ -35,11 +35,9 @@ public delegate Task<PgLogZoneMap?> PgLogZoneResolver(
 public sealed record PgLogZoneCheck(string Setting, PgLogZoneResolver Resolver);
 
 /// <summary>
-/// What the target proved about the stamps of one read, when <c>log_timezone</c> is a named local zone (#6866). A pair is in
-/// the map only when exactly ONE UTC instant renders back, on the server and in the session zone <c>log_timezone</c> names, as
-/// the identical text the line carries, abbreviation included. A pair with no such instant (a line written under an earlier
-/// setting, a forged line, a time in a skipped hour) or with two (a zone that keeps one abbreviation across a transition) is
-/// absent, and the reader skips and counts the line.
+/// The stamps of one read the target proved, for a named <c>log_timezone</c> (#6866). A pair is mapped only when exactly ONE
+/// UTC instant renders back, in that session zone, as the line's identical text, abbreviation included. With none (an earlier
+/// setting, a forged line, a skipped hour) or two (one abbreviation across a transition), the line is skipped and counted.
 /// </summary>
 public sealed class PgLogZoneMap
 {
@@ -80,20 +78,13 @@ public sealed class PgLogZoneMap
 }
 
 /// <summary>
-/// Converts the time of a PostgreSQL log line stamped in a NAMED local zone, only where the server proves it (#6866).
-///
-/// <para>The zone in a log prefix is an abbreviation that can name several zones, so it converts nothing alone (#2993). But
-/// <c>log_timezone</c> names ONE zone, and the server can render any instant in it. So the candidate instants for a stamp are
-/// the local time read with each UTC offset the zone has near that time (one normally, two in the repeated hour after a clock
-/// goes back, none in a skipped hour), each is rendered BACK on the target with <c>log_timezone</c> as the session zone in the
-/// format the prefix wrote (<c>%m</c> with milliseconds, <c>%t</c> without), and a candidate is accepted only when the rendered
-/// text equals the line's text exactly. Exactly one match is the instant.</para>
-///
-/// <para>A setting read later than the line only selects the zone. Each line is checked against its OWN text, so one written
-/// under an earlier setting renders back differently and is skipped and counted, never converted.</para>
-///
-/// <para>One round trip per read: the distinct stamps go in as two arrays. The session zone is set with
-/// <c>set_config(.., is_local := true)</c> in a transaction of its own, which leaves the pooled connection as it found it.</para>
+/// Converts a PostgreSQL log time stamped in a NAMED local zone, only where the server proves it (#6866).
+/// <para>The prefix abbreviation can name several zones (#2993), so each candidate instant (the local time at each offset
+/// <c>log_timezone</c> has nearby) is rendered back on the target in that zone, as <c>%m</c> or <c>%t</c> wrote it, and is
+/// accepted only on an exact text match. Exactly one match is the instant.</para>
+/// <para>A setting read later than the line only selects the zone: a line written under an earlier setting renders back
+/// differently and is skipped and counted, never converted.</para>
+/// <para><c>set_config(.., is_local := true)</c> in its own transaction leaves the pooled connection as found.</para>
 /// </summary>
 public static class PgLogNamedZone
 {
@@ -104,13 +95,11 @@ public static class PgLogNamedZone
         @"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{3})?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// The batched check, first time for a server and setting. Statement one pins the session zone to the setting and returns a
-    /// row only when the setting is a name in <c>pg_timezone_names</c> (a POSIX offset such as <c>-03</c> returns none and the
-    /// reader refuses). That view reads every time zone file each time it is evaluated, so <see cref="ResolveAsync"/> runs this
-    /// statement once per server and setting and uses <see cref="ResolveKnownZoneSql"/> after (#7397). Statement two returns,
-    /// per distinct pair, how many candidate instants rendered back as the line's text and the earliest. The candidates are the
-    /// zone's offsets at every whole hour from 14 hours before to 12 hours after the stamp read as UTC, which covers every
-    /// instant a local time can come from, since no offset is outside -12 to +14.
+    /// The first check for a server and setting. Statement one pins the session zone and returns a row only for a name in
+    /// <c>pg_timezone_names</c> (a POSIX offset such as <c>-03</c> returns none and the reader refuses). That view reads every
+    /// time zone file, so <see cref="ResolveAsync"/> then uses <see cref="ResolveKnownZoneSql"/> (#7397). Statement two returns,
+    /// per pair, how many candidates rendered back as the line's text and the earliest. Candidates are the zone's offsets from
+    /// 14 hours before to 12 after the stamp read as UTC, which covers offsets -12 to +14.
     /// </summary>
     public static readonly string ResolveSql = PgOwnStatement.MarkBatch(new[] { ZoneLookupSql, MatchSql });
 
