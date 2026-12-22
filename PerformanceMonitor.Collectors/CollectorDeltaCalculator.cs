@@ -197,8 +197,10 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
         var markers = serverCache.GetOrAdd(seriesGroup, _ => new ConcurrentDictionary<string, (long Value, DateTime? Timestamp)>());
         SweepIfDue(serverId, seriesGroup, markers, collectionTime, DefaultMaxGapSeconds);
 
-        var restarted = markers.TryGetValue(key, out var marker) && marker.Value != seriesStart.Ticks;
-        markers[key] = (seriesStart.Ticks, collectionTime);
+        /* Strictly newer: two rows that share a key would otherwise restart each other on every pass. */
+        var seen = markers.TryGetValue(key, out var marker);
+        var restarted = seen && seriesStart.Ticks > marker.Value;
+        markers[key] = (seen && !restarted ? marker.Value : seriesStart.Ticks, collectionTime);
         if (!restarted)
         {
             return;
@@ -268,6 +270,10 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     /// That is intended: a statement-level recompile keeps the plan handle and restarts the counters. An entry
     /// with no timestamp is never swept (<see cref="RebaseFamiliesToZero"/> and a seed without a time write
     /// them). A group any caller has called with no limit is never swept by age.</para>
+    ///
+    /// <para>#12625: a windowed family (<see cref="IsWindowed"/>) keeps an idle key instead, for
+    /// <see cref="IdleBaselineRetention"/> and at most <see cref="MaxIdleBaselinesPerGroup"/> of them, because its read
+    /// omits idle keys. Only a collector gap makes such a baseline dead early.</para>
     ///
     /// <para>Measured from the pass's collection time, not the wall clock. The removal compares the value it
     /// saw, so an entry a concurrent call just updated is kept.</para>

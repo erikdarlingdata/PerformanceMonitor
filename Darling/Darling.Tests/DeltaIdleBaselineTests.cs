@@ -24,6 +24,8 @@ public sealed class DeltaIdleBaselineTests
     {
         for (var m = fromMinute; m <= toMinute; m += minutes)
         {
+            /* As a collector run does: every group of the family is noted, then the rows that came back. */
+            deltas.NoteWindowedRead(Server, new[] { Group, "query_stats_series" }, database: null, capped: false, T0.AddMinutes(m));
             Delta(deltas, "busy", m, T0.AddMinutes(m), out _);
         }
     }
