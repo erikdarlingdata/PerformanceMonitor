@@ -68,6 +68,10 @@ public partial class DuckDbInitializer
 
     internal int ParkedWriterCountForTests => Volatile.Read(ref _parkedWriters);
 
+    /* Test seam (#12743): this initializer's own unbudgeted writers between asking for the write lock and holding it. Per instance, so a
+       test sees its own writer whatever the other initializers in the process are doing. */
+    internal int UnbudgetedWriterCountForTests => Volatile.Read(ref _unbudgetedWriters);
+
     /* Test seam (#9994): runs on the budgeted writer's own thread as it becomes a parked writer, after it is counted in
        ParkedWriterCountForTests and before it waits for the lock. A test waits on what it signals rather than sampling the count,
        which is above zero only for the length of the tail, a window a starved sampler can miss. Null in the product. */

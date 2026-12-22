@@ -141,7 +141,7 @@ public partial class LocalDataService
 
     /// <summary>
     /// The executions and references reads of one window and their plan (#12402), each in its own read-lock hold so a writer gets in between them (#12566).
-    /// A changed plan or archive view, a Query Store write (#12715) or an import's Query Store copy (#12743) reruns the split read once, then the one-transaction read runs.
+    /// A changed plan or archive view, or a Query Store write (#12715), reruns the split read once, then the one-transaction read runs.
     /// <paramref name="afterPlan"/>, <paramref name="betweenReads"/> and <paramref name="betweenBoundReads"/> are test seams.
     /// </summary>
     internal async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsAsync(
@@ -152,7 +152,6 @@ public partial class LocalDataService
         for (var attempt = 0; attempt < SplitReadTries; attempt++)
         {
             var generation = _duckDb.ArchiveViewGeneration;
-            var importCopying = _duckDb.QueryStoreRuns.ImportCopying;
             var planned = await PlanObjectUsageDaysTimedAsync(serverId, windowStartUtc, phases);
             var plan = planned.Plan;
             if (afterPlan is not null)
@@ -177,8 +176,7 @@ public partial class LocalDataService
 
             /* The plan is read again under its own short hold: the reads took the days the first plan named, so an equal fingerprint means no day moved. */
             var again = await PlanObjectUsageDaysTimedAsync(serverId, windowStartUtc, phases);
-            if (!importCopying && SameReadDays(planned, again) && generation == _duckDb.ArchiveViewGeneration && !_duckDb.QueryStoreRuns.ImportCopying
-                && (plan.UsesSums || _duckDb.QueryStoreRuns.NoWriteSince(serverId, writes)))
+            if (SameReadDays(planned, again) && generation == _duckDb.ArchiveViewGeneration && (plan.UsesSums || _duckDb.QueryStoreRuns.NoWriteSince(serverId, writes)))
             {
                 return (executions, references);
             }

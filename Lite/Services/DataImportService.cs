@@ -214,20 +214,17 @@ SELECT
                     fileName = $"imported_{fileName}";
                 }
 
-                /* A copied Query Store file is read through the archive views' globs at once. The copy is marked under way and the
-                   generation moves on both sides of it, so a get_object_usage read that overlaps it runs again (#12731, #12743). */
+                /* A copied Query Store file is read through the archive views' globs at once. The generation moves before the copy and
+                   again when the file is placed, so a get_object_usage read that spans the placement runs again (#12731, #12743). */
                 var queryStore = fileName.Contains("_query_store_stats", StringComparison.OrdinalIgnoreCase);
                 var destPath = Path.Combine(_currentArchivePath, fileName);
-                using (queryStore ? _duckDb.QueryStoreRuns.BeginImportCopy() : null)
+                if (queryStore)
                 {
-                    if (queryStore)
-                    {
-                        _duckDb.BumpArchiveViewGeneration();
-                    }
-
-                    CopyStepForTests?.Invoke(ImportCopyStep.Begun);
-                    CopyIntoPlace(sourceFile, destPath, queryStore);
+                    _duckDb.BumpArchiveViewGeneration();
                 }
+
+                CopyStepForTests?.Invoke(ImportCopyStep.Begun);
+                CopyIntoPlace(sourceFile, destPath, queryStore);
 
                 copied++;
             }
@@ -241,7 +238,8 @@ SELECT
         return copied;
     }
 
-    /* The name a file is copied under before it is moved into place: no archive view glob and no archive listing matches it, so a read never meets a half-written file (#12743). */
+    /* A file is copied under its final name plus a segment unique to the copy and this ending, then moved into place when whole. No archive view
+       glob matches that name, so a read never meets a half-written file, and a copy never shares a name with a leftover of a killed import (#12743). */
     internal const string StagedCopySuffix = ".importing";
 
     private static readonly ConcurrentDictionary<string, byte> s_staging = new(StringComparer.OrdinalIgnoreCase);
@@ -261,17 +259,17 @@ SELECT
 
     private void CopyIntoPlace(string sourceFile, string destPath, bool queryStore)
     {
-        var staged = destPath + StagedCopySuffix;
+        var staged = $"{destPath}.{Guid.NewGuid().ToString("N")[..8]}{StagedCopySuffix}";
         var placed = false;
         s_staging[Path.GetFullPath(staged)] = 0;
         try
         {
-            File.Copy(sourceFile, staged, overwrite: true);
+            File.Copy(sourceFile, staged);
             CopyStepForTests?.Invoke(ImportCopyStep.Staged);
 
-            /* The move and the second generation move run under the write lock: a read that holds the read lock over several
-               statements sees the store before the file or after it, never both (#12743). The byte copy is outside it. */
-            using (_duckDb.AcquireWriteLock())
+            /* A Query Store file is placed under the write lock together with the second generation move: a read that holds the read lock
+               over several statements sees the store before the file or after it, never both (#12743). The byte copy is outside it. */
+            using (queryStore ? _duckDb.AcquireWriteLock() : null)
             {
                 try
                 {

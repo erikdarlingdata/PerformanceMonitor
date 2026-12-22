@@ -184,7 +184,7 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
     }
 
     /// <summary>Holds one import's copy at its first and last steps, so a test decides what a read sees in between.</summary>
-    private sealed class HeldCopy : IDisposable
+    private sealed class HeldCopy(DuckDbInitializer store) : IDisposable
     {
         private static readonly TimeSpan Limit = TimeSpan.FromMinutes(2);
         private readonly ManualResetEventSlim _begun = new(false);
@@ -214,14 +214,14 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
         public async Task WaitUntilBegunAsync() => Assert.True(await Task.Run(() => _begun.Wait(Limit), TestContext.Current.CancellationToken), "the copy never began");
 
         /// <summary>
-        /// Lets the copy go on from its first step and returns once its file is staged and it has either placed the file or queued for the write lock.
+        /// Lets the copy go on from its first step and returns once its file is staged and it has either placed the file or queued for this store's write lock.
         /// It does not await, so the thread that calls it keeps the read lock it holds. True when the file was placed.
         /// </summary>
         public bool LetItReachThePlaceStep()
         {
             _goPlace.Set();
             Assert.True(_staged.Wait(Limit), "the copy never staged its file");
-            Assert.True(SpinWait.SpinUntil(() => _placed.IsSet || DuckDbInitializer.WaitingWriteCountForTests > 0, Limit), "the copy neither placed its file nor queued for the write lock");
+            Assert.True(SpinWait.SpinUntil(() => _placed.IsSet || store.UnbudgetedWriterCountForTests > 0, Limit), "the copy neither placed its file nor queued for the write lock");
             return _placed.IsSet;
         }
 
@@ -242,64 +242,6 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
         }
     }
 
-    /// <summary>
-    /// A read whose first look comes while a copy is under way, and whose two halves read either side of the file, runs again once the copy
-    /// is placed and its mark has ended. The second try answers as the store stands with the file in place and the one-transaction read does
-    /// not run, on a window that takes day sums and on one that scans every row (#12743).
-    /// </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ACopyUnderWayAtTheFirstLookAndTheLastCheck_RunsTheReadAgain_AndTheReplyHoldsTheImportedRows(bool withSums)
-    {
-        var rawDay = _today.AddDays(-2);
-        var service = await OpenAsync(withSums, rawDay);
-        var start = _today.AddDays(-6).AddHours(12);
-        Assert.Equal(withSums, (await service.PlanObjectUsageDaysAsync(ServerId, start)).UsesSums);
-        var source = StageImportedFile(rawDay.AddHours(12));
-        var before = await ScannedReplyAsync(service, start);
-        using var held = new HeldCopy();
-        var import = new DataImportService(_store!, _store!.ArchivePath) { CopyStepForTests = held.Step };
-        var copying = Task.Run(() => import.CopyParquetFiles(source), TestContext.Current.CancellationToken);
-        var fired = 0;
-        var plans = 0;
-
-        try
-        {
-            await held.WaitUntilBegunAsync();
-            var (executions, references) = await service.ReadObjectUsageStatementsAsync(
-                ServerId,
-                "Sales",
-                start,
-                afterPlan: () =>
-                {
-                    plans++;
-                    return Task.CompletedTask;
-                },
-                betweenReads: async () =>
-                {
-                    if (fired++ == 0)
-                    {
-                        held.Release();
-                        Assert.Equal(1, await copying);
-                    }
-                });
-
-            var after = await ScannedReplyAsync(service, start);
-            Assert.NotEqual(before.Executions, after.Executions);
-            Assert.NotEqual(before.References, after.References);
-            Assert.True(fired > 1, "the read ran once and answered while the copy was under way");
-            Assert.Equal(2, plans);
-            Assert.Equal(after.Executions, Canon(executions));
-            Assert.Equal(after.References, Canon(references));
-        }
-        finally
-        {
-            held.Release();
-            await copying;
-        }
-    }
-
     private HashSet<string> ArchiveParquetNames() =>
         Directory.GetFiles(_store!.ArchivePath, "*.parquet").Select(f => Path.GetFileName(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -317,22 +259,22 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
 
     /// <summary>
     /// A file is copied under a name the archive views do not read and moved into place when it is whole: the folder's parquet files and the
-    /// view's rows are those of the store before the copy until the move, and the copy is marked under way from before the first generation
-    /// move until after the second (#12743).
+    /// view's rows are those of the store before the copy until the move. The archive view generation moves before the copy and again with the move (#12743).
     /// </summary>
     [Fact]
-    public async Task AnImportedFile_IsReadByTheArchiveViewsOnlyOnceItIsInPlace_AndTheCopyIsMarkedUnderWayUntilThen()
+    public async Task AnImportedFile_IsReadByTheArchiveViewsOnlyOnceItIsInPlace_AndTheGenerationMovesWithIt()
     {
         await OpenAsync(withSums: false, _today.AddDays(-2));
         var source = StageImportedFile(_today.AddDays(-2).AddHours(12));
         var original = ArchiveParquetNames();
-        var seen = new List<(DataImportService.ImportCopyStep Step, bool SameFiles, long Rows, bool Marked)>();
+        var generationBefore = _store!.ArchiveViewGeneration;
+        var seen = new List<(DataImportService.ImportCopyStep Step, bool SameFiles, long Rows, long Generation)>();
         string? staged = null;
         var import = new DataImportService(_store!, _store!.ArchivePath)
         {
             CopyStepForTests = step =>
             {
-                seen.Add((step, ArchiveParquetNames().SetEquals(original), RowsOfTheImportedModule(), _store!.QueryStoreRuns.ImportCopying));
+                seen.Add((step, ArchiveParquetNames().SetEquals(original), RowsOfTheImportedModule(), _store!.ArchiveViewGeneration));
                 if (step == DataImportService.ImportCopyStep.Staged)
                 {
                     staged = Directory.GetFiles(_store!.ArchivePath, "*" + DataImportService.StagedCopySuffix).Single();
@@ -348,7 +290,6 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
         Assert.Equal(
             new[] { DataImportService.ImportCopyStep.Begun, DataImportService.ImportCopyStep.Staged, DataImportService.ImportCopyStep.Placed },
             seen.Select(s => s.Step));
-        Assert.All(seen, s => Assert.True(s.Marked));
         Assert.All(seen.Where(s => s.Step != DataImportService.ImportCopyStep.Placed), s =>
         {
             Assert.True(s.SameFiles);
@@ -357,7 +298,7 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
         var placed = seen.Single(s => s.Step == DataImportService.ImportCopyStep.Placed);
         Assert.False(placed.SameFiles);
         Assert.Equal(1L, placed.Rows);
-        Assert.False(_store.QueryStoreRuns.ImportCopying);
+        Assert.Equal(new[] { generationBefore + 1, generationBefore + 1, generationBefore + 2 }, seen.Select(s => s.Generation));
     }
 
     /// <summary>
@@ -372,7 +313,7 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
         var start = _today.AddDays(-6).AddHours(12);
         var source = StageImportedFile(rawDay.AddHours(12));
         var before = await ScannedReplyAsync(service, start);
-        using var held = new HeldCopy();
+        using var held = new HeldCopy(_store!);
         var import = new DataImportService(_store!, _store!.ArchivePath) { CopyStepForTests = held.Step };
         var copying = Task.Run(() => import.CopyParquetFiles(source), TestContext.Current.CancellationToken);
         var plans = 0;
@@ -382,16 +323,25 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
         {
             await held.WaitUntilBegunAsync();
 
-            /* The copy is under way at both split tries, so the third plan is the one-transaction read's. */
-            var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, afterPlan: () =>
-            {
-                if (++plans == 3)
+            /* A generation move between the reads stands in for another file's placement: both split tries run again, so the third plan is the one-transaction read's. */
+            var (executions, references) = await service.ReadObjectUsageStatementsAsync(
+                ServerId,
+                "Sales",
+                start,
+                afterPlan: () =>
                 {
-                    placedDuringTheRead = held.LetItReachThePlaceStep();
-                }
+                    if (++plans == 3)
+                    {
+                        placedDuringTheRead = held.LetItReachThePlaceStep();
+                    }
 
-                return Task.CompletedTask;
-            });
+                    return Task.CompletedTask;
+                },
+                betweenReads: () =>
+                {
+                    _store!.BumpArchiveViewGeneration();
+                    return Task.CompletedTask;
+                });
 
             Assert.Equal(3, plans);
             Assert.False(placedDuringTheRead, "the file was placed while the one-transaction read held the store");
@@ -410,9 +360,9 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
         }
     }
 
-    /// <summary>A copy that fails before its file is in place leaves nothing in the archive folder and no copy marked under way (#12743).</summary>
+    /// <summary>A copy that fails before its file is in place leaves nothing in the archive folder (#12743).</summary>
     [Fact]
-    public async Task ACopyThatFailsBeforeTheFileIsInPlace_LeavesTheArchiveFolderAsItWas_AndEndsTheCopyMark()
+    public async Task ACopyThatFailsBeforeTheFileIsInPlace_LeavesTheArchiveFolderAsItWas()
     {
         await OpenAsync(withSums: false, _today.AddDays(-2));
         var source = StageImportedFile(_today.AddDays(-2).AddHours(12));
@@ -432,6 +382,38 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
 
         var now = Directory.GetFiles(_store.ArchivePath).Select(f => Path.GetFileName(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         Assert.True(original.SetEquals(now), "the archive folder holds a file the failed copy left");
-        Assert.False(_store.QueryStoreRuns.ImportCopying);
+    }
+
+    /// <summary>A file that is not a Query Store file is placed while a read holds the store: only a Query Store file waits for the write lock (#12743).</summary>
+    [Fact]
+    public async Task AFileThatIsNotAQueryStoreFile_IsPlacedWhileAReadHoldsTheStore()
+    {
+        await OpenAsync(withSums: false, _today.AddDays(-2));
+        var source = Path.Combine(_root, "old-install");
+        Directory.CreateDirectory(Path.Combine(source, "archive"));
+        File.WriteAllText(Path.Combine(source, "archive", "20260801_0000_wait_stats.parquet"), "copied bytes");
+        using var held = new HeldCopy(_store!);
+        var import = new DataImportService(_store!, _store!.ArchivePath) { CopyStepForTests = held.Step };
+        var copying = Task.Run(() => import.CopyParquetFiles(source), TestContext.Current.CancellationToken);
+
+        try
+        {
+            await held.WaitUntilBegunAsync();
+            bool placedDuringTheRead;
+            using (_store.AcquireReadLock())
+            {
+                placedDuringTheRead = held.LetItReachThePlaceStep();
+            }
+
+            Assert.True(placedDuringTheRead, "the copy of a file that is not a Query Store file waited for the write lock");
+            held.Release();
+            Assert.Equal(1, await copying);
+            Assert.True(File.Exists(Path.Combine(_store.ArchivePath, "imported_20260801_0000_wait_stats.parquet")));
+        }
+        finally
+        {
+            held.Release();
+            await copying;
+        }
     }
 }
