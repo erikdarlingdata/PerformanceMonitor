@@ -197,7 +197,7 @@ public static class ComposeCompiler
     private sealed record PerCaptureSum(IReadOnlyList<ComposeMeasure> Measures, IReadOnlyList<string> GroupColumns, IReadOnlyList<string> Filters);
 
     /// <summary>The <see cref="PerCaptureSum"/> of a plan, or null when neither of its measures is summed per capture.</summary>
-    private static PerCaptureSum? PerCaptureSumFor(ComposePlan plan, IReadOnlyList<string> filterClauses)
+    private static PerCaptureSum? PerCaptureSumFor(PanelPlan plan, IReadOnlyList<string> filterClauses)
     {
         if (!plan.Measure.SumPerCapture && plan.Overlay?.Measure.SumPerCapture != true)
         {
