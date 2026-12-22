@@ -88,6 +88,7 @@ public static class DarlingPgSessionStatesReader
         int IdleInTransactionSamples,
         int HorizonHolderSamples,
         long PeakStateDurationMs,
+        long PeakIdleInTransactionDurationMs,
         long PeakXactDurationMs,
         long PeakQueryDurationMs,
         long PeakBackendDurationMs,
@@ -106,6 +107,8 @@ public static class DarlingPgSessionStatesReader
     /// One row per backend seen in the window, with its peaks and its identity from the most recent sample.
     /// <para><c>horizon_holder_samples</c> is a COUNT and not a flag: the oldest xmin holder in one capture of a hundred is momentarily at the front of a
     /// queue everything passes through, and in ninety-eight of them it is why vacuum reclaims nothing. A boolean cannot separate them.</para>
+    /// <para><c>peak_state_duration_ms</c> is the longest time in any state, so a long query counts. <c>peak_idle_in_transaction_duration_ms</c> covers only the
+    /// idle-in-transaction samples (-1 when there is none), and is the figure every "long idle in transaction" test reads (#12707).</para>
     /// <para><c>peak_horizon_age</c> of <c>-1</c> means the session pinned NOTHING. It is the collector's sentinel, carried through <c>max()</c> because
     /// -1 loses to every real age. An idle-in-transaction session under READ COMMITTED that only read, or whose write matched no rows, holds neither a snapshot
     /// nor an xid and starves vacuum of nothing (measured on a live instance). A long idle-in-transaction duration without this column would talk somebody
@@ -187,6 +190,7 @@ public static class DarlingPgSessionStatesReader
                 (count(*) FILTER (WHERE s.is_idle_in_transaction) OVER w)::int AS idle_in_transaction_samples,
                 (count(*) FILTER (WHERE s.is_horizon_holder) OVER w)::int      AS horizon_holder_samples,
                 max(s.state_duration_ms) OVER w                     AS peak_state_duration_ms,
+                max(s.state_duration_ms) FILTER (WHERE s.is_idle_in_transaction) OVER w AS peak_idle_in_transaction_duration_ms,
                 max(s.xact_duration_ms) OVER w                      AS peak_xact_duration_ms,
                 max(s.query_duration_ms) OVER w                     AS peak_query_duration_ms,
                 max(s.backend_duration_ms) OVER w                   AS peak_backend_duration_ms,
@@ -233,7 +237,8 @@ public static class DarlingPgSessionStatesReader
             (SELECT t.query_text
              FROM collect.pg_statement_text AS t
              WHERE t.server_id = $1
-             AND   t.queryid   = r.query_id)                        AS last_query_text
+             AND   t.queryid   = r.query_id)                        AS last_query_text,
+            coalesce(r.peak_idle_in_transaction_duration_ms, -1)    AS peak_idle_in_transaction_duration_ms
         FROM rolled AS r
         ORDER BY
             (r.horizon_holder_samples > 0) DESC,
@@ -302,6 +307,7 @@ public static class DarlingPgSessionStatesReader
                "started this instant" for a duration and as "holds the newest possible xid" for an age; both
                are claims, where -1 is visibly not a measurement. */
             reader.IsDBNull(17) ? -1 : reader.GetInt64(17),
+            reader.IsDBNull(31) ? -1 : reader.GetInt64(31),
             reader.IsDBNull(18) ? -1 : reader.GetInt64(18),
             reader.IsDBNull(19) ? -1 : reader.GetInt64(19),
             reader.IsDBNull(20) ? -1 : reader.GetInt64(20),
@@ -317,7 +323,7 @@ public static class DarlingPgSessionStatesReader
             reader.IsDBNull(27) ? 0 : reader.GetInt32(27),
             reader.IsDBNull(28) ? 0 : reader.GetInt32(28),
             !reader.IsDBNull(29) && reader.GetBoolean(29),
-            reader.FieldCount > 30 && !reader.IsDBNull(30) ? reader.GetString(30) : null);
+            !reader.IsDBNull(30) ? reader.GetString(30) : null);
     }
 
     /// <summary>

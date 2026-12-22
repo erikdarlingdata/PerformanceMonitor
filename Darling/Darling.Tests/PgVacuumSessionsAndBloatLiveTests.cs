@@ -165,7 +165,7 @@ public sealed class PgVacuumSessionsAndBloatLiveTests
             BackendId: 1, Pid: 1, DatabaseName: "appdb", Username: "u", ApplicationName: "psql", ClientAddr: null,
             BackendType: "client backend", LastState: "active", LastWaitEventType: null, LastWaitEvent: null,
             LastCommandTag: "VACUUM", LastQueryId: null, FirstSeenAt: at, LastSeenAt: at, SampleCount: 3,
-            IdleInTransactionSamples: 0, HorizonHolderSamples: 0, PeakStateDurationMs: 60_000, PeakXactDurationMs: 60_000,
+            IdleInTransactionSamples: 0, HorizonHolderSamples: 0, PeakStateDurationMs: 60_000, PeakIdleInTransactionDurationMs: -1, PeakXactDurationMs: 60_000,
             PeakQueryDurationMs: 60_000, PeakBackendDurationMs: 61_000, PeakHorizonAge: -1, PeakXminAge: 500, PeakXidAge: -1,
             StateWasRedacted: false, TotalSessions: 5, ActiveSessions: 1, IdleInTransactionSessions: 0, ReportableSessions: 1,
             CaptureWasTruncated: false);

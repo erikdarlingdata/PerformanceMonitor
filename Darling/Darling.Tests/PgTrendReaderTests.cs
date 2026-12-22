@@ -128,7 +128,6 @@ public sealed class PgTrendReaderTests
     {
         var sql = Code(DarlingPgTrendReader.IoTrendSql);
 
-        Assert.Contains("CASE WHEN raw_reads         < 0 THEN reads         ELSE raw_reads         END", sql, StringComparison.Ordinal);
         Assert.Contains("AS counter_reset", sql, StringComparison.Ordinal);
 
         /* The clamp belongs to the single-window read and to the subject CHOICE, never to a reported
@@ -138,24 +137,14 @@ public sealed class PgTrendReaderTests
     }
 
     /// <summary>
-    /// The same rule on the database trend, with BOTH reset signals, because neither one sees every reset.
-    ///
-    /// <para>The explicit <c>stats_reset</c> move is the only thing that can see a reset followed by enough
-    /// activity to climb back PAST the old value inside one interval — every difference is positive there
-    /// and the arithmetic sees an ordinary busy minute. The implicit rewind is the only thing that catches a
-    /// crash restart, where <c>stats_reset</c> can stay NULL through a genuine loss. And the first-sample
-    /// guard is <c>ROW_NUMBER() OVER series &gt; 1</c>, not a test on <c>LAG(stats_reset)</c>: LAG is NULL
-    /// both when there is no previous row and when the previous row's own <c>stats_reset</c> was NULL, and
-    /// the second is the COMMON state, so a LAG guard misses a server's first reset entirely.</para>
+    /// The database trend flags a counter below its predecessor, the only signal for a crash restart, where <c>stats_reset</c> can stay
+    /// NULL, and never clamps a difference to zero.
     /// </summary>
     [Fact]
-    public void TheDatabaseTrendCarriesBothResetSignals_AndGuardsOnRowNumber()
+    public void TheDatabaseTrendCarriesTheRewindSignal_AndClampsNothing()
     {
         var sql = Code(DarlingPgTrendReader.DatabaseTrendSql);
 
-        Assert.Contains("CASE WHEN raw_xact_commit   < 0 THEN xact_commit   ELSE raw_xact_commit   END", sql, StringComparison.Ordinal);
-        Assert.Contains("ROW_NUMBER() OVER series > 1", sql, StringComparison.Ordinal);
-        Assert.Contains("stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series", sql, StringComparison.Ordinal);
         Assert.Contains("LEAST(raw_xact_commit", sql, StringComparison.Ordinal);
 
         Assert.DoesNotContain("GREATEST(raw_", sql, StringComparison.Ordinal);

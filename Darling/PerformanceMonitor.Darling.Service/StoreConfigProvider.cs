@@ -82,12 +82,10 @@ public sealed class StoreConfigProvider
     /* ---------------- seed (darling.json -> store, once, only empty sections) ---------------- */
 
     /// <summary>
-    /// Seeds sections still empty from darling.json (a row-count check guards each, so a re-seed bumps no config_version).
-    /// <c>config_service</c> seeds last, so an interrupted seed never reloads a half-seeded store.
-    /// <para>#12597: that row is also the record that the first-run import is done. The server list is imported only while the row is
-    /// absent AND the registry is empty, so removing every server later is never undone from darling.json. A seed that fails before
-    /// the row is written runs again on a later start.</para>
-    /// <c>config_collector_schedules</c> stays empty on purpose (an absent row means <see cref="CollectorScheduleDefaults"/>).
+    /// Seeds still-empty sections from darling.json. <c>config_service</c> seeds last, so an interrupted seed never reloads
+    /// a half-seeded store, and that row records that the first-run import is done (#12597).
+    /// The server list is imported only while the row is absent and the registry is empty, so removing every server is
+    /// never undone. <c>config_collector_schedules</c> stays empty: an absent row means <see cref="CollectorScheduleDefaults"/>.
     /// </summary>
     public async Task SeedIfEmptyAsync(DarlingConfig config, CancellationToken cancellationToken)
     {
@@ -492,13 +490,9 @@ public sealed class StoreConfigProvider
     }
 
     /// <summary>
-    /// #2254 + #2552: the once-per-start report where darling.json and the registry disagree. The store stays authoritative.
-    /// <para>Cause A: a server the store has never had. The server import runs once per store,
-    /// yet <c>--test-connection</c> reads the file and passes it (#2254).</para>
-    /// <para>Cause B: a registered server whose per-server file settings are dead text, so an edit leaves the same error
-    /// (#2552).</para>
-    /// <para>Both match on server_id OR name (#2158): a re-address can keep a row's identity while the file's derived id
-    /// matches nothing.</para>
+    /// #2254 + #2552: once-per-start report where darling.json and the registry disagree. The store stays authoritative.
+    /// <para>It reports a server the store never had (the import runs once, yet <c>--test-connection</c> reads the file)
+    /// and dead per-server file settings. Both match on server_id or name (#2158).</para>
     /// </summary>
     private async Task WarnAboutFileVersusStoreAsync(
         NpgsqlConnection connection, DarlingConfig config, CancellationToken ct)
@@ -597,12 +591,9 @@ public sealed class StoreConfigProvider
     }
 
     /// <summary>
-    /// Cause B's line (#2552): every registered server whose darling.json entry disagrees with its row, with both values.
-    /// <para>The remedy names the Viewer, since <c>add_servers</c> reports an existing server as <c>status:"duplicate"</c>
-    /// and does nothing.</para>
-    /// <para>The <c>--test-connection</c> caveat appears only when a connection field drifted.</para>
-    /// <para>A disabled server gets an Information line without the remedy or caveat. The read must not filter to
-    /// <c>is_enabled = TRUE</c>, because cause A also uses it.</para>
+    /// Cause B's line (#2552): registered servers whose file entry disagrees with their row. The remedy names the Viewer
+    /// because <c>add_servers</c> ignores an existing server. A disabled server gets an Information line only. The read
+    /// must not filter to <c>is_enabled = TRUE</c>, because cause A also uses it.
     /// </summary>
     private void WarnAboutSettingDrift(
         IReadOnlyList<MonitoredServer>? fileServers, IReadOnlyList<RegisteredServer> storeServers)
@@ -636,17 +627,11 @@ public sealed class StoreConfigProvider
     }
 
     /// <summary>
-    /// The start-up warnings for enabled servers whose darling.json entry disagrees with the registry (#2552, #9693): one
-    /// line per server with every differing field, both values and the <c>--edit-server</c> command that applies the file's
-    /// values. At most <paramref name="maxServers"/> servers get a line and one more names the rest. No password is in a
-    /// line. Values are double-quoted and non-printing characters escaped (<see cref="DriftValue"/>), so a name or host
-    /// cannot start a second log line.
-    /// The command runs as printed in the shell the line names: bash, or PowerShell (5.1 and 7) when
-    /// <paramref name="windows"/> is true, where <paramref name="entryPoint"/> is the call operator and the executable's
-    /// full path (<see cref="OperatorVerbForm.PasteableEntryPoint"/>). The server is named by name or <c>id:&lt;server id&gt;</c>
-    /// (<see cref="ServerWord"/>). A server with a value <see cref="CommandWord"/> cannot print gets no command, and neither
-    /// does any server when <paramref name="entryPoint"/> is null. The command ends with <c>--config</c> and
-    /// <paramref name="configPath"/>, so it is the end of the line. Pure, so a test reads the lines.
+    /// Start-up warnings for enabled servers whose file entry disagrees with the registry (#2552, #9693): one line per
+    /// server, at most <paramref name="maxServers"/> plus one naming the rest. No password is in a line, and values are
+    /// quoted and escaped so none can start a second log line. The command runs as printed (bash, or PowerShell when
+    /// <paramref name="windows"/>). A server with a value <see cref="CommandWord"/> cannot print, or any server when
+    /// <paramref name="entryPoint"/> is null, gets no command. Pure.
     /// </summary>
     internal static IReadOnlyList<string> BuildSettingDriftWarnings(
         IReadOnlyList<ServerSettingDrift> live, int maxServers, string? entryPoint, bool? windows = null, string? configPath = null)
@@ -887,12 +872,8 @@ public sealed class StoreConfigProvider
     private const int MaxDriftedServersLogged = 10;
 
     /// <summary>
-    /// The registry rows as <see cref="MonitoredServer"/>s, for both halves of the report above.
-    /// <para><c>encrypted_password</c> is not selected (#2552): the blob never reaches a log line, and a file entry may carry
-    /// a <c>file:</c> or <c>env:</c> reference (<see cref="DarlingSecretSource"/>) that cannot compare to it
-    /// (<see cref="BuildServerFromRow"/> backfills at read time).</para>
-    /// <para><c>capture_plans</c> has no darling.json counterpart. <c>is_enabled</c> is read but never compared, and every
-    /// row is returned because cause A asks about registration.</para>
+    /// The registry rows as <see cref="MonitoredServer"/>s. <c>encrypted_password</c> is not selected (#2552): the blob
+    /// never reaches a log line. Every row is returned because cause A asks about registration.
     /// </summary>
     private static async Task<IReadOnlyList<RegisteredServer>> ReadRegisteredServersForComparisonAsync(
         NpgsqlConnection connection, CancellationToken ct)
@@ -944,12 +925,8 @@ FROM config_monitored_servers", connection) { CommandTimeout = ServiceCommandDea
     }
 
     /// <summary>
-    /// Splits the file-only servers into "never monitored" and "monitored once, since removed" (#2258) using the observed
-    /// registry. <c>collect.servers</c> holds a row per server ever connected to, and nothing purges it, so no tombstone or
-    /// <c>is_removed</c> flag is needed (the seam failure of #2280).
-    /// <para>A registered server never connected to reports as never-monitored, and so does everything on a rebuilt store
-    /// until it connects. Both warn rather than go silent.</para>
-    /// <para>Matched on either name, as <see cref="ServersOnlyInFile"/>, since the observed registry carries both.</para>
+    /// Splits file-only servers into never-monitored and since-removed (#2258) using <c>collect.servers</c>, which nothing
+    /// purges, so no tombstone is needed (#2280). A never-connected server, or a rebuilt store, reports never-monitored.
     /// </summary>
     internal static (IReadOnlyList<string> NeverRegistered, IReadOnlyList<string> DeliberatelyRemoved)
         SplitByEverMonitored(IEnumerable<string> fileOnlyNames, ISet<string> everMonitoredNames)
@@ -997,11 +974,8 @@ FROM config_monitored_servers", connection) { CommandTimeout = ServiceCommandDea
         int? ServerId = null, bool NamePicksOne = true);
 
     /// <summary>
-    /// Pairs each darling.json entry with its registry row and reports the differing fields (#2552). Pure.
-    /// <para>Pairing uses the key of <see cref="ServersOnlyInFile"/>: stored <c>server_id</c>, then the case-folded display
-    /// name. A match must be unambiguous in both directions or the entry is skipped, because display names are not unique
-    /// and two entries can derive one <c>server_id</c> (the seed's <c>ON CONFLICT DO NOTHING</c> left one row).
-    /// <see cref="BuildServerFromRow"/> applies the same rule before copying a bootstrap secret.</para>
+    /// Pairs each file entry with its registry row and reports differing fields (#2552). Pure. Pairing is by
+    /// <c>server_id</c>, then case-folded display name, and must be unambiguous both ways, because neither is unique.
     /// </summary>
     internal static IReadOnlyList<ServerSettingDrift> DescribeSettingDrift(
         IEnumerable<MonitoredServer>? fileServers, IReadOnlyList<RegisteredServer>? storeServers)
@@ -1084,33 +1058,10 @@ FROM config_monitored_servers", connection) { CommandTimeout = ServiceCommandDea
         counts.TryGetValue(name ?? "", out var n) ? n : 0;
 
     /// <summary>
-    /// Field-by-field comparison through the same folds the connect path and collectors apply, so it never warns about a
-    /// difference that does not exist.
-    /// <para>Field names are the darling.json keys, so <c>RegisteredServerSettingDriftTests</c> can pin the set by reflection
-    /// over <see cref="MonitoredServer"/>'s <c>[JsonPropertyName]</c> properties.</para>
-    /// <list type="bullet">
-    /// <item><c>name</c>: blank falls back to the host (<see cref="MonitoredServer.DisplayName"/>), compared case-sensitively
-    /// as the store's spelling is what the Viewer renders.</item>
-    /// <item><c>host</c>: trimmed, case-insensitive, as <c>DarlingWorker.ServerDefinitionEquals</c>.</item>
-    /// <item><c>database</c>: blank folds to the engine default, as <see cref="MonitoredServerConnection"/>. Case-sensitive on
-    /// PostgreSQL (<c>pg_database.datname</c>), case-insensitive on SQL Server.</item>
-    /// <item><c>auth</c>: trimmed, case-insensitive. <c>username</c>: only for SQL auth, case-sensitive.</item>
-    /// <item><c>encryptMode</c>: the connect path's fail-closed fold. On PostgreSQL the builder branches on <c>OPTIONAL</c>
-    /// alone, so Strict and Mandatory are not drift.</item>
-    /// <item><c>engine</c>: folded through <see cref="MonitoredServer.TargetEngine"/>, so <c>"aurora"</c> equals
-    /// <c>"postgres"</c>.</item>
-    /// <item><c>port</c>: PostgreSQL only, 0 folded to 5432. <c>readOnlyIntent</c> and <c>multiSubnetFailover</c>: SQL Server
-    /// only.</item>
-    /// <item><c>trustServerCertificate</c>: skipped for a PostgreSQL target whose stored mode is Optional
-    /// (<c>SslMode.Prefer</c> ignores it).</item>
-    /// <item><c>excludedDatabases</c>: trimmed, de-duplicated, ordered (consumed as a <c>NOT IN</c> set,
-    /// <c>DatabaseExclusionFilter</c>), with case following the engine as for <c>database</c>.</item>
-    /// <item><c>monthlyCostUsd</c>: compared numerically.</item>
-    /// <item><c>alertDeliveryModeOverride</c>: null means inherit the global (#1236).</item>
-    /// </list>
-    /// <para><c>password</c> and <c>encryptedPassword</c> are not compared and not read from the store
-    /// (<c>ReadRegisteredServersForComparisonAsync</c>).</para>
-    /// <para>Engine-gated fields read the store's engine, the one the service connects with.</para>
+    /// Compares fields through the same folds the connect path and collectors apply, so it never warns about a
+    /// difference that does not exist. Engine-gated fields use the store's engine.
+    /// <para>Field names are the darling.json keys: <c>RegisteredServerSettingDriftTests</c> pins the set by reflection.</para>
+    /// <para><c>password</c> and <c>encryptedPassword</c> are not compared and not read from the store.</para>
     /// </summary>
     internal static IReadOnlyList<SettingDrift> CompareServerSettings(MonitoredServer file, MonitoredServer store)
     {
@@ -1746,17 +1697,10 @@ ON CONFLICT (id) DO NOTHING", connection) { CommandTimeout = ServiceCommandDeadl
     /* ---------------- seal the plain text webhook values on the settings row (#6715) ---------------- */
 
     /// <summary>
-    /// #6715: seals each plain-text webhook value on the <c>config_notification</c> row (id 1): the Teams, Slack and generic
-    /// URLs, the generic headers and the PagerDuty routing key. The first start's seed copies them before the password key
-    /// loads, and the reader passes a plain value through (<see cref="DarlingWebhookSecrets"/>) meanwhile. The worker runs
-    /// this on every start, after the key ring loads and before the first config view.
-    /// <para>Each value is sealed as <c>update_notification_channels</c> does
-    /// (<see cref="NotificationRouteWriter.SealNewSettingsValue"/>). The write is a compare-and-set, so a Viewer, web or MCP
-    /// save in between wins (#5240). The UPDATE fires the statement trigger that bumps <c>config_version</c>.</para>
-    /// <para>A ring that cannot seal, or a value a save would refuse, stays as it is with one warning naming the columns,
-    /// and the next start retries. The generic URL stays plain while a signing key is saved for it, and the headers seal
-    /// only with a sealed or empty generic URL. Throws only for cancellation. <paramref name="afterRead"/> is the tests'
-    /// seam between the read and the write.</para>
+    /// #6715: seals plain-text webhook values on the <c>config_notification</c> row, on every start after the key ring
+    /// loads and before the first config view. The write is a compare-and-set, so a concurrent save wins (#5240).
+    /// <para>A value that cannot seal stays plain with a warning and retries next start. The generic URL stays plain while
+    /// a signing key is saved for it, and the headers seal only with a sealed or empty URL. Throws only for cancellation.</para>
     /// </summary>
     public async Task SealPlainWebhookSettingsAsync(
         IPasswordKeyRing ring, CancellationToken cancellationToken, Func<CancellationToken, Task>? afterRead = null)
@@ -2842,11 +2786,9 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
     }
 
     /// <summary>
-    /// Reconstructs a <see cref="MonitoredServer"/> from a store row, backfilling the SQL-auth secret from the bootstrap
-    /// config when the row has no DPAPI blob. The match is on the full identity (storage name, auth kind, username), not
-    /// <c>server_id</c>: <see cref="ServerIdHelper.GetDeterministicHashCode"/> is a 32-bit hash with craftable collisions,
-    /// so an id match would let a config-write principal cross-wire another server's secret onto an attacker-chosen host.
-    /// The secret is copied only when exactly one bootstrap server matches.
+    /// Builds a <see cref="MonitoredServer"/> from a store row, backfilling the SQL-auth secret from the bootstrap config.
+    /// The match is on storage name, auth and username, never <c>server_id</c>: that 32-bit hash has craftable collisions
+    /// that would put another server's secret on an attacker's host. Copied only when exactly one server matches.
     /// </summary>
     private static MonitoredServer BuildServerFromRow(NpgsqlDataReader reader, DarlingConfig bootstrap)
     {
@@ -3502,13 +3444,10 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
     }
 
     /// <summary>
-    /// The effective schedule for one collector on one server, per column: a per-server override wins over a fleet-wide one
-    /// (<c>server_id</c> NULL), which wins over <see cref="CollectorScheduleDefaults"/>. A NULL column falls through.
-    /// <para>#4938: the run time layers the same way (merged by <see cref="MergeRunTimes"/>), and -1 is "no fixed time" that
-    /// on the server's row stops the fleet's value. It applies only if the effective interval is a whole number of days
-    /// (<see cref="CollectorRunTime.AllowsRunAt"/> on
-    /// <see cref="CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes"/>), else it resolves to none. That is silent
-    /// here because this runs every sweep, and <see cref="LogDroppedRunTimes"/> warns once per load.</para>
+    /// One collector's effective schedule on one server, per column: per-server, then fleet (<c>server_id</c> NULL), then
+    /// <see cref="CollectorScheduleDefaults"/>.
+    /// <para>#4938: a run time layers the same way, with -1 meaning "no fixed time". It applies only to a whole-day
+    /// interval. A dropped one is silent here and <see cref="LogDroppedRunTimes"/> warns once per load.</para>
     /// </summary>
     public static EffectiveSchedule ResolveSchedule(string collectorName, int serverId, IReadOnlyList<ScheduleOverride> overrides) =>
         ResolveScheduleCore(collectorName, serverId, overrides, out _, out _);
@@ -3557,12 +3496,8 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
     }
 
     /// <summary>
-    /// The effective fleet-wide retention horizon for a collector (a per-server override cannot apply to a shared-table
-    /// purge): the fleet override's <c>retention_days</c> if set, else the <see cref="CollectorScheduleDefaults"/> default.
-    /// Feeds <see cref="DarlingRetention"/>.
-    /// <para>#3653: the rule is <see cref="DarlingRetentionHorizons.ResolveFleetRetentionDays"/> in Storage, so the viewer's
-    /// Performance Calendar judges a day against the horizon this purge enforces. One fleet row per collector exists
-    /// (<c>ux_config_collector_schedules_fleet</c>), so first-match is the match.</para>
+    /// The fleet-wide retention for a collector (a per-server override cannot apply to a shared-table purge). The rule is
+    /// in <see cref="DarlingRetentionHorizons.ResolveFleetRetentionDays"/> so the viewer judges the same horizon (#3653).
     /// </summary>
     public static int ResolveFleetRetentionDays(string collectorName, IReadOnlyList<ScheduleOverride> overrides)
     {
@@ -3584,12 +3519,8 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
     }
 
     /// <summary>
-    /// The effective per-collector database scope (#3477) for one collector on one server, layered per column as
-    /// <see cref="ResolveSchedule"/>: the per-server <c>databases</c> if not NULL, else the fleet's, else unscoped. An
-    /// explicit empty array is "no scope at this level" and stops the fall-through, so one server can opt out of a fleet
-    /// scope. Returns the sanitized allow-list, empty meaning every database. <c>excludedDatabases</c> is not consulted: the
-    /// exclusion wins downstream, where the engine compares both lists under one collation
-    /// (<see cref="PerformanceMonitor.Collectors.DatabaseScopeFilter"/>).
+    /// A collector's database allow-list on one server (#3477), layered like <see cref="ResolveSchedule"/>. An explicit
+    /// empty array stops the fall-through. Empty result means every database. <c>excludedDatabases</c> wins downstream.
     /// </summary>
     public static IReadOnlyList<string> ResolveDatabaseScope(string collectorName, int serverId, IReadOnlyList<ScheduleOverride>? overrides)
     {
@@ -3673,12 +3604,9 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
 }
 
 /// <summary>One sparse <c>config_collector_schedules</c> row, NULL <c>ServerId</c> = fleet-wide.
-/// <see cref="Databases"/> is the per-collector allow-list (#3477): null = column was NULL (fall through), empty list =
-/// explicit "no scope" that stops the fall-through (see <see cref="StoreConfigProvider.ResolveDatabaseScope"/>).
-/// <see cref="RunAtMinute"/> is the run time (#4938) from <c>config_collector_run_times</c>
-/// (<see cref="StoreConfigProvider.MergeRunTimes"/>): minutes after midnight on the server's clock, -1 = no fixed time
-/// (stops a fleet-wide time), null = none at this level. <see cref="Enabled"/> is null only on the entry a run time makes
-/// for a scope and collector with no schedule row.</summary>
+/// <see cref="Databases"/> (#3477): null falls through, an empty list stops the fall-through.
+/// <see cref="RunAtMinute"/> (#4938): minutes after midnight on the server's clock, -1 = no fixed time.
+/// <see cref="Enabled"/> is null only on the entry a run time makes when there is no schedule row.</summary>
 public sealed record ScheduleOverride(int? ServerId, string CollectorName, int? FrequencyMinutes, int? RetentionDays, bool? Enabled, IReadOnlyList<string>? Databases = null, int? RunAtMinute = null) : IScheduleFrequencyOverride;
 
 /// <summary>One row of <c>config_collector_run_times</c> (#4938): a run time for a collector, fleet-wide when

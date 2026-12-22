@@ -9,20 +9,15 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Identity of the object a scan or seek predicate belongs to, enough to tell its own columns from a column on another
-/// table or an outer reference a Nested Loops join passed it. Built in <see cref="PlanAnalyzer"/>'s
-/// <c>DetectNonSargablePredicate</c> and threaded to <c>DetectNonSargablePattern</c>. Internal so string-level tests can
-/// build one.
+/// The object a scan or seek predicate belongs to, to tell its own columns from another table's or a Nested Loops outer
+/// reference. Internal so string-level tests can build one.
 /// </summary>
-/// <param name="Alias">The scan's alias, or null when it has none. The parser unquotes it.</param>
-/// <param name="Table">
-/// The scan's object name without its schema: a table's bare name, a temp table cleaned to <c>#t</c>, or a table
-/// variable's <c>@tv</c> (its ObjectName never carries a schema).
-/// </param>
+/// <param name="Alias">The scan's alias, or null. The parser unquotes it.</param>
+/// <param name="Table">The object name without its schema: bare table, <c>#t</c>, or <c>@tv</c>.</param>
 /// <param name="IsTableVariable">Mirrors <c>PlanAnalyzer.IsTableVariable(node)</c>.</param>
 /// <param name="BareOuterReferences">
-/// Bare column names (always another unaliased table variable's) that reach this scan as an outer reference. Only
-/// populated by ancestor Nested Loops whose INNER input holds this scan, see <c>PlanAnalyzer.CollectBareOuterReferences</c>.
+/// Bare column names (another unaliased table variable's) reaching this scan as outer references, from ancestor Nested
+/// Loops whose inner input holds it (<c>PlanAnalyzer.CollectBareOuterReferences</c>).
 /// </param>
 internal readonly record struct ScanIdentity(
     string? Alias,
@@ -207,18 +202,10 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
-    /// #7889: a Key Lookup's severity follows what the lookup cost, not its presence.
-    /// <para>Actual plan with statement time: the lookup's own time share is graded on Rule 7's spill bands (half or
-    /// more Critical, a tenth or more Warning, else Info).</para>
-    /// <para>Actual plan without statement time (QueryTimeStats is absent before SQL Server 2016): executions stand in,
-    /// since a lookup runs once per outer row. <see cref="KeyLookupWarningExecutions"/> or more is Warning, fewer Info,
-    /// never Critical, because without time nothing shows the lookup dominating.</para>
-    /// <para>Estimated plan: the share of estimated cost against the viewer's expensive-operator bar
-    /// (<see cref="PlanNode.IsExpensive"/>) gives Warning or Info, never Critical, because cost is an estimate. A lookup
-    /// with a capped subtree cost (<see cref="PlanNode.CostCapped"/>) has a real cost above the statement's, so it is
-    /// Warning.</para>
-    /// Returns the sentence stating the figure the grade rests on, or null for an estimated plan, whose cost percentage
-    /// is already shown. An analyzer config severity override is applied afterwards, as for every rule.
+    /// #7889: a Key Lookup's severity follows what it cost. With actual times, its time share is graded on Rule 7's spill
+    /// bands. Without statement time (QueryTimeStats is absent before SQL Server 2016), executions stand in, never Critical.
+    /// Estimated plans give Warning or Info from cost, and a capped subtree cost (<see cref="PlanNode.CostCapped"/>) is
+    /// Warning. Returns the sentence stating the figure, or null for an estimated plan. Config overrides apply after.
     /// </summary>
     internal static (PlanWarningSeverity Severity, string? CostLine) GradeKeyLookup(PlanNode node, PlanStatement stmt)
     {
@@ -1689,13 +1676,9 @@ public static partial class PlanAnalyzer
         }
     }
 
-    // Rule 41 (rule 40 is the skipped-checks note): the inner input of a Nested Loops runs once per outer
-    // row, so its estimated executions should be about the outer input's EstimateRows times the join's own
-    // executions. The join's, not the outer input's: a Constant Scan or Compute Scalar under a repeated
-    // loop carries 0 rebinds. Same predicate as claude-plugins sqlserver-query-plans
-    // nested_loops_inner_checks and PerformanceStudio's rule 40. Adaptive Join is not checked. Constant
-    // Scan and Merge Interval are skipped: a Merge Interval's EstimateRows is not the row count that
-    // drives the seek beneath it (ratios in the millions). Estimates only. Info, no benefit figure.
+    // Rule 41: a Nested Loops inner input runs once per outer row, so its estimated executions should match the outer
+    // EstimateRows times the join's executions (not the outer's, which may carry 0 rebinds). Constant Scan and Merge
+    // Interval are skipped (a Merge Interval's EstimateRows does not drive the seek). Estimates only.
     private const double Rule41MinRatio = 0.67;
     private const double Rule41MaxRatio = 1.5;
     private const string Rule41Explanation = "A ratio far from 1 means the optimizer costed the inner side for a different number of executions than the outer side feeds it.";
@@ -1958,11 +1941,8 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
-    /// The pattern half of <see cref="DetectNonSargablePredicate"/>: which non-SARGable shape, if any, a
-    /// predicate ScalarString has. Internal so predicate shapes can be tested as raw strings.
-    /// <para><paramref name="identity"/> is the scanned object the predicate belongs to. Null counts any
-    /// dotted name as a column and no bare name. An unaliased table variable renders its own columns
-    /// undotted, see <see cref="ColumnReferenceRegex"/> and <see cref="IsColumnReference"/>.</para>
+    /// The non-SARGable shape a predicate ScalarString has, if any. Internal for string-level tests. A null
+    /// <paramref name="identity"/> counts any dotted name as a column and no bare name (see <see cref="IsColumnReference"/>).
     /// </summary>
     internal static string? DetectNonSargablePattern(string predicate, ScanIdentity? identity = null)
     {
@@ -2200,11 +2180,8 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
-    /// Per-thread self-time for parallel row mode: parent[t] minus effective children[t], max across worker
-    /// threads. An exchange child comes off by its own consumer-side elapsed on the same thread, because its
-    /// counters carry the parent's thread numbers and include the wait on the branch below (#11605). A parent
-    /// with a spill warning is the exception: its tempdb time lands in the exchange's elapsed, so the slowest
-    /// producer thread below the exchange comes off every thread alike (#7979).
+    /// Per-thread self-time for parallel row mode, max across workers. An exchange child comes off by its own same-thread
+    /// elapsed (#11605). Under a spilling parent the slowest producer thread comes off every thread (#7979).
     /// </summary>
     private static long GetPerThreadOwnElapsed(PlanNode node)
     {
@@ -2381,21 +2358,15 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
-    /// What a child contributes to its parent's per-thread elapsed total. It looks through two shapes or the
-    /// parent absorbs the subtree beneath them: a batch-mode child reports standalone time, and a
-    /// pass-through child (Compute Scalar) has no runtime stats. An exchange child is subtracted by its own
-    /// per-thread elapsed on the same thread (#11605). When the parent spilled
-    /// (<paramref name="parentSpilled"/>) it adds to <paramref name="everyThreadMs"/> instead (#7979).
+    /// A child's contribution to the parent's per-thread elapsed. It looks through batch-mode children (standalone time) and
+    /// pass-through children with no stats. Exchanges follow #11605, and a spilled parent adds to
+    /// <paramref name="everyThreadMs"/> (#7979).
     /// </summary>
     private static void AddEffectiveChildElapsedByThread(PlanNode child, Dictionary<int, long> acc, ref long everyThreadMs, bool parentSpilled)
     {
-        // An exchange moves rows between threads, so thread t above it is not doing thread t's work below
-        // it (#7979). Its own counters are its consumer side under the parent's thread numbers and include
-        // the wait below, so they come off the same thread and nothing below does (#11605). An exchange with
-        // no per-thread counters subtracts nothing.
-        // A spilling parent: its tempdb time soaks into the exchange's elapsed (sql.kiwi/2021/03), so
-        // subtracting that would hand the spill to the exchange. Every consumer thread waits for the slowest
-        // producer, so the slowest producer thread comes off every thread above.
+        // An exchange moves rows between threads, so its consumer counters carry the parent's thread numbers and include the
+        // wait below: take them off the same thread, nothing below (#7979, #11605). A spilling parent's tempdb time soaks
+        // into the exchange (sql.kiwi/2021/03), so take the slowest producer off every thread instead.
         if (child.PhysicalOp == "Parallelism")
         {
             if (parentSpilled && child.Children.Count > 0)
@@ -2978,14 +2949,9 @@ public static partial class PlanAnalyzer
             : node.ActualExecutions;
 
     /// <summary>
-    /// True when a function call in a predicate is on the column side of its comparison. Predicate
-    /// ScalarStrings look like [db].[schema].[table].[col]>dateadd(day,(0),[@var]), and a function only on
-    /// the parameter or literal side is still SARGable.
-    /// <para>Only the function's own comparison is read: splitting a compound AND/OR predicate at its first
-    /// operator puts every later column on the function's side.</para>
-    /// <para><paramref name="identity"/> goes to <see cref="IsColumnReference"/> for the unaliased
-    /// table-variable case, e.g. <c>abs([X])=(1)</c>, and to tell this scan's own bare column from another
-    /// table variable's outer reference, e.g. <c>abs([A])</c> in <c>[X]=abs([A])</c>.</para>
+    /// True when a predicate's function call is on the column side of its own comparison (a function only on the parameter
+    /// side is still SARGable). Reads one comparison, so an AND/OR does not drag in later columns.
+    /// <paramref name="identity"/> goes to <see cref="IsColumnReference"/> for unaliased table variables.
     /// </summary>
     private static bool IsFunctionOnColumnSide(string predicate, Match funcMatch, ScanIdentity? identity, out bool undecided)
     {
@@ -3019,11 +2985,8 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
-    /// The single comparison around <paramref name="position"/>: the text between the nearest AND/OR before
-    /// and after it. <paramref name="offset"/> is where that text starts in <paramref name="predicate"/>.
-    /// <para>Splits at every depth so a parenthesized group comes apart into its comparisons. The leftover
-    /// grouping parentheses cannot move an operator or add a column. No function in a ScalarString takes
-    /// AND/OR in its arguments, and CASE is caught earlier.</para>
+    /// The single comparison around <paramref name="position"/>, between the nearest AND/OR. <paramref name="offset"/> is
+    /// its start. Splits at every depth: no ScalarString function takes AND/OR in arguments, and CASE is caught earlier.
     /// </summary>
     private static string ComparisonContaining(string predicate, int position, out int offset, out bool incomplete)
     {
@@ -3056,15 +3019,8 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
-    /// True when a CONVERT_IMPLICIT in a predicate converts a COLUMN, the only form that costs a seek.
-    /// <para>Data type precedence converts the lower-precedence side. A numeric(18,0) column compared to an
-    /// int parameter converts the parameter, <c>[t].[col]=CONVERT_IMPLICIT(numeric(18,0),[@0],0)</c>, and
-    /// still seeks. The damaging mirror, <c>CONVERT_IMPLICIT(nvarchar(40),[t].[col],0)=[@d]</c>, converts
-    /// every row. So this reads the CONVERT_IMPLICIT argument list rather than the comparison side as
-    /// <see cref="IsFunctionOnColumnSide"/> does. The first argument is the target type and has no brackets.</para>
-    /// <para>Internal so the column-vs-variable line can be tested on raw predicates.
-    /// <paramref name="identity"/> covers the unaliased table-variable case, a bare name such as
-    /// <c>CONVERT_IMPLICIT(nvarchar(20),[S],0)=[@n]</c>, see <see cref="IsColumnReference"/>.</para>
+    /// True when CONVERT_IMPLICIT converts a column, the only form that costs a seek (a converted parameter still seeks).
+    /// Reads the argument list, not the comparison side. <paramref name="identity"/> covers unaliased table-variable names.
     /// </summary>
     internal static bool ConvertImplicitWrapsColumn(string predicate, ScanIdentity? identity = null) =>
         ConvertImplicitWrapsColumn(predicate, identity, out _);
@@ -3114,27 +3070,10 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
-    /// Whether <paramref name="text"/> names a column belonging to <paramref name="identity"/>: the scanned
-    /// object, not another table's column or an outer reference a Nested Loops join passed in. Only the
-    /// scanned table's own wrapped column stops an index seek.
-    /// <para>Null <paramref name="identity"/> uses <see cref="ColumnReferenceRegex"/> alone: any dotted name
-    /// is a column and no bare name is. That regex is also the first check for a non-null identity, which
-    /// then adds an ownership check because outer references and other tables' columns are dotted too.</para>
-    /// <para>Un-owned dotted names are read with <see cref="BracketedNameRegex"/>, one at a time:</para>
-    /// <list type="bullet">
-    /// <item>Two or more bracket parts right after <c> as </c> are the aliased form
-    /// (<c>[..].[I].[X] as [i].[X]</c>). It owns the scan only when the scan has an alias matching the
-    /// last-but-one part (case-insensitive). The part before <c> as </c> names the other instance in a self
-    /// join and is skipped.</item>
-    /// <item>Two or more parts with no <c> as </c> before are the unaliased form
-    /// (<c>[db].[schema].[table].[col]</c>, <c>[#t].[col]</c>). It owns the scan only when the scan has no
-    /// alias and its table matches the last-but-one part (case-insensitive, a temp table's tempdb name
-    /// cleaned). A scan with an alias always renders its own column through the alias.</item>
-    /// <item>A single part is the bare form, read as a column only on an unaliased table variable, unless it
-    /// is a parameter (<c>[@p1]</c>), an optimizer expression (<c>[Expr1003]</c>), a function name (followed
-    /// by <c>(</c>) or listed in <see cref="ScanIdentity.BareOuterReferences"/>. A bracketed string literal
-    /// (<c>'[Y]'</c>) is never a name, see <see cref="BracketedNameRegex"/>.</item>
-    /// </list>
+    /// Whether <paramref name="text"/> names a column of <paramref name="identity"/>, not another table's or an outer
+    /// reference. Null identity: any dotted name is a column. Otherwise <c>[..].[I].[X] as [i].[X]</c> needs a matching alias,
+    /// unaliased <c>[t].[col]</c> a matching table and no alias, and a bare name counts only on an unaliased table variable
+    /// (not parameters, <c>Expr1003</c>, function names or <see cref="ScanIdentity.BareOuterReferences"/>).
     /// </summary>
     private static bool IsColumnReference(string text, ScanIdentity? identity, out bool undecided) =>
         IsColumnReference(text, 0, text.Length, identity, out undecided);
@@ -3299,28 +3238,13 @@ public static partial class PlanAnalyzer
     private const double ScanPredicateMaxSelectivity = 0.5;
 
     /// <summary>
-    /// Detects well-known CE default selectivity guesses by comparing EstimateRows to TableCardinality.
-    /// Returns a description of the guess pattern, or null if no known pattern matches.
-    /// Verified on SQL Server 2025 with a heap and no statistics, CE 70 through
-    /// FORCE_LEGACY_CARDINALITY_ESTIMATION and CE 120 to 170 through the compatibility level. The
-    /// versions from 120 to 170 agree except where a row says otherwise.
-    ///   equality, a = 5 or a IS NULL       CE 120+: rows^0.5        CE 70: rows^0.75
-    ///   inequality, a &gt; 5                 30%, every CE
-    ///   BETWEEN or a two-sided range       CE 70: 9%               CE 120+: 9% on a column with known values
-    ///   LIKE                               CE 120+: 9%              CE 70: not a fixed guess
-    ///   two inequalities, two columns      CE 120+: 16.43%          CE 70: 9%
-    ///   range on variables, or on an expression, ABS(a) BETWEEN 5 AND 10   CE 120+: 16.43%   CE 70: 9%
-    ///   one column compared with another   10%, every CE
-    ///   equality on an expression, ABS(a) = 5   CE 130+: 10%        CE 120: rows^0.5    CE 70: rows^0.75
-    ///   two 10% guesses, a = b AND c = d   CE 120+: 3.16%           CE 70: 1%
-    /// The 16.43% is 30% times the square root of 30%, how CE 120+ combines two 30% guesses.
+    /// Names a CE default selectivity guess from EstimateRows over TableCardinality, or null. Measured on SQL Server 2025
+    /// (heap, no statistics): CE 70 and CE 120+ differ on most shapes. 16.43% is 30% times sqrt(30%), how 120+ combines two
+    /// 30% guesses.
     /// </summary>
     /// <param name="estimateRows">The scan's estimated row count.</param>
     /// <param name="tableCardinality">The table's row count.</param>
-    /// <param name="ceModelVersion">
-    /// The statement's CardinalityEstimationModelVersion: 70 is the legacy estimator, 120 and later
-    /// the current one, and 0 means the plan did not say, so both stay possible.
-    /// </param>
+    /// <param name="ceModelVersion">CardinalityEstimationModelVersion: 70 legacy, 120+ current, 0 unstated.</param>
     private static string? DetectCeGuess(double estimateRows, double tableCardinality, int ceModelVersion = 0)
     {
         if (tableCardinality <= 0) return null;

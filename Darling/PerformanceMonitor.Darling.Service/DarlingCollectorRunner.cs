@@ -30,64 +30,30 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Per-run outcome the worker logs (mirrors Lite's fetch/store phase split, #1180).
-/// <see cref="Note"/>, which reaches <c>collection_log.error_message</c>, is COMPUTED from the two halves below and cannot be
-/// assigned, so no caller can drop one half.
+/// Per-run outcome the worker logs (#1180). <see cref="Note"/> is computed from two halves so no caller can drop one.
 /// </summary>
 /// <param name="Measurements">
-/// The labelled counts the DEFINITION measured on the target (#3161), straight off <see cref="CollectorContext.Measurements"/>.
-/// Required, not defaulted: most construction sites are early returns that never reached a definition's read, where
-/// <see cref="CollectorContext.NoMeasurements"/> is the correct answer, and a default would let them stand in for the one success
-/// site that must pass the real list.
+/// Counts the definition measured on the target (#3161). Required so no early return stands in for the success site.
 /// </param>
 /// <param name="SqlMs">
-/// What lands in <c>collection_log.sql_duration_ms</c>: the driver's SQL slice for this run.
-///
-/// <para>Not a purely target-side figure (#3192). On the enumerated path it is the per-item stopwatch around the watermark
-/// refresh plus the whole <c>readItem</c> closure, and for <c>query_store</c> that includes
-/// <c>DarlingCollectorRunner.FetchAndStorePlansAsync</c> and <c>FetchAndStoreQueryTextAsync</c>, which probe and write the
-/// STORE. One production run put 107,334 ms of a 124,972 ms <c>SqlMs</c> in the store.</para>
-///
-/// <para>Left blended rather than re-based: <see cref="CollectorCostAccumulator"/> sums it into <c>collect.collector_cost</c>, a
-/// 90-day hourly series with no phase split, and re-basing would leave old and new rows meaning different things under a
-/// self-alert with a 14-day baseline. <see cref="Mcp.DarlingDataReader.CollectionLogEntry.SqlStoreMs"/> derives the store share
-/// from the V110 columns instead.</para>
-///
-/// <para>On the four AWS-API runs it is the fetch through AWS (#9523). <c>IngestRdsPlansAsync</c>,
-/// <c>IngestRdsDeadlocksAsync</c>, <c>IngestRdsLogEventsAsync</c> and <c>IngestPgCpuAsync</c> send no collector query to the
-/// target, and <c>DarlingCollectorRunner.RdsRunPhases</c> books the AWS calls, the two setting reads and the parse here, with the
-/// store's own time in <see cref="StorageMs"/>.</para>
+/// <c>collection_log.sql_duration_ms</c>. On the enumerated path it includes store work (#3192), and
+/// <see cref="Mcp.DarlingDataReader.CollectionLogEntry.SqlStoreMs"/> derives that share. Not re-based, because
+/// <see cref="CollectorCostAccumulator"/> sums it into a series old rows share. On AWS-API runs it is the fetch (#9523).
 /// </param>
-/// <param name="HostNote">
-/// The note the RUNNER authored for a run worth explaining on its collection_log row: the RDS ingest outcome, the whole-cycle
-/// budget, the probe-failure summary, the fan-out bookkeeping. Null on an ordinary run. It is only one half of what the column
-/// receives, hence not named <c>Note</c>.
-/// </param>
-/// <param name="Fanout">
-/// The per-database rollup for a run that fanned out, null for one that did not (#2472). Defaulted because most construction
-/// sites are early returns that never fanned out. Only the success return must set it.
-/// </param>
+/// <param name="HostNote">The note the runner authored for the collection_log row, or null on an ordinary run.</param>
+/// <param name="Fanout">Per-database rollup for a fanned-out run, else null (#2472). The success return must set it.</param>
 /// <param name="Abandoned">
-/// True only for a cycle the #2673 whole-server wall-clock budget gave up on: nothing was stored and no watermark advanced. Its
-/// own field because matching on the note's text would tie the collection_log status to a string meant to be reworded.
+/// The #2673 wall-clock budget gave up: nothing stored, no watermark advanced. A field, not a note-text match.
 /// </param>
 /// <param name="ServerPhasesMeasured">
-/// True when the SERVER-SCOPED path stamped <paramref name="ServerOpenMs"/>/<paramref name="ServerDrainMs"/> (#2851). The
-/// enumerated path gates its own split on <c>PerItemOpenMs &gt; 0</c>, which cannot tell "measured" from "non-zero", so a
-/// genuinely instant open would suppress the split. Gate on the flag so a measured zero prints as zero.
+/// The server-scoped path stamped the open and drain figures (#2851). A flag, so a measured zero prints as zero.
 /// </param>
 /// <param name="ServerOpenMs">
-/// Milliseconds the server-scoped <c>ExecuteReaderAsync</c> took, the part no client-side budget can shorten. Stamped from a
-/// <c>finally</c> (#2816) so a throwing open still reports how long it ran instead of landing in the residual.
+/// Server-scoped <c>ExecuteReaderAsync</c> time. Stamped from a <c>finally</c> so a throwing open counts (#2816).
 /// </param>
-/// <param name="ServerDrainMs">
-/// Milliseconds the server-scoped <c>ReadAsync</c> took, row streaming, which the read loop and any byte budget govern. Measured
-/// so <paramref name="ServerOtherMs"/> is a real residual.
-/// </param>
+/// <param name="ServerDrainMs">Server-scoped <c>ReadAsync</c> (row streaming) time.</param>
 /// <param name="ServerWatermarkMs">
-/// Milliseconds the server-scoped watermark read took. NOT part of the <see cref="SqlMs"/> decomposition: it runs before the
-/// <c>sqlSlice</c> stopwatch starts, so folding it in would print a permanent <c>wm:0ms</c> and hide a store read #2796 measured
-/// at 50 s cold. It is reported as its own figure.
+/// Watermark read time. Not part of <see cref="SqlMs"/>: it runs before that stopwatch starts (#2796).
 /// </param>
 public sealed record CollectorRunResult(
     int Rows,
@@ -116,11 +82,8 @@ public sealed record CollectorRunResult(
     string? ReadSource = null)
 {
     /// <summary>
-    /// What this run puts in <c>collection_log.error_message</c>: the runner's <see cref="HostNote"/> then the definition's
-    /// <see cref="Measurements"/>, composed through the shared <see cref="CollectorMeasurementNote.Compose"/> that Lite's
-    /// <c>RunTelemetry.Note</c> also uses. Computed, not stored, so a definition-supplied count cannot be dropped by a host that
-    /// never learned about it: a shared member wired into one runner reads as permanently empty in the other SKU and nothing fails
-    /// to build.
+    /// The <c>collection_log.error_message</c> text, composed by <see cref="CollectorMeasurementNote.Compose"/> as Lite does.
+    /// Computed, so a host cannot silently drop a definition-supplied count.
     /// </summary>
     public string? Note => CollectorMeasurementNote.Compose(HostNote, Measurements);
 
@@ -132,12 +95,8 @@ public sealed record CollectorRunResult(
     public long ServerOtherMs => Math.Max(0, SqlMs - ServerOpenMs - ServerDrainMs);
 
     /// <summary>
-    /// The three phase figures as one value for the collection_log write (V108), or NULL when this path did not measure them.
-    /// Gated on <see cref="ServerPhasesMeasured"/> so a genuinely instant open records as 0.
-    ///
-    /// <para>One value so a caller cannot persist half a split. <see cref="ServerOtherMs"/> is absent: it is a residual against
-    /// <see cref="SqlMs"/>, and a stored copy could drift from the column it completes. Narrowing to int matches the collection_log
-    /// columns, and the #2673 wall-clock budget abandons the cycle at 120 seconds.</para>
+    /// The phase figures for the collection_log write (V108), or null when unmeasured. One value so no caller stores half.
+    /// <see cref="ServerOtherMs"/> is left out: a stored residual could drift from <see cref="SqlMs"/>.
     /// </summary>
     public ServerPhaseCost? ServerPhases => ServerPhasesMeasured
         ? new ServerPhaseCost((int)ServerOpenMs, (int)ServerDrainMs, (int)ServerWatermarkMs)
@@ -155,12 +114,8 @@ public sealed record CollectorRunResult(
 }
 
 /// <summary>
-/// What a server-scoped drain delivered, as persisted by V109 (#2864).
-///
-/// <para><c>rows_collected</c> is what a run STORED, so an abandoned cycle shows 0 whether the target sent nothing or sent 149 and
-/// then went silent. These four keep that distinction. <paramref name="LastReadMs"/> carries the diagnosis: subtracted from the
-/// drain it gives the time with nothing arriving, which separates a slow stream from a stalled one. -1 on any figure means
-/// unmeasured or never-happened, never a real measurement.</para>
+/// What a server-scoped drain delivered (V109, #2864), kept even when an abandoned cycle stores no rows.
+/// <paramref name="LastReadMs"/> separates a slow stream from a stalled one. -1 means unmeasured or never happened.
 /// </summary>
 public readonly record struct DrainForensics(long RowsRead, long BytesRead, long LastReadMs, int? TargetSessionId);
 
@@ -172,24 +127,16 @@ public readonly record struct DrainForensics(long RowsRead, long BytesRead, long
 public readonly record struct ServerPhaseCost(int OpenMs, int DrainMs, int WatermarkMs);
 
 /// <summary>
-/// One fetch half's phase split, SUMMED across a run's fan-out, as persisted by V110 (#2860).
-///
-/// <para>The counts turn the durations into rates: <see cref="TargetMs"/> / <see cref="IdsAttempted"/> measured 31.65 ms/id
-/// against production's cold plans where #2806's A/B saw about 1.6 ms/id on hot ones. #2902: the fetch carryover has no eviction,
-/// so <see cref="IdsAttempted"/> beside <see cref="ProbeIds"/> is the only stored signal of a growing backlog.</para>
-///
-/// <para><c>other:</c> is absent (#2859's rule): a residual could drift from the parent it completes, and it measured 0.1% of
-/// both fetches fleet-wide. <c>chunks</c> is absent as a batching artifact.</para>
+/// One fetch half's phase split, summed across a run's fan-out (V110, #2860). <see cref="IdsAttempted"/> beside
+/// <see cref="ProbeIds"/> is the only stored sign of a growing carryover backlog (#2902). No residual is stored (#2859).
 /// </summary>
 public readonly record struct FetchPhaseSums(int ProbeMs, int TargetMs, int WriteMs, int IdsAttempted, int ProbeIds);
 
 /// <summary>
-/// A run's plan-fetch and text-fetch phase sums (V110, #2860), each half null when THAT fetch never ran. The halves are
-/// separately nullable because the log line emits its two sub-lines separately, so a run that fetched text but no plans stores
-/// the text figures and leaves the plan ones NULL rather than five measured zeros. Within a half it is all-or-nothing.
+/// A run's plan and text fetch sums (V110, #2860). Each half is null only when that fetch never ran.
 /// </summary>
-/// <param name="PlanPending">The Query Store plan fetch's pending set (V356, #11334), summed across the fan-out, or null when no database reported one. It is independent of
-/// <paramref name="Plan"/>: a run whose every database found nothing to fetch ran no fetch, but it still owes a count, and zero is the answer.</param>
+/// <param name="PlanPending">The plan fetch's pending set (V356, #11334), or null when no database reported one.
+/// Independent of <paramref name="Plan"/>: a run with nothing to fetch still owes a count of zero.</param>
 public readonly record struct FetchPhaseCost(FetchPhaseSums? Plan, FetchPhaseSums? Text, PlanFetchPending? PlanPending = null);
 
 /// <summary>
@@ -199,14 +146,8 @@ public readonly record struct FetchPhaseCost(FetchPhaseSums? Plan, FetchPhaseSum
 public readonly record struct PlanFetchPending(int Pending, int OldestSeconds, int LeftOut);
 
 /// <summary>
-/// Accumulates a fan-out's PER-DATABASE fetch splits into one <see cref="FetchPhaseCost"/> of sums (V110, #2860).
-///
-/// <para>Sums, because the split is N:1 against this row (N &gt; 1 on 68.8% of <c>query_store</c> runs). V80's rollup answers
-/// WHICH DATABASE and a sum answers WHICH PHASE, where an attribution would be 92.8% accurate with a 6.5 : 1 bias toward
-/// blaming the target for the store probe.</para>
-///
-/// <para>Observed for EVERY completed item, not only the ones the log line prints: a quiet database can still pay real fetch
-/// time, because #2902's carryover lets a pass with an empty batch drain ids deferred from an earlier one.</para>
+/// Sums a fan-out's per-database fetch splits (V110, #2860). Sums, not attribution, since the split is N:1 per row.
+/// Observes every completed item: a quiet database can still pay fetch time draining the #2902 carryover.
 /// </summary>
 public sealed class FetchPhaseCostAccumulator
 {
@@ -464,11 +405,8 @@ public sealed partial class DarlingCollectorRunner
     private readonly ConcurrentDictionary<(int ServerId, string Collector), long> _planCadenceCycles = new();
 
     /// <summary>
-    /// In-memory server-scoped watermark cache (#4197 part b): a hit skips the store's watermark reads for a (server, collector).
-    /// Only definitions that declare a per-row watermark accessor
-    /// (<see cref="ICollectorDefinition{TRow}.WatermarkValueAccessor"/> / <see cref="ICollectorDefinition{TRow}.NumericWatermarkValueAccessor"/>)
-    /// participate: a null accessor means "don't cache", so <c>pg_cpu_utilization</c>, whose second writer
-    /// (<c>Targets/RdsCpuIngestor.cs</c>) can move its watermark unseen, always reads fresh. See <c>ServerWatermarkCache</c>.
+    /// Server-scoped watermark cache (#4197). Only definitions with a per-row watermark accessor take part, so
+    /// <c>pg_cpu_utilization</c>, whose second writer (<c>Targets/RdsCpuIngestor.cs</c>) is unseen, reads fresh.
     /// </summary>
     private readonly ServerWatermarkCache _watermarkCache = new();
 
@@ -884,11 +822,8 @@ public sealed partial class DarlingCollectorRunner
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), QueryStorePlanXmlState.PlanSizeEstimate> _observedPlanSize = new();
 
     /// <summary>
-    /// Per-database, per-COLLECTOR ids the activity-driven fetch (#2312) still owes the store, probed missing in an earlier cycle
-    /// but deferred by the candidate cap or the byte budget (see <see cref="FetchStateKey"/> for why the collector is in the key,
-    /// #2902). Carried in memory because the probe's input is each cycle's batch references, so a plan referenced once would never
-    /// re-enter it. A restart forgets the debt, which is cheap for the literal-churn plans that dominate deferrals. Bounded: ids
-    /// are 8 bytes.
+    /// Ids the activity-driven fetch still owes the store, per (server, database, collector) (#2312, #2902). In memory
+    /// because a plan referenced once never re-enters the probe. A restart forgets the debt.
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), long[]> _planFetchCarryover = new();
 
@@ -949,11 +884,8 @@ public sealed partial class DarlingCollectorRunner
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), long[]> _textFetchCarryover = new();
 
     /// <summary>
-    /// #7187: how many fetch attempts in a row threw for an id, for the ids a carryover holds. An attempt is a pass whose target
-    /// read of the chunk holding the id threw, and a store-write throw counts against no id. A completed pass that issued the id
-    /// resets its count, and a pass that did not issue it neither ends nor extends the run. Kept beside the carryover, a sorted
-    /// <c>long[]</c> the retry reads in id order, so a throw can carry an id forward without a poison id staying at the head. Only
-    /// ids with a count above zero have an entry.
+    /// #7187: consecutive thrown fetch attempts per carried id. A store-write throw counts against no id, a completed pass
+    /// resets an issued id, and an unissued pass keeps the run. Lets a throw carry an id without a poison id blocking the head.
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, int>> _planFetchThrowAttempts = new();
 
@@ -1012,18 +944,8 @@ public sealed partial class DarlingCollectorRunner
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), int> _textFetchFailures = new();
 
     /// <summary>
-    /// The key every one of the four fetch-state dictionaries above is read and written under. The COLLECTOR is part of it (#2902).
-    ///
-    /// <para>The fetch's gate is a SKU flag (<see cref="CollectorContext.CapturePlanXml"/>,
-    /// <see cref="CollectorContext.FetchQueryTextSeparately"/>), not a collector identity, so all five collectors on the enumerated
-    /// path off Azure reach it, but only query_store can create this state (<see cref="ExtractPlanReferences"/> and its text twin
-    /// extract nothing from other batches). Keyed by database alone, the other four drained query_store's deferred ids and had the
-    /// fetch's wall clock recorded on their own <c>collection_log</c> row: about 346 s over 38 h on one host, with <c>probed = 0</c>
-    /// and <c>ids &gt; 0</c>.</para>
-    ///
-    /// <para>Keeping the collector in the key holds the invariant in the data structure, instead of re-testing
-    /// <c>definition.Name == query_store</c> at each call site. A method rather than an inline tuple so the #2902 pin drives the
-    /// shipped construction. Ordinal comparison (the tuple's default for strings) matches the rest of this file.</para>
+    /// The key for the fetch-state dictionaries. It includes the collector (#2902): the fetch gate is a SKU flag, so every
+    /// enumerated collector reaches it, and a database-only key let others drain query_store's deferred ids.
     /// </summary>
     internal static (int ServerId, string Database, string Collector) FetchStateKey(
         int serverId,
@@ -1051,14 +973,8 @@ public sealed partial class DarlingCollectorRunner
     internal const string PlanCadenceGatedCollector = "procedure_stats";
 
     /// <summary>
-    /// Whether a given cycle captures plan XML under the #2862 cadence. Pure (no clock, I/O or state) so the policy is
-    /// unit-testable without a host.
-    ///
-    /// <para><paramref name="interval"/> at or below 1 captures on EVERY cycle.</para>
-    ///
-    /// <para>The phase is derived from the server id. A bare <c>ordinal % interval</c> would put every server on the SAME capture
-    /// cycle, turning a steady load into a spike every fourth cycle and producing the 120 s wall-clock abandonments. Offsetting by
-    /// <c>serverId % interval</c> spreads the fleet and survives a restart that resets the counters.</para>
+    /// Whether this cycle captures plan XML (#2862). <paramref name="interval"/> at or below 1 captures every cycle.
+    /// The server id offsets the phase, so servers do not all capture on the same cycle and hit the wall-clock budget.
     /// </summary>
     internal static bool ShouldCapturePlanThisCycle(long cycleOrdinal, int serverId, int interval)
     {
@@ -1204,11 +1120,8 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #7067: the "failed in all N database(s)" line that precedes the surfaced first failure. When the fault is one the worker's
-    /// warning gates (an extension that is not created, a grant that is not given), this line is gated too, on its own channel of
-    /// the shared gate. Its key is the worker's fault identity (status, SqlState and explanation) plus the database count, so a
-    /// changed cause or count logs at once and an unchanged one repeats once a day. The worker clears the gate when the collector
-    /// succeeds. Any other fault is logged by the worker every cycle, so this line is too.
+    /// #7067: the "failed in all N database(s)" line. Gated like the worker's warning for a missing extension or grant,
+    /// keyed by fault identity plus database count, so it repeats daily. Other faults log every cycle.
     /// </summary>
     internal void LogFailedInAllDatabases(ServerRuntime server, string collector, int count, Exception? firstFailure)
     {
@@ -1239,17 +1152,9 @@ public sealed partial class DarlingCollectorRunner
         return status is "ERROR" or "YIELDED" ? null : $"{status}|{pg.SqlState}|{explanation}";
     }
 
-    /// <param name="capturePlans">
-    /// Live provider for the plan-capture flag; null defaults to always-on. The worker passes <c>() =&gt; config.CapturePlans</c>
-    /// so a store reload takes effect next cycle.
-    /// </param>
-    /// <param name="collectSchemaChanges">
-    /// Live provider for the schema-change (Object DDL) collection flag; null defaults to on. The worker passes
-    /// <c>() =&gt; config.CollectSchemaChangeEvents</c> so a box can suppress the default-trace Object:Created/Deleted flood.
-    /// </param>
-    /// <param name="procedureStatsPlanCycleInterval">
-    /// Live provider for the #2862 procedure_stats plan-capture cadence; null defaults to 1, which is every cycle.
-    /// </param>
+    /// <param name="capturePlans">Live plan-capture flag, null for always-on, so a store reload takes effect next cycle.</param>
+    /// <param name="collectSchemaChanges">Live Object DDL collection flag, null for on.</param>
+    /// <param name="procedureStatsPlanCycleInterval">Live procedure_stats plan-capture cadence (#2862), null for 1.</param>
     public DarlingCollectorRunner(NpgsqlDataSource postgres, CollectorDeltaCalculator deltas, ILogger? logger = null, Func<bool>? capturePlans = null, Func<bool>? collectSchemaChanges = null, Func<int>? textBudgetMb = null, Func<bool>? compressPlanContent = null, Func<int>? procedureStatsPlanCycleInterval = null, Func<string, int, IReadOnlyList<string>>? databaseScope = null, PgLogHashKey? logHashKey = null, QueryStoreWriteFence? queryStoreWriteFence = null, Func<ServerRuntime, IReadOnlyList<string>>? separatelyMonitoredDatabases = null, Func<string?>? installId = null, Func<bool>? queryStatsDeferredPlanFetch = null, Func<string?>? procedureStatsDeferredPlanFetch = null, Func<int>? queryStoreFetchTopN = null, int? xeRingBufferMaxEvents = null, Func<string, int, int>? collectorFrequencyMinutes = null, Func<string, int, bool>? collectorEnabled = null, Func<int>? schemaFullReadDays = null)
     {
         RingBufferMaxEvents = RingBufferTarget.Clamp(xeRingBufferMaxEvents);

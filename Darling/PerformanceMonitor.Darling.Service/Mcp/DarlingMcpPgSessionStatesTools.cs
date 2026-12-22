@@ -143,9 +143,9 @@ public sealed class DarlingMcpPgSessionStatesTools
                      + "matched no rows: the snapshot is released at the end of each statement. It is "
                      + "costing VACUUM nothing, so killing it will not help bloat or wraparound.";
 
-            return r.PeakStateDurationMs >= IdleWithoutHorizonAttentionMs
+            return r.PeakIdleInTransactionDurationMs >= IdleWithoutHorizonAttentionMs
                 ? note + " It is still worth looking at on its own terms: at "
-                       + FormatDuration(r.PeakStateDurationMs) + " idle inside a transaction it is holding a "
+                       + FormatDuration(r.PeakIdleInTransactionDurationMs) + " idle inside a transaction it is holding a "
                        + "connection and any locks the transaction already took, which is a forgotten "
                        + "commit rather than a vacuum problem."
                 : note;
@@ -175,8 +175,8 @@ public sealed class DarlingMcpPgSessionStatesTools
     /// <see cref="SessionSeverity"/>. Empty when the row is not long idle. <paramref name="tail"/> starts with its own punctuation.
     /// </summary>
     private static string LongIdleOtherAxis(DarlingPgSessionStatesReader.PgSessionStateRow r, string tail)
-        => r.IdleInTransactionSamples > 0 && r.PeakStateDurationMs >= IdleWithoutHorizonAttentionMs
-            ? " It is a finding on the OTHER axis though: at " + FormatDuration(r.PeakStateDurationMs)
+        => r.IdleInTransactionSamples > 0 && r.PeakIdleInTransactionDurationMs >= IdleWithoutHorizonAttentionMs
+            ? " It is a finding on the OTHER axis though: at " + FormatDuration(r.PeakIdleInTransactionDurationMs)
               + " idle inside a transaction it is holding a connection and any locks the transaction took"
               + tail
             : "";
@@ -224,7 +224,7 @@ public sealed class DarlingMcpPgSessionStatesTools
            transactions each take turns being oldest, none of them clears the sustained threshold, and
            that gate would have painted every one of them Healthy - the dangerous direction. The viewer
            and the finding text were changed to agree with THIS instead. */
-        if (r.IdleInTransactionSamples > 0 && r.PeakStateDurationMs >= IdleWithoutHorizonAttentionMs)
+        if (r.IdleInTransactionSamples > 0 && r.PeakIdleInTransactionDurationMs >= IdleWithoutHorizonAttentionMs)
         {
             return "Warning";
         }
@@ -360,6 +360,8 @@ public sealed class DarlingMcpPgSessionStatesTools
                 peak_xact_duration = FormatDuration(r.PeakXactDurationMs),
                 peak_state_duration_ms = MeasuredMs(r.PeakStateDurationMs),
                 peak_state_duration = FormatDuration(r.PeakStateDurationMs),
+                peak_idle_in_transaction_duration_ms = MeasuredMs(r.PeakIdleInTransactionDurationMs),
+                peak_idle_in_transaction_duration = r.PeakIdleInTransactionDurationMs < 0 ? null : FormatDuration(r.PeakIdleInTransactionDurationMs),
                 peak_query_duration_ms = MeasuredMs(r.PeakQueryDurationMs),
                 /* How long the BACKEND has existed, against how long it has held its transaction. The pair
                    separates two different bugs that look identical in the transaction duration alone: a
