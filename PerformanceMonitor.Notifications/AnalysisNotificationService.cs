@@ -21,40 +21,22 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Routes high-severity analysis findings into the notification channels. Filters by severity, dedups per
-/// finding so a recurring finding does not re-notify every cycle, composes a message, and hands off to an
-/// <see cref="IFindingAlertSender"/>, each app's <c>EmailAlertService</c>, which fans out to email, Slack and
-/// Teams and records the alert.
-///
-/// <para>
-/// Shared between Lite and Dashboard. The per-app divergences are two injected dependencies: a <c>serverId</c>
-/// resolver (Lite uses the finding's int id as a string, Dashboard resolves the <c>ServerConnection</c> GUID
-/// and falls back to the int id) and the <see cref="IFindingAlertSender"/>, which owns the record cadence.
-/// </para>
-///
-/// <para>#3712: confidence chooses the channel. Crossing the severity floor makes a finding notify-worthy but
-/// does not earn a PAGE. <see cref="FindingRouting.Classify(AnalysisFinding, FindingRoute, double)"/> routes
-/// each incident on its members' corroboration components. A corroborated member takes the page road (the
-/// channels, Lite's tray). Uncorroborated singles take the digest road: persisted as a finding, recorded with
-/// the <see cref="AlertContext.Routing"/> decision and <see cref="AlertDelivery.RoutedToDigest"/>, named in the
-/// daily digest, and delivered to no channel. The roads cool in separate key namespaces so a story that gains
-/// corroboration pages as a NEW firing. The knob is <see cref="IAlertSettings.UncorroboratedFindingRoute"/>.</para>
+/// Routes high-severity analysis findings to the notification channels: severity filter, per-finding dedup, then an
+/// <see cref="IFindingAlertSender"/> (each app's <c>EmailAlertService</c>), which owns the record cadence.
+/// Shared between Lite and Dashboard, which inject their own <c>serverId</c> resolver and sender.
+/// <para>#3712: <see cref="FindingRouting.Classify(AnalysisFinding, FindingRoute, double)"/> pages only corroborated
+/// incidents. Uncorroborated singles are persisted and recorded (<see cref="AlertDelivery.RoutedToDigest"/>) for the
+/// daily digest, delivered to no channel (<see cref="IAlertSettings.UncorroboratedFindingRoute"/>). The two routes
+/// cool in separate key namespaces, so a story that gains corroboration pages as a new firing.</para>
 /// </summary>
 public sealed class AnalysisNotificationService : IDisposable
 {
     /// <summary>
-    /// How long a PAGE-road incident waits before it is delivered (#3916), so every page the fleet raises inside
-    /// one window is counted together against <see cref="IAlertSettings.AnalysisPageCap"/>: at or under the cap
-    /// each incident is its own message, over it they collapse into ONE summary. Darling has no fleet-wide cycle
-    /// (each server's sweep calls <see cref="NotifyAsync"/> on its own schedule), so the window is what makes
-    /// the cap fleet-wide.
-    /// <para>It must be at least the #1581 cold-start stagger (<c>DarlingWorker.ColdStartSpreadSeconds</c>,
-    /// 150 s) plus a margin, so a restart burst lands in one window and arrives as one summary. Pinned against
-    /// the constant in Darling.Tests. A queued page the process stops before delivering is dropped UNSTAMPED
-    /// (<see cref="Dispose"/>), so the next run re-attempts it.</para>
-    /// <para>No severity bypass: <see cref="CriticalSeverityCutoff"/> (1.5) equals the production notify
-    /// threshold, so every notify-worthy finding is already critical-band and a bypass would exempt the whole
-    /// population.</para>
+    /// How long a paged incident is held (#3916), so pages raised in one window count together against
+    /// <see cref="IAlertSettings.AnalysisPageCap"/>. It makes the cap fleet-wide, as Darling sweeps each server alone.
+    /// <para>Must exceed <c>DarlingWorker.ColdStartSpreadSeconds</c> (#1581) plus a margin so a restart burst lands in one
+    /// window. A queued page dropped at shutdown is unstamped and retried. No critical bypass:
+    /// <see cref="CriticalSeverityCutoff"/> equals the notify threshold, so it would exempt every finding.</para>
     /// </summary>
     public static readonly TimeSpan PageHoldBackWindow = TimeSpan.FromMinutes(5);
 
@@ -75,10 +57,8 @@ public sealed class AnalysisNotificationService : IDisposable
     private readonly Func<string, DateTime, Task<AlertAttachedToDto?>>? _findOpenEngineAlert;
 
     /// <summary>
-    /// The page road's hold-back queue (#3916), keyed by the LEAD's page bucket key: a re-report of a queued
-    /// incident inside the window REPLACES its entry. Guarded by <see cref="_pendingLock"/>, with the one-shot
-    /// <see cref="_flushTimer"/> armed by the first enqueue of a window. Buckets are stamped only by
-    /// <see cref="FlushPendingAsync"/>, with what the flush actually delivered.
+    /// The hold-back queue (#3916), keyed by the lead's page bucket key, so a re-report inside the window replaces its
+    /// entry. Guarded by <see cref="_pendingLock"/>. Buckets are stamped only by <see cref="FlushPendingAsync"/>.
     /// </summary>
     private Dictionary<string, PendingPage> _pending = new(StringComparer.Ordinal);
     private readonly object _pendingLock = new();
@@ -95,19 +75,11 @@ public sealed class AnalysisNotificationService : IDisposable
         IReadOnlyList<(AnalysisFinding Member, string Key)> Members);
 
     /// <summary>
-    /// Per-symptom notification state. A below-critical finding is keyed by its incident
-    /// ("{serverId}:{IncidentId}", or its StoryPathHash when it has no incident id, so legacy and absolution
-    /// findings never collapse into one bucket). A CRITICAL-band finding (severity &gt;=
-    /// <see cref="CriticalSeverityCutoff"/>) is keyed by its OWN StoryPathHash, so a new critical escalates past
-    /// the incident dedup. Seeded lazily from the alert log on first lookup per key so a symptom that just
-    /// fired stays suppressed across a restart.
-    ///
-    /// <para>#2054: each bucket remembers the severity it last NOTIFIED at and when its story was last SEEN. A
-    /// story that keeps firing at the same severity notifies once, because an ambient chain at the notify
-    /// threshold, once per server, drowned the one genuine outlier. Re-notification needs the story to WORSEN
-    /// (<see cref="WorseningStep"/>) or to RESOLVE first: a bucket unseen for 2 x AnalysisNotifyCooldownMinutes
-    /// is pruned. Pruning is by last-SEEN, not last-notified, so a standing chain never ages back into
-    /// freshness.</para>
+    /// Per-symptom notification state. A below-critical finding is keyed by incident (else StoryPathHash, so findings
+    /// without an incident id do not collapse). A critical one is keyed by its own StoryPathHash, so it escalates past
+    /// the incident dedup. Seeded lazily from the alert log, so suppression survives a restart.
+    /// <para>#2054: a story re-notifies only if it worsens (<see cref="WorseningStep"/>) or resolves, meaning unseen for
+    /// 2 x AnalysisNotifyCooldownMinutes. Pruning is by last seen, not last notified.</para>
     /// </summary>
     private readonly ConcurrentDictionary<string, BucketState> _cooldowns = new();
 
@@ -118,63 +90,49 @@ public sealed class AnalysisNotificationService : IDisposable
     private sealed record BucketState(DateTime LastNotified, double LastNotifiedSeverity, DateTime LastSeen, bool Delivered);
 
     /// <summary>
-    /// How much a story's severity must rise over its last-notified level to re-notify while it keeps firing
-    /// (#2054). 0.25 on the 0-2 band separates an ambient chain at 1.50 from the one server worth a second look
-    /// at 1.80. A restart-seeded bucket has no persisted severity and assumes the notify threshold, so the first
-    /// post-restart re-notify needs threshold + step.
+    /// Severity rise over the last notified level that re-notifies a still-firing story (#2054). A restart-seeded bucket
+    /// has no stored severity and assumes the notify threshold.
     /// </summary>
     private const double WorseningStep = 0.25;
 
     /// <summary>
-    /// Severity at/above which a finding is CRITICAL-band, the canonical <c>&gt;= 1.5</c> cutoff every
-    /// recommendation reader bands CRITICAL by (<c>RecommendationDeduper.FromEngineSeverity</c>,
-    /// <c>LiteRecommendationsReader.SeverityBand</c>, <c>ViewerDataService.SeverityBand</c>). Such a finding
-    /// gets its own re-notify bucket, so a new critical joining an already-alerted incident is not silently
-    /// held. No shared named constant exists and this service references only PerformanceMonitor.Analysis.
+    /// Severity at or above which a finding is critical-band, the <c>&gt;= 1.5</c> cutoff the recommendation readers use
+    /// (e.g. <c>RecommendationDeduper.FromEngineSeverity</c>). There is no shared constant to reference here.
     /// </summary>
     private const double CriticalSeverityCutoff = 1.5;
 
     /// <param name="sender">The per-app alert dispatcher (its <c>EmailAlertService</c>).</param>
-    /// <param name="settings">Alert settings (severity threshold + cooldown; clamped per app).</param>
+    /// <param name="settings">Alert settings (severity threshold and cooldown, clamped per app).</param>
     /// <param name="serverIdResolver">
-    /// Resolves the persistence <c>serverId</c> for a finding. Lite: <c>f =&gt; f.ServerId.ToString()</c>;
+    /// The persistence <c>serverId</c> for a finding. Lite: <c>f =&gt; f.ServerId.ToString()</c>.
     /// Dashboard: the <c>IServerManager</c> GUID lookup with the int-id fallback.
     /// </param>
     /// <param name="logger">Diagnostic logger.</param>
     /// <param name="isServerSilenced">
-    /// Optional predicate (keyed by resolved <c>serverId</c>) that suppresses notifications for a silenced
-    /// server. Dashboard passes <c>AlertStateService.IsAnySilencingActive</c>. Lite passes
-    /// <c>AlertStateService.IsDeliverySilenced</c> for the finding's server.
+    /// Optional predicate (by resolved <c>serverId</c>) that suppresses a silenced server. Dashboard passes
+    /// <c>AlertStateService.IsAnySilencingActive</c>, Lite <c>AlertStateService.IsDeliverySilenced</c>.
     /// </param>
     /// <param name="showTrayNotification">
-    /// Optional <c>(title, message)</c> sink raised for every finding that notifies, so a local-only user with no
-    /// channel configured still gets a visible signal. Dashboard wires it to its tray
-    /// <c>NotificationService.ShowNotification</c>. Lite leaves it null. It runs inside the per-finding try, so a
-    /// sink fault is logged, not propagated.
+    /// Optional <c>(title, message)</c> sink for every finding that notifies, so a user with no channel still sees it.
+    /// Dashboard uses <c>NotificationService.ShowNotification</c>, Lite leaves it null. A fault is logged.
     /// </param>
     /// <param name="isStoryMuted">
-    /// Optional <c>(serverId, storyPathHash)</c> mute read (#3916), consulted at FLUSH time for every queued
-    /// page: a mute rule written inside the hold-back window drops the page, unstamped. Null means no re-check.
+    /// Optional <c>(serverId, storyPathHash)</c> mute read (#3916), checked at flush time, so a mute written during the
+    /// hold drops the page unstamped.
     /// </param>
     /// <param name="findOpenEngineAlert">
-    /// Optional <c>(serverId, nowUtc)</c> read (#7084 part 4): the newest delivered High CPU, Blocking Detected,
-    /// Blocking Wait Time or Deadlocks Detected row on that server in the last <see cref="OpenEngineAlerts.Window"/>
-    /// with no resolution row after it, or null. A page-routed incident that finds one is recorded as a digest
-    /// row naming it instead of paging. Null means no attach. A read that throws also pages, because a missed
-    /// attach costs one extra page and a swallowed page costs the operator the finding.
+    /// Optional <c>(serverId, nowUtc)</c> read (#7084) of the newest delivered, unresolved CPU, blocking or deadlock alert
+    /// in <see cref="OpenEngineAlerts.Window"/>. A paged incident that finds one is recorded as a digest row naming it.
+    /// A throw still pages.
     /// </param>
     /// <param name="getStoredStoryPaths">
-    /// Optional <c>(serverId, rootFactKey)</c> read of the distinct story paths that server has stored under that
-    /// root across the findings retention (#8012), consulted when a page-band member has no bucket and no page row
-    /// under its own hash, to find a WIDER path of the same root that was already paged. Read at most once per
-    /// server and root per <see cref="NotifyAsync"/> call. Null means no lookup.
+    /// Optional <c>(serverId, rootFactKey)</c> read of stored story paths across findings retention (#8012), to find an
+    /// already paged wider path of the same root. Read at most once per server and root per <see cref="NotifyAsync"/>.
     /// </param>
     /// <param name="readForcePlanTargetStates">
-    /// Optional <c>(serverId, targets)</c> read of the store's forcing and automatic-plan-correction state for a
-    /// finding's force-plan targets (#8542): the states and a null reason, or null and why the read failed. The
-    /// advice T-SQL gives no force statement for a target that state blocks. Null means no read. A read that
-    /// throws is logged and the notification still goes out, its T-SQL opening with the line that says the store
-    /// was not checked.
+    /// Optional <c>(serverId, targets)</c> read of the store's forcing and automatic plan correction state (#8542):
+    /// states, or null and a reason. Blocked targets get no force statement. A throw is logged and the T-SQL says the
+    /// store was not checked.
     /// </param>
     public AnalysisNotificationService(
         IFindingAlertSender sender,
@@ -222,9 +180,8 @@ public sealed class AnalysisNotificationService : IDisposable
     }
 
     /// <summary>
-    /// #8542: the store's forcing state for the force-plan targets the finding's advice T-SQL renders, through
-    /// the host's read. A read that throws is logged and comes back as a reason, so the notification still goes
-    /// out and its T-SQL says the store was not checked.
+    /// #8542: the forcing state of the finding's force-plan targets. A throw is logged and returned as a reason, so the
+    /// notification still goes out and its T-SQL says the store was not checked.
     /// </summary>
     private async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason)> ReadForcePlanTargetStatesAsync(AnalysisFinding finding)
     {
@@ -251,10 +208,9 @@ public sealed class AnalysisNotificationService : IDisposable
     }
 
     /// <summary>
-    /// Notifies at or above the configured severity, collapsing co-fired symptoms to one e-mail per incident per
-    /// cycle, except a CRITICAL-band symptom (severity &gt;= <see cref="CriticalSeverityCutoff"/>), which holds its
-    /// own re-notify bucket and escalates past the dedup. Each cycle sends one e-mail per incident, led by the
-    /// highest-severity member whose bucket is not cooling and naming the rest as co-fired. Never throws.
+    /// Notifies at or above the configured severity, one e-mail per incident per cycle, led by the highest-severity member
+    /// not cooling and naming the rest. A critical member (<see cref="CriticalSeverityCutoff"/>) has its own re-notify
+    /// bucket. Never throws.
     /// </summary>
     public async Task NotifyAsync(IReadOnlyList<AnalysisFinding> findings)
     {
@@ -670,13 +626,10 @@ public sealed class AnalysisNotificationService : IDisposable
     }
 
     /// <summary>
-    /// Delivers every page queued in the current hold-back window (#3916). Timer-driven in production, internal
-    /// so tests flush deterministically. Serialized, and never throws.
-    /// <para>Each queued page is re-checked first for the server's silence and the story's mute, and a dropped
-    /// page is NOT stamped. Against <see cref="IAlertSettings.AnalysisPageCap"/>: at or under the cap each page
-    /// is its own message, stamped by what it delivered. Over it, ONE summary names every page and every named
-    /// member's bucket is stamped with the summary's delivery. Pages are ordered newest first by analysis time,
-    /// then by severity.</para>
+    /// Delivers every queued page (#3916). Internal so tests can flush. Serialized, never throws.
+    /// <para>Each page is re-checked for silence and mute, and a dropped one is not stamped. Over
+    /// <see cref="IAlertSettings.AnalysisPageCap"/>, one summary names every page and stamps every member. Pages are
+    /// ordered newest analysis first, then severity.</para>
     /// </summary>
     internal async Task FlushPendingAsync()
     {
@@ -789,9 +742,8 @@ public sealed class AnalysisNotificationService : IDisposable
     }
 
     /// <summary>
-    /// Stamps EVERY member's bucket of a delivered-or-attempted page, since the page named every member and none
-    /// should re-fire until it WORSENS. Members arrive severity-DESC, so the first write to a shared bucket
-    /// carries its highest member's severity. <paramref name="delivered"/> arms the #2054 hold (#3916).
+    /// Stamps every member's bucket, since the page named them all. Members arrive severity-descending, so a shared bucket
+    /// keeps the highest severity. <paramref name="delivered"/> arms the #2054 hold (#3916).
     /// </summary>
     private void Stamp(PendingPage page, bool delivered, DateTime at)
     {
@@ -825,9 +777,8 @@ public sealed class AnalysisNotificationService : IDisposable
     }
 
     /// <summary>
-    /// The key-namespace prefix a digest-routed incident cools under (#3712). The page namespace has no prefix,
-    /// so a restart-seeded page bucket and an in-process one spell the same key. The pipe cannot occur in a
-    /// serverId (an int or a GUID) or a StoryPathHash (hex), so the namespaces never collide.
+    /// The key prefix a digest-routed incident cools under (#3712). The page namespace has none, so restart-seeded and
+    /// in-process page keys match. A pipe cannot occur in a serverId or StoryPathHash.
     /// </summary>
     private const string DigestBucketPrefix = "digest|";
 
@@ -842,13 +793,9 @@ public sealed class AnalysisNotificationService : IDisposable
     }
 
     /// <summary>
-    /// The newest delivered page time of any WIDER path of the same server and root as <paramref name="m"/>
-    /// (#8012), or null. Wider means its fact keys are a strict superset of <paramref name="m"/>'s typed keys
-    /// (<see cref="AnalysisFinding.PathKeys"/>, #3859). The candidates are <c>getStoredStoryPaths</c>'s answer
-    /// across the findings retention. A stored row keeps only the rendered path, so a candidate's keys are that
-    /// path split on the engine's join string, and a candidate whose segments outnumber its facts (the pileup's
-    /// path carries a statement hash beside its one fact) is skipped. A read or lookup that throws returns null
-    /// and the story pages: one extra page costs less than a swallowed one.
+    /// Newest delivered page time of a wider path (fact keys a strict superset of <paramref name="m"/>'s
+    /// <see cref="AnalysisFinding.PathKeys"/>) for the same server and root (#8012), or null. Stored rows keep only the
+    /// rendered path, so a candidate with more segments than facts is skipped. A failed read returns null and pages.
     /// </summary>
     private async Task<DateTime?> LastWiderPathPageUtcAsync(string serverId, AnalysisFinding m, SeedReads reads)
     {
@@ -995,19 +942,12 @@ internal static class FindingMessageFormatter
     }
 
     /// <summary>
-    /// Builds the structured <see cref="AlertContext"/> for the alert template: the Diagnosis summary first, then
-    /// the Advice/Remediation block when the shared library has one for the root fact key, then the drill-down
-    /// flattened into label/value pairs.
-    /// <para>#3612: the order is load-bearing on Slack. Its builder keeps the longest LEADING run of details that
-    /// fits the 50-block message budget and drops the rest with a stated omission, so most-essential-first keeps
-    /// the Diagnosis, Advice and T-SQL pointer, and the drill-down tail and per-hash incident fingerprints go
-    /// first. A five-fact story reaches 55 to 59 blocks before the budget. Add new items AFTER anything they are
-    /// less important than.</para>
+    /// The <see cref="AlertContext"/> for the template: Diagnosis, then Advice/Remediation, then the drill-down.
+    /// <para>#3612: order matters on Slack, which keeps the leading details that fit its 50-block budget and drops the
+    /// rest. Add new items after anything more important.</para>
     /// </summary>
-    /// <param name="forcePlanStates">#8542: the read-time forcing state of the finding's force-plan targets;
-    /// null withholds no statement.</param>
-    /// <param name="forcePlanStateUnavailableReason">Why that state could not be read, when it could not: the
-    /// remediation T-SQL then opens by saying no target was checked.</param>
+    /// <param name="forcePlanStates">#8542: forcing state of the force-plan targets. Null withholds no statement.</param>
+    /// <param name="forcePlanStateUnavailableReason">Why that state could not be read, stated at the top of the T-SQL.</param>
     public static AlertContext BuildContext(
         AnalysisFinding finding,
         double notifyThreshold,
@@ -1118,9 +1058,8 @@ internal static class FindingMessageFormatter
     }
 
     /// <summary>
-    /// #1140: derives the dedup incidents for the anomaly-finding alert path from the drill-down, reusing the
-    /// live builders' groupers and fingerprint so a deadlock, blocking chain or long-running query produces an
-    /// identical key on either path. Empty when the drill-down carries no fingerprintable identity.
+    /// #1140: dedup incidents from the drill-down, using the live builders' groupers and fingerprint so both paths produce
+    /// the same key. Empty when nothing is fingerprintable.
     /// </summary>
     private static List<AlertIncident> BuildIncidents(AnalysisFinding finding)
     {
@@ -1223,9 +1162,8 @@ internal static class FindingMessageFormatter
             : joined.Split(", ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     /// <summary>
-    /// Renders the two-sided <see cref="RiskDisclosure"/> as read-only prose for the cross-surface (email and
-    /// webhook) disclosure item. Sections are separated by blank lines so the prose renderer emits one paragraph
-    /// per chunk. Null when there is nothing to disclose.
+    /// The <see cref="RiskDisclosure"/> as prose for email and webhook, blank lines between sections so each is a
+    /// paragraph. Null when there is nothing to disclose.
     /// </summary>
     private static string? RenderRiskDisclosureBody(RiskDisclosure? risks)
     {
@@ -1248,10 +1186,8 @@ internal static class FindingMessageFormatter
     private const int DrillDownRowLimit = 3;
 
     /// <summary>
-    /// One drill-down section as a finding alert's detail item carries it: <see cref="DrillDownHeading"/> over the
-    /// section flattened by <see cref="FlattenInto"/>. Null when its shape is unexpected (the entry is skipped) or
-    /// it flattens to nothing. Shared with the Darling re-mask of finding alerts stored before #4005 (#4012), so
-    /// a rewritten row holds exactly what this builds.
+    /// One drill-down section as a detail item, or null when its shape is unexpected or empty. Shared with Darling's
+    /// re-mask of stored finding alerts (#4005, #4012), so a rewritten row matches.
     /// </summary>
     internal static AlertDetailItem? DrillDownItem(string key, object value)
     {
@@ -1273,14 +1209,9 @@ internal static class FindingMessageFormatter
     internal static string DrillDownHeading(string key) => Humanize(key);
 
     /// <summary>
-    /// Flattens one drill-down value into the item's label/value field pairs. Arrays are capped at the first
-    /// <see cref="DrillDownRowLimit"/> elements and nested objects/arrays render as compact JSON.
-    /// <para>#3644: an array of OBJECTS is also carried as <see cref="AlertDetailItem.Records"/>. The flat pairs
-    /// (<c>#1 Database</c>, <c>#1 Query Hash</c>, ...) suit every one-column surface but not Slack's two-across
-    /// <c>fields</c> grid, where #1's text lands beside #2's hash. Each row is ALSO packed as one record: the
-    /// ordinal, one summary line of its non-empty scalars in the record's own order
-    /// (<see cref="IsTextProperty"/> decides which are text), and its text(s) separately. The fields are
-    /// unchanged. Records are populated only when every kept element is an object.</para>
+    /// Flattens a drill-down value into label/value fields. Arrays stop at <see cref="DrillDownRowLimit"/>.
+    /// <para>#3644: an array of objects also fills <see cref="AlertDetailItem.Records"/>, because Slack's two-column grid
+    /// would set one row's text beside the next row's hash.</para>
     /// </summary>
     private static void FlattenInto(AlertDetailItem item, JsonElement element)
     {
@@ -1325,12 +1256,8 @@ internal static class FindingMessageFormatter
     }
 
     /// <summary>
-    /// One drill-down row as an <see cref="AlertDetailRecord"/> (#3644). The summary is the row's non-empty scalar
-    /// properties in property order as <c>Label: value</c> joined by <c>·</c>, with the same humanized label as
-    /// the flat field and numbers group-separated (<see cref="SummaryNumber"/>). Nulls and empty strings are left
-    /// out (the non-AG <c>replica_role</c> is empty on nearly every server), and the flat field keeps them. Text
-    /// properties go to <see cref="AlertDetailRecord.Texts"/> whole, not through <see cref="Truncate"/>, because
-    /// the collectors bound them (LEFT(..., 500)) and the Slack renderer states its own cut.
+    /// One drill-down row as an <see cref="AlertDetailRecord"/> (#3644): non-empty scalars as the summary, text properties
+    /// whole in <see cref="AlertDetailRecord.Texts"/> because collectors bound them and Slack states its own cut.
     /// </summary>
     private static AlertDetailRecord ToRecord(int ordinal, JsonElement row)
     {
@@ -1365,9 +1292,7 @@ internal static class FindingMessageFormatter
     }
 
     /// <summary>
-    /// Whether a drill-down property carries SQL text rather than a scalar (#3644). Every text-bearing property
-    /// the collectors emit is named for it (<c>query_text</c>, <c>blocked_sql</c>, <c>create_statement</c>), so
-    /// the suffix is the rule. A hash (<c>query_hash</c>) is a scalar and stays in the summary.
+    /// Whether a drill-down property carries SQL text (#3644). Collectors name these by suffix. A hash is a scalar.
     /// </summary>
     private static bool IsTextProperty(string name) =>
         name.EndsWith("_text", StringComparison.OrdinalIgnoreCase)

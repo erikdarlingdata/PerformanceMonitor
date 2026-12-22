@@ -34,13 +34,9 @@ namespace PerformanceMonitor.Darling.Service;
 internal sealed partial class DarlingSelfAlertEvaluator
 {
     /// <summary>
-    /// FLEET-level: the tool's OWN collectors regressing in cost on the monitored servers (#2674). Reads
-    /// <c>collect.collector_cost</c> for (server, collector) pairs whose latest day's query time exceeds their baseline,
-    /// fires once per pair on entry, re-fires on the cooldown, and resolves when it drops back.
-    /// <para>The figure includes the store's own plan/text probe and write-back (#3192), so a <c>query_store</c> regression can
-    /// be the STORE slowing. The alert says so, see <see cref="CostIsNotAllTargetSide"/>.</para>
-    /// Called once per cycle from the hourly store-metrics tick, AFTER the flush that writes the latest hour. Gated on the
-    /// master alerts switch before the first store read (#3464).
+    /// FLEET-level: the tool's own collectors regressing in cost (#2674), read from <c>collect.collector_cost</c>. The figure
+    /// includes store write-back (#3192), see <see cref="CostIsNotAllTargetSide"/>. Called from the hourly store-metrics tick
+    /// after the flush. Gated on the master alerts switch before the first store read (#3464).
     /// </summary>
     public async Task EvaluateCollectorCostAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
     {
@@ -236,23 +232,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// #3443: which selected regressions reach the PAGING channel and which go to <see cref="CollectorCostDigestMetric"/>
-    /// instead. PURE, and it decides nothing about detection: every row in <paramref name="regressions"/> appears in one of
-    /// the two lists.
-    /// <para>A lone collector's cost rise, at any magnitude the floor admits, degrades nothing and needs nothing before
-    /// morning. The urgent shape is the same collector rising across the fleet at once (a deployment or store-side change),
-    /// which <see cref="CostRegressionFleetWideMinServers"/> and the majority rule select.</para>
-    /// <para>The demotion fails toward the REPORT, opposite to this product's usual direction, and that is safe only because
-    /// the digest exists: a collector missing from <paramref name="census"/> still appears there in full, and the movers read
-    /// gates on the same floor. If the digest were removed this rule would have to invert.</para>
-    /// <para>Nothing is aggregated on the paging side: a fleet-wide regression still fires per (server, collector), so a
-    /// never-announced incident is not swallowed by a key shared with another server (#1154).</para>
+    /// #3443: splits regressions into PAGING and <see cref="CollectorCostDigestMetric"/> (pure, every row lands in one).
+    /// A fleet-wide rise pages (<see cref="CostRegressionFleetWideMinServers"/>), a lone one is report-only. Demoting is safe only
+    /// because the digest lists it. Paging stays per (server, collector) so no incident is swallowed by a shared key (#1154).
     /// </summary>
     /// <param name="regressions">Everything the regression predicate selected this tick.</param>
     /// <param name="census">
-    /// The fan-out denominator: <c>get_collector_cost</c>'s own ranked read over
-    /// <see cref="CollectorCostDenominatorWindow"/>, whose <c>ServerCount</c> is how many servers each collector ran on.
-    /// A collector absent from it has no denominator and is report-only.
+    /// The fan-out denominator from <c>get_collector_cost</c>'s ranked read. A collector absent from it is report-only.
     /// </param>
     internal static CostRegressionRouting RouteCostRegressions(
         IReadOnlyList<Mcp.DarlingCollectorCostReader.CostRegression> regressions,
@@ -319,15 +305,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
         IReadOnlyList<Mcp.DarlingCollectorCostReader.CostRegression> ReportOnly);
 
     /// <summary>
-    /// FLEET-level (#3443): the collector-cost DIGEST, one message per <see cref="CollectorCostDigestInterval"/>, listing every
-    /// (server, collector) pair whose per-run cost moved materially against its baseline in either direction (#3462, the same
-    /// <see cref="CostRegressionAddedMsFloor"/> as the paging predicate), ranked by collection time added or removed per day,
-    /// plus the heaviest collectors over the same window with no floor (expensive without moving is that section's catch, #2862).
-    /// <para>A report: fired with no severity, so <see cref="AlertSeverity.ForMetric"/> uses the metric's DECLARED INFO arm and
-    /// not the unmapped-metric fall-through, which a later severity sweep (#1136/#2090) would turn into a WARNING.</para>
-    /// <para>No resolution edge: a digest measures a period and has no state to leave, so no active flag and no "Cleared" row.</para>
-    /// <para>Empty sends nothing: no eligible pairs and no cost at all is <c>get_collection_health</c>'s question.</para>
-    /// <para>Muted through the shared seam. <see cref="StaleMuteMetric"/> decides its own mute because it reports mutes.</para>
+    /// FLEET-level (#3443): the collector-cost digest, one message per <see cref="CollectorCostDigestInterval"/>, listing
+    /// movers either way past <see cref="CostRegressionAddedMsFloor"/> (#3462) plus the heaviest collectors (#2862). No severity,
+    /// so <see cref="AlertSeverity.ForMetric"/> takes the declared INFO arm, safe from later severity sweeps (#1136/#2090).
+    /// No resolution edge. Empty sends nothing.
     /// </summary>
     internal async Task ApplyCollectorCostDigestAsync(
         IReadOnlyList<Mcp.DarlingCollectorCostReader.CostMover> movers,
@@ -388,13 +369,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Renders the digest (#3443). PURE and static, so the document a human reads is assertable.
-    /// <para>Each line carries every figure needed to judge the move: latest cost per run, run-weighted baseline, ratio, the
-    /// baseline's p95 and worst day, runs behind the latest figure, worst single run, and signed seconds per day. The
-    /// dispersion pair makes the ratio judgeable (#3462).</para>
-    /// <para>The heaviest-first census is load-bearing: a ranking by movement cannot surface a collector that is expensive
-    /// without being newly expensive (#2862).</para>
-    /// <para>Summary statistics rather than a per-day series: the closing line names <c>get_collector_cost</c> for the series.</para>
+    /// Renders the digest (#3443), pure and static. Each line carries the baseline's p95 and worst day so the ratio can be
+    /// judged (#3462). The heaviest-first list catches collectors expensive without moving (#2862).
     /// </summary>
     /* Internal rather than private so the pin over the prose can compare the SHIPPED fire's detail_text
        against this renderer's own output (#3834) — the two sibling documents' renderers are already
@@ -485,15 +461,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /* ------------------------- #3834: the three reports' structured rows ------------------------- */
 
     /// <summary>
-    /// The collector-cost digest's rows as an <see cref="AlertContext"/> (#3834), additive beside the prose
-    /// <see cref="RenderCollectorCostDigest"/> returns.
-    /// <para>Both are needed: the prose states this is a REPORT and not an incident, and the rows carry figures a paragraph
-    /// loses (a top mover whose run count is 1, a worst-run outlier). The Viewer dialog binds label/value pairs, Teams renders
-    /// fact sets, Slack field sections, and <c>{{context_json}}</c> carries the figures to automation.</para>
-    /// <para>The prose is unchanged: <see cref="AlertDetailText.ProseForDelivery"/> suppresses prose only when it is textually
-    /// EQUAL to <see cref="AlertDetailText.Flatten"/> of the context, which an essay never is.</para>
-    /// <para>The census is cut at <see cref="MaxListedCostHeaviest"/> as the prose cuts it, and the remainder gets a
-    /// heading-only "+N more" item so a rows-only surface cannot imply it showed everything. PURE and static.</para>
+    /// The digest rows as an <see cref="AlertContext"/> (#3834), beside the prose: the rows keep figures a paragraph loses.
+    /// <see cref="AlertDetailText.ProseForDelivery"/> drops prose only when textually equal to the flattened context. The
+    /// <see cref="MaxListedCostHeaviest"/> cut gets a "+N more" item.
     /// </summary>
     internal static AlertContext BuildCollectorCostDigestContext(
         IReadOnlyList<Mcp.DarlingCollectorCostReader.CostMover> movers,
@@ -570,10 +540,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// The fleet-sweep rollup's rows as an <see cref="AlertContext"/> (#3834): additive beside the prose, one item per thing
-    /// that HAPPENED, every cap applied with its remainder stated as a row. Band transitions first, then watch items opened
-    /// and closed, then the would-have-paged ledger's families. The aggregate counts lead as one summary item because they
-    /// describe the WINDOW, and a rows-only surface would otherwise lose that some sweeps could not prove their instruments.
+    /// The fleet-sweep rollup as an <see cref="AlertContext"/> (#3834). The aggregate summary item leads so a rows-only surface
+    /// still shows that some sweeps could not prove their instruments.
     /// </summary>
     internal static AlertContext BuildFleetSweepRollupContext(
         FleetSweepRollupFacts facts, DateTime spanStartUtc, DateTime spanEndUtc)
@@ -710,14 +678,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// The analysis singles digest's rows as an <see cref="AlertContext"/> (#3834): additive beside the prose, the alert's
-    /// ranking preserved, every cap's remainder stated as a row.
-    /// <para>One item per top mover by severity with the KEY a page would have carried (the alert-history
-    /// <c>metric_name</c>, the story hash <c>get_analysis_findings</c> resolves), the gate's reason and the #1140 dedup
-    /// fingerprints. By-family blocks follow, with the server list capped as the prose caps it.</para>
-    /// <para>The dedup keys ride as a FIELD, not <see cref="AlertContext.Incidents"/>: they fingerprint OTHER alerts' findings,
-    /// and populating Incidents would enter this report into per-event splitting and the incident delivery filter, a paging
-    /// mechanism it stays outside of.</para>
+    /// The singles digest as an <see cref="AlertContext"/> (#3834). The dedup keys ride as a field, not
+    /// <see cref="AlertContext.Incidents"/>: they fingerprint other alerts' findings, and Incidents would enter paging.
     /// </summary>
     internal static AlertContext BuildAnalysisSinglesDigestContext(AnalysisSinglesDigestFacts facts)
     {
@@ -851,19 +813,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /* ------------------------- #3466 lane 4: the fleet sweep's daily rollup ------------------------- */
 
     /// <summary>
-    /// FLEET-level (#3466): the fleet sweep's DAILY CHANNEL ROLLUP, one message at most once per
-    /// <see cref="FleetSweepRollupInterval"/>, summarizing the trailing day: band transitions, watch items opened and closed,
-    /// sweeps that could not prove their instruments and, when any covered sweep ran under master-off, the would-have-paged
-    /// ledger. Reuses the digest machinery (#3448): daily dedup, empty-sends-nothing, declared INFO arm, shared mute seam.
-    /// <para>Gated on the master switch before the first store read (#3464). Here the gate IS the delivery contract: the sweep
-    /// engine keeps running under master-off, so this method is the only place the sweep feature touches a channel. The gate
-    /// does not consume the interval, so the first tick after re-enable delivers a rollup of ITS trailing day, muted sweeps
-    /// included.</para>
-    /// <para>A rollup covers only the trailing day. Muted days beyond that get no post of their own, because recapping an
-    /// unbounded backlog floods the channel the mute existed to quiet. The sweep documents stay the permanent record (web feed,
-    /// <c>get_sweep_reports</c>), and the first post after re-enable states how many covered sweeps ran muted.</para>
-    /// <para>Called from the hourly store-metrics tick beside the collector-cost evaluation, with the delivered-today gate of
-    /// <see cref="DocumentDeliveredInsideIntervalAsync"/> (#3580). Testable through <see cref="ApplyFleetSweepRollupAsync"/>.</para>
+    /// FLEET-level (#3466): the daily fleet-sweep rollup, at most once per <see cref="FleetSweepRollupInterval"/>. Gated on the
+    /// master switch before the first store read (#3464): this is the sweep feature's only channel touch. The gate does not
+    /// consume the interval, so the first tick after re-enable reports its trailing day only. Delivered-today gate: #3580.
     /// </summary>
     public async Task EvaluateFleetSweepRollupAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
     {
@@ -914,16 +866,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// The apply half of <see cref="EvaluateFleetSweepRollupAsync"/>, split out so the fire/dedup lifecycle is testable with a
-    /// recording deliverer, a clock and fixture rows (the <see cref="ApplyCollectorCostDigestAsync"/> shape).
-    /// <para>A day with nothing to say posts NOTHING, not an all-clear: the digest's "empty sends nothing" rule, and an honest
-    /// all-clear would need the instrument-liveness proof behind it, which the web feed already carries every sweep. A quiet day
-    /// does not consume the interval.</para>
-    /// <para>Something to say is <see cref="FleetSweepRollupFacts.HasReportableContent"/>: a band transition, a watch item
-    /// opening or closing, a sweep that could not prove its instruments, an unparseable sweep document (an unreadable day must
-    /// not read as quiet), or any covered sweep run under master-off, even with an EMPTY ledger ("muted, and nothing would have
-    /// paged" is owed where silence would read as "nothing was checked").</para>
-    /// <para>No resolution edge and <c>severity: null</c>, so the DECLARED INFO arm decides (#3443). Muted through the shared seam.</para>
+    /// The apply half of <see cref="EvaluateFleetSweepRollupAsync"/>, split out for tests. A day with nothing reportable
+    /// (<see cref="FleetSweepRollupFacts.HasReportableContent"/>) posts nothing and does not consume the interval.
+    /// An unparseable sweep and a muted sweep count as reportable, so silence never reads as quiet (#3443: declared INFO).
     /// </summary>
     internal async Task ApplyFleetSweepRollupAsync(
         IReadOnlyList<FleetSweepRun> runs,
@@ -982,19 +927,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /* ------------------------- #3712: the analysis singles digest ------------------------- */
 
     /// <summary>
-    /// FLEET-level (#3712): the ANALYSIS SINGLES DIGEST, the third daily document beside the collector-cost digest and the
-    /// fleet-sweep rollup. One message at most once per <see cref="AnalysisSinglesDigestInterval"/>, naming every analysis
-    /// finding the corroboration gate routed to the digest in the trailing day, grouped by family then server, with top movers
-    /// by severity carrying the dedup keys a page would have carried.
-    /// <para><c>AnalysisNotificationService</c> routes lone, low-confidence anomaly stories here instead of paging: they stay
-    /// visible on web and MCP and in the ledger with the reason, and reach no paging channel. This is the one channel copy.</para>
-    /// <para>The source is the LEDGER, not the findings table (<see cref="AnalysisSinglesDigestReader"/>): a digest-routed row
-    /// exists for exactly the findings the gate decided about and carries the reason and fingerprints. Rows are deduplicated per
-    /// (server, story) at the newest severity.</para>
-    /// <para>Gated on the master switch up front and inside. Empty sends nothing and does not consume the interval. A failed
-    /// read skips the tick WITHOUT consuming the interval and counts into the #3013 census, because folding a fault into "no
-    /// singles today" would make an unreadable store a permanently quiet document. Testable through
-    /// <see cref="ApplyAnalysisSinglesDigestAsync"/>.</para>
+    /// FLEET-level (#3712): the daily ANALYSIS SINGLES DIGEST, the one channel copy of lone findings that
+    /// <c>AnalysisNotificationService</c> routes off paging. It reads the ledger (<see cref="AnalysisSinglesDigestReader"/>).
+    /// A failed read skips the tick without consuming the interval (#3013), so an unreadable store is not a quiet one.
     /// </summary>
     public async Task EvaluateAnalysisSinglesDigestAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
     {
@@ -1034,9 +969,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// The apply half of <see cref="EvaluateAnalysisSinglesDigestAsync"/>, split out so the fire/dedup lifecycle is testable
-    /// (the <see cref="ApplyFleetSweepRollupAsync"/> shape). No resolution edge and <c>severity: null</c>, so the DECLARED INFO
-    /// arm decides. Muted through the shared seam.
+    /// The apply half of <see cref="EvaluateAnalysisSinglesDigestAsync"/>, split out for tests. No resolution edge.
+    /// <c>severity: null</c> takes the declared INFO arm.
     /// </summary>
     internal async Task ApplyAnalysisSinglesDigestAsync(
         IReadOnlyList<AnalysisSinglesDigestReader.DigestRoutedRow> rows,
@@ -1107,11 +1041,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     internal sealed record SinglesFamily(string Family, int Singles, IReadOnlyList<SinglesServer> Servers);
 
     /// <summary>
-    /// Everything one singles digest says, extracted pure from the span's ledger rows so the empty decision and the render read
-    /// one value. <see cref="Singles"/> is a distinct count over deduplicated findings and <see cref="Rows"/> their raw row
-    /// count, stated in the document when it differs. <see cref="Held"/> counts held-alert rows (#7086) and
-    /// <see cref="HeldGroups"/> groups them by server and metric. <see cref="Servers"/> is distinct servers over both kinds and
-    /// <see cref="SingleServers"/> over singles alone.
+    /// One singles digest, pure from the ledger rows. <see cref="Singles"/> counts deduplicated findings, <see cref="Rows"/>
+    /// raw rows, <see cref="Held"/> held-alert rows (#7086), <see cref="Servers"/> both kinds, <see cref="SingleServers"/> singles.
     /// </summary>
     internal sealed record AnalysisSinglesDigestFacts(
         int Singles,
@@ -1131,10 +1062,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         string Server, string Metric, int Count, DateTime FirstUtc, DateTime LastUtc, string Reason);
 
     /// <summary>
-    /// Extracts the digest's facts from the span's digest-routed rows. PURE. Rows are deduplicated per (server, key), the newest
-    /// row's severity and reason winning. The family is the category between the <c>Analysis: </c> prefix and the <c> [</c>
-    /// hash bracket (<c>FindingMessageFormatter.MetricName</c>), and a name that does not parse keeps its whole text so nothing
-    /// is dropped. A row whose context JSON does not parse keeps its place with an empty reason and no keys.
+    /// Extracts the facts, pure. Rows dedupe per (server, key), newest winning. The family is the text between
+    /// <c>Analysis: </c> and <c> [</c> (<c>FindingMessageFormatter.MetricName</c>). Nothing unparseable is dropped.
     /// </summary>
     internal static AnalysisSinglesDigestFacts ExtractSinglesDigestFacts(
         IReadOnlyList<AnalysisSinglesDigestReader.DigestRoutedRow> rows)
@@ -1269,9 +1198,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Renders the singles digest (#3712). PURE and static, so the document is assertable. The detail states the span, what a
-    /// single IS and where the full finding lives, then top movers by severity, then by-family blocks. Every cap states the
-    /// remainder it did not list.
+    /// Renders the singles digest (#3712), pure and static. Every cap states what it did not list.
     /// </summary>
     internal static (string ShortMessage, string Detail) RenderAnalysisSinglesDigest(
         AnalysisSinglesDigestFacts facts, DateTime spanStartUtc, DateTime spanEndUtc)
@@ -1416,19 +1343,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /* ------------------------- #3580: the daily documents' delivered-today gate ------------------------- */
 
     /// <summary>
-    /// Whether a daily document was DELIVERED inside its interval as of <paramref name="now"/>, the gate both documents'
-    /// evaluate and apply halves consult (#3580). The store SEEDS process memory after a start, memory serves the process, and
-    /// every delivery writes both (the #981 email-cooldown shape).
-    /// <para>Memory answers whenever it holds anything: 23 of 24 hourly ticks cost one dictionary lookup. It may also answer
-    /// "outside the interval, deliver" without re-asking, because this process is the ONE writer, so once seeded the store
-    /// cannot hold a newer stamp.</para>
-    /// <para>The store is asked ONCE per document per process, on the first tick, and the answer is cached including
-    /// "nothing": a stamp inside the interval gates, one outside lets the document proceed, and no row or a failed read caches
-    /// <see cref="NoDeliveryKnown"/>, which reads as "deliver". Re-asking on a fault would log and count the same failure twice
-    /// per tick in the #3013 census.</para>
-    /// <para>A failed stamp read falls OPEN to memory, warns, and is counted once per process. Failing CLOSED would let a store
-    /// hiccup silence a daily document. Fail-open costs at most one extra copy per process, because the memory gate holds once
-    /// a delivery lands. No store configured (<see cref="_deliveryStamps"/> null) is memory only.</para>
+    /// Whether a daily document was delivered inside its interval (#3580). Memory answers once seeded, since this process is
+    /// the only writer. The store is asked once per document per process. A failed stamp read falls open, warns once and costs
+    /// at most one extra copy, because failing closed would let a store hiccup silence the document.
     /// </summary>
     private async Task<bool> DocumentDeliveredInsideIntervalAsync(
         ConcurrentDictionary<string, DateTime> lastDelivered, string memoryKey, string stampKey,
@@ -1486,17 +1403,14 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// What <see cref="DocumentDeliveredInsideIntervalAsync"/> caches when the store had no answer (no row, or a read that
-    /// threw), so the store is asked once per document per process (#3580). Reads as "deliver": compared by identity before the
-    /// interval arithmetic, so it is never mistaken for a real stamp. <see cref="DateTime.MinValue"/> rather than a nullable
-    /// because every sibling gate keys on presence, and presence means "asked".
+    /// Cached when the store had no answer (no row or a failed read), so it is asked once (#3580). Compared by identity and reads
+    /// as "deliver". Not nullable because the sibling gates key on presence.
     /// </summary>
     private static readonly DateTime NoDeliveryKnown = DateTime.MinValue;
 
     /// <summary>
-    /// The slot a delivery at <paramref name="now"/> serves (#4652): the latest slot at or before now on the daily grid anchored
-    /// at the previous slot, so a late tick does not push the next slot later. A missed day is skipped, not replayed
-    /// (<see cref="CollectorCadence.NextDue"/>). With no previous slot the delivery instant starts the grid.
+    /// The slot a delivery at <paramref name="now"/> serves (#4652): the latest on the daily grid from the previous slot, so a
+    /// late tick does not push later slots. A missed day is skipped (<see cref="CollectorCadence.NextDue"/>).
     /// </summary>
     internal static DateTime ServedSlot(DateTime? previousSlot, DateTime now, TimeSpan interval) =>
         previousSlot is DateTime previous && previous != NoDeliveryKnown && now >= previous + interval
@@ -1520,11 +1434,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, DocumentFailureRun> _documentFailures = new();
 
     /// <summary>
-    /// #6215: the log half of a failed document delivery. The document retries every tick (no stamp is written), but a dead
-    /// channel must not log the same Warning hourly (the Windows event log keeps Warnings). The FIRST failure, and any whose
-    /// error differs from the last, is a Warning. A repeat of the same error is Information with the running count, and a
-    /// Warning again once <see cref="DocumentFailureReminderInterval"/> has passed since the last Warning. The channel's own
-    /// state is reported by the "Notification Channel Failing" alert. Runs on the evaluator's clock.
+    /// #6215: logs a failed document delivery. A dead channel must not write the same Warning every tick (the Windows event log
+    /// keeps them): repeats are Information until <see cref="DocumentFailureReminderInterval"/> passes.
     /// </summary>
     private void LogDocumentDeliveryFailure(string documentName, string error, DateTime now)
     {
@@ -1576,18 +1487,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Records that a daily document was DELIVERED, as the SLOT it served (<see cref="ServedSlot"/>), into process memory and
-    /// the delivery stamp when a store is configured, unless the deliverer reported <see cref="AlertDelivery.ChannelFailed"/> (#3580).
-    /// <para>"Failed" is the one disposition that writes nothing: a channel was attempted and nothing reached a reader, so the
-    /// next tick must retry. Every other answer is a delivery or the product's decision that nothing is owed:
-    /// <see cref="AlertDelivery.ChannelMuted"/>, <see cref="AlertDelivery.ChannelNoneConfigured"/> (the history row IS the
-    /// delivery, and retrying hourly would write 24 rows a day), <see cref="AlertDelivery.ChannelThrottled"/> and
-    /// <see cref="AlertDelivery.ChannelFolded"/>. A <c>null</c> report is "unreported", not "failed", and stamps. Stating the
-    /// exclusion rather than an allow-list means a disposition added later defaults to the quiet side.</para>
-    /// <para>The stamp write is failure-isolated and NOT counted (a write, not a condition read, the
-    /// <see cref="RecordResolutionAsync"/> distinction). Memory is stamped first, so a store that will not take the write still
-    /// gates this process, and the warning says the next restart will re-announce. The slot comes from <paramref name="now"/>,
-    /// the controllable clock.</para>
+    /// Records a delivery as the slot it served (<see cref="ServedSlot"/>). Only <see cref="AlertDelivery.ChannelFailed"/> writes
+    /// nothing, so the next tick retries (#3580). Every other report stamps, including none configured (the history row is the
+    /// delivery), muted and a null report. Memory is stamped first so a failed store write still gates this process.
     /// </summary>
     private async Task RecordDocumentDeliveredAsync(
         ConcurrentDictionary<string, DateTime> lastDelivered, string memoryKey, string stampKey,
@@ -1644,9 +1546,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     internal sealed record RollupLedgerFamily(string Family, int Rows, IReadOnlyList<string> Servers);
 
     /// <summary>
-    /// Everything one rollup says, extracted pure from the day's run rows, ledger rows and names map, so the
-    /// reportable-content decision and the render read one value. The counts are TOTALS: the render caps what it lists and
-    /// states the remainder.
+    /// One rollup's facts, pure. The counts are totals: the render caps lists and states the remainder.
     /// </summary>
     internal sealed record FleetSweepRollupFacts(
         int Sweeps,
@@ -1670,12 +1570,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Extracts the rollup's facts from the day's rows. PURE, so <c>FleetSweepRollupTests</c> drives every branch with fixtures.
-    /// The run columns carry the mute header and liveness verdict. Transitions and watch events are parsed from each run's own
-    /// document (<c>changes.band_transitions</c>, <c>watch.opened</c>, <c>watch.closed</c>), the authority on what each sweep
-    /// SAID. Anything unreadable is COUNTED (<see cref="FleetSweepRollupFacts.UnreadableItems"/>) and the count is itself
-    /// reportable: an unreadable day must not render as a quiet one. Runs are processed oldest-first, so transitions read
-    /// chronologically and the final band census is the newest READABLE sweep's.
+    /// Extracts the rollup facts, pure. Transitions and watch events come from each run's own document
+    /// (<c>changes.band_transitions</c>, <c>watch.opened</c>, <c>watch.closed</c>). Unreadable items are counted and reportable
+    /// (<see cref="FleetSweepRollupFacts.UnreadableItems"/>). Oldest first, so the census is the newest readable sweep's.
     /// </summary>
     internal static FleetSweepRollupFacts ExtractRollupFacts(
         IReadOnlyList<FleetSweepRun> runs,
@@ -1811,10 +1708,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Renders the rollup. PURE and static like <see cref="RenderCollectorCostDigest"/>: <c>FleetSweepRollupTests</c> parses the
-    /// output and holds its printed figures to each other. Sections render only when they have something to say. The frame states
-    /// the covered window explicitly (#2506) and names the web feed as the record surface, because the rollup is the day's
-    /// CEILING, not the day.
+    /// Renders the rollup, pure and static. It states the covered window (#2506) and names the web feed as the record.
     /// </summary>
     internal static (string ShortMessage, string Detail) RenderFleetSweepRollup(
         FleetSweepRollupFacts facts, DateTime spanStartUtc, DateTime spanEndUtc)
