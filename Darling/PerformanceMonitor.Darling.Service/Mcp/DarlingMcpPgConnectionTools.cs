@@ -191,7 +191,7 @@ public sealed class DarlingMcpPgConnectionTools
 
     /* Every capture writes its totals row, so a window with none is a window the collector did not run in. */
     private static async Task<string> NoCaptureAsync(
-        NpgsqlDataSource postgres, string tool, DarlingServerResolver.ResolvedServer resolved, int hoursBack, DateTime start, DateTime windowEnd,
+        NpgsqlDataSource postgres, string tool, (int ServerId, string ServerName, string DisplayName) resolved, int hoursBack, DateTime start, DateTime windowEnd,
         ILogger? logger, CancellationToken cancellationToken)
     {
         var gated = await DarlingEngineCapability.NotCollectedStatusAsync(
