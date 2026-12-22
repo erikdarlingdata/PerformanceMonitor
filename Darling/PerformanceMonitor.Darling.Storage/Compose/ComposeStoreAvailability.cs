@@ -22,12 +22,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The service's cached answer to "which retention rollups does this store have, and how far back has each materialized?" (#1665,
-/// #1664, and since #3905 the gate the daily-summary reader routes on), plus the "partial window" notice for routes that availability
-/// (or the value-remap and dimension-coverage gates) forced below what the window's age wanted. The answer is re-probed at most every
-/// <see cref="ReprobeInterval"/> (see <see cref="GetRollupsAsync(NpgsqlDataSource, CancellationToken)"/>), so an ensure sweep or
-/// backfill converges without a restart. A failed probe answers <see cref="RollupAvailability.None"/>: raw always exists, so routing
-/// everything to raw is never wrong. Keyed per data source so gated-live tests running several stores in one process never share a shape.
+/// The service's cached answer to which retention rollups the store has and how far each has materialized (#1665,
+/// #1664, #3905), plus the "partial window" notices. Re-probed at most every <see cref="ReprobeInterval"/>. A failed
+/// probe answers <see cref="RollupAvailability.None"/> (raw always exists). Keyed per data source so tests with
+/// several stores never share a shape.
 /// </summary>
 internal static class ComposeStoreAvailability
 {
@@ -62,16 +60,11 @@ internal static class ComposeStoreAvailability
     internal static readonly TimeSpan ReprobeInterval = TimeSpan.FromMinutes(5);
 
     /// <summary>
-    /// The store's rollup availability AND each rollup's materialized-coverage floor, probed lazily and cached per data source.
-    /// <para><b>Coverage expires even when availability does not (#1759).</b> A created aggregate is never dropped outside the service's
-    /// own reshape sweep, but a coverage floor MOVES: <c>--backfill-rollups</c> pushes it back and a retention drop pushes it forward.
-    /// Pinning a pre-backfill floor would keep raw fallbacks until a restart, so the <see cref="ReprobeInterval"/> TTL applies
-    /// unconditionally.</para>
-    /// <para><b>One probe in flight per data source (#3905).</b> The daily-summary reader, agents, compose panels, trend tools and custom
-    /// alerts all read this gate, and the coverage probe is >= 1.7 s on the largest store, so a stale cache is refreshed by exactly one
-    /// probe and arriving callers await it (the single-flight shape of <c>DarlingFleetReader.CollectionHealthMemo</c>, #3735). The shared
-    /// probe runs on <see cref="CancellationToken.None"/>, so a caller's token releases only that caller's wait, and a failure is the
-    /// cached raw fallback. A reader that must not route on that fallback calls
+    /// Rollup availability and coverage floors, probed lazily and cached per data source.
+    /// <para>Coverage expires even when availability does not (#1759): backfill and retention move floors.</para>
+    /// <para>One probe in flight per data source (#3905, shaped like #3735): the probe is slow on large stores. It runs
+    /// on <see cref="CancellationToken.None"/>, so a caller's token releases only its own wait. A failure is the cached
+    /// raw fallback. A reader that must not route on it calls
     /// <see cref="GetMeasuredRollupsAsync(NpgsqlDataSource, CancellationToken)"/>.</para>
     /// </summary>
     internal static ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetRollupsAsync(
@@ -89,12 +82,9 @@ internal static class ComposeStoreAvailability
         => GetRollupsAsync(postgres, probe, null, null, cancellationToken);
 
     /// <summary>
-    /// #11841: <see cref="GetRollupsAsync(NpgsqlDataSource, CancellationToken)"/> for a reader of the floors of <paramref name="scope"/>
-    /// only. The probe measures those views inline and leaves every other cold view to its own reader, so a first read waits only on the
-    /// floors it needs. The answer is kept apart from the all-views one (see
-    /// <see cref="GetMeasuredRollupsAsync(NpgsqlDataSource, Func{NpgsqlDataSource, CancellationToken, Task{ValueTuple{RollupAvailability, RollupCoverage}}}, IReadOnlyCollection{string}, CancellationToken)"/>),
-    /// so a floor outside the scope never reaches a reader that treats it as measured. Pass every view the routing reads, floors and
-    /// ceilings both.
+    /// #11841: the floors of <paramref name="scope"/> only. Those views are measured inline, and the answer is cached
+    /// apart from the all-views one, so a floor outside the scope never reads as measured. Pass every view the routing
+    /// reads, floors and ceilings both.
     /// </summary>
     internal static ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetRollupsAsync(
         NpgsqlDataSource postgres, IReadOnlyCollection<string> scope, CancellationToken cancellationToken)
@@ -136,13 +126,11 @@ internal static class ComposeStoreAvailability
         };
 
     /// <summary>
-    /// The same cached gate, for a reader whose numbers the failure fallback would falsify (#3905: the daily summary).
-    /// <para>The fallback <see cref="RollupAvailability.None"/> sends any window to raw (<see cref="RetentionTierRouter"/>). Compose
-    /// panels accept that: raw is complete on plain PostgreSQL, and on TimescaleDB a panel without its rollup reads as a partial window.
-    /// The daily summary cannot: with raw purges armed, raw <c>query_stats</c> holds four days, so a routed month prints
-    /// <c>unique_queries = 0</c> for every older day, neither NULL nor in <c>days_missing</c> (the #3653 A6 lie). So a cached failure is
-    /// not an answer here. This reader probes again on its own token, and a probe that fails again surfaces as the caller's error. A
-    /// success is used and not written back, because the failure fallback and its interval are the compose panels' contract.</para>
+    /// The cached gate for a reader the failure fallback would falsify (#3905: the daily summary).
+    /// <para>The <see cref="RollupAvailability.None"/> fallback routes to raw. With raw purges armed, raw
+    /// <c>query_stats</c> holds only days, so a routed month prints <c>unique_queries = 0</c> for older days (#3653). So a
+    /// cached failure is re-probed on this caller's token, a second failure is its error, and a success is not written
+    /// back.</para>
     /// </summary>
     internal static ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetMeasuredRollupsAsync(
         NpgsqlDataSource postgres, CancellationToken cancellationToken)
@@ -207,14 +195,11 @@ internal static class ComposeStoreAvailability
     internal static void ResetStoreGatesForTests() => s_sharedGates.Clear();
 
     /// <summary>
-    /// #8824: <see cref="GetMeasuredRollupsAsync(NpgsqlDataSource, CancellationToken)"/> for the daily-summary reader, kept per STORE
-    /// (<paramref name="storeKey"/>, from <see cref="DailySummaryRangeCache.StoreKeyFor"/>) instead of per data source. The service reads one
-    /// store through three pools, and a probe the warm pass made through the worker's never served the web host's first read, while the
-    /// coverage probe is the longest statement of that read on a large store (#3905). A measured answer older than
-    /// <see cref="ReprobeInterval"/> and younger than <see cref="StaleServeLimit"/> is returned at once and one background probe (through
-    /// the pool of the call that found it old, on no caller's token) replaces it: a cached floor moves a window to another tier for at
-    /// most the answer's age and never changes a count. An older or missing answer is awaited, and a failed probe is never cached or
-    /// served (<see cref="GetMeasuredRollupsAsync(NpgsqlDataSource, CancellationToken)"/> probes again).
+    /// #8824: the measured rollups for the daily-summary reader, cached per STORE (<paramref name="storeKey"/>, from
+    /// <see cref="DailySummaryRangeCache.StoreKeyFor"/>), since the service reads one store through several pools. An
+    /// answer between <see cref="ReprobeInterval"/> and <see cref="StaleServeLimit"/> old is returned while one
+    /// background probe (no caller's token) replaces it: a stale floor changes the tier, never a count. Older or missing
+    /// is awaited, and a failed probe is never cached or served.
     /// </summary>
     internal static async ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetMeasuredRollupsForStoreAsync(
         object storeKey, NpgsqlDataSource postgres, CancellationToken cancellationToken)
@@ -296,11 +281,9 @@ internal static class ComposeStoreAvailability
     }
 
     /// <summary>
-    /// The shared answer for <paramref name="postgres"/> and <paramref name="scope"/>. With <paramref name="allowStale"/> (#11841, only
-    /// <see cref="GetRollupsAsync(NpgsqlDataSource, CancellationToken)"/> callers) a measured answer older than
-    /// <see cref="ReprobeInterval"/> and within <see cref="RoutedStaleServeLimit"/> is returned at once while one probe replaces it. A
-    /// failed answer, one missing a floor the caller reads, and one past the limit are awaited from a fresh probe, so the age a reader
-    /// routes on never passes the limit. The measured readers (<see cref="GetMeasuredRollupsAsync(NpgsqlDataSource, CancellationToken)"/>) keep waiting.
+    /// The shared answer for <paramref name="postgres"/> and <paramref name="scope"/>. With <paramref name="allowStale"/>
+    /// (#11841) an answer up to <see cref="RoutedStaleServeLimit"/> old is returned while one probe replaces it. A failed,
+    /// over-age or floor-missing answer is awaited. Measured readers always wait.
     /// </summary>
     private static async ValueTask<ProbeAnswer> GetAnswerAsync(
         NpgsqlDataSource postgres,
@@ -487,19 +470,12 @@ internal static class ComposeStoreAvailability
     }
 
     /// <summary>
-    /// The caller-facing "partial window" notice for a compiled panel, or null when the route can honestly serve the whole window. It
-    /// fires when the route landed on a tier whose RETENTION cannot reach the window's start on a retention-active store: raw keeps
-    /// ~<see cref="TimescaleSupport.RawRetentionInterval"/>, the hourly CAGG ~<see cref="TimescaleSupport.HourlyRetentionInterval"/>, the
-    /// daily CAGG everything. It states the FACT (older points are missing) without guessing the cause, since a missing rollup, a value
-    /// expression the CAGG can't remap and an uncovered dimension all truncate identically. With no rollups at all
-    /// (<see cref="RollupAvailability.None"/>, plain PostgreSQL or a failed probe) there is no notice, because no retention policy
-    /// drops raw (#1665). Scoped to the TIERED tables (<see cref="ComposeCaggCatalog"/>): other sources live on the 30-day collector
-    /// purge, so a 7-day wait_stats panel is complete on raw. When this returns null the runner asks where the panel's rows start
-    /// (<see cref="BuildDataStartNoticeAsync"/>).
-    /// <para><b>MEASURED beats assumed (#1759).</b> The retention span is the wrong proxy where the #1680 arming gate holds raw purges
-    /// PAUSED, so raw holds months, and assuming would stamp "older points are not included" on complete panels. When
-    /// <paramref name="coverage"/> carries a real floor for the routed tier, that floor decides, and the span is the fallback for an
-    /// unmeasured store.</para>
+    /// The "partial window" notice for a compiled panel, or null. It fires when the routed tier's retention cannot reach
+    /// the window's start, and states only that older points are missing, since several causes truncate alike.
+    /// <see cref="RollupAvailability.None"/> gives no notice because nothing drops raw (#1665). Only tiered tables
+    /// (<see cref="ComposeCaggCatalog"/>). On null the runner calls <see cref="BuildDataStartNoticeAsync"/>.
+    /// <para>Measured beats assumed (#1759): with raw purges paused (#1680) raw holds months, so a real
+    /// <paramref name="coverage"/> floor decides and the retention span is only the fallback.</para>
     /// </summary>
     internal static string? BuildRetentionNotice(
         string sourceTable, ComposeRoute route, DateTime windowStartUtc, DateTime nowUtc,
@@ -568,17 +544,12 @@ internal static class ComposeStoreAvailability
     }
 
     /// <summary>
-    /// The "partial window" notice for a panel whose coverage starts after its window does, or null when coverage reaches the window's
-    /// start (rows or not), when no server in scope holds a row or logged a run in the window, when the window lies wholly before the
-    /// coverage (the run log outlives the table, so a logged run counts a server in a window whose rows are purged), or when the probe
-    /// fails (it costs the panel its notice, never its chart, and a cancellation still propagates). Coverage is read per server for
-    /// the relations the panel read (<see cref="DataStartSources"/>): the later of the server's first collection and the table's
-    /// retention edge, moved earlier by any row it holds in the window. For a source with no scheduled edge (a rollup, the raw relations
-    /// the gated purge owns, a baseline-floored collector) it is the oldest row at or before the window's end
-    /// (<see cref="DataWindowFloor"/>). It names no cause: retention and a server added last week truncate alike. The
-    /// <see cref="RawWindowFloor.IsTruncated"/> slack of the Queries tab's "Showing since" banner decides, so both call the same cut.
-    /// <para>A failed probe is logged through <paramref name="logger"/> at Debug with the exception. This runs once per panel run, so a
-    /// standing fault at Warning would log on every refresh of every panel. Null reports nothing.</para>
+    /// The "partial window" notice for a panel whose data starts after its window, else null. Also null when no server
+    /// in scope has a row or a logged run in the window, when the window lies wholly before coverage (the run log outlives
+    /// the table), or when the probe fails. Coverage is per server over <see cref="DataStartSources"/>: the later of first
+    /// collection and the retention edge, moved earlier by any row in the window. With no scheduled edge it is the oldest
+    /// row (<see cref="DataWindowFloor"/>). Cut by <see cref="RawWindowFloor.IsTruncated"/>, as the Queries tab banner.
+    /// <para>A failed probe logs at Debug, since this runs on every panel refresh.</para>
     /// </summary>
     internal static async Task<string?> BuildDataStartNoticeAsync(
         NpgsqlDataSource postgres, string sourceTable, ComposeRoute route, IReadOnlyList<string>? servers,
@@ -638,14 +609,11 @@ internal static class ComposeStoreAvailability
             $"partial window: this grid shows only the newest rows, back to {oldestShownUtc:yyyy-MM-dd HH:mm} UTC, because it stops at its row limit. The window started at {windowStartUtc:yyyy-MM-dd HH:mm} UTC. The grid covers {oldestShownUtc:yyyy-MM-dd HH:mm} to {windowEndUtc:yyyy-MM-dd HH:mm} UTC.");
 
     /// <summary>
-    /// The relations a compiled panel read, as data-start probe sources: the raw table on a raw route (none when the probe cannot read it
-    /// by index, <see cref="DataWindowFloor.Source.TryForCollectorTable"/>), or each rollup the route's FROM clause names, both halves when
-    /// it stitches a superseded rollup to its successor. Read off <see cref="ComposeRoute.CaggFromClause"/> so the probe asks about what
-    /// the panel read, and each name is checked against the rollup registry (<see cref="DataWindowFloor.Source.TryForRollup"/>) before
-    /// it is spliced. The superseded half is probed whole (the route reads it below the stitch boundary). The successor is probed from
-    /// <see cref="ComposeRoute.StitchBoundaryUtc"/> up, taken from the router and never from the clause text, because a bucket it holds
-    /// below the boundary cannot move the start earlier. The successor is the relation the registry names as another's successor, so
-    /// clause order does not matter. A rollup route without a FROM clause is a router defect and throws.
+    /// The relations a compiled panel read, as data-start probe sources: the raw table (none when it has no index to
+    /// probe), or each rollup in <see cref="ComposeRoute.CaggFromClause"/>, checked against the registry before it is
+    /// spliced. A superseded rollup is probed whole. Its successor is probed from
+    /// <see cref="ComposeRoute.StitchBoundaryUtc"/> up, since earlier buckets cannot move the start. A rollup route with
+    /// no FROM clause is a router defect and throws.
     /// </summary>
     internal static IReadOnlyList<DataWindowFloor.Source> DataStartSources(string sourceTable, ComposeRoute route)
     {
@@ -685,16 +653,11 @@ internal static class ComposeStoreAvailability
         new(@"\b" + Regex.Escape(PgSchemaGenerator.CollectSchema) + @"\.([a-z_][a-z0-9_]*)\b", RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// The row-cap sibling of <see cref="BuildRetentionNotice"/> (#1687): a time-series panel whose (buckets x groups) product exceeds
-    /// <see cref="ComposeLimits.HardRowCap"/> is truncated by the compiler's LIMIT, and the caller must be told: the numbers are right
-    /// and the WINDOW is wrong.
-    /// <para>Detected by <paramref name="rowCount"/> landing EXACTLY on the cap, the only signal, since the compiler cannot know the
-    /// group cardinality ahead of time. A panel producing exactly the cap on its own is reported as capped, a false positive accepted
-    /// because a truncated chart that looks complete is the worse error.</para>
-    /// <para>TIME-SERIES SHAPES ONLY, plain and #2734 rank-then-bucket alike (row count is series x buckets, and the topN LIMIT lives
-    /// in the rank CTE). A Ranked panel's LIMIT is the user's own topN, and Scalar is a single row.</para>
-    /// <para>#7729: <paramref name="firstBucketUtc"/> is the earliest bucket the capped rows hold, so the sentence says where the data
-    /// starts, since the chart's axis still runs over the whole window. Null when the rows carry no readable bucket.</para>
+    /// The row-cap sibling of <see cref="BuildRetentionNotice"/> (#1687): a time-series panel over
+    /// <see cref="ComposeLimits.HardRowCap"/> is cut by the compiler's LIMIT, so the numbers are right and the window is
+    /// wrong. <paramref name="rowCount"/> landing exactly on the cap is the only signal, so an exact fit reports too.
+    /// <para>Time-series shapes only: a Ranked LIMIT is the user's topN.</para>
+    /// <para>#7729: <paramref name="firstBucketUtc"/>, the earliest bucket held, says where the data starts.</para>
     /// </summary>
     internal static string? BuildRowCapNotice(PanelMode mode, int rowCount, DateTime? firstBucketUtc = null)
     {

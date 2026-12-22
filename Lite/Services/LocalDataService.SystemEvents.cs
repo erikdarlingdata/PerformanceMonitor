@@ -240,12 +240,10 @@ public sealed class IoIssuesRow(IoIssuesRecord record)
 }
 
 /// <summary>
-/// One significant Default Trace event (the Default Trace sub-tab): the always-on server events no DMV captures (file auto-grow/shrink stalls, severe
-/// ErrorLog writes, schema DDL, security audits, Server Memory Change), classified via <see cref="DefaultTraceEventSignificance.Classify"/>.
-/// The Default Trace StartTime is the monitored server's LOCAL wall clock, so <see cref="LocalDataService.GetDefaultTraceEventsAsync"/> converts it
-/// to naive-UTC before this row, and <see cref="EventTimeLocal"/> sorts with the other System Events grids. It renders through
-/// <see cref="SystemEventRowFormat.StoredWallClock"/> and never takes an offset, since an event in the repeated autumn hour cannot say which pass it
-/// was in (#4766).
+/// One significant Default Trace event (file grow/shrink stalls, severe ErrorLog writes, DDL, audits, Server Memory
+/// Change), classified by <see cref="DefaultTraceEventSignificance.Classify"/>. StartTime is server LOCAL, converted
+/// to naive-UTC upstream, and renders through <see cref="SystemEventRowFormat.StoredWallClock"/> with no offset, since
+/// a repeated autumn hour cannot say which pass it was (#4766).
 /// </summary>
 public sealed class DefaultTraceEventRow
 {
@@ -439,11 +437,10 @@ ORDER BY event_time DESC";
     }
 
     /// <summary>
-    /// The significant memory-broker rows plus how many broker events of each notification value (STABLE, GROW, SHRINK) the window held before the gate
-    /// (#7466), in one read. <c>RawEventCount</c> is the number of stored broker events read, parsed or not, which is what the empty reply's
-    /// <c>events_in_window</c> counts and what Darling reports.
-    /// <para>#11244: <paramref name="limit"/> is the number of rows the caller shows. <c>Rows</c> holds at most that many (the newest), and
-    /// <c>SignificantCount</c> is every SHRINK row the window held, which is what <c>event_count</c> reports. Null returns every row.</para>
+    /// The significant memory-broker rows plus counts per notification value before the gate, in one read (#7466).
+    /// <c>RawEventCount</c> counts stored events read, parsed or not (<c>events_in_window</c>).
+    /// <para><paramref name="limit"/> caps <c>Rows</c> to the newest, and <c>SignificantCount</c> is every SHRINK row
+    /// (<c>event_count</c>). Null returns every row (#11244).</para>
     /// </summary>
     internal async Task<(List<MemoryBrokerRow> Rows, int SignificantCount, SortedDictionary<string, int> NotificationCounts, int RawEventCount)> GetMemoryBrokerWithCountsAsync(
         int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null,
@@ -484,11 +481,9 @@ ORDER BY event_time DESC";
     internal Action? AfterBrokerCopiesProbeForTests { get; set; }
 
     /// <summary>
-    /// #11244: the broker events of a window as <see cref="GetMemoryBrokerWithCountsAsync"/> needs them. Every statement runs in one transaction, so the
-    /// copies probe and the statements after it read one snapshot and a collector run storing a copy between them cannot contradict the probe. The
-    /// transaction holds no lock of its own. The answer is the notification count of every plain event (SHRINK too) and the XML, newest first, of each
-    /// event that is not plain and of the newest <paramref name="limit"/> plain SHRINK events (all when null), flagged as plain SHRINK
-    /// (<see cref="ReadBrokerEventsInSnapshotAsync"/>).
+    /// The window's broker events for counting (#11244). One transaction, so the copies probe and later statements share
+    /// a snapshot and a collector run cannot contradict the probe. Returns plain-event counts and the XML of every
+    /// non-plain event and the newest <paramref name="limit"/> plain SHRINK ones (all when null).
     /// </summary>
     internal async Task<(List<(string Notification, int Events)> Counted, List<(string Xml, bool IsPlainShrink)> Xmls)> ReadBrokerEventsForCountingAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int? limit = null)
@@ -518,16 +513,12 @@ ORDER BY event_time DESC";
     }
 
     /// <summary>
-    /// The statements of <see cref="ReadBrokerEventsForCountingAsync"/>. A no-XML probe asks whether any (server, event time) of the window holds two
-    /// rows. A copies-rule identity group is inside its (server, event time) group, so when none does the rule can drop nothing.
-    /// <para>With a possible copy, one statement reads the window through the copies rule (<see cref="StoredEventCopies.SystemHealthEvents"/>), so a stored
-    /// copy counts once, and takes an event's notification from its stored column when it has one.</para>
-    /// <para>With no <c>plain_notification</c> column in the view (a failed column add, which the next start retries), the window's rows get a NULL
-    /// column and one statement reads the whole window, through the copies rule when the probe found a copy.</para>
-    /// <para>With none, a row with a <c>plain_notification</c> value is counted by it with no read of its XML, and the XML of the newest
-    /// <paramref name="limit"/> SHRINK rows comes from a top-N. A row marked <see cref="SystemHealthSignificance.NoStoredPlainNotification"/> has no plain
-    /// notification, so its XML comes back to be shredded. A row with a NULL column (an older build or an archived file without it) goes through that
-    /// statement, which reads its XML.</para>
+    /// Statements of <see cref="ReadBrokerEventsForCountingAsync"/>. A no-XML probe asks whether any (server, event time)
+    /// holds two rows. If none, <see cref="StoredEventCopies.SystemHealthEvents"/> can drop nothing, else the window is
+    /// read through it.
+    /// <para>With no <c>plain_notification</c> column (a failed add, retried at next start), one statement reads the whole
+    /// window. With it, stored values are counted without XML, and only the top-N SHRINK XML is read. Rows marked
+    /// <see cref="SystemHealthSignificance.NoStoredPlainNotification"/> or NULL return XML to be shredded.</para>
     /// </summary>
     private async Task<(List<(string Notification, int Events)> Counted, List<(string Xml, bool IsPlainShrink)> Xmls)> ReadBrokerEventsInSnapshotAsync(
         LockedConnection connection, int serverId, DateTime startUtc, DateTime endUtc, int? limit)
@@ -645,11 +636,9 @@ OR    rn <= $7";
     }
 
     /// <summary>
-    /// One statement over <paramref name="events"/>, a relation of the window's stored events (the copies rule's, or the view's rows). An event's
-    /// notification is its stored column when it has one (a sentinel is no notification). Otherwise it is read with instr and substr when the first
-    /// notification node is directly followed by &lt;value&gt; (a plain event's value holds no '&lt;', so it ends at the first one after it), and through
-    /// the pattern for any other first node. The pattern still decides which events are plain. A materialized CTE keeps the XML only of an event that is
-    /// not plain, has no notification node or is SHRINK. The counted branch groups every event and skips the NULL group, whose events come back as XML rows.
+    /// One statement over <paramref name="events"/>. The notification is the stored column, else read with instr/substr
+    /// when the first notification node is directly followed by &lt;value&gt;, else by pattern. The pattern decides which
+    /// events are plain. The materialized CTE keeps XML only for non-plain, node-less or SHRINK events.
     /// </summary>
     private static async Task<(List<(string Notification, int Events)> Counted, List<(string Xml, bool IsPlainShrink, DateTime Time)> Xmls)> ReadBrokerStatementAsync(
         LockedConnection connection, string events, int serverId, DateTime startUtc, DateTime endUtc, int? limit)
@@ -763,13 +752,10 @@ ORDER BY event_time DESC NULLS LAST";
     }
 
     /// <summary>
-    /// The newest <c>collection_time</c> at which the system_health collector stored ANY event for this server, the source witness every one of the nine
-    /// parse-on-read MCP tools publishes (#3541 A12, contract rule 5). Null when nothing was ever stored.
-    /// <para>The witness is the events view, not <c>collection_log</c>: the log records a success for a run that read a dead <c>system_health</c> session
-    /// and stored nothing, while a stored event proves the session was alive. It is windowless and type-less, and reads the same rows as
-    /// <see cref="ReadSystemHealthEventXmlAsync"/>. It reads them directly, not through <see cref="StoredEventCopies"/>: a batch that stored only copies
-    /// still read the session, so its collection_time is a true capture. The type-scoped question is <see cref="GetLastSystemHealthCaptureOfTypeAsync"/>.
-    /// Darling twin: <c>DarlingSystemHealthReader.GetLastCaptureAsync</c>, which must stay in step.</para>
+    /// Newest <c>collection_time</c> of ANY stored system_health event, the source witness of the nine parse-on-read MCP
+    /// tools (#3541). Null when none. Not <c>collection_log</c>, which records success for a dead session that stored
+    /// nothing. Reads the rows directly, not through <see cref="StoredEventCopies"/>: a batch of only copies still proves
+    /// the session was read. Darling twin: <c>DarlingSystemHealthReader.GetLastCaptureAsync</c>, keep in step.
     /// </summary>
     public async Task<DateTime?> GetLastSystemHealthCaptureAsync(int serverId)
     {
@@ -807,11 +793,9 @@ AND   event_xml IS NOT NULL";
     }
 
     /// <summary>
-    /// The newest <c>collection_time</c> at which an event of ONE type was stored for this server, the type-scoped half of the witness, run only when
-    /// a window came back with no events of that type.
-    /// <para>It separates "this category has fired before, the window is quiet" (widen) from "this category has never fired here while the session is
-    /// read", the healthy measurement for a rare category. Darling twin: <c>DarlingSystemHealthReader.GetLastCaptureOfTypeAsync</c>. It reads the rows
-    /// directly, not through <see cref="StoredEventCopies"/>, as <see cref="GetLastSystemHealthCaptureAsync"/> does.</para>
+    /// Newest <c>collection_time</c> of ONE event type, run only when a window had none: tells "fired before, window
+    /// quiet" from "never fired while the session was read". Darling twin:
+    /// <c>DarlingSystemHealthReader.GetLastCaptureOfTypeAsync</c>. Reads rows directly, not through copies.
     /// </summary>
     public async Task<DateTime?> GetLastSystemHealthCaptureOfTypeAsync(int serverId, string eventType)
     {
@@ -858,13 +842,10 @@ AND   cl.collection_time =
     }
 
     /// <summary>
-    /// #6827: the truncated ring-buffer runs of the collector that read one read's window (inclusive, naive UTC): how many, the first and last run time,
-    /// and the note of the newest. A window is blind if ANY run that read it was truncated, and a clean past window is not made blind by today's run.
-    /// Those runs are the ones inside the window plus the first SUCCESS run after its end, since hidden events can fall in the window's last minutes.
-    /// Null when none logged a truncated ring buffer. Only SUCCESS runs count, as in <see cref="GetLatestCollectorRunNoteAsync"/>.
-    /// <para>The SQL pattern is a pre-filter built from <see cref="PerformanceMonitor.Common.RingBufferTruncationNote.TruncatedLabel"/>, looser than
-    /// <see cref="PerformanceMonitor.Common.RingBufferTruncationNote.TryParse"/>, so <c>TruncatedStretch.FromRuns</c> decides every returned row.</para>
-    /// Darling twin: <c>DarlingSystemHealthReader.GetTruncatedRunsInWindowAsync</c>.
+    /// Truncated ring-buffer runs of the collector for a window: count, first, last and newest note (#6827). A window is
+    /// blind if ANY run that read it was truncated: those inside plus the first SUCCESS run after its end. The SQL
+    /// pattern is a loose pre-filter, so <c>TruncatedStretch.FromRuns</c> decides each row. Null when none. Darling twin:
+    /// <c>DarlingSystemHealthReader.GetTruncatedRunsInWindowAsync</c>.
     /// </summary>
     public async Task<PerformanceMonitor.Common.RingBufferTruncationNote.TruncatedStretch?> GetTruncatedCollectorRunsInWindowAsync(
         int serverId, string collectorName, DateTime startUtc, DateTime endUtc)
@@ -1047,17 +1028,12 @@ FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $
     // ── Severe-Errors database name resolution ──
 
     /// <summary>
-    /// The database_id to database_name history the Severe Errors resolve against (#5373): the name each id carried at the errors' own time, since
-    /// SQL Server reuses a dropped database's id and the latest map would name the wrong database for an old error. Read from
-    /// database_size_stats (the only collected table carrying both id and name for every online database), limited to the errors' time range, in one
-    /// query. Darling twin: <c>DatabaseNameHistoryReader.Sql</c>.
-    /// <para><c>floor_snap</c> is the newest snapshot at or before the first error, <c>snap</c> every snapshot from there to the last error, and
-    /// <c>runs</c> keeps rows where an id's name differs from its previous snapshot (ties on one instant break by name). The floor snapshot is
-    /// server-wide, so an id missing from it (offline, suspect or excluded databases are not collected) gets <c>before_floor</c>, its newest row before
-    /// the floor, and an id with no row up to the last error gets its oldest row after it. Both arms look at most
-    /// <see cref="DatabaseNameHistory.LookbackDays"/> days, and the newest-name read the last that many days from now, so a never-collected id cannot
-    /// make a refresh scan the whole history. The larger name in ordinal order wins on a tie. An error with no time is named by its id's newest name
-    /// (one more read, only when shown). The ids go in as literals because DuckDB takes no array parameter through this driver.</para>
+    /// database_id to name history for Severe Errors, as SQL Server reuses a dropped database's id (#5373). Read from
+    /// database_size_stats, limited to the errors' range. Darling twin: <c>DatabaseNameHistoryReader.Sql</c>.
+    /// <para>An id missing from the floor snapshot (offline or excluded databases are not collected) gets its newest row
+    /// before it, else its oldest after. Both arms and the newest-name read look at most
+    /// <see cref="DatabaseNameHistory.LookbackDays"/> days. The larger ordinal name wins a tie. Ids are literals because
+    /// DuckDB takes no array parameter here.</para>
     /// </summary>
     public async Task<DatabaseNameHistory> GetDatabaseNameHistoryAsync(
         int serverId, IEnumerable<(int? DatabaseId, DateTime? EventTime)> errors)
@@ -1168,17 +1144,14 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY database_id ORDER BY collection_time DES
     // ── Default Trace (always-on server events; the Default Trace sub-tab) ──
 
     /// <summary>
-    /// Significant Default Trace events for the window, newest first, from the v_default_trace_events archive view. The Default Trace StartTime is
-    /// the monitored server's LOCAL wall clock (stored raw), so the window arrives as exact UTC (#4766), the SQL pre-filters on its server-local bounds
-    /// widened by an hour each side, each row's event_time is converted to naive-UTC with the clock at the row's own date, and only rows inside the
-    /// exact UTC window are kept, so the timestamps share the system_health rows' UTC frame. #1319: the database filter is pushed into SQL on
-    /// <c>database_name</c>. The ErrorLog severity gate is applied on read via <see cref="DefaultTraceEventSignificance"/>.
+    /// Significant Default Trace events, newest first. StartTime is server LOCAL, so SQL pre-filters on server-local bounds
+    /// widened an hour each side and rows are converted to naive-UTC at their own date before the exact UTC cut (#4766).
+    /// The database filter is in SQL (#1319), the severity gate on read (<see cref="DefaultTraceEventSignificance"/>).
     /// </summary>
     /// <param name="serverClock">
-    /// <paramref name="serverId"/>'s own clock (#4766): its time zone where collected, else its fixed offset. <c>null</c> uses the desktop UI's
-    /// selected-tab clock (<see cref="ServerTimeHelper.ActiveServerClock"/>), which a caller picking its own <paramref name="serverId"/> must not
-    /// take (see <see cref="LocalDataService.GetCpuUtilizationAsync"/>). A skipped local hour moves forward by the gap and a repeated one reads as its
-    /// first occurrence (<see cref="ServerClock.ToUtc"/>), so no row throws.
+    /// The server's own clock (#4766). <c>null</c> uses <see cref="ServerTimeHelper.ActiveServerClock"/>, which a caller
+    /// picking its own <paramref name="serverId"/> must not take. A skipped local hour moves forward and a repeated one
+    /// reads as its first occurrence (<see cref="ServerClock.ToUtc"/>).
     /// </param>
     public async Task<List<DefaultTraceEventRow>> GetDefaultTraceEventsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, ServerClock? serverClock = null)
     {

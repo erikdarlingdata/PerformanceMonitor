@@ -19,14 +19,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side reads for the index and object diagnostic MCP tools (<see cref="DarlingMcpObjectStatsTools"/>): the same collected
-/// data as Lite's <c>McpObjectStatsTools</c> / <c>McpServerInfoTools</c> and the viewer, stored reads with no live monitored-server
-/// hit. All four read the LATEST snapshot. Each resolves the server's newest <c>collection_time</c> in its own round trip first
-/// (<see cref="GetLatestSnapshotTimeAsync"/> for database sizes, <see cref="GetLatestIndexObjectStatsSnapshotTimeAsync"/> for the
-/// index reads) and binds it as a literal, so the planner excludes every other chunk at plan time.
-///
-/// <para>get_table_index_sizes, get_index_usage and get_object_locking read <c>v_index_object_stats</c>. get_database_sizes reads
-/// <c>v_database_size_stats</c>. Numeric MB columns are <c>numeric(19,2)</c>, CAST to double precision for the typed reader.</para>
+/// Stored reads for the index and object MCP tools (<see cref="DarlingMcpObjectStatsTools"/>), no live server hit. All read
+/// the latest snapshot: resolve the newest <c>collection_time</c> first and bind it as a literal, so the planner excludes
+/// the other chunks. Numeric MB columns are <c>numeric(19,2)</c>, cast to double precision.
 /// </summary>
 internal static class DarlingObjectStatsReader
 {
@@ -91,24 +86,13 @@ internal static class DarlingObjectStatsReader
     /* ─────────────────────────── index usage ─────────────────────────── */
 
     /// <summary>
-    /// Per-index usage at the latest snapshot, Lite's <c>GetIndexUsageAsync</c> on Postgres: seeks/scans/lookups/updates with the
-    /// Unused / Write-only / Active classification, unused-first then largest reserved. Counters are cumulative since the last restart.
-    /// <para>$1 server_id, $2 database filter (a text[], NULL = every database; #5245, <see cref="DatabaseFilter.Clause"/>), $3 cap,
-    /// $4 collection_time (the snapshot <see cref="GetLatestIndexObjectStatsSnapshotTimeAsync"/> resolved; #8013).</para>
-    /// <para>#2636: unused sorts ahead of everything SERVER-WIDE, so 200+ unused indexes in one legacy database consumed the whole
-    /// capped result and hid every Active index elsewhere, which read like a collection failure. The database filter makes the question
-    /// answerable and the match count stops the answer being read as complete.</para>
-    /// <para><c>last_user_access</c> is the <c>GREATEST</c> (NULLs ignored) of four columns shipped verbatim from
-    /// <c>sys.dm_db_index_usage_stats</c>, so it is the monitored server's LOCAL wall clock. <see cref="MapIndexUsageRow"/> converts it
-    /// to naive UTC through the server's <see cref="ServerClock"/> (<see cref="DarlingServerClockReader"/>). This read has no other
-    /// timestamp to expose a disagreement.</para>
-    /// <para>#4793: the conversion follows the server's time zone, not the newest offset, because the DMV persists since the restart
-    /// (often months) and many values predate the latest daylight saving change. #2932 has the measured offset. Known edge: the
-    /// GREATEST is taken before converting, which differs from converting first only inside the repeated hour of a fall back, where
-    /// the first occurrence is taken.</para>
-    /// <para>The alias carries no <c>_utc</c> suffix because it is a projection alias and <c>ConsumedTimestampFrameDisciplineTests</c>
-    /// reaches the payload field through it. <c>EveryDeSkewedAtReadSite_CarriesItsConversionInTheReaderItDependsOn</c> pins the
-    /// conversion directly.</para>
+    /// Per-index usage at the latest snapshot with the Unused / Write-only / Active classification, unused-first then largest.
+    /// Counters are cumulative since restart. $1 server_id, $2 database filter (NULL = all; #5245), $3 cap, $4
+    /// collection_time (#8013). The match count stops a capped result reading as complete (#2636).
+    /// <para><c>last_user_access</c> is server-local, converted by <see cref="MapIndexUsageRow"/> through
+    /// <see cref="ServerClock"/>, by time zone rather than newest offset (#4793, #2932). <c>GREATEST</c> runs before conversion,
+    /// which differs only in the repeated fall-back hour.</para>
+    /// <para>The alias has no <c>_utc</c> suffix because <c>ConsumedTimestampFrameDisciplineTests</c> reaches the field through it.</para>
     /// </summary>
     public const string IndexUsageSql = """
         SELECT
@@ -174,13 +158,8 @@ internal static class DarlingObjectStatsReader
         GetIndexUsageAsync(postgres, serverId, top, DatabaseFilter.One(databaseName), cancellationToken);
 
     /// <summary>
-    /// #5245: <see cref="GetIndexUsageAsync(NpgsqlDataSource,int,int,string,CancellationToken)"/> over a SET of databases.
-    /// <paramref name="databases"/> is <see cref="DatabaseFilter.All"/> for every database, otherwise the unused-first, largest-first
-    /// top <paramref name="top"/> of the CHOSEN databases (the cap applies after the filter, in SQL). The anchor stays the server's
-    /// newest capture. A caller that also reads the match count resolves the capture once and passes it to the
-    /// <see cref="GetIndexUsageAsync(NpgsqlDataSource,int,int,DatabaseFilter,DateTime,CancellationToken)"/> and
-    /// <see cref="GetIndexUsageMatchCountAsync(NpgsqlDataSource,int,DatabaseFilter,DateTime,CancellationToken)"/> overloads, so a
-    /// capture landing between the reads cannot split them.
+    /// #5245: the index-usage read over a set of databases, capped after the filter. To read the match count too, resolve the
+    /// capture once and pass it to the <see cref="DateTime"/> overloads of both reads, so a capture between them cannot split them.
     /// </summary>
     public static async Task<List<IndexUsageRow>> GetIndexUsageAsync(
         NpgsqlDataSource postgres, int serverId, int top, DatabaseFilter databases, CancellationToken cancellationToken = default)
@@ -240,11 +219,8 @@ internal static class DarlingObjectStatsReader
         GetIndexUsageMatchCountAsync(postgres, serverId, DatabaseFilter.One(databaseName), cancellationToken);
 
     /// <summary>
-    /// #5245: <see cref="GetIndexUsageMatchCountAsync(NpgsqlDataSource,int,string,CancellationToken)"/> over a SET of databases: the
-    /// count of the CHOSEN databases' rows, the population
-    /// <see cref="GetIndexUsageAsync(NpgsqlDataSource,int,int,DatabaseFilter,CancellationToken)"/> pages over.
-    /// <see cref="DatabaseFilter.All"/> is the server-wide count. A caller that also reads the rows resolves the capture once and
-    /// passes it to the <see cref="DateTime"/> overloads of both reads.
+    /// #5245: the count of the chosen databases' rows, the population the rows read pages over. A caller reading both resolves
+    /// the capture once and passes it to the <see cref="DateTime"/> overloads.
     /// </summary>
     public static async Task<long> GetIndexUsageMatchCountAsync(
         NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, CancellationToken cancellationToken = default)
@@ -272,21 +248,11 @@ internal static class DarlingObjectStatsReader
     /* ─────────────────────────── object locking ─────────────────────────── */
 
     /// <summary>
-    /// Per-index locking / latch contention at the SERVER's latest capture, the viewer's <c>IndexLockingAllSql</c> projected to the
-    /// columns get_object_locking surfaces: only rows with a nonzero lock/latch wait or promotion, most contended first. Counters are
-    /// cumulative since the last restart. $1 server_id, $2 database filter (a text[], NULL = every database; #5245), $3 cap,
-    /// $4 collection_time (the snapshot <see cref="GetLatestIndexObjectStatsSnapshotTimeAsync"/> resolved; #8013).
-    ///
-    /// <para>#3878: "latest" is the server's newest capture, not a per-<c>database_name</c> MAX. A per-name group keeps a
-    /// renamed-away database forever (#3876, #3877). One collector run stamps every database with one <c>collection_time</c>, so for a
-    /// database in the newest pass the per-name MAX is the server-wide MAX. Capture-time names stay in the store as history.</para>
-    ///
-    /// <para>#3880: <c>ios.collection_time</c> is projected on the row statement so <c>get_object_locking</c> can publish
-    /// <c>captured_at</c>. It is stamped, not rostered on the shrink-only census in <c>McpPayloadContractCensusTests</c>. A second
-    /// <c>MAX(collection_time)</c> read could resolve to the NEXT capture, the rule <c>McpLatestSnapshotStampTests</c> pins. #8013:
-    /// the anchor is bound as $4, so the stamp is the bound instant itself.</para>
-    /// <para>#5372 L1: the order ends in a total one (lock promotions, then database, schema, table and index name), so two runs over
-    /// a set that ties at the cap return the same rows. Rows listed only for a lock promotion all sum to 0 and tie.</para>
+    /// Per-index locking and latch contention at the server's latest capture, only rows with a wait or promotion, most contended
+    /// first. $1 server_id, $2 database filter (NULL = all; #5245), $3 cap, $4 collection_time (#8013).
+    /// <para>Latest is the server's newest capture, not a per-name MAX, which would keep a renamed-away database forever
+    /// (#3876, #3877, #3878). Project <c>ios.collection_time</c> from this statement: a second MAX could hit the next capture
+    /// (#3880). The order is total (#5372) so ties at the cap return the same rows.</para>
     /// </summary>
     public const string IndexLockingSql = """
         SELECT
@@ -325,11 +291,9 @@ internal static class DarlingObjectStatsReader
         """;
 
     /// <summary>
-    /// The newest stored <c>is_optimized_locking_on</c> flag per database. The anchor is the server's newest <c>capture_time</c>, as
-    /// <see cref="DarlingCurrentConfigReader.DatabaseConfigSql"/> reads it: one run writes every database with one capture time, so a
-    /// dropped database's old true flag does not outlive it. <c>capture_time</c> is projected so the latest-anchor census sees the
-    /// anchor. A NULL flag means unknown. $1 server_id, $2 database filter (a text[], NULL = every database; #5245: it changes only
-    /// WHICH databases' flags count).
+    /// The newest <c>is_optimized_locking_on</c> per database, anchored on the server's newest <c>capture_time</c> (projected
+    /// for the latest-anchor census) so a dropped database's old flag does not survive. NULL means unknown. $1 server_id,
+    /// $2 database filter (NULL = all; #5245).
     /// </summary>
     public const string OptimizedLockingFlagsSql = """
         SELECT is_optimized_locking_on, capture_time
@@ -479,14 +443,9 @@ internal static class DarlingObjectStatsReader
     /* ─────────────────────────── database sizes ─────────────────────────── */
 
     /// <summary>
-    /// The latest per-file database-size snapshot, the viewer's <c>DatabaseSizeLatestSql</c> projected to the columns Lite's
-    /// get_database_sizes surfaces (plus <c>collection_time</c> and <c>max_size_mb</c>). MB columns are <c>numeric(19,2)</c> to double
-    /// precision. $1 server_id, $2 collection_time (the snapshot <see cref="GetLatestSnapshotTimeAsync"/> resolved).
-    ///
-    /// <para>#4245: the snapshot is resolved in its own round trip and bound as a literal. A correlated <c>MAX(collection_time)</c>
-    /// subquery made TimescaleDB plan every retained chunk (148 ms of planning against 2.6 ms of execution over 71 chunks).</para>
-    /// <para>#5244: $3 is the database filter (a text[], NULL = every database; <see cref="DatabaseFilter.Clause"/>). The snapshot $2
-    /// stays the server's newest.</para>
+    /// The latest per-file database-size snapshot. $1 server_id, $2 collection_time, $3 database filter (NULL = all; #5244).
+    /// <para>#4245: bind the snapshot as a literal. A correlated <c>MAX(collection_time)</c> subquery makes TimescaleDB plan
+    /// every retained chunk.</para>
     /// </summary>
     public const string DatabaseSizeLatestSql = $"""
         SELECT

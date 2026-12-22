@@ -51,11 +51,9 @@ public sealed record FleetSweepServerReading(
     public bool DatabaseStateCritical => ReadFault is null && DatabaseStates is { CriticalCount: > 0 };
 
     /// <summary>
-    /// #6155: this server reported nothing in the span and was already Offline, by <c>list_servers</c>'s rule, when the service
-    /// started. Its silence is older than the restart, so the post-restart settle window does not explain it. A server last
-    /// collected a minute before the restart is not Offline and stays inside the window. #8464: the rule reads the log's failed
-    /// rows too (<see cref="WasFailingBeforeRestart"/>), so a server whose collectors all failed before the restart is Offline
-    /// here as on every other surface.
+    /// True when the server reported nothing in the span and was already Offline by <c>list_servers</c>' rule at service
+    /// start (#6155), so the settle window does not explain it. Failed log rows count, via
+    /// <see cref="WasFailingBeforeRestart"/> (#8464).
     /// </summary>
     public bool WasOfflineBeforeRestart(DateTime serviceStartedUtc) =>
         ReadFault is null
@@ -91,53 +89,23 @@ public sealed record FleetSweepComposition(
     IReadOnlyList<FleetSweepWatchItem> WatchItems);
 
 /// <summary>
-/// The fleet sweep engine (#3466): the scheduled, stateful whole-fleet evaluation that writes the sweep tables. Darling-only,
-/// like the store.
-///
-/// <para>The scoring path is reused. Per-server verdicts come from <see cref="DailySummarySql.RangeSql"/> (through
-/// <c>DarlingHealthReader.GetWindowSignalsAsync</c>, bound to the sweep's own span) and the shared
-/// <see cref="DailyHealthBandCalculator"/>, with <see cref="DailyHealthBandCalculator.BuildReasons"/> as the stated reasons.
-/// So the sweep, the Performance Calendar and <c>get_daily_summary</c> cannot disagree about what the same signals mean. The
-/// one wording this file owns is the No-Data reason, because "no collection this day" is the calendar's phrasing and a sweep
-/// span is not a day.</para>
-///
-/// <para>The diff is against persisted state. Sweep N joins its verdicts to sweep N-1's rows (by <c>previous_sweep_id</c>):
-/// band transitions, servers new to the sweep, servers that left. No previous sweep means the document says so
-/// (<c>no_previous_sweep: true</c>) rather than quietly restating absolutes.</para>
-///
-/// <para>Instrument liveness is computed first. The sweep proves its own data sources: which servers' signal reads succeeded,
-/// whether any server reported collection inside the span, and whether the alert path's pass counter advanced since the
-/// previous sweep. A check that cannot be judged says why: a restart resets the counter baseline, and master-off freezes the
-/// counter by design because the #3464 gate stops the pass before <c>RecordPass</c>. A judged failure makes
-/// <c>instruments_alive</c> false and names the dead instrument. The schema's NOT NULL pair carries the answer on every run
-/// row.</para>
-///
-/// <para>The would-have-paged ledger is derived from what the sweep itself can see. Under <c>alerts_enabled: false</c> the
-/// sweep decomposes each Critical verdict into the summary scoring's own critical triggers (deadlocks, collection errors,
-/// severe memory pressure, sustained high CPU, heavy blocking), one ledger row per (server, family) with the trigger's figures
-/// as evidence. It is not a re-run of the alert engine, whose thresholds, cooldowns and mute rules would drift from a
-/// simulation. The ledger is not the alert engine's counterfactual output. The document carries the ledger member exactly
-/// when the check ran (#3478): present, even if empty, under master-off, and absent under alerts-on, because a stored
-/// <c>[]</c> from a derivation that never executed is a fabricated check. Documents persisted before that gate keep the key,
-/// and <see cref="FleetSweepPresentation.BuildRunNode"/> strips it at render.</para>
-///
-/// <para>Restart awareness is a gate. The service's own start instant
-/// (<see cref="FleetSweepInstrumentCounters.ServiceStartedUtc"/>) is the detector. Inside
-/// <see cref="PostRestartSettleWindow"/> a no-data server is classified startup-transient in its reason, staleness opens no
-/// watch item, and fleet-wide quiet does not fail liveness.</para>
-///
-/// <para>Watch items go through the shared state machine. What qualifies is narrow: a server whose verdict banded Critical
-/// (<see cref="BandCriticalItemKey"/>), a server that reported nothing outside the settle window
-/// (<see cref="CollectionStaleItemKey"/>), and the fleet-scope instruments-dead condition
-/// (<see cref="InstrumentsDeadItemKey"/>, on the store's sentinel server id 0). Every active item is evaluated every sweep,
-/// and a miss is an evaluation, except where the sweep cannot judge: a staleness item inside the settle window, or any item
-/// on a server whose read faulted, is omitted from the upsert so its row and counters stand untouched. Items keyed to muted
-/// families are not handled.</para>
-///
-/// <para>Master-off is when this engine matters most, and it delivers nothing. The sweep produces rows under
-/// <c>alerts_enabled: false</c> and makes no delivery call anywhere. <c>AlertMasterSwitchSurfaceTests</c> scans every
-/// production file for delivery-seam calls, so this file staying out of it is the proof, and <c>FleetSweepEngineTests</c> pins
-/// the master-off compose.</para>
+/// The Darling-only scheduled whole-fleet evaluation that writes the sweep tables (#3466).
+/// <para>Verdicts reuse <see cref="DailySummarySql.RangeSql"/> and <see cref="DailyHealthBandCalculator"/>, so the
+/// sweep, the Performance Calendar and <c>get_daily_summary</c> agree. Only the No-Data reason is worded here.</para>
+/// <para>Sweep N diffs against sweep N-1's persisted rows. With none it says <c>no_previous_sweep</c>.</para>
+/// <para>Instrument liveness is computed first. A check that cannot be judged says why (a restart resets the counter,
+/// master-off freezes it by the #3464 gate), and only a judged failure makes <c>instruments_alive</c> false.</para>
+/// <para>The would-have-paged ledger splits each Critical verdict into its scoring triggers. It is not the alert
+/// engine's counterfactual. It exists only when the check ran (master-off), absent under alerts-on so a stored
+/// <c>[]</c> is never fabricated (#3478).</para>
+/// <para>Inside <see cref="PostRestartSettleWindow"/> after service start, no-data is startup-transient and fleet-wide
+/// quiet does not fail liveness.</para>
+/// <para>Watch items: Critical verdict (<see cref="BandCriticalItemKey"/>), silence outside the window
+/// (<see cref="CollectionStaleItemKey"/>) and dead instruments (<see cref="InstrumentsDeadItemKey"/>, server id 0).
+/// Where the sweep cannot judge, the item is omitted from the upsert so its row stands. Muted families are not
+/// handled.</para>
+/// <para>The engine delivers nothing, including under <c>alerts_enabled: false</c>. <c>AlertMasterSwitchSurfaceTests</c>
+/// scans production files for delivery calls and <c>FleetSweepEngineTests</c> pins the master-off compose.</para>
 /// </summary>
 public static class FleetSweepEngine
 {
@@ -467,11 +435,9 @@ public static class FleetSweepEngine
     private sealed record LivenessVerdict(bool Alive, string Json);
 
     /// <summary>
-    /// The quiet-is-not-clean block: every instrument the sweep consulted, whether it was advancing, and for every check that
-    /// cannot be judged, why not, so a reader can disagree with the boolean. Unjudgeable is never failure: a frozen alert-pass
-    /// counter under master-off is the #3464 gate (the pass returns before <c>RecordPass</c>), and a reset baseline after a
-    /// restart is the restart. What trips the verdict: a per-server signal read the sweep itself could not perform, fleet-wide
-    /// quiet outside the settle window, and a pass counter frozen across two alerts-on sweeps with servers reporting.
+    /// The quiet-is-not-clean block: each instrument, whether it advanced, and why an unjudgeable one is not a failure
+    /// (the #3464 gate, or a restart baseline). The verdict trips on a signal read the sweep could not perform, fleet-wide
+    /// quiet outside the settle window, or a pass counter frozen across two alerts-on sweeps with servers reporting.
     /// </summary>
     private static LivenessVerdict JudgeInstrumentLiveness(
         bool alertsEnabled,
@@ -590,13 +556,10 @@ public static class FleetSweepEngine
     /* ─────────────────────────────── watch items ─────────────────────────────── */
 
     /// <summary>
-    /// Evaluates every active watch item plus every fresh sighting through <see cref="FleetSweepWatchStateMachine"/>, and
-    /// returns the full row images the store upserts. A miss is an evaluation, so an active item not sighted this sweep advances
-    /// its exit counter, except where the sweep cannot judge. Those items are omitted (rows untouched) rather than fed a
-    /// fabricated miss: staleness items inside the settle window, and any item on a server whose signal read faulted. A
-    /// non-staleness pending item missed inside the settle window has its entry count reset. That is bounded, because the window
-    /// is shorter than the floor cadence and a single miss cannot close an open item under the exit bar. The opened and closed
-    /// stamps describe the current episode, and a resurrected item clears the old episode's stamps.
+    /// Runs active watch items and fresh sightings through <see cref="FleetSweepWatchStateMachine"/> and returns the rows to
+    /// upsert. A miss is an evaluation, except items the sweep cannot judge (staleness inside the settle window, or a
+    /// faulted read), which are omitted. A pending non-staleness miss inside the window resets its entry count. A
+    /// resurrected item clears the old episode's stamps.
     /// </summary>
     private static List<FleetSweepWatchItem> AdvanceWatchItems(
         DateTime nowUtc,
@@ -901,12 +864,9 @@ public static class FleetSweepEngine
     /* ─────────────────────────────── the IO shell ─────────────────────────────── */
 
     /// <summary>
-    /// One sweep, end to end: read the engine seam (a throwing read fails the whole sweep loudly and leaves the previous sweep as
-    /// the newest complete one, #2448), read each server's signals (a per-server fault is caught and becomes dead-instrument
-    /// evidence), compose, and persist in the store's one transaction.
-    ///
-    /// <para>Never throws. It is launched fire-and-track off the fleet loop, so an escaping fault would be an unobserved task
-    /// exception. Cancellation returns quietly. Any other fault is one error line naming what was lost.</para>
+    /// One sweep: read the engine seam (a throwing read fails it and leaves the previous sweep newest, #2448), read each
+    /// server (a fault becomes dead-instrument evidence), compose and persist in one transaction. Never throws, since it is
+    /// fire-and-tracked: cancellation returns quietly, other faults log one error.
     /// </summary>
     public static Task RunAsync(
         NpgsqlDataSource postgres,

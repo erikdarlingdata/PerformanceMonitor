@@ -19,40 +19,28 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Where a read's coverage starts: the instant from which the store holds everything the table's collector wrote for the servers
-/// in scope. A chart over 30 days of a table that keeps 7 draws 7 days, and the caller compares this with the window's start
-/// (<see cref="RawWindowFloor.IsTruncated"/>) to say so. Retention and a server added last week look the same.
+/// Where a read's coverage starts: the instant from which the store holds everything the collector wrote for the servers in
+/// scope. The caller compares it with the window start (<see cref="RawWindowFloor.IsTruncated"/>).
 ///
-/// <para>Coverage, not the oldest row: waiting_tasks and query_snapshots hold a row only while something waits or runs, so an idle
-/// server's first row can come hours after the window starts though the store covered it. Each server's coverage starts at the
-/// later of two instants, and its rows only move that earlier:</para>
+/// <para>Coverage, not the oldest row: waiting_tasks and query_snapshots hold rows only while something waits or runs. A
+/// server's start is the later of two instants, moved earlier only by its rows in the window:</para>
 /// <list type="bullet">
-/// <item><b>Its first collection:</b> the registry's <c>created_date</c>. No purge touches <c>collect.servers</c>. collection_log
-/// is not used because it keeps 60 days and a fleet override can keep a table longer.</item>
-/// <item><b>The table's edge:</b> for a collector table the schedule governs, the purge cutoff: the probe's clock less the
-/// fleet retention days (<see cref="DarlingRetentionHorizons.ResolveFleetRetentionDays"/>, defaults in
-/// <see cref="CollectorScheduleDefaults"/>). The purge applies one horizon per table, so it is the same for every server. Three
-/// kinds of source have no schedule edge: a rollup (the tier notice measures its reach), the raw relations the gated purge owns,
-/// and the collectors floored at the baseline window (<see cref="DarlingRetentionHorizons.BaselineServingRawCollectors"/>). Their
-/// edge is the oldest row the server holds at or before the window's end, a walk to the oldest chunk (see
-/// <see cref="FloorSql"/>). That is right because these tables are dense: every collection writes a row for a running server.
-/// Without it an old server would get no notice, and these panels would lose the one they had on a store without TimescaleDB.</item>
-/// <item><b>Its first row in the window:</b> a row proves the store covered the server from that row on.</item>
+/// <item><b>First collection:</b> <c>collect.servers.created_date</c>, which no purge touches (collection_log can be kept
+/// shorter).</item>
+/// <item><b>Table edge:</b> the purge cutoff (<see cref="DarlingRetentionHorizons.ResolveFleetRetentionDays"/>). Rollups, raw
+/// relations the gated purge owns and <see cref="DarlingRetentionHorizons.BaselineServingRawCollectors"/> have no schedule
+/// edge. They use the server's oldest row at or before the window end (<see cref="FloorSql"/>), valid because these are
+/// dense.</item>
 /// </list>
 ///
-/// <para>A server counts when it holds a row in [start, end] or, for a collector table, when collection_log records a run of the
-/// collector for it there. A server stopped before the window does not count, so its old rows cannot hide a newer server's late
-/// start. The answer is the earliest coverage start among counted servers, null when none counts, and null when that start is at
-/// or after the window's end (<see cref="GetAsync"/>): collection_log outlives a table the purge keeps shorter.</para>
+/// <para>A server counts when it holds a row in [start, end] or a logged run there, so a stopped server's old rows cannot hide a
+/// newer server's late start. The answer is the earliest start among counted servers, null when none counts or the start is at
+/// or after the window end.</para>
 ///
-/// <para>Per server through <c>collect.servers</c> because every collect table a panel reads is indexed on <c>(server_id, time)</c>
-/// (the two config snapshot tables hold one snapshot a day and are read bounded by the window), continuous aggregates keep
-/// <c>(server_id, bucket)</c>, and collection_log keeps <c>(server_id, collection_time)</c>. A LATERAL per server reads the first
-/// index entry in the window. Filtering by <c>server_name</c> has no index. So the probe answers by <c>server_id</c> while the
-/// panel filters by stored <c>server_name</c>: for a renamed server, rows from before the rename count toward coverage.</para>
+/// <para>Probed per server through <c>collect.servers</c> because every panel table is indexed on <c>(server_id, time)</c> and
+/// <c>server_name</c> has no index. So a renamed server's earlier rows count toward coverage.</para>
 ///
-/// <para>It lives in Storage because the web Custom Views runner and the desktop viewer both ask it and the viewer does not
-/// reference the service assembly (#1661 / #2530), like <see cref="RawWindowFloor"/>.</para>
+/// <para>Lives in Storage because the web runner and the viewer both use it (#1661 / #2530).</para>
 /// </summary>
 public static class DataWindowFloor
 {
@@ -177,10 +165,8 @@ public static class DataWindowFloor
             new("collection_log", "collection_time", endExclusive: false, retentionDefaultDays: DarlingRetentionHorizons.CollectionLogRetentionDays);
 
         /// <summary>
-        /// The collection log narrowed to one collector's runs (#5022), for a panel whose figures come from that collector alone.
-        /// The unscoped log counts any collector's run, so a server that never ran this one would get a "Showing since" note above
-        /// an empty panel. Same horizon and edge as <see cref="ForCollectionLog"/>, and the read rides
-        /// <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c>.
+        /// The collection log narrowed to one collector's runs (#5022), since the unscoped log counts any collector's run. Same
+        /// horizon and edge as <see cref="ForCollectionLog"/>, read through <c>idx_collection_log_watermark</c>.
         /// </summary>
         /// <param name="collectorName">A collector the catalog lists, in any case.</param>
         public static Source ForCollectorRuns(string collectorName)
@@ -193,19 +179,12 @@ public static class DataWindowFloor
         }
 
         /// <summary>
-        /// The memory pressure events table, probed on <c>sample_time</c> (#4966). <see cref="TryForCollectorTable"/> must keep
-        /// refusing it: its index is <c>(server_id, sample_time)</c>, not its prefix time column <c>collection_time</c>.
-        ///
-        /// <para>Its edge is the purge's cutoff, never its oldest row. The table is sparse: a server goes days with no event, so a
-        /// walk would name the first event after a quiet stretch as where the store begins. It is in neither group the schedule gives
-        /// no edge to (<see cref="TimescaleSupport.RawRelations"/>, <see cref="DarlingRetentionHorizons.BaselineServingRawCollectors"/>),
-        /// so the sweep applies the schedule's horizon (<see cref="CollectorScheduleDefaults"/>, 30 days). Coverage starts at the later
-        /// of that cutoff and the first collection, moved earlier by an event stamped in the window (the first collection stores the
-        /// ring buffer's history, so an event can predate it). A server counts by an event or a logged run of the collector.</para>
-        ///
-        /// <para>The window read pairs <c>sample_time</c> with a <c>collection_time</c> floor (<see cref="PairsCollectionTime"/>,
-        /// #5022, <see cref="EventWindowFloor"/>). The probe asks only for the first event inside the window, so the floor cannot drop
-        /// an answer, and it lets TimescaleDB skip chunks that a bound on <c>sample_time</c> alone does not.</para>
+        /// The memory pressure events table, probed on <c>sample_time</c> (#4966), so <see cref="TryForCollectorTable"/> must keep
+        /// refusing it: its index is <c>(server_id, sample_time)</c>.
+        /// <para>Its edge is the purge cutoff, never its oldest row, because the table is sparse. An event can predate the first
+        /// collection (ring buffer history). A server counts by an event or a logged run.</para>
+        /// <para>The <c>collection_time</c> floor (<see cref="PairsCollectionTime"/>, #5022, <see cref="EventWindowFloor"/>) cannot drop
+        /// an answer and lets TimescaleDB skip chunks.</para>
         /// </summary>
         public static Source ForMemoryPressureEvents()
         {
@@ -247,20 +226,11 @@ public static class DataWindowFloor
     }
 
     /// <summary>
-    /// The probe over <paramref name="sources"/>: $1 the window's end, $2 its start, $3 the probe's clock (all naive UTC), $4 the
-    /// scope's servers when <paramref name="scope"/> names any. Several sources (the halves of a stitched rollup read) are probed
-    /// side by side and the earliest answer wins. One arm per source, over the servers that count (a row in ($2, $1], [$2, $1) for a
-    /// source placed by its bucket, or a logged run of the collector in ($2, $1]). Where the schedule governs: the later of the
-    /// purge cutoff and the first collection, moved earlier by the first row in the window. Otherwise (see
-    /// <see cref="Source.RetentionDefaultDays"/>): the oldest row at or before the window's end, a walk that runs only for a server
-    /// that counts, or the first collection when the server holds no row.
-    ///
-    /// <para>A source with <see cref="Source.LowerBoundUtc"/> takes that instant as a further naive UTC parameter, numbered after the
-    /// scope's ($4 for a fleet probe, $5 otherwise, then one per such source in order). <see cref="GetAsync"/> and
-    /// <see cref="GetForServerAsync"/> bind them.</para>
-    ///
-    /// <para><paramref name="perServer"/> (#7010) returns (server name, coverage start) rows instead of the earliest start, from the
-    /// same arms and parameters, so a fleet panel reads the relation once (<see cref="GetPerServerAsync"/>).</para>
+    /// The probe over <paramref name="sources"/>: $1 window end, $2 start, $3 probe clock (naive UTC), $4 the scope's servers when
+    /// given. The earliest answer across sources wins. A source with <see cref="Source.RetentionDefaultDays"/> takes the later of
+    /// the purge cutoff and first collection; otherwise the server's oldest row.
+    /// <para>Each <see cref="Source.LowerBoundUtc"/> adds a naive UTC parameter after the scope's ($4 fleet, $5 otherwise).</para>
+    /// <para><paramref name="perServer"/> (#7010) returns (server name, coverage start) rows, so a fleet panel reads once.</para>
     /// </summary>
     public static string FloorSql(IReadOnlyList<Source> sources, Scope scope, bool perServer = false)
     {
@@ -386,13 +356,9 @@ public static class DataWindowFloor
     }
 
     /// <summary>
-    /// Where coverage starts for the servers named in <paramref name="serverNames"/>, or every registered server when null or empty:
-    /// the earliest start among the servers that hold a row or logged a run in [<paramref name="startUtc"/>,
-    /// <paramref name="endUtc"/>]. At or before the start means the window is covered, rows or not. Null when no server counts.
-    ///
-    /// <para>Null too when that start is at or after <paramref name="endUtc"/>. <c>collection_log</c> outlives a table the purge keeps
-    /// shorter, so a window whose rows are purged still counts a server through its logged runs, and the coverage found is the purge
-    /// edge, after the window ends. Reporting it would show a "Showing since" banner naming a time after its own range.</para>
+    /// The earliest coverage start among servers in <paramref name="serverNames"/> (all when null or empty) that hold a row or
+    /// logged a run in the window. Null when no server counts, or when that start is at or after <paramref name="endUtc"/>:
+    /// <c>collection_log</c> outlives shorter tables, so the edge can fall after the window.
     /// </summary>
     public static async Task<DateTime?> GetAsync(
         NpgsqlDataSource postgres, IReadOnlyList<Source> sources, IReadOnlyList<string>? serverNames, DateTime startUtc, DateTime endUtc,

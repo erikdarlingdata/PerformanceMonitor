@@ -43,18 +43,11 @@ internal readonly record struct FleetGateSnapshot(
 }
 
 /// <summary>
-/// One hour of fleet-gate health, in per-minute buckets (#4732). It keeps the counts the "Collection Falling Behind"
-/// self-alert and the hourly log line are judged on.
-///
-/// <para>Thread-safe: collection bodies record from the thread pool while the worker's tick reads. One instance per worker.
-/// The clock is injected so the bucket math is tested without waiting. A bucket belongs to one wall-clock minute, is reset
-/// when its slot is reused for a later minute, and a read counts only the current minute and the 59 before it. A bucket
-/// stamped ahead of the clock (the wall clock stepped backwards) is folded into the current minute.</para>
-///
-/// <para>#5597: every count is kept twice, in full and as the "judged" count that leaves out what was recorded in the first
-/// <see cref="DarlingSelfAlertEvaluator.FleetGateStartupMinutes"/> minutes after the service started. The choice is made when
-/// a record is written, on the monotonic uptime, so a wall-clock step cannot make a start-up count judged or a judged count
-/// unjudged. A forward step still ages minutes out of the hour early, as it does the full counts.</para>
+/// One hour of fleet-gate health in per-minute buckets (#4732), for the "Collection Falling Behind" alert and hourly
+/// log line. Thread-safe, one per worker, injected clock. A bucket ahead of the clock (backward step) folds into the
+/// current minute.
+/// <para>#5597: each count is kept in full and as "judged", which leaves out the first
+/// <see cref="DarlingSelfAlertEvaluator.FleetGateStartupMinutes"/> minutes, decided on monotonic uptime.</para>
 /// </summary>
 internal sealed class FleetGateStats
 {
@@ -137,12 +130,8 @@ internal sealed class FleetGateStats
     }
 
     /// <summary>
-    /// #4938: moves one slot from run to skipped. A daily collector on the interval grid is counted as run
-    /// (<see cref="RecordSlot"/>) when the pass dispatches it, and then refused at its single-flight gate when the previous day's
-    /// run still holds it. That slot never ran, so it reads as one skipped slot and no run (<see cref="RecordSkippedSlots"/>). The
-    /// run is taken back from the newest minute in the window that holds one, and the skip lands in the current minute. When no
-    /// minute holds a run, only the skip is recorded, so no count goes below zero. The judged counts move the same way when that
-    /// minute holds a judged run.
+    /// #4938: moves one slot from run to skipped, for a daily collector counted as run at dispatch and then refused at its
+    /// single-flight gate. Takes the run from the newest minute holding one, so no count goes below zero.
     /// </summary>
     public void MoveRunToSkipped()
     {
@@ -282,11 +271,8 @@ internal sealed class FleetGateStats
     }
 
     /// <summary>
-    /// A bucket stamped ahead of the clock can only come from a wall clock that stepped backwards after the bucket was written
-    /// (#4732), and what it holds happened in the last hour like everything else. It is folded into the current minute, because
-    /// leaving it out would read a thinner window for as long as the step, and dropping it would lose real counts. Only buckets
-    /// still inside the window when the clock stepped (the newest stamp and the 59 before it) are folded. Runs under the lock,
-    /// before every write and read.
+    /// Folds buckets stamped ahead of the clock (a backward step, #4732) into the current minute rather than losing them.
+    /// Only those inside the window at the step. Runs under the lock before every read and write.
     /// </summary>
     private void FoldBucketsAheadOf(long minute)
     {
@@ -417,25 +403,14 @@ internal sealed class FleetGateLogCadence
 }
 
 /// <summary>
-/// The instant before which a collector slot that came due is not counted as skipped (#4732). The count behind "Collection
-/// Falling Behind" is "slots stepped over by a late run", and it cannot tell a run that was late because the fleet gate was
-/// full from one late because nothing was running. A host that slept for an hour, a wall clock that stepped forward an hour,
-/// or a paused service leaves every due stamp an hour old, and the first run after it steps over about sixty slots for every
-/// one-minute collector on every server, so the alert would fire and name <c>max_concurrent_sweeps</c> when nothing was behind.
-///
-/// <para>So the sweep loop raises this floor to "now" when it comes back from a stretch it was not running, and the slot
-/// record counts skipped slots only from the later of the slot's own due time and the floor (<see cref="Skipped"/>). A slot
-/// that came due while the loop kept ticking still counts. The stretches are a gap between two ticks over
-/// <see cref="MaxTickGap"/> or negative, measured on the wall clock the due stamps are written on (so a sleep, a stall and a
-/// clock step of either sign all show up), and a pause, whose ticks keep coming but start no collection
-/// (<see cref="Resume"/>).</para>
-///
-/// <para>#5735: the slots this floor leaves out are also never counted by the <c>collection_cycle</c> row
-/// (<see cref="CycleSkipAccumulator"/>), which is fed from the same count. A slept or hibernated computer, a clock step and a
-/// pause write no row. Lite differs: its wait overrun records a slept computer.</para>
-///
-/// <para>Thread-safe: the loop thread calls <see cref="Tick"/> and <see cref="Resume"/>, and the per-server collection bodies
-/// read the floor from the thread pool. The clock is a parameter.</para>
+/// The instant before which a due collector slot is not counted as skipped (#4732), so a slept host, a clock step or
+/// a pause does not fire "Collection Falling Behind" and blame <c>max_concurrent_sweeps</c>.
+/// <para>The loop raises the floor after a stretch it was not running: a tick gap over <see cref="MaxTickGap"/> or
+/// negative on the due stamps' wall clock, or a pause (<see cref="Resume"/>). Skipped slots count from the later of
+/// due time and floor (<see cref="Skipped"/>).</para>
+/// <para>#5735: the <c>collection_cycle</c> row (<see cref="CycleSkipAccumulator"/>) never counts them either. Lite
+/// differs: its wait overrun records a slept computer.</para>
+/// <para>Thread-safe: the loop thread ticks, thread-pool bodies read the floor.</para>
 /// </summary>
 internal sealed class SkipCreditFloor
 {
@@ -562,19 +537,12 @@ internal sealed class SkipCreditFloor
 internal readonly record struct HeldSlotMark(DateTime Due, long Counted, TimeSpan Interval = default, DateTime Floor = default);
 
 /// <summary>
-/// #5479: the skipped-slot count while the launch guard holds collection off. A held pass launches no body, so no body
-/// records a slot, and the hour's count would read "0 ran, 0 skipped" and clear "Collection Falling Behind" an hour into an
-/// outage.
-///
-/// <para>A held slot is a skipped slot, counted once, within a pass of its due time. The due stamp does not move during a
-/// hold, so the total lost since the stamp is a pure function of the clock (<see cref="Lost"/>), and a
-/// <see cref="HeldSlotMark"/> keeps what was already counted (<see cref="Newly"/>). On the interval grid a slot is lost once
-/// the next slot has come due, which is the count <see cref="CollectorCadence.SkippedSlots"/> gives when a run finally steps
-/// over it. The slot at the stamp itself is the one the first run after the hold serves, so it counts as a run. A collector
-/// with a run time has no next slot to wait for, so its day is lost once the grace after its stamp has passed.</para>
-///
-/// <para>When the guard releases, the loop calls <see cref="SkipCreditFloor.Resume"/>, so the first bodies count none of what
-/// this counted.</para>
+/// #5479: skipped slots while the launch guard holds collection off. No body records them, and "0 ran, 0 skipped"
+/// would clear "Collection Falling Behind" during an outage.
+/// <para>The due stamp does not move in a hold, so the loss is a function of the clock (<see cref="Lost"/>) and a
+/// <see cref="HeldSlotMark"/> keeps what was counted (<see cref="Newly"/>). A slot is lost once the next is due
+/// (a run-time collector's once the grace passes). The stamp's own slot is the run after the hold.</para>
+/// <para>On release the loop calls <see cref="SkipCreditFloor.Resume"/> so nothing counts twice.</para>
 /// </summary>
 internal static class HeldSlots
 {
@@ -604,11 +572,9 @@ internal static class HeldSlots
     }
 
     /// <summary>
-    /// The slots to add to the skipped count on this pass: the lost total less what the mark already holds. The mark moves to the
-    /// new total, also when the total fell (a sleep or pause raised the floor), so a slot is never counted twice. A mark made for
-    /// another due stamp is dropped, because the stamp moved when a body ran and that body counted its own slots. A mark made for
-    /// another interval restarts at <paramref name="nowUtc"/>, because counting earlier slots at the new interval would invent
-    /// them.
+    /// The slots to add this pass: the lost total less the mark. The mark follows the total even when it falls, so nothing
+    /// counts twice. A mark for another due stamp is dropped (a body ran and counted its own). One for another interval
+    /// restarts at <paramref name="nowUtc"/> so earlier slots are not invented.
     /// </summary>
     public static long Newly(
         DateTime due, DateTime nowUtc, DateTime floor, TimeSpan interval, TimeSpan serveWindow, ref HeldSlotMark mark)

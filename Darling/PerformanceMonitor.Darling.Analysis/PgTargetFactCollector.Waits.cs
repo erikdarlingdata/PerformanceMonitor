@@ -18,32 +18,18 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The Aurora wait profile: <c>pg_wait_stats</c> (one-minute cadence, <c>aurora_stat_system_waits()</c>), differenced at collect into
-    /// <c>delta_wait_time_us</c> / <c>delta_waits</c> and summed per (type, event) over the collections the window can honestly count.
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window. One row per (type, event) with the window header (observed seconds, sample count,
-    /// restart count) repeated on each. Type rollups are grouped in C#, because the grouping key is the case-insensitive name.
-    ///
-    /// <para><b>Interval.</b> A restart collection is not a sample: the stored interval (<c>MAX</c> over the collection's rows, 0 only when every
-    /// row was unknowable) goes through <c>NULLIF(…, 0)</c> so it contributes no time and no deltas. A pre-V128 collection (stored NULL)
-    /// falls back to <c>LAG(collection_time)</c>. Never <c>ELSE 0</c>. Same shape as <c>PgAnomalyDetector.WaitRateWindowSql</c>.
-    /// The first in-window collection under the fallback has no predecessor and contributes nothing.</para>
-    ///
-    /// <para><b>Denominator.</b> The wait source's own observed time (<c>observed_sec</c>), not <see cref="AnalysisContext.ObservedDurationMs"/>,
-    /// because a fraction is honest only against the time the numerator was summed over. The fact carries both. A collection with nothing
-    /// to write adds no interval, so on a quiet cluster the fractions this overstates are the ones nearest zero.</para>
-    ///
-    /// <para><b>Sums.</b> <c>GREATEST(delta, 0)</c> so a rewound counter adds nothing. Rows whose collection has no usable interval are
-    /// excluded by the <c>JOIN</c>. <c>CPU</c> is a wait type on Aurora and rides through so the C# share denominator can exclude it by name.
-    /// <c>Activity</c> / <c>Client</c> / <c>Timeout</c> never reach the table (<c>PgWaitStatsCollector.IgnoredWaitTypes</c>).
-    /// An undecodable type (NULL name) cannot be keyed and is left out.</para>
-    ///
-    /// <para><b>Always at least one row.</b> The header aggregate has no <c>GROUP BY</c> and the events are <c>LEFT JOIN</c>ed onto it, so a window
-    /// with no rows (<c>collection_count = 0</c>, this flavour does not write the table) is distinguishable from rows with no countable interval
-    /// (<c>collection_count &gt; 0</c>, <c>observed_sec = 0</c>, every collection a restart, which does not fall back). A <c>CROSS JOIN</c> would blind the routing.</para>
-    ///
-    /// <para><b>Other source (#3691).</b> <c>sampled_collections</c> is <c>pg_wait_sampling</c>'s collection count over the same window.
-    /// When both sources wrote, the exact one wins: sampled facts are not emitted and every exact fact carries <c>sampled_suppressed_by_exact = 1</c>.
-    /// A scalar subquery over the hypertable's (server_id, collection_time) index costs one index probe.</para>
+    /// The Aurora wait profile: <c>pg_wait_stats</c> deltas summed per (type, event) over the window. <c>$1</c> server_id,
+    /// <c>$2</c>/<c>$3</c> window. Type rollups are grouped in C#, because the key is the case-insensitive name.
+    /// <para><b>Interval.</b> A restart collection is not a sample (<c>NULLIF(…, 0)</c>). A pre-V128 NULL falls back to
+    /// <c>LAG(collection_time)</c>, never <c>ELSE 0</c>, as <c>PgAnomalyDetector.WaitRateWindowSql</c>.</para>
+    /// <para><b>Denominator.</b> The wait source's own <c>observed_sec</c>, not
+    /// <see cref="AnalysisContext.ObservedDurationMs"/>: a fraction is honest only against the numerator's time.</para>
+    /// <para><b>Sums.</b> <c>GREATEST(delta, 0)</c> so a rewound counter adds nothing. <c>CPU</c> rides through for the C#
+    /// share denominator to exclude by name.</para>
+    /// <para><b>Always at least one row.</b> The header has no <c>GROUP BY</c> and events <c>LEFT JOIN</c> onto it, so "no
+    /// rows" differs from "no countable interval". A <c>CROSS JOIN</c> would blind the routing.</para>
+    /// <para><b>Other source (#3691).</b> When <c>pg_wait_sampling</c> also wrote, the exact source wins and exact facts
+    /// carry <c>sampled_suppressed_by_exact = 1</c>.</para>
     /// </summary>
     public const string PgWaitStatsSql = @"
 WITH per_collection AS (
@@ -109,31 +95,16 @@ LEFT JOIN by_event AS b
 ORDER BY b.wait_time_us DESC NULLS LAST";
 
     /// <summary>
-    /// The stock wait profile: <c>pg_wait_sampling</c>, sampled sightings, not measured time. The collector stores each
-    /// (event_type, event, query_id) series' cumulative <c>sample_count</c> with the <c>profile_period_ms</c> it was gathered at
-    /// (the extension's <c>pg_wait_sampling.profile_period</c>, 10 ms by default, read with <c>missing_ok</c>; the #3604 service sampler's 1,000 ms),
-    /// five-minute cadence. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window. Same output shape as <see cref="PgWaitStatsSql"/> plus the estimate's provenance columns.
-    ///
-    /// <para><b>Deltas per series, per consecutive collection, with the reader's reset rule.</b>
-    /// <c>DarlingPgWaitSamplingReader.PgWaitSamplingSql</c> takes the newest count whole (everything since the reset) when it is below the oldest, not
-    /// <c>GREATEST(…, 0)</c>'s silent zero. Per-collection <c>LAG</c> applies the same rule at every step so a reset costs one interval's counts, and <c>reset_count</c> says how often.
-    /// A series is differenced from the value it held at the window's first collection: its newest row at or before that collection within <c>PgWaitSamplingLookback</c>
-    /// (#12233; the collector writes a series only when its tally moved). A series with no such row is credited its whole count (#12055) when it was not in the profile then,
-    /// and nothing at its first row when it may have been below the cut (a collection holds at most 500 keys on both arms) or the lookback has a gap.
-    /// The rule is the reader's <c>PrevCountSql</c>, so <c>analyze_server</c> and <c>get_pg_wait_sampling</c> agree. Rows before the window only supply bases.</para>
-    ///
-    /// <para><b>The estimate.</b> <c>estimated_wait_ms = Σ Δsamples × profile_period_ms</c> per row, so a period that changed mid-window is honoured.
-    /// It is an inference: a wait shorter than the period is invisible, a continuous wait quantises to ±1 period per backend-sample, and the count is per
-    /// backend-sample, so ten backends waiting one second is "10 s of waiting", time summed over tasks, never a share of the server's clock.
-    /// Every fact carries <c>is_sampled = 1</c> and <c>estimate_resolution_ms = profile_period_ms</c>.</para>
-    ///
-    /// <para><b>Denominator (#3691, V133).</b> The extension samples the whole interval, but the #3604 service sampler watches only
-    /// <c>SamplerSnapshotsPerCycle</c> one-second snapshots (30 s) of each 300 s cycle, so <c>Δsamples × period</c> over the interval would understate it about 10×.
-    /// V133 stores <c>sampled_ms</c>, the milliseconds that collection observed (NULL from the extension arm). Per countable collection the observed time is
-    /// <c>coalesce(sampled_ms, LAG interval)</c>. A pre-V133 row is NULL and came from either arm, so NULL is read as the whole interval, never guessed at 30 s.
-    /// <c>unknown_sampled_collections</c> counts them so the fact can say <c>sampled_ms_known = 0</c>. <c>interval_sec_total</c> keeps the wall time beside it.
-    /// The <c>LAG</c> is over distinct collection times (this table stores no interval). The pass's witness is one-minute <c>pg_database_stats</c> and this series is five-minute, so both are stated on the fact.
-    /// Same always-one-row header shape as <see cref="PgWaitStatsSql"/>.</para>
+    /// The stock wait profile: <c>pg_wait_sampling</c> sightings, not measured time. <c>$1</c> server_id,
+    /// <c>$2</c>/<c>$3</c> window. Same output shape as <see cref="PgWaitStatsSql"/> plus provenance columns.
+    /// <para><b>Deltas</b> are per series and per consecutive collection, using the reader's reset and base rules
+    /// (<c>PrevCountSql</c>, <c>PgWaitSamplingLookback</c>, #12233, #12055), so <c>analyze_server</c> and
+    /// <c>get_pg_wait_sampling</c> agree.</para>
+    /// <para><b>Estimate.</b> <c>Σ Δsamples × profile_period_ms</c> per row. Shorter waits are invisible, and it sums time
+    /// over backends, never a share of the server's clock. Facts carry <c>is_sampled = 1</c>.</para>
+    /// <para><b>Denominator (#3691, V133).</b> The #3604 service sampler watches only part of each cycle, so observed time
+    /// is <c>coalesce(sampled_ms, LAG interval)</c>. A pre-V133 NULL is read as the whole interval, never guessed, and
+    /// <c>unknown_sampled_collections</c> counts it. Same header shape as <see cref="PgWaitStatsSql"/>.</para>
     /// </summary>
     public const string PgWaitSamplingSql = $@"
 WITH {DarlingPgWaitSamplingReader.FirstSnapshotCte},
@@ -230,12 +201,10 @@ LEFT JOIN by_event AS b
 ORDER BY b.estimated_wait_ms DESC NULLS LAST";
 
     /// <summary>
-    /// The v1 wait vocabulary: the four type rollups and the four named standouts, as (type, event, display).
-    /// The display name is a constant because Aurora renames events between majors (<c>AutoVacuumMain</c> / <c>AutovacuumMain</c>) and a fact's
-    /// <see cref="Fact.ObjectName"/> must read the same across an upgrade. The match is on the lower-cased column, the key through <see cref="PgTargetFactKeys.WaitKey"/>.
-    /// Everything else is summed into its rollup and the share denominator but is not a fact of its own.
-    /// PostgreSQL 19 renames the <c>BufferPin</c> type to <c>Buffer</c> (its <c>BufferPin</c> event becomes <c>BufferCleanup</c>, denominator only) and moves the buffer
-    /// content-lock waits out of <c>LWLock:BufferContent</c>. <see cref="FoldBufferContentWaits"/> puts them back under <c>LWLock</c> (#9131).
+    /// The wait vocabulary: type rollups and named standouts as (type, event, display). The display name is constant
+    /// because Aurora renames events between majors (<c>AutoVacuumMain</c> / <c>AutovacuumMain</c>). PostgreSQL 19
+    /// renames <c>BufferPin</c> to <c>Buffer</c> and moves buffer content waits out of <c>LWLock</c>;
+    /// <see cref="FoldBufferContentWaits"/> puts them back (#9131).
     /// </summary>
     private static readonly (string Type, string? Event, string Display)[] s_waitVocabulary =
     [
@@ -288,25 +257,13 @@ ORDER BY b.estimated_wait_ms DESC NULLS LAST";
     internal readonly record struct WaitProfileRow(string TypeKey, string? EventKey, double WaitMs, long Count, int PeakBackends = 0);
 
     /// <summary>
-    /// The wait-profile facts: type rollups <c>Lock</c>, <c>LWLock</c>, <c>IO</c>, <c>IPC</c> and the named standouts <c>Lock:relation</c>,
-    /// <c>LWLock:WALWrite</c>, <c>IO:DataFileRead</c>, <c>IO:WALSync</c>, each keyed through <see cref="PgTargetFactKeys.WaitKey"/> with
-    /// <see cref="Fact.Value"/> = wait time as a fraction of the wait source's observed time (summed over tasks, so it exceeds 1.0 with concurrent waiters).
-    ///
-    /// <para><b>Routing is read-then-fallback, never by registry kind.</b> <c>pg_wait_stats</c> is read first, and only when it has no rows in the window is
-    /// <c>pg_wait_sampling</c> read. <c>servers.engine_kind</c> is NULL until a connect stamps it, so routing on the registry would blind an Aurora target's waits.
-    /// An Aurora target with rows but no countable interval emits nothing and does not fall back.</para>
-    ///
-    /// <para><b>Two evidence grades behind one key, told apart by metadata.</b> An Aurora fact is measured wait time. A stock fact is
-    /// <c>Δsamples × profile_period_ms</c> over the time the sampler was watching (<c>sampled_ms</c>, V133, see <see cref="PgWaitSamplingSql"/>)
-    /// and carries <c>is_sampled = 1</c>, <c>estimate_resolution_ms</c>, <c>sampled_ms_known</c> and the wall interval on every fact.
-    /// The scorer grades both on the same fraction bars.</para>
-    ///
-    /// <para><b>Both sources in one window: the exact one wins (#3691).</b> When both wrote, sampled facts are not emitted and every exact fact
-    /// carries <c>sampled_suppressed_by_exact = 1</c>. The sampled anomaly detector applies the same rule (<c>PgTargetAnomalyDetector.WaitsSampled.cs</c>).</para>
-    ///
-    /// <para><b>Not emitted.</b> Nothing when the pass observed no time, the chosen source has no countable interval, or a key has zero wait.
-    /// No fact for the <c>CPU</c> type (on-CPU time, excluded from the share denominator so <c>share_of_wait_time</c> is a share of waiting).
-    /// No query attribution. No anomaly: <c>ANOMALY_PG_WAIT_PROFILE</c> and <c>ANOMALY_PG_SAMPLED_WAIT_PROFILE</c> live in <c>PgTargetAnomalyDetector</c>.</para>
+    /// The wait-profile facts: type rollups and named standouts, keyed by <see cref="PgTargetFactKeys.WaitKey"/>.
+    /// <see cref="Fact.Value"/> is wait time over observed time, so it exceeds 1.0 with concurrent waiters.
+    /// <para><b>Routing is read-then-fallback, never by registry kind</b>: <c>servers.engine_kind</c> is NULL until a
+    /// connect stamps it. Aurora rows with no countable interval emit nothing and do not fall back.</para>
+    /// <para><b>Grades</b> are told apart by metadata (<c>is_sampled</c>, <c>sampled_ms_known</c>) and scored on the same
+    /// bars. When both sources wrote, the exact one wins (#3691), as in <c>PgTargetAnomalyDetector.WaitsSampled.cs</c>.</para>
+    /// <para><b>Not emitted</b> for the <c>CPU</c> type or zero waits. Anomalies live in <c>PgTargetAnomalyDetector</c>.</para>
     /// </summary>
     private async partial Task CollectWaitFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -407,11 +364,9 @@ ORDER BY b.estimated_wait_ms DESC NULLS LAST";
     }
 
     /// <summary>
-    /// Groups the per-(type, event) rows into the vocabulary and stamps one fact per key with wait in the window. Shared by both reads so the
-    /// two grades cannot drift in shape. <paramref name="observedSec"/> is the fraction's denominator in seconds: the wait source's own observed time on an Aurora call,
-    /// the time the sampler was watching on a sampled one (Σ <c>sampled_ms</c>, or the interval where the row carried none).
-    /// <c>sampled.IntervalSec</c> is the wall time between the same collections, stated beside it. Internal so <c>PgTargetWaitTests</c> can run the
-    /// grouping and estimate arithmetic on arranged rows without a store.
+    /// Groups (type, event) rows into the vocabulary, one fact per key, shared by both reads.
+    /// <paramref name="observedSec"/> is the source's own observed time (the sampler's watched time on a sampled call).
+    /// Internal so <c>PgTargetWaitTests</c> can run it without a store.
     /// </summary>
     internal static void EmitWaitFacts(
         AnalysisContext context,

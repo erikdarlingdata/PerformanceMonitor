@@ -14,11 +14,9 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The auto force-plan bot's tunable knobs (#2138). Every default is the safe state: the bot is globally off, and when
-/// enabled it is a dry run that journals what it would do. A live write also needs the per-server opt-in the caller
-/// passes to <see cref="ForcePlanBotPolicy.Evaluate"/>. Dry-run is live mode with the executor swapped for the journal,
-/// so shadow-mode decisions are the ones the bot would have executed. Phase 1 ships no executor, and the write path
-/// these gates will guard is #2731.
+/// The auto force-plan bot's knobs (#2138). Defaults are safe: off, and dry-run when enabled. A live write also needs
+/// the per-server opt-in passed to <see cref="ForcePlanBotPolicy.Evaluate"/>. Dry-run is live mode with the journal in
+/// place of the executor. The write path is #2731.
 /// </summary>
 public sealed record ForcePlanBotSettings
 {
@@ -77,14 +75,10 @@ public sealed record ForcePlanBotSettings
     public int MinReviewExecutions { get; init; } = 25;
 
     /// <summary>
-    /// The elapsed limb of the post-eviction observation window, in minutes: the operator flow observes until
-    /// <see cref="MinReviewExecutions"/> executions or this, whichever comes first.
-    ///
-    /// <para>A timeout rather than a second measurement: a window this limb closed cannot support a cost verdict
-    /// (<see cref="ObservationWindowLimb"/>). It stops an observation on a query nobody called from waiting forever.</para>
-    ///
-    /// <para>On the bot's settings because the bot reuses this sequence in phase 2. One window, one knob, so a human and
-    /// the bot cannot observe the same eviction for different lengths of time.</para>
+    /// The elapsed limb of the post-eviction observation window, in minutes: observe until
+    /// <see cref="MinReviewExecutions"/> executions or this.
+    /// <para>A timeout, not a measurement: a window it closed supports no cost verdict
+    /// (<see cref="ObservationWindowLimb"/>). One knob for operator and bot.</para>
     /// </summary>
     public int ObservationWindowMinutes { get; init; } = 30;
 
@@ -152,19 +146,15 @@ public sealed record ForcePlanBotDecision(
     IReadOnlyList<string> Reasons);
 
 /// <summary>
-/// The store-derived history the policy judges against, fetched by the caller (the policy does no I/O and takes no
-/// clock). Every field is windowed by the caller's read, so eligibility returns when the window slides past the failures.
+/// The store-derived history the policy judges against, fetched by the caller. Fields are windowed by the read, so
+/// eligibility returns as failures slide out.
 /// </summary>
-/// <param name="LastJournaledForQueryUtc">When this (server, database, query) last got a journaled
-/// decision of any kind, or null when it never has.</param>
-/// <param name="ServerActionsLast24h">Journaled would-force/force decisions for this server in the
-/// trailing 24 hours.</param>
-/// <param name="RecentFailedForces">Failed forces for this query inside
-/// <see cref="ForcePlanBotSettings.FailedForceCooldownHours"/>: forces that would not stick, plus
-/// forces the self-review unforced as not-a-net-benefit.</param>
-/// <param name="LastJournalWasStateUnavailable">True when the newest journaled row for the query is a blocked
-/// row that carries the <c>state_unavailable</c> blocker (#4769), so the cooldown runs for
-/// <see cref="ForcePlanBotSettings.StateUnavailableCooldownHours"/> instead.</param>
+/// <param name="LastJournaledForQueryUtc">Last journaled decision for this (server, database, query), or null.</param>
+/// <param name="ServerActionsLast24h">Would-force/force decisions for this server in 24 hours.</param>
+/// <param name="RecentFailedForces">Failed or self-review-unforced forces within
+/// <see cref="ForcePlanBotSettings.FailedForceCooldownHours"/>.</param>
+/// <param name="LastJournalWasStateUnavailable">Newest row is blocked on <c>state_unavailable</c> (#4769), so
+/// <see cref="ForcePlanBotSettings.StateUnavailableCooldownHours"/> applies.</param>
 public sealed record ForcePlanBotHistory(
     DateTime? LastJournaledForQueryUtc,
     int ServerActionsLast24h,
@@ -175,12 +165,9 @@ public sealed record ForcePlanBotHistory(
 }
 
 /// <summary>
-/// The #2138 phase 1+ policy: whether the bot may act on one force-plan target, given the target's verdict blockers, the
-/// operator's settings and the journaled history. Pure and static (the caller passes <c>nowUtc</c> and persists the
-/// result), so the decision table is unit-testable without a host or store.
-///
-/// <para>The finding-level gate is not re-derived: the caller passes <see cref="FactRemediation.ForcePlanBlockers"/>'
-/// output straight through, so the bot enforces the same function agents inspect on the MCP surfaces (#2146).</para>
+/// The #2138 policy: whether the bot may act on one force-plan target. Pure (the caller passes <c>nowUtc</c>). The
+/// caller passes <see cref="FactRemediation.ForcePlanBlockers"/>' output through, so the bot enforces what agents
+/// read on MCP (#2146).
 /// </summary>
 public static class ForcePlanBotPolicy
 {
@@ -237,49 +224,22 @@ public static class ForcePlanBotPolicy
     public const string ReasonApcEnablementUnknown = "apc_enablement_unknown";
 
     /// <summary>
-    /// The bot's whole blocker list for one target (#3654): the shared gate's verdict, both halves
-    /// (<see cref="FactRemediation.ForcePlanBlockers(ForcePlanTarget, ForcePlanTargetState?)"/>, the target-carried
-    /// blockers and the #3652 ones from the store's forcing and automatic-plan-correction state), then the two only an
-    /// unattended actor needs. Pure: the caller reads the state (<c>DarlingForcePlanTargetStateReader</c>, one batched
-    /// statement per bot pass) and passes what it got.
-    ///
-    /// <para>The bot reads the whole gate, not the one-argument overload, so it enforces what an agent reads in
-    /// <c>structured_remediation</c> (#2146). #3652 found targets listed <c>eligible: true, blockers: []</c> that the
-    /// store's own facts contraindicated. The journal row carries the evidence so a <c>blocked</c> decision is auditable
-    /// against the snapshot it was made on.</para>
-    ///
-    /// <para><c>apc_enabled_for_database</c>: when <c>force_last_good_plan_actual_state</c> is ON for the target's
-    /// database, automatic plan correction forces, verifies and reverts on its own. A manual force on a plan APC is
-    /// verifying converts <c>AUTO</c> to <c>MANUAL</c> and deletes the engine's revert path (#3652), so the bot blocks
-    /// every target in that database. The advisory surface only changes its verb there and leaves <c>force_sql</c> to the
-    /// operator, because a human may intervene on purpose and the bot must not. Evaluated per target so the journal names
-    /// it on every target and the cooldown dedups the repeats.</para>
-    ///
-    /// <para><c>apc_names_this_plan_as_regressed</c>: the query's newest automatic-plan-correction row is <c>Active</c>
-    /// and its <c>regressedPlanId</c> is the target's plan (#4736). The shared gate leaves that to the person reading the
-    /// guidance, so the bot stands down and its journal row quotes both plan ids and the snapshot time. A
-    /// <c>Reverted</c> or <c>Expired</c> row is the engine withdrawing the claim, and <c>Verifying</c> and
-    /// <c>Success</c> block through the shared gate.</para>
-    ///
-    /// <para><c>state_unavailable</c> fails closed, in two shapes. A null state (the read failed or returned no row) means
-    /// the bot cannot see the engine. An empty state (nothing observed inside <see cref="ForcePlanTargetState.Lookback"/>)
-    /// is subtler: no <c>query_store_stats</c> row is ordinary for a best plan that is not executing, but the enablement
-    /// half comes from a row <c>PlanCorrectionCollector</c> writes for every database it enumerates. All halves absent
-    /// means the store cannot see this database's FORCE_LAST_GOOD_PLAN state, so the arm above cannot be evaluated, and an
-    /// unattended forcer must treat "unknown" as "no". The advisory surface says <c>state_note: unknown</c> for both and
-    /// lets the reader cross-reference (<c>get_plan_corrections</c>, <c>sys.query_store_plan</c>).</para>
-    ///
-    /// <para>Order: the shared gate's blockers first, then the bot's own. A target can carry several (<c>apc_owns_it</c>
-    /// with <c>apc_enabled_for_database</c> is expected for a plan APC is verifying) and the journal keeps all of them.</para>
+    /// The bot's blocker list for one target (#3654): the shared gate
+    /// (<see cref="FactRemediation.ForcePlanBlockers(ForcePlanTarget, ForcePlanTargetState?)"/>, #2146, #3652), then the
+    /// bot's own. Pure.
+    /// <para><c>apc_enabled_for_database</c>: with automatic plan correction ON, a manual force converts <c>AUTO</c> to
+    /// <c>MANUAL</c> and deletes the engine's revert path (#3652), so every target in that database is blocked. The
+    /// advisory surface only changes its verb.</para>
+    /// <para><c>apc_names_this_plan_as_regressed</c>: the newest APC row is <c>Active</c> and names the target's plan
+    /// (#4736).</para>
+    /// <para><c>state_unavailable</c> fails closed: unknown is "no". It applies to a null state (read failed or no row)
+    /// and to an empty one with no enablement row, since APC cannot then be judged.</para>
+    /// <para>Order: shared blockers first. The journal keeps them all.</para>
     /// </summary>
-    /// <param name="state">What the store knows about this target now, or null when the read failed or
-    /// returned nothing for it.</param>
-    /// <param name="enablementIsCollected">True when the plan_correction collector runs for this server (the
-    /// caller asks the collector's own <c>AppliesTo</c>), so a database with no enablement row in the lookback is
-    /// unknown and blocked (#4770). False (the default) leaves that case unblocked, as on a server the collector
-    /// never runs on.</param>
-    /// <param name="stateUnavailableReason">The reader's stated reason when the whole read failed; quoted
-    /// into the <c>state_unavailable</c> evidence so the journal says why the bot could not see.</param>
+    /// <param name="state">What the store knows about the target, or null when the read failed or returned nothing.</param>
+    /// <param name="enablementIsCollected">True when plan_correction runs for this server (its <c>AppliesTo</c>), so a
+    /// missing enablement row is blocked (#4770). False leaves it unblocked.</param>
+    /// <param name="stateUnavailableReason">Why the read failed, quoted into the evidence.</param>
     public static IReadOnlyList<ForcePlanBlocker> Blockers(
         ForcePlanTarget target,
         ForcePlanTargetState? state,

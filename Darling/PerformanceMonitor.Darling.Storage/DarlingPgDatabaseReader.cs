@@ -15,12 +15,10 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads the per-database <c>pg_stat_database</c> counters from <c>pg_database_stats</c>, differenced across the window:
-/// temp-file spills, cache hit ratio, deadlocks, and the commit/rollback split (#2539).
-/// <para><c>numbackends</c> is a level, never differenced (V133, #3691, #3791): the window's figure is its peak
-/// (<c>MAX(numbackends)</c>). NULL means "not sampled" (pre-V133 rows) and stays NULL, not zero connections. The per-database
-/// peaks are not summed into a cluster figure because they land at different instants, so no <c>max_connections</c> fraction can
-/// use the sum. The saturation fact in <c>PgTargetFactCollector.Sessions.cs</c> sums at one instant.</para>
+/// The per-database <c>pg_stat_database</c> counters, differenced across the window (#2539).
+/// <para><c>numbackends</c> is a level, never differenced: the window figure is its peak, NULL means not sampled (#3691,
+/// #3791). Peaks land at different instants, so they are not summed (<c>PgTargetFactCollector.Sessions.cs</c> sums at
+/// one instant).</para>
 /// </summary>
 public static class DarlingPgDatabaseReader
 {
@@ -49,20 +47,10 @@ public static class DarlingPgDatabaseReader
         int? PeakNumbackends);
 
     /// <summary>
-    /// One page of the read: the rows the cap admitted, beside the window's figures over every database that moved (#3653, #3613).
-    /// The window aggregate is free on the statement the read already runs, so <c>total_*</c> covers every database and not just the
-    /// rows returned at a small <c>limit</c>.
-    ///
-    /// <para><c>WindowDatabaseCount</c> is <c>COUNT(*) OVER ()</c> over the same grouped result. <c>WindowTotalBlksHit</c> and
-    /// <c>WindowTotalBlksRead</c> are the cluster-wide hit ratio's two halves. A page record, not per-row copies, because they are
-    /// facts about the window and the Viewer's projection census maps every row property to a display column.</para>
-    ///
-    /// <para><c>WindowResetCount</c> is the reset signals (explicit <c>stats_reset</c> moves plus counter rewinds) across every
-    /// database in the window, so the payload's "statistics were reset" flag is true of the window: a database reset off the page
-    /// makes every window total a lower bound.</para>
-    ///
-    /// <para>Every window figure is 0 when the page is empty (<c>OVER ()</c> over zero rows returns no row), and the tool answers
-    /// the empty case first.</para>
+    /// One page of rows plus window figures over every database that moved, not just the page (#3653, #3613). A page record
+    /// because the Viewer's projection check maps every row property to a column.
+    /// <para><c>WindowResetCount</c> counts resets across all databases, since one off the page makes totals a lower bound.
+    /// All window figures are 0 on an empty page, which the tool answers first.</para>
     /// </summary>
     public sealed record PgDatabasePage(
         List<PgDatabaseRow> Rows,
@@ -75,29 +63,13 @@ public static class DarlingPgDatabaseReader
         int WindowResetCount);
 
     /// <summary>
-    /// Positive difference per interval, summed over the window, the rule the statement and I/O reads use: these counters are
-    /// cumulative since reset, and last-minus-first goes negative once <c>pg_stat_reset()</c> runs.
-    ///
-    /// <para>A reset is reported, not just survived, because clamping silently drops the interval and under-counts. Two signals
-    /// are carried because neither sees every reset:</para>
-    /// <list type="bullet">
-    /// <item><c>stats_reset_count</c>, from the per-database <c>stats_reset</c> timestamp moving between two samples. It alone sees a
-    /// reset followed by enough activity to climb back past the old value inside one interval. The first sample of a series is
-    /// excluded by its ROW_NUMBER, not by <c>LAG</c> being NULL (see the expression).</item>
-    /// <item><c>counter_rewind_count</c>, a counter smaller than the previous sample's. A crash restart discards the statistics and
-    /// a target with no recorded reset reports <c>stats_reset</c> as NULL, so the timestamp can stay unchanged across a rewind.</item>
-    /// </list>
-    /// <para>Both are counts, since three resets in a window differ from one.</para>
-    ///
-    /// <para>The series key is <c>database_name</c>, NULL included: PostgreSQL emits one NULL-name row for shared-relation activity,
-    /// and <c>PARTITION BY</c> and <c>GROUP BY</c> group NULLs together, so it differences correctly without a sentinel.</para>
-    ///
-    /// <para>The window totals ride on the same statement (#3653). <c>SUM(coalesce(SUM(d_temp_files), 0)) OVER ()</c> is a window
-    /// aggregate over the grouped result, evaluated after <c>GROUP BY</c> / <c>HAVING</c> and before <c>ORDER BY</c> / <c>LIMIT</c>, so
-    /// it covers every database the window holds and cannot drift from the rows. The same <c>HAVING</c> bounds both. The six window
-    /// columns are identical on every row and the reader takes them off the last row.</para>
-    ///
-    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row limit.</para>
+    /// Positive difference per interval, summed: the counters are cumulative since reset.
+    /// <para>Two reset signals, since neither sees all: <c>stats_reset_count</c> (the timestamp moved, first sample excluded
+    /// by ROW_NUMBER) catches a reset that climbs back within one interval, and <c>counter_rewind_count</c> catches a crash
+    /// restart that leaves <c>stats_reset</c> NULL.</para>
+    /// <para>The series key is <c>database_name</c>, NULL included (shared relations). Window totals are a
+    /// <c>SUM(...) OVER ()</c> over the grouped result under the same <c>HAVING</c> (#3653), read off the last row. $1
+    /// server_id, $2/$3 window (naive UTC), $4 row limit.</para>
     /// </summary>
     public const string PgDatabaseSql = """
         WITH sampled AS (
@@ -206,13 +178,10 @@ public static class DarlingPgDatabaseReader
         """;
 
     /// <summary>
-    /// The V367 counters of one database over the window (#12053) and the two V386 parallel worker counters (#12134, NULL below
-    /// PostgreSQL 18), as windowed differences. Every figure is NULL, never zero, when fewer than two filled samples are in the
-    /// window (the collector fills these on one capture in fifteen minutes), and the seven session figures are NULL on a server older
-    /// than 14. <c>SessionTimeMs</c>, <c>ActiveTimeMs</c> and <c>IdleInTransactionTimeMs</c> are milliseconds PostgreSQL accumulates.
-    /// <c>NewestChecksumIsNull</c> (#12433) is whether the newest filled sample's checksum count is NULL: data checksums off, or a capture
-    /// made while the collector did not know a 12 or later major. A newest sample that carries a count means the window mixes both kinds of capture. <c>ChecksumSamples</c> is how
-    /// many filled samples carried a count: the difference is NULL below two, and also when the counted samples are never consecutive.
+    /// V367 counters of one database over the window (#12053) and the V386 parallel worker counters (NULL below PostgreSQL
+    /// 18, #12134), as differences. Figures are NULL, never zero, with fewer than two filled samples, and the session
+    /// figures are NULL before PostgreSQL 14. <c>NewestChecksumIsNull</c> means checksums off or the major unknown
+    /// (#12433). <c>ChecksumSamples</c>: the difference is NULL below two or if counted samples are never consecutive.
     /// </summary>
     public sealed record PgDatabaseCounterRow(
         string? DatabaseName,
@@ -236,14 +205,9 @@ public static class DarlingPgDatabaseReader
         int ChecksumSamples = 0);
 
     /// <summary>
-    /// The V367 counters differenced per database over the window, by the rule <see cref="PgDatabaseSql"/> uses: the positive
-    /// difference per interval, summed. A counter that went down (a reset or crash restart) contributes zero, so a figure is a lower
-    /// bound when <c>statistics_were_reset_in_window</c> is true. <c>SUM</c> ignores the NULL from a series' first sample, a pre-V367
-    /// row and a pre-14 server, and is NULL only when nothing carried the column. The clamp is a CASE, not GREATEST, because GREATEST
-    /// ignores NULL and would turn an unsampled column into a measured zero. A separate statement so the page's rows, totals and
-    /// ordering do not move.
-    ///
-    /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
+    /// The V367 counters differenced like <see cref="PgDatabaseSql"/>. A counter that went down counts zero, so it is a
+    /// lower bound after a reset. The clamp is a CASE, not GREATEST, which ignores NULL and would turn an unsampled column
+    /// into a zero. A separate statement so the page's rows and ordering do not move. $1 server_id, $2/$3 window.
     /// </summary>
     public const string PgDatabaseCountersSql = """
         WITH sampled AS (
@@ -406,17 +370,9 @@ public static class DarlingPgDatabaseReader
     }
 
     /// <summary>
-    /// The denominator for an empty answer, a data probe rather than a <c>collection_log</c> one.
-    ///
-    /// <para><c>pg_stat_database</c> is periodic: the collector writes a row per database every cycle, so any sample proves somebody
-    /// looked. The blocking and deadlock reads differ, since a row exists there only when something went wrong (#2508). Probing
-    /// <c>pg_database_stats</c>, the relation the read walks and without its <c>HAVING</c>, never reports "collected" for rows the read
-    /// cannot see or "uncollected" for a quiet server.</para>
-    ///
-    /// <para>The window count is capped at two: the counters are cumulative, so one sample yields no difference, which looks like an
-    /// idle window and would tell the operator of a just-added server the database was quiet.</para>
-    ///
-    /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
+    /// The denominator for an empty answer, probed on <c>pg_database_stats</c> (every cycle writes rows, unlike blocking
+    /// and deadlock reads, #2508). The count is capped at two, because one cumulative sample yields no difference and would
+    /// look like a quiet database. $1 server_id, $2/$3 window (naive UTC).
     /// </summary>
     public const string DatabaseStatsCoverageSql = """
         SELECT
