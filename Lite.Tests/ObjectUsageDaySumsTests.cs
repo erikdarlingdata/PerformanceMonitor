@@ -873,6 +873,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     /// <summary>
     /// A collection that lands during the read, with rows past every raw range (a day with no rows before, or a day whose newest row is the
     /// range's upper bound), is outside both reads' raw predicate, so the read does not run again and the reply is the one before it landed.
+    /// Only the covered-to end moves, since it reads the store's newest collection.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -887,7 +888,8 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             }
         });
         var start = _today.AddDays(-6).AddHours(12);
-        var before = await ScannedReplyAsync(service, "Sales", start);
+        var beforeExecutions = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, ObjectUsageDayPlan.None);
+        var beforeReferences = await service.GetObjectReferencesAsync(ServerId, "Sales", start, beforeExecutions, null, null, ObjectUsageDayPlan.None);
         var fired = 0;
 
         var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, afterPlan: () =>
@@ -904,8 +906,8 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         });
 
         Assert.Equal(1, fired);
-        Assert.Equal(before.Executions, Canon(executions));
-        Assert.Equal(before.References, Canon(references));
+        Assert.Equal(Canon(beforeExecutions with { CoveredToUtc = executions.CoveredToUtc }), Canon(executions));
+        Assert.Equal(Canon(beforeReferences with { CoveredToUtc = references.CoveredToUtc }), Canon(references));
     }
 
     /// <summary>
