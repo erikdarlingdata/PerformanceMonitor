@@ -37,6 +37,9 @@ namespace PerformanceMonitor.Darling.Tests;
 /// </summary>
 public sealed class StoreConnectionSelfTestTests
 {
+    /* #12708: Npgsql takes a missing password from PGPASSWORD, which a hosted Windows runner sets, and these tests need none. */
+    static StoreConnectionSelfTestTests() => Environment.SetEnvironmentVariable("PGPASSWORD", null);
+
     /* ---------------- ClassifyOpenFailure: the attribution table ---------------- */
 
     [Theory]
