@@ -1200,6 +1200,29 @@ public static class AlertContextBuilders
 
     /* Returns the volumes whose free space is under the configured % or GB threshold (a 0 threshold
        disables that dimension), worst (lowest free %) first, so the alert names the tightest volume. */
+    /// <summary>How many volumes or databases a Volume Free Space or Version Store (PVS) card lists.</summary>
+    public const int CapacityCardItems = 5;
+
+    /// <summary>The percent a capacity card's heading shows for <paramref name="name"/> (<c>"E:\: 6% Free"</c>,
+    /// <c>"sales: PVS 40% of database"</c>).</summary>
+    public static bool TryReadHeadingPercent(IReadOnlyList<string> headings, string name, out double percent)
+    {
+        percent = 0;
+        var lead = name + ": ";
+        foreach (var heading in headings)
+        {
+            if (!heading.StartsWith(lead, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var digits = new string(heading.Skip(lead.Length).SkipWhile(c => !char.IsDigit(c)).TakeWhile(char.IsDigit).ToArray());
+            return double.TryParse(digits, NumberStyles.Integer, CultureInfo.InvariantCulture, out percent);
+        }
+
+        return false;
+    }
+
     public static List<VolumeFreeSpaceInfo> GetBreachedVolumes(List<VolumeFreeSpaceInfo> volumes, double thresholdPercent, double thresholdGb)
     {
         double pct = thresholdPercent;
@@ -1225,7 +1248,7 @@ public static class AlertContextBuilders
         if (volumes.Count == 0) return null;
 
         var context = new AlertContext();
-        var shown = volumes.GetRange(0, Math.Min(5, volumes.Count));
+        var shown = volumes.GetRange(0, Math.Min(CapacityCardItems, volumes.Count));
         foreach (var v in shown)
         {
             context.Details.Add(new AlertDetailItem
@@ -1285,7 +1308,7 @@ public static class AlertContextBuilders
         if (databases.Count == 0) return null;
 
         var context = new AlertContext();
-        var shown = databases.GetRange(0, Math.Min(5, databases.Count));
+        var shown = databases.GetRange(0, Math.Min(CapacityCardItems, databases.Count));
         foreach (var d in shown)
         {
             var fields = new List<(string, string)>

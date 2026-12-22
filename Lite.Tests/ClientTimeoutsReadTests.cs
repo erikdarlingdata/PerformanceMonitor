@@ -405,7 +405,7 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL 1 MINUTE) AS g(t)";
         Assert.NotNull(baseline);
         Assert.Equal(150d, baseline!.P999ThreeMinuteAverage, 3);
         Assert.Equal(2 * 1440, baseline.MinutesObserved);
-        Assert.Null(await new LocalDataService(_duckDb).GetAttentionBaselineAsync(BaselineServer + 1, now));
+        Assert.Null((await new LocalDataService(_duckDb).GetAttentionBaselineAsync(BaselineServer + 1, now))!.Rate);
     }
 
     [Fact]
@@ -416,13 +416,13 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL 1 MINUTE) AS g(t)";
 
         /* 12 hours is under the day. */
         await SeedSteadyAsync(BaselineServer, now, 720, 150, 9_000_000);
-        Assert.Null(await new LocalDataService(_duckDb).GetAttentionBaselineAsync(BaselineServer, now));
+        Assert.Null((await new LocalDataService(_duckDb).GetAttentionBaselineAsync(BaselineServer, now))!.Rate);
 
         /* One stray run two days ago plus an hour of recent capture spans two days but observed 61 minutes. */
         var stray = BaselineServer + 2;
         await LogAsync(9_500_000, stray, now.AddDays(-2));
         await SeedSteadyAsync(stray, now, 60, 150, 9_600_000);
-        Assert.Null(await new LocalDataService(_duckDb).GetAttentionBaselineAsync(stray, now));
+        Assert.Null((await new LocalDataService(_duckDb).GetAttentionBaselineAsync(stray, now))!.Rate);
     }
 
     private async Task LogAsync(long logId, int serverId, DateTime time)

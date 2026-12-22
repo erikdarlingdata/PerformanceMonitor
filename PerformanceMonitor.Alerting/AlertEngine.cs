@@ -352,7 +352,7 @@ public sealed partial class AlertEngine
 
     /* Worst free-% captured at the last low-disk alert (#754 follow-up) — Lite's
        MainWindow.xaml.cs:88; gated by LowDiskAlertGate; removed on resolve. */
-    private readonly ConcurrentDictionary<string, double> _lastAlertedLowDiskPercent = new();
+    private readonly ConcurrentDictionary<string, Dictionary<string, double>> _lastAlertedLowDiskPercent = new();
 
     /* #1984 — the PVS twins of the low-disk trio: cooldown watermark, standing-condition flag
        for the resolved transition, and the PvsAlertGate worsening watermark. */
@@ -380,7 +380,7 @@ public sealed partial class AlertEngine
        clock, also emptied, already did before #3636, so the guard never makes a restart noisier than it was. */
     private readonly ConcurrentDictionary<string, Dictionary<string, DateTime>> _lastAlertedFileGrowthObservation = new();
 
-    private readonly ConcurrentDictionary<string, double> _lastAlertedPvsPercent = new();
+    private readonly ConcurrentDictionary<string, Dictionary<string, double>> _lastAlertedPvsPercent = new();
 
     /* Rolling-count edge-trigger watermarks (#1091) — Lite's MainWindow.xaml.cs:103-104;
        persisted through IAlertStateStore on change (#1145). */

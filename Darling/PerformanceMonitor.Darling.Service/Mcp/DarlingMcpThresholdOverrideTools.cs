@@ -295,13 +295,13 @@ public sealed class DarlingMcpThresholdOverrideTools
     }
 
     /// <summary>
-    /// Check 7, the kind rule: an agent turns an alert off only by a mute, never by a threshold. It is refused a value AT a key's off end
-    /// (<see cref="DarlingThresholdKeys.Entry.OffEnd"/>: the top of its range, or zero for the Low Disk bars). There is no cap or band:
+    /// Check 7, the kind rule: an agent turns an alert off only by a mute, never by a threshold. It is refused any of a key's off values
+    /// (<see cref="DarlingThresholdKeys.Entry.OffValues"/>). There is no cap or band:
     /// a very high value one below the top still fires when reached, and is allowed.
     /// </summary>
     internal static AgentActionRefusal? AgentKindRule(DarlingThresholdKeys.Entry entry, int value)
     {
-        return entry.OffEnd is { } off && value == off
+        return Array.IndexOf(entry.OffValues, value) >= 0
             ? new AgentActionRefusal("threshold_disables_alert",
                 $"{value.ToString(CultureInfo.InvariantCulture)} on '{entry.Wire}' is the value that turns the alert off. A threshold override only moves the bar; to silence an alert, create a mute rule.")
             : null;

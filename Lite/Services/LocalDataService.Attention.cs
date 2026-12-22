@@ -152,7 +152,7 @@ public partial class LocalDataService
         var from = nowUtc.AddDays(-AttentionBaselineMath.LookbackDays);
         var minutes = await QueryAttentionAsync(connection, AttentionWindowSql.BaselineMinutes("v_collection_log", "v_attention_events"), serverId, from, nowUtc,
             r => new AttentionMinute(r.GetDateTime(0), r.GetInt64(1)));
-        return AttentionBaselineMath.Compute(minutes);
+        return AttentionBaselineMath.ComputeOrExplain(minutes);
     }
 
     private static async Task<List<T>> QueryAttentionAsync<T>(
