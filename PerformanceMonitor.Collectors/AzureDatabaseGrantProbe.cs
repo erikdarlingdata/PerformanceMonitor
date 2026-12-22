@@ -15,25 +15,21 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #10202: the grant a per-database Azure SQL Database read needs to see anything, as a runtime precondition.
+/// #10202: the grant a per-database Azure SQL Database read needs, as a runtime precondition.
 ///
-/// <para><b>The silent shape.</b> Azure SQL Database has no server-level GRANT, so the monitoring login's user in each database
-/// needs VIEW DEFINITION, granted there or inherited from the fixed server role <c>##MS_DefinitionReader##</c>
-/// (learn.microsoft.com/azure/azure-sql/database/security-server-roles). Without it metadata visibility filters
-/// <c>sys.objects</c> and the other catalog views to nothing, so a join of a DMV to them returns no rows and no error. The run
-/// records SUCCESS with 0 rows and every read answers <c>empty</c>. VIEW DATABASE STATE is not the silent one: without it the
-/// login is refused with a permission error that records PERMISSIONS.</para>
+/// <para>Azure SQL Database has no server-level GRANT, so each database user needs VIEW DEFINITION, granted there or
+/// through <c>##MS_DefinitionReader##</c> (learn.microsoft.com/azure/azure-sql/database/security-server-roles).
+/// Without it metadata visibility empties the catalog views, so a DMV join returns no rows and no error, and the run
+/// records SUCCESS. A missing VIEW DATABASE STATE errors instead and records PERMISSIONS.</para>
 ///
-/// <para><b>The pattern.</b> A collector appends <see cref="ProbeSql"/> to its Azure per-database batch, so the answer is a
-/// trailing result set on the same connection, and calls <see cref="ThrowIfCatalogHiddenAsync"/> after it reads its rows. The
-/// per-database loop in each host counts that database as failed, keeps the other databases' rows, and names the failed ones
-/// in the run's note. When every database lacks the grant it rethrows the first so the run records <c>PERMISSIONS</c>
-/// (<see cref="CollectorRuntimePrecondition.DegradedStatus"/>) with this message as the stored sentence. A database that
-/// returned rows is left alone.</para>
+/// <para>A collector appends <see cref="ProbeSql"/> to its Azure per-database batch and calls
+/// <see cref="ThrowIfCatalogHiddenAsync"/> after reading rows. Each host counts that database as failed, keeps the
+/// others' rows and names the failed ones in the run note. When every user database lacks the grant it rethrows so the run
+/// records <c>PERMISSIONS</c> (<see cref="CollectorRuntimePrecondition.DegradedStatus"/>). A database that returned
+/// rows is left alone.</para>
 ///
-/// <para><b>master.</b> A logical server lists master beside its user databases, and master holds no user objects, so a
-/// missing grant there says nothing about the monitored data. <see cref="AzureGrantFanout"/> keeps that rule for both hosts:
-/// master is not a failed database and not an attempt, and the run is all-failed when every user database lacks the grant.</para>
+/// <para>master holds no user objects, so its missing grant says nothing: <see cref="AzureGrantFanout"/> keeps it out
+/// of both the failed and attempted counts, for both hosts.</para>
 /// </summary>
 public static class AzureDatabaseGrantProbe
 {

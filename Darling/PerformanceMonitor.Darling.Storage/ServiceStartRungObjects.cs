@@ -16,10 +16,11 @@ using NpgsqlTypes;
 
 namespace PerformanceMonitor.Darling.Storage;
 
-/// <summary>One object a rung of one start created, changed or dropped, as <c>collect.service_start_rung_objects</c> keeps it (#9438).</summary>
+/// <summary>One object a rung of one start created, changed or dropped, as
+/// <c>collect.service_start_rung_objects</c> keeps it (#9438).</summary>
 /// <param name="StartId">The start whose ladder applied the rung.</param>
-/// <param name="RungVersion">The rung. 0 is the marker a start writes when its ladder began on an empty store.</param>
-/// <param name="Attempt">The start's try at the ladder that applied the rung, as the rung row's attempt.</param>
+/// <param name="RungVersion">The rung. 0 marks a ladder that began on an empty store.</param>
+/// <param name="Attempt">The start's try at the ladder, as the rung row's attempt.</param>
 /// <param name="Ordinal">The row's place in the rung's list, from 0.</param>
 /// <param name="Schema">The object's schema.</param>
 /// <param name="ObjectName">The object's name.</param>
@@ -34,12 +35,12 @@ public sealed record ServiceStartRungObjectList(
     Guid StartId, string ServiceHost, string ProductVersion, DateTime StartedUtc, string RungName, int Attempt, IReadOnlyList<ServiceStartRungObject> Objects);
 
 /// <summary>
-/// What each migration rung created, changed or dropped (V311, #9438): one row per object in
-/// <c>collect.service_start_rung_objects</c>, a child of the rung row in <c>collect.service_start_rungs</c> (#9415). The
-/// runner snapshots the catalog before and after each rung and diffs them (<see cref="MigrationCatalogSnapshot"/>).
-/// <para>A ladder from version 0 writes one marker row (rung 0, kind <c>ladder</c>, action <c>fresh_install</c>) instead of
-/// listing every object as created. The read shows it as <c>objects: fresh_install</c> on each of that start's rung rows.</para>
-/// <para>The rows go with their start in <see cref="ServiceStartHistory.RetentionSql"/>.</para>
+/// What each migration rung created, changed or dropped (V311, #9438), one row per object, a child of the rung row in
+/// <c>collect.service_start_rungs</c> (#9415). The runner diffs catalog snapshots around each rung
+/// (<see cref="MigrationCatalogSnapshot"/>).
+/// <para>A ladder from version 0 writes one marker row (rung 0, kind <c>ladder</c>, action <c>fresh_install</c>)
+/// instead of every object. The read shows <c>objects: fresh_install</c> on each of that start's rung rows.</para>
+/// <para>Rows go with their start in <see cref="ServiceStartHistory.RetentionSql"/>.</para>
 /// </summary>
 public static class ServiceStartRungObjects
 {
