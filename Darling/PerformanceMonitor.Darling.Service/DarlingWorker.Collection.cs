@@ -1334,6 +1334,24 @@ public sealed partial class DarlingWorker
             registered: token => DailySummaryWarmer.RegisteredServerIdsAsync(postgres, token));
         var dailySummaryWarmLoop = dailySummaryWarmer.RunAsync(stoppingToken);
 
+        /* #12770: the daily capacity forecast of each PostgreSQL target. The daily report reads its rows, so it runs with analysis,
+           web and MCP off; it idles while the service is paused. Awaited with the other loops at shutdown. */
+        var capacityForecastLoop = new PgCapacityForecastPass(
+            servers: () =>
+            {
+                lock (_serversLock)
+                {
+                    return servers
+                        .Where(s => !s.Retired && s.Config.IsPostgres)
+                        .Select(s => (s.Config.ServerId, s.Config.DisplayName))
+                        .ToList();
+                }
+            },
+            compute: (serverId, now, token) => PgCapacityForecastPass.ComputeAsync(postgres, serverId, now, token),
+            prune: token => PgCapacityForecastStore.PruneAsync(postgres, token),
+            enabled: () => ShouldRunCollection(_paused),
+            logger: _logger).RunAsync(stoppingToken);
+
         /* #5450 proposal 2: the outbound heartbeat, on its own task and connection so a slow or dead URL never touches
            collection. Returns at once when heartbeat.url is not set (the default). The URL is a secret: see
            DarlingHeartbeat for what may reach the log. */
@@ -2122,6 +2140,7 @@ public sealed partial class DarlingWorker
         try
         {
             await dailySummaryWarmLoop;
+            await capacityForecastLoop;
         }
         catch (OperationCanceledException)
         {

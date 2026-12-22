@@ -1325,6 +1325,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V398 (#12756): the live progress table, no probe sentinel. The rewind drops the table, so a re-run of V398 creates it again, empty.
         new(398, null,
             "DROP TABLE IF EXISTS collect.pg_progress;"),
+        // V401 (#12770): the daily capacity forecast table, no probe sentinel. The rewind drops the table.
+        new(401, null,
+            "DROP TABLE IF EXISTS collect.capacity_forecast;"),
     ];
 
     /// <summary>
