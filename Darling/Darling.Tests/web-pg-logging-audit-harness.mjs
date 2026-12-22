@@ -39,7 +39,7 @@ globalThis.location = { hash: "#/server/a/activity" };
 
 const root = process.argv[2];
 const { VIZ } = await import(pathToFileURL(root + "/panels.js").href);
-const { PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS } = await import(pathToFileURL(root + "/pages/server-tabs/pg-activity.js").href);
+const { PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, PG_DISK_USAGE_COLUMNS } = await import(pathToFileURL(root + "/pages/server-tabs/pg-activity.js").href);
 
 const draw = (columns, rows) => VIZ.table({ facets: rows }, { rowsKey: "facets", title: "t", tools: false, columns });
 const bodyRows = (t) => t.findAll((n) => n.tag === "tr").filter((tr) => tr.findAll((n) => n.tag === "td").length > 0);
@@ -53,9 +53,15 @@ const facets = ["library_loaded", "capture_threshold", "extension_available", "p
 const readiness = draw(PG_PLAN_CAPTURE_READINESS_COLUMNS, facets.map((facet) => ({ facet, is_satisfied: true, observed: "x", detail: "Fine." })));
 out.facetCells = bodyRows(readiness).map((tr) => cells(tr)[0].textContent);
 
+/* Disk Usage and WAL Archiving: the read answers ISO stamps and byte counts. */
+const disk = draw(PG_DISK_USAGE_COLUMNS, [
+  { captured_at: "2026-01-15T15:43:00.0000000Z", failed_count: 3, archive_ready_files: 2, wal_dir_bytes: 1073741824, temp_dir_bytes: null, log_dir_bytes: 524288000 },
+]);
+out.diskCells = cells(bodyRows(disk)[0]).map((td) => td.textContent);
+
 /* Logging Settings Audit: rows as DarlingPgLoggingAudit writes them, tool names and all. */
 const unlocks = "One LOG line per EXECUTION that ran longer than the threshold, carrying the duration and the statement text. What this product has instead is pg_stat_statements through get_pg_top_queries: per-SHAPE aggregates that can say a shape averages 200 ms.";
-const recommended = "A millisecond threshold sized to the workload, never 0 - 1000 is a common starting point on an OLTP workload. auto_explain.log_min_duration is the separate threshold for PLANS and is judged by get_pg_plan_capture_readiness.";
+const recommended = "A millisecond threshold sized to the workload, never 0. 1,000 is a common starting point on an OLTP workload. auto_explain.log_min_duration is the separate threshold for PLANS and is judged by get_pg_plan_capture_readiness.";
 const remedy = "Run ALTER SYSTEM SET log_min_duration_statement = 1000; then SELECT pg_reload_conf(). get_pg_server_config shows the setting's source.";
 const audit = draw(PG_LOGGING_AUDIT_COLUMNS, [
   { setting: "log_min_duration_statement", verdict: "Partial", value: "1000", unit: "ms", source: "configuration file", change_needs: "reload; applies to connections opened after it",

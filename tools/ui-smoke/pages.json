@@ -218,7 +218,18 @@
       "name": "ui-pg-overview",
       "hash": "#/server/ui-pg",
       "server": "ui-pg",
-      "expect": {}
+      "expect": {
+        "panels": [
+          {
+            "title": "Host",
+            "state": "data"
+          },
+          {
+            "title": "Host CPU and Memory",
+            "state": "data"
+          }
+        ]
+      }
     },
     {
       "name": "ui-pg-activity",
@@ -241,8 +252,42 @@
             "state": "data"
           },
           {
+            "title": "Connections by State",
+            "state": "data"
+          },
+          {
+            "title": "New Sessions per Minute",
+            "state": "data"
+          },
+          {
+            "title": "Top Functions",
+            "state": "data",
+            "minRows": 3
+          },
+          {
+            "title": "Disk Usage and WAL Archiving",
+            "state": "data",
+            "minRows": 1
+          },
+          {
+            "title": "Capacity Forecast",
+            "state": "data",
+            "minRows": 1
+          },
+          {
+            "title": "Database Growth",
+            "state": "data",
+            "minRows": 2
+          },
+          {
+            "title": "Sequence Capacity",
+            "state": "data",
+            "minRows": 2
+          },
+          {
             "title": "Deadlocks",
-            "state": "empty"
+            "state": "data",
+            "minRows": 1
           }
         ]
       }
@@ -256,6 +301,21 @@
           {
             "title": "Autovacuum Backlog",
             "state": "empty"
+          },
+          {
+            "title": "Freeze Floor Tables",
+            "state": "data",
+            "minRows": 3
+          },
+          {
+            "title": "Autovacuum Workers",
+            "state": "data",
+            "minRows": 2
+          },
+          {
+            "title": "Operation Progress",
+            "state": "data",
+            "minRows": 3
           }
         ]
       }
@@ -270,10 +330,6 @@
             "title": "Wait Events",
             "state": "data",
             "minRows": 3
-          },
-          {
-            "title": "Wait Trend",
-            "state": "empty"
           }
         ]
       }
@@ -285,8 +341,16 @@
       "expect": {
         "panels": [
           {
+            "title": "Checkpoints and WAL",
+            "state": "data"
+          },
+          {
             "title": "I/O Summary",
-            "state": "empty"
+            "state": "data"
+          },
+          {
+            "title": "I/O Trend",
+            "state": "data"
           }
         ]
       }
@@ -299,7 +363,17 @@
         "panels": [
           {
             "title": "Slots",
-            "state": "empty"
+            "state": "data",
+            "minRows": 3
+          },
+          {
+            "title": "Connected Replicas",
+            "state": "data",
+            "minRows": 3
+          },
+          {
+            "title": "Standby Replay",
+            "state": "data"
           }
         ]
       }
@@ -313,6 +387,11 @@
           {
             "title": "By Table",
             "state": "empty"
+          },
+          {
+            "title": "Index Gaps",
+            "state": "data",
+            "minRows": 3
           }
         ]
       }
@@ -325,7 +404,37 @@
         "panels": [
           {
             "title": "Settings",
-            "state": "empty"
+            "state": "data",
+            "minRows": 3
+          }
+        ]
+      }
+    },
+    {
+      "name": "ui-pg-timeline",
+      "hash": "#/server/ui-pg/timeline",
+      "server": "ui-pg",
+      "expect": {
+        "strips": [
+          {
+            "key": "waits",
+            "state": "data"
+          },
+          {
+            "key": "cpu",
+            "state": "data"
+          },
+          {
+            "key": "tps",
+            "state": "data"
+          },
+          {
+            "key": "temp",
+            "state": "data"
+          },
+          {
+            "key": "checkpoints",
+            "state": "data"
           }
         ]
       }

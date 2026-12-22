@@ -58,6 +58,16 @@ public sealed class WebPgLoggingAuditBehaviourTests
     }
 
     [Fact]
+    public void TheDiskUsageGrid_ShowsATimeAndSizes_NotTheReadsRawValues()
+    {
+        var cells = Run().GetProperty("diskCells").EnumerateArray().Select(e => e.GetString()!).ToArray();
+
+        Assert.DoesNotContain("0000000Z", cells[0], StringComparison.Ordinal);
+        Assert.Contains("GB", cells[3], StringComparison.Ordinal);
+        Assert.Contains("MB", cells[5], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void EveryPlanCaptureFacet_ShowsWords_AndNoneShowsItsRawKey()
     {
         var cells = Run().GetProperty("facetCells").EnumerateArray().Select(e => e.GetString()!).ToArray();

@@ -196,6 +196,9 @@ public static class DarlingPgServerConfigReader
         LIMIT $3
         """;
 
+    /// <summary>How far before a change window its baseline capture is looked for.</summary>
+    public static readonly TimeSpan BaselineReach = TimeSpan.FromDays(7);
+
     /// <summary>
     /// Value changes between consecutive snapshots, newest first. <c>LAG</c> over the per-setting series, so a row appears only where the value moved.
     /// <para>A setting that APPEARS is not a change: <c>LAG</c> is NULL for the first snapshot of every setting, and reporting "changed from nothing to 4MB"
@@ -216,7 +219,14 @@ public static class DarlingPgServerConfigReader
                 LAG(c.source) OVER (PARTITION BY c.name ORDER BY c.collection_time) AS prev_source
             FROM pg_server_config AS c
             WHERE c.server_id = $1
-            AND   c.collection_time >= $2
+            /* From the newest capture before the window ($5 is how far back to look), which the first one inside it is compared with. */
+            AND   c.collection_time >= $5
+            AND   c.collection_time >= coalesce((
+                      SELECT max(b.collection_time)
+                      FROM pg_server_config AS b
+                      WHERE b.server_id = $1
+                      AND   b.collection_time < $2
+                      AND   b.collection_time >= $5), $2)
             AND   c.collection_time <= $3
             AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
             /* V138 (#3691): server-wide rows only, and here the reason is the WINDOW FUNCTION rather than a
@@ -244,6 +254,7 @@ public static class DarlingPgServerConfigReader
             short_desc
         FROM ordered
         WHERE prev_time IS NOT NULL
+        AND   collection_time >= $2
         AND   setting IS DISTINCT FROM prev_setting
         /* #12642: beside the second ALTER ROLE ALL row, an older snapshot could hold the collector's own role or
            database value where a newer one holds the ALTER ROLE ALL value. That is the collector reading it
@@ -284,7 +295,13 @@ public static class DarlingPgServerConfigReader
                 SELECT DISTINCT c.collection_time
                 FROM pg_server_config AS c
                 WHERE c.server_id = $1
-                AND   c.collection_time >= $2
+                AND   c.collection_time >= $5
+                AND   c.collection_time >= coalesce((
+                          SELECT max(b.collection_time)
+                          FROM pg_server_config AS b
+                          WHERE b.server_id = $1
+                          AND   b.collection_time < $2
+                          AND   b.collection_time >= $5), $2)
                 AND   c.collection_time <= $3
             ) AS s
         ),
@@ -298,7 +315,7 @@ public static class DarlingPgServerConfigReader
                 c.source
             FROM pg_server_config AS c
             WHERE c.server_id = $1
-            AND   c.collection_time >= $2
+            AND   c.collection_time >= $5
             AND   c.collection_time <= $3
             AND   (c.database_name IS NOT NULL OR c.role_name IS NOT NULL)
             AND   c.name IS NOT NULL
@@ -321,6 +338,7 @@ public static class DarlingPgServerConfigReader
          AND prev.database_name IS NOT DISTINCT FROM cur.database_name
          AND prev.role_name IS NOT DISTINCT FROM cur.role_name
         WHERE s.prev_time IS NOT NULL
+        AND   s.collection_time >= $2
         AND   (   (prev.name IS NOT NULL AND prev.setting IS DISTINCT FROM cur.setting)
                OR (prev.name IS NULL
                    AND s.prev_time >= (SELECT v.applied_at
@@ -339,7 +357,8 @@ public static class DarlingPgServerConfigReader
         FROM overrides AS prev
         JOIN snapshots AS s
           ON s.prev_time = prev.collection_time
-        WHERE NOT EXISTS (
+        WHERE s.collection_time >= $2
+        AND   NOT EXISTS (
                   SELECT 1
                   FROM overrides AS cur
                   WHERE cur.collection_time = s.collection_time
@@ -623,14 +642,23 @@ public static class DarlingPgServerConfigReader
     /// <c>collection_time</c> the server-wide rows come first (by name) and the override rows after (by name, database, role). Each statement is asked for the
     /// full <paramref name="limit"/> because the merged first <paramref name="limit"/> can come entirely from either one, so the tool's <c>limit + 1</c>
     /// over-fetch observes truncation over the union.
+    /// <para>Only changes at or after <paramref name="startUtc"/> come back. The first capture inside the window is compared with the newest
+    /// one before it, looked for no further back than <paramref name="baselineReach"/> (default <see cref="BaselineReach"/>).</para>
     /// </summary>
-    public static async Task<List<PgConfigChangeRow>> GetConfigChangesAsync(
+    public static Task<List<PgConfigChangeRow>> GetConfigChangesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        CancellationToken cancellationToken = default) =>
+        GetConfigChangesAsync(postgres, serverId, startUtc, endUtc, limit, BaselineReach, cancellationToken);
+
+    /// <summary>The same feed with its own baseline look-back: zero reads nothing before <paramref name="startUtc"/>.</summary>
+    public static async Task<List<PgConfigChangeRow>> GetConfigChangesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, TimeSpan baselineReach,
         CancellationToken cancellationToken = default)
     {
-        var serverWide = await ReadChangesAsync(postgres, ConfigChangesSql, scoped: false, serverId, startUtc, endUtc, limit, cancellationToken);
+        var floorUtc = startUtc - baselineReach;
+        var serverWide = await ReadChangesAsync(postgres, ConfigChangesSql, scoped: false, serverId, startUtc, endUtc, limit, floorUtc, cancellationToken);
         serverWide = await MarkPlatformResizedAsync(postgres, serverId, serverWide, cancellationToken);
-        var scoped = await ReadChangesAsync(postgres, ScopedConfigChangesSql, scoped: true, serverId, startUtc, endUtc, limit, cancellationToken);
+        var scoped = await ReadChangesAsync(postgres, ScopedConfigChangesSql, scoped: true, serverId, startUtc, endUtc, limit, floorUtc, cancellationToken);
         if (scoped.Count == 0)
         {
             return serverWide;
@@ -650,7 +678,7 @@ public static class DarlingPgServerConfigReader
 
     private static async Task<List<PgConfigChangeRow>> ReadChangesAsync(
         NpgsqlDataSource postgres, string sql, bool scoped, int serverId, DateTime startUtc, DateTime endUtc, int limit,
-        CancellationToken cancellationToken)
+        DateTime floorUtc, CancellationToken cancellationToken)
     {
         var rows = new List<PgConfigChangeRow>();
         await using var command = postgres.CreateCommand(sql);
@@ -662,6 +690,7 @@ public static class DarlingPgServerConfigReader
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(limit);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(floorUtc, DateTimeKind.Unspecified));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
