@@ -15,25 +15,14 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Lock state by mode, type and relation from <c>pg_locks</c> (#2544).
+/// Lock state by mode, type and relation from <c>pg_locks</c> (#2544). <see cref="PgBlockingCollector"/> yields blocked/blocker pairs from
+/// <c>pg_blocking_pids()</c>, which cannot say which lock, mode or relation, or name a PREPARED TRANSACTION blocker.
 ///
-/// <para>Not covered by <see cref="PgBlockingCollector"/>: that reads <c>pg_blocking_pids()</c> and yields blocked/blocker pairs, never
-/// <c>pg_locks</c>, so it cannot say what lock, in what mode, on which relation.</para>
+/// <para><c>pg_locks</c> is cluster-wide while <c>pg_class</c> is per-database, so a lock on another database's relation keeps its row
+/// with <c>relation_name</c> NULL: the connected database's <c>pg_class</c> would name the wrong table (#2543, #2545).</para>
 ///
-/// <para>The mode is the remedy: a granted <c>AccessExclusiveLock</c> with <c>AccessShareLock</c> requests queued behind it is DDL
-/// blocking every reader, while the same pair shape with <c>RowExclusiveLock</c> is ordinary write concurrency.</para>
-///
-/// <para>It also sees waiters the pairs view cannot: a lock waiting on a PREPARED TRANSACTION has no live backend for
-/// <c>pg_blocking_pids()</c> to name.</para>
-///
-/// <para>Aggregated by <c>(database, locktype, mode, granted, relation)</c> so the row count follows contention, not concurrency.</para>
-///
-/// <para>Scope trap: <c>pg_locks</c> is cluster-wide while <c>pg_class</c> is per-database, so a lock on a relation in another database
-/// resolves to an OID and no name. The row is kept with <c>relation_name</c> NULL and the database named: dropping it would hide real
-/// contention, and naming it from the connected database's <c>pg_class</c> would name the wrong table (see #2543, #2545).</para>
-///
-/// <para>Readable by <c>pg_monitor</c> with no extra grant, cluster-wide so no per-database fan-out, and valid on a standby, where a
-/// replay-blocking lock stalls recovery.</para>
+/// <para>Readable by <c>pg_monitor</c>, no per-database fan-out, and valid on a standby, where a replay-blocking lock stalls
+/// recovery.</para>
 /// </summary>
 public sealed class PgLockStatsCollector : PostgresCollectorDefinitionBase<PgLockStatsCollector.Row>
 {
@@ -43,17 +32,14 @@ public sealed class PgLockStatsCollector : PostgresCollectorDefinitionBase<PgLoc
     {
     }
 
-    /// <param name="LockType">The lockable object class: <c>relation</c>, <c>transactionid</c>,
-    /// <c>virtualxid</c>, <c>advisory</c>, <c>tuple</c> and friends.</param>
+    /// <param name="LockType">The lockable object class: <c>relation</c>, <c>transactionid</c>, <c>advisory</c> and friends.</param>
     /// <param name="Mode">The lock mode, which decides the remedy.</param>
     /// <param name="Granted">False means these backends are QUEUED.</param>
-    /// <param name="RelationOid">Present for relation locks. Stored even when the name cannot be resolved, so a lock in another
-    /// database is still identifiable.</param>
-    /// <param name="RelationName">NULL when the relation lives in a database other than the connected one, which is not an absence
-    /// of contention.</param>
-    /// <param name="BackendCount">Distinct sessions holding or waiting for these locks; each prepared transaction counts as one.</param>
-    /// <param name="OldestWaitMs">The longest current wait in this group. Null means not measured: a granted row, PostgreSQL 13 and
-    /// earlier, or a wait that has only just begun.</param>
+    /// <param name="RelationOid">Present for relation locks, stored even when the name cannot be resolved.</param>
+    /// <param name="RelationName">NULL for a relation in another database, which is not an absence of contention.</param>
+    /// <param name="BackendCount">Distinct sessions holding or waiting for these locks. Each prepared transaction counts as one.</param>
+    /// <param name="OldestWaitMs">The longest current wait. Null means not measured: a granted row, PostgreSQL 13 and earlier, or a wait
+    /// that has only just begun.</param>
     public readonly record struct Row(
         string? DatabaseName,
         string? LockType,
