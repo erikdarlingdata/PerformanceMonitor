@@ -21,17 +21,17 @@ namespace PerformanceMonitor.Alerting;
 /// <param name="Count">The row's <c>attention_count</c>.</param>
 public sealed record AttentionCountRow(DateTime CollectionTime, long Count);
 
-/// <summary>Sampled attention events (the ring buffer's kept events, one <c>sample</c> row each) of one run, for one
-/// (database, client application). A sample is detail, never the total (#5640).</summary>
+/// <summary>Sampled attention events of one run for one (database, client application). A sample is detail, never the
+/// total (#5640).</summary>
 /// <param name="CollectionTime">The collection time of the run that kept the samples.</param>
-/// <param name="DatabaseName">The event's database, or null when the row carries none.</param>
-/// <param name="ClientAppName">The event's client application, or null when the row carries none.</param>
-/// <param name="Samples">How many sample rows this group holds.</param>
-/// <param name="ShortSamples">The part of <paramref name="Samples"/> with a recorded duration under <see cref="AttentionWindowSql.MinInterruptDurationUs"/> (#7061).</param>
-/// <param name="AzdataMetadataSamples">The part of <paramref name="Samples"/> that is Azure Data Studio metadata work and not already short (#7061).</param>
-/// <param name="DbatoolsMetadataSamples">The part of <paramref name="Samples"/> that is dbatools SMO metadata work and not already short (#8877).</param>
-/// <param name="MatchedSamples">The part of <paramref name="Samples"/> under the duration floor that matches a captured call that ended aborted, and so is judged (#9507).
-/// Never counted in <paramref name="ShortSamples"/>.</param>
+/// <param name="DatabaseName">The event's database, or null.</param>
+/// <param name="ClientAppName">The event's client application, or null.</param>
+/// <param name="Samples">Sample rows in this group.</param>
+/// <param name="ShortSamples">Those under <see cref="AttentionWindowSql.MinInterruptDurationUs"/> (#7061).</param>
+/// <param name="AzdataMetadataSamples">Azure Data Studio metadata work, not already short (#7061).</param>
+/// <param name="DbatoolsMetadataSamples">dbatools SMO metadata work, not already short (#8877).</param>
+/// <param name="MatchedSamples">Short samples matching a call that ended aborted, so judged (#9507). Never in
+/// <paramref name="ShortSamples"/>.</param>
 public sealed record AttentionSampleGroup(
     DateTime CollectionTime, string? DatabaseName, string? ClientAppName, long Samples, long ShortSamples = 0, long AzdataMetadataSamples = 0, long DbatoolsMetadataSamples = 0, long MatchedSamples = 0);
 
@@ -44,21 +44,19 @@ public sealed record AttentionSampleGroup(
 public sealed record AttentionTopItem(string Name, long Samples, string? SampleText = null);
 
 /// <summary>
-/// The Client Timeouts alert's whole read (#5640), as plain data with no judgment (the adapter contract,
-/// <see cref="IAlertReadAdapter.GetAttentionWindowAsync"/>).
+/// The Client Timeouts alert's whole read (#5640), as data with no judgment
+/// (<see cref="IAlertReadAdapter.GetAttentionWindowAsync"/>).
 /// </summary>
-/// <param name="RunTimes">Every SUCCESSFUL attention collector run in the lookback, newest first. A quiet run writes
-/// no row to <c>attention_events</c>, so the collection log is the only proof the collector ran.</param>
-/// <param name="Counts">The <c>count</c> rows in the lookback, each with its own time.</param>
-/// <param name="SampleGroups">The <c>sample</c> rows in the lookback grouped by (run, database, application).</param>
-/// <param name="TopStatements">The top 5 statement fingerprints by sampled events, each with one sample text.</param>
-/// <param name="TopDatabases">The top 5 databases by sampled events.</param>
-/// <param name="TopApplications">The top 5 client applications by sampled events.</param>
-/// <param name="TopsFromLookback">False (the default): the top lists cover the samples inside the covered span
-/// (<see cref="AttentionEvaluator.SpanBoundary"/> onward). True: the span kept no samples, so the lists cover the
-/// whole lookback and the card says so (#5714).</param>
-/// <param name="TopHosts">The top 5 client hosts by sampled events (#6553), over the same range as the other top lists. Null on a window
-/// built without them; read it through <see cref="AttentionWindow.Hosts"/>.</param>
+/// <param name="RunTimes">Successful collector runs, newest first. A quiet run writes no event row, so only the log
+/// proves it ran.</param>
+/// <param name="Counts">The <c>count</c> rows, each with its time.</param>
+/// <param name="SampleGroups">The <c>sample</c> rows grouped by (run, database, application).</param>
+/// <param name="TopStatements">Top 5 statement fingerprints, each with a sample text.</param>
+/// <param name="TopDatabases">Top 5 databases by sampled events.</param>
+/// <param name="TopApplications">Top 5 client applications.</param>
+/// <param name="TopsFromLookback">False: top lists cover the covered span (<see cref="AttentionEvaluator.SpanBoundary"/>).
+/// True: the span kept no samples, so they cover the whole lookback and the card says so (#5714).</param>
+/// <param name="TopHosts">Top 5 client hosts (#6553). May be null, so read <see cref="AttentionWindow.Hosts"/>.</param>
 public sealed record AttentionWindow(
     IReadOnlyList<DateTime> RunTimes,
     IReadOnlyList<AttentionCountRow> Counts,
@@ -85,15 +83,12 @@ public sealed record AttentionWindow(
 /// <summary>Sampled events of one (database, client application) inside the covered span.</summary>
 public sealed record AttentionGroup(string? DatabaseName, string? ClientAppName, long Samples, long ShortSamples = 0, long AzdataMetadataSamples = 0, long DbatoolsMetadataSamples = 0, long MatchedSamples = 0);
 
-/// <summary>
-/// What <see cref="AttentionEvaluator.Read"/> took from the window: the covered span, the exact count in it and the
-/// sampled events by group.
-/// </summary>
-/// <param name="TotalCount">The exact number of attentions in the span (the sum of the count rows of the taken runs).</param>
-/// <param name="CoveredMinutes">Minutes from the run BEFORE the oldest taken run to the newest run (at least 1).</param>
-/// <param name="RunCount">How many successful runs the span takes.</param>
-/// <param name="NewestRunTime">The newest successful run (naive UTC): the fresh-sample marker.</param>
-/// <param name="Groups">Sampled events in the span by (database, application); empty when the span kept no samples.</param>
+/// <summary>What <see cref="AttentionEvaluator.Read"/> took from the window.</summary>
+/// <param name="TotalCount">Exact attentions in the span.</param>
+/// <param name="CoveredMinutes">From the run BEFORE the oldest taken run to the newest (at least 1).</param>
+/// <param name="RunCount">Successful runs in the span.</param>
+/// <param name="NewestRunTime">Newest successful run (naive UTC), the fresh-sample marker.</param>
+/// <param name="Groups">Sampled events by (database, application), empty when none.</param>
 public sealed record AttentionReading(
     long TotalCount,
     double CoveredMinutes,
@@ -138,40 +133,19 @@ public sealed record AttentionReading(
 }
 
 /// <summary>
-/// Grades the Client Timeouts alert (#5640): client attentions (a client cancelled or timed out a query) per minute, from the
-/// <c>attention_events</c> rows the attention collector writes.
-///
-/// <para><b>The count model.</b> The collector writes one <c>count</c> row per run, only when the session's event_counter
-/// moved, holding the exact number of attentions since the prior run. The other rows are SAMPLES and never the total. A quiet
-/// run writes nothing, so freshness and the minutes covered come from the collection log's successful runs.</para>
-///
-/// <para><b>The rate rule.</b> Take successful runs newest first until the span from the run BEFORE the oldest taken run to
-/// the newest run reaches <see cref="WindowMinutes"/> minutes. The rate is the sum of the taken runs' count rows divided by
-/// that span in minutes (at least 1). That is exact: each count row covers the time since the run before it.</para>
-///
-/// <para><b>Not observed.</b> With no successful run within max(10 minutes, 4 times the median of the newest 5 gaps between
-/// runs), capped at the lookback, or with fewer than two runs, the alert neither fires nor clears. The window rule is
-/// <see cref="RunnableQueueEvaluator.FallbackWindowOfTimes(IReadOnlyList{DateTime})"/>. A standing alert unevaluated for
-/// <see cref="StaleIncidentMinutes"/> is resolved by the engine, with the reason stated.</para>
-///
-/// <para><b>Known edge.</b> The first run after a service restart stages the counter and writes no count row, so the span
-/// before it counts as quiet. That under-counts, the safe direction for a paging alert.</para>
-///
-/// <para><b>Mute is proportional.</b> A mute rule matches a (database, application) group, but only the samples have groups.
-/// The judged count is the exact count times the unmuted share of the sampled events in the span (the full count when the
-/// span has no samples). When the full count crosses a bar and the judged count does not, the fire is recorded Muted, and
-/// the detail says it is an estimate.</para>
-///
-/// <para><b>Filtered is not muted (#8971).</b> The built-in filters (SSMS IntelliSense, VS Code mssql metadata connections,
-/// events under 1 s, Azure Data Studio and dbatools metadata) are judged first and alone. When they bring the rate under the
-/// Warning bar the finding is Filtered and no mute rule is asked. Only a crossing that survives the filters and is then
-/// silenced by a mute rule or digest window is Muted. Left-out events stay in <c>attention_events</c>, and
-/// <c>get_client_timeouts</c> counts them for any range.</para>
-///
-/// <para><b>The bars (#5736).</b> No fixed bar fits: a server's own p99.9 3-minute rate ranged from 0 to over 900 a minute.
-/// Warning is max(WarningFloor, WarningMultiple x baseline) and Critical is max(CriticalFloor, CriticalMultiple x baseline),
-/// the baseline being <see cref="AttentionBaselineMath"/> over <see cref="AttentionBaselineMath.LookbackDays"/> days. A server
-/// with under a day of capture is graded on the floors alone, and the alert says so.</para>
+/// Grades the Client Timeouts alert (#5640): client attentions per minute, from <c>attention_events</c>.
+/// <para>The <c>count</c> row per run is exact and samples are never the total. A quiet run writes nothing, so the
+/// collection log gives freshness and minutes covered.</para>
+/// <para>Rate: take runs newest first until the span from the run BEFORE the oldest taken one reaches
+/// <see cref="WindowMinutes"/>, then divide the summed counts by it.</para>
+/// <para>With no fresh run (<see cref="RunnableQueueEvaluator.FallbackWindowOfTimes(IReadOnlyList{DateTime})"/>) it
+/// neither fires nor clears. An alert unevaluated for <see cref="StaleIncidentMinutes"/> is resolved by the engine.</para>
+/// <para>The first run after a restart writes no count row, which under-counts, the safe direction for paging.</para>
+/// <para>Mutes match sampled (database, application) groups, so the judged count is the exact count times the unmuted
+/// sample share, and a Muted fire says it is an estimate.</para>
+/// <para>#8971: built-in filters are judged first and alone, giving Filtered, not Muted. Left-out events stay stored.</para>
+/// <para>#5736: each bar is max(floor, multiple x baseline) from <see cref="AttentionBaselineMath"/>. Under a day of
+/// capture, the floors alone apply and the alert says so.</para>
 /// </summary>
 public static class AttentionEvaluator
 {
@@ -187,16 +161,9 @@ public static class AttentionEvaluator
     public const string IntelliSenseClientApp = "Microsoft SQL Server Management Studio - Transact-SQL IntelliSense";
 
     /// <summary>
-    /// True for a sampled event whose client application is SSMS IntelliSense (#6552) or a VS Code mssql extension metadata
-    /// connection (#6856): the alert judges the count without it, and <c>get_client_timeouts</c> marks it excluded. The filter
-    /// lives at READ time (here and in <see cref="ClientTimeoutsRead"/>), so the collector still stores every event. SSMS
-    /// matches "Microsoft SQL Server Management Studio" followed by anything and ending in "IntelliSense". VS Code matches a
-    /// closed list, see <see cref="IsVsCodeMssqlMetadata"/>.
-    /// Three more cuts are not by application name: events under the 1 s floor (<see cref="AttentionWindowSql.MinInterruptDurationUs"/>),
-    /// Azure Data Studio metadata statements (<see cref="AttentionWindowSql.AzdataMetadataPredicate"/>, #7061), and dbatools SMO
-    /// catalog reads (<see cref="AttentionWindowSql.DbatoolsSmoMetadataPredicate"/>, #8877). They are made inside the shared
-    /// read and reach the evaluator as counts on the group. Azure Data Studio's query editor also connects as plain
-    /// <c>azdata</c>, so that name is not excluded.
+    /// True for SSMS IntelliSense (#6552) or VS Code mssql metadata (#6856, <see cref="IsVsCodeMssqlMetadata"/>). Filtered at
+    /// READ time, so the collector still stores every event. The duration floor and the Azure Data Studio (#7061) and dbatools
+    /// (#8877) cuts are made in the shared read. Plain <c>azdata</c> is not excluded: the query editor uses it too.
     /// </summary>
     public static bool IsExcludedApp(string? clientAppName) =>
         IsSsmsIntelliSense(clientAppName) || IsVsCodeMssqlMetadata(clientAppName);
@@ -444,11 +411,9 @@ public static class AttentionEvaluator
     }
 
     /// <summary>
-    /// Grades the reading against the two bars. Null when no reading, or when the EXACT count's rate is under the Warning
-    /// bar. A <see cref="Finding.Filtered"/> finding when the exact rate crossed and the built-in filters alone take the rate
-    /// under the Warning bar (#8971). A rate is compared at two decimals, so a rate exactly at a bar is not lost to
-    /// floating point. <paramref name="isGroupMuted"/> is asked once per sampled (database, application) group, and only when
-    /// the rate after the built-in filters crossed a bar (or once with no database and app for a span with no samples).
+    /// Grades the reading. Null when there is none or the EXACT rate is under the Warning bar. Filtered when only the built-in
+    /// filters take it under (#8971). Rates compare at two decimals so an exact-bar rate is not lost to floating point.
+    /// <paramref name="isGroupMuted"/> is asked only when the filtered rate crossed a bar.
     /// </summary>
     public static Finding? Evaluate(
         AttentionReading? reading, int warningPerMinute, int criticalPerMinute, Func<string?, string?, bool>? isGroupMuted = null,
@@ -666,30 +631,30 @@ public static class AttentionEvaluator
     }
 
     /// <summary>One reading over a bar.</summary>
-    /// <param name="Severity">Warning, or Critical when the rate reached the Critical bar.</param>
-    /// <param name="RatePerMinute">The rate the grade rests on, two decimals: the unmuted (judged) rate, or the exact rate for a Muted finding.</param>
-    /// <param name="BarCrossed">The bar of <paramref name="Severity"/>: the threshold the alert row stores.</param>
-    /// <param name="TotalCount">The exact attentions in the span.</param>
-    /// <param name="JudgedCount">The count after the mute proportion (equal to <paramref name="TotalCount"/> when nothing was muted).</param>
+    /// <param name="Severity">Warning, or Critical at the Critical bar.</param>
+    /// <param name="RatePerMinute">The rate graded, two decimals: the judged rate, or the exact rate when Muted.</param>
+    /// <param name="BarCrossed">The bar of <paramref name="Severity"/>, stored on the alert row.</param>
+    /// <param name="TotalCount">Exact attentions in the span.</param>
+    /// <param name="JudgedCount">The count after the mute proportion.</param>
     /// <param name="CoveredMinutes">The span, in minutes.</param>
-    /// <param name="RunCount">Successful runs the span takes.</param>
+    /// <param name="RunCount">Successful runs in the span.</param>
     /// <param name="SampledEvents">Sampled events in the span.</param>
-    /// <param name="Estimated">True when the mute proportion changed the count: the judged count is an estimate from the samples.</param>
-    /// <param name="Muted">True when the rate after the built-in filters crossed a bar and a mute rule or digest window brought the judged count
-    /// under it: record the fire as Muted. Never true with <paramref name="Filtered"/>.</param>
-    /// <param name="NewestRunTime">The newest run's time (naive UTC).</param>
-    /// <param name="Bars">Where the bars came from (#5736), null when the grading used fixed bars only.</param>
-    /// <param name="ExcludedSamples">Sampled events in the span from SSMS IntelliSense and the VS Code mssql metadata connections (<see cref="IsExcludedApp"/>), left out of the judged count (#6552, #6856).</param>
-    /// <param name="ExcludedSsmsSamples">The part of <paramref name="ExcludedSamples"/> from SSMS IntelliSense (#6856).</param>
-    /// <param name="ExcludedVsCodeSamples">The part of <paramref name="ExcludedSamples"/> from the VS Code mssql extension's metadata connections (#6856).</param>
-    /// <param name="ShortSamples">Sampled events in the span under the 1 s duration floor (<see cref="AttentionWindowSql.MinInterruptDurationUs"/>), left out of the judged count (#7061).</param>
-    /// <param name="AzdataMetadataSamples">Sampled events in the span that are Azure Data Studio metadata queries (see <see cref="AttentionWindowSql.AzdataMetadataPredicate"/>), left out of the judged count (#7061).</param>
-    /// <param name="DbatoolsMetadataSamples">Sampled events in the span that are dbatools SMO metadata reads (see <see cref="AttentionWindowSql.DbatoolsSmoMetadataPredicate"/>), left out of the judged count (#8877).</param>
-    /// <param name="MatchedCalls">Sampled events in the span under the duration floor that match a captured call that ended aborted (#9507). They are judged, not left out, so they are in no other part.</param>
-    /// <param name="Filtered">True when the exact count crossed a bar and the built-in filters alone bring the rate under the
-    /// Warning bar (#8971). No mute rule was asked, and the engine records nothing for it. <paramref name="JudgedCount"/> is
-    /// the count after the filters, and <paramref name="Severity"/>, <paramref name="RatePerMinute"/> and
-    /// <paramref name="BarCrossed"/> are the exact count's grade.</param>
+    /// <param name="Estimated">True when muting changed the count, so the judged count is a sample estimate.</param>
+    /// <param name="Muted">True when a mute rule or digest window took a crossing under the bar. Never with
+    /// <paramref name="Filtered"/>.</param>
+    /// <param name="NewestRunTime">The newest run (naive UTC).</param>
+    /// <param name="Bars">Where the bars came from (#5736), null for fixed bars.</param>
+    /// <param name="ExcludedSamples">Samples left out by <see cref="IsExcludedApp"/> (#6552, #6856).</param>
+    /// <param name="ExcludedSsmsSamples">The SSMS part of <paramref name="ExcludedSamples"/> (#6856).</param>
+    /// <param name="ExcludedVsCodeSamples">The VS Code mssql part of <paramref name="ExcludedSamples"/> (#6856).</param>
+    /// <param name="ShortSamples">Samples under <see cref="AttentionWindowSql.MinInterruptDurationUs"/>, left out (#7061).</param>
+    /// <param name="AzdataMetadataSamples">Azure Data Studio metadata queries (<see cref="AttentionWindowSql.AzdataMetadataPredicate"/>),
+    /// left out (#7061).</param>
+    /// <param name="DbatoolsMetadataSamples">dbatools SMO reads (<see cref="AttentionWindowSql.DbatoolsSmoMetadataPredicate"/>), left out
+    /// (#8877).</param>
+    /// <param name="MatchedCalls">Short samples matching an aborted captured call (#9507). Judged, so in no other part.</param>
+    /// <param name="Filtered">True when only the built-in filters take a crossing under the Warning bar (#8971). No mute rule
+    /// is asked and nothing is recorded. <paramref name="JudgedCount"/> is post-filter, the grade fields are the exact count's.</param>
     public sealed record Finding(
         AlertSeverityLevel Severity,
         double RatePerMinute,
