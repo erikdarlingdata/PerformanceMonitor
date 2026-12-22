@@ -334,7 +334,7 @@ public sealed class ObjectUsageSlicesTests : IDisposable
     /// Every statement spans every slice. A statement of another database matches in one slice, has no text in some and a text without the
     /// mention in another. One interval has snapshots on two raw days. Some days are read from their rows and the rest from their sums. One
     /// statement has three different texts that mention the database, in different slices, and keeps the largest by bytes. The reply is the
-    /// one-statement reply, for the database and for another.
+    /// one-statement reply, for the database and for another, with the same day sums count and days looked at (#12565).
     /// </summary>
     [Fact]
     public async Task ASlicedRead_ReturnsTheOneStatementReply_OverStatementsThatSpanSlices()
@@ -358,6 +358,10 @@ public sealed class ObjectUsageSlicesTests : IDisposable
             });
 
             Assert.True(slices > 1, "the references read was not sliced for " + database);
+            var whole = (await new LocalDataService(_store!).ReadObjectUsageStatementsAsync(ServerId, database, WindowStart)).Executions;
+            Assert.NotNull(whole.DaySumsOf);
+            Assert.Equal(whole.DaySums, executions.DaySums);
+            Assert.Equal(whole.DaySumsOf, executions.DaySumsOf);
             Assert.Equal(scanned.Executions, Canon(executions));
             Assert.Equal(scanned.References, Canon(references));
             if (database == "Sales")

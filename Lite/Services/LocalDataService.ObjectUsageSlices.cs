@@ -279,7 +279,7 @@ FROM
                 }
             }
 
-            return new ObjectExecutionWindow(from, to, ObjectExecutionSourceNote, modules, daysWithData, captureMode, plan.SummedDays.Count);
+            return new ObjectExecutionWindow(from, to, ObjectExecutionSourceNote, modules, daysWithData, captureMode, plan.SummedDays.Count, plan.WindowDays);
         }
         finally
         {
