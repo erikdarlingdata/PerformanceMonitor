@@ -37,8 +37,8 @@ public static class DarlingRetentionHorizons
     /// <summary>
     /// The earliest instant an unwindowed <c>collection_log</c> read at <paramref name="nowUtc"/> can still see, naive UTC (#3967).
     /// The purge keeps every newer row, but some older ones survive. Every surface passes it to
-    /// <c>ServerHealthClassifier.ClassifyFreshness</c>,
-    /// so a server whose history retention dropped reads Offline, not "Awaiting first collection".
+    /// <c>ServerHealthClassifier.ClassifyFreshness</c>, so a server whose history retention dropped reads Offline, not
+    /// "Awaiting first collection".
     /// </summary>
     public static DateTime CollectionLogHorizon(DateTime nowUtc) =>
         DateTime.SpecifyKind(nowUtc.AddDays(-CollectionLogRetentionDays), DateTimeKind.Unspecified);
