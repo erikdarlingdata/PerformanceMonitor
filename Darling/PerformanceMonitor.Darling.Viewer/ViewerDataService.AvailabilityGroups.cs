@@ -17,17 +17,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Availability Group topology read for the viewer's fleet-level AG tab (#991) — the STORE half only. Every
-/// banding rule and the card projection live in <see cref="AgTopology"/> (PerformanceMonitor.Common), shared
-/// with the web dashboard and Lite's AG tab, so the three surfaces cannot reach different verdicts about the
-/// same AG. This file maps <see cref="DarlingAgStatesReader"/>'s rows (#4228) into
-/// <see cref="AgTopologyReplicaRow"/> / <see cref="AgTopologyDatabaseRow"/>; it decides nothing.
-///
-/// <para>The statement text and the two-step, floor-bounded read used to be a separate copy here — the Viewer
-/// had no route to the Service assembly that carried the other copy. Both now call
-/// <see cref="DarlingAgStatesReader"/> in <c>PerformanceMonitor.Darling.Storage</c>, which both projects already
-/// reference, so there is one implementation instead of two that could disagree about what "the newest
-/// snapshot" means.</para>
+/// The store read for the viewer's AG tab (#991). Banding and card projection are in <see cref="AgTopology"/>, shared with the web
+/// dashboard and Lite so all three agree. This maps <see cref="DarlingAgStatesReader"/> rows (#4228) and decides nothing.
+/// The reader is shared with the Service.
 /// </summary>
 public sealed partial class ViewerDataService
 {

@@ -6,17 +6,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The serving gate for the investigation tools that change investigation state (#5820, #8461). Served only when
-/// <c>mcp_allow_investigations</c> is on, <c>mcp_allow_writes</c> is off and a usable MCP token is in force
-/// (<see cref="McpHostService.DecideServing"/>), so the mute tools and the agent tools never run together. Same rule as Darling's
-/// <c>mcp.allowInvestigations</c> (<c>DarlingMcpWritePolicy</c>).
-///
-/// <para>The gated set comes from the shared kind list (<see cref="InvestigationToolNames.StateChanging"/>). The investigation reads
-/// (<see cref="InvestigationToolNames.Reads"/>) are ordinary reads and are never gated here. <c>wait_for_investigation_requests</c>
-/// is Darling-only.</para>
-///
-/// <para>Gated by tool name, like <see cref="McpWritePolicy"/>: a tool that is not served is absent from <c>tools/list</c> and
-/// <c>tools/call</c> fails as an unknown tool.</para>
+/// Serving gate for the investigation tools that change state (#5820, #8461): only when <c>mcp_allow_investigations</c> is on,
+/// <c>mcp_allow_writes</c> is off and a usable MCP token is in force (<see cref="McpHostService.DecideServing"/>), so the mute
+/// and agent tools never run together. Same rule as Darling's <c>mcp.allowInvestigations</c> (<c>DarlingMcpWritePolicy</c>).
+/// <para>Gated set: <see cref="InvestigationToolNames.StateChanging"/>. <see cref="InvestigationToolNames.Reads"/> are never
+/// gated, and <c>wait_for_investigation_requests</c> is Darling-only. Like <see cref="McpWritePolicy"/>, an unserved tool is
+/// absent from <c>tools/list</c> and fails as unknown.</para>
 /// </summary>
 internal static class McpInvestigationPolicy
 {
