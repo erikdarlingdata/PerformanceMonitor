@@ -240,10 +240,13 @@ SELECT w.server_id, w.key_kind, w.key, w.database_name, w.object_name, w.applica
        GREATEST(w.last_seen, p.last_seen), k.picked::bigint
 FROM k JOIN collect.query_tag_sightings AS w
   ON w.server_id = k.server_id AND w.key_kind = k.key_kind AND w.key = k.key
-LEFT JOIN collect.query_tag_sighting_stamps AS p
-  ON p.server_id = w.server_id AND p.key_kind = w.key_kind AND p.key = w.key
- AND COALESCE(p.application_name, '') = COALESCE(w.application_name, '') AND COALESCE(p.login_name, '') = COALESCE(w.login_name, '')
- AND COALESCE(p.host_name, '') = COALESCE(w.host_name, '') AND COALESCE(p.database_name, '') = COALESCE(w.database_name, '')
+LEFT JOIN LATERAL (
+    SELECT s.last_seen FROM collect.query_tag_sighting_stamps AS s
+    WHERE s.server_id = w.server_id AND s.key_kind = w.key_kind AND s.key = w.key
+      AND COALESCE(s.application_name, '') = COALESCE(w.application_name, '') AND COALESCE(s.login_name, '') = COALESCE(w.login_name, '')
+      AND COALESCE(s.host_name, '') = COALESCE(w.host_name, '') AND COALESCE(s.database_name, '') = COALESCE(w.database_name, '')
+    LIMIT 1
+) AS p ON true
 WHERE GREATEST(w.last_seen, p.last_seen) >= $1
 ORDER BY k.key_seen DESC, w.server_id, w.key_kind, w.key, GREATEST(w.last_seen, p.last_seen) DESC
 LIMIT $3
@@ -285,10 +288,13 @@ SELECT w.server_id, w.key_kind, w.key, w.database_name, w.object_name, w.applica
        GREATEST(w.last_seen, p.last_seen), k.picked::bigint
 FROM k JOIN collect.query_tag_sightings AS w
   ON w.server_id = k.server_id AND w.key_kind = k.key_kind AND w.key = k.key
-LEFT JOIN collect.query_tag_sighting_stamps AS p
-  ON p.server_id = w.server_id AND p.key_kind = w.key_kind AND p.key = w.key
- AND COALESCE(p.application_name, '') = COALESCE(w.application_name, '') AND COALESCE(p.login_name, '') = COALESCE(w.login_name, '')
- AND COALESCE(p.host_name, '') = COALESCE(w.host_name, '') AND COALESCE(p.database_name, '') = COALESCE(w.database_name, '')
+LEFT JOIN LATERAL (
+    SELECT s.last_seen FROM collect.query_tag_sighting_stamps AS s
+    WHERE s.server_id = w.server_id AND s.key_kind = w.key_kind AND s.key = w.key
+      AND COALESCE(s.application_name, '') = COALESCE(w.application_name, '') AND COALESCE(s.login_name, '') = COALESCE(w.login_name, '')
+      AND COALESCE(s.host_name, '') = COALESCE(w.host_name, '') AND COALESCE(s.database_name, '') = COALESCE(w.database_name, '')
+    LIMIT 1
+) AS p ON true
 WHERE GREATEST(w.last_seen, p.last_seen) >= $1
 ORDER BY k.key_seen DESC, w.server_id, w.key_kind, w.key, GREATEST(w.last_seen, p.last_seen) DESC
 LIMIT $3
