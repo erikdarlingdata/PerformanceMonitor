@@ -90,7 +90,9 @@ public static class RetentionTierRouter
     /// </summary>
     public static RetentionTier Resolve(DateTime nowUtc, DateTime windowStartUtc, bool hourlyAvailable, bool dailyAvailable)
     {
+#pragma warning disable RS0030 // the ladder itself builds on the evidence-free overloads
         var tier = Resolve(nowUtc, windowStartUtc);
+#pragma warning restore RS0030
 
         if (tier == RetentionTier.Daily && !dailyAvailable)
         {
@@ -140,7 +142,9 @@ public static class RetentionTierRouter
         bool dailyAvailable,
         TierCoverage coverage)
     {
+#pragma warning disable RS0030 // the ladder itself builds on the evidence-free overloads
         var tier = Resolve(nowUtc, windowStartUtc, hourlyAvailable, dailyAvailable);
+#pragma warning restore RS0030
 
         /* Raw is the floor of the ladder: it is the fallback, so it is never itself degraded. */
         if (tier == RetentionTier.Raw)
