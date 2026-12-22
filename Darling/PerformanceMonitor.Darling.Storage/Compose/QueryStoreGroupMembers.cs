@@ -17,13 +17,11 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #5582: how many members the group dimension of a Query Store RankedTimeSeries panel has, so the compiler can bound the
-/// single-scan base CTE (<see cref="ComposeLimits.MaxSingleScanBaseRows"/>) before it picks that shape.
-/// <para>For <c>server</c> the count is exact. For <c>database_name</c> and <c>module_name</c> it is <c>pg_stats.n_distinct</c>
-/// of the wide parent (a negative value is a fraction of <c>pg_class.reltuples</c>), times <see cref="NDistinctSafetyFactor"/>:
-/// a sampled <c>n_distinct</c> runs low for a long-tailed column, and a low guess picks a scan that can pass the 1 GB
-/// <c>temp_file_limit</c>. No statistics row, and any dimension that cannot be bounded this way (<c>query_hash</c>), is unknown
-/// and compiles two scans.</para>
+/// #5582: member count of the group dimension of a Query Store RankedTimeSeries panel, so the compiler can bound the single-scan
+/// base CTE (<see cref="ComposeLimits.MaxSingleScanBaseRows"/>). <c>server</c> is exact. <c>database_name</c> and
+/// <c>module_name</c> use <c>pg_stats.n_distinct</c> of the wide parent (negative = fraction of <c>pg_class.reltuples</c>) times
+/// <see cref="NDistinctSafetyFactor"/>: samples run low for long-tailed columns, and too low a guess risks a scan past
+/// <c>temp_file_limit</c>. No statistics row, or an unbounded dimension (<c>query_hash</c>), is unknown and compiles two scans.
 /// </summary>
 internal static class QueryStoreGroupMembers
 {

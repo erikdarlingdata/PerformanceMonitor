@@ -31,12 +31,9 @@ public enum ViewerServiceRunState
 }
 
 /// <summary>
-/// Reads the state of the PerformanceMonitor Darling Windows service with <c>sc.exe query</c>, so the Viewer can tell "still
-/// starting" from "never ran" when the store credential is not there yet (#6470).
-/// <para>Asks the Service Control Manager for the status only. A refusal or any other surprise is
-/// <see cref="ViewerServiceRunState.Unknown"/>, never an exception. The state is read from the numeric code in
-/// <c>STATE : 4  RUNNING</c> because a localized Windows translates the word, and "not installed" is exit code 1060
-/// (<c>ERROR_SERVICE_DOES_NOT_EXIST</c>), not the message text.</para>
+/// The Darling service's state from <c>sc.exe query</c>, so the Viewer can tell "still starting" from "never ran" (#6470).
+/// <para>Any refusal or surprise is <see cref="ViewerServiceRunState.Unknown"/>, never an exception. Read by numeric code
+/// (<c>STATE : 4  RUNNING</c>) because localized Windows translates the word, and "not installed" is exit code 1060, not text.</para>
 /// </summary>
 internal static class ViewerServiceState
 {

@@ -20,12 +20,9 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// #9639: create and edit a notification route over MCP, twins of Darling's <c>create_notification_route</c> and
-/// <c>update_notification_route</c>. Both save through <see cref="DuckDbNotificationRouteStore.InsertAsync"/> and
-/// <see cref="DuckDbNotificationRouteStore.UpdateAsync"/>, the calls the Notification Routes window makes.
-/// A destination (webhook URL or routing key) lives in Credential Manager and is never in an answer or a log.
-/// Agent settings are not arguments: a route with an agent level of 1 or more is changed only in Settings
-/// (<see cref="AgentRouteRefusal"/>), and an edit keeps a level 0 route's agent settings.
+/// #9639: create and edit a notification route over MCP, twins of Darling's tools, saving through the same calls as the Notification
+/// Routes window. A webhook URL or routing key lives in Credential Manager and is never answered or logged. A route with an agent
+/// level of 1 or more is changed only in Settings (<see cref="AgentRouteRefusal"/>). An edit keeps a level 0 route's agent settings.
 /// </summary>
 public sealed partial class McpAlertTools
 {

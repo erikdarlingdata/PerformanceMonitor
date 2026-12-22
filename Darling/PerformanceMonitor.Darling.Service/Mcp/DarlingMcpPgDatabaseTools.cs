@@ -133,12 +133,12 @@ public sealed class DarlingMcpPgDatabaseTools
         MonitoredEngineKind.IsAurora(engineKind) || postgresMajor is null or < 12 || !MonitoredEngineKind.IsPostgres(engineKind);
 
     /// <summary>
-    /// Why <c>checksum_failures</c> is null (#12411). A server-wide cause (<see cref="ChecksumCauseIsServerWide"/>) comes first. On known PostgreSQL 12 or
-    /// later the database's own samples decide: <paramref name="windowHadSamples"/> false (fewer than two filled samples) is a thin window, a newest
-    /// filled sample whose count is still NULL (<paramref name="newestChecksumIsNull"/>) is most likely data checksums off (a capture made while the
-    /// collector did not know a 12 or later major reads the same), and a newest sample that carries a count means the window mixes such captures with
-    /// later ones (#12433). <paramref name="checksumSamples"/> is how many of
-    /// the window's filled samples carried a count: below two, there was no difference to take, and two or more means those samples were never consecutive.
+    /// Why <c>checksum_failures</c> is null (#12411). A server-wide cause (<see cref="ChecksumCauseIsServerWide"/>) comes first.
+    /// On known PostgreSQL 12+: fewer than two filled samples is a thin window; a NULL newest count
+    /// (<paramref name="newestChecksumIsNull"/>) is most likely checksums off (a capture made while the collector did not know a
+    /// 12+ major reads the same); a newest count means the window mixes such captures with later ones (#12433).
+    /// <paramref name="checksumSamples"/> counts filled samples with a count: below two there was no difference to take, two or
+    /// more means they were never consecutive.
     /// </summary>
     internal static string ChecksumNullFinding(int? postgresMajor, string? engineKind, bool windowHadSamples, bool newestChecksumIsNull = true, int checksumSamples = 0)
     {
@@ -234,11 +234,9 @@ public sealed class DarlingMcpPgDatabaseTools
     }
 
     /// <summary>
-    /// The response body, split out so the wire shape can be asserted without a live store.
-    /// <para>The totals are the window's, not the page's (#3653): <paramref name="page"/> brings them off the same statement as its rows, and the page's own
-    /// sums travel as <c>returned_*</c>.</para>
-    /// <para><c>truncated</c> is observed off the <c>limit + 1</c> fetch, not inferred from <c>Count &gt;= limit</c> (#3594, #3679).
-    /// <paramref name="page"/> holds up to <c>limit + 1</c> rows and the extra one is cut before the projection.</para>
+    /// The response body, split out so the wire shape is testable without a store.
+    /// <para>Totals are the window's, not the page's (#3653): the page's sums travel as <c>returned_*</c>. <c>truncated</c> comes
+    /// from the <c>limit + 1</c> fetch (#3594, #3679), and the extra row is cut before projection.</para>
     /// </summary>
     internal static string BuildDatabaseStatsJson(
         string serverName, int hoursBack, DarlingPgDatabaseReader.PgDatabasePage page, int limit,

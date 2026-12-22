@@ -17,13 +17,11 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The store read behind the Analysis Singles Digest (#3712): every alert-history row the corroboration gate routed to
-/// the digest inside a span. The ledger is the source, not <c>analysis_findings</c>, because it holds one row per
-/// decided story and already carries the routing reason (<see cref="AlertContext.Routing"/>) and the dedup fingerprints
-/// (<see cref="AlertContext.Incidents"/>).
-///
-/// <para>Discriminated on <c>notification_type = 'digest'</c> (<see cref="AlertDelivery.ChannelDigest"/>), which only the
-/// two finding senders write. Schema-qualified for the scratch-database live test that carries no search path.</para>
+/// The store read behind the Analysis Singles Digest (#3712): alert-history rows the corroboration gate routed to the digest.
+/// The ledger, not <c>analysis_findings</c>, holds one row per decided story with its routing reason
+/// (<see cref="AlertContext.Routing"/>) and dedup fingerprints (<see cref="AlertContext.Incidents"/>).
+/// <para>Discriminated on <c>notification_type = 'digest'</c> (<see cref="AlertDelivery.ChannelDigest"/>). Schema-qualified for
+/// the scratch-database live test with no search path.</para>
 /// </summary>
 public static class AnalysisSinglesDigestReader
 {

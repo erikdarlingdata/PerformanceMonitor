@@ -11,12 +11,10 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetBaselineProvider
 {
     /// <summary>
-    /// <c>pg_replay_lag_bytes</c>: the worst standby's replay gap in bytes per collection from <c>pg_replication_stats</c>,
-    /// a point series in the <c>PgSessionCount</c> arm's shape. <c>MAX(replay_bytes_behind)</c> per <c>collection_time</c>
-    /// is the same worst-standby pick the PG_REPLICATION_LAG read and <c>PgTargetAnomalyDetector.ReplayLagWindowSql</c>
-    /// use. NULL gaps (a standby in <c>startup</c>) are not samples. A server with no standby has an empty bucket.
-    /// <para>/* filled by lane 12 */ <c>pg_replication_stats</c> is in <c>BaselineServingRawCollectors</c> so a shortened
-    /// schedule cannot starve the 30-day window silently.</para>
+    /// <c>pg_replay_lag_bytes</c>: the worst standby's replay gap per collection, the same pick as the PG_REPLICATION_LAG read and
+    /// <c>PgTargetAnomalyDetector.ReplayLagWindowSql</c>. NULL gaps (<c>startup</c>) are not samples, and no standby gives an empty bucket.
+    /// <para><c>pg_replication_stats</c> is in <c>BaselineServingRawCollectors</c> so a short schedule cannot starve the 30-day
+    /// window.</para>
     /// </summary>
     private static partial string? ReplayLagBaselineQuery() => @"
 WITH clean AS (

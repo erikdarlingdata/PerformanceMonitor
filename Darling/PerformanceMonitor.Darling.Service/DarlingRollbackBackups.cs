@@ -12,12 +12,11 @@ using System.IO;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The deploy procedure's rollback-backup naming convention, shared by <c>upgrade-darling.ps1</c> (creates and prunes
-/// these directories) and <see cref="DarlingInstallDirectoryReport"/> (recognises them). The C# side owns the string
-/// so the two cannot drift (#2525), and <c>DarlingDeployRollbackRetentionTests</c> runs the script's predicate against it.
-///
-/// <para>Not covered: the store-copy report (#1775) lists <c>&lt;datadir&gt;_rollback_manual_&lt;stamp&gt;</c> beside the
-/// store data directory individually, because each holds a whole PostgreSQL cluster and is identified by <c>PG_VERSION</c>.</para>
+/// The rollback-backup naming convention shared by <c>upgrade-darling.ps1</c> (creates, prunes) and
+/// <see cref="DarlingInstallDirectoryReport"/> (recognises). C# owns the string (#2525) and
+/// <c>DarlingDeployRollbackRetentionTests</c> runs the script's predicate against it.
+/// <para>Not covered: the store-copy report (#1775) lists <c>&lt;datadir&gt;_rollback_manual_&lt;stamp&gt;</c> clusters,
+/// identified by <c>PG_VERSION</c>, individually.</para>
 /// </summary>
 internal static class DarlingRollbackBackups
 {

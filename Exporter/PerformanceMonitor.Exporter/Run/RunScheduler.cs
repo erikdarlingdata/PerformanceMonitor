@@ -9,12 +9,11 @@ namespace PerformanceMonitor.Exporter.Run;
 public sealed record RunOptions(bool PlanOnly = false, DateTime? NowUtc = null);
 
 /// <summary>
-/// `darling-export run`: the scheduler (R1-R26). One run takes the restart delay, the lock, the families in order, the
-/// post-run hook, then the daily-log fold and cleanup. Exit codes: 0 = ok, skip, or lock busy. 1 = a failure. 2 = refused,
-/// including a window whose child exited 2. 3 = no failure, but a child exited 3 (the core tables exported, an optional
-/// table's window failed and is listed in `optional_failures`, not retried). A failure or a refusal wins over 3.
-/// Plan-only shares the planner but takes no lock, writes no state or log, runs no hook and starts no child. It appends one
-/// JSON line to `plan-only-&lt;store&gt;-yyyyMMdd.jsonl`.
+/// <c>darling-export run</c>: the scheduler. A run takes the restart delay, the lock, the families in order, the post-run hook, then
+/// the daily-log fold and cleanup. Exit codes: 0 ok, skip, or lock busy. 1 failure. 2 refused (including a window whose child
+/// exited 2). 3 no failure but a child exited 3 (an optional table's window failed, listed in <c>optional_failures</c>, not
+/// retried). Failure or refusal wins over 3. Plan-only takes no lock, writes no state or log, runs no hook or child, and appends
+/// one JSON line to <c>plan-only-&lt;store&gt;-yyyyMMdd.jsonl</c>.
 /// </summary>
 public sealed class RunScheduler(
     RunSettings settings, RunOptions options, Func<DateTime> clock,

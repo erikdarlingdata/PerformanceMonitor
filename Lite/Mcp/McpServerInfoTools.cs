@@ -144,12 +144,11 @@ public sealed class McpServerInfoTools
     }
 
     /// <summary>
-    /// The get_database_sizes payload, shaped apart from the read so it can be pinned without a store. A file with no allocated size
-    /// (the LOG file of an Azure SQL Database Hyperscale database) keeps a null <c>total_size_mb</c>, adds nothing to its database's
-    /// total, and the payload carries <see cref="HyperscaleLogSize.Note"/>. The one row another database on an Azure SQL Database server
-    /// gets holds data size only: that row and its database's entry carry <see cref="AzureSiblingDatabaseSize.LogNote"/> under
-    /// <see cref="AzureSiblingDatabaseSize.RowNoteKey"/>, and the top-level note says it too. Darling's twin gives the same words and shape.
-    /// <paramref name="databaseEcho"/> (#5244) is the <c>database_name</c> echo (null for every database), always written.
+    /// The get_database_sizes payload, apart from the read so tests need no store. A file with no allocated size (Azure Hyperscale LOG)
+    /// keeps a null <c>total_size_mb</c>, adds nothing to the total, and adds <see cref="HyperscaleLogSize.Note"/>. The one row another
+    /// database on an Azure SQL Database server gets holds data size only: that row and its database entry carry
+    /// <see cref="AzureSiblingDatabaseSize.LogNote"/> under <see cref="AzureSiblingDatabaseSize.RowNoteKey"/>, and so does the
+    /// top-level note. Darling's twin gives the same words and shape. <paramref name="databaseEcho"/> (#5244) is always written.
     /// </summary>
     internal static string DatabaseSizesPayload(string serverName, IReadOnlyList<DatabaseSizeStatsRow> rows, string? databaseEcho = null, bool serverIsHyperscale = false)
     {

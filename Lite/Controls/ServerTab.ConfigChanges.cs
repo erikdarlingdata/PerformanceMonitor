@@ -17,12 +17,10 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// The Configuration Changes tab, the Lite port of the Darling viewer's. Three sub-tab grids show server-config, database-config
-/// and trace-flag drift over the toolbar window, computed by diffing the store's append-only config snapshots with the shared
-/// <c>PerformanceMonitor.Common.ConfigChangeDiff</c> (via <see cref="LocalDataService.GetServerConfigChangesAsync"/> etc.).
-/// Only the active sub-tab loads (RefreshVisibleTabAsync case 19), and a sub-tab switch reloads through
-/// MainTabControl_SelectionChanged. Config is captured on connect and restart, so a change shows only once two captures
-/// bracket it, and each grid shows a no-data hint otherwise.
+/// The Configuration Changes tab (Lite port of the Darling viewer's): server-config, database-config and trace-flag drift over the
+/// window, diffed from append-only snapshots by <c>ConfigChangeDiff</c>. Only the active sub-tab loads (RefreshVisibleTabAsync
+/// case 19), and switching reloads via MainTabControl_SelectionChanged. Config is captured on connect and restart, so a change
+/// needs two captures to bracket it, else the grid shows a no-data hint.
 /// </summary>
 public partial class ServerTab : UserControl
 {

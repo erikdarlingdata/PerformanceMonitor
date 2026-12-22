@@ -17,13 +17,13 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #12277 part B: the subject of <c>test_hypothetical_indexes</c>, the batch form of <see cref="HypotheticalIndexRequest"/>. One request names a
-/// database and up to <see cref="MaxCandidates"/> candidates, each the <c>CREATE INDEX</c> text of an index candidate (the <c>create_statement</c>
-/// of <c>get_pg_index_candidates</c>) and the queryids it serves.
-///
-/// <para>The candidate text is never sent as it arrived. It is parsed as exactly <c>CREATE INDEX [CONCURRENTLY] ON schema.table (column, ...)</c>
-/// with plain or double-quoted identifiers, and the hypopg statement is composed from the unquoted names by <see cref="PgIdentifier.Quote"/>.
-/// Anything else is refused for that candidate, the same narrow door the single check keeps for caller text.</para>
+/// #12277: <c>test_hypothetical_indexes</c>, the batch form of <see cref="HypotheticalIndexRequest"/>: one database and up to
+/// <see cref="MaxCandidates"/> candidates, each a <c>CREATE INDEX</c> text (<c>get_pg_index_candidates</c>' <c>create_statement</c>)
+/// plus the queryids it serves.
+/// <para>Candidate text is never sent as it arrived: it is parsed as exactly <c>CREATE INDEX [CONCURRENTLY] ON schema.table (column,
+/// ...)</c> with plain or double-quoted identifiers, and the hypopg statement is composed by
+/// <see cref="PgIdentifier.Quote"/>. Anything else is refused for that candidate, the same narrow door the single check
+/// keeps for caller text.</para>
 /// </summary>
 public sealed record HypotheticalIndexBatchRequest(
     [property: JsonPropertyName("databaseName")] string? DatabaseName,

@@ -44,13 +44,11 @@ internal static class DarlingReadWindow
         Noted(McpHelpers.ValidateDaysBack(daysBack, maxDaysBack), daysBack * 24.0, DateTime.UtcNow);
 
     /// <summary>
-    /// #12276: a window named by its two ends, for the read that lets a brushed range stand in for <c>hours_back</c> and <c>as_of</c>.
-    /// <paramref name="isRange"/> is false (and the answer null) when the caller sent neither end, so the caller falls through to
-    /// <see cref="Validate(int, string, out DateTime)"/>. Both ends or neither. <c>hours_back</c> and <c>as_of</c> are refused beside them.
-    /// The range is (start, end], the half-open shape every windowed read places an instant by. The end is after the start, the span is at most
-    /// <paramref name="maxHours"/> (the read's longest <c>hours_back</c>), and the start is not before <paramref name="nowUtc"/> minus
-    /// <paramref name="retentionDays"/>, because a range older than the store holds is refused, not answered as an empty quiet one.
-    /// A refused range notes nothing.
+    /// #12276: a window named by both ends (a brushed range) in place of <c>hours_back</c>/<c>as_of</c>, which are refused beside it.
+    /// <paramref name="isRange"/> is false and the answer null when neither end came, so the caller uses
+    /// <see cref="Validate(int, string, out DateTime)"/>. The end is after the start. The range is (start, end], as every windowed
+    /// read places an instant, with span at most <paramref name="maxHours"/>. A start older than <paramref name="retentionDays"/>
+    /// before <paramref name="nowUtc"/> is refused, not answered as empty. A refused range notes nothing.
     /// </summary>
     internal static string? ValidateRange(
         string? windowStart, string? windowEnd, int? hoursBack, string? asOf, int maxHours, int retentionDays, DateTime nowUtc,

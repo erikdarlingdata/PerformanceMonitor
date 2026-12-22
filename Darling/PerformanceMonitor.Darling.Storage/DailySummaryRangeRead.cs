@@ -29,12 +29,11 @@ public readonly record struct DailySummaryRangeBounds(
     DateTime? QueryRunHi = null);
 
 /// <summary>
-/// The Daily Summary range statement with its bound floor, boundary and runs, and the one-row read that gives the values (#11482,
-/// #11722). See <see cref="DailySummarySql.RangeReadFor"/> for why the values are bound.
-/// <para>A caller runs <see cref="ReadBoundsAsync"/> after <see cref="CollectionLogDaily.BeginReadAsync"/> and
-/// <see cref="CollectionLogDaily.ReadRunAsync"/> on the same connection and transaction, then <see cref="CollectionLogDaily.BindRun"/> and
-/// <see cref="Bind"/> in that order. Both decide from the statement text, so a route that names none of <c>$9</c> to <c>$14</c> binds
-/// and reads nothing.</para>
+/// The Daily Summary range statement and the one-row read of its bound values (#11482, #11722; see
+/// <see cref="DailySummarySql.RangeReadFor"/>). Call <see cref="ReadBoundsAsync"/> after <see cref="CollectionLogDaily.BeginReadAsync"/>
+/// and <see cref="CollectionLogDaily.ReadRunAsync"/> on the same connection and transaction, then
+/// <see cref="CollectionLogDaily.BindRun"/> and <see cref="Bind"/> in that order. A route naming none of <c>$9</c>-<c>$14</c>
+/// binds and reads nothing.
 /// </summary>
 public sealed record DailySummaryRangeRead(string Sql, string? BoundsSql)
 {

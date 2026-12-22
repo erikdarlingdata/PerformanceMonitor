@@ -11,12 +11,8 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one Content-Type test every embedded HTTP surface applies to a request that carries a body: Darling's web
-/// write routes and both MCP hosts. Authored once so the hosts cannot drift on what counts as JSON.
-///
-/// <para>PURE (a string in, a bool out), so it unit-tests without a server. A request with a body must carry
-/// <c>application/json</c> (a charset parameter is fine). Anything else, or no Content-Type, is answered 415 before a
-/// handler runs.</para>
+/// The one Content-Type test for body-carrying requests on Darling's web write routes and both MCP hosts. PURE.
+/// A body needs <c>application/json</c> (a charset parameter is fine). Anything else is answered 415 before a handler runs.
 /// </summary>
 public static class JsonContentType
 {

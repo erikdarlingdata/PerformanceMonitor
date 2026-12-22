@@ -24,13 +24,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// CPU and memory of an Azure Database for PostgreSQL flexible server, read from Azure Monitor (#12299 part B) and stored on
-/// <c>collect.pg_cpu_utilization</c> like the Aurora path. One row per minute: <c>cpu_percent</c> and <c>memory_percent</c> from the minute's
-/// averages, every other column NULL.
-/// The resource id is re-checked before any token or HTTP call: it must still pass <see cref="AzureResourceSettings.Validate"/> against the
-/// target's host and its subscription must still be on <see cref="AzureSubscriptionAllowlist.Current"/>. The read starts at the newest stored
-/// <c>sample_time</c> and keeps only later minutes, never starting more than <see cref="MaxReadWindow"/> before now, so a stale watermark
-/// cannot ask Azure Monitor for an unbounded span (#12337). Only minutes not after now with a finite average from 0 to 100 are stored.
+/// CPU and memory of an Azure Database for PostgreSQL flexible server from Azure Monitor (#12299 part B), one row per minute on
+/// <c>collect.pg_cpu_utilization</c>. <c>cpu_percent</c> and <c>memory_percent</c> are the minute's averages, and every other column is NULL.
+/// Before any token or HTTP call the resource id must still pass <see cref="AzureResourceSettings.Validate"/> against the target's host
+/// and its subscription must be on <see cref="AzureSubscriptionAllowlist.Current"/>. A read starts at the newest stored
+/// <c>sample_time</c>, never more than <see cref="MaxReadWindow"/> back (#12337). Only minutes not after now with a finite average
+/// from 0 to 100 are stored.
 /// </summary>
 internal sealed class AzureMonitorCpuIngestor
 {

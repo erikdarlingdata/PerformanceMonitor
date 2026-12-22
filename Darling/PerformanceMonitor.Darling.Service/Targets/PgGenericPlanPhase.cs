@@ -23,12 +23,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// #12361: the estimated-plan phase of <c>pg_plan_capture</c>. After the log phase (whatever it returned), the top statements by execution time
-/// that have no stored plan of either source get an <c>EXPLAIN (GENERIC_PLAN, FORMAT JSON)</c> plan, run in the statement's own database under
-/// the hypothetical-index login, and the plan is stored in <c>collect.pg_plan_capture</c> with <c>plan_source = 'generic'</c> and no duration.
-///
-/// <para>It is a phase of the collector rather than a collector of its own because the table is the collector's, and every catalog collector owns
-/// its table. It never throws for a statement: a failure is counted and the phase goes on.</para>
+/// #12361: the estimated-plan phase of <c>pg_plan_capture</c>. After the log phase (whatever it returned), top statements by
+/// execution time with no stored plan of either source get <c>EXPLAIN (GENERIC_PLAN, FORMAT JSON)</c> in their own database under
+/// the hypothetical-index login, stored with <c>plan_source = 'generic'</c> and no duration.
+/// <para>A phase, not its own collector, because the table is the collector's. A statement failure is counted, never thrown.</para>
 /// </summary>
 internal static class PgGenericPlanPhase
 {

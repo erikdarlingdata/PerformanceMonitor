@@ -67,12 +67,12 @@ public sealed class DarlingMcpPgXminTools
         detail is not null && detail.Contains("state=idle in transaction", StringComparison.Ordinal);
 
     /// <summary>
-    /// The remedy for a source whose window peak is material, and the sentence for one that never was (#8322). A holder whose xmin age peaked under
-    /// <see cref="DarlingPgSessionStatesReader.MinSustainedHolderHorizonAge"/> (the floor <c>get_pg_session_states</c> grades against, #8092) is every live
-    /// transaction on a busy server, and the source's remedy would send an operator to fix a client that did nothing wrong.
-    /// <para>The floor settles only what VACUUM lost. A session idle in transaction on a quiet instance can still hold locks and a connection, so for that
-    /// shape the sentence carries the other-axis rider, pointing at <c>detail</c>'s <c>state</c> and <c>xact_start</c>. It is not shared with
-    /// <c>LongIdleOtherAxis</c>, which grades a measured duration this table does not carry.</para>
+    /// The remedy for a source whose window peak is material, else a sentence (#8322): below
+    /// <see cref="DarlingPgSessionStatesReader.MinSustainedHolderHorizonAge"/> (the floor <c>get_pg_session_states</c> grades by,
+    /// #8092) every live transaction on a busy server qualifies, so the remedy would blame an innocent client.
+    /// <para>The floor settles only what VACUUM lost: an idle-in-transaction session can still hold locks, so that shape points at
+    /// <c>detail</c>'s <c>state</c> and <c>xact_start</c>. Not shared with <c>LongIdleOtherAxis</c>, which grades a duration this
+    /// table lacks.</para>
     /// </summary>
     internal static string RemedyFor(string source, long peakXminAge, string? detail)
     {

@@ -16,9 +16,8 @@ namespace PerformanceMonitor.Ui;
 /// #8219: two charts that stack when the tab is tall enough for both and sit side by side when it is not.
 /// </summary>
 /// <remarks>
-/// The Grid's XAML <see cref="FrameworkElement.MinHeight"/> is the height one chart row needs with the banner and note. Stacking
-/// needs the second row's own minimum (<see cref="ChartLayout.MinPlotHeight"/>) on top. The mode is chosen from the scroll
-/// viewer's height on every resize. Neither mode changes that height, so the choice cannot feed back into itself.
+/// Stacking needs the XAML <see cref="FrameworkElement.MinHeight"/> (one chart row) plus <see cref="ChartLayout.MinPlotHeight"/>.
+/// The mode follows the scroll viewer's height, which neither mode changes, so the choice cannot feed back into itself.
 /// </remarks>
 public static class ChartPairLayout
 {

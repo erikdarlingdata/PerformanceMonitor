@@ -13,12 +13,11 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Whether the system_health SYSTEM component's <c>systemCpuUtilization</c> can be believed for a server (#7416).
-/// On SQL Server on Linux the scheduler monitor's <c>SystemIdle</c> reports 0 on some builds, so the host figure reads
-/// 100 on every row. The CPU collector already stores NULL there. This decides from the platform, not the value, so a
-/// real 100 percent on Windows still draws.
-/// <para>The platform comes from <c>server_properties.host_os_version</c> (<c>host_distribution</c>, or the
-/// <c>@@VERSION</c> suffix on builds without <c>sys.dm_os_host_info</c>). A blank value keeps the figure.</para>
+/// Whether system_health's <c>systemCpuUtilization</c> can be believed for a server (#7416). SQL Server on Linux reports
+/// <c>SystemIdle</c> 0 on some builds, so the host figure reads 100. Decided from the platform, not the value, so a real 100 on
+/// Windows still draws.
+/// <para>Platform comes from <c>server_properties.host_os_version</c> (<c>host_distribution</c>, or the <c>@@VERSION</c> suffix
+/// without <c>sys.dm_os_host_info</c>). Blank keeps the figure.</para>
 /// </summary>
 public static class SystemHealthHostCpu
 {

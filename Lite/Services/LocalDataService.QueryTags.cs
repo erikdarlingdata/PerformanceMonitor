@@ -71,12 +71,10 @@ public static class QueryTagStoreCodes
 }
 
 /// <summary>
-/// The Lite query-tag store (#5989): tags, hand assignments and rules in DuckDB, the twin of Darling's <c>config.query_tags</c>,
-/// <c>query_tag_assignments</c> and <c>query_tag_rules</c>. DuckDB has no IDENTITY, no self-FK cascade and no partial unique index,
-/// so ids are assigned in C# (max + 1 under the write lock), a tag delete walks its subtree by hand, and unique name per parent and one
-/// assignment per key are enforced here. Tree checks come from <see cref="TagTreeRules"/> and rule checks from
-/// <see cref="QueryTagRuleValidator"/>. DuckDB has no trigger, so every write bumps <c>query_tag_state.rules_version</c> itself.
-/// A folded tag name (one name under two parents) is never blocked: the resolver treats a tag comment that names it as ambiguous.
+/// The Lite query-tag store (#5989), DuckDB twin of Darling's <c>config.query_tags</c>, assignments and rules. DuckDB has no IDENTITY,
+/// self-FK cascade, partial unique index or trigger, so C# assigns ids under the write lock, walks a tag delete's subtree, enforces
+/// uniqueness and bumps <c>query_tag_state.rules_version</c> on every write. A tag name under two parents is allowed: the resolver
+/// treats a comment naming it as ambiguous.
 /// </summary>
 public partial class LocalDataService
 {
