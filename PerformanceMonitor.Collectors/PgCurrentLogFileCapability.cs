@@ -18,8 +18,8 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>
 /// Whether the login can execute <c>pg_current_logfile(text)</c> (#12102), cached like
 /// <see cref="PgReadBinaryFileCapability"/>. A login granted the log functions one by one lacks it, and EXECUTE is checked
-/// at statement start, so no <c>CASE</c> in the tail avoids 42501. On a "no", <see cref="PgServerLogTail.WithResume"/> uses
-/// <see cref="WithoutCurrentFile"/>.
+/// at statement start, so no <c>CASE</c> in the tail avoids 42501. On a "no",
+/// <see cref="PgServerLogTail.WithResume"/> uses <see cref="WithoutCurrentFile"/>.
 /// </summary>
 public static class PgCurrentLogFileCapability
 {

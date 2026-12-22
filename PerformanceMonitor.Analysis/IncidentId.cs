@@ -8,8 +8,8 @@ namespace PerformanceMonitor.Analysis;
 
 /// <summary>
 /// The stable incident id of an analysis run. v1 treats one run as one incident, so every non-absolution finding shares the id. It
-/// fingerprints the
-/// highest-severity finding (root key and database, scoped to the server), so a recurring incident keeps its id across runs.
+/// fingerprints the highest-severity finding (root key and database, scoped to the server), so a recurring incident
+/// keeps its id across runs.
 /// <para>Nothing reads the id for behavior yet.</para>
 /// </summary>
 public static class IncidentId

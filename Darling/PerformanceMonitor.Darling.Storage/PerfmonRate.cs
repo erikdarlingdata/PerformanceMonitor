@@ -12,9 +12,9 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// #7565: when <c>perfmon_value_per_second</c> is a true rate. Every instance and server row repeats the sweep interval, so
-/// SUM(delta) / SUM(interval) is exact only for one counter, instance and server per series. Custom Views
-/// (<see cref="CustomViewValidation"/>) and alert rules (<see cref="CustomAlertRuleDefinition.TryParse"/>) both call
-/// <see cref="Error"/>.
+/// SUM(delta) / SUM(interval) is exact only for one counter, instance and server per series.
+/// Custom Views (<see cref="CustomViewValidation"/>) and alert rules (<see cref="CustomAlertRuleDefinition.TryParse"/>)
+/// both call <see cref="Error"/>.
 /// </summary>
 internal static class PerfmonRate
 {

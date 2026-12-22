@@ -19,9 +19,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// The Perfmon inner tab, copied from Lite's perfmon picker and chart with reads from Postgres, using the SHARED
-/// <see cref="PerfmonPacks"/>.
-/// "Clear All" clears only the FILTERED visible set. A reentrancy guard covers programmatic checkbox writes, and the chart update is
-/// generation-guarded (<see cref="UpdatePerfmonChartFromPickerAsync"/>). Lite's per-chart drill-down context menu is not ported.
+/// <see cref="PerfmonPacks"/>. "Clear All" clears only the FILTERED visible set. A reentrancy guard covers programmatic checkbox
+/// writes, and the chart update is generation-guarded (<see cref="UpdatePerfmonChartFromPickerAsync"/>). Lite's per-chart
+/// drill-down context menu is not ported.
 /// </summary>
 public partial class ViewerServerTab
 {
