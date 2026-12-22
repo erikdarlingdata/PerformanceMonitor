@@ -80,7 +80,7 @@ WITH relevant (name, comment) AS (
 ),
 present AS (
     SELECT
-        a.name                       AS name,
+        coalesce(a.name, e.extname)  AS name,
         a.default_version            AS default_version,
         " + /* PER-DATABASE. pg_extension describes the CONNECTED database only, while pg_available_extensions
            above it is cluster-wide - the two are joined here precisely so the difference is visible rather
