@@ -381,13 +381,13 @@ CROSS JOIN (VALUES
     (3, 'idle in transaction', 'analytics', 'reporter', 'nightly-revenue-reconciliation-and-ledger-export-worker-for-the-finance-reporting-team', '10.0.0.12', 4, 2, 1900),
     (4, 'active', 'analytics', 'etl', NULL, NULL, 6, 0, NULL)) AS g(n, state, db, usr, app, addr, conns, idle, secs);
 
--- pg_server_config: an older capture and a newer one an hour back, where work_mem went from 4MB to 16MB.
+-- pg_server_config: a capture before the 24 hour window and one an hour back, where work_mem went from 4MB to 16MB.
 INSERT INTO collect.pg_server_config (collection_id, collection_time, server_id, server_name, name, setting, unit, category, context, vartype,
     source, boot_val, reset_val, pending_restart, short_desc)
 SELECT 31000000 + 100 * c.n + s.n, c.t, :pgid, :'pgname', s.name,
        CASE WHEN s.name = 'work_mem' AND c.n = 1 THEN '4096' ELSE s.setting END, s.unit, s.category, s.context, s.vartype,
        s.source, s.boot, s.setting, FALSE, s.descr
-FROM (VALUES (1, :'anchor'::timestamp - interval '3 hours'), (2, :'anchor'::timestamp - interval '1 hour')) AS c(n, t)
+FROM (VALUES (1, :'anchor'::timestamp - interval '26 hours'), (2, :'anchor'::timestamp - interval '1 hour')) AS c(n, t)
 CROSS JOIN (VALUES
     (1, 'max_connections', '100', NULL, 'Connections', 'postmaster', 'integer', 'configuration file', '100', 'Sets the maximum number of concurrent connections.'),
     (2, 'superuser_reserved_connections', '3', NULL, 'Connections', 'postmaster', 'integer', 'default', '3', 'Sets the number of connection slots reserved for superusers.'),

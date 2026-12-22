@@ -58,9 +58,9 @@ WHERE rn > 1 AND collection_time > $4 AND installed_version IS DISTINCT FROM pre
         var scopedMark = Naive(marks["pg_scoped_config"]);
         var configBaseline = await NewestAtOrBeforeAsync(ConfigBaselineSql, serverId, Earlier(serverMark, scopedMark), TimeSpan.FromDays(2), cancellationToken);
 
-        /* One reader call serves both statements. Each row is kept only when it is newer than ITS source's mark. */
+        /* The baseline is found above, so the reader looks no further back. One reader call serves both statements. Each row is kept only when it is newer than ITS source's mark. */
         foreach (var row in await DarlingPgServerConfigReader.GetConfigChangesAsync(
-                     _readSource, serverId, configBaseline, naiveEnd, PostgresReadCap, cancellationToken))
+                     _readSource, serverId, configBaseline, naiveEnd, PostgresReadCap, cancellationToken, baselineReach: TimeSpan.Zero))
         {
             var time = Naive(row.ChangedAtUtc);
             var scoped = row.DatabaseName is not null || row.RoleName is not null;
