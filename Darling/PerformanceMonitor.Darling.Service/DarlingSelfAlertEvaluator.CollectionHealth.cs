@@ -1392,6 +1392,18 @@ internal sealed partial class DarlingSelfAlertEvaluator
             {
                 _agReplicaConnectedState.TryGetValue(key, out var previousState);
 
+                /* #12592: the last state is only in memory, so a replica that came back while the service was down reads as a
+                   first sighting. An open disconnect in the history makes it the reconnect it is. */
+                bool reconnectedUnseen = false;
+                if (_agReplicaBaselined.TryAdd(key, true)
+                    && previousState is null
+                    && string.Equals(replica.ConnectedStateDesc, "CONNECTED", StringComparison.OrdinalIgnoreCase)
+                    && await HasOpenAgDisconnectAsync(serverId, replica.AgName, replica.ReplicaServerName, cancellationToken))
+                {
+                    previousState = "DISCONNECTED";
+                    reconnectedUnseen = true;
+                }
+
                 /* #1696 (V37): "AG Replica Disconnected" was a pure edge, so a replica that stayed
                    disconnected for a week announced it ONCE. The #1659 treatment: re-announce every N
                    minutes while it is still down (0 = off, the shipped default, so nothing starts
@@ -1477,7 +1489,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         Key(serverId), serverName, AgReplicaReconnectedMetric, replica.ConnectedStateDesc, "CONNECTED",
                         detail: $"Availability Group '{replica.AgName}': replica {replica.ReplicaServerName} is connected " +
                             "to the primary again. It is still behind by whatever accumulated while it was gone. Watch the " +
-                            "send and redo queues until they drain before you count it as a failover target again.",
+                            "send and redo queues until they drain before you count it as a failover target again." +
+                            (reconnectedUnseen ? AgAlertContexts.ReconnectTimeUnknownNote : ""),
                         severity: null,
                         shortMessage: $"{replica.ReplicaServerName} in AG {replica.AgName} reconnected",
                         numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
@@ -1491,6 +1504,36 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 }
             }
         }
+    }
+
+    /// <summary>#12592: whether the history before this start holds an unanswered "AG Replica Disconnected" for the replica. One
+    /// bounded read per server per process start. A failed read is kept as empty (the silent baseline) and is not retried.</summary>
+    private async Task<bool> HasOpenAgDisconnectAsync(int serverId, string agName, string replicaServerName, CancellationToken cancellationToken)
+    {
+        if (!_agDisconnectStanding.TryGetValue(serverId, out var standing))
+        {
+            var readClock = Stopwatch.StartNew();
+            try
+            {
+                standing = await _historyStore.GetStandingAsync(
+                    Key(serverId), AgReplicaDisconnectedMetric, new[] { AgReplicaReconnectedMetric },
+                    _serviceStartUtc - AgAlertContexts.ReplicaDisconnectLookBack, _serviceStartUtc);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning("Could not read the open AG Replica Disconnected incidents from alert history for server {ServerId} after {ElapsedMs} ms; a replica that reconnected while the service was down is not announced: {Message}", serverId, readClock.ElapsedMilliseconds, ex.Message);
+                _readFailures?.RecordReadFailure(Key(serverId), "AG replica disconnect seed self-alert", readClock.ElapsedMilliseconds);
+                standing = AlertHistoryStanding.Empty;
+            }
+
+            _agDisconnectStanding[serverId] = standing;
+        }
+
+        return AgAlertContexts.HasOpenReplicaDisconnect(standing, agName, replicaServerName);
     }
 
     /// <summary>

@@ -145,8 +145,8 @@ public interface IAlertHistoryStore
 }
 
 /// <summary>#7068: one fire row read back by <see cref="IAlertHistoryStore.GetOpenFireAsync"/>: when it was written, the
-/// numeric value it carried (the worst volume's free percent, the worst database's PVS percent) and its context JSON.</summary>
-public sealed record AlertHistoryFire(DateTime FireAtUtc, double CurrentValue, string? ContextJson);
+/// numeric value it carried (the worst volume's free percent, the worst database's PVS percent), its context JSON and its message.</summary>
+public sealed record AlertHistoryFire(DateTime FireAtUtc, double CurrentValue, string? ContextJson, string? DetailText = null);
 
 /// <summary>#7068: one resolution row (a clear) read back with the fire rows: when it was written, its context and its message.
 /// A clear that names its grain in either lets <see cref="AlertHistoryStanding.OpenFor"/> close only that grain's fires.</summary>

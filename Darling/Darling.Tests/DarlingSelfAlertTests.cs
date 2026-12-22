@@ -5258,6 +5258,68 @@ public sealed class DarlingSelfAlertTests
         Assert.Equal("AG Replica Reconnected", reconnected.MetricName);
     }
 
+    /// <summary>The message the disconnect alert really writes to the history, read off a fire.</summary>
+    private static async Task<string> DisconnectDetailAsync(string replica = Replica)
+    {
+        var h = new Harness();
+        var e = h.Build();
+        await e.ApplyAgReplicaHealthAsync(ServerId, Name, new[] { ReplicaRow(connected: "CONNECTED", replica: replica) }, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerId, Name, new[] { ReplicaRow(connected: "DISCONNECTED", replica: replica) }, Ct);
+        return Assert.Single(h.Deliverer.Outcomes).DetailText!;
+    }
+
+    [Fact]
+    public async Task AgReplicaConnectedAtFirstSighting_WithAnOpenDisconnectInHistory_Reconnects_AfterOneRead()
+    {
+        var h = new Harness();
+        var open = new AlertHistoryFire(h.Now.AddHours(-2), 0, null, await DisconnectDetailAsync());
+        h.History.StandingFor = (_, _) => new AlertHistoryStanding(new[] { open }, Array.Empty<AlertHistoryClear>());
+        var e = h.Build();
+        var rows = new[] { ReplicaRow(connected: "CONNECTED"), ReplicaRow(connected: "CONNECTED", replica: "NODE3") };
+
+        await e.ApplyAgReplicaHealthAsync(ServerId, Name, rows, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerId, Name, rows, Ct);
+
+        var reconnected = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal("AG Replica Reconnected", reconnected.MetricName);
+        Assert.Equal("AG1:NODE2", reconnected.Context?.AgReplicaIdentity);
+        Assert.Contains("when it reconnected is not known", reconnected.DetailText, StringComparison.Ordinal);
+        Assert.Single(h.History.OpenFireQuestions, q => q.Metric == "AG Replica Disconnected");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AgReplicaConnectedAtFirstSighting_WithNoOpenDisconnect_StaysSilent(bool answered)
+    {
+        var h = new Harness();
+        var fire = new AlertHistoryFire(h.Now.AddHours(-2), 0, null, await DisconnectDetailAsync());
+        var clear = new AlertHistoryClear(h.Now.AddHours(-1), null, "Availability Group 'AG1': replica NODE2 is connected to the primary again.");
+        h.History.StandingFor = (_, _) => answered
+            ? new AlertHistoryStanding(new[] { fire }, new[] { clear })
+            : AlertHistoryStanding.Empty;
+
+        await h.Build().ApplyAgReplicaHealthAsync(ServerId, Name, new[] { ReplicaRow(connected: "CONNECTED") }, Ct);
+
+        Assert.Empty(h.Deliverer.Outcomes);
+    }
+
+    [Fact]
+    public async Task AgReplicaConnectedAtFirstSighting_WithAFailedHistoryRead_StaysSilent_AndOtherAlertsStillFire()
+    {
+        var h = new Harness();
+        h.History.StandingFor = (_, _) => AlertHistoryStanding.Empty;
+        h.History.OpenFireThrows = true;
+        var e = h.Build();
+
+        await e.ApplyAgReplicaHealthAsync(ServerId, Name, new[] { ReplicaRow(connected: "CONNECTED") }, Ct);
+        Assert.Empty(h.Deliverer.Outcomes);
+        Assert.Contains(h.Log.Entries, entry => entry.Message.Contains("AG Replica Disconnected", StringComparison.Ordinal));
+
+        await e.ApplyAgReplicaHealthAsync(ServerId, Name, new[] { ReplicaRow(connected: "DISCONNECTED") }, Ct);
+        Assert.Equal("AG Replica Disconnected", Assert.Single(h.Deliverer.Outcomes).MetricName);
+    }
+
     [Fact]
     public async Task AgReplicaDisconnected_UnrecognizedState_IsTreatedAsConnected_NotAsAPage()
     {

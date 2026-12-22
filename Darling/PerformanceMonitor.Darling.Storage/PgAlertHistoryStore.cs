@@ -270,7 +270,7 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
 
         var fires = new System.Collections.Generic.List<AlertHistoryFire>();
         using (var fireCommand = new NpgsqlCommand(@"
-SELECT alert_time, current_value, context_json
+SELECT alert_time, current_value, context_json, detail_text
 FROM config_alert_log
 WHERE server_id = $1
 AND   metric_name = $2
@@ -300,7 +300,8 @@ AND   alert_time < COALESCE($4, 'infinity'::timestamp)"
                 fires.Add(new AlertHistoryFire(
                     DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
                     reader.IsDBNull(1) ? 0 : reader.GetDouble(1),
-                    reader.IsDBNull(2) ? null : reader.GetString(2)));
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.IsDBNull(3) ? null : reader.GetString(3)));
             }
         }
 
