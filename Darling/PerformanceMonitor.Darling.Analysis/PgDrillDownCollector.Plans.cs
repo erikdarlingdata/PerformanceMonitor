@@ -172,7 +172,7 @@ LIMIT 1";
     internal Action<string?>? ServerMetadataWaitObserver { get; set; }
 
     /// <summary>
-    /// <see cref="DarlingServerMetadataReader"/>'s metadata, read once per pass and database name (#11353). Runs on the pass
+    /// <see cref="DarlingServerMetadataReader"/>'s metadata, read once per pass and database name (#11353, Lite's #11246). Runs on the pass
     /// token, so a finding stopped by the drill-down deadline does not stop the read others await. A failed or cancelled read
     /// is not kept (the reader answers <c>null</c> for failure and for no rows, so its outcome flag tells them apart).
     /// <para>If every waiter stops, the read holds one pooled connection until the pass token or

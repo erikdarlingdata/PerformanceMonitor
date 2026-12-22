@@ -278,7 +278,7 @@ public sealed partial class ViewerDataService
     /// The stored estimated plan for one snapshot row. query_snapshots enforces no key uniqueness, so <c>IS NOT NULL</c> and
     /// <c>LIMIT 1</c> keep a duplicate from shadowing the real one.
     /// <para><c>COALESCE(request_id, 0)</c>: <see cref="ReadQuerySnapshotRow"/> maps NULL to 0, and <c>= $4</c> never matches NULL
-    /// (#4239).</para>
+    /// (#4239, Lite's #4297).</para>
     /// </summary>
     public const string QuerySnapshotEstimatedPlanSql = """
         SELECT query_plan
