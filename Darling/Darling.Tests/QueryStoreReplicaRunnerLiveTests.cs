@@ -867,7 +867,8 @@ public sealed class QueryStoreReplicaRunnerLiveTests
                 return Task.FromResult<DbDataReader>(new Reader([[16]]));
             }
 
-            if (text.Contains("sys.dm_hadr_database_replica_states", StringComparison.Ordinal))
+            /* The redo read selects FROM the view. The database list only joins it, and must reach Enumeration below. */
+            if (text.Contains("FROM sys.dm_hadr_database_replica_states", StringComparison.Ordinal))
             {
                 var redo = new DataTable();
                 redo.Columns.Add("database_name", typeof(string));
