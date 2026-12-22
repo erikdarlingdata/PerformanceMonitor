@@ -13,11 +13,10 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// One stored <c>index_object_stats</c> row, reduced to what the object usage window needs (#8784), so the window depends
-/// on neither store. Counters are the cumulative <c>sys.dm_db_index_usage_stats</c> values as collected (NULL, an index
-/// with no usage row, is 0). The <c>Last*</c> stamps are the monitored server's local clock, as stored. <c>IsMemoryOptimized</c>
-/// marks a memory-optimized table, whose counters are always zero and not evidence. It is null on a row stored before the
-/// flag was collected.
+/// One stored <c>index_object_stats</c> row, reduced to what the object usage window needs (#8784), store-neutral.
+/// Counters are cumulative <c>sys.dm_db_index_usage_stats</c> values (no usage row is 0). <c>Last*</c> stamps are the
+/// monitored server's local clock. A memory-optimized table's counters are always zero and not evidence
+/// (<c>IsMemoryOptimized</c> is null on older rows).
 /// </summary>
 public readonly record struct ObjectUsageSample(
     DateTime CollectionTime,
@@ -70,9 +69,8 @@ public enum ObjectUsageResetReasons
 /// <param name="Reasons">What gave the reset away.</param>
 /// <param name="FromServerName">The answering instance of the snapshot before it, when known.</param>
 /// <param name="ToServerName">The answering instance of this snapshot, when known.</param>
-/// <param name="BlindFrom">For a clear of the counters (a restart, a counter that went down, a stamp that was cleared): the last snapshot the
-/// same instance answered before it. Use between that snapshot and the clear itself was wiped with the counters and the stamps, so nothing
-/// in the window can show it. Null where nothing was lost (an instance seen for the first time).</param>
+/// <param name="BlindFrom">For a clear of the counters: the same instance's last snapshot before it. Use after that and
+/// before the clear was wiped and cannot be shown. Null where nothing was lost (an instance seen first).</param>
 public sealed record ObjectUsageReset(
     DateTime CollectionTime, ObjectUsageResetReasons Reasons, string? FromServerName, string? ToServerName, DateTime? BlindFrom = null)
 {
@@ -85,16 +83,17 @@ public sealed record ObjectUsageReset(
 /// <param name="SchemaName">The schema, as of the newest snapshot that holds the object.</param>
 /// <param name="ObjectName">The name, as of the newest snapshot that holds the object.</param>
 /// <param name="IsIndexedView">An indexed view rather than a table.</param>
-/// <param name="Reads">Seeks, scans and lookups across all of the object's indexes, summed over the window's deltas.</param>
-/// <param name="Writes">Updates on the heap or clustered index (index id 0 or 1), summed over the window's deltas. The base index only, so a
-/// statement is not counted once per nonclustered index it maintains.</param>
-/// <param name="LastRead">The newest seek, scan or lookup stamp seen in any snapshot (server-local), carried forward across resets.</param>
-/// <param name="LastWrite">The newest update stamp seen in any snapshot (server-local), carried forward across resets.</param>
+/// <param name="Reads">Seeks, scans and lookups across all the object's indexes, summed over the deltas.</param>
+/// <param name="Writes">Updates on the base index (id 0 or 1) only, so a statement is not counted once per
+/// nonclustered index.</param>
+/// <param name="LastRead">Newest read stamp in any snapshot (server-local), carried across resets.</param>
+/// <param name="LastWrite">Newest update stamp in any snapshot (server-local), carried across resets.</param>
 /// <param name="FirstSnapshot">The first snapshot the object appears in.</param>
-/// <param name="LastSnapshot">The newest snapshot the object appears in. Before <see cref="ObjectUsageWindowResult.CoveredTo"/> means it was dropped.</param>
-/// <param name="IndexCount">How many distinct index ids the object had across the window.</param>
-/// <param name="IsMemoryOptimized">A memory-optimized table as of the newest snapshot that says: its counters are not evidence of use. Null
-/// when no snapshot says (every row of the object was stored before the flag was collected).</param>
+/// <param name="LastSnapshot">Newest snapshot holding it. Before <see cref="ObjectUsageWindowResult.CoveredTo"/> means
+/// dropped.</param>
+/// <param name="IndexCount">Distinct index ids across the window.</param>
+/// <param name="IsMemoryOptimized">Memory-optimized as of the newest snapshot that says (counters are not evidence).
+/// Null when none says.</param>
 public sealed record ObjectUsageTotals(
     int ObjectId,
     string SchemaName,
@@ -110,17 +109,16 @@ public sealed record ObjectUsageTotals(
     bool? IsMemoryOptimized = false);
 
 /// <summary>What the window found.</summary>
-/// <param name="CoveredFrom">The first snapshot read, the baseline every count is measured from. Null when there were none.</param>
+/// <param name="CoveredFrom">The first snapshot read, the baseline for every count. Null when there were none.</param>
 /// <param name="CoveredTo">The newest snapshot read.</param>
-/// <param name="SnapshotCount">How many snapshots were read, the baseline included.</param>
-/// <param name="LargestGap">The longest time between two consecutive snapshots. Null with fewer than two.</param>
-/// <param name="Resets">Every snapshot treated as a counter reset for the whole database, oldest first.</param>
-/// <param name="AnsweringServerNames">Every answering instance named across the snapshots, in the order first seen.</param>
-/// <param name="Objects">One row per table or indexed view seen in any snapshot.</param>
-/// <param name="IndexResets">How many times one index's counters were found cleared on their own (the index dropped and created again, or
-/// rebuilt on a version that clears its usage row) and only that index was counted whole.</param>
-/// <param name="BlindTime">The time the window could not see: for each clear of the counters, from the instance's last snapshot before it to
-/// the snapshot that found it, added up. An upper bound, since the clear happened somewhere in between and use after it is counted.</param>
+/// <param name="SnapshotCount">How many snapshots were read, baseline included.</param>
+/// <param name="LargestGap">Longest time between consecutive snapshots. Null with fewer than two.</param>
+/// <param name="Resets">Every whole-database counter reset, oldest first.</param>
+/// <param name="AnsweringServerNames">Every answering instance, in order first seen.</param>
+/// <param name="Objects">One row per table or indexed view seen.</param>
+/// <param name="IndexResets">Times one index's counters were cleared on their own and only it was counted whole.</param>
+/// <param name="BlindTime">Time the window could not see, summed per clear from the prior snapshot. An upper
+/// bound.</param>
 public sealed record ObjectUsageWindowResult(
     DateTime? CoveredFrom,
     DateTime? CoveredTo,
@@ -134,42 +132,27 @@ public sealed record ObjectUsageWindowResult(
 
 /// <summary>
 /// Usage totals over a window of daily <c>index_object_stats</c> snapshots for ONE database of ONE registration, correct
-/// across counter resets (#8784). <c>sys.dm_db_index_usage_stats</c> is cumulative since it was last cleared, so a plain
-/// newest-minus-oldest is wrong as soon as a reset falls inside the window. This walks the snapshots in order and adds up
-/// the delta between each one and the one before it.
-/// <para><b>Counters are tracked per answering instance.</b> Through a listener with read-only routing the node behind a
-/// registration can change between collections, so each snapshot is compared with the last snapshot the SAME instance
-/// answered. A return to a node already seen is not a reset. A snapshot with no instance name (stored before the name was
-/// collected) is taken to be the instance that answered before it.</para>
-/// <para><b>A whole-database reset</b> is a clear of the DMV for the database: a restart, offline and online or
-/// AUTO_CLOSE, a restore, a detach and attach, an availability group role change. It is called when
-/// <c>sqlserver_start_time</c> moved by more than <see cref="StartTimeTolerance"/>, or when at least half of the indexes
-/// that had use show a counter that went down or a <c>last_user_*</c> stamp that went from a value to NULL
-/// (<see cref="ObjectUsageResetReasons"/>). After it every index's own value is the delta. A counter that has grown back
-/// past its old value hides the clear from that index, which is why the other indexes' evidence resets it too.</para>
-/// <para><b>One index cleared on its own</b> (dropped and created again under the same id, or rebuilt on a version that
-/// clears its usage row) is not a database reset. When fewer than half of the indexes with use show it, only those are
-/// counted whole (<see cref="ObjectUsageWindowResult.IndexResets"/>). A database reset would add every other table's
-/// whole cumulative value again and make a table last read years ago look read.</para>
-/// <para><b>An instance seen for the first time</b> after the baseline: when its <c>sqlserver_start_time</c> is more than a
-/// day before the baseline, its counters can hold use that predates the window, so the snapshot becomes its own baseline and
-/// nothing of it is counted (<see cref="ObjectUsageResetReasons.NodeBaseline"/>). Otherwise its whole value is counted.
-/// The day's margin is there because the start time is server-local and the collection time is UTC.</para>
-/// <para><b>Errors lean toward "used".</b> A false reset over-counts and a missed one under-counts, and for a
-/// decommissioning decision only the second is dangerous. An index first seen after its instance's baseline counts its
-/// whole value. Where a count can fall short, the last-seen stamps still cover it: a clear sets them to NULL, so any stamp
-/// read after one is from inside the window.</para>
-/// <para><b>A clear takes use with it.</b> Use between the instance's last snapshot and the clear is wiped with the
-/// counters and stamps, so the window cannot recover it. Every such reset carries
-/// <see cref="ObjectUsageReset.BlindFrom"/> and the result adds the spans up (<see cref="ObjectUsageWindowResult.BlindTime"/>)
-/// for the reader to take off the covered time. With daily collection each clear hides at most a day.</para>
-/// <para><b>Last seen is carried forward</b>: a reset sets the <c>last_user_*</c> stamps to NULL, so the newest stamp is the
-/// newest across every snapshot.</para>
-/// <para><b>The baseline</b> is the first snapshot fed in. Its counters are cumulative since a clear before it, so none of
-/// it is counted, and every count is measured from it (<see cref="ObjectUsageWindowResult.CoveredFrom"/>). Its stamps still
-/// count toward last seen. To start the window at a time, feed the newest snapshot at or before that time first.</para>
-/// <para>Feed rows in <c>CollectionTime</c> order (rows of one snapshot may come in any order). Two rows for the same index
-/// in one snapshot keep the larger value of each field.</para>
+/// across counter resets (#8784): the DMV is cumulative since last cleared, so this adds snapshot-to-snapshot deltas.
+/// <para><b>Per answering instance</b> (read-only routing can change the node): each snapshot is compared with the last
+/// one the SAME instance answered. A return to a seen node is not a reset. A snapshot with no instance name is taken as
+/// the previous one.</para>
+/// <para><b>Whole-database reset</b>: <c>sqlserver_start_time</c> moved past <see cref="StartTimeTolerance"/>, or at
+/// least half of the used indexes show a counter down or a <c>last_user_*</c> stamp gone NULL
+/// (<see cref="ObjectUsageResetReasons"/>). Then every index's own value is the delta.</para>
+/// <para><b>One index cleared</b> (re-created, or a version that clears on rebuild) is not a database reset
+/// (<see cref="ObjectUsageWindowResult.IndexResets"/>): treating it as one would re-add every table's cumulative value.</para>
+/// <para><b>A new instance</b> whose start is over a day before the baseline becomes its own baseline and counts nothing
+/// (<see cref="ObjectUsageResetReasons.NodeBaseline"/>), else its whole value counts. The margin covers server-local
+/// start time against UTC collection time.</para>
+/// <para><b>Errors lean toward "used"</b>: for a decommissioning decision only an under-count is dangerous. A clear sets
+/// stamps to NULL, so any stamp read after it is in the window, and last seen is carried across every snapshot.</para>
+/// <para><b>A clear takes use with it</b>, so each reset carries <see cref="ObjectUsageReset.BlindFrom"/> and the result
+/// totals it (<see cref="ObjectUsageWindowResult.BlindTime"/>).</para>
+/// <para><b>The baseline</b> is the first snapshot fed: nothing of it is counted
+/// (<see cref="ObjectUsageWindowResult.CoveredFrom"/>), though its stamps count. To start at a time, feed the newest
+/// snapshot at or before it first.</para>
+/// <para>Feed in <c>CollectionTime</c> order. Duplicate rows for an index in a snapshot keep the larger of each
+/// field.</para>
 /// </summary>
 public sealed class ObjectUsageWindow
 {
