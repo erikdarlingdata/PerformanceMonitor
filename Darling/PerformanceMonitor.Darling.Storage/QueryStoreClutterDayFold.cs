@@ -31,6 +31,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// after it.</para>
 /// <para><b>Retention.</b> The tick removes a stamped day before the day rollups' first whole retained day, the edge
 /// <see cref="QueryStoreClosedDayRollup.GcAsync"/> uses.</para>
+/// </summary>
 public static class QueryStoreClutterDayFold
 {
     /// <summary>The migration that creates the stamp table.</summary>
