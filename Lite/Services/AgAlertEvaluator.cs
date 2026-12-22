@@ -29,7 +29,7 @@ namespace PerformanceMonitorLite.Services;
 /// <param name="RefireStampKey">Opaque token (#2426), non-null only on an alert whose delivery opens a re-fire window.
 /// The caller hands the alert back through <see cref="AgAlertEvaluator.NoteSent"/> after sending, which stamps the window
 /// (through <see cref="AgAlertEvaluator.NoteDelivered"/>) unless every channel failed. Lite evaluates while a server is
-/// acknowledged or silenced and does not send, and a suppressed alert must not consume a window it was never announced in.</param>
+/// silenced and does not send, and a suppressed alert must not consume a window it was never announced in.</param>
 /// <param name="RetryKey">Opaque token (#4795), non-null on an alert that is tried again when no channel delivered it.
 /// The caller hands the send's answer back through <see cref="AgAlertEvaluator.NoteSent"/>, which records it under this key,
 /// restores the alert's "already reported" marker on a failure, and holds the alert back until the retry is due.
@@ -53,6 +53,10 @@ public readonly record struct AgAlert(
     /// The send takes time, and the server can be removed while it runs: an answer that arrives with a generation
     /// the server has since moved past belongs to a server that is gone, and is dropped rather than recorded.</summary>
     public int Generation { get; init; }
+
+    /// <summary>#12638: true when the decision that raised this distributed AG alert is what marked its condition active.
+    /// <see cref="DagAlertEvaluator.NoteSuppressed"/> takes that mark back.</summary>
+    public bool MarkedActive { get; init; }
 }
 
 /// <summary>
@@ -84,6 +88,10 @@ public sealed class AgAlertEvaluator
     /// prior value, or no entry when there was none. Registered when the alert is decided, run or dropped by
     /// <see cref="NoteSent"/>.</summary>
     private readonly Dictionary<string, Action> _putBack = new(StringComparer.Ordinal);
+
+    /// <summary>#12638: how to put a standing condition's marker back when <see cref="NoteSuppressed"/> gets the alert, by
+    /// <see cref="AgAlert.RetryKey"/>. A failover has none: it is a past event and is not announced late.</summary>
+    private readonly Dictionary<string, Action> _unannounce = new(StringComparer.Ordinal);
 
     /// <summary>How many times each server has been forgotten (#4795), 0 when never. An alert carries the value it was decided under
     /// (<see cref="AgAlert.Generation"/>), which tells an answer arriving after <see cref="Forget"/> from one for a later alert.
@@ -122,8 +130,9 @@ public sealed class AgAlertEvaluator
     /// #7068: seeds the "already announced" stamp of each database that is behind from the history's open "AG Sync Fell Behind" row
     /// for that availability group, database and replica, so a restart during a standing lag does not announce it again.
     /// Call it before <see cref="EvaluateDatabases"/> on each sweep. The history is read once per server per process start and each
-    /// grain is decided once. A grain seen caught up first is not seeded, nor one closed by a later "AG Sync Recovered" row. A failed
-    /// read seeds nothing and is not retried. The stamp becomes the fire's time, so a repeat follows the refire interval.
+    /// grain is decided once. A grain closed by a later "AG Sync Recovered" row is left alone, and one first seen caught up with an
+    /// open row is recovered. A failed read seeds nothing and is not retried. The stamp becomes the fire's time, so a repeat follows
+    /// the refire interval.
     /// </summary>
     public async Task SeedStandingAsync(
         int serverId,
@@ -138,7 +147,7 @@ public sealed class AgAlertEvaluator
             return;
         }
 
-        var behind = new List<(string Key, AgDatabaseReading Database)>();
+        var undecided = new List<(string Key, AgDatabaseReading Database, AgSyncJudgement Judgement)>();
         foreach (var database in databases)
         {
             var key = DatabaseKey(serverId, database.AgName, database.DatabaseName, database.ReplicaServerName);
@@ -148,17 +157,13 @@ public sealed class AgAlertEvaluator
             }
 
             var judgement = AgAlertPolicy.JudgeSync(database, lagThresholdSeconds, redoThresholdKb, out _);
-            if (judgement == AgSyncJudgement.Behind)
+            if (judgement is AgSyncJudgement.Behind or AgSyncJudgement.CaughtUp)
             {
-                behind.Add((key, database));
-            }
-            else if (judgement == AgSyncJudgement.CaughtUp)
-            {
-                _seeded.Add(key);
+                undecided.Add((key, database, judgement));
             }
         }
 
-        if (behind.Count == 0)
+        if (undecided.Count == 0)
         {
             return;
         }
@@ -190,7 +195,7 @@ public sealed class AgAlertEvaluator
             _standing[serverId] = standing;
         }
 
-        foreach (var (key, database) in behind)
+        foreach (var (key, database, judgement) in undecided)
         {
             if (!_seeded.Add(key))
             {
@@ -200,10 +205,18 @@ public sealed class AgAlertEvaluator
             var open = standing.OpenFor(
                 fire => AgAlertContexts.OwnsSyncFire(fire.ContextJson, database.AgName, database.DatabaseName, database.ReplicaServerName),
                 clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName));
-            if (open is not null)
+            if (open is null)
+            {
+                continue;
+            }
+
+            if (judgement == AgSyncJudgement.Behind)
             {
                 _lastSyncBehindAlert.TryAdd(key, open.FireAtUtc);
             }
+
+            /* #12638: the history holds an open row, so a recovery is owed whenever the database catches up. */
+            _activeSyncBehind.Add(key);
         }
     }
 
@@ -377,6 +390,18 @@ public sealed class AgAlertEvaluator
 
                 if (decision is AgConnectionDecision.Disconnected or AgConnectionDecision.StillDisconnected)
                 {
+                    _unannounce[disconnectRetryKey] = () =>
+                    {
+                        if (previousState is null)
+                        {
+                            _replicaConnectedState.Remove(key);
+                        }
+                        else
+                        {
+                            _replicaConnectedState[key] = previousState;
+                        }
+                    };
+
                     /* #2426: a re-fire is the SAME metric name and the same guidance — webhook automation
                        keyed on it is what the re-fire exists to re-trigger — and differs only in saying so,
                        because an operator reading the alert history has no other way to tell a fresh outage
@@ -497,7 +522,7 @@ public sealed class AgAlertEvaluator
 
                 if (decision == AgSuspensionDecision.Suspended && !suspensionHeld)
                 {
-                    _putBack[suspendedRetryKey] = () =>
+                    Action restore = () =>
                     {
                         if (seen)
                         {
@@ -508,6 +533,8 @@ public sealed class AgAlertEvaluator
                             _databaseSuspended.Remove(key);
                         }
                     };
+                    _putBack[suspendedRetryKey] = restore;
+                    _unannounce[suspendedRetryKey] = restore;
 
                     var suspendReason = string.IsNullOrWhiteSpace(database.SuspendReasonDesc)
                         ? "no reason reported"
@@ -521,7 +548,7 @@ public sealed class AgAlertEvaluator
                         $"({suspendReason}). While movement is suspended the secondary receives nothing AND the " +
                         "primary cannot truncate its transaction log, so the primary's log grows until its disk " +
                         "fills. This is a primary-side outage risk, not just a secondary-side one. Fix the " +
-                        $"underlying cause, then resume it with ALTER DATABASE [{database.DatabaseName}] SET HADR RESUME.",
+                        $"underlying cause, then resume it with ALTER DATABASE [{database.DatabaseName.Replace("]", "]]")}] SET HADR RESUME.",
                         IsResolution: false,
                         Context: AgAlertContexts.ForDatabase(
                             database.DatabaseName, database.AgName, database.ReplicaServerName,
@@ -547,7 +574,7 @@ public sealed class AgAlertEvaluator
             }
             else if (judgement == AgSyncJudgement.Behind)
             {
-                _activeSyncBehind.Add(key);
+                var markedActive = _activeSyncBehind.Add(key);
                 var syncRetryKey = RetryKeyFor(key, AgAlertPolicy.SyncFellBehindMetric);
                 /* #5493: the shape "Server Unreachable" has (ConnectionAlertPolicy). A database with no stamp is the
                    entry: one alert. While it stays behind it repeats only when the refire interval is on and has
@@ -565,6 +592,14 @@ public sealed class AgAlertEvaluator
                 if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
                 {
                     _lastSyncBehindAlert[key] = now;
+                    _unannounce[syncRetryKey] = () =>
+                    {
+                        _lastSyncBehindAlert.Remove(key);
+                        if (markedActive)
+                        {
+                            _activeSyncBehind.Remove(key);
+                        }
+                    };
 
                     /* The stamp stays at this send even when no channel took it: the retry is brought back by its due
                        time, not by a stamp that looks old. */
@@ -616,7 +651,7 @@ public sealed class AgAlertEvaluator
     /// Opens the re-fire window for an alert the caller actually SENT (#2426). Alerts with no <see cref="AgAlert.RefireStampKey"/> are ignored.
     ///
     /// <para>The caller's call, not the evaluator's at decision time, as with Lite's connection re-fire (<c>_lastConnectionDownAlertUtc</c>).
-    /// Lite evaluates every sweep but skips delivery while a server is acknowledged or silenced, and stamping at decision time would let
+    /// Lite evaluates every sweep but skips delivery while a server is silenced, and stamping at decision time would let
     /// those sweeps eat the window.</para>
     /// </summary>
     public void NoteDelivered(AgAlert alert)
@@ -664,6 +699,23 @@ public sealed class AgAlertEvaluator
         NoteDelivered(alert);
     }
 
+    /// <summary>What the sweep calls, in place of <see cref="NoteSent"/>, for an alert it did not send because the server is
+    /// silenced (#12638). A disconnected, suspended or lagging condition is then decided again on the next sweep, and one
+    /// that ends first raises no recovery unless it was already announced.</summary>
+    public void NoteSuppressed(AgAlert alert)
+    {
+        if (IsStale(alert) || alert.RetryKey is not string retryKey)
+        {
+            return;
+        }
+
+        _putBack.Remove(retryKey);
+        if (_unannounce.Remove(retryKey, out var unannounce))
+        {
+            unannounce();
+        }
+    }
+
     private static string RetryKeyFor(string grainKey, string metric) => grainKey + KeySeparator + metric;
 
     /// <summary>Drops all AG state for a server removed from the monitored list, so a re-add starts at a fresh baseline
@@ -685,6 +737,7 @@ public sealed class AgAlertEvaluator
         _activeSyncBehind.RemoveWhere(k => k.StartsWith(prefix, StringComparison.Ordinal));
         _retries.ClearPrefix(prefix);
         ForgetByPrefix(_putBack, prefix);
+        ForgetByPrefix(_unannounce, prefix);
     }
 
     /// <summary>How many times the server has been forgotten (#4795). A sweep captures it before its first await and

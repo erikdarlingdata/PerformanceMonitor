@@ -31,7 +31,7 @@ namespace Lite.Tests;
 /// a minute ago) then showed "No Data", empty grids and "N idle database(s)" from that empty window until the server was reselected.
 /// Showing the tab now re-runs the same whole per-server load a reselect runs, unless the last one began under 30 seconds ago; the
 /// FIRST show after start-up always reloads, and a visible tab reloads when a collection for its server finishes (at most once a minute).
-/// WPF cannot run here, so the tab itself is a source pin anchored on its method declarations, and the rule is a pure function.
+/// The rule is a pure function.
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class FinOpsShowReloadPolicyTests
@@ -363,10 +363,26 @@ VALUES ($1, $2, $3, 'GrowthSrv', $4, 7, 1, 'ROWS', $5, $6, $7, NULL)";
 /// <summary>
 /// The Utilization card for a window with no CPU sample (a stale server, or one whose CPU collector is off). The read returns 0 for
 /// the three CPU figures then, and the card used to print 0.00%, 0.00% and 0% and to draw the database sizes chart as if current.
-/// The figures show a dash and the chart is hidden. Darling's Viewer has the same tab and the same tests.
+/// The figures show a dash and the chart is hidden. Darling's Viewer has the same tab. The tab test builds a tab that is never
+/// shown and loads its Utilization page from a seeded store.
 /// </summary>
-public sealed class FinOpsUtilizationNoCpuTests
+[Collection("application-theme")]
+[InMemoryCredentials]
+public sealed class FinOpsUtilizationNoCpuTests : IClassFixture<SharedDuckDbFixture>
 {
+    private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+    private const int SampledServerId = 4978;
+    private const int UnsampledServerId = 4979;
+
+    private readonly DuckDbInitializer _duckDb;
+    private long _nextId = 1;
+
+    public FinOpsUtilizationNoCpuTests(SharedDuckDbFixture fixture)
+    {
+        fixture.ResetData();
+        _duckDb = fixture.DuckDb;
+    }
+
     private static UtilizationEfficiencyRow Row(string provisioningStatus) => new()
     {
         ProvisioningStatus = provisioningStatus,
@@ -411,16 +427,83 @@ public sealed class FinOpsUtilizationNoCpuTests
         Assert.Equal(shown, Row(status).ShowsDatabaseSizeChart);
 
     [Fact]
-    public void TheTab_PaintsTheTextFromTheRow_EmptiesTheBars_AndHidesTheChart()
+    public void TheTab_ShowsDashesEmptyBarsAndNoSizesChart_ForAServerWithNoCpuSample() => StaTestThread.Run(async () =>
     {
-        var tab = ParitySource.ReadFile("Lite/Controls/FinOpsTab.xaml.cs");
+        /* Each server has a memory sample, without which the read returns no row. Only the first has CPU samples. */
+        Seed(SampledServerId, 20, 60);
+        Seed(UnsampledServerId);
 
-        Assert.Contains("AvgCpuText.Text = data.AvgCpuText;", tab, StringComparison.Ordinal);
-        Assert.Contains("P95CpuText.Text = data.P95CpuText;", tab, StringComparison.Ordinal);
-        Assert.Contains("MaxCpuText.Text = data.MaxCpuText;", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("$\"{data.AvgCpuPct:N2}%\"", tab, StringComparison.Ordinal);
-        Assert.Contains("data.HasCpuSample ? (double)data.AvgCpuPct : 0", tab, StringComparison.Ordinal);
-        Assert.Contains("DbSizeChartGroup.Visibility = data is { ShowsDatabaseSizeChart: true }", tab, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"DbSizeChartGroup\"", ParitySource.ReadFile("Lite/Controls/FinOpsTab.xaml"), StringComparison.Ordinal);
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        ResourceDictionary? added = null;
+        if (!app.Resources.Contains("NumericCell"))
+        {
+            added = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") };
+            app.Resources.MergedDictionaries.Add(added);
+        }
+
+        try
+        {
+            var tab = new FinOpsTab();
+            typeof(FinOpsTab).GetField("_dataService", Private)!.SetValue(tab, new LocalDataService(_duckDb));
+            var load = typeof(FinOpsTab).GetMethod("LoadUtilizationAsync", Private)!;
+            Task Paint(int serverId) => (Task)load.Invoke(tab, new object[] { serverId, System.Threading.CancellationToken.None })!;
+            string[] CpuTexts() => new[] { "AvgCpuText", "P95CpuText", "MaxCpuText" }.Select(n => ((TextBlock)tab.FindName(n)).Text).ToArray();
+            double[] CpuBars() => new[] { "AvgCpuFilled", "P95CpuFilled", "MaxCpuFilled" }.Select(n => ((ColumnDefinition)tab.FindName(n)).Width.Value).ToArray();
+            string Samples() => ((System.Windows.Documents.Run)tab.FindName("CpuSamplesText")).Text;
+            Visibility Chart() => ((FrameworkElement)tab.FindName("DbSizeChartGroup")).Visibility;
+
+            /* The sampled server is painted first, so what follows has figures, bars and a chart to clear. */
+            await Paint(SampledServerId);
+
+            Assert.Equal("2", Samples());
+            Assert.Equal(new[] { $"{40m:N1}%", $"{58m:N1}%", $"{60m:N1}%" }, CpuTexts());
+            Assert.Equal(new[] { 40d, 58d, 60d }, CpuBars());
+            Assert.Equal(Visibility.Visible, Chart());
+
+            await Paint(UnsampledServerId);
+
+            Assert.Equal("0", Samples());
+            Assert.Equal(new[] { "-", "-", "-" }, CpuTexts());
+            Assert.Equal(new[] { 0.1, 0.1, 0.1 }, CpuBars());   // 0.1 is the width of an empty bar
+            Assert.Equal(Visibility.Collapsed, Chart());
+        }
+        finally
+        {
+            if (added is not null)
+            {
+                app.Resources.MergedDictionaries.Remove(added);
+            }
+        }
+    });
+
+    private void Seed(int serverId, params int[] cpuPercents)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        connection.Open();
+        var at = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-10), DateTimeKind.Unspecified);
+
+        void Insert(string sql, params object[] values)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            foreach (var value in values)
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = value });
+            }
+
+            command.ExecuteNonQuery();
+        }
+
+        Insert(@"INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_physical_memory_mb,
+    available_physical_memory_mb, target_server_memory_mb, total_server_memory_mb, buffer_pool_mb)
+VALUES ($1, $2, $3, 'NoCpuSrv', 16000, 8000, 12000, 12000, 8000)", _nextId++, at, serverId);
+
+        for (var i = 0; i < cpuPercents.Length; i++)
+        {
+            Insert(@"INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time,
+    sqlserver_cpu_utilization, other_process_cpu_utilization)
+VALUES ($1, $2, $3, 'NoCpuSrv', $2, $4, 0)", _nextId++, at.AddMinutes(i), serverId, cpuPercents[i]);
+        }
     }
 }

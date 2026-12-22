@@ -24,11 +24,9 @@ namespace Darling.Tests;
 /// <see cref="ServiceCommandDeadlines.SerialLoopSeconds"/>, whose whole floor rests on the fact that a
 /// deadline on this thread does not delay a reload, it DISCARDS one.
 ///
-/// <para><b>Shape one: the config_version watermark.</b> <c>DarlingWorker</c>'s reload beacon assigned
-/// <c>_lastConfigVersion</c> on DETECTING a new version, then reloaded. A reload whose store read failed
-/// had therefore already recorded the version as applied — the operator's change stayed live in the
-/// store, absent from the process, and unreported until some later write bumped the version again,
-/// because the beacon's next tick compared equal and never retried.</para>
+/// <para><b>Shape one: the config_version watermark.</b> <c>DarlingWorker.ConfigVersionWatermark</c> moves only
+/// after a reload applied, and takes the version that reload applied. A reload whose store read fails leaves
+/// it behind, so the next tick retries.</para>
 ///
 /// <para><b>Shape two: the role statement_timeout.</b>
 /// <c>DarlingManagedRoles.ReadComposeStatementTimeoutAsync</c> caught every exception with a bare,

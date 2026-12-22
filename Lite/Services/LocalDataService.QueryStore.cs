@@ -131,6 +131,7 @@ deduped AS
     SELECT
         collection_time,
         interval_start_time_utc,
+        database_name,
         query_id,
         execution_count,
         avg_cpu_time_us,
@@ -156,7 +157,8 @@ SELECT
     -- collection_time placement, so a window spanning the upgrade renders correctly on both sides and the
     -- lag simply disappears as the pre-upgrade rows age out.
     " + bucket + @" AS bucket,
-    COUNT(DISTINCT query_id) AS query_count,
+    -- query_id starts at 1 in each database, so a query is (database_name, query_id) (#12644).
+    COUNT(DISTINCT (database_name, query_id)) FILTER (WHERE query_id IS NOT NULL) AS query_count,
     COALESCE(SUM(CAST(avg_cpu_time_us AS DOUBLE PRECISION) * execution_count), 0) / 1000.0 AS total_cpu_ms,
     COALESCE(SUM(CAST(avg_duration_us AS DOUBLE PRECISION) * execution_count), 0) / 1000.0 AS total_duration_ms,
     COALESCE(SUM(CAST(avg_logical_io_reads AS DOUBLE PRECISION) * execution_count), 0) AS total_reads,

@@ -31,7 +31,10 @@ namespace PerformanceMonitorLite.Services;
 /// </summary>
 public sealed class DagAlertEvaluator
 {
-    private readonly Dictionary<string, (int ServerId, AgVantage Vantage)> _authority = new(StringComparer.Ordinal);
+    /// <summary>A snapshot older than this is no signal, and a claim on a DAG that old passes to any server still reporting it.</summary>
+    public static readonly TimeSpan SnapshotFreshness = TimeSpan.FromMinutes(30);
+
+    private readonly Dictionary<string, (int ServerId, AgVantage Vantage, DateTime SeenUtc)> _authority = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTime> _lastDisconnect = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTime> _lastNotHealthy = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTime> _lastLag = new(StringComparer.Ordinal);
@@ -53,7 +56,8 @@ public sealed class DagAlertEvaluator
         int serverId,
         IReadOnlyList<DagLinkReading> links,
         TimeSpan? disconnectRefire,
-        TimeSpan? stateRefire)
+        TimeSpan? stateRefire,
+        DateTime? snapshotUtc = null)
     {
         var alerts = new List<AgAlert>();
         if (links is null)
@@ -64,7 +68,7 @@ public sealed class DagAlertEvaluator
         var now = _utcNow();
         foreach (var link in links)
         {
-            if (!IsAuthoritative(serverId, link.DagName, links))
+            if (!IsAuthoritative(serverId, link.DagName, links, snapshotUtc ?? now))
             {
                 continue;
             }
@@ -75,7 +79,7 @@ public sealed class DagAlertEvaluator
             {
                 if (DagAlertPolicy.IsDisconnected(link.ConnectedStateDesc))
                 {
-                    _activeDisconnected.Add(key);
+                    var markedActive = _activeDisconnected.Add(key);
                     var retryKey = RetryKey(DagAlertPolicy.LinkDisconnectedMetric, key);
                     var decision = Decide(_lastDisconnect, key, retryKey, disconnectRefire, now);
                     if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
@@ -90,7 +94,8 @@ public sealed class DagAlertEvaluator
                             IsResolution: false,
                             Context: Context(link.DagName, link.MemberAgName),
                             RefireStampKey: key,
-                            RetryKey: retryKey));
+                            RetryKey: retryKey)
+                        { MarkedActive = markedActive });
                     }
                 }
                 else
@@ -110,7 +115,7 @@ public sealed class DagAlertEvaluator
             var health = DagAlertPolicy.JudgeHealth(link.SynchronizationHealthDesc);
             if (health == DagHealthJudgement.Unhealthy)
             {
-                _activeNotHealthy.Add(key);
+                var markedActive = _activeNotHealthy.Add(key);
                 var retryKey = RetryKey(DagAlertPolicy.LinkNotHealthyMetric, key);
                 var decision = Decide(_lastNotHealthy, key, retryKey, stateRefire, now);
                 if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
@@ -123,7 +128,8 @@ public sealed class DagAlertEvaluator
                         IsResolution: false,
                         Context: Context(link.DagName, link.MemberAgName),
                         RefireStampKey: key,
-                        RetryKey: retryKey));
+                        RetryKey: retryKey)
+                    { MarkedActive = markedActive });
                 }
             }
             else if (health == DagHealthJudgement.Healthy)
@@ -149,7 +155,8 @@ public sealed class DagAlertEvaluator
         int serverId,
         IReadOnlyList<DagLagReading> databases,
         int lagThresholdSeconds,
-        TimeSpan? stateRefire)
+        TimeSpan? stateRefire,
+        DateTime? snapshotUtc = null)
     {
         var alerts = new List<AgAlert>();
         if (databases is null)
@@ -161,10 +168,7 @@ public sealed class DagAlertEvaluator
         foreach (var group in databases.GroupBy(d => DagAlertPolicy.LinkKey(d.DagName, d.MemberAgName), StringComparer.Ordinal))
         {
             var first = group.First();
-            var claimed = _authority.TryGetValue(first.DagName, out var current)
-                ? current
-                : _authority[first.DagName] = (serverId, AgVantage.Remote);
-            if (claimed.ServerId != serverId)
+            if (!ClaimsAtDatabaseGrain(serverId, first.DagName, snapshotUtc ?? now))
             {
                 continue;
             }
@@ -173,7 +177,7 @@ public sealed class DagAlertEvaluator
             var judgement = DagAlertPolicy.JudgeLag(group, lagThresholdSeconds, out var worst);
             if (judgement == AgSyncJudgement.Behind)
             {
-                _activeLag.Add(key);
+                var markedActive = _activeLag.Add(key);
                 var retryKey = RetryKey(DagAlertPolicy.LagMetric, key);
                 var decision = Decide(_lastLag, key, retryKey, stateRefire, now);
                 if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
@@ -187,7 +191,8 @@ public sealed class DagAlertEvaluator
                         IsResolution: false,
                         Context: Context(first.DagName, first.MemberAgName, ("Database", worst.DatabaseName)),
                         RefireStampKey: key,
-                        RetryKey: retryKey));
+                        RetryKey: retryKey)
+                    { MarkedActive = markedActive });
                 }
             }
             else if (judgement == AgSyncJudgement.CaughtUp)
@@ -208,7 +213,7 @@ public sealed class DagAlertEvaluator
     }
 
     /// <summary>Records a send's answer, the way <see cref="AgAlertEvaluator.NoteSent"/> does (#2426, #4795). The re-fire window of a
-    /// link alert opens HERE, on delivery, never when the alert is decided: an acknowledged or silenced server still evaluates every
+    /// link alert opens HERE, on delivery, never when the alert is decided: a silenced server still evaluates every
     /// sweep and sends nothing, and a window (or an "already announced" mark) taken by an alert nobody received would leave it
     /// unannounced when the server comes back, with re-fire off for good. When every channel failed the window stays closed and the
     /// alert is held back until its retry is due. Resolution notices carry no stamp key and are not retried.</summary>
@@ -224,6 +229,24 @@ public sealed class DagAlertEvaluator
             stamps[key] = _utcNow();
         }
     }
+
+    /// <summary>What the sweep calls, in place of <see cref="NoteSent"/>, for an alert it did not send because the server is
+    /// silenced (#12638). A condition that ends before it is announced raises no recovery.</summary>
+    public void NoteSuppressed(AgAlert alert)
+    {
+        if (alert.MarkedActive && alert.RefireStampKey is string key)
+        {
+            ActiveFor(alert.MetricName)?.Remove(key);
+        }
+    }
+
+    private HashSet<string>? ActiveFor(string metric) => metric switch
+    {
+        DagAlertPolicy.LinkDisconnectedMetric => _activeDisconnected,
+        DagAlertPolicy.LinkNotHealthyMetric => _activeNotHealthy,
+        DagAlertPolicy.LagMetric => _activeLag,
+        _ => null,
+    };
 
     private Dictionary<string, DateTime>? StampsFor(string metric) => metric switch
     {
@@ -272,17 +295,44 @@ public sealed class DagAlertEvaluator
             nowUtc: now);
     }
 
-    private bool IsAuthoritative(int serverId, string dagName, IReadOnlyList<DagLinkReading> snapshot)
+    private bool IsAuthoritative(int serverId, string dagName, IReadOnlyList<DagLinkReading> snapshot, DateTime seenUtc)
     {
         var vantage = DagAlertPolicy.ClassifyVantage(snapshot, dagName);
-        if (!_authority.TryGetValue(dagName, out var current) || current.ServerId == serverId || vantage > current.Vantage)
+        if (!_authority.TryGetValue(dagName, out var current) || current.ServerId == serverId || vantage > current.Vantage
+            || IsAbandoned(current.SeenUtc))
         {
-            _authority[dagName] = (serverId, vantage);
+            /* The judging server keeps its newest snapshot time, as Darling's Claim does. */
+            var seen = current.ServerId == serverId && current.SeenUtc > seenUtc ? current.SeenUtc : seenUtc;
+            _authority[dagName] = (serverId, vantage, seen);
             return true;
         }
 
         return false;
     }
+
+    /// <summary>The database grain keeps the link grain's choice, and claims at the weakest vantage when nobody holds the DAG.</summary>
+    private bool ClaimsAtDatabaseGrain(int serverId, string dagName, DateTime seenUtc)
+    {
+        if (!_authority.TryGetValue(dagName, out var current) || (current.ServerId != serverId && IsAbandoned(current.SeenUtc)))
+        {
+            _authority[dagName] = (serverId, AgVantage.Remote, seenUtc);
+            return true;
+        }
+
+        if (current.ServerId != serverId)
+        {
+            return false;
+        }
+
+        if (seenUtc > current.SeenUtc)
+        {
+            _authority[dagName] = (serverId, current.Vantage, seenUtc);
+        }
+
+        return true;
+    }
+
+    private bool IsAbandoned(DateTime seenUtc) => _utcNow() - seenUtc >= SnapshotFreshness;
 
     private static int Minutes(TimeSpan? interval) =>
         interval is TimeSpan every && every > TimeSpan.Zero ? (int)every.TotalMinutes : 0;
