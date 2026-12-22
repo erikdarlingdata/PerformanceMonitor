@@ -105,11 +105,11 @@ LIMIT $7";
     /// <summary>
     /// Judges one pass's read (<paramref name="rows"/>, failures after the marks up to <paramref name="now"/>). Off, sends nothing and
     /// forgets the marks, as <see cref="CheckReportFailuresAsync"/> does. Failures that are not news
-    /// (<see cref="ReportFailureAlert.IsNews"/>)
-    /// only move the marks. Muted reports are listed only when every report is muted, and the fire is then recorded muted. Any open
-    /// report makes the fire open, else it is held for the digest. In the cooldown (gated on the delivery stamp, open or held, or the
-    /// muted stamp) nothing is sent and marks stay. Marks move past every failure once delivered, muted or held. A send reaching no
-    /// channel leaves them, to go out again after the failed-send delay.
+    /// (<see cref="ReportFailureAlert.IsNews"/>) only move the marks. Muted reports are listed only when every report
+    /// is muted, and the fire is then recorded muted. Any open report makes the fire open, else it is held for the
+    /// digest. In the cooldown (gated on the delivery stamp, open or held, or the muted stamp) nothing is sent and
+    /// marks stay. Marks move past every failure once delivered, muted or held. A send reaching no channel leaves them,
+    /// to go out again after the failed-send delay.
     /// </summary>
     internal async Task ApplyReportFailuresAsync(
         int serverId, string serverName, IReadOnlyList<ReportFailureAlert.Failure> rows, DateTime now, int lookback,

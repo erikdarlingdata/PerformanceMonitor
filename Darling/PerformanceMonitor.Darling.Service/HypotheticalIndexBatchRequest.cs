@@ -21,9 +21,9 @@ namespace PerformanceMonitor.Darling.Service;
 /// <see cref="MaxCandidates"/> candidates, each a <c>CREATE INDEX</c> text (<c>get_pg_index_candidates</c>' <c>create_statement</c>)
 /// plus the queryids it serves.
 /// <para>Candidate text is never sent as it arrived: it is parsed as exactly <c>CREATE INDEX [CONCURRENTLY] ON schema.table (column,
-/// ...)</c>
-/// with plain or double-quoted identifiers, and the hypopg statement is composed by <see cref="PgIdentifier.Quote"/>.
-/// Anything else is refused for that candidate, the same narrow door the single check keeps for caller text.</para>
+/// ...)</c> with plain or double-quoted identifiers, and the hypopg statement is composed by
+/// <see cref="PgIdentifier.Quote"/>. Anything else is refused for that candidate, the same narrow door the single check
+/// keeps for caller text.</para>
 /// </summary>
 public sealed record HypotheticalIndexBatchRequest(
     [property: JsonPropertyName("databaseName")] string? DatabaseName,
