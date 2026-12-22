@@ -251,15 +251,14 @@ FROM generate_series(1, 20) AS g",
 
             await SeedConfigAsync(connection, ct, MinutesAgo(5), "autovacuum_vacuum_max_threshold", "60050");
             var items = await ItemsAsync();
-            Assert.Contains(OwnCap, items["\"public\".\"below\""].GetProperty("summary").GetString(), StringComparison.Ordinal);
-            Assert.DoesNotContain(OwnCap, items["\"public\".\"capped\""].GetProperty("summary").GetString(), StringComparison.Ordinal);
-
             var capped = items["\"public\".\"capped\""];
             Assert.Equal("per_table_trigger_raise", capped.GetProperty("kind").GetString());
             Assert.Equal("ALTER TABLE \"public\".\"capped\" SET (autovacuum_vacuum_max_threshold = 120100);", capped.GetProperty("sql").GetString());
             Assert.Equal(
                 "ALTER TABLE \"public\".\"below\" SET (autovacuum_vacuum_scale_factor = 0.1091, autovacuum_vacuum_threshold = 1000);",
                 items["\"public\".\"below\""].GetProperty("sql").GetString());
+            Assert.Contains(OwnCap, items["\"public\".\"below\""].GetProperty("summary").GetString(), StringComparison.Ordinal);
+            Assert.DoesNotContain(OwnCap, items["\"public\".\"capped\""].GetProperty("summary").GetString(), StringComparison.Ordinal);
 
             bodySucceeded = true;
         }
