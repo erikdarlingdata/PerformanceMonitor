@@ -11,21 +11,11 @@ using System.Diagnostics.CodeAnalysis;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Where a wait-type name the server reports is cleaned before a collector stores it, keys a delta on it, or matches
-/// it against an ignore list.
-///
-/// <para>Four SQL Server 2022 and 2025 wait names (<c>EXTERNAL_GOVERNANCE_ATTR_SYNC_BACKGROUND</c>,
-/// <c>EDC_DOPP_LOCK</c>, <c>EDC_DOPP_BACKGROUND</c>, <c>SQP_STATS_REPORTING</c>) end in a trailing space in
-/// <c>sys.dm_os_wait_stats</c>. T-SQL ignores it but C#, DuckDB and PostgreSQL compare exactly, so an ignore entry
-/// never matched the stored name. Trimming happens at the read in C#, not with <c>RTRIM</c> in the T-SQL, because the
-/// query text is a pinned parity contract. Only trailing whitespace is removed.</para>
-///
-/// <para>This assembly and <c>PerformanceMonitor.Common</c> share no compiled reference (<c>PerfmonCounterTypeTests</c>
-/// pins it), so the system_health parser in Common repeats the rule with <c>TrimEnd()</c>
-/// (<c>WaitNameTrimDarlingTests</c>).</para>
-///
-/// <para>On Azure SQL Database <c>SQP_STATS_REPORTING</c> accrues wait time, so its delta key changes and the first
-/// sample under it is a baseline. Rows stored with the spaced name age out with retention.</para>
+/// Cleans a server's wait-type name before a collector stores it, keys a delta on it or matches an ignore list: four SQL Server
+/// 2022/2025 names end in a space that T-SQL ignores but C#, DuckDB and PostgreSQL do not.
+/// <para>Trimmed in C#, not T-SQL, because the query text is a pinned parity contract. Trailing whitespace only.</para>
+/// <para>The system_health parser in <c>PerformanceMonitor.Common</c> repeats it with <c>TrimEnd()</c>: the assemblies share no
+/// reference (<c>PerfmonCounterTypeTests</c>, <c>WaitNameTrimDarlingTests</c>).</para>
 /// </summary>
 public static class WaitTypeName
 {

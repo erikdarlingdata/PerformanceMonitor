@@ -209,21 +209,19 @@ RETURNING key_id;", c);
     }
 
     /// <summary>
-    /// The legacy pin step, in one transaction. The catalog must first show every owner-only trigger on every key table, the
-    /// candidate table's included, else nothing runs and the outcome is <c>unprotected</c>. Then the marker row is locked. On
-    /// Windows (<paramref name="windows"/>) the step runs only while the marker is <c>pending</c> or <c>skipped</c>. Elsewhere
-    /// it sets <c>skipped</c> from <c>pending</c> and pins nothing.
+    /// The legacy pin step, in one transaction. Unless every key table (candidate table included) shows all owner-only
+    /// triggers, nothing runs and the outcome is <c>unprotected</c>. Then the marker row is locked. On Windows
+    /// (<paramref name="windows"/>) it runs only while <c>pending</c> or <c>skipped</c>. Elsewhere it moves <c>pending</c> to
+    /// <c>skipped</c> and pins nothing.
     ///
-    /// <para>It pins from the record the V167 rung took of old-format values (<see cref="LegacyPinCandidateTables"/>). A live
-    /// value matches only when its stored text and its connection both hash to the record (fixed-time compare), and only a
-    /// match is offered to <paramref name="canOpen"/>. Outcomes by <see cref="LegacyPinSnapshot.MarkerState"/>: <c>done</c>
-    /// (record cleared, and <c>config_version</c> raised in the same transaction when anything was pinned so every host
-    /// reloads), <c>not-here</c> (rolled back, the record stays for a machine that can), <c>unprotected</c>, and no change for
-    /// a closed or missing marker. A failure inside the transaction changes no pin.</para>
+    /// <para>Pins come from the V167 record (<see cref="LegacyPinCandidateTables"/>): only a live value whose text and
+    /// connection both hash to it (fixed-time compare) is offered to <paramref name="canOpen"/>. <c>done</c> clears the record
+    /// and raises <c>config_version</c> in the same transaction if anything pinned. <c>not-here</c> rolls back, keeping the
+    /// record for a machine that can. A closed or missing marker changes nothing, as does a failed transaction.</para>
     /// </summary>
-    /// <param name="canOpen">True when this machine opens the stored text. May throw
-    /// <see cref="CryptographicException"/> / <see cref="FormatException"/> / <see cref="PlatformNotSupportedException"/>
-    /// for a value it cannot open (counted as not opened, logged without the value). Any other exception escapes.</param>
+    /// <param name="canOpen">True when this machine opens the text. A <see cref="CryptographicException"/>,
+    /// <see cref="FormatException"/> or <see cref="PlatformNotSupportedException"/> counts as not opened (logged without the
+    /// value). Other exceptions escape.</param>
     /// <param name="timeoutSeconds">The command timeout of every statement the step runs.</param>
     internal static async Task<LegacyPinSnapshot> SnapshotLegacyPinsAsync(
         NpgsqlDataSource postgres, bool windows, Func<string, bool> canOpen, int timeoutSeconds, ILogger logger, CancellationToken ct)

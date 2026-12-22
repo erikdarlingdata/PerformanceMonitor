@@ -13,19 +13,11 @@ using System.Globalization;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-database stamp of the last cycle that read the open Query Store interval (#2312), the third sibling of
-/// <see cref="QueryStorePlanXmlState"/> and <see cref="QueryStoreTextState"/> with the same key shape and its own
-/// state owner.
-///
-/// <para>Runtime stats are cumulative per-interval snapshots and only the latest is kept (<c>rn = 1</c>), so
-/// re-reading the open interval every cycle is the costly part (#2312). Closed intervals are immutable and the time
-/// watermark already skips them. Most cycles ship only closed intervals (<c>i.end_time &lt;= SYSUTCDATETIME()</c>),
-/// and the open one is included when this stamp is at least <see cref="RefreshEvery"/> old. A newly closed interval
-/// that changed holds executions newer than the watermark, and one that did not change is our last snapshot.</para>
-///
-/// <para>Time-based, so it survives cadence changes. Include is the conservative default: an absent, malformed or
-/// future-stamped row reads as "include now". Both hosts land the stamp only after that database's read and flush
-/// succeed, so a tolerated per-database fault re-includes next cycle.</para>
+/// Per-database stamp of the last read of the open Query Store interval (#2312), a sibling of
+/// <see cref="QueryStorePlanXmlState"/> and <see cref="QueryStoreTextState"/> with its own state owner.
+/// <para>Re-reading the open interval every cycle is costly (stats are cumulative, only the latest kept), so it is included
+/// only when the stamp is at least <see cref="RefreshEvery"/> old. An absent, malformed or future stamp reads as "include
+/// now". Both hosts write it only after that database's read and flush succeed.</para>
 /// </summary>
 public static class QueryStoreOpenIntervalState
 {

@@ -5,21 +5,12 @@ using Npgsql;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Exports the `procedure_plan` dimension table: module plans from `collect.procedure_stats`, keyed by (server, database,
-/// schema, object, shape). One row per distinct shape per object, with an example digest and its parsed features written to
-/// `plan_features` / `plan_warnings` / `plan_missing_indexes` alongside plan_shape's (see DimensionTableExporter). Digests
-/// whose shape is known (StateStore's `procedure_digests`) skip a content re-fetch, and keys in `procedure_plan_keys` are
-/// dropped before any content fetch. The plan keys and the oversized-plan count come from the run-scoped
-/// <see cref="ProcedureStatsWindowCache"/> (<see cref="SqlBuilder.ProcedurePlanKeyDuckDbSql"/>,
-/// <see cref="SqlBuilder.ProcedurePlanOversizedCountDuckDbSql"/>). <see cref="SqlBuilder.ProcedurePlanKeySql"/> and
-/// <see cref="SqlBuilder.ProcedurePlanOversizedCountSql"/> stay in <see cref="SqlBuilder"/> only as test oracles.
-/// The ORDER BY of the key SQL (server, database, schema, object, object_type, digest) visits one object's keys in ascending
-/// digest order, so the FIRST digest that resolves to an (object, shape) is the smallest for that shape ("first in ORDER BY
-/// wins", as in Q6). The walk fetches unresolved digests in batches of <see cref="DigestBatchSize"/>, computes each shape
-/// from the fetched content, and when a digest is the first of a NEW (object, shape) group keeps that content in
-/// <c>groupExampleContent</c> (bounded by distinct groups) to write the row and features once the group survives the bulk
-/// `procedure_plan_keys` filter. A digest with a known shape that becomes a NEW group's example still needs one content fetch,
-/// because its content was never read.
+/// Exports the <c>procedure_plan</c> dimension table from <c>collect.procedure_stats</c>, one row per distinct shape per
+/// (server, database, schema, object), with features beside plan_shape's (see DimensionTableExporter). Known shapes
+/// (<c>procedure_digests</c>) skip a content fetch and <c>procedure_plan_keys</c> keys are dropped before any fetch.
+/// <see cref="SqlBuilder.ProcedurePlanKeySql"/> and <see cref="SqlBuilder.ProcedurePlanOversizedCountSql"/> are test oracles only.
+/// The key ORDER BY visits an object's digests ascending, so the FIRST digest to reach an (object, shape) is its smallest.
+/// A digest with a known shape that becomes a new group's example still needs one content fetch.
 /// </summary>
 public static class ProcedurePlanExporter
 {

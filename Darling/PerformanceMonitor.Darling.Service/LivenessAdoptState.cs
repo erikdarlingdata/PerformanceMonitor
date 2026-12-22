@@ -16,21 +16,18 @@ using System.Text.Json;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Where the retention pass's adopt step is in each liveness table. The step gives a row with no liveness row one
-/// (<see cref="PerformanceMonitor.Darling.Storage.LivenessAdoptSlice"/>), in keyset slices, for at most <see cref="Budget"/>
-/// per table per pass. A pass stopped by the budget leaves its cursor, and the next pass goes on from it.
+/// Progress of the retention pass's adopt step, which gives rows without a liveness row one
+/// (<see cref="PerformanceMonitor.Darling.Storage.LivenessAdoptSlice"/>), in keyset slices within <see cref="Budget"/>.
 ///
-/// <para>Cursors are also kept in <c>collect.collector_state</c> (<see cref="CursorStateCollectorName"/>) so a restart
-/// continues: the service restarts at every install, and an in-memory cursor would never get past the first keys on a large
-/// store. A cursor that cannot be read or does not fit the key starts the table over. A cursor that cannot be written is
-/// retried next pass. Neither fails the table.</para>
+/// <para>Cursors persist in <c>collect.collector_state</c> (<see cref="CursorStateCollectorName"/>), or restarts would
+/// keep a large table at its first keys. An unreadable or unfit cursor starts the table over. A failed write is retried
+/// next pass. Neither fails the table.</para>
 ///
-/// <para>A cycle is the run of passes from the first key to the end. A cycle that adopted a row is followed at once by
-/// another, since the row was written with the insert trigger off and others may sit behind the cursor. A cycle that adopted
-/// nothing rests for <see cref="DefaultRest"/>, kept in the cursor's row.</para>
+/// <para>A cycle that adopted a row is followed at once by another: rows written with the insert trigger off may sit
+/// behind the cursor. A cycle that adopted none rests for <see cref="DefaultRest"/>.</para>
 ///
-/// <para>A slice that times out halves the next slice, down to <see cref="SliceKeysFloor"/>. One under a quarter of the
-/// timeout doubles it, up to <see cref="SliceKeys"/>. The size is memory only, so a restart starts at <see cref="SliceKeys"/>.</para>
+/// <para>A timed-out slice halves the next one (floor <see cref="SliceKeysFloor"/>), one under a quarter of the timeout doubles it (cap
+/// <see cref="SliceKeys"/>). The size is in memory only.</para>
 /// </summary>
 public sealed class LivenessAdoptState
 {
@@ -227,11 +224,9 @@ public sealed class LivenessAdoptState
     }
 
     /// <summary>
-    /// The text <see cref="DecodeProgress"/> reads back. An empty string is the first key, a cycle that adopted rows adds a last
-    /// part <c>a:</c> and the count, and a rest is one part <c>r:</c> and the round-trip UTC end time. Null for an unsupported key type.
-    ///
-    /// <para>An older build reads only <see cref="DecodeCursor"/>, which rejects the adopted and rest parts and so starts the table at
-    /// its first key, which is what that build always did.</para>
+    /// The text <see cref="DecodeProgress"/> reads back: empty is the first key, <c>a:</c> counts adopted rows, <c>r:</c> is
+    /// a rest's UTC end. Null for an unsupported key type.
+    /// <para><see cref="DecodeCursor"/> rejects those two parts, so a build that reads only it starts the table over.</para>
     /// </summary>
     internal static string? EncodeProgress(AdoptProgress progress)
     {
