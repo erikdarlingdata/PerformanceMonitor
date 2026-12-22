@@ -91,7 +91,7 @@ namespace PerformanceMonitorLite.Tests;
 /// <c>wait_stats_baseline</c> — retiring through <c>SupersededBaselineRelations</c> once the successor covers
 /// the tier) and the three legacy hourly rollups (<c>query_stats_hourly</c>, <c>procedure_stats_hourly</c>,
 /// <c>query_stats_db_hourly</c> — superseded for every hourly-tier read through
-/// <c>RollupCoverage.HourlyRelationFor</c>, but REGISTERED for good, because the indefinite daily tier is
+/// <c>RollupCoverage.HourlyRelationNameFor</c>, but REGISTERED for good, because the indefinite daily tier is
 /// hierarchical from them; <c>SupersededHourlyRollups</c>) do NOT, and are the roster — every member of which
 /// now has a registered successor, which the Darling twin asserts pair by pair. The Compose raw tier's
 /// <c>FILTER (WHERE sample_interval_seconds IS DISTINCT FROM 0)</c> is
