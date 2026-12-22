@@ -573,7 +573,7 @@ public static class BenefitScorer
         var relevant = new List<OperatorWaitProfile>();
         foreach (var p in profiles)
         {
-            if (IsOperatorRelevantForCategory(p, category))
+            if (IsOperatorRelevantForWait(p, wait.WaitType, category))
                 relevant.Add(p);
         }
 
@@ -637,13 +637,17 @@ public static class BenefitScorer
     }
 
     /// <summary>
-    /// Determines if an operator is relevant for a given wait category.
+    /// Determines if an operator is relevant for a wait of the given type and category. The IO_COMPLETION waits
+    /// come from spills as much as from reads (#12703), so an operator that spills counts for them. The other
+    /// I/O waits need physical reads.
     /// </summary>
-    private static bool IsOperatorRelevantForCategory(OperatorWaitProfile profile, string category)
+    private static bool IsOperatorRelevantForWait(OperatorWaitProfile profile, string waitType, string category)
     {
         return category switch
         {
-            "I/O" => profile.HasPhysicalReads,
+            "I/O" => profile.HasPhysicalReads
+                     || (profile.HasSpill
+                         && waitType.Contains("IO_COMPLETION", StringComparison.OrdinalIgnoreCase)),
             "CPU" => profile.HasCpuWork,
             "Parallelism" => profile.IsExchange,
             "Hash" => profile.IsHashOperator,
@@ -692,6 +696,7 @@ public static class BenefitScorer
                     IsExchange = node.PhysicalOp == "Parallelism",
                     IsHashOperator = node.PhysicalOp.StartsWith("Hash", StringComparison.OrdinalIgnoreCase),
                     IsSortOperator = node.PhysicalOp.StartsWith("Sort", StringComparison.OrdinalIgnoreCase),
+                    HasSpill = node.Warnings.Any(w => w.SpillDetails != null),
                     HasTempDbActivity = node.Warnings.Any(w => w.SpillDetails != null)
                                      || node.PhysicalOp.Contains("Spool", StringComparison.OrdinalIgnoreCase)
                 });
@@ -744,6 +749,7 @@ public static class BenefitScorer
         public bool IsExchange { get; init; }
         public bool IsHashOperator { get; init; }
         public bool IsSortOperator { get; init; }
+        public bool HasSpill { get; init; }
         public bool HasTempDbActivity { get; init; }
     }
 }

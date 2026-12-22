@@ -89,16 +89,18 @@ public static class ThreadBreakdown
 
     /// <summary>
     /// Per-thread row skew for the breakdown header. The share test mirrors <see cref="PlanAnalyzer"/>'s Rule 8
-    /// (Parallel Skew), with the same coordinator-thread filter, 1,000-rows-per-worker floor and 0.80/0.50
+    /// (Parallel Skew), with the same parallel-operator check, coordinator-thread filter, 1,000-rows-per-worker floor and 0.80/0.50
     /// share threshold, so the header never disagrees with the warning. The idle-thread test is extra: a thread
     /// with no rows while its siblings worked reads as skew, and Rule 8 stays quiet when the busiest thread
     /// is under its share threshold.
     /// </summary>
     public static (bool IsSkewed, long MaxRows, long MinRows) ThreadRowSkew(PlanNode node)
     {
+        // A serial operator in a parallel plan records threads too and has no split to be uneven (#12703, as Rule 8).
+        if (!node.Parallel) return (false, 0, 0);
+
         // Thread 0 is the coordinator and normally moves no rows in a parallel operator.
         var workers = node.PerThreadStats.Where(t => t.ThreadId > 0).ToList();
-        if (workers.Count < 2) workers = node.PerThreadStats;
         if (workers.Count < 2) return (false, 0, 0);
 
         var maxRows = workers.Max(t => t.ActualRows);

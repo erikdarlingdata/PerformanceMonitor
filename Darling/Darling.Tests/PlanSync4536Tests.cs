@@ -33,6 +33,7 @@ public sealed class PlanSync4536Tests
             {
                 PhysicalOp = "Hash Match",
                 LogicalOp = "Inner Join",
+                Parallel = true,
                 PerThreadStats =
                 [
                     new PerThreadRuntimeInfo { ThreadId = 1, ActualRows = 9999 },
