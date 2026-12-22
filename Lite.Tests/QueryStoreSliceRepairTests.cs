@@ -182,6 +182,21 @@ public sealed class QueryStoreSliceRepairTests : IClassFixture<SharedDuckDbFixtu
         Assert.Equal(0, (await service.RepairAsync()).RowsRemoved);
     }
 
+    /// <summary>The collapse deletes split slices of every server under the write lock, so a no-sums object usage read that straddles it reads again (#12715).</summary>
+    [Fact]
+    public async Task HotStore_CollapsingSplitSlices_MovesTheServersWriteCount()
+    {
+        var t = new DateTime(2026, 6, 12, 10, 0, 0, DateTimeKind.Unspecified);
+        await SeedAsync(t, queryId: 1, planId: 11, intervalId: 5001, executionCount: 100, avgDurationUs: 1778);
+        await SeedAsync(t, queryId: 1, planId: 11, intervalId: 5001, executionCount: 25, avgDurationUs: 2245);
+        var before = _duckDb.QueryStoreRuns.Mark(ServerId);
+
+        var result = await new QueryStoreSliceRepairService(_duckDb, _archivePath).RepairAsync(cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, result.RowsRemoved);
+        Assert.False(_duckDb.QueryStoreRuns.NoWriteSince(ServerId, before));
+    }
+
     /// <summary>
     /// The archive rewrite, on an OLD-ERA file — no <c>runtime_stats_interval_id</c>, no <c>replica_role</c>,
     /// exactly the shape the real June 2026 archive has. The era-appropriate key has to engage or the rewrite

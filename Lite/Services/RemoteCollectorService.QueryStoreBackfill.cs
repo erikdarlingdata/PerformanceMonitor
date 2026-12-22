@@ -522,17 +522,11 @@ public partial class RemoteCollectorService
 
         /* Backdated to the slice ceiling — rows land beside their own activity, and retention/
            archival age them on the same clock as live rows. One batch, the shared appender path. */
-        int written;
-
-        /* The read lock, unlike a collector's write: the backfill runs outside the collection gate, so this lock is
-           what a reopen after a fatal error waits for, and what keeps this write out of the open's index rebuild. */
-        using (_duckDb.AcquireReadLock(cancellationToken))
-        using (var duckConnection = _duckDb.CreateConnection())
-        {
-            await duckConnection.OpenAsync(cancellationToken);
-            written = WriteBatch(duckConnection, definition, rows, serverId, context.ServerName, ceilingUtc, context);
-            written -= RemoveStoredBackfillCopies(duckConnection, serverId, databaseName, ceilingUtc);
-        }
+        var written = await WriteBackfillSliceAsync(
+            serverId,
+            duckConnection => WriteBatch(duckConnection, definition, rows, serverId, context.ServerName, ceilingUtc, context)
+                - RemoveStoredBackfillCopies(duckConnection, serverId, databaseName, ceilingUtc),
+            cancellationToken);
 
         /* #6254: backfill rows feed the ship guard, so a later look-back read that meets the same key with the same or an
            older state drops it. Only a database the guard already tracks: a plain database never reads with a look-back. */
@@ -564,6 +558,22 @@ public partial class RemoteCollectorService
             server.DisplayName, databaseName, written,
             context.PerItemTextBytesShipped / (1024.0 * 1024.0),
             boundary ?? floorUtc, isHole ? "hole" : "tail", ceilingUtc);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="write"/> on a store connection under the read lock, unlike a collector's write: the backfill runs outside the collection gate,
+    /// so this lock is what a reopen after a fatal error waits for, and what keeps the write out of the open's index rebuild. The write is marked
+    /// for <paramref name="serverId"/>: its stamp is below a no-sums object usage read's bound, so the read reruns when it straddles it (#12715).
+    /// </summary>
+    internal async Task<int> WriteBackfillSliceAsync(int serverId, Func<DuckDB.NET.Data.DuckDBConnection, int> write, CancellationToken cancellationToken)
+    {
+        using (_duckDb.AcquireReadLock(cancellationToken))
+        using (_duckDb.QueryStoreRuns.BeginWrite(serverId))
+        using (var duckConnection = _duckDb.CreateConnection())
+        {
+            await duckConnection.OpenAsync(cancellationToken);
+            return write(duckConnection);
+        }
     }
 
     /// <summary>

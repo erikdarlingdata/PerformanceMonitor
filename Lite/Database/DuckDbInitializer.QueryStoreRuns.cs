@@ -18,17 +18,26 @@ public partial class DuckDbInitializer
     internal QueryStoreRunsInFlight QueryStoreRuns { get; } = new();
 }
 
+/// <summary>The write counter of one server's Query Store rows (#12715): its <paramref name="Count"/> and whether a write was under way.</summary>
+internal readonly record struct QueryStoreWriteMark(long Count, bool Writing);
+
 /// <summary>
 /// The Query Store runs writing to one store, per server (#12648). A run stamps every row with one <c>collection_time</c> and commits
 /// one batch per database, so a stamp that has landed in part is not final until its run ends. A reader that bounds two reads by the
-/// newest stamp leaves out the stamps at and above <see cref="Oldest"/>.
+/// newest stamp leaves out the stamps at and above <see cref="Oldest"/>. The write counts (#12715) cover the writers whose rows land at or below a reader's bound.
 /// </summary>
 internal sealed class QueryStoreRunsInFlight
 {
     private readonly object _gate = new();
     private readonly Dictionary<int, List<DateTime>> _stamps = [];
+    private readonly Dictionary<int, long> _writes = [];
+    private readonly Dictionary<int, int> _writing = [];
+    private long _allServersWrites;
 
-    /// <summary>Records a run of <paramref name="serverId"/> stamped <paramref name="stamp"/>. Disposing the result ends the run, on every exit path of it.</summary>
+    /// <summary>
+    /// Records a run of <paramref name="serverId"/> stamped <paramref name="stamp"/> and counts it as a write: a run stamped at or below a reader's bound
+    /// that starts after the reader's first look lands rows the bound takes. Disposing the result ends the run, on every exit path of it.
+    /// </summary>
     internal IDisposable Enter(int serverId, DateTime stamp)
     {
         lock (_gate)
@@ -40,6 +49,7 @@ internal sealed class QueryStoreRunsInFlight
             }
 
             stamps.Add(stamp);
+            CountWrite(serverId);
         }
 
         return new Run(this, serverId, stamp);
@@ -68,6 +78,40 @@ internal sealed class QueryStoreRunsInFlight
         }
     }
 
+    /// <summary>
+    /// Marks a write to <paramref name="serverId"/>'s Query Store rows that runs under the shared read lock, so a reader's two reads can
+    /// fall on either side of it. The count moves when it begins and when the result is disposed, and the server is writing between.
+    /// </summary>
+    internal IDisposable BeginWrite(int serverId)
+    {
+        lock (_gate)
+        {
+            CountWrite(serverId);
+            _writing[serverId] = _writing.GetValueOrDefault(serverId) + 1;
+        }
+
+        return new Write(this, serverId);
+    }
+
+    /// <summary>Counts a write under the write lock to the Query Store rows of every server.</summary>
+    internal void NoteWriteToAllServers() => Interlocked.Increment(ref _allServersWrites);
+
+    /// <summary>The count of writes to <paramref name="serverId"/>'s Query Store rows, and whether one is under way. Never reset in the process.</summary>
+    internal QueryStoreWriteMark Mark(int serverId)
+    {
+        lock (_gate)
+        {
+            return new QueryStoreWriteMark(
+                _writes.GetValueOrDefault(serverId) + Interlocked.Read(ref _allServersWrites),
+                _writing.GetValueOrDefault(serverId) > 0);
+        }
+    }
+
+    /// <summary>True when no write to <paramref name="serverId"/>'s Query Store rows was under way at <paramref name="before"/> or has begun or ended since.</summary>
+    internal bool NoWriteSince(int serverId, QueryStoreWriteMark before) => !before.Writing && Mark(serverId).Count == before.Count;
+
+    private void CountWrite(int serverId) => _writes[serverId] = _writes.GetValueOrDefault(serverId) + 1;
+
     private void Leave(int serverId, DateTime stamp)
     {
         lock (_gate)
@@ -85,6 +129,15 @@ internal sealed class QueryStoreRunsInFlight
         }
     }
 
+    private void EndWrite(int serverId)
+    {
+        lock (_gate)
+        {
+            CountWrite(serverId);
+            _writing[serverId] = _writing.GetValueOrDefault(serverId) - 1;
+        }
+    }
+
     private sealed class Run(QueryStoreRunsInFlight owner, int serverId, DateTime stamp) : IDisposable
     {
         private int _ended;
@@ -94,6 +147,19 @@ internal sealed class QueryStoreRunsInFlight
             if (Interlocked.Exchange(ref _ended, 1) == 0)
             {
                 owner.Leave(serverId, stamp);
+            }
+        }
+    }
+
+    private sealed class Write(QueryStoreRunsInFlight owner, int serverId) : IDisposable
+    {
+        private int _ended;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _ended, 1) == 0)
+            {
+                owner.EndWrite(serverId);
             }
         }
     }
