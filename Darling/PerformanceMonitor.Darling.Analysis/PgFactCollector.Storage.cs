@@ -161,11 +161,10 @@ SELECT
     /// Total database data size: the sum of the latest size_mb across files seen within
     /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896). The sum comes from
     /// the newest snapshot alone (#5516). When a file in the probed older snapshots is missing from it,
-    /// <see cref="DatabaseSizeSql"/> takes that
-    /// file's size from the probed snapshot that holds it: the one before the newest, else the oldest in the lookback (#9049).
-    /// Accepted: a file seen only strictly between the two probed snapshots is not carried (and can reappear later), and a dropped file
-    /// last seen between the oldest and the one before the newest counts at the oldest size. The total has no scoring
-    /// weight.
+    /// <see cref="DatabaseSizeSql"/> takes that file's size from the probed snapshot that holds it: the one before the
+    /// newest, else the oldest in the lookback (#9049). Accepted: a file seen only strictly between the two probed
+    /// snapshots is not carried (and can reappear later), and a dropped file last seen between the oldest and the one
+    /// before the newest counts at the oldest size. The total has no scoring weight.
     /// </summary>
     private async Task CollectDatabaseSizeFactAsync(AnalysisContext context, List<Fact> facts)
     {
