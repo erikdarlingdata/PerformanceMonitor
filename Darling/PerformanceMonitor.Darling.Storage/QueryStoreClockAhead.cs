@@ -15,7 +15,7 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #10959: a monitored server whose clock runs ahead of the store's writes rows whose interval starts later than they were collected.
+/// #10959: a monitored server whose clock runs ahead of the store's writes rows stamped later than they were collected.
 /// The raw Query Store reads floor <c>collection_time</c> at the window's start less an hour
 /// (<see cref="QueryStoreIntervalWide.CollectionFloorSlackSql"/>), so such a row falls under the floor and is dropped. The skew is
 /// measured once from the server's newest collected hour (<see cref="ReadAsync"/>, <see cref="ReadRawAsync"/>) and moves the floor
@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class QueryStoreClockAhead
 {
-    /// <summary>The slack a row's interval start may sit after its collection time before a collection-time floor misses it: the hour of
+    /// <summary>The slack a row's own times may sit after its collection time before a collection-time floor misses it: the hour of
     /// clock slack the floor keeps below the window's start.</summary>
     public static readonly TimeSpan Slack = TimeSpan.FromHours(1);
 
@@ -39,24 +39,25 @@ public static class QueryStoreClockAhead
         + " + make_interval(secs => coalesce(nullif(current_setting('" + SettingName + "', true), ''), '0')::double precision))";
 
     /// <summary>
-    /// How far the server's clock runs ahead of the store's, or null when it does not by more than <see cref="Slack"/>. A clock is the server's
-    /// own, so its newest collected hour shows it: the newest interval start there is compared with the newest collection time.
+    /// How far the server's clock runs ahead of the store's, or null when it does not by more than <see cref="Slack"/>. The newest
+    /// execution time in its newest collected hour is compared with the newest collection time there. An execution time is the server's clock
+    /// moments before the collection, whatever the Query Store interval length. An interval start can be a whole interval older (#12690).
     /// </summary>
-    public static TimeSpan? Measure(DateTime? newestCollection, DateTime? newestIntervalStart) =>
-        newestCollection is { } collected && newestIntervalStart is { } started && started - collected > Slack
-            ? started - collected
+    public static TimeSpan? Measure(DateTime? newestCollection, DateTime? newestExecution) =>
+        newestCollection is { } collected && newestExecution is { } executed && executed - collected > Slack
+            ? executed - collected
             : null;
 
     /// <summary>
     /// The probe over ONE server's newest collected hour: $1 the server. <c>first_execution_time</c> is bound below by the coverage
     /// watermark less the edge margin (every stored row has <c>first_execution_time &gt; collection_time - margin</c>) and not above, so
     /// the <c>first_execution_time</c> index drives the read and a fast clock's rows are kept. Returns one row (newest collection, newest
-    /// interval start), or none. The summary route's probe, which already has the margin. The raw route reads <see cref="RawProbeSql"/>.
+    /// execution time), or none. The summary route's probe, which already has the margin. The raw route reads <see cref="RawProbeSql"/>.
     /// </summary>
     public static string ProbeSql(TimeSpan edgeMargin) => $"""
         WITH recent AS
         (
-            SELECT w.collection_time, w.interval_start_time_utc
+            SELECT w.collection_time, w.last_execution_time
             FROM collect.query_store_interval_wide AS w
             WHERE w.server_id = $1
             AND   w.first_execution_time >=
@@ -71,7 +72,7 @@ public static class QueryStoreClockAhead
             SELECT max(r.collection_time) AS collection_time
             FROM recent AS r
         )
-        SELECT n.collection_time, max(r.interval_start_time_utc)
+        SELECT n.collection_time, max(r.last_execution_time)
         FROM newest AS n
         JOIN recent AS r
           ON r.collection_time > n.collection_time - {QueryStoreIntervalWide.CollectionFloorSlackSql}
@@ -88,14 +89,14 @@ public static class QueryStoreClockAhead
     /// <summary>
     /// The raw route's probe: $1 the server. It reads <c>collect.query_store_stats</c> alone, with no wide table or coverage row, which a
     /// store can lack or deny without taking a raw read down (the raw route is the fallback for a refused table read). The newest
-    /// <c>collection_time</c> comes from the <c>(server_id, collection_time)</c> index read backward for one row, then the newest interval
-    /// start over the collections within an hour of it, so the cost does not grow with the interval length.
+    /// <c>collection_time</c> comes from the <c>(server_id, collection_time)</c> index read backward for one row, then the newest execution
+    /// time over the collections within an hour of it, so the cost does not grow with the interval length.
     /// The hour's lower bound is a scalar subquery (an InitPlan), not a join condition on the newest-row CTE (#10959): a join
     /// condition is no index bound and no chunk exclusion, so the hypertable's Append read every chunk (3.2 million rows to keep
     /// 20,689), while a scalar bound lets ChunkAppend exclude chunks at run time. Returns one row, both NULL when the server has no raw row.
     /// </summary>
     public static readonly string RawProbeSql = $"""
-        SELECT max(r.collection_time), max(r.interval_start_time_utc)
+        SELECT max(r.collection_time), max(r.last_execution_time)
         FROM collect.query_store_stats AS r
         WHERE r.server_id = $1
         AND   r.collection_time >
