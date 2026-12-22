@@ -843,7 +843,7 @@ td.cell-picked { outline: 1px solid var(--accent); outline-offset: -1px; }
   .chart .chart-plot { height: auto !important; overflow: visible; }
   .chart svg.plot-svg { position: static; width: 100% !important; height: auto !important; }
 }
-.chart .axis text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart .axis text, .chart text.axis { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .chart .axis .axis-unit { fill: var(--dim); font-size: 10px; }
 .chart .grid-line { stroke: var(--border); stroke-width: 1; }
 .chart .series-line { fill: none; stroke-width: 2; }
