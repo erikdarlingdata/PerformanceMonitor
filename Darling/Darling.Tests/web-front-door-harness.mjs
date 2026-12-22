@@ -112,20 +112,31 @@ const measureBodyHeights = () => Object.defineProperty(FakeNode.prototype, "offs
   get() { return this.className === "fleet-store-body" ? 1000 + 100 * all(this, (n) => String(n.className).startsWith("server-card")).length : undefined; },
 });
 
-/* #12567: the page measures a probe (a roll-up, the all-healthy line, a one-card grid and the Updated line) to size a loading section. No layout
-   engine runs here, so these stubs lay the probe out: each piece has a height, a node sits below the pieces before it in its parent, and a card is
-   as tall as the chip rows its band draws, three chips to a row as .metric-bands lays them out. Mode "none" measures nothing (a page with no
-   layout) and "zero" measures a card of no height. */
-const PROBE = { rollup: 100, healthy: 60, updated: 20, cardBase: 90, chipRow: 60, chipsPerRow: 3 };
+/* #12567: no layout engine runs here, so these stubs lay out the probe the page measures to size a loading section: a card is as tall as its chip
+   rows, three chips to a row as .metric-bands lays them out, and a row as tall as its chip with the most detail lines. Mode "none" measures nothing
+   (a page with no layout) and "zero" measures a card of no height. */
+const PROBE = { rollup: 100, healthy: 60, updated: 20, cardBase: 90, chipRow: 60, chipLine: 12, chipsPerRow: 3, wrapChars: 35 };
 let probeMode = "layout";
-const cardPx = (n) => PROBE.cardBase + PROBE.chipRow * Math.ceil(all(n, (c) => String(c.className).startsWith("metric-chip")).length / PROBE.chipsPerRow);
-const bandCardPx = (page, engine) => cardPx(page.metricBandsPending(engine));
+const chipLines = (chip) => {
+  const detail = all(chip, (d) => String(d.className).startsWith("detail"))[0];
+  if (!detail) return 1;
+  const spans = detail.children.filter((c) => c.tag === "span").length;
+  if (spans) return spans;
+  return String(detail.className).includes("wrap") ? Math.max(1, Math.ceil(String(detail.text || "").length / PROBE.wrapChars)) : 1;
+};
+const cardPx = (n) => {
+  const chips = all(n, (c) => String(c.className).startsWith("metric-chip"));
+  let px = PROBE.cardBase;
+  for (let i = 0; i < chips.length; i += PROBE.chipsPerRow) px += PROBE.chipRow + PROBE.chipLine * (Math.max(...chips.slice(i, i + PROBE.chipsPerRow).map(chipLines)) - 1);
+  return px;
+};
+const bandCardPx = (page, engine) => cardPx(page.metricBandsPending(engine, false, true));
 const probeHeight = (n) => {
   if (probeMode === "none") return undefined;
   if (n.className === "rollup") return PROBE.rollup;
   if (n.className === "all-healthy") return PROBE.healthy;
   if (n.className === "meta fleet-store-updated") return PROBE.updated;
-  if (n.className === "server-card") return probeMode === "zero" ? 0 : cardPx(n);
+  if (String(n.className).startsWith("server-card")) return probeMode === "zero" ? 0 : cardPx(n);
   if (n.className === "grid server-grid") return n.children.reduce((sum, c) => sum + (probeHeight(c) ?? 0), 0);
   return undefined;
 };
@@ -140,6 +151,43 @@ const measureSectionProbe = () => {
   });
 };
 const probeNode = (n) => ["server-card", "grid server-grid", "all-healthy", "meta fleet-store-updated"].includes(n.className);
+/* #12733: a settled card as the service sends it: the six standard chips with a Collectors line that carries counts (it wraps), then the one more
+   chip a card usually draws, Protection on SQL Server, and on PostgreSQL the Uptime chip and a Restart pending chip whose advisory wraps. */
+const typicalCard = (engine, id, name) => ({
+  ...card(id, name),
+  metric_count: 6, measured_metric_count: 6, collector_count: 40, healthy_collector_count: 36, failed_collector_count: 0, not_collected_collector_count: 3,
+  no_permission_collector_count: 1,
+  ...(engine === "postgres"
+    ? { is_postgres: true, pg_uptime_seconds: 259200, pg_pending_restart_count: 2, pg_pending_restart_advisory: "Two settings changed in the configuration wait for a restart before they take effect." }
+    : { database_protection_overdue: [{ database: "Sales", text: "full backup overdue" }] }),
+});
+/* One store of `count` servers that answers with a typical card each when its gate opens. */
+const settledFleet = (engine, count) => (url, init) => {
+  if (url === "/api/front-door") {
+    return reply(200, { front_door: true, stores: [{ name: "use1", health: "ok", last_ok_utc: null, server_count: count, postgres_count: engine === "postgres" ? count : 0 }] });
+  }
+  if (url === "/api/fleet") {
+    const names = Array.from({ length: count }, (_, i) => "srv" + i);
+    return gateOf("use1").opened.then(() => reply(200, { ...fleetBody(names), cards: names.map((n, i) => typicalCard(engine, i + 1, n)) }));
+  }
+  return reply(200, {});
+};
+/* What a settled section lays out to in the same model: the roll-up, the all-healthy line, each row of cards as tall as its tallest card with the
+   grid's gap between rows, and the Updated line. */
+const settledPx = (body, columns, gap) => {
+  let px = 0;
+  for (const part of body.children) {
+    if (part.className === "rollup") px += PROBE.rollup;
+    else if (part.className === "all-healthy") px += PROBE.healthy;
+    else if (part.className === "meta fleet-store-updated") px += PROBE.updated;
+    else if (part.className === "grid server-grid") {
+      const rows = [];
+      for (let i = 0; i < part.children.length; i += columns) rows.push(Math.max(...part.children.slice(i, i + columns).map(cardPx)));
+      px += rows.reduce((a, b) => a + b, 0) + gap * (rows.length - 1);
+    } else throw new Error("no height is modelled for " + part.className);
+  }
+  return px;
+};
 /* A store list that names each store's server count (a store with an undefined count names none) and, for a store `postgres` has, how many of
    those are PostgreSQL, each store answering when its gate opens. */
 const countedFleet = (counts, postgres = {}) => (url, init) => {
@@ -699,6 +747,34 @@ try {
         rowsHeld: 2, gap: page.GRID_GAP_PX, top: PROBE.rollup + PROBE.healthy, tail: PROBE.updated,
         sqlCard: bandCardPx(page, "sqlserver"), pgCard: bandCardPx(page, "postgres"), loading,
       };
+    },
+    /* #12733: the section a first visit holds is about as tall as the same section settled with cards that carry data, for each engine and for a
+       count that fills one row, several rows and a part of a row. */
+    fleetFirstVisitMatchesSettled: async () => {
+      measureSectionProbe();
+      util.setFrontDoor(true);
+      util.setStore("use1");
+      const page = await load("pages/fleet.js");
+      bodyWidth = WIDE;
+      const columns = page.gridColumns({ clientWidth: WIDE });
+      const visit = async (engine, count) => {
+        gates.clear();
+        mem.delete(HEIGHTS_KEY);
+        handler = settledFleet(engine, count);
+        await picker.refreshStores();
+        const main = new FakeNode("main");
+        const done = page.renderFleet(main);
+        const held = sectionsOf(main)[0].stripPx;
+        gateOf("use1").open();
+        await done;
+        const body = all(main, (n) => n.tag === "section")[0].children[1];
+        return { engine, count, held, settled: settledPx(body, columns, page.GRID_GAP_PX) };
+      };
+      const visits = [];
+      for (const engine of ["sqlserver", "postgres"]) {
+        for (const count of [columns, 4 * columns + 1, 12 * columns]) visits.push(await visit(engine, count));
+      }
+      return { columns, visits };
     },
     /* #12567: a page that cannot measure the probe (no layout) or measures a card of no height keeps the plain loading strip, and leaves no probe
        behind. The same visit with a layout holds an estimate. */
