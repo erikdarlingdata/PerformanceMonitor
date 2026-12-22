@@ -13,13 +13,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Holds the connected server's clock so model display properties can convert UTC timestamps to server-local time without
-/// per-instance wiring. Set by ServerTab on creation and on tab selection.
+/// The connected server's clock, so display properties can convert UTC to server-local time. Set by ServerTab on creation
+/// and tab selection.
 ///
-/// <para>The clock is a <see cref="ServerClock"/> (#4766): the server's time zone where collected
-/// (<c>server_properties.time_zone_id</c>, SQL Server 2022 and later), else its fixed UTC offset, so a time across a
-/// daylight-saving change matches the server's wall clock. The <c>int</c> offset overloads delegate to a fixed-offset clock
-/// for a caller that names a server's offset itself.</para>
+/// <para>A <see cref="ServerClock"/> (#4766): the server's time zone where collected (SQL Server 2022 and later), else its
+/// fixed UTC offset, so times across a daylight-saving change match the server's wall clock.</para>
 /// </summary>
 public static class ServerTimeHelper
 {
@@ -119,12 +117,9 @@ public static class ServerTimeHelper
     };
 
     /// <summary>
-    /// The clock one server's rows are shown on (#4766), in trust order: the server's own collected clock
-    /// (<paramref name="collected"/>), else the open tab's clock (<paramref name="openTabClock"/>, the fixed offset its connect
-    /// probe read), else this machine's offset right now. The machine comes last, never UTC, so a server with no clock agrees
-    /// with every other list in Server mode. The MCP tools keep their own UTC fallback
-    /// (<c>McpServerLocalWindow.ClockForAsync</c>). Never the active tab's clock for another server's row: its zone would put
-    /// the time off by an hour or more.
+    /// The clock one server's rows show on (#4766): its collected clock, else the open tab's, else this machine's offset now.
+    /// Never UTC, so it agrees with other lists in Server mode (MCP tools keep a UTC fallback). Never the active tab's clock
+    /// for another server's row: the time would be off by an hour or more.
     /// </summary>
     internal static ServerClock ClockForServer(ServerClock? collected, ServerClock? openTabClock) =>
         ClockForServer(collected, openTabClock, TimeZoneInfo.Local, DateTime.UtcNow);
@@ -137,11 +132,9 @@ public static class ServerTimeHelper
         collected ?? openTabClock ?? MachineClock(machine, utcNow);
 
     /// <summary>
-    /// A short label for the zone <paramref name="mode"/> shows the instant <paramref name="naiveUtc"/> in (#4766): "UTC",
-    /// this machine's zone name at that instant (daylight name in summer, standard name in winter), or the server's UTC offset
-    /// at that instant (for example "UTC-04:00" in July). It takes the converted instant because the offset and the zone
-    /// name both change across a daylight-saving change. The twin of the Darling viewer's
-    /// <c>ViewerTimeHelper.GetTimezoneLabel</c>. The clock is an argument, so a tab labels its text with its own clock.
+    /// Short zone label for the instant <paramref name="naiveUtc"/> in <paramref name="mode"/> (#4766): "UTC", this machine's
+    /// zone name, or the server's offset such as "UTC-04:00". Takes the instant because both change across daylight saving.
+    /// Twin of the Darling viewer's <c>ViewerTimeHelper.GetTimezoneLabel</c>.
     /// </summary>
     public static string GetTimezoneLabel(TimeDisplayMode mode, ServerClock clock, DateTime naiveUtc) => mode switch
     {
@@ -176,11 +169,9 @@ public static class ServerTimeHelper
     private static string OffsetLabel(int utcOffsetMinutes) => PerformanceMonitor.Ui.MultiServerTime.OffsetLabel(utcOffsetMinutes);
 
     /// <summary>
-    /// Formats a naive-UTC timestamp for display (#4766): one conversion from the instant to the wall clock of the selected
-    /// display mode's zone on the active server's clock (<see cref="DisplayZoneFor"/>). Going through the server's wall clock
-    /// first cannot say which occurrence of a repeated hour it was: 06:30Z on 2026-11-01 on a US Eastern server read 05:30 in
-    /// UTC mode. A time in the repeated hour takes a space and its UTC offset (<see cref="FormatInstant"/>), for example
-    /// "2026-11-01 01:30:00 -04:00". Use <see cref="FormatServerClock"/> for a value that is already the server's clock.
+    /// Formats a naive-UTC timestamp in the display mode's zone (#4766) in one conversion, since going through the server's
+    /// wall clock loses which occurrence of a repeated hour it was. A repeated-hour time carries its UTC offset
+    /// (<see cref="FormatInstant"/>). Use <see cref="FormatServerClock"/> for a value already on the server's clock.
     /// </summary>
     public static string FormatServerTime(DateTime utcTime, string format = "yyyy-MM-dd HH:mm:ss")
         => FormatInstant(utcTime, DisplayZoneFor(CurrentDisplayMode, _serverClock), format);
@@ -203,21 +194,13 @@ public static class ServerTimeHelper
     }
 
     /// <summary>
-    /// Formats a timestamp that is already the monitored server's own wall clock: the <c>sys.dm_exec_*</c> family
-    /// (<c>creation_time</c>, <c>cached_time</c>, <c>last_execution_time</c>), the blocked-process report's
-    /// <c>*_last_tran_started</c> / <c>*_last_batch_*</c> attributes, <c>query_snapshots.tran_start_time</c>, the ADR cleaner
-    /// times and msdb Agent's <c>start_execution_date</c>.
+    /// Formats a timestamp that is already the server's wall clock: the <c>sys.dm_exec_*</c> family, blocked-process report
+    /// transaction and batch attributes, <c>query_snapshots.tran_start_time</c>, ADR cleaner times and msdb Agent's
+    /// <c>start_execution_date</c>. <c>plan_correction</c> stamps are UTC and take <see cref="FormatServerTime"/>.
     ///
-    /// <para><c>plan_correction</c>'s stamps are not in that list: <c>sys.dm_db_tuning_recommendations</c> reports them in
-    /// UTC, so they take <see cref="FormatServerTime"/>. The frame is measured against the UTC <c>collection_time</c>.</para>
-    ///
-    /// <para>This is <see cref="ConvertForDisplay"/> of the value as it stands. <see cref="FormatServerTime"/> shifts an
-    /// instant into the display zone, so applied to a server-frame value it skews it by the collected offset a second time
-    /// (a -240 offset renders four hours early in every display mode).</para>
-    ///
-    /// <para>Darling's <c>ViewerDataService.FormatServerClock</c> mirrors this with the same input contract: its
-    /// <c>ViewerTimeHelper.ConvertToDisplay</c> takes naive UTC, so it goes to UTC through <c>ServerClock.ToUtc</c> first.
-    /// Either way there is one conversion through the server's clock, and both honour the display preference.</para>
+    /// <para>This is <see cref="ConvertForDisplay"/> of the value as it stands. <see cref="FormatServerTime"/> would apply
+    /// the offset a second time and skew it. Darling's <c>ViewerDataService.FormatServerClock</c> has the same input
+    /// contract but converts through <c>ServerClock.ToUtc</c> first.</para>
     /// </summary>
     public static string FormatServerClock(DateTime serverLocal, string format = "yyyy-MM-dd HH:mm:ss")
         => ConvertForDisplay(serverLocal, CurrentDisplayMode).ToString(format);

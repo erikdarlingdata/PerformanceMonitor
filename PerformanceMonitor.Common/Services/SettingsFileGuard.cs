@@ -58,19 +58,10 @@ public readonly record struct SettingsMemberProblem(string Member, string Proble
 }
 
 /// <summary>
-/// The outcome of <see cref="SettingsFileGuard.ReadObject{T}"/>, for a store that round-trips a whole object rather
-/// than merging a document key by key.
-///
-/// <para><c>Value</c> is non-null for <see cref="SettingsFileState.Readable"/> and for a file read after DROPPING
-/// members the deserializer could not understand. That state is still <see cref="SettingsFileState.Unreadable"/>,
-/// because the next save must still copy the file aside before replacing it. <c>UnreadableMembers</c> separates the
-/// two: empty or null means nothing in the file was usable and the caller's defaults are the whole answer.</para>
-///
-/// <para><b>Invariant:</b> a non-empty <c>UnreadableMembers</c> always comes with a non-null <c>Value</c>. One
-/// direction only: a plain <see cref="SettingsFileState.Readable"/> file has a value and no members. It is enforced in
-/// <see cref="SettingsFileGuard.DeserializeWithMemberRecovery{T}"/> rather than at each caller. A null value WITH a
-/// member list would make the viewer's dialog say "everything else in their file loaded normally" about a file where
-/// nothing loaded.</para>
+/// The outcome of <see cref="SettingsFileGuard.ReadObject{T}"/>. A partly recovered file has a <c>Value</c> but stays
+/// <see cref="SettingsFileState.Unreadable"/>, so the next save still copies it aside.
+/// <para>Invariant: non-empty <c>UnreadableMembers</c> always comes with a non-null <c>Value</c>.
+/// <see cref="SettingsFileGuard.DeserializeWithMemberRecovery{T}"/> enforces it.</para>
 /// </summary>
 public readonly record struct SettingsObjectRead<T>(
     SettingsFileState State,
@@ -99,10 +90,8 @@ public readonly record struct SettingsReplacePermit(
     string? QuarantinedTo);
 
 /// <summary>
-/// Decides whether a JSON settings file can be read, and what to do when it cannot (#2425, #2434).
-/// Free of WPF, the logger and process-wide state so it is testable without a UI thread. It lives in Common because
-/// the Darling viewer's stores share the classify-then-copy-aside rule. Lite merges a <see cref="JsonObject"/> key by
-/// key (<see cref="RootForWrite"/>), the viewer round-trips a whole object and REPLACES the file
+/// Decides whether a JSON settings file can be read, and what to do when it cannot (#2425, #2434). Lite merges a
+/// <see cref="JsonObject"/> key by key (<see cref="RootForWrite"/>), the viewer REPLACES the whole file
 /// (<see cref="ReadObject{T}"/>, <see cref="PermitReplace"/>).
 /// </summary>
 public static class SettingsFileGuard
@@ -228,11 +217,9 @@ public static class SettingsFileGuard
     }
 
     /// <summary>
-    /// <see cref="Read"/> for a store whose file is one serialized value: classifies the file and deserializes it to
-    /// <typeparamref name="T"/>. The typed deserialize is inside the guard because valid JSON can still fail it, and the
-    /// next Save replaces that file. It does NOT apply <see cref="Read"/>'s "root must be an object" rule: the viewer's
-    /// server registry is a legitimate JSON ARRAY. When one member's value fails, that member is named and dropped, see
-    /// <see cref="DeserializeWithMemberRecovery{T}"/> (#2456).
+    /// <see cref="Read"/> for a file that is one serialized value. The typed deserialize is inside the guard because valid
+    /// JSON can still fail it and the next Save replaces the file. No root-must-be-an-object rule: the server registry is
+    /// an array. One bad member is named and dropped (#2456).
     /// </summary>
     public static SettingsObjectRead<T> ReadObject<T>(string settingsPath, JsonSerializerOptions? options = null)
         where T : class
@@ -259,18 +246,12 @@ public static class SettingsFileGuard
     private const int MaxDroppedMembers = 500;
 
     /// <summary>
-    /// Deserialize <typeparamref name="T"/>, and when the failure is one member's VALUE rather than the document, name
-    /// that member, drop it and try again, so a badly-shaped setting costs only itself (#2456).
-    ///
-    /// <para>Not per-property reads: these files are a whole-object round trip on both sides, so hand-written reads would
-    /// let a new property be saved but never read back. Re-running the SAME deserialize with the caller's own options and
-    /// type keeps the round trip intact and leaves one judge of "unreadable" (#2213).</para>
-    ///
-    /// <para>Recovers only a top-level member of a root JSON OBJECT. The viewer's server registry is a root ARRAY, and
-    /// dropping a bad element (<c>$[3]</c>) would silently delete a monitored server (#2434).</para>
-    ///
-    /// <para>A partially-recovered file stays <see cref="SettingsFileState.Unreadable"/> so
-    /// <see cref="PermitReplace{T}"/> still copies it aside: the dropped members' text exists nowhere else.</para>
+    /// Deserializes <typeparamref name="T"/>, and when one member's value fails, drops that member and retries with the
+    /// same options and type (#2456, #2213).
+    /// <para>Only a top-level member of a root object: dropping an element of the server registry array would silently
+    /// delete a monitored server (#2434).</para>
+    /// <para>A partly recovered file stays <see cref="SettingsFileState.Unreadable"/> so
+    /// <see cref="PermitReplace{T}"/> copies it aside: the dropped text exists nowhere else.</para>
     /// </summary>
     internal static SettingsObjectRead<T> DeserializeWithMemberRecovery<T>(string text, JsonSerializerOptions? options)
         where T : class
@@ -364,13 +345,8 @@ public static class SettingsFileGuard
     }
 
     /// <summary>
-    /// The same JSON with one top-level member removed, or null when the root is not an object, the member is not there,
-    /// or the text will not re-parse. The existence check ends the retry loop: a pass that removed nothing would fail
-    /// forever.
-    ///
-    /// <para>The parse borrows the caller's leniency: a caller allowing trailing commas or comments has a file the
-    /// deserialize accepts and a strict parse rejects, which would silently drop the per-member recovery. ViewerSettings
-    /// reads darling.json (JSONC) that way.</para>
+    /// The JSON without one top-level member, or null if there is none to take out, which ends the retry loop.
+    /// It parses with the caller's leniency: darling.json is JSONC and a strict parse would silently drop member recovery.
     /// </summary>
     private static string? WithoutMember(string text, string member, JsonSerializerOptions? options)
     {

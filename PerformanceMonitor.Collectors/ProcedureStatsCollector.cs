@@ -18,21 +18,16 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Procedure/trigger/function statistics from sys.dm_exec_procedure_stats and friends, extracted from Lite's
-/// RemoteCollectorService.ProcedureStats.cs. The standard path is dynamic SQL: dm_exec_function_stats has no spills columns, so
-/// @spills_cols splices per branch, and the exclusion filter is double-escaped because @sql is itself a quoted string. Azure
-/// SQL DB skips plan_attributes (it reports dbid=1 for all plans) and has no trigger/function branches. The delta groups are
-/// keyed on plan_handle (falling back to db.schema.object) to prevent cross-plan contamination.
-/// <para>#5449: the main query returns numbers only for every module that ran in the last ten minutes, up to
-/// <see cref="MaxCandidateRows"/>. <see cref="BuildPlanPhaseQuery"/> renders plans and identities in a second query over the
-/// first <see cref="MaxPlansPerRun"/> kept rows, in the rank <see cref="ReadAsync"/> returns them.</para>
-/// <para>The idle skip runs in <see cref="ReadAsync"/>. A row whose counters all equal their cached baselines did no work, so
-/// the calculator is called for it, which advances the baseline's timestamp, and it is dropped. That is lossless. Every
-/// other row is left for <see cref="WritePayload"/>. Computing every row's delta at read time, as
-/// <c>PgStatementStatsCollector</c> does, would move the baseline of a row that is never stored: the host abandons a cycle
-/// that blows its wall-clock budget (#2673) after the read and relies on the NEXT cycle to cover that slice. A gap past the
-/// delta policy returns (0, 0) for an unchanged row, which is kept as information and carries its computed deltas so the
-/// write does not call the calculator again. Every fetched row calls the calculator exactly once per run.</para>
+/// Procedure, trigger and function statistics from <c>sys.dm_exec_procedure_stats</c> and friends. The standard path is
+/// dynamic SQL: <c>dm_exec_function_stats</c> has no spills columns, so <c>@spills_cols</c> splices per branch and the
+/// exclusion filter is double-escaped. Azure SQL DB skips <c>plan_attributes</c> (dbid=1 for all) and has no
+/// trigger or function branches. Deltas key on <c>plan_handle</c> (else db.schema.object) to avoid cross-plan mixing.
+/// <para>#5449: the main query returns numbers only, up to <see cref="MaxCandidateRows"/>;
+/// <see cref="BuildPlanPhaseQuery"/> renders plans for the first <see cref="MaxPlansPerRun"/> kept rows.</para>
+/// <para><see cref="ReadAsync"/> drops rows whose counters equal their baselines after calling the calculator, which
+/// advances the baseline timestamp. Other rows' deltas are left to <see cref="WritePayload"/>: computing them at read
+/// time would move baselines of rows never stored if the host abandons the cycle (#2673). An unchanged row past the delta
+/// policy's gap returns (0, 0), is kept and carries its deltas. Every fetched row calls the calculator once per run.</para>
 /// </summary>
 public sealed class ProcedureStatsCollector : CollectorDefinitionBase<ProcedureStatsCollector.Row>
 {
@@ -79,11 +74,9 @@ public sealed class ProcedureStatsCollector : CollectorDefinitionBase<ProcedureS
         long? QueryPlanXmlBytes)
     {
         /// <summary>
-        /// #5158: the digest the host's store already holds for this module's plan, set by a host that defers the plan fetch. When
-        /// set, the writer stores the digest instead of the content (<see cref="ICollectorRowWriter.PayloadOrDigest"/>). Init-only so
-        /// existing <c>new Row(...)</c> call sites are untouched. A known identity whose plan is over the capture cap has no digest,
-        /// and the host sets <see cref="QueryPlanXmlBytes"/> from its cache for it, as <c>query_stats</c> does. The host must clear
-        /// this digest when it measures a new size for the row.
+        /// #5158: the stored digest of this module's plan, set by a host that defers the plan fetch; the writer stores it instead
+        /// of the content. A known identity whose plan is over the capture cap has no digest, so the host sets
+        /// <see cref="QueryPlanXmlBytes"/> from its cache. The host clears this when it measures a new size.
         /// </summary>
         public string? KnownPlanDigest { get; init; }
 
@@ -518,12 +511,9 @@ OUTER APPLY
     }
 
     /// <summary>
-    /// #5449: the plan phase, the second target query: renders the plan and/or the identity for at most
-    /// <see cref="MaxPlansPerRun"/> handles, on the main read's connection and inside the same budget. It applies
-    /// <see cref="PlanApplyFragment"/> (host captures plans and has not deferred them) and <see cref="PlanIdentityApplyFragment"/>
-    /// unchanged, over a <c>VALUES</c> list aliased <c>ranked</c> whose <c>plan_handle</c> is the varchar hex the fragments
-    /// convert. Row <c>ord</c> is the handle's position in <paramref name="handles"/>. The handles are rendered host-side from
-    /// bytes (hex only), never from operator input. Read the result with <see cref="ReadPlanPhaseAsync"/>.
+    /// #5449: the second target query: plans and/or identities for at most <see cref="MaxPlansPerRun"/> handles, on the main
+    /// read's connection and budget, over a <c>VALUES</c> list aliased <c>ranked</c>. Row <c>ord</c> is the position in
+    /// <paramref name="handles"/>. Handles are rendered host-side as hex from bytes, never from operator input.
     /// </summary>
     /// <exception cref="InvalidOperationException">The run asks for neither plans nor identity, or the handle list is
     /// empty, longer than <see cref="MaxPlansPerRun"/>, or holds one that is not 1 to 64 bytes.</exception>
@@ -726,12 +716,9 @@ OPTION(RECOMPILE);");
     }
 
     /// <summary>
-    /// #6009: the module phase, a small second query that reads <c>modify_date</c> for the watched modules of ONE database from
-    /// <c>sys.objects</c> joined to <c>sys.schemas</c>. Names are bound as parameters (<c>@s0</c>, <c>@o0</c>, ...), and the
-    /// database name as <c>@db</c>, quoted with <c>QUOTENAME</c> inside dynamic SQL where the server reads other databases by
-    /// name. On Azure SQL Database the connection is already that database and rejects a cross-database name, so the query reads
-    /// the local catalog. <c>modify_date</c> is server-local time and is returned as UTC by the server's current offset, to
-    /// compare with the store's UTC <c>reported_at</c>. Read the result with <see cref="ReadModulePhaseAsync"/>.
+    /// #6009: reads <c>modify_date</c> for the watched modules of one database. Names are bound as parameters and the database
+    /// name is <c>QUOTENAME</c>d in dynamic SQL; Azure SQL Database rejects cross-database names, so it reads the local
+    /// catalog. <c>modify_date</c> is server-local and returned as UTC by the current offset.
     /// </summary>
     /// <exception cref="InvalidOperationException">The list is empty or longer than <see cref="MaxWatchedModulesPerDatabase"/>.</exception>
     public static CollectorQuery BuildModulePhaseQuery(CollectorContext context, string databaseName, IReadOnlyList<WatchedModule> modules)

@@ -53,16 +53,13 @@ public static partial class DarlingWebEndpoints
     internal const int DefaultComposeHours = ComposePanelRunner.DefaultComposeHours;
 
     /// <summary>
-    /// Compiles and runs one composed panel spec (Custom Views v2, #1563) against <paramref name="postgres"/>, the one runner shared by
-    /// the web <c>/api/compose/run</c> and the MCP <c>run_custom_view_panel</c> tool. Takes the parsed body
-    /// <c>{panel, variables?, values?, server?, hours?}</c> and returns a <see cref="ComposeRunOutcome"/>. The panel is validated by the
-    /// same <see cref="ComposeSpec.TryParsePanel"/> as the write path, the compiler emits only catalog identifiers (schema-qualified
-    /// <c>collect.*</c>, every value bound), and the pool's role <c>statement_timeout</c> is the backstop. A cancellation
-    /// (<see cref="OperationCanceledException"/>) is not caught, it propagates as a client abort.
-    /// <para><paramref name="readLatency"/> (#4782) is the seat this run is recorded into, null records nothing.</para>
-    /// <para><paramref name="includeDataStartFields"/> adds the data-start sentence and its instants beside <c>notice</c>
-    /// (<see cref="WebDataStartNote.AddComposedPanelInstants"/>) so the page can rewrite the sentence in the browser's zone. Only the
-    /// web route sets it.</para>
+    /// Compiles and runs one composed panel spec (#1563), shared by web <c>/api/compose/run</c> and the MCP
+    /// <c>run_custom_view_panel</c> tool. The body is <c>{panel, variables?, values?, server?, hours?}</c>. The panel is validated by
+    /// <see cref="ComposeSpec.TryParsePanel"/>, the compiler emits only catalog identifiers with bound values, and the
+    /// role's <c>statement_timeout</c> is the backstop. A cancellation propagates.
+    /// <para><paramref name="readLatency"/> (#4782) records this run, null records nothing.</para>
+    /// <para><paramref name="includeDataStartFields"/> adds the data-start sentence and instants for the web page to rewrite
+    /// in the browser's zone (<see cref="WebDataStartNote.AddComposedPanelInstants"/>).</para>
     /// </summary>
     internal static async Task<ComposeRunOutcome> RunComposedPanelAsync(
         NpgsqlDataSource postgres, JsonObject body, System.Threading.CancellationToken cancellationToken,
@@ -643,16 +640,12 @@ public static partial class DarlingWebEndpoints
         return ReadWindowBand.Of(body["hours"] is JsonValue hoursValue && hoursValue.TryGetValue<int>(out var hours) ? hours : DefaultComposeHours);
     }
 
-    /// <summary>Maps a failed (non-<see cref="ComposeRunOutcome.Payload"/>) <see cref="ComposeRunOutcome"/> onto its HTTP answer, apart
-    /// from the <c>/api/compose/run</c> route so the arms test without a Postgres round trip.
-    /// <see cref="ComposeRunOutcome.Fault"/> (#4283) is checked first: a store fault the author could not have caused gets the fixed-body
-    /// backstop of #4276, logged once with no role or host text, though its outcome is a BadRequest shape. Without a Fault,
-    /// <see cref="ComposeRunOutcome.IsServerError"/> false is a bad spec or the allow-listed "Query failed: {ex.MessageText}", which stays
-    /// because the author needs the syntax error. True is the generic catch's "Error running query: {ex.Message}", reclassified as
-    /// <see cref="ToHttpResult"/>'s ServerError arm does, since only the sentence survived. #8323: a cell stopped at the viewer role's
-    /// statement timeout (57014) is not the author's error and a notebook's reader is usually not its author, so that arm answers
-    /// <see cref="ComposeStatementTimeoutSentence"/> as <c>error</c>, built from <paramref name="body"/>, with the engine's text in
-    /// <c>detail</c>. Still 400, still one Warning log line.</summary>
+    /// <summary>Maps a failed <see cref="ComposeRunOutcome"/> to its HTTP answer, split from the route so it tests without
+    /// Postgres. <see cref="ComposeRunOutcome.Fault"/> (#4283) comes first: a store fault the author could not cause gets a
+    /// fixed body (#4276) with no role or host text. Otherwise a non-server error keeps the "Query failed" text for syntax
+    /// errors, and a server error is reclassified as <see cref="ToHttpResult"/> does. #8323: a viewer-role statement timeout
+    /// (57014) is not the author's error, so it answers <see cref="ComposeStatementTimeoutSentence"/> with the engine's text
+    /// in <c>detail</c>, still a 400 with one Warning.</summary>
     internal static IResult ComposeRunFailureResult(ComposeRunOutcome outcome, string route, ILogger logger, long elapsedMs, CancellationToken requestAborted, JsonObject? body = null)
     {
         /* W13: an unknown server is a plain 404 with its message, never a quiet empty answer. */
@@ -1377,14 +1370,11 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The MCP <c>describe_custom_view_catalog</c> default shape (#4198): the full catalog was three times the tool's response budget.
-    /// Re-groups <see cref="BuildComposeCatalogNode"/>'s <c>measures</c> by <c>source</c> and keeps <c>key</c>, <c>displayName</c>,
-    /// <c>kind</c>, <c>unitFamily</c> and <c>validAggregates</c>, which varies within a source (a ratio measure's is empty) so it cannot be
-    /// hoisted. Dropped fields are not part of a panel spec's vocabulary or are uniform per source (<c>allowedDimensions</c>, pinned by
-    /// <c>DarlingComposeTests</c>), and are reachable via <c>source=&lt;name&gt;</c> (<see cref="FilterComposeCatalogNodeBySource"/>) or
-    /// <c>full_detail=true</c>.
-    /// <para>Takes the already-built full node so the compact view re-shapes it and cannot drift from <c>full_detail=true</c> or
-    /// <c>/api/catalog</c>, which never compacts.</para>
+    /// The default shape of MCP <c>describe_custom_view_catalog</c> (#4198), small enough for its response budget: groups
+    /// the full node's <c>measures</c> by <c>source</c>, keeping <c>key</c>, <c>displayName</c>, <c>kind</c>,
+    /// <c>unitFamily</c> and <c>validAggregates</c> (which varies within a source). Other fields are reached by
+    /// <c>source=&lt;name&gt;</c> (<see cref="FilterComposeCatalogNodeBySource"/>) or <c>full_detail=true</c>.
+    /// <para>Re-shapes the built full node so it cannot drift from it or <c>/api/catalog</c>.</para>
     /// </summary>
     internal static JsonObject BuildComposeCatalogCompactNode(JsonObject full)
     {

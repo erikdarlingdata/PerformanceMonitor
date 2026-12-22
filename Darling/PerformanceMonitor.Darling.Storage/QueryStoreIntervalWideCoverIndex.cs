@@ -18,38 +18,28 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The covering index on the CLOSED day leaves of <c>collect.query_store_interval_wide</c> (#8549), built by the hourly
-/// convergence pass (<see cref="QueryStoreIntervalPartitions.RunMaintenancePassAsync(NpgsqlConnection, DateTime, ILogger, CancellationToken)"/>).
+/// The covering index on closed day leaves of <c>collect.query_store_interval_wide</c> (#8549), built by the hourly pass
+/// (<see cref="QueryStoreIntervalPartitions.RunMaintenancePassAsync(NpgsqlConnection, DateTime, ILogger, CancellationToken)"/>).
+/// INCLUDEing <see cref="IncludeColumns"/> gives an index-only scan for long per-server reads.
 ///
-/// <para><b>Why.</b> A 30-day Query Store read of one server's rows shares each leaf's pages with every other server. With only the
-/// plain <c>(server_id, first_execution_time)</c> index it reads about 37,000 blocks a day (15.3 s cold). INCLUDEing the columns the
-/// reads need (<see cref="IncludeColumns"/>) allows an index-only scan with 37 times fewer blocks.</para>
+/// <para>Closed leaves only: the upsert (<see cref="QueryStoreIntervalWide.UpsertSql"/>) sets columns this index holds,
+/// and such updates are not HOT (#4250, #4605). A row never leaves its day leaf, and an interval is re-read only while its
+/// <c>end_time</c> is past a cutoff at most <see cref="WatermarkPolicy.MaxCatchup"/> plus
+/// <see cref="PerformanceMonitor.Collectors.QueryStoreReplicaRouting.MaxLookBack"/> (#11207).</para>
 ///
-/// <para><b>Closed leaves only.</b> <c>execution_count</c>, <c>avg_duration_us</c> and <c>collection_time</c> are set by the upsert
-/// (<see cref="QueryStoreIntervalWide.UpsertSql"/>). An index holding a column an UPDATE sets makes that update non-HOT (#4250, #4605):
-/// 0 of 1,500 updates were HOT with the covering index. The upsert updates a row only through <c>ON CONFLICT</c> on the identity,
-/// which holds <c>first_execution_time</c>, so a row never leaves its day leaf. It re-reads an interval only while its <c>end_time</c> is
-/// past the cutoff, which <see cref="WatermarkPolicy.ClampCatchup"/> holds within <see cref="WatermarkPolicy.MaxCatchup"/> and a replica
-/// look-back moves back by at most <see cref="PerformanceMonitor.Collectors.QueryStoreReplicaRouting.MaxLookBack"/> (#11207).</para>
+/// <para>A leaf closes once past <see cref="EarlyCloseReach"/>
+/// (<see cref="IsClosed(QueryStoreIntervalPartitions.PartitionInfo, DateTime, TimeSpan)"/>):
+/// the longest interval (a day if unknown, then <see cref="UpsertReach"/>), plus those two, plus
+/// <see cref="QueryStoreIntervalWide.MaxBelowFloorCadence"/> for clock skew. It keeps its own copy of the trust tests in
+/// <see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/> to answer for the whole store in one statement.</para>
 ///
-/// <para><b>When a leaf closes.</b> Once the clock is <see cref="EarlyCloseReach"/> past its upper bound
-/// (<see cref="IsClosed(QueryStoreIntervalPartitions.PartitionInfo, DateTime, TimeSpan)"/>): the longest interval, plus
-/// <see cref="WatermarkPolicy.MaxCatchup"/>, plus <see cref="PerformanceMonitor.Collectors.QueryStoreReplicaRouting.MaxLookBack"/>, plus
-/// <see cref="QueryStoreIntervalWide.MaxBelowFloorCadence"/> of slack (the terms of <see cref="QueryStoreIntervalWide.EdgeMarginFor"/>).
-/// The slack covers skew between the store's clock and the monitored server's. An update on a covered leaf is not HOT (about 7.8 times
-/// slower). The longest interval is read once a pass (<see cref="ResolveLongestIntervalAsync"/>). Where it is unknown the term is a day
-/// (<see cref="QueryStoreIntervalWide.IntervalSpanMargin"/>) and the reach is <see cref="UpsertReach"/>. It keeps its own copy of the
-/// trust tests of <see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/> because this answers for the whole store in one statement.
-/// A catch-up or backfill INSERT writes an entry to every index either way, so it is not a HOT question.</para>
+/// <para>Also vacuumed (<see cref="VacuumAsync"/>): insert autovacuum lags, so pages are not all-visible and an
+/// index-only scan would visit the heap.</para>
 ///
-/// <para><b>And vacuumed.</b> An index-only scan visits the heap for each page not all-visible. Autovacuum's insert trigger waits for
-/// about 20 percent new rows, so a leaf closes with up to a fifth of its pages not all-visible. The step runs <c>VACUUM (SKIP_LOCKED)</c>
-/// (<see cref="VacuumAsync"/>) on a closed leaf with rows inserted since its last vacuum.</para>
-///
-/// <para><b>Hourly pass.</b> <see cref="EnsureAsync"/> builds <c>CREATE INDEX CONCURRENTLY IF NOT EXISTS</c> on ONE leaf at a time, newest
-/// closed leaf first, at most <see cref="MaxLeavesPerPass"/> a pass, under a <c>lock_timeout</c> of <see cref="BuildLockTimeoutSeconds"/>.
-/// Never on the parent (it clones onto hot leaves) and never on DEFAULT or the legacy table (<see cref="IsDayLeaf"/>). An INVALID leftover
-/// is dropped and rebuilt on a later pass. The plain <c>(server_id, first_execution_time)</c> index stays for other reads.</para>
+/// <para><see cref="EnsureAsync"/> builds <c>CONCURRENTLY</c> one leaf at a time, newest first, at most
+/// <see cref="MaxLeavesPerPass"/> a pass under <see cref="BuildLockTimeoutSeconds"/>. Never on the parent (it clones onto
+/// hot leaves), DEFAULT or the legacy table. An INVALID leftover is dropped and rebuilt. The plain
+/// <c>(server_id, first_execution_time)</c> index stays.</para>
 /// </summary>
 public static class QueryStoreIntervalWideCoverIndex
 {
@@ -267,11 +257,10 @@ AND   h.interval_length_minutes > 0;";
     }
 
     /// <summary>
-    /// The convergence step (#8549): a covering index on up to <see cref="MaxLeavesPerPass"/> closed day leaves that lack one, newest first,
-    /// each then vacuumed when it has rows inserted since its last vacuum. Count is the leaves worked. Any other table, or a store with
-    /// nothing to build, is <see cref="QueryStoreIntervalPartitions.StepOutcome.NothingToDo"/>. A failed longest-interval read logs one warning
-    /// and closes leaves at <see cref="UpsertReach"/>. A lock timeout or deadlock ends the pass with
-    /// <see cref="QueryStoreIntervalPartitions.StepOutcome.RetryLater"/>. A leaf dropped by retention between the read and its build is skipped.
+    /// Covers up to <see cref="MaxLeavesPerPass"/> closed leaves that lack the index, newest first, vacuuming those with new
+    /// rows (#8549). Count is leaves worked. Other tables or nothing to build give NothingToDo. A failed longest-interval read
+    /// warns once and uses <see cref="UpsertReach"/>. A lock timeout or deadlock returns RetryLater. A leaf dropped by
+    /// retention meanwhile is skipped.
     /// </summary>
     public static async Task<QueryStoreIntervalPartitions.StepResult> EnsureAsync(
         NpgsqlConnection connection, QueryStoreIntervalPartitions.IntervalTable table, DateTime utcNow, ILogger logger,
