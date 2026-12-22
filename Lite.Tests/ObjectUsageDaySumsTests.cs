@@ -1133,11 +1133,11 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     }
 
     /// <summary>
-    /// Pins the order of the bound's two reads: the in-flight read comes after the newest-stamp read, so a run stamped above the newest stamp
-    /// that enters and lands its first batch between the two is in neither read, and the reply is the one before the run (#12715).
+    /// A run stamped above the newest stamp that enters and lands its first batch between the bound's two reads is not in the reply: the
+    /// entering run moves the write count, the read runs again, and the second bound sits below the run's stamp (#12715).
     /// </summary>
     [Fact]
-    public async Task ARunEnteringAndLandingABatchBetweenTheBoundReads_OfAReadWithNoSums_IsInNeitherRead()
+    public async Task ARunEnteringAndLandingABatchBetweenTheBoundReads_OfAReadWithNoSums_LeavesTheBatchOutOfTheReply()
     {
         var service = await OpenAsync();
         DropTheSumsCatalog();

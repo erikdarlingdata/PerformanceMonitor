@@ -213,8 +213,21 @@ SELECT
                     fileName = $"imported_{fileName}";
                 }
 
+                /* A copied Query Store file is read through the archive views' globs at once, so the generation moves on both
+                   sides of the copy and a get_object_usage read that straddles it runs again (#12731). */
+                var queryStore = fileName.Contains("_query_store_stats", StringComparison.OrdinalIgnoreCase);
+                if (queryStore)
+                {
+                    _duckDb.BumpArchiveViewGeneration();
+                }
+
                 var destPath = Path.Combine(_currentArchivePath, fileName);
                 File.Copy(sourceFile, destPath, overwrite: true);
+                if (queryStore)
+                {
+                    _duckDb.BumpArchiveViewGeneration();
+                }
+
                 copied++;
             }
             catch (Exception ex)
