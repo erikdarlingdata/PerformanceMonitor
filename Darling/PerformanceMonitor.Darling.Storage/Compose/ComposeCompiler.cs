@@ -1898,8 +1898,10 @@ public static class ComposeCompiler
 
         /* The aggregated column: the delta for a cumulative counter, the column itself otherwise. */
         var aggColumn = measure.Archetype == MeasureArchetype.Cumulative ? measure.DeltaColumn! : measure.Column!;
-        /* #12594: a stored -1 that means not measured is no data. */
-        var qualified = measure.MinusOneIsNoData ? $"NULLIF({FactAlias}.{aggColumn}, -1)" : FactAlias + "." + aggColumn;
+        /* #12594: a stored -1 is no data, or 0 on a slot that holds nothing back. */
+        var qualified = measure.MinusOneIsNoData ? $"NULLIF({FactAlias}.{aggColumn}, -1)"
+            : measure.MinusOneIsZero ? $"GREATEST({FactAlias}.{aggColumn}, 0)"
+            : FactAlias + "." + aggColumn;
         var measured = MeasuredDeltaFilter(measure);
 
         var nativeExpr = aggregate switch

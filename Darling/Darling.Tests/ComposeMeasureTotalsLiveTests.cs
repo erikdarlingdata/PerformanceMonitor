@@ -102,7 +102,7 @@ public sealed class ComposeMeasureTotalsLiveTests
     }
 
     [Fact]
-    public async Task AStoredMinusOne_IsNoData_AndARealZeroStaysZero()
+    public async Task AStoredMinusOne_IsNoData_OrZeroOnASlotThatHoldsNothing()
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #12594 not-measured test.");
@@ -112,14 +112,15 @@ public sealed class ComposeMeasureTotalsLiveTests
         await using var connection = await OpenAsync(scratch.ConnectionString);
 
         await InsertAsync(connection, "pg_replication_slot_stats", C1, ("slot_name", "slot_none"), ("safe_wal_size_bytes", -1L), ("xmin_age", -1L));
-        await InsertAsync(connection, "pg_replication_slot_stats", C1, ("slot_name", "slot_real"), ("safe_wal_size_bytes", 500L), ("xmin_age", 0L));
+        await InsertAsync(connection, "pg_replication_slot_stats", C1, ("slot_name", "slot_real"), ("safe_wal_size_bytes", 500L), ("xmin_age", 40L));
         const string Safe = "\"measure\":\"pg_slot_safe_wal_size_bytes\",\"aggregate\":\"min\",\"unit\":\"bytes\"";
 
         await AssertAsync(connection, "pg_replication_slot_stats",
             Safe + ",\"filters\":[{\"dimension\":\"slot_name\",\"op\":\"eq\",\"value\":\"slot_none\"}]", ("", null, null));
         await AssertAsync(connection, "pg_replication_slot_stats", Safe, ("", 500, null));
         await AssertAsync(connection, "pg_replication_slot_stats", Safe + ",\"groupBy\":[\"slot_name\"]", ("slot_none", null, null), ("slot_real", 500, null));
-        await AssertAsync(connection, "pg_replication_slot_stats", "\"measure\":\"pg_slot_xmin_age\",\"aggregate\":\"min\"", ("", 0, null));
+        await AssertAsync(connection, "pg_replication_slot_stats", "\"measure\":\"pg_slot_xmin_age\",\"aggregate\":\"max\",\"groupBy\":[\"slot_name\"]",
+            ("slot_none", 0, null), ("slot_real", 40, null));
 
         await InsertAsync(connection, "pg_session_states", C1, ("xact_duration_ms", -1L), ("xmin_age", -1L));
         await InsertAsync(connection, "pg_session_states", C1, ("xact_duration_ms", 60000L), ("xmin_age", 7L));

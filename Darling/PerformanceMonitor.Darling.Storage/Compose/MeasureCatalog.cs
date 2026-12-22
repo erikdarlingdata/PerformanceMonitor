@@ -248,6 +248,10 @@ public sealed record ComposeMeasure
     /// panels, alert rules and backtests all see no data. A real 0 stays 0 and the stored rows do not change.</summary>
     public bool MinusOneIsNoData { get; init; }
 
+    /// <summary>The collector stores -1 in this column for a slot that holds nothing back: no xmin, or no WAL position (#12594). The
+    /// compiler reads that -1 as 0, so an alert rule on the measure clears when the slot lets go.</summary>
+    public bool MinusOneIsZero { get; init; }
+
     public required string NativeUnit { get; init; }
     public required string DefaultUnit { get; init; }
     public required string UnitFamily { get; init; }
@@ -1856,7 +1860,7 @@ public static class MeasureCatalog
         new ComposeMeasure
         {
             Key = "pg_slot_retained_wal_bytes", DisplayName = "Slot retained WAL", Category = CatPgReplication, SourceTable = "pg_replication_slot_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "retained_wal_bytes", MinusOneIsNoData = true,
+            Archetype = MeasureArchetype.Gauge, Column = "retained_wal_bytes", MinusOneIsZero = true,
             NativeUnit = "bytes", DefaultUnit = "mb", UnitFamily = FamilyBytes,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = PgSlotDims,
         },
@@ -1870,14 +1874,14 @@ public static class MeasureCatalog
         new ComposeMeasure
         {
             Key = "pg_slot_xmin_age", DisplayName = "Slot xmin age", Category = CatPgReplication, SourceTable = "pg_replication_slot_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "xmin_age", MinusOneIsNoData = true,
+            Archetype = MeasureArchetype.Gauge, Column = "xmin_age", MinusOneIsZero = true,
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = PgSlotDims,
         },
         new ComposeMeasure
         {
             Key = "pg_slot_catalog_xmin_age", DisplayName = "Slot catalog xmin age", Category = CatPgReplication, SourceTable = "pg_replication_slot_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "catalog_xmin_age", MinusOneIsNoData = true,
+            Archetype = MeasureArchetype.Gauge, Column = "catalog_xmin_age", MinusOneIsZero = true,
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = PgSlotDims,
         },
