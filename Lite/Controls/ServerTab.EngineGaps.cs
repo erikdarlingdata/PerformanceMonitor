@@ -177,8 +177,7 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// Fills the empty-state note by <see cref="EngineGapStateFromRuns"/>. With <paramref name="keepsOwnEmptyText"/> (a change grid that
-    /// already
-    /// says "no changes") the gap sentence replaces that text until the gap is gone.
+    /// already says "no changes") the gap sentence replaces that text until the gap is gone.
     /// </summary>
     /// <param name="message">The surface's <c>NoDataMessage</c> element, in the same cell as the grid or chart.</param>
     /// <param name="collectorName">The collector that feeds the surface, as the collector catalog names it.</param>

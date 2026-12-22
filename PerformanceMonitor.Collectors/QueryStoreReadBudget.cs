@@ -34,8 +34,7 @@ public static class QueryStoreReadBudget
     /// <summary>
     /// The per-database, per-pass budget on Darling's plan-XML fetch after the read (#5813), which the read budget does not cover.
     /// <para>Each chunk asks for <see cref="PlanFetchWidth"/> plans. A cut chunk keeps what it received, and the rest stay in the
-    /// plan-fetch
-    /// backlog for the next pass to fetch first. The watermark is unaffected.</para>
+    /// plan-fetch backlog for the next pass to fetch first. The watermark is unaffected.</para>
     /// <para>A cut usually receives nothing, as the statement fills a temp table before the first row. The runner counts a fetch failure
     /// (#2776 backoff) and records at least twice the chunk's share (<see cref="NextMsPerPlan"/>), so the same width is never cut empty
     /// twice.</para>
@@ -143,8 +142,8 @@ public static class QueryStoreReadBudget
     /// The <c>slowest</c> name <c>get_collection_health</c> shows (#5813): adds <see cref="TimedOutMarker"/> for a query_store database
     /// whose
     /// cost is exactly <see cref="Budget"/>, which <see cref="ObserveTimeout"/> records. Exactly, not at least, because a completed
-    /// database's
-    /// read, fetches and write can together pass it. A completed one landing exactly on it reads as timed out.
+    /// database's read, fetches and write can together pass it. A completed one landing exactly on it reads as timed
+    /// out.
     /// </summary>
     public static string? RenderSlowestItem(string? collectorName, string? slowestItem, int? slowestItemMs) =>
         slowestItem is not null

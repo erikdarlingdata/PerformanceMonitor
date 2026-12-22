@@ -141,9 +141,8 @@ OR    NOT EXISTS (SELECT 1 FROM collect.store_lock_waits AS w
 
     /// <summary>
     /// Closes one process's open waits, opened in an earlier read. $1 pid, $2 outcome, $3 duration ms or null, $4 end (naive UTC), $5 lock
-    /// or null
-    /// for any. Only a row opened within <see cref="OpenWaitMaxAge"/> before the end closes, so a pid reused after a store crash cannot
-    /// close
+    /// or null for any. Only a row opened within <see cref="OpenWaitMaxAge"/> before the end closes, so a pid reused
+    /// after a store crash cannot close
     /// an orphan row. Returns each closed id and duration so the caller can drop those under the threshold.
     /// </summary>
     public const string CloseSql = @"

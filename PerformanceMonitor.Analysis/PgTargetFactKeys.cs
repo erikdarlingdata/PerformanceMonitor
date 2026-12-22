@@ -596,8 +596,7 @@ public static class PgTargetFactKeys
 
     /// <summary>
     /// The <c>pg_settings</c> name behind a <c>CONFIG_PG_*</c> fact key, or <c>null</c> for an unknown key (the caller renders the KEY,
-    /// since a
-    /// guessed setting name is a wrong instruction).
+    /// since a guessed setting name is a wrong instruction).
     /// </summary>
     /// <remarks>Keys that are not one setting are spelled so they cannot be mistaken for a <c>pg_settings</c> row (#3691).</remarks>
     public static string? ConfigPgSettingName(string? key) => key switch
@@ -692,8 +691,7 @@ public static class PgTargetFactKeys
     /// <para><see cref="AnomalyWalVolume"/> folds onto <see cref="CheckpointPressure"/> because WAL volume leads checkpoint pressure.
     /// <see cref="AnomalyCpuBurn"/> also folds onto <see cref="CpuDecomposition"/>, as the cores fact is base-0 context (#3691).</para>
     /// <para><see cref="AnomalyBadActorShare"/> names the <see cref="BadActorFamily"/> alias, which no story path carries. The alias edge
-    /// in
-    /// <c>PgTargetRelationshipGraph.Query.cs</c> joins the anomaly to its statement's card.</para>
+    /// in <c>PgTargetRelationshipGraph.Query.cs</c> joins the anomaly to its statement's card.</para>
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string[]> AnomalyToFamilies =
         new Dictionary<string, string[]>(StringComparer.Ordinal)

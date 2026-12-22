@@ -304,13 +304,11 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// Where job history coverage starts for the window (<see cref="DataWindowFloor"/>, #4966). The first collection copies msdb history,
-    /// so a run
-    /// can predate its collection, and the caller names the earlier of this and the earliest run shown
+    /// so a run can predate its collection, and the caller names the earlier of this and the earliest run shown
     /// (<see cref="ViewerEventDataStart.Of"/>).
     /// With no <paramref name="serverId"/> it is the earliest among servers that hold a row or logged a run in the window.
     /// Null, with no query, for a window within <see cref="DurationTrendRouting.TruncationSlack"/>. Also null when no server in scope
-    /// counts
-    /// or the window lies wholly before the coverage.
+    /// counts or the window lies wholly before the coverage.
     /// </summary>
     /// <param name="serverId">The server the tab shows, or null for every server.</param>
     /// <param name="startUtc">The window's start, the one the read takes (<see cref="GetJobHistoryAsync"/>).</param>

@@ -316,9 +316,9 @@ public sealed class DuckDbNotificationRouteStore
 
     /// <summary>Replaces a route's match, scope, destinations and enabled flag. An empty destination removes that channel's credential,
     /// except an <see cref="NotificationRoute.OffChannels"/> channel whose saved flag is still set: unreadable at load, it keeps its flag
-    /// and
-    /// generation (#5366), so an untouched save cannot clear it into the fleet-wide route or app-wide URL. False when no such route exists.
-    /// A refused destination throws <see cref="RouteSecretException"/> and the route is unchanged.
+    /// and generation (#5366), so an untouched save cannot clear it into the fleet-wide route or app-wide URL. False
+    /// when no such route exists. A refused destination throws <see cref="RouteSecretException"/> and the route is
+    /// unchanged.
     /// <para>Order (#5775): (1) write each changed destination under a new generation and read it back (a failure removes the new keys and
     /// throws), (2) one UPDATE (if it throws, re-read the row: new generations mean it committed, else remove the new keys and rethrow),
     /// (3) delete the old generations of changed and cleared channels, leniently.</para></summary>

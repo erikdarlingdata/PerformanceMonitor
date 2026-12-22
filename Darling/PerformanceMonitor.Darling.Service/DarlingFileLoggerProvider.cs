@@ -98,10 +98,9 @@ public sealed class DarlingFileLoggerProvider : ILoggerProvider
     /// <summary>
     /// The folder the logs are written to. A parent that is a junction or symlink is followed when
     /// <see cref="DarlingManagedPostgres.ResolveStoreFolder"/> accepts it (trusted owner, a folder above closed to ordinary users, one hop
-    /// to a
-    /// directory with a trusted owner), and the returned path is under the real folder, so writes never go through the link. Any other
-    /// link,
-    /// including the log folder itself, is left for <see cref="DarlingFileSecurity.LogFolderProblem"/> to refuse.
+    /// to a directory with a trusted owner), and the returned path is under the real folder, so writes never go through
+    /// the link. Any other link, including the log folder itself, is left for
+    /// <see cref="DarlingFileSecurity.LogFolderProblem"/> to refuse.
     /// </summary>
     /// <exception cref="InvalidOperationException">The parent is a link that may not be followed, with the reason.</exception>
     internal static string ResolveLogDirectory(string logDirectory)
@@ -129,9 +128,9 @@ public sealed class DarlingFileLoggerProvider : ILoggerProvider
     /// Limits the log folder to SYSTEM, Administrators and the service account on Windows: logs name hosts, logins and error text, and
     /// ProgramData otherwise lets ordinary users read them. It locks only a folder known to be the service's own: neither it nor its parent
     /// (after <see cref="ResolveLogDirectory"/>) a junction or symlink, and owned by SYSTEM, Administrators, TrustedInstaller or the
-    /// service
-    /// account, since an owner can regain access and a lock by path follows a link. A folder that fails is not written to. The same holds
-    /// when its ACL cannot be set, unless it is already closed to everyone else (a changed Log On account leaves the previous owner).
+    /// service account, since an owner can regain access and a lock by path follows a link. A folder that fails is not
+    /// written to. The same holds when its ACL cannot be set, unless it is already closed to everyone else (a changed
+    /// Log On account leaves the previous owner).
     /// </summary>
     private static void RestrictLogDirectory(string logDirectory)
     {

@@ -190,8 +190,7 @@ ORDER BY page.collection_time DESC, page.score DESC, page.database_name, page.qu
     /// <summary>
     /// The newest FORCE_LAST_GOOD_PLAN enablement snapshot, one row per database. $1 server_id, $2 databases (#5244: one text[], NULL for
     /// all), $3 as-of instant (NULL for none). $2 filters rows only: the anchor stays the server's newest capture at or before $3, so
-    /// filtered
-    /// and unfiltered calls show the same capture and a past read never shows a later one.
+    /// filtered and unfiltered calls show the same capture and a past read never shows a later one.
     /// </summary>
     public const string AutomaticTuningSql = @"
 SELECT * FROM (

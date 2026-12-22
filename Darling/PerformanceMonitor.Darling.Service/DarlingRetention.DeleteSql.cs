@@ -49,13 +49,11 @@ public static partial class DarlingRetention
 
     /// <summary>
     /// #8784, #9706: time-sliced purge of a daily per-database list table. Reads take a database's newest capture, so an expired row goes
-    /// only
-    /// while a newer capture of the same (server, database) exists. Dropped databases go through
+    /// only while a newer capture of the same (server, database) exists. Dropped databases go through
     /// <see cref="DroppedDatabaseObjectListDeleteSql"/>.
     /// <para>An <c>EXISTS</c> inside <see cref="TimeSlicedDeleteSql"/> plans a quadratic hash semi join, so each pair's newest time is
-    /// found
-    /// once by skip scan and backward seek. <c>slice_start</c> counts only deletable rows, so a kept row never anchors an empty slice.
-    /// <c>$1</c> is the cutoff.</para>
+    /// found once by skip scan and backward seek. <c>slice_start</c> counts only deletable rows, so a kept row never
+    /// anchors an empty slice. <c>$1</c> is the cutoff.</para>
     /// </summary>
     /// <param name="table">One of <see cref="ObjectListTables"/>' tables, schema-qualified. A catalog constant, never user input.</param>
     internal static string ObjectListSliceDeleteSql(string table) => $@"
@@ -116,8 +114,7 @@ AND   d.collection_time < s.slice_start + INTERVAL '{TimescaleSupport.ChunkInter
     /// <c>collect.database_states</c> capture does not name it. The cutoff keeps a briefly absent database (detach and attach, rename and
     /// back).
     /// <para>The newest capture is read once behind a MATERIALIZED and <c>OFFSET 0</c> fence: <c>NOT EXISTS</c> per row hash anti joins
-    /// every
-    /// <c>database_states</c> row and spills on TimescaleDB.</para>
+    /// every <c>database_states</c> row and spills on TimescaleDB.</para>
     /// <para>A server keeps every list when its newest capture names no user database (<c>database_id</c> above 4), since a login without
     /// VIEW ANY DATABASE sees only a few, or when it has no <c>database_states</c> rows.</para>
     /// </summary>

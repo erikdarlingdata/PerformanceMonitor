@@ -90,9 +90,8 @@ public sealed class LiteAlertStateStore : IAlertStateStore
 
     /// <summary>
     /// #2203: forgets the alerted state on the falling edge, or a database parked, restored and parked again stays silent. This runs off
-    /// the
-    /// engine's in-memory active set, which is empty after a restart, so <c>LocalDataService.GetDatabaseStateDeviationsAsync</c> owns the
-    /// clear across restarts.
+    /// the engine's in-memory active set, which is empty after a restart, so
+    /// <c>LocalDataService.GetDatabaseStateDeviationsAsync</c> owns the clear across restarts.
     /// </summary>
     public Task ClearDatabaseStateAlertedAsync(string serverKey, string databaseName)
     {

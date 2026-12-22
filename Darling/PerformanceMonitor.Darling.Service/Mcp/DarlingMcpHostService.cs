@@ -1305,10 +1305,9 @@ public sealed class DarlingMcpHostService : BackgroundService
 
     /// <summary>
     /// The Kestrel listener layout for one start (#5288), shared with a live-HTTP test. In network mode the network listener is the one
-    /// HTTPS
-    /// listener when <paramref name="certificate"/> is set, with plain-HTTP loopback beside it unless the listen is loopback or a wildcard,
-    /// which would collide on the port (<see cref="ShouldAddLoopbackListeners"/>). A redirect port would reopen cleartext.
-    /// The caller disposes the certificate after the listener stops.
+    /// HTTPS listener when <paramref name="certificate"/> is set, with plain-HTTP loopback beside it unless the listen
+    /// is loopback or a wildcard, which would collide on the port (<see cref="ShouldAddLoopbackListeners"/>). A
+    /// redirect port would reopen cleartext. The caller disposes the certificate after the listener stops.
     /// </summary>
     internal static string DescribeNetworkStart(
         bool tlsServed, IPAddress primaryBind, int port, CidrAllowList allowedCidr, string origin)

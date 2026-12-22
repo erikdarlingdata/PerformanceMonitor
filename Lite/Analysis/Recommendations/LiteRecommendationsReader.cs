@@ -47,8 +47,8 @@ public sealed class LiteRecommendationsReader
 
     /// <summary>
     /// Reads the force-plan targets' forcing state once and maps the findings over it (#8542), so no card gives a force statement for a
-    /// plan
-    /// the store blocks. A failed read withholds nothing, and its reason reaches the card, whose command then says no target was checked.
+    /// plan the store blocks. A failed read withholds nothing, and its reason reaches the card, whose command then says
+    /// no target was checked.
     /// </summary>
     /// <param name="readForcePlanStates">The state read for a set of findings: the dictionary and a null
     /// reason, or null and why the read failed.</param>
