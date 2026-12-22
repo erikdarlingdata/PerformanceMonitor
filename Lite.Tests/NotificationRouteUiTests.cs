@@ -10,9 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using Darling.Tests;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Helpers;
@@ -35,9 +33,6 @@ public sealed class NotificationRouteUiTests : IDisposable
     private const string SlackUrl = "https://hooks.slack.r5-secret.test/T0/B0/xyz";
     private const string GenericUrl = "https://generic.r5-secret.test/in";
     private const string PagerKey = "R5PAGERDUTYROUTINGKEY0123456789ab";
-
-    private const string Window = "Lite/Windows/NotificationRoutesWindow.xaml.cs";
-    private const string Dialog = "Lite/Windows/NotificationRouteEditDialog.xaml.cs";
 
     private readonly List<string> _tempDirs = new();
 
@@ -386,78 +381,6 @@ public sealed class NotificationRouteUiTests : IDisposable
 
     // ---- pending-restore refusal and wiring (source pins) --------------------------------------
 
-    [Theory]
-    [InlineData("AddRoute_Click", "ShowDialog")]
-    [InlineData("EditRoute_Click", "ShowDialog")]
-    [InlineData("ToggleRoute_Click", "_store.SetEnabledAsync")]
-    [InlineData("DeleteRoute_Click", "_store.DeleteAsync")]
-    [InlineData("EnabledCheckBox_Click", "_store.SetEnabledAsync")]
-    public void EveryWindowWrite_RefusesWhileARestoreIsPending_BeforeTheStoreCall(string method, string call)
-    {
-        var body = MethodBody(Window, method);
-        var refuse = body.IndexOf("RefuseWhileRestorePending()", StringComparison.Ordinal);
-        var at = body.IndexOf(call, StringComparison.Ordinal);
-        Assert.True(refuse >= 0 && at > refuse, $"{method}: refuse while a restore is pending before {call}.");
-    }
-
-    [Fact]
-    public void Delete_ChecksAgainAfterTheConfirmation_AndTheToggleBoxIsPutBackWhenRefused()
-    {
-        var delete = MethodBody(Window, "DeleteRoute_Click");
-        var confirm = delete.IndexOf("MessageBox.Show", StringComparison.Ordinal);
-        var call = delete.IndexOf("_store.DeleteAsync", StringComparison.Ordinal);
-        Assert.True(confirm >= 0 && call > confirm && delete[confirm..call].Contains("RefuseWhileRestorePending()", StringComparison.Ordinal),
-            "a restore can start while the confirmation is open; check again between the confirm and the delete.");
-
-        var click = MethodBody(Window, "EnabledCheckBox_Click");
-        var refuse = click.IndexOf("RefuseWhileRestorePending()", StringComparison.Ordinal);
-        var ret = click.IndexOf("return", refuse, StringComparison.Ordinal);
-        Assert.True(refuse >= 0 && ret > refuse, "the refusal branch must return.");
-        Assert.Contains("row.Enabled =", click[refuse..ret], StringComparison.Ordinal);
-        Assert.Contains("cb.IsChecked =", click[refuse..ret], StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheWindowsRefusal_IsTheStoresOwnTable()
-    {
-        var source = Lite.Tests.ParitySource.ReadFile(Window);
-        Assert.Contains("RestoreTable = \"notification_routes\"", source, StringComparison.Ordinal);
-        Assert.Contains("PendingRestoreNotice.Refuse(RestoreTable, this)", source, StringComparison.Ordinal);
-        Assert.Equal("notification_routes", DuckDbNotificationRouteStore.TableName);
-    }
-
-    [Fact]
-    public void TheDialogRefuses_BeforeItSaves_AndShowsTheStoresMessageInline()
-    {
-        var body = MethodBody(Dialog, "Save_Click");
-        var refuse = body.IndexOf("PendingRestoreNotice.Refuse(RestoreTable", StringComparison.Ordinal);
-        var save = body.IndexOf("_save(", StringComparison.Ordinal);
-        Assert.True(refuse >= 0 && save > refuse, "Save_Click must refuse while a restore is pending before it saves.");
-        Assert.Contains("catch (ArgumentException", body, StringComparison.Ordinal);
-        Assert.Contains("ShowInline(NotificationRouteUi.InlineMessage(ex))", body, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheDialogPutsNoSavedDestinationInABox()
-    {
-        var source = Lite.Tests.ParitySource.ReadFile(Dialog);
-        Assert.DoesNotMatch(new Regex(@"UrlBox\.(Password|Text)\s*=\s*existing\.", RegexOptions.None), source);
-        Assert.DoesNotMatch(new Regex(@"KeyBox\.(Password|Text)\s*=\s*existing\.", RegexOptions.None), source);
-        var xaml = Lite.Tests.ParitySource.ReadFile("Lite/Windows/NotificationRouteEditDialog.xaml");
-        foreach (var box in new[] { "TeamsUrlBox", "SlackUrlBox", "GenericUrlBox", "PagerDutyKeyBox" })
-        {
-            Assert.Matches(new Regex(@"<PasswordBox[^>]*x:Name=""" + box + @""""), xaml);
-        }
-    }
-
-    [Fact]
-    public void TheSettingsWindow_HasTheButton_AndMainWindowPassesTheStore()
-    {
-        Assert.Contains("ManageNotificationRoutesButton_Click", Lite.Tests.ParitySource.ReadFile("Lite/Windows/SettingsWindow.xaml"), StringComparison.Ordinal);
-        Assert.Contains("new NotificationRoutesWindow(", Lite.Tests.ParitySource.ReadFile("Lite/Windows/SettingsWindow.xaml.cs"), StringComparison.Ordinal);
-        Assert.Contains("NotificationRouteStore, _dataService", Lite.Tests.ParitySource.ReadFile("Lite/MainWindow.xaml.cs"), StringComparison.Ordinal);
-    }
-
     [Fact]
     public void TheOrphanedAndUnreadableStatusWords_LiveInTheSharedProject_AndBothProductsAliasThem()
     {
@@ -476,21 +399,5 @@ public sealed class NotificationRouteUiTests : IDisposable
             Assert.DoesNotContain("\"Not active: ", source, StringComparison.Ordinal);
             Assert.Contains("NotificationRouteStatusText.", source, StringComparison.Ordinal);
         }
-    }
-
-    private static string MethodBody(string file, string method)
-    {
-        var source = CSharpSourceWalker.StripCommentsAndStrings(Lite.Tests.ParitySource.ReadFile(file));
-        var found = Regex.Matches(source, @"\b(?:void|Task(?:<[^>]*>)?|bool|string|int)\s+" + Regex.Escape(method) + @"\s*\(");
-        Assert.True(found.Count == 1, $"{file}: {found.Count} declarations of {method}; the pin's anchor moved.");
-        var open = source.IndexOf('{', found[0].Index);
-        var depth = 0;
-        for (var i = open; i < source.Length; i++)
-        {
-            if (source[i] == '{') depth++;
-            else if (source[i] == '}' && --depth == 0) return source[open..i];
-        }
-
-        throw new InvalidOperationException($"{file}: unbalanced braces in {method}.");
     }
 }

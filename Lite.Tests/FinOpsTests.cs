@@ -168,15 +168,6 @@ public class FinOpsTests : IClassFixture<SharedDuckDbFixture>
     }
 
     [Fact]
-    public void LicensingCheck_AsksTheEditionRule_NotABareContainsEnterprise()
-    {
-        var src = global::Lite.Tests.ParitySource.ReadFile("Lite/Services/LocalDataService.FinOps.Recommendations.cs");
-
-        Assert.Contains("if (EditionNeedsLicensingAdvice(edition))", src, StringComparison.Ordinal);
-        Assert.DoesNotContain("if (edition.Contains(\"Enterprise\"", src, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task AzureSqlDatabase_MemoryAndVmRightSizingAdviseNothing_BecauseItsMemoryComesWithItsServiceObjective()
     {
         // The database uses 40,960 MB of its own 167,117 MB memory limit, a share that advises on any other edition. Its

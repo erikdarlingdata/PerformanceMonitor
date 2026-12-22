@@ -29,6 +29,8 @@ namespace Lite.Tests;
 /// dismiss or mute save (the timer's reload would wipe it within 30 seconds). The toast shows the same notice a refused save shows. The
 /// driver's text goes to the log only.
 /// </summary>
+[InMemoryCredentials]
+[Collection("application-theme")]
 public sealed class AlertActionFailureTests : IDisposable
 {
     private readonly string _tempDir;
@@ -72,7 +74,7 @@ public sealed class AlertActionFailureTests : IDisposable
         public Task<IReadOnlyList<MuteRule>> LoadAllAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<MuteRule>>([]);
         public Task InsertAsync(MuteRule rule) => throw new InvalidOperationException("driver boom insert");
         public Task UpdateAsync(MuteRule rule) => Task.CompletedTask;
-        public Task SetEnabledAsync(string ruleId, bool enabled) => Task.CompletedTask;
+        public Task SetEnabledAsync(string ruleId, bool enabled) => throw new InvalidOperationException("driver boom enable");
         public Task DeleteAsync(string ruleId) => Task.CompletedTask;
         public Task DeleteExpiredAsync(IReadOnlyList<string> expiredIds) => Task.CompletedTask;
     }
@@ -248,6 +250,36 @@ public sealed class AlertActionFailureTests : IDisposable
             var notice = Assert.Single(shown);
             Assert.Contains("couldn't be saved", notice);
             Assert.True(closed);
+        }
+        finally
+        {
+            PendingRestoreNotice.Show = previous;
+        }
+    }
+
+    [Fact]
+    public void ARefusedRuleToggle_PutsTheRuleAndTheBoxBack_AndSaysSo()
+    {
+        var shown = new List<string>();
+        var previous = PendingRestoreNotice.Show;
+        PendingRestoreNotice.Show = (_, message, _) => shown.Add(message);
+        try
+        {
+            var (ruleEnabled, boxChecked) = StaTestThread.Run(() => PerformanceMonitorLite.Tests.DialogWalkTestHost.WithTheme(() =>
+            {
+                var window = new PerformanceMonitorLite.Windows.ManageMuteRulesWindow(ThrowingMuteService());
+                /* The two-way binding has already flipped the rule and the box when the click handler runs. */
+                var rule = new MuteRule { Enabled = false };
+                var box = new System.Windows.Controls.CheckBox { DataContext = rule, IsChecked = false };
+                window.GetType().GetMethod("EnabledCheckBox_Click", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                    .Invoke(window, [box, new System.Windows.RoutedEventArgs()]);
+                window.Close();
+                return (rule.Enabled, box.IsChecked);
+            }));
+
+            Assert.True(ruleEnabled);
+            Assert.True(boxChecked);
+            Assert.Contains("couldn't be saved", Assert.Single(shown));
         }
         finally
         {

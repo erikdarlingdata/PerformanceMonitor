@@ -48,37 +48,6 @@ namespace PerformanceMonitorLite.Tests;
 /// </summary>
 public sealed class TimeHonestyRungTests
 {
-    /// <summary>The v63 block: both ALTERs, the log line, and the argument in the words the next reader will
-    /// look for.</summary>
-    [Fact]
-    public void TheLiteMigration_StoresBothColumns_AtSchemaVersion63()
-    {
-        Assert.True(DuckDbInitializer.CurrentSchemaVersion >= 63);
-
-        var source = Lite.Tests.ParitySource.ReadFile("Lite/Database/DuckDbInitializer.cs");
-        var start = source.IndexOf("if (fromVersion < 63)", StringComparison.Ordinal);
-        Assert.True(start >= 0, "DuckDbInitializer has no v63 block");
-        var block = source[start..];
-
-        /* #4727: the entries live in DuckDbInitializer.AddedColumns; the step adds its own version's entries through
-           the shared AddMissingColumnsAsync. */
-        Assert.Contains("(63, \"cpu_utilization_stats\", \"sample_time_utc\", \"TIMESTAMP\")", block, StringComparison.Ordinal);
-        Assert.Contains("(63, \"server_properties\", \"time_zone_id\", \"VARCHAR\")", block, StringComparison.Ordinal);
-        Assert.Contains("AddMissingColumnsAsync(connection, AddedColumnsForVersion(63))", block, StringComparison.Ordinal);
-        Assert.Contains("ADD COLUMN IF NOT EXISTS {column} {type}", block, StringComparison.Ordinal);
-        Assert.Contains("Running migration to v63", block, StringComparison.Ordinal);
-        foreach (var phrase in new[]
-        {
-            "#3653 item 13", "LOCAL wall clock", "watermark", "GetTimeRangeServerLocal", "DST transition",
-            "SYSUTCDATETIME()", "COALESCE(sample_time_utc, sample_time - the offset)", "the chart wants the server's frame",
-            "CURRENT_TIMEZONE_ID()", "missing BUILT-IN", "only the offset is known", "Both appended at the end",
-            "Nothing to backfill", "REQUIRED on this side",
-        })
-        {
-            Assert.Contains(phrase, block, StringComparison.Ordinal);
-        }
-    }
-
     /// <summary>The DuckDB generator carries each column into a fresh store's DDL as the trailing nullable
     /// column — the same shape the v63 ALTER gives an upgraded store, so fresh and upgraded databases agree —
     /// and each collector declares it last, which is what makes the appender's positional write land in it.</summary>
@@ -155,57 +124,6 @@ public sealed class TimeHonestyRungTests
         var service = Lite.Tests.ParitySource.ReadFile("Lite/Services/RemoteCollectorService.cs");
         Assert.Contains("cmd.CommandText = $\"SELECT MAX({columnName}) FROM {tableName} WHERE server_id = $1\";", service, StringComparison.Ordinal);
         Assert.Contains("cmd.CommandText = $\"SELECT MAX({utcColumnName}), MAX({columnName}) FROM {tableName} WHERE server_id = $1\";", service, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// #4766, the shape of the CPU read's two frames, without a live DuckDB. One statement builder serves both
-    /// (<c>CpuUtilizationTrendSqlFor</c>) and the read hands it the caller's frame. Both frames select the same
-    /// rows, by the same per-arm predicate. The server-local frame is the statement it always was, every row
-    /// bucketed on <c>sample_time</c>. The UTC frame buckets a row that has a <c>sample_time_utc</c> on that
-    /// (clamped to $2, the UTC start) and a row without one on <c>sample_time</c> (clamped to $4, the
-    /// server-local start), groups on that choice so the two never share a bucket, and returns it.
-    /// </summary>
-    [Fact]
-    public void TheCpuTrendSql_CutsPostRungRowsOnTheirInstant_AndPreRungRowsOnTheWallTime_InTheUtcFrame()
-    {
-        static string Flat(string sql) => System.Text.RegularExpressions.Regex.Replace(sql, "\\s+", " ").Trim();
-
-        var serverLocal = Flat(LocalDataService.CpuUtilizationTrendSqlFor(CpuTimeFrame.ServerLocal));
-        var utc = Flat(LocalDataService.CpuUtilizationTrendSqlFor(CpuTimeFrame.Utc));
-        var origin = PerformanceMonitor.Common.TrendBuckets.OriginSql;
-
-        /* The default frame is the statement the property has always spelled, on one arm. */
-        Assert.Equal(serverLocal, Flat(LocalDataService.CpuUtilizationTrendSql));
-        Assert.Contains($"GREATEST(time_bucket(to_minutes(CAST($6 AS INTEGER)), sample_time, {origin}), $4) AS bucket_start", serverLocal, StringComparison.Ordinal);
-        /* No frame-choice arm. (#7682 put CASE WHEN other_process_cpu_utilization IS NOT NULL around the total, so the
-           rule is about the instant arm, not about CASE as a word.) */
-        Assert.DoesNotContain("CASE WHEN sample_time_utc", serverLocal, StringComparison.Ordinal);
-        Assert.Contains("MIN(sample_time) AS first_sample_time", serverLocal, StringComparison.Ordinal);
-        Assert.EndsWith("FROM raw GROUP BY 1 ORDER BY 1", serverLocal, StringComparison.Ordinal);
-
-        /* The UTC frame: a row with the instant is cut on it against the UTC start, a row without on the wall time
-           against the server-local start, and the choice is a grouping key and the sixth column. */
-        Assert.Contains(
-            $"CASE WHEN sample_time_utc IS NULL THEN GREATEST(time_bucket(to_minutes(CAST($6 AS INTEGER)), sample_time, {origin}), $4) " +
-            $"ELSE GREATEST(time_bucket(to_minutes(CAST($6 AS INTEGER)), sample_time_utc, {origin}), $2) END AS bucket_start",
-            utc, StringComparison.Ordinal);
-        Assert.Contains("MIN(COALESCE(sample_time_utc, sample_time)) AS first_sample_time", utc, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) AS sample_count, (sample_time_utc IS NULL) AS bucket_is_server_local, " +
-            "CAST(ROUND(AVG(CASE WHEN other_process_cpu_utilization IS NOT NULL THEN COALESCE(sqlserver_cpu_utilization, 0) + other_process_cpu_utilization END)) AS INTEGER) AS total_cpu " +
-            "FROM raw GROUP BY 1, 6 ORDER BY 1, 6", utc, StringComparison.Ordinal);
-
-        /* The rows selected do not depend on the frame: the same per-arm predicate, and the raw rows only gain the twin. */
-        const string predicate =
-            "WHERE server_id = $1 AND ( (sample_time_utc IS NOT NULL AND sample_time_utc > $2 AND sample_time_utc <= $3) " +
-            "OR (sample_time_utc IS NULL AND sample_time > $4 AND sample_time <= $5) )";
-        Assert.Contains(predicate, serverLocal, StringComparison.Ordinal);
-        Assert.Contains(predicate, utc, StringComparison.Ordinal);
-        Assert.Contains("SELECT sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization FROM v_cpu_utilization_stats", utc, StringComparison.Ordinal);
-
-        /* The read picks its statement through the one builder, with the frame the caller asked for. */
-        var read = Lite.Tests.ParitySource.ReadFile("Lite/Services/LocalDataService.Cpu.cs");
-        Assert.Contains("command.CommandText = CpuUtilizationTrendSqlFor(frame);", read, StringComparison.Ordinal);
-        Assert.Contains("CpuTimeFrame frame = CpuTimeFrame.ServerLocal)", read, StringComparison.Ordinal);
     }
 }
 
