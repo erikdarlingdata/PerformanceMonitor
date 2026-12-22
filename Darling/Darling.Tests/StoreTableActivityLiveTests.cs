@@ -205,8 +205,8 @@ ANALYZE;";
     }
 
     /// <summary>
-    /// One table's counters reset alone do not move the database's reset time, so the fall below the baseline stays the sign: the new value
-    /// is the hour's difference.
+    /// #12644: one table's counters reset alone. The reset table counts from zero by its fallen counter, and a table that was not reset keeps
+    /// its difference, although the database's reset time moved.
     /// </summary>
     [Fact]
     public async Task OneTablesCountersResetAlone_StillCountFromZero_ByTheFallRule()
@@ -224,15 +224,19 @@ ANALYZE;";
             var t0 = HourThreeDaysBack();
             var t1 = t0.AddHours(1);
 
+            await ExecAsync(store, "CREATE TABLE zz9413.kept (id integer)", ct);
+            await ExecAsync(store, "INSERT INTO zz9413.kept SELECT g FROM generate_series(1, 7) AS g", ct);
             await ExecAsync(store, "INSERT INTO zz9413.pt SELECT g, 'x' FROM generate_series(1, 10) AS g", ct);
             Assert.Equal(0, await CaptureAsync(scratch.ConnectionString, t0, ct));
 
             await ExecAsync(store, "SELECT pg_stat_reset_single_table_counters('zz9413.pt'::regclass)", ct);
             await ExecAsync(store, "INSERT INTO zz9413.pt SELECT g, 'y' FROM generate_series(100, 102) AS g", ct);
+            await ExecAsync(store, "INSERT INTO zz9413.kept SELECT g FROM generate_series(8, 9) AS g", ct);
             Assert.True(await CaptureAsync(scratch.ConnectionString, t1, ct) > 0);
 
-            var afterReset = Assert.Single(await ActivityAsync(store, t1, ct), r => (string)r["table_name"] == "pt");
-            Assert.Equal(3L, (long)afterReset["tup_inserted"]);
+            var rows = await ActivityAsync(store, t1, ct);
+            Assert.Equal(3L, (long)Assert.Single(rows, r => (string)r["table_name"] == "pt")["tup_inserted"]);
+            Assert.Equal(2L, (long)Assert.Single(rows, r => (string)r["table_name"] == "kept")["tup_inserted"]);
 
             bodySucceeded = true;
         }

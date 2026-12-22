@@ -246,7 +246,8 @@ ALTER TABLE collect.query_store_closed_day_built ADD COLUMN IF NOT EXISTS clutte
 
     /// <summary>#9148: whether the raw stats table still holds <paramref name="day"/> whole, from its oldest <c>collection_time</c>
     /// (<see cref="StatsFloorSql"/>): the day is whole when it is on or after the first midnight at or after the floor. Clutter days are
-    /// keyed by that column and the table is purged on it (whole chunks), so the day has no margin below it. No floor means nothing was purged.</summary>
+    /// keyed by that column and the table is purged on it (whole chunks), so the day has no margin below it. A null floor reads as whole: a caller
+    /// that found no raw row gives the raw purge's edge instead (<see cref="ReadRawFloorAsync"/>).</summary>
     public static bool StatsHoldDayWhole(DateTime? floor, DateOnly day)
     {
         if (floor is not { } f)
@@ -357,13 +358,13 @@ WHERE server_id = $1
   AND hour_utc < $2::timestamp + interval '1 day';";
 
     /// <summary>#11061: fills one (server, day) of the per-hour slicer table from the day's <c>query_store_slicer_hourly</c> rows: the hour's
-    /// distinct query count across every database and the five sums, the unfiltered 60 minute slicer's own aggregate over those rows. $1
-    /// server_id, $2 day.</summary>
+    /// query count and the five sums, the unfiltered 60 minute slicer's own aggregate over those rows. The source holds one row per
+    /// (hour, database_name, query_id), so the count of rows with a query_id is the count of queries (#12644). $1 server_id, $2 day.</summary>
     public const string BuildSlicerHourDaySql = @"
 INSERT INTO collect.query_store_slicer_hour_rollup
     (server_id, hour_utc, query_count, cpu_wsum, duration_wsum, logical_reads_wsum, logical_writes_wsum, physical_reads_wsum)
 SELECT
-    h.server_id, h.hour_utc, COUNT(DISTINCT h.query_id),
+    h.server_id, h.hour_utc, COUNT(h.query_id),
     SUM(h.cpu_wsum), SUM(h.duration_wsum), SUM(h.logical_reads_wsum), SUM(h.logical_writes_wsum), SUM(h.physical_reads_wsum)
 FROM collect.query_store_slicer_hourly AS h
 WHERE h.server_id = $1
@@ -1355,7 +1356,7 @@ ORDER BY day_utc;";
 
     /// <summary>The builds due at <paramref name="nowUtc"/>, newest day first.</summary>
     public static async Task<IReadOnlyList<Build>> PlanBuildsAsync(
-        NpgsqlConnection connection, DateTime nowUtc, int retentionDays, CancellationToken cancellationToken)
+        NpgsqlConnection connection, DateTime nowUtc, int retentionDays, int? rawHeldDays, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
 
@@ -1381,7 +1382,7 @@ ORDER BY day_utc;";
         /* #9287: a day the purge may already have thinned (MayBeThinned) is never built, or rebuilt, from the interval table. A never-built one
            stays with the interval table. A built one keeps its rollup: its rebuild mark is cleared, so the reader keeps serving it. */
         var plan = new List<Build>(builds.Count);
-        var floors = new Dictionary<int, DateTime?>();
+        var floors = new Dictionary<int, DateTime>();
         for (var i = 0; i < builds.Count; i++)
         {
             var build = builds[i];
@@ -1394,7 +1395,7 @@ ORDER BY day_utc;";
                 {
                     if (!floors.TryGetValue(build.ServerId, out var floor))
                     {
-                        floor = await ReadFloorAsync(connection, null, StatsFloorSql, build.ServerId, cancellationToken);
+                        floor = await ReadRawFloorAsync(connection, null, build.ServerId, nowUtc, rawHeldDays, cancellationToken);
                         floors[build.ServerId] = floor;
                     }
 
@@ -1417,14 +1418,16 @@ ORDER BY day_utc;";
         return plan;
     }
 
-    /// <summary>#9287: clears the rebuild mark of a built day that <see cref="MayBeThinned"/>, so its rollup stays served.
-    /// $1 server_id, $2 day.</summary>
+    /// <summary>#9287: clears the rebuild mark of a built day that <see cref="MayBeThinned"/>, so its rollup stays served. A day with
+    /// no source rows keeps its mark (#12644): it may be the empty row <see cref="MarkLateDaysSql"/> inserts for a day that was never
+    /// built, and a reader takes a marked day from the interval table. $1 server_id, $2 day.</summary>
     public const string ClearThinDayMarkSql = @"
 UPDATE collect.query_store_closed_day_built
 SET rebuild_needed = false
 WHERE server_id = $1
   AND day_utc = $2
   AND rebuild_needed
+  AND source_rows > 0
   AND NOT removed;";
 
     /// <summary>#9287: the oldest <c>collection_time</c> the raw stats table holds for one server, the floor
@@ -1433,6 +1436,14 @@ WHERE server_id = $1
 SELECT MIN(s.collection_time)
 FROM collect.query_store_stats AS s
 WHERE s.server_id = $1;";
+
+    /// <summary>#12644: <see cref="StatsFloorSql"/> for one server. A server with no raw row has lost every row older than raw keeps, so
+    /// the raw purge's edge stands in for its floor. <paramref name="rawHeldDays"/> is
+    /// <see cref="QueryStoreClutterHourly.RawHeldDaysAsync"/>'s answer; unknown, it is <see cref="TimescaleSupport.RawRetentionSpan"/>.</summary>
+    private static async Task<DateTime> ReadRawFloorAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime nowUtc, int? rawHeldDays, CancellationToken cancellationToken) =>
+        await ReadFloorAsync(connection, transaction, StatsFloorSql, serverId, cancellationToken)
+        ?? nowUtc.AddDays(-(rawHeldDays ?? (int)TimescaleSupport.RawRetentionSpan.TotalDays));
 
     /// <summary>#9383: removes the clutter stamp of a built day that holds no clutter row and ends at or before its server's oldest raw
     /// row, so the clutter route does not serve it as "no plans" where raw never held it. Without the stamp the day is not built again
@@ -1672,8 +1683,14 @@ WHERE b.server_id = f.server_id
     /// Builds one (server, day) in one transaction: the built row is taken first, the day is cleared from both tables and filled
     /// again. Returns the interval rows read, or -1 when the day is removed and nothing was built.
     /// </summary>
+    public static Task<long> BuildDayAsync(
+        NpgsqlConnection connection, int serverId, DateOnly day, DateTime nowUtc, CancellationToken cancellationToken) =>
+        BuildDayAsync(connection, serverId, day, nowUtc, null, cancellationToken);
+
+    /// <summary><see cref="BuildDayAsync(NpgsqlConnection, int, DateOnly, DateTime, CancellationToken)"/> with the days raw keeps
+    /// (<see cref="ReadRawFloorAsync"/>).</summary>
     public static async Task<long> BuildDayAsync(
-        NpgsqlConnection connection, int serverId, DateOnly day, DateTime nowUtc, CancellationToken cancellationToken)
+        NpgsqlConnection connection, int serverId, DateOnly day, DateTime nowUtc, int? rawHeldDays, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
 
@@ -1709,7 +1726,7 @@ WHERE b.server_id = f.server_id
            build took from raw whole (and the stamp that says so), and only the grid and the slicer are built again. A day with no such rows
            (never built, built before the clutter rollups, or its clutter not from its previous build) gets no clutter and no stamp, so it
            stays unserved and the clutter route reads raw for it. */
-        var rawWhole = StatsHoldDayWhole(await ReadFloorAsync(connection, transaction, StatsFloorSql, serverId, cancellationToken), day);
+        var rawWhole = StatsHoldDayWhole(await ReadRawFloorAsync(connection, transaction, serverId, nowUtc, rawHeldDays, cancellationToken), day);
         var keepClutter = !rawWhole && hadClutter;
         var buildClutter = rawWhole;
         await DeleteDayAsync(connection, transaction, serverId, day, cancellationToken, keepClutter);
@@ -1839,7 +1856,7 @@ WHERE b.server_id = f.server_id
         /* #9383: before the plan, so a day it unstamps is planned with no stamp and, raw not holding it whole, is not built. */
         var rawHeldDays = await QueryStoreClutterHourly.RawHeldDaysAsync(connection, rawRetentionDays, cancellationToken);
         var unstamped = rawHeldDays is { } held ? await UnstampEmptyClutterDaysAsync(connection, held, cancellationToken) : 0L;
-        var plan = await PlanBuildsAsync(connection, nowUtc, retentionDays, cancellationToken);
+        var plan = await PlanBuildsAsync(connection, nowUtc, retentionDays, rawHeldDays, cancellationToken);
 
         foreach (var item in plan)
         {
@@ -1851,7 +1868,7 @@ WHERE b.server_id = f.server_id
             started++;
             try
             {
-                await BuildDayAsync(connection, item.ServerId, item.Day, nowUtc, cancellationToken);
+                await BuildDayAsync(connection, item.ServerId, item.Day, nowUtc, rawHeldDays, cancellationToken);
                 built++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

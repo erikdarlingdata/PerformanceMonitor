@@ -238,6 +238,18 @@ public sealed class QueryStoreClutterTests
         Assert.Equal(new[] { expectedReason }, reasons);
     }
 
+    /// <summary>#12644: a case-sensitive server can hold two databases whose names differ only in case, and each is its own row.</summary>
+    [Fact]
+    public void TwoDatabasesThatDifferOnlyInCase_AreTwoRows()
+    {
+        var rows = QueryStoreClutter.Compose(
+            [ReadCost("Sales", 10, 10, 95), ReadCost("SALES", 10, 10, 95)],
+            [Churn("Sales", 1), Churn("SALES", 1)],
+            [Config("Sales", "READ_WRITE"), Config("SALES", "READ_WRITE")]);
+
+        Assert.Equal(["SALES", "Sales"], rows.Select(r => r.DatabaseName).Order(StringComparer.Ordinal));
+    }
+
     [Fact]
     public void ReadOnlyForTheDatabaseState_StillLetsTheOtherArmsGrade_AndSaysItIsNotClutter()
     {
@@ -425,6 +437,24 @@ public sealed class QueryStoreClutterTests
         /* waits per server: 1 → 36000 + 7200 (the sleep wait is dropped), 3 → 3600; server 2 is the replica → [3600, 43200] → 3600 */
         Assert.Equal(3600.0, median.QdsWaitMsPerHour);
         Assert.Equal(2, median.ServersInWaitMedian);
+    }
+
+    [Fact]
+    public void TheFleetMedian_LeavesOutAServerWhoseWaitRateIsUnknown()
+    {
+        var at = new DateTime(2026, 9, 20);
+        var waits = new[]
+        {
+            new DarlingQueryStoreClutterReader.QdsWaitRow(1, "QDS_LOADDB", 3600, 10, 3600, 3600, 60, 0, 0, at, at),
+            /* one sample with no interval: no rate can be formed */
+            new DarlingQueryStoreClutterReader.QdsWaitRow(2, "QDS_LOADDB", 500, 1, 0, 0, 1, 0, 1, at, at),
+        };
+
+        var median = QueryStoreClutter.ComputeFleetMedian(
+            [1, 2], [], Array.Empty<DarlingQueryStoreClutterReader.PlanChurnRow>(), [], waits);
+
+        Assert.Equal(3600.0, median.QdsWaitMsPerHour);
+        Assert.Equal(1, median.ServersInWaitMedian);
     }
 
     [Fact]

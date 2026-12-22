@@ -2063,6 +2063,7 @@ public sealed partial class ViewerDataService
             SELECT DISTINCT ON (query_id, plan_id, runtime_stats_interval_id, first_execution_time, database_name, execution_type_desc, replica_role)
                 collection_time,
                 interval_start_time_utc,
+                database_name,
                 query_id,
                 execution_count,
                 avg_cpu_time_us,
@@ -2112,6 +2113,7 @@ public sealed partial class ViewerDataService
                Legacy rows have no interval start and keep collection_time placement, so a window spanning
                the upgrade renders correctly on both sides and the lag disappears as those rows age out. */
             SELECT
+                database_name,
                 query_id,
                 date_bin(CAST($5 AS integer) * INTERVAL '1 minute', COALESCE(interval_start_time_utc, collection_time), {{TrendBucketSql.OriginSql}}) AS bucket,
                 CAST(avg_cpu_time_us AS double precision) * execution_count AS cpu,
@@ -2127,9 +2129,10 @@ public sealed partial class ViewerDataService
                on the field store, under a GROUP BY it could not hash. The deduped rows arrive sorted by query_id,
                so numbering each query's rows within a bucket is a sort of about 100 rows at a time (an Incremental
                Sort), and the bucket totals are then a plain hash aggregate over the bucket. qrn = 1 marks the
-               first row of each query_id inside a bucket, so counting those rows is COUNT(DISTINCT query_id):
-               a NULL query_id is never counted, as before. */
-            SELECT *, ROW_NUMBER() OVER (PARTITION BY query_id, bucket) AS qrn
+               first row of each query inside a bucket, so counting those rows is the distinct queries. A query is
+               (database_name, query_id), because query_id starts at 1 in each database (#12644). A NULL query_id
+               is never counted. */
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY query_id, database_name, bucket) AS qrn
             FROM binned
         )
         SELECT
@@ -2157,6 +2160,7 @@ public sealed partial class ViewerDataService
         WITH binned AS NOT MATERIALIZED (
             /* Read twice below, once per aggregate. NOT MATERIALIZED scans the table twice, the second time from cache, instead of writing every binned row to a temp store (#8549). */
             SELECT
+                database_name,
                 query_id,
                 date_bin(CAST($5 AS integer) * INTERVAL '1 minute', COALESCE(interval_start_time_utc, collection_time), {{TrendBucketSql.OriginSql}}) AS bucket,
                 CAST(avg_cpu_time_us AS double precision) * execution_count AS cpu,
@@ -2187,17 +2191,17 @@ public sealed partial class ViewerDataService
             GROUP BY bucket
         ),
         counts AS (
-            /* One narrow row per (bucket, query_id): the grouping carries two columns and no sums. A NULL query_id is never counted, as
-               COUNT(DISTINCT) skips it, but its work is still in sums above. */
+            /* One narrow row per (bucket, database_name, query_id): query_id starts at 1 in each database (#12644). The grouping carries no
+               sums. A NULL query_id is never counted, but its work is still in sums above. */
             SELECT
                 bucket,
                 COUNT(*) AS query_count
             FROM
             (
-                SELECT bucket, query_id
+                SELECT bucket, database_name, query_id
                 FROM binned
                 WHERE query_id IS NOT NULL
-                GROUP BY bucket, query_id
+                GROUP BY bucket, database_name, query_id
             ) AS pairs
             GROUP BY bucket
         ),
@@ -2234,6 +2238,7 @@ public sealed partial class ViewerDataService
     public static readonly string QueryStoreSlicerRollupSql = $$"""
         WITH binned AS NOT MATERIALIZED (
             SELECT
+                database_name,
                 query_id,
                 date_bin(CAST($5 AS integer) * INTERVAL '1 minute', COALESCE(interval_start_time_utc, collection_time), {{TrendBucketSql.OriginSql}}) AS bucket,
                 CAST(avg_cpu_time_us AS double precision) * execution_count AS cpu,
@@ -2250,6 +2255,7 @@ public sealed partial class ViewerDataService
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             UNION ALL
             SELECT
+                database_name,
                 query_id,
                 date_bin(CAST($5 AS integer) * INTERVAL '1 minute', COALESCE(interval_start_time_utc, collection_time), {{TrendBucketSql.OriginSql}}) AS bucket,
                 CAST(avg_cpu_time_us AS double precision) * execution_count AS cpu,
@@ -2266,6 +2272,7 @@ public sealed partial class ViewerDataService
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             UNION ALL
             SELECT
+                database_name,
                 query_id,
                 date_bin(CAST($5 AS integer) * INTERVAL '1 minute', hour_utc, {{TrendBucketSql.OriginSql}}) AS bucket,
                 cpu_wsum AS cpu,
@@ -2313,6 +2320,7 @@ public sealed partial class ViewerDataService
     /// <paramref name="upperSlackSql"/>. The select list is <see cref="QueryStoreSlicerRollupSql"/>'s.</summary>
     private static string SlicerSplitArm(string timeColumn, string startTest, string lower, string upper, string floorSql, string upperSlackSql) => $$"""
         SELECT
+            database_name,
             query_id,
             date_bin(CAST($5 AS integer) * INTERVAL '1 minute', {{timeColumn}}, {{TrendBucketSql.OriginSql}}) AS bucket,
             CAST(avg_cpu_time_us AS double precision) * execution_count AS cpu,
@@ -2406,12 +2414,12 @@ public sealed partial class ViewerDataService
     /// <summary>The <c>hourly</c> aggregate and the stacked tail of <see cref="QueryStoreSlicerHourBinSql"/>.</summary>
     private const string QueryStoreSlicerHourBinTail = """
         hourly AS (
-            /* #10111: the rollup's rows, read once. A 60 minute bin is the row's hour, so the grouping is on hour_utc and the distinct query
-               count of an hour needs no (bin, query) pairs of its own. A NULL query_id is not counted, as in counts, but its work is in
-               the sums. */
+            /* #10111: the rollup's rows, read once. A 60 minute bin is the row's hour, so the grouping is on hour_utc. The rows hold one
+               per (hour, database_name, query_id), so counting them counts the hour's queries (#12644). A NULL query_id is not counted,
+               as in counts, but its work is in the sums. */
             SELECT
                 hour_utc AS bucket,
-                COUNT(DISTINCT query_id) AS query_count,
+                COUNT(query_id) AS query_count,
                 SUM(cpu_wsum) AS cpu,
                 SUM(duration_wsum) AS dur,
                 SUM(logical_reads_wsum) AS reads,
