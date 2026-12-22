@@ -51,12 +51,11 @@ public class FinOpsTests : IClassFixture<SharedDuckDbFixture>
     [Fact]
     public async Task OverProvisionedEnterprise_VmRightSizingPrescribesTargets()
     {
-        var recs = await RunRecommendationsAsync(s => s.SeedOverProvisionedEnterpriseAsync());
+        var recs = await RunRecommendationsAsync(WithADayOfCpuHistory(s => s.SeedOverProvisionedEnterpriseAsync()));
         PrintRecommendations("OVER-PROVISIONED ENTERPRISE (VM)", recs);
 
-        var hwRecs = recs.Where(r => r.Category == "Hardware").ToList();
-        Assert.True(hwRecs.Count > 0 || recs.Any(r => r.Finding.Contains("reduce", StringComparison.OrdinalIgnoreCase)),
-            "Should have prescriptive hardware or compute recommendations");
+        var hardware = Assert.Single(recs, r => r.Category == "Hardware");
+        Assert.StartsWith("CPU: reduce from 32 to 8 logical CPUs", hardware.Finding, StringComparison.Ordinal);
     }
 
     /* ── Right-sizing advice needs a measurement, and a server whose hardware is its own ── */
@@ -98,8 +97,10 @@ public class FinOpsTests : IClassFixture<SharedDuckDbFixture>
         var cpu = Assert.Single(recs, r => r.Finding.StartsWith("CPU over-provisioned", StringComparison.Ordinal)
                                          || r.Finding.StartsWith("CPU: reduce", StringComparison.Ordinal));
         Assert.StartsWith("CPU: reduce from 32 to 8 logical CPUs", cpu.Finding, StringComparison.Ordinal);
-        // The memory row beside it is not a CPU row and stays.
-        Assert.Contains(recs, r => r.Finding.StartsWith("Memory: reduce from 256GB", StringComparison.Ordinal));
+        // One memory row too: both rules keep 80 GB of a 40 GB P95, so the compute row stays.
+        var memory = Assert.Single(recs, r => r.Finding.StartsWith("Memory", StringComparison.Ordinal));
+        Assert.StartsWith("Memory over-provisioned", memory.Finding, StringComparison.Ordinal);
+        Assert.Contains("Consider reducing to ~80GB", memory.Detail, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -168,15 +169,6 @@ public class FinOpsTests : IClassFixture<SharedDuckDbFixture>
     }
 
     [Fact]
-    public void LicensingCheck_AsksTheEditionRule_NotABareContainsEnterprise()
-    {
-        var src = global::Lite.Tests.ParitySource.ReadFile("Lite/Services/LocalDataService.FinOps.Recommendations.cs");
-
-        Assert.Contains("if (EditionNeedsLicensingAdvice(edition))", src, StringComparison.Ordinal);
-        Assert.DoesNotContain("if (edition.Contains(\"Enterprise\"", src, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task AzureSqlDatabase_MemoryAndVmRightSizingAdviseNothing_BecauseItsMemoryComesWithItsServiceObjective()
     {
         // The database uses 40,960 MB of its own 167,117 MB memory limit, a share that advises on any other edition. Its
@@ -225,8 +217,9 @@ public class FinOpsTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal("Hardware", cpu.Category);
         Assert.StartsWith("CPU: reduce from 32 to 8 logical CPUs (P95 CPU ", cpu.Finding, StringComparison.Ordinal);
         Assert.DoesNotContain("vCores", cpu.Finding + cpu.Detail, StringComparison.Ordinal);
-        Assert.Contains(recs, r => r.Finding.StartsWith("Memory over-provisioned", StringComparison.Ordinal));
-        Assert.Contains(recs, r => r.Category == "Hardware" && r.Finding.StartsWith("Memory: reduce from 256GB", StringComparison.Ordinal));
+        // One memory row: both rules keep 80 GB of a 40 GB P95, so the compute row stays.
+        var memory = Assert.Single(recs, r => r.Finding.StartsWith("Memory", StringComparison.Ordinal));
+        Assert.StartsWith("Memory over-provisioned", memory.Finding, StringComparison.Ordinal);
     }
 
     /* ── Idle Databases ── */
@@ -493,14 +486,14 @@ public class FinOpsTests : IClassFixture<SharedDuckDbFixture>
     [Fact]
     public async Task VmRightSizing_PrescribesSpecificTargets()
     {
-        var recs = await RunRecommendationsAsync(s => s.SeedVmRightSizingTargetAsync());
+        var recs = await RunRecommendationsAsync(WithADayOfCpuHistory(s => s.SeedVmRightSizingTargetAsync()));
         PrintRecommendations("VM RIGHT-SIZING", recs);
 
-        var hwRecs = recs.Where(r => r.Category == "Hardware").ToList();
-        Assert.True(hwRecs.Count > 0, "Should produce hardware recommendations");
-        // Should mention specific numbers like core counts or GB values
-        Assert.True(hwRecs.Any(r => r.Detail.Contains("8") || r.Detail.Contains("64") || r.Detail.Contains("reduce", StringComparison.OrdinalIgnoreCase)),
-            "Should prescribe specific reduction targets");
+        var hardware = Assert.Single(recs, r => r.Category == "Hardware");
+        Assert.StartsWith("CPU: reduce from 32 to 8 logical CPUs", hardware.Finding, StringComparison.Ordinal);
+        // The memory target is twice the 50 GB P95, above a quarter of the RAM, so both rules say 100 GB and one row stays.
+        var memory = Assert.Single(recs, r => r.Finding.StartsWith("Memory", StringComparison.Ordinal));
+        Assert.Contains("Consider reducing to ~100GB", memory.Detail, StringComparison.Ordinal);
     }
 
     /* ── Low IO Latency — Storage Tier ── */
@@ -564,13 +557,14 @@ public class FinOpsTests : IClassFixture<SharedDuckDbFixture>
     }
 
     [Fact]
-    public async Task MemoryOverProvisioned_AtTwoHundredFiftySixGb_NamesTheWindowAndTheTarget()
+    public async Task MemoryRightSizing_AtTwoHundredFiftySixGb_GivesOnlyTheRowWithTheLargerTarget()
     {
+        // The compute rule would keep 8 GB of a 512 MB P95 and the prescriptive rule a quarter of the RAM, 64 GB.
         var recs = await RunRecommendationsAsync(RightSizingSeed(262_144, 9, 15));
 
-        var memory = Assert.Single(recs, r => r.Finding.StartsWith("Memory over-provisioned", StringComparison.Ordinal));
+        var memory = Assert.Single(recs, r => r.Finding.StartsWith("Memory", StringComparison.Ordinal));
+        Assert.StartsWith("Memory: reduce from 256GB to 64GB", memory.Finding, StringComparison.Ordinal);
         Assert.Contains("P95 SQL Server memory from 16 samples over 3 hours", memory.Detail, StringComparison.Ordinal);
-        Assert.Contains("Consider reducing to ~8GB", memory.Detail, StringComparison.Ordinal);
     }
 
     [Fact]

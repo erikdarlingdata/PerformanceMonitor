@@ -108,7 +108,8 @@ ON CONFLICT (server_id) DO NOTHING;";
     /// <summary>
     /// (g) The gap check's read: raw rows for the server newer than anything a writer build accounted for. <c>$2</c> is the
     /// <c>applied_through</c> just read, bound bare for plan-time exclusion, and the subquery re-reads it in this statement's own
-    /// snapshot. A raw batch and its stamp commit together, so a concurrent commit cannot look like a gap. NULL means no gap.
+    /// snapshot. A raw batch and its stamp commit together, so a concurrent commit cannot look like a gap. A batch queued as pending
+    /// is accounted for. NULL means no gap.
     /// </summary>
     public const string GapCheckSql = @"
 SELECT
@@ -122,6 +123,14 @@ AND   s.collection_time >
               c.applied_through
           FROM collect.query_store_interval_latest_coverage AS c
           WHERE c.server_id = $1
+      )
+AND   NOT EXISTS
+      (
+          SELECT
+              1
+          FROM collect.query_store_interval_latest_pending AS p
+          WHERE p.server_id = $1
+          AND   p.collection_time = s.collection_time
       );";
 
     /// <summary>The coverage row's <c>applied_through</c>, by primary key, for <see cref="GapCheckSql"/>'s bound.</summary>
@@ -189,8 +198,8 @@ FROM unnest($5::text[]) AS d (database_name)
 ON CONFLICT (server_id, collection_time, database_name) DO NOTHING;";
 
     /// <summary>
-    /// (f) Advances <c>applied_through</c> past a batch recorded as pending, so the gap check reads it as accounted for. An UPDATE, not
-    /// the stamp's upsert: with no coverage row the server reads raw anyway, and (c) creates the row later with a <c>filled_since</c>
+    /// (f) Advances <c>applied_through</c> past a batch whose apply ran and failed. A skipped apply leaves it, so the gap check
+    /// that did not complete runs again from the same point. An UPDATE, not the stamp's upsert: with no coverage row the server reads raw anyway, and (c) creates the row later with a <c>filled_since</c>
     /// above this batch.
     /// </summary>
     public const string AdvanceAppliedThroughSql = @"
@@ -359,7 +368,7 @@ WHERE t.server_id = $1;";
     /// drops an interval by <c>first_execution_time</c> (#5541), and a snapshot can be collected up to one interval length plus the
     /// collector's lag after its interval began. The <c>B &gt;= H</c> arm needs no margin, unlike the Wide gate's twin: this rule's raw
     /// read also filters <c>last_execution_time &gt;= $2</c>, which keeps every interval it counts at <c>first_execution_time &gt;= B</c>.
-    /// A NULL <c>H</c> means the table holds nothing for the server, and clause 2 then says raw holds nothing in the window either.</item>
+    /// A NULL <c>H</c> (no row for the server) reads raw: the purge may have dropped rows raw still holds.</item>
     /// <item>No pending batch: a batch that stored raw but missed the table is not in the claim.</item>
     /// </list>
     /// A NULL <c>R</c> is raw with no chunk floor (a plain store, whose raw keeps 30 days): minus infinity, which can only pick raw.
@@ -378,9 +387,10 @@ WHERE t.server_id = $1;";
             return false;
         }
 
+        /* #12637: no row for the server says nothing about raw, which can still hold rows the purge dropped here. */
         if (tableFloor is not DateTime h)
         {
-            return true;
+            return false;
         }
 
         return (rawFloor is DateTime floor && floor >= h + QueryStoreIntervalWide.PurgeEdgeMargin) || rawBound >= h;
@@ -668,7 +678,8 @@ WHERE t.server_id = $1;";
             }
         }
 
-        await RecordPendingAsync(connection, transaction, serverId, collectionTime, names, fault, commandTimeoutSeconds, cancellationToken);
+        /* #12637: a skipped apply means the gap check did not run, so applied_through stays where the next check must start. */
+        await RecordPendingAsync(connection, transaction, serverId, collectionTime, names, fault, advance: !skipApply, commandTimeoutSeconds, cancellationToken);
 
         _logger?.LogError(fault,
             "Query Store interval table (#3953): the batch for server {ServerId} at {CollectionTime:o} ({Databases}) stored its raw rows but missed the interval table; it is queued for replay, and PLAN_REGRESSION reads raw for this server until it applies",
@@ -785,16 +796,18 @@ WHERE t.server_id = $1;";
         DateTime collectionTime,
         string[] databaseNames,
         Exception? fault,
+        bool advance,
         int commandTimeoutSeconds,
         CancellationToken cancellationToken)
     {
         /* Coverage first, then the pending rows: the same lock order as the apply, so a concurrent apply for this
            server and this record cannot deadlock. */
-        await using (var advance = new NpgsqlCommand(AdvanceAppliedThroughSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
+        if (advance)
         {
-            advance.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-            advance.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = collectionTime });
-            await advance.ExecuteNonQueryAsync(cancellationToken);
+            await using var move = new NpgsqlCommand(AdvanceAppliedThroughSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+            move.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            move.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = collectionTime });
+            await move.ExecuteNonQueryAsync(cancellationToken);
         }
 
         var failure = fault is null

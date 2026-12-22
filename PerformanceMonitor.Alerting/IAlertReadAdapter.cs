@@ -126,9 +126,9 @@ public interface IAlertReadAdapter
 
     /// <summary>
     /// The server's Client Timeouts baseline (#5736): the p99.9 of its 3-minute average attention rate over the
-    /// <see cref="AttentionBaselineMath.LookbackDays"/> days before <paramref name="nowUtc"/> (naive UTC), or null
-    /// with under a day of capture. Reads the per-minute buckets of <c>AttentionWindowSql.BaselineMinutes</c> and
-    /// hands them to <see cref="AttentionBaselineMath.Compute"/>. Heavy: the engine caches the answer for
+    /// <see cref="AttentionBaselineMath.LookbackDays"/> days before <paramref name="nowUtc"/> (naive UTC). A server
+    /// with none gets an answer that says why (<see cref="AttentionBaseline.NoBaselineReason"/>). Reads the per-minute buckets of <c>AttentionWindowSql.BaselineMinutes</c> and
+    /// hands them to <see cref="AttentionBaselineMath.ComputeOrExplain"/>. Heavy: the engine caches the answer for
     /// <see cref="AttentionBaselineMath.RefreshHours"/> hours.
     /// </summary>
     Task<AttentionBaseline?> GetAttentionBaselineAsync(

@@ -33,7 +33,8 @@ namespace PerformanceMonitor.Collectors;
 /// NULL below it.</para>
 ///
 /// <para><c>pg_subscription.subconninfo</c> holds the publisher's connection string with its password and is never
-/// selected. The rest of <c>pg_subscription</c> is readable by every role, so no grant is needed.</para>
+/// selected. Every role can read the columns named here, so no grant is needed. <c>pg_subscription.oid</c> is one of them
+/// only from PostgreSQL 14, so below it the worker rows are matched by subscription name (#12642).</para>
 /// </summary>
 public sealed class PgSubscriptionStatsCollector : PostgresCollectorDefinitionBase<PgSubscriptionStatsCollector.Row>
 {
@@ -69,6 +70,11 @@ public sealed class PgSubscriptionStatsCollector : PostgresCollectorDefinitionBa
        the row with no relid (not a sync worker) and no leader (not a parallel apply worker). A subscription with no
        worker still has that row, with a NULL pid. subconninfo is never named.
 
+       #12642: below 14 pg_monitor is refused pg_subscription.oid, so the worker rows are matched by name. A name is
+       unique per database only, so a name used twice is matched by the running worker's database, and a subscription
+       with no worker keeps its own row with a NULL pid. From 17 the apply worker is asked for by worker_type: 19's
+       sequence synchronization worker also has no relid and no leader.
+
        #12280: PostgreSQL 19 split sync_error_count into sync_table_error_count (errors during the initial table copy, the
        old column's meaning) and sync_seq_error_count (the new sequence synchronization worker), so 19 has no sync_error_count
        and the statement failed with 42703 on every cycle. The stored sync_error_count column keeps its meaning by reading
@@ -78,7 +84,9 @@ public sealed class PgSubscriptionStatsCollector : PostgresCollectorDefinitionBa
        a typed NULL below it, so a blank means the server has no sequence worker, never zero errors. It is the last column. */
     internal static string BuildQueryText(int postgresMajorVersion)
     {
-        var applyOnly = postgresMajorVersion >= 16 ? "AND a.leader_pid IS NULL" : string.Empty;
+        var applyOnly = postgresMajorVersion >= 17 ? "a.worker_type = 'apply'"
+            : postgresMajorVersion >= 16 ? "a.relid IS NULL AND a.leader_pid IS NULL"
+            : "a.relid IS NULL";
         var syncErrorColumn = postgresMajorVersion >= 19 ? "sync_table_error_count" : "sync_error_count";
         var syncSeqErrors = postgresMajorVersion >= 19 ? "e.sync_seq_error_count::bigint" : "NULL::bigint";
         var errors = postgresMajorVersion >= 15
@@ -88,6 +96,12 @@ public sealed class PgSubscriptionStatsCollector : PostgresCollectorDefinitionBa
             ? "LEFT JOIN pg_catalog.pg_stat_subscription_stats AS e ON e.subid = s.oid"
             : string.Empty;
 
+        string WorkerOf(string alias) => postgresMajorVersion >= 14
+            ? $"{alias}.subid = s.oid"
+            : $@"{alias}.subname = s.subname
+     AND ((SELECT count(*) FROM pg_catalog.pg_subscription AS n WHERE n.subname = s.subname) = 1
+          OR EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity AS w WHERE w.pid = {alias}.pid AND w.datid = s.subdbid))";
+
         return $@"
 SELECT
     s.subname::text                                                  AS subscription_name,
@@ -96,7 +110,7 @@ SELECT
     a.pid::bigint                                                    AS apply_pid,
     (SELECT count(*)::int
      FROM pg_catalog.pg_stat_subscription AS x
-     WHERE x.subid = s.oid AND x.relid IS NOT NULL AND x.pid IS NOT NULL) AS sync_worker_count,
+     WHERE {WorkerOf("x")} AND x.relid IS NOT NULL AND x.pid IS NOT NULL) AS sync_worker_count,
     a.received_lsn::text                                             AS received_lsn,
     a.latest_end_lsn::text                                           AS latest_end_lsn,
     (a.last_msg_receipt_time AT TIME ZONE 'UTC')                     AS last_msg_receipt_time,
@@ -107,7 +121,7 @@ FROM pg_catalog.pg_subscription AS s
 LEFT JOIN pg_catalog.pg_database AS d
   ON d.oid = s.subdbid
 LEFT JOIN pg_catalog.pg_stat_subscription AS a
-  ON a.subid = s.oid AND a.relid IS NULL {applyOnly}
+  ON {WorkerOf("a")} AND {applyOnly}
 {errorsJoin}
 ORDER BY s.subname";
     }

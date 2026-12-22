@@ -252,16 +252,16 @@ FROM
                 current_setting('block_size')::int                       AS block_size,
                 CASE WHEN version() ~ '64-bit|x86_64|ppc64|ia64|amd64|aarch64|arm64'
                      THEN 8 ELSE 4 END                                   AS alignment_bytes,
-                (23 + CASE WHEN MAX(coalesce(sts.null_frac, 0)) > 0
-                           THEN (7 + count(sts.attname)) / 8 ELSE 0 END)::int AS tuple_header_bytes,
+                (23 + CASE WHEN MAX(coalesce(sts.null_frac, 0)) > 0 OR bool_or(gen.is_virtual)
+                           THEN (7 + count(att.attname)) / 8 ELSE 0 END)::int AS tuple_header_bytes,
                 sum((1 - coalesce(sts.null_frac, 0)) * coalesce(sts.avg_width, 0))::numeric AS tuple_data_bytes,
                 " + /* Three separate ways the estimate has no basis, collapsed into one flag the read must
                    honour: a name-typed column (pg_stats reports its width as the padded 64 bytes rather
                    than the stored text), any column with no pg_stats row at all (never analyzed, or - far
                    more likely in production - the login lacks SELECT and pg_stats filtered every row out),
                    and reltuples < 0, PG14's explicit "never analyzed" marker. */ @"
-                (   bool_or(att.atttypid = 'pg_catalog.name'::regtype)
-                 OR count(sts.attname) <> count(att.attname)
+                (   bool_or(att.atttypid = 'pg_catalog.name'::regtype AND NOT gen.is_virtual)
+                 OR count(sts.attname) <> count(att.attname) FILTER (WHERE NOT gen.is_virtual)
                  OR MAX(tbl.reltuples) < 0 )                             AS estimate_unavailable,
                 " + /* A fourth condition - estimated_heap_pages IS NULL - is OR-ed into this column in the
                    OUTERMOST select, where that value first exists. */ @"
@@ -274,6 +274,9 @@ FROM
               ON ns.oid = tbl.relnamespace
             LEFT JOIN pg_catalog.pg_stat_user_tables AS st
               ON st.relid = tbl.oid
+            " + /* #12643: a PostgreSQL 18 virtual generated column stores no value and ANALYZE keeps no statistics for it.
+               It stays in the null bitmap. to_jsonb reads attgenerated without failing on a major that lacks it. */ @"
+            CROSS JOIN LATERAL (SELECT coalesce(pg_catalog.to_jsonb(att) ->> 'attgenerated', '') = 'v' AS is_virtual) AS gen
             LEFT JOIN LATERAL (SELECT s.attname, s.null_frac, s.avg_width
                                FROM pg_catalog.pg_stats AS s
                                WHERE s.schemaname = ns.nspname

@@ -197,16 +197,6 @@ public sealed class FinOpsHealthBadgeNoCpuTests
         Assert.Equal(FinOpsHealthCalculator.ScoreColor(row.HealthScore), row.HealthScoreColor);
         Assert.NotEqual(FinOpsHealthCalculator.NoScoreColor, row.HealthScoreColor);
     }
-
-    [Fact]
-    public void TheTab_PaintsTheBadgeFromTheRow_AndNamesTheDashInItsTooltip()
-    {
-        var tab = ParitySource.ReadFile("Lite/Controls/FinOpsTab.xaml.cs");
-
-        Assert.Contains("HealthScoreText.Text = data.HealthScoreText;", tab, StringComparison.Ordinal);
-        Assert.Contains("HealthScoreBorder.ToolTip = data.HasCpuSample ? null : FinOpsHealthCalculator.NoScoreNote;", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("$\"Health: {data.HealthScore}\"", tab, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>

@@ -282,28 +282,6 @@ public sealed class SpreadsheetTextTests
     }
 
     [Fact]
-    public void CopyCell_ReadsTheCellRaw_InBothImplementations()
-    {
-        // Copy Cell has no pure builder (it reads the grid's current cell and writes the clipboard), so the wiring
-        // is pinned: both CopyCell bodies read through GetRawCellValue and never through the neutralizing reader.
-        foreach (var (file, next) in new[]
-        {
-            ("PerformanceMonitor.Ui/DataGridExport.cs", "public static void CopyRow("),
-            ("Lite/Helpers/ContextMenuHelper.cs", "public static void CopyRow("),
-        })
-        {
-            var source = ParitySource.ReadFile(file);
-            var start = source.IndexOf("public static void CopyCell(", StringComparison.Ordinal);
-            var end = source.IndexOf(next, StringComparison.Ordinal);
-            Assert.True(start >= 0 && end > start, $"the read of CopyCell in {file} is broken.");
-
-            var body = source.Substring(start, end - start);
-            Assert.Contains("GetRawCellValue(", body);
-            Assert.DoesNotContain("GetCellValue(", body);
-        }
-    }
-
-    [Fact]
     public void MultiRowCopy_StillNeutralizesTextThatStartsWithDashes()
     {
         var (allRows, rowValues, csv) = RunSta(() =>

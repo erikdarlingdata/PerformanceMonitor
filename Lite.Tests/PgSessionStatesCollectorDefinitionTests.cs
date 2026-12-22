@@ -150,7 +150,9 @@ public class PgSessionStatesCollectorDefinitionTests
                the tags out of it: ReadAsync drops the text. They are taken out here so the checks below still catch any other slice. */
             var sql = PgSessionStatesCollector.Instance.BuildQuery(MakeContext(major)).Text
                 .Replace(PgSessionStatesCollector.QueryTextSql, string.Empty, StringComparison.Ordinal)
-                .Replace(PgSessionStatesCollector.QueryTailSql, string.Empty, StringComparison.Ordinal);
+                .Replace(PgSessionStatesCollector.QueryTailSql, string.Empty, StringComparison.Ordinal)
+                /* #12643: the leading-keyword expression is only compared with the command-tag whitelist. */
+                .Replace(PgSessionStatesCollector.LeadingKeywordSql, string.Empty, StringComparison.Ordinal);
 
             /* The reference is allowed in the redaction test and in the command-tag whitelist, where the
                text is COMPARED but never emitted. What must not appear is a projection of it.
@@ -185,7 +187,6 @@ public class PgSessionStatesCollectorDefinitionTests
     {
         var sql = PgSessionStatesCollector.Instance.BuildQuery(MakeContext()).Text;
 
-        Assert.Contains("split_part(btrim(a.query), ' ', 1)", sql, StringComparison.Ordinal);
         Assert.Contains("'(other)'", sql, StringComparison.Ordinal);
         Assert.Contains("'(redacted)'", sql, StringComparison.Ordinal);
         Assert.Contains("'(idle)'", sql, StringComparison.Ordinal);

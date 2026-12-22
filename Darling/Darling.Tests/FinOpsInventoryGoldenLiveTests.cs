@@ -161,6 +161,8 @@ public sealed class FinOpsInventoryGoldenLiveTests
         /* The idle count (and the idle claim behind it) needs 7 days of query-stats history with a sample on each complete UTC day. */
         await FinOpsIdleCoverageSeed.SeedAsync(c, ct, IdA, NameA, now);
         await InsertPropertiesAsync(c, IdA, NameA, anchor.AddDays(-1).AddHours(3), "Enterprise Edition", "16.0.4100.1", "RTM", "CU9", 3, 8, 65536L, 2, 4, true, false, anchor.AddDays(-3).AddHours(7), "Windows Server 2022", "PRIMARY", null, -300, "Eastern Standard Time", ct);
+        /* One row carries a host type, so the pin shows the read bringing it through. */
+        await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE server_properties SET virtual_machine_type = 'HYPERVISOR' WHERE server_id = $1 AND edition = 'Enterprise Edition'", IdA);
         await InsertPropertiesAsync(c, IdA, NameA, anchor.AddDays(-9), "Developer Edition", "15.0.2000.5", "RTM", null, 3, 4, 8192L, 1, 4, false, false, null, "Windows Server 2019", null, null, null, null, ct);
         await DarlingMcpTestData.ExecAsync(c, ct,
             "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status) VALUES ($1, $2, $3, 'wait_stats', $4, 'SUCCESS')",

@@ -1198,6 +1198,38 @@ public static class AlertContextBuilders
         return sb.ToString();
     }
 
+    /// <summary>How many volumes or databases a Volume Free Space or Version Store (PVS) card lists.</summary>
+    public const int CapacityCardItems = 5;
+
+    private const string VolumeHeadingEnd = "% Free";
+    private const string PvsHeadingEnd = "% of database";
+
+    /// <summary>True when the card listed as many volumes or databases as it can, so more may have been breached. The
+    /// per-incident items a card also carries are not counted.</summary>
+    public static bool CapacityCardWasFull(IReadOnlyList<string> headings) =>
+        headings.Count(h => h.EndsWith(VolumeHeadingEnd, StringComparison.Ordinal) || h.EndsWith(PvsHeadingEnd, StringComparison.Ordinal))
+            >= CapacityCardItems;
+
+    /// <summary>The percent a capacity card's heading shows for <paramref name="name"/> (<c>"E:\: 6% Free"</c>,
+    /// <c>"sales: PVS 40% of database"</c>).</summary>
+    public static bool TryReadHeadingPercent(IReadOnlyList<string> headings, string name, out double percent)
+    {
+        percent = 0;
+        var lead = name + ": ";
+        foreach (var heading in headings)
+        {
+            if (!heading.StartsWith(lead, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var digits = new string(heading.Skip(lead.Length).SkipWhile(c => !char.IsDigit(c)).TakeWhile(char.IsDigit).ToArray());
+            return double.TryParse(digits, NumberStyles.Integer, CultureInfo.InvariantCulture, out percent);
+        }
+
+        return false;
+    }
+
     /* Returns the volumes whose free space is under the configured % or GB threshold (a 0 threshold
        disables that dimension), worst (lowest free %) first, so the alert names the tightest volume. */
     public static List<VolumeFreeSpaceInfo> GetBreachedVolumes(List<VolumeFreeSpaceInfo> volumes, double thresholdPercent, double thresholdGb)
@@ -1225,13 +1257,13 @@ public static class AlertContextBuilders
         if (volumes.Count == 0) return null;
 
         var context = new AlertContext();
-        var shown = volumes.GetRange(0, Math.Min(5, volumes.Count));
+        var shown = volumes.GetRange(0, Math.Min(CapacityCardItems, volumes.Count));
         foreach (var v in shown)
         {
             context.Details.Add(new AlertDetailItem
             {
                 OwnerDedupKey = VolumeFreeSpaceIncident(serverName, v)?.DedupKey, /* #10433 */
-                Heading = $"{v.MountPoint}: {v.FreePercent:F0}% Free",
+                Heading = $"{v.MountPoint}: {v.FreePercent:F0}{VolumeHeadingEnd}",
                 Fields = new()
                 {
                     ("Free Space", $"{v.FreeGb:F1} GB"),
@@ -1285,7 +1317,7 @@ public static class AlertContextBuilders
         if (databases.Count == 0) return null;
 
         var context = new AlertContext();
-        var shown = databases.GetRange(0, Math.Min(5, databases.Count));
+        var shown = databases.GetRange(0, Math.Min(CapacityCardItems, databases.Count));
         foreach (var d in shown)
         {
             var fields = new List<(string, string)>
@@ -1308,7 +1340,7 @@ public static class AlertContextBuilders
             context.Details.Add(new AlertDetailItem
             {
                 OwnerDedupKey = PvsPressureIncident(serverName, d)?.DedupKey, /* #10433 */
-                Heading = $"{d.DatabaseName}: PVS {d.PvsPercent:F0}% of database",
+                Heading = $"{d.DatabaseName}: PVS {d.PvsPercent:F0}{PvsHeadingEnd}",
                 Fields = fields
             });
         }

@@ -115,6 +115,32 @@ public sealed class DeadlocksCollectorDefinitionTests
         Assert.Equal(collectionTime.AddMinutes(-10), Assert.Single(fallback.Parameters, p => p.Name == "@cutoff_time").Value);
     }
 
+    /* #12635: a run that comes later than the first-run window, with nothing stored, still reads back to the last read. */
+    [Fact]
+    public async Task BuildQuery_NoStoredDeadlock_CutsOffFromTheLastSuccessfulRead()
+    {
+        var firstRead = new DateTime(2026, 7, 2, 11, 45, 0, DateTimeKind.Utc);
+        var first = MakeContext(collectionTime: firstRead);
+        using var reader = new FakeCollectorDataReader();
+        await DeadlocksCollector.Instance.ReadAsync(reader, first, CancellationToken.None);
+        first.LandStagedItemState();
+
+        var next = new CollectorContext
+        {
+            ServerId = 42,
+            ServerName = "test-server",
+            CollectionTime = firstRead.AddMinutes(15),
+            Deltas = s_deltas,
+            Target = new CollectorTargetInfo(),
+            State = first.PendingState,
+        };
+        var query = DeadlocksCollector.Instance.BuildQuery(next);
+
+        Assert.Equal(
+            firstRead - DeadlocksCollector.CursorReReadOverlap,
+            Assert.Single(query.Parameters, p => p.Name == "@cutoff_time").Value);
+    }
+
     [Fact]
     public void PayloadColumns_SixColumns_MatchSchemaOrder()
     {

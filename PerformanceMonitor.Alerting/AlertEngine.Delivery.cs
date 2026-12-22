@@ -378,22 +378,6 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
-    /// Puts a worsening gate's last-alerted level back to what it was before a fire (#4752): the prior
-    /// level when there was one, no entry when the failed fire was the first.
-    /// </summary>
-    private static void RestoreAlertedLevel(ConcurrentDictionary<string, double> levels, string key, double? prior)
-    {
-        if (prior is { } level)
-        {
-            levels[key] = level;
-        }
-        else
-        {
-            levels.TryRemove(key, out _);
-        }
-    }
-
-    /// <summary>
     /// Reports a condition-recovered transition to the optional host callback. Callback failures
     /// are logged and swallowed — a broken toast/log hook must not abort the sweep.
     /// </summary>

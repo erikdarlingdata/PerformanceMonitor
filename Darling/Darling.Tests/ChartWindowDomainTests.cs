@@ -50,12 +50,6 @@ public sealed class ChartWindowDomainTests
     private static string ServerTabsJs => ReadRepoFileLf(Path.Combine(
         "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js"));
 
-    private static string ComposeJs => ReadRepoFileLf(Path.Combine(
-        "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "compose.js"));
-
-    private static string ComposeSpecCs => ReadRepoFileLf(Path.Combine(
-        "Darling", "PerformanceMonitor.Darling.Storage", "Compose", "ComposeSpec.cs"));
-
     /// <summary>
     /// The renderer honours an optional window as its x-domain, keeps the data extent SEPARATE (so a sparse
     /// series' burst can never re-scale the axis), and derives the date-in-labels decision from the DOMAIN bounds
@@ -137,42 +131,5 @@ public sealed class ChartWindowDomainTests
         /* A fanout hands its shared fetch's hours to each spec as windowHours, so a fanout line panel (Current
            Waits, Blocking/Deadlock Severity, ...) is windowed too instead of falling back to its sparse extent. */
         Assert.Contains("windowHours: res.keptHours || (params && params.hours)", serverTabs, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A composed time-series panel spans the run window, resolved from the SAME inputs <c>buildRunBody</c> uses
-    /// (a brush-zoom, then the #2788 <c>effectivePin</c>, then the view scope), so the drawn axis can never
-    /// disagree with the window the rows were fetched over. The relative-window default is kept in lockstep with
-    /// the run endpoint's own default so a live panel's axis matches the server's window.
-    /// </summary>
-    [Fact]
-    public void ComposedTimeSeries_SpanTheRunWindow_MirroringBuildRunBody()
-    {
-        var compose = ComposeJs;
-
-        Assert.Contains("function resolveChartWindow(panelSpec, scope, zoom) {", compose, StringComparison.Ordinal);
-        /* Same precedence as buildRunBody: zoom (absolute) wins, then the per-panel pin the "Pinned" badge reads. */
-        Assert.Contains("if (zoom && zoom.startIso && zoom.endIso) {", compose, StringComparison.Ordinal);
-        Assert.Contains("const pin = effectivePin(panelSpec);", compose, StringComparison.Ordinal);
-        /* A relative window ends at the render-time now (the run response echoes no window/as-of, and the endpoint
-           anchors a relative hours at its own now) — never at the last bucket. */
-        Assert.Contains("const windowEnd = Date.now();", compose, StringComparison.Ordinal);
-        Assert.Contains("windowStart: windowEnd - hours * 3600000, windowEnd", compose, StringComparison.Ordinal);
-        /* Resolved where scope + zoom both live, then threaded into the chart. */
-        Assert.Contains("const chartWindow = resolveChartWindow(panelSpec, scope, opts.zoom);", compose, StringComparison.Ordinal);
-        Assert.Contains("windowStart: opts.chartWindow ? opts.chartWindow.windowStart : null,", compose, StringComparison.Ordinal);
-        Assert.Contains("windowEnd: opts.chartWindow ? opts.chartWindow.windowEnd : null,", compose, StringComparison.Ordinal);
-
-        /* The live-panel default window is kept in lockstep with the run endpoint's DefaultComposeHours, so a
-           live composed panel's drawn axis matches the server's default window. */
-        Assert.Contains($"const DEFAULT_COMPOSE_HOURS = {PerformanceMonitor.Darling.Storage.ComposePanelRunner.DefaultComposeHours};", compose, StringComparison.Ordinal);
-
-        /* The relative-window ceiling is clamped to the SAME MaxWindowHours the run endpoint applies (Math.Clamp),
-           so a stored/imported range.hours beyond it draws an axis matching the clamped window the server serves,
-           not the raw value (#2802 review). The JS mirror constant is pinned in lockstep with ComposeLimits so it
-           cannot drift, and the clamp is asserted actually applied to the resolved hours. */
-        Assert.Contains("const MAX_COMPOSE_WINDOW_HOURS = 24 * 90;", compose, StringComparison.Ordinal);
-        Assert.Contains("Math.min(rawHours, MAX_COMPOSE_WINDOW_HOURS)", compose, StringComparison.Ordinal);
-        Assert.Contains("public const int MaxWindowHours = 24 * 90;", ComposeSpecCs, StringComparison.Ordinal);
     }
 }

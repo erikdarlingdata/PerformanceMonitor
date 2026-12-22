@@ -130,7 +130,7 @@ public sealed class BlockedProcessReportCollector : CollectorDefinitionBase<Bloc
     /// <see cref="XeShredGate.KeyFor"/>: the "did anything arrive?" fact no MAX() over the collected rows can answer when the
     /// answer is no. See <see cref="XeShredGate"/>.
     /// </summary>
-    public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, RingBufferLossAccounting.StateKey };
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, RingBufferLossAccounting.StateKey, LastReadState.StateKey };
 
     /// <summary>
     /// The object-resolution cursors return, after the payload, the per-database lookups they attempted and lost (#1865). Not every
@@ -752,6 +752,36 @@ BEGIN
 END;
 
 /* Format (plain schema.object) + label; the event object_id is the fallback, then the Unresolved sentinel. */
+/* #12635: the names are read once per object, without waiting behind the DDL that holds it. */
+CREATE TABLE
+    #locked_objects
+(
+    database_id integer NOT NULL,
+    object_id integer NOT NULL,
+    schema_name sysname NULL,
+    object_name sysname NULL
+);
+
+INSERT
+    #locked_objects
+(
+    database_id,
+    object_id
+)
+SELECT
+    b.resource_database_id,
+    b.resource_object_id
+FROM #bpr AS b
+WHERE b.resource_object_id > 0
+AND   b.resource_database_id IS NOT NULL
+UNION
+SELECT
+    b.database_id,
+    b.object_id
+FROM #bpr AS b
+WHERE b.object_id > 0
+AND   b.database_id IS NOT NULL;
+{LockSafeObjectNames.ResolveBatch}
 UPDATE
     b
 SET
@@ -759,24 +789,12 @@ SET
         COALESCE
         (
             CASE
-                WHEN b.resource_object_id > 0
-                AND  OBJECT_NAME(b.resource_object_id, b.resource_database_id) IS NOT NULL
-                THEN CONCAT
-                     (
-                         OBJECT_SCHEMA_NAME(b.resource_object_id, b.resource_database_id),
-                         N'.',
-                         OBJECT_NAME(b.resource_object_id, b.resource_database_id)
-                     )
+                WHEN lr.object_name IS NOT NULL
+                THEN CONCAT(lr.schema_name, N'.', lr.object_name)
             END,
             CASE
-                WHEN b.object_id > 0
-                AND  OBJECT_NAME(b.object_id, b.database_id) IS NOT NULL
-                THEN CONCAT
-                     (
-                         OBJECT_SCHEMA_NAME(b.object_id, b.database_id),
-                         N'.',
-                         OBJECT_NAME(b.object_id, b.database_id)
-                     )
+                WHEN le.object_name IS NOT NULL
+                THEN CONCAT(le.schema_name, N'.', le.object_name)
             END,
             N'Unresolved: ' +
             CASE
@@ -802,6 +820,14 @@ SET
             ISNULL(N' (' + b.unresolved_reason + N')', N'')
         )
 FROM #bpr AS b
+LEFT JOIN #locked_objects AS lr
+  ON  lr.database_id = b.resource_database_id
+  AND lr.object_id = b.resource_object_id
+  AND b.resource_object_id > 0
+LEFT JOIN #locked_objects AS le
+  ON  le.database_id = b.database_id
+  AND le.object_id = b.object_id
+  AND b.object_id > 0
 OPTION(RECOMPILE);
 
 SELECT
@@ -842,9 +868,8 @@ FROM @probe_failures
 ORDER BY
     name;";
 
-        /* Use the most recent timestamp from the host store as the cutoff, or fall back to
-           CollectorContext.EventFallbackWindow on first run. */
-        var cutoffTime = context.Watermark ?? context.CollectionTime - CollectorContext.EventFallbackWindow;
+        /* The newest stored event, or with none the last successful read less the window. */
+        var cutoffTime = context.Watermark ?? LastReadState.CutoffWithNoStoredEvent(context);
 
         /* #4200: the prior cycle's own read of the target's execution_count, per server or (Azure SQL
            DB) per database -- null on a first run, a restarted host, or a store that lost the row, all
@@ -1055,6 +1080,8 @@ OUTER APPLY
             rows.Add(parsed);
         }
 
+        var thresholdOff = false;
+
         /* #4200: the gate's own trailing result set (rows, THEN this, THEN the probe-failure set the
            host reads separately) -- always one row, whichever branch BuildQuery's IF took, so
            PendingState carries forward exactly what THIS cycle observed regardless of whether it
@@ -1072,6 +1099,7 @@ OUTER APPLY
                 && Convert.ToInt32(reader.GetValue(ThresholdOrdinal), CultureInfo.InvariantCulture) == 0)
             {
                 context.Measure(ThresholdOffMeasurement, 1);
+                thresholdOff = true;
             }
             else
             {
@@ -1090,6 +1118,12 @@ OUTER APPLY
                 var truncated = reader.FieldCount > 2 && !reader.IsDBNull(2) && reader.GetBoolean(2);
                 RingBufferLossAccounting.Apply(context, RingBufferObservation.Read(reader, 5), truncated);
             }
+        }
+
+        /* A run at threshold 0 read nothing of the session, so it is not a read. */
+        if (!thresholdOff)
+        {
+            LastReadState.Stage(context, context.CollectionTime);
         }
 
         /* Measure() ACCUMULATES a repeated label, which is what makes this correct on the per-database

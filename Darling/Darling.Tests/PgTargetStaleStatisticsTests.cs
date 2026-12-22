@@ -89,6 +89,8 @@ public sealed class PgTargetStaleStatisticsTests
 
             /* #12154: the server's own analyze base, from the config snapshot, rides the fact to the advice. */
             await PlantAnalyzeBaseAsync(connection, windowStart, "100", ct);
+            /* -1 turns the version 18 cap off, and the fact still carries it: the setting says which rules apply. */
+            await PlantAnalyzeBaseAsync(connection, windowStart, "-1", ct, "autovacuum_vacuum_max_threshold");
 
             var collector = new PgTargetFactCollector(postgres);
             var context = new AnalysisContext
@@ -119,6 +121,7 @@ public sealed class PgTargetStaleStatisticsTests
             Assert.True(m.ContainsKey(PgTargetScorer.StaleStatsHoursSinceAnalyzeKey));
             Assert.Equal(100, m[PgTargetScorer.AutovacuumAnalyzeBaseKey]);
             Assert.False(m.ContainsKey(PgTargetScorer.AutovacuumVacuumBaseKey));
+            Assert.Equal(-1, m[PgTargetScorer.AutovacuumVacuumMaxKey]);
 
             /* Ranked by modifications past the line: the two past-line tables first, the never-analyzed table
                (its line is not known, so its excess is 0 whatever its modifications) after them. Three tables,
@@ -763,17 +766,19 @@ VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, $6, 0, $7, 0, 1000000, -1, $8, $1
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task PlantAnalyzeBaseAsync(NpgsqlConnection connection, DateTime at, string setting, CancellationToken ct)
+    private static async Task PlantAnalyzeBaseAsync(NpgsqlConnection connection, DateTime at, string setting, CancellationToken ct,
+        string name = "autovacuum_analyze_threshold")
     {
         using var command = new NpgsqlCommand(@"
 INSERT INTO pg_server_config
     (collection_id, collection_time, server_id, server_name, name, setting, unit, category, context, vartype, source, boot_val, reset_val, sourcefile, sourceline, pending_restart, short_desc)
-VALUES ($1, $2, $3, $4, 'autovacuum_analyze_threshold', $5, NULL, 'Autovacuum', 'sighup', 'integer', 'configuration file', '50', $5, NULL, NULL, false, NULL)", connection);
+VALUES ($1, $2, $3, $4, $6, $5, NULL, 'Autovacuum', 'sighup', 'integer', 'configuration file', '50', $5, NULL, NULL, false, NULL)", connection);
         command.Parameters.AddWithValue(CollectionIdGenerator.Next());
         command.Parameters.AddWithValue(at);
         command.Parameters.AddWithValue(ServerId);
         command.Parameters.AddWithValue(ServerName);
         command.Parameters.AddWithValue(setting);
+        command.Parameters.AddWithValue(name);
         await command.ExecuteNonQueryAsync(ct);
     }
 

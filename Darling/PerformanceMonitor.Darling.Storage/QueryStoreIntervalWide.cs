@@ -94,7 +94,7 @@ FROM
 ON CONFLICT (server_id) DO NOTHING;";
 
     /// <summary>(g) The gap check's read: raw rows for the server newer than anything an apply of THIS table
-    /// accounted for. Same shape as <see cref="QueryStoreIntervalLatest.GapCheckSql"/>.</summary>
+    /// accounted for. A batch queued as pending is accounted for. Same shape as <see cref="QueryStoreIntervalLatest.GapCheckSql"/>.</summary>
     public const string GapCheckSql = @"
 SELECT
     MAX(s.collection_time)
@@ -107,6 +107,14 @@ AND   s.collection_time >
               c.applied_through
           FROM collect.query_store_interval_wide_coverage AS c
           WHERE c.server_id = $1
+      )
+AND   NOT EXISTS
+      (
+          SELECT
+              1
+          FROM collect.query_store_interval_wide_pending AS p
+          WHERE p.server_id = $1
+          AND   p.collection_time = s.collection_time
       );";
 
     /// <summary>This table's coverage row's <c>applied_through</c>, by primary key.</summary>
@@ -166,8 +174,8 @@ SELECT
 FROM unnest($5::text[]) AS d (database_name)
 ON CONFLICT (server_id, collection_time, database_name) DO NOTHING;";
 
-    /// <summary>(f) Advances <c>applied_through</c> past a batch recorded as pending, so the gap check reads it as
-    /// accounted for.</summary>
+    /// <summary>(f) Advances <c>applied_through</c> past a batch whose apply ran and failed. A skipped apply leaves it, so the
+    /// gap check that did not complete runs again from the same point.</summary>
     public const string AdvanceAppliedThroughSql = @"
 UPDATE collect.query_store_interval_wide_coverage
 SET applied_through = $2
@@ -928,8 +936,9 @@ FROM (
     /// <item><c>R &gt;= H + <see cref="PurgeEdgeMargin"/></c> or <c>S - <see cref="PurgeEdgeMargin"/> &gt;= H</c>
     /// (<paramref name="tableFloor"/>): raw holds no snapshot of an interval the table dropped, or every interval the raw read counts
     /// starts inside the table. Raw counts a snapshot by <c>collection_time</c> alone, so one at or after <c>S</c> can belong to an
-    /// interval that began down to <c>S - PurgeEdgeMargin</c> (#5541). A NULL <paramref name="tableFloor"/> means an empty table,
-    /// which clause 2 refuses. For a young server (<see cref="IsYoungFloor"/>) <c>H</c> is the lower of its own floor and
+    /// interval that began down to <c>S - PurgeEdgeMargin</c> (#5541). A NULL <paramref name="tableFloor"/> (no row for the server)
+    /// takes <paramref name="utcNow"/> minus <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/> as <c>H</c>, the oldest the
+    /// purge keeps, and reads raw when <paramref name="utcNow"/> is NULL too (#12637). For a young server (<see cref="IsYoungFloor"/>) <c>H</c> is the lower of its own floor and
     /// <paramref name="tableFloorAllServers"/> (#7746), because the purge cuts the whole table at one cutoff. That floor is first
     /// raised to <paramref name="utcNow"/> minus <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>, since a monitored clock
     /// running behind writes rows below the cutoff that wait for the next purge. The clock is the purge's, never
@@ -969,38 +978,43 @@ FROM (
             return false;
         }
 
-        if (tableFloor is DateTime h)
+        /* #12637: no row for the server says nothing about what raw holds. The purge may have dropped every row, so the floor is
+           the purge's own cutoff, and with no clock to place that cutoff the answer is raw. */
+        var floorOrCutoff = tableFloor ?? utcNow?.AddDays(-QueryStoreIntervalPartitions.WideHorizonDays);
+        if (floorOrCutoff is not DateTime h)
         {
-            /* #7746: the server's own floor is at or above the last cutoff the purge applied, because the purge deletes oldest first on
-               first_execution_time. For a young server (IsYoungFloor) that floor is its first interval, not a purge edge, and the table's
-               floor over every server bounds the cutoff for it. The whole-table floor need not be at or above the cutoff: UpsertSql copies
-               first_execution_time from raw with no lower bound, and raw takes it from the monitored server's clock, so one server whose
-               clock runs behind holds rows below the horizon until the next purge (QueryStoreIntervalPartitions reports them in DEFAULT).
-               The purge cuts at the service's UTC clock minus WideHorizonDays (DarlingRetention.PurgeIntervalTableAsync), so the whole-table
-               floor is raised to utcNow - WideHorizonDays before the lower of the two floors is taken. appliedThrough is not that clock: it
-               stops where this server's batches stopped while the purge keeps cutting, and a horizon taken from it sits below the purge's.
-               A skewed row can lower H to the horizon and no further, and the clamp only ever raises the whole-table floor. A mature server
-               keeps its own floor: another server's row cannot show the purge dropped nothing of its own. */
-            if (tableFloorAllServers is DateTime all && utcNow is DateTime now && IsYoungFloor(f, h))
-            {
-                var horizon = TimeSpan.FromDays(QueryStoreIntervalPartitions.WideHorizonDays);
-                var purgeHorizon = now - DateTime.MinValue >= horizon ? now - horizon : DateTime.MinValue;
-                if (all < purgeHorizon)
-                {
-                    all = purgeHorizon;
-                }
+            return false;
+        }
 
-                if (all < h)
-                {
-                    h = all;
-                }
+        /* #7746: the server's own floor is at or above the last cutoff the purge applied, because the purge deletes oldest first on
+           first_execution_time. For a young server (IsYoungFloor) that floor is its first interval, not a purge edge, and the table's
+           floor over every server bounds the cutoff for it. The whole-table floor need not be at or above the cutoff: UpsertSql copies
+           first_execution_time from raw with no lower bound, and raw takes it from the monitored server's clock, so one server whose
+           clock runs behind holds rows below the horizon until the next purge (QueryStoreIntervalPartitions reports them in DEFAULT).
+           The purge cuts at the service's UTC clock minus WideHorizonDays (DarlingRetention.PurgeIntervalTableAsync), so the whole-table
+           floor is raised to utcNow - WideHorizonDays before the lower of the two floors is taken. appliedThrough is not that clock: it
+           stops where this server's batches stopped while the purge keeps cutting, and a horizon taken from it sits below the purge's.
+           A skewed row can lower H to the horizon and no further, and the clamp only ever raises the whole-table floor. A mature server
+           keeps its own floor: another server's row cannot show the purge dropped nothing of its own. */
+        if (tableFloorAllServers is DateTime all && utcNow is DateTime now && IsYoungFloor(f, h))
+        {
+            var horizon = TimeSpan.FromDays(QueryStoreIntervalPartitions.WideHorizonDays);
+            var purgeHorizon = now - DateTime.MinValue >= horizon ? now - horizon : DateTime.MinValue;
+            if (all < purgeHorizon)
+            {
+                all = purgeHorizon;
             }
 
-            var edgeFloor = windowStart - PurgeEdgeMargin;
-            if (!((rawFloor is DateTime floor && floor >= h + PurgeEdgeMargin) || edgeFloor >= h))
+            if (all < h)
             {
-                return false;
+                h = all;
             }
+        }
+
+        var edgeFloor = windowStart - PurgeEdgeMargin;
+        if (!((rawFloor is DateTime floor && floor >= h + PurgeEdgeMargin) || edgeFloor >= h))
+        {
+            return false;
         }
 
         if (!splitAtEnd && literalWindowEnd is DateTime end && end < appliedThrough)
@@ -1673,7 +1687,7 @@ FROM (
                 tableFloor = await plain.ExecuteScalarAsync(cancellationToken) as DateTime?;
             }
 
-            var useTable = UseTable(filledSince, hasPending, rawFloor, windowStart, windowEnd, literalWindowEnd, appliedThrough, tableFloor, minWindow, splitAtEnd: splitAtLiteralEnd);
+            var useTable = UseTable(filledSince, hasPending, rawFloor, windowStart, windowEnd, literalWindowEnd, appliedThrough, tableFloor, minWindow, utcNow: storeNow, splitAtEnd: splitAtLiteralEnd);
             if (!useTable && tableFloor is DateTime ownFloor && IsYoungFloor(filledSince.Value, ownFloor))
             {
                 /* #7746: clauses 1, 2, 4 and 5 were checked above, so this refusal is clause 3's, on the server's own floor, and the server is
@@ -1934,7 +1948,8 @@ FROM (
             }
         }
 
-        await RecordPendingAsync(connection, transaction, serverId, collectionTime, names, fault, commandTimeoutSeconds, cancellationToken);
+        /* #12637: a skipped apply means the gap check did not run, so applied_through stays where the next check must start. */
+        await RecordPendingAsync(connection, transaction, serverId, collectionTime, names, fault, advance: !skipApply, commandTimeoutSeconds, cancellationToken);
 
         _logger?.LogError(fault,
             "Query Store wide interval table (#3953): the batch for server {ServerId} at {CollectionTime:o} ({Databases}) stored its raw rows but missed this table; it is queued for replay",
@@ -2082,14 +2097,16 @@ FROM (
         DateTime collectionTime,
         string[] databaseNames,
         Exception? fault,
+        bool advance,
         int commandTimeoutSeconds,
         CancellationToken cancellationToken)
     {
-        await using (var advance = new NpgsqlCommand(AdvanceAppliedThroughSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
+        if (advance)
         {
-            advance.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-            advance.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = collectionTime });
-            await advance.ExecuteNonQueryAsync(cancellationToken);
+            await using var move = new NpgsqlCommand(AdvanceAppliedThroughSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+            move.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            move.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = collectionTime });
+            await move.ExecuteNonQueryAsync(cancellationToken);
         }
 
         var failure = fault is null

@@ -153,6 +153,9 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
     private const string RowsGroup = "query_stats_rows";
     private const string SpillsGroup = "query_stats_spills";
 
+    /* #12625: each key's creation_time, so a plan compiled again is not subtracted from its earlier counters. */
+    private const string SeriesGroup = "query_stats_series";
+
     /// <summary>The delta key (see <see cref="WritePayload"/>): the dm_exec_query_stats row identity.</summary>
     private static string DeltaKeyOf(Row row) =>
         $"{row.SqlHandle}:{row.StatementStartOffset}:{row.StatementEndOffset}:{row.PlanHandle}";
@@ -188,6 +191,10 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
            the write fails before it starts) rolls them back and the next run's delta spans both intervals. */
         var snapshot = context.Deltas.CaptureBaselines(
             context.ServerId, BaselineGroups, fetched.Select(DeltaKeyOf).ToList(), context.CollectionTime);
+
+        /* #12625: after the capture, so a rollback restores the pass window this rolls. */
+        context.Deltas.NoteWindowedRead(context.ServerId, BaselineGroups, context.CurrentDatabaseName,
+            fetched.Count >= CapBoundRowThreshold, context.CollectionTime);
 
         var candidates = new List<RankedRow>(fetched.Count);
         foreach (var row in fetched)
@@ -288,7 +295,7 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
     }
 
     private static readonly string[] BaselineGroups =
-        { ExecGroup, WorkerGroup, ElapsedGroup, ReadsGroup, WritesGroup, PhysReadsGroup, RowsGroup, SpillsGroup };
+        { ExecGroup, WorkerGroup, ElapsedGroup, ReadsGroup, WritesGroup, PhysReadsGroup, RowsGroup, SpillsGroup, SeriesGroup };
 
     /// <summary>#7419: the rows <see cref="SkipIdleAndRank"/> keeps, carrying the baselines the read advanced.</summary>
     private sealed class QueryStatsRows : List<Row>, IBaselineRollback
@@ -353,6 +360,11 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
         var age = row.CompileAgeSeconds;
         var gap = CollectorDeltaCalculator.DefaultMaxGapSeconds;
         var time = context.CollectionTime;
+
+        if (row.CreationTime is { } created)
+        {
+            context.Deltas.NoteSeries(context.ServerId, BaselineGroups, SeriesGroup, deltaKey, created, time);
+        }
 
         var rowReset = context.Deltas.DecideRow(
             context.ServerId,
@@ -555,7 +567,7 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
     /// self-filter dropped the collector's own statements, so unreturned keys may have changed and been cut by the cap.
     /// Their baselines must not advance as if they had come back idle.
     /// </summary>
-    internal const int CapBoundRowThreshold = MaxCandidateRows - 100;
+    public const int CapBoundRowThreshold = MaxCandidateRows - 100;
 
     /// <summary>#9533: the server's clock, minus this, is the next read's watermark. Covers a statement that completes as the read starts.</summary>
     internal const int WatermarkMarginSeconds = 2;

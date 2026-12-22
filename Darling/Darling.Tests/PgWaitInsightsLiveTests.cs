@@ -70,6 +70,9 @@ public sealed class PgWaitInsightsLiveTests
 
         public Exception? Fault { get; set; }
 
+        /// <summary>The number, from 1, of the one request to fail.</summary>
+        public int? FailAtRequest { get; set; }
+
         public List<PiModel.DescribeDimensionKeysRequest> Requests { get; } = new();
 
         public DateTime AlignedEnd { get; set; }
@@ -106,6 +109,11 @@ public sealed class PgWaitInsightsLiveTests
             if (Fault is not null)
             {
                 throw Fault;
+            }
+
+            if (Requests.Count == FailAtRequest)
+            {
+                throw new AmazonPIException("Rate exceeded");
             }
 
             return Task.FromResult(new PiModel.DescribeDimensionKeysResponse
@@ -277,6 +285,158 @@ public sealed class PgWaitInsightsLiveTests
             Assert.Equal(2, pi.Requests.Count);
             Assert.True(pi.Requests[1].StartTime!.Value.ToUniversalTime() <= stored, "the next window must start no later than the stored end");
         });
+    }
+
+    [Fact]
+    public async Task AStoredEndFortyMinutesBack_IsReadInJoinedWindows_AndALateWindowIsReadAtItsOwnTime()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            var now = WholeSecondsNow();
+            var end = now - RdsWaitInsightsIngestor.SettleMargin;
+            await SeedStoredEndAsync(connection, end.AddMinutes(-40), ct);
+            var pi = new StubPi { AlignedEnd = now };
+
+            var outcome = await Ingestor(postgres, new StubRds(), pi, now).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
+
+            var expected = new[] { (end.AddMinutes(-40), end.AddMinutes(-25)), (end.AddMinutes(-25), end.AddMinutes(-10)), (end.AddMinutes(-10), end) };
+            Assert.Equal(expected, pi.Requests.Select(r => (r.StartTime!.Value.ToUniversalTime(), r.EndTime!.Value.ToUniversalTime())));
+            Assert.Equal(expected, await StoredWindowsAsync(connection, end.AddMinutes(-40), ct));
+            Assert.Equal(9, outcome.Rows);
+            Assert.Null(outcome.ReadGapNote);
+
+            /* 1.75 sessions in every window: the last eight minutes hold the newest window only, and the hour holds all forty minutes. */
+            var newest = await DarlingPgWaitSamplingReader.GetPgWaitInsightsPageAsync(postgres, ServerId, now.AddMinutes(-8), now.AddHours(1), 10, ct);
+            Assert.Equal(1.75 * 600, newest.WindowTotalSessionSeconds, 3);
+            var hour = await DarlingPgWaitSamplingReader.GetPgWaitInsightsPageAsync(postgres, ServerId, now.AddHours(-1), now.AddHours(1), 10, ct);
+            Assert.Equal(1.75 * 2400, hour.WindowTotalSessionSeconds, 3);
+        });
+    }
+
+    [Fact]
+    public async Task AStoredEndOlderThanADay_IsReadTwelveWindowsARun_PastIdleOnes_AndTheNoteIsSaidOnce()
+    {
+        Assert.Equal(12, RdsWaitInsightsIngestor.WindowLimit(5));
+        Assert.Equal(15, RdsWaitInsightsIngestor.WindowLimit(60));
+        Assert.Equal(96, RdsWaitInsightsIngestor.WindowLimit(1440));
+        Assert.Equal(96, RdsWaitInsightsIngestor.WindowLimit(525_600));
+
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            var now = WholeSecondsNow();
+            var end = now - RdsWaitInsightsIngestor.SettleMargin;
+            await SeedStoredEndAsync(connection, end.AddHours(-30), ct);
+            /* No load anywhere, so no run stores a row, and the second request of the first run fails. */
+            var pi = new StubPi { AlignedEnd = now, Keys = new(), FailAtRequest = 2 };
+            var clock = now;
+            var ingestor = new RdsWaitInsightsIngestor(
+                postgres, rdsClientFactory: _ => new StubRds(), piClientFactory: _ => pi, verifier: RdsEndpointVerifier.ForTests(enforce: false))
+            {
+                UtcNow = () => clock,
+            };
+
+            await Assert.ThrowsAsync<PiMetricsUnavailableException>(
+                () => ingestor.IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct));
+            Assert.Equal(end.AddHours(-24), pi.Requests[0].StartTime!.Value.ToUniversalTime());
+
+            clock = now.AddMinutes(1);
+            var next = await ingestor.IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
+            Assert.Equal(2 + 12, pi.Requests.Count);
+            Assert.Equal(pi.Requests[0].EndTime, pi.Requests[2].StartTime);
+            Assert.Equal(RdsWaitInsightsIngestor.ReadGapNote, next.ReadGapNote);
+
+            clock = now.AddMinutes(6);
+            var later = await ingestor.IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
+            Assert.Equal(2 + 24, pi.Requests.Count);
+            Assert.Equal(pi.Requests[13].EndTime, pi.Requests[14].StartTime);
+            Assert.Null(later.ReadGapNote);
+        });
+    }
+
+    [Fact]
+    public async Task AFailureInTheSecondWindow_KeepsTheFirst_AndTheNextRunContinuesAfterIt()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            var now = WholeSecondsNow();
+            var end = now - RdsWaitInsightsIngestor.SettleMargin;
+            await SeedStoredEndAsync(connection, end.AddMinutes(-40), ct);
+            var pi = new StubPi { AlignedEnd = now, FailAtRequest = 2 };
+
+            await Assert.ThrowsAsync<PiMetricsUnavailableException>(
+                () => Ingestor(postgres, new StubRds(), pi, now).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct));
+            Assert.Equal([(end.AddMinutes(-40), end.AddMinutes(-25))], await StoredWindowsAsync(connection, end.AddMinutes(-40), ct));
+
+            /* A new ingestor, as after a restart: the stored end alone says where to go on. */
+            var outcome = await Ingestor(postgres, new StubRds(), pi, now).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
+
+            Assert.Equal(6, outcome.Rows);
+            Assert.Equal(
+                [(end.AddMinutes(-40), end.AddMinutes(-25)), (end.AddMinutes(-25), end.AddMinutes(-10)), (end.AddMinutes(-10), end)],
+                await StoredWindowsAsync(connection, end.AddMinutes(-40), ct));
+            await using var count = new NpgsqlCommand("SELECT count(*) FROM collect.pg_wait_insights WHERE server_id = $1", connection);
+            count.Parameters.AddWithValue(ServerId);
+            Assert.Equal(1L + 9, await count.ExecuteScalarAsync(ct));
+        });
+    }
+
+    private static DateTime WholeSecondsNow()
+    {
+        var now = DateTime.UtcNow;
+        return new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc);
+    }
+
+    /// <summary>One row with no load whose window ends at <paramref name="windowEnd"/>: what an earlier run left behind.</summary>
+    private static async Task SeedStoredEndAsync(NpgsqlConnection connection, DateTime windowEnd, CancellationToken ct)
+    {
+        await using var insert = new NpgsqlCommand(
+            """
+            INSERT INTO collect.pg_wait_insights
+              (collection_id, collection_time, server_id, server_name, window_start, window_end, sql_id, sql_text, wait_event_type, wait_event, active_sessions)
+            VALUES (1, $3, $1, $2, $4, $5, 'seed', 'SELECT 1', 'CPU', 'CPU', 0)
+            """, connection);
+        var naive = DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified);
+        insert.Parameters.AddWithValue(ServerId);
+        insert.Parameters.AddWithValue(ServerName);
+        insert.Parameters.AddWithValue(naive + RdsWaitInsightsIngestor.SettleMargin);
+        insert.Parameters.AddWithValue(naive.AddMinutes(-15));
+        insert.Parameters.AddWithValue(naive);
+        await insert.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>The distinct stored windows that start at or after <paramref name="from"/>, oldest first.</summary>
+    private static async Task<List<(DateTime, DateTime)>> StoredWindowsAsync(NpgsqlConnection connection, DateTime from, CancellationToken ct)
+    {
+        await using var query = new NpgsqlCommand(
+            "SELECT DISTINCT window_start, window_end FROM collect.pg_wait_insights WHERE server_id = $1 AND window_start >= $2 ORDER BY 1", connection);
+        query.Parameters.AddWithValue(ServerId);
+        query.Parameters.AddWithValue(DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
+        var windows = new List<(DateTime, DateTime)>();
+        await using var reader = await query.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            windows.Add((DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc)));
+        }
+
+        return windows;
     }
 
     /// <summary>

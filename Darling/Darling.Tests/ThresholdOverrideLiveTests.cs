@@ -174,7 +174,9 @@ public sealed class ThresholdOverrideLiveTests
             "client_timeouts.critical_per_minute", "long_running_query.threshold_minutes", "tempdb_space.threshold_percent",
             "low_disk.threshold_percent", "low_disk.threshold_gb", "low_disk.critical_free_percent", "low_disk.critical_free_gb",
             "pvs.threshold_percent", "pvs.floor_gb", "file_growth.rise_mb", "file_growth.volume_percent",
-            "long_running_job.multiplier", "failed_job.lookback_minutes", "blocking.pg_count_threshold", "deadlocks.pg_count_threshold"
+            "long_running_job.multiplier", "failed_job.lookback_minutes", "blocking.pg_count_threshold", "deadlocks.pg_count_threshold",
+            "blocking.wait_threshold_seconds", "pvs.threshold_percent", "file_growth.rise_mb", "file_growth.volume_percent",
+            "long_running_job.max_minutes"
         ];
         int[] offEnds =
         [
@@ -183,7 +185,9 @@ public sealed class ThresholdOverrideLiveTests
             int.MaxValue, int.MaxValue, 100,
             0, 0, 0, 0,
             100, int.MaxValue, int.MaxValue, 100,
-            20, 1, int.MaxValue, int.MaxValue
+            20, 1, int.MaxValue, int.MaxValue,
+            0, 0, 0, 0,
+            0
         ];
         Assert.Equal(keys.Length, offEnds.Length);
 

@@ -340,6 +340,103 @@ ORDER BY
 
     /* ---- helpers ----------------------------------------------------------------------------------------- */
 
+    /// <summary>
+    /// #12637: a server silent past the purge horizon has no row in either interval table, while raw on a plain store still holds
+    /// its rows. A window that reaches them reads raw.
+    /// </summary>
+    [Fact]
+    public async Task AnEmptiedIntervalTable_DoesNotHideTheRawRows()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #3953 wide writer test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
+        await using var connection = await OpenMigratedAsync(scratch, ct);
+
+        /* Coverage forty days old, raw rows twenty days old, and no interval rows: what the purge leaves of a silent server. */
+        foreach (var table in new[] { "query_store_interval_wide_coverage", "query_store_interval_latest_coverage" })
+        {
+            await ExecAsync(connection,
+                "INSERT INTO collect." + table + " (server_id, filled_since, applied_through) VALUES (@server_id, " +
+                "(now() AT TIME ZONE 'UTC') - interval '40 days', (now() AT TIME ZONE 'UTC') - interval '20 days')", ct);
+        }
+
+        await ExecAsync(connection,
+            "INSERT INTO collect.query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time, execution_count) " +
+            "VALUES (9200000002, (now() AT TIME ZONE 'UTC') - interval '20 days', @server_id, 'qsiw-3953-host', 'qsA', 1, 11, 'Regular', " +
+            "(now() AT TIME ZONE 'UTC') - interval '20 days 1 hour', (now() AT TIME ZONE 'UTC') - interval '20 days', 40)", ct);
+
+        /* The test store may carry TimescaleDB, whose chunk floor is exact for this one-chunk hypertable, so the plain-store
+           case is the one asked: a raw floor older than the purge horizon reads raw on either. */
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var plan = await QueryStoreIntervalWide.ResolveReadAsync(
+            connection, ServerId, now.AddDays(-30), now, null, QueryStoreIntervalWide.TopMinWindow, 30, null,
+            legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, ct);
+        Assert.False(plan.DecisionFailed, plan.DecisionFault);
+        Assert.False(plan.UseTable);
+        Assert.False(await QueryStoreIntervalLatest.ReadsTableAsync(connection, ServerId, now.AddDays(-30), 30, null, ct));
+    }
+
+    /// <summary>
+    /// #12637: a batch whose apply was skipped (the gap check did not complete) leaves applied_through where it was, so the next
+    /// check still finds the rows an old writer left, and does not count the queued batch itself as such a row.
+    /// </summary>
+    [Fact]
+    public async Task ASkippedApply_LeavesTheMarker_SoTheNextGapCheckFindsTheGap()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #3953 wide writer test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
+        await using var connection = await OpenMigratedAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await WriteAsync(new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator()), T0.AddMinutes(5), NewContext(), ct,
+            Row("qsA", 9, 91, 900, T0, T0.AddMinutes(4), 1, 100));
+        var (wideInstalledSince, installed) = await CoverageAsync(connection, "query_store_interval_wide_coverage", ct);
+        var (latestInstalledSince, _) = await CoverageAsync(connection, "query_store_interval_latest_coverage", ct);
+        var start = TruncateToSeconds(installed);
+
+        async Task RawAsync(DateTime at, long queryId) => await ExecAsync(connection,
+            "INSERT INTO collect.query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time, execution_count) " +
+            "VALUES (" + (9200000010 + queryId) + ", '" + at.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + "', @server_id, 'qsiw-3953-host', 'qsA', " + queryId + ", 11, 'Regular', '2026-09-01 00:00', '2026-09-01 01:29', 40)", ct);
+
+        async Task SkipAsync(DateTime at)
+        {
+            await using var tx = await connection.BeginTransactionAsync(ct);
+            await new QueryStoreIntervalWide().ApplyBatchAsync(connection, tx, ServerId, at, new[] { "qsA" }, skipApply: true, 30, ct);
+            await new QueryStoreIntervalLatest().ApplyBatchAsync(connection, tx, ServerId, at, new[] { "qsA" }, skipApply: true, 30, ct);
+            await tx.CommitAsync(ct);
+        }
+
+        async Task CheckAsync()
+        {
+            Assert.True(await new QueryStoreIntervalWide().PrepareServerAsync(connection, ServerId, 30, ct));
+            Assert.True(await new QueryStoreIntervalLatest().PrepareServerAsync(connection, ServerId, 30, ct));
+        }
+
+        /* A queued batch alone is not a gap. */
+        await RawAsync(start.AddSeconds(5), 1);
+        await SkipAsync(start.AddSeconds(5));
+        await CheckAsync();
+        Assert.Equal(wideInstalledSince, (await CoverageAsync(connection, "query_store_interval_wide_coverage", ct)).FilledSince);
+        Assert.Equal(latestInstalledSince, (await CoverageAsync(connection, "query_store_interval_latest_coverage", ct)).FilledSince);
+
+        /* An old writer's row, then a batch queued after it. The next check restarts the claim above the old row. */
+        var oldWriter = start.AddSeconds(10);
+        await RawAsync(oldWriter, 2);
+        await RawAsync(start.AddSeconds(20), 3);
+        await SkipAsync(start.AddSeconds(20));
+        await CheckAsync();
+        foreach (var table in new[] { "query_store_interval_wide_coverage", "query_store_interval_latest_coverage" })
+        {
+            var (filledSince, appliedThrough) = await CoverageAsync(connection, table, ct);
+            Assert.True(filledSince > oldWriter, $"{table}: filled_since {filledSince:o} is not above the old writer's row at {oldWriter:o}");
+            Assert.Equal(oldWriter, appliedThrough);
+        }
+    }
+
     private static DateTime TruncateToSeconds(DateTime value) =>
         DateTime.SpecifyKind(new DateTime(value.Ticks - (value.Ticks % TimeSpan.TicksPerSecond)), DateTimeKind.Unspecified);
 
