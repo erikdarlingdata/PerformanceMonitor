@@ -79,7 +79,7 @@ const replaced = [];
 const events = [];
 const calls = [];
 const reply = (status, body) => ({ status, ok: status >= 200 && status < 300, text: async () => JSON.stringify(body) });
-const card = (n = { server_name: "SRV1", display_name: "SRV1" }, id = 7) => ({ server_id: id, server_name: n.server_name, display_name: n.display_name, is_postgres: state.postgres, band: "Healthy", band_label: "Healthy", is_online: state.online, status: "ok", last_collection: null, tags: [], metrics: [] });
+const card = (n = { server_name: "SRV1", display_name: "SRV1" }, id = 7) => ({ server_id: id, server_name: n.server_name, display_name: n.display_name, is_postgres: state.postgres, band: "Healthy", band_label: "Healthy", is_online: state.online, engine_edition: state.engineEdition, status: "ok", last_collection: null, tags: [], metrics: [] });
 globalThis.fetch = async (url, init) => {
   const u = String(url);
   if (u === "/api/session") return reply(200, { can_edit: false });
@@ -107,7 +107,7 @@ try {
   fs.writeFileSync(
     path.join(scratch, "pages", "server-tabs.js"),
     'import { el } from "../util.js";\nimport { renderPanel } from "../panels.js";\n' +
-      "const tab = (id, read) => ({ id, label: id, build(server) { return [renderPanel({ read, params: { server }, title: id + ' panel', render: (d) => el('div', { class: 'stub-result', text: d.value }) })]; } });\n" +
+      "const tab = (id, read) => ({ id, label: id, build(server, ctx) { (globalThis.builtWith ||= []).push(ctx && 'placeholderData' in ctx ? ctx.placeholderData : 'missing'); return [renderPanel({ read, params: { server }, title: id + ' panel', render: (d) => el('div', { class: 'stub-result', text: d.value }) })]; } });\n" +
       "export const SERVER_TABS = [tab('overview', 'get_sql_stub')];\nexport const POSTGRES_TABS = [tab('overview', 'get_pg_stub'), tab('pgonly', 'get_pg_stub')];\n" +
       "export function serverTabsFor(card) { return card && card.is_postgres === true ? POSTGRES_TABS : SERVER_TABS; }\n" +
       "export function isPostgresTarget(card) { return !!card && card.is_postgres === true; }\n" +
@@ -202,6 +202,20 @@ try {
     async exactDisplayName() {
       state.names = [{ server_name: "host1.corp", display_name: "Prod One" }];
       await firstVisit("Prod One");
+    },
+    /* #12569: a draw after the card is in hands the tab the card's engine edition, so a loading stat panel knows which tiles it draws. A draw
+       before the card, and a card with no engine edition, hand it none. */
+    async placeholderData() {
+      state.engineEdition = 5;
+      await firstVisit("SRV1");
+      (await load("pages/server.js")).renderServer(root(), "SRV1");
+      await settle();
+      state.engineEdition = null;
+      state.names = [{ server_name: "SRV2", display_name: "SRV2" }];
+      await firstVisit("SRV2");
+      (await load("pages/server.js")).renderServer(root(), "SRV2");
+      await settle();
+      out.builtWith = globalThis.builtWith;
     },
     /* A roll-up that fails: the early panels stay, and the tab bar is drawn around them with no second read. */
     async fleetFails() {

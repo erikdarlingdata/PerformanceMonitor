@@ -190,6 +190,13 @@ export function serverIsAurora(server) {
   return !!remembered && !!remembered.card && remembered.card.is_aurora === true;
 }
 
+/** The card's fields a loading stat panel resolves its hideWhen/showWhen tiles against (#12569), or null before a card with an engine edition. */
+export function serverPlaceholderData(server) {
+  const remembered = lastCard.get(server);
+  const edition = remembered && remembered.card ? remembered.card.engine_edition : null;
+  return typeof edition === "number" ? { engine_edition: edition } : null;
+}
+
 /** True when a remembered card is too old for a tab click to reuse; a card with no stamp is stale. */
 export function rememberedCardIsStale(remembered, nowMs) {
   return !remembered || typeof remembered.at !== "number" || nowMs - remembered.at > REMEMBERED_CARD_MAX_AGE_MS;
@@ -691,7 +698,7 @@ function redrawPanels() {
   applyDatabaseFilter();
   /* #6793: the batch's signal rides in the tab's ctx too, for the tab files that read `ctx.signal` (the memory-grant charts, the overview strips,
      the recommendations list, the clerk and named trend draws). Without it each of them read on no signal on this page. */
-  const nodes = current.tab.build(current.server, { ...rangeContext(), offline: serverIsOffline(current.server), aurora: serverIsAurora(current.server), signal: panelAbort.signal });
+  const nodes = current.tab.build(current.server, { ...rangeContext(), offline: serverIsOffline(current.server), aurora: serverIsAurora(current.server), placeholderData: serverPlaceholderData(current.server), signal: panelAbort.signal });
   /* #11848: a tab drawn from placeholders (lazy-panels.js) starts a panel's read when the panel comes within a screen height of the viewport.
      The first draw of the grid, and a range, filter or tab change, start the ones near at once and the rest as they come near. */
   if (hasLazyPanels(nodes)) {

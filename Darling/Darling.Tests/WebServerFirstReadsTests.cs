@@ -181,4 +181,17 @@ public sealed class WebServerFirstReadsTests
         Assert.Equal("Prod One", after.GetProperty("title").GetString());
         Assert.Equal(["sql-value"], Shown(after));
     }
+
+    [Fact]
+    public void ADrawAfterTheCard_HandsTheTabTheCardsEngineEdition_AndADrawWithoutOneHandsItNone()
+    {
+        // #12569: the Server Properties panel's loading tiles resolve their engine rules against this.
+        if (!TryRun("placeholderData", out var r)) return;
+        var built = r.GetProperty("builtWith").EnumerateArray().ToList();
+        Assert.True(built.Count >= 4, "expected a draw before and after each card");
+        Assert.Equal(JsonValueKind.Null, built[0].ValueKind);
+        Assert.Contains(built, b => b.ValueKind == JsonValueKind.Object && b.GetProperty("engine_edition").GetInt32() == 5);
+        Assert.Equal(JsonValueKind.Null, built[^1].ValueKind);
+        Assert.DoesNotContain(built, b => b.ValueKind == JsonValueKind.String);
+    }
 }
