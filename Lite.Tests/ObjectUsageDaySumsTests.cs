@@ -1098,8 +1098,43 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     }
 
     /// <summary>
-    /// A run that enters and lands its first batch between the newest-stamp read and the in-flight read is in neither read: the in-flight
-    /// read comes after the newest stamp, so the reply is the one before the run (#12715).
+    /// A run stamped below the newest stamp (a clock set back) that enters after the bound is read, lands a batch between the two reads and ends
+    /// is in the second read only unless the read runs again. The reply is the one before the run or the one after it, never a read of each (#12715).
+    /// </summary>
+    [Fact]
+    public async Task ARunBelowTheNewestStampEnteringBetweenTheReads_OfAReadWithNoSums_GivesTheReplyBeforeOrAfter()
+    {
+        var service = await OpenAsync();
+        DropTheSumsCatalog();
+        var start = _today.AddDays(-6).AddHours(12);
+        var stamp = _today.AddDays(-2).AddHours(1);
+        var before = await ScannedReplyAsync(service, "Sales", start);
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, betweenReads: () =>
+        {
+            if (fired++ == 0)
+            {
+                using (_store!.QueryStoreRuns.Enter(ServerId, stamp))
+                {
+                    LandBatch(stamp, "Sales", 62, "dbo.LandedProc", "select 1 from dbo.Landed");
+                }
+            }
+
+            return Task.CompletedTask;
+        });
+
+        var after = await ScannedReplyAsync(service, "Sales", start);
+        Assert.NotEqual(before.Executions, after.Executions);
+        Assert.NotEqual(before.References, after.References);
+        var asBefore = Canon(executions) == before.Executions && Canon(references) == before.References;
+        var asAfter = Canon(executions) == after.Executions && Canon(references) == after.References;
+        Assert.True(asBefore || asAfter);
+    }
+
+    /// <summary>
+    /// Pins the order of the bound's two reads: the in-flight read comes after the newest-stamp read, so a run stamped above the newest stamp
+    /// that enters and lands its first batch between the two is in neither read, and the reply is the one before the run (#12715).
     /// </summary>
     [Fact]
     public async Task ARunEnteringAndLandingABatchBetweenTheBoundReads_OfAReadWithNoSums_IsInNeitherRead()

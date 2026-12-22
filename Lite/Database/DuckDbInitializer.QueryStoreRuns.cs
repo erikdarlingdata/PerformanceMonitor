@@ -24,7 +24,7 @@ internal readonly record struct QueryStoreWriteMark(long Count, bool Writing);
 /// <summary>
 /// The Query Store runs writing to one store, per server (#12648). A run stamps every row with one <c>collection_time</c> and commits
 /// one batch per database, so a stamp that has landed in part is not final until its run ends. A reader that bounds two reads by the
-/// newest stamp leaves out the stamps at and above <see cref="Oldest"/>. The write counts (#12715) cover the writers that stamp at or below it.
+/// newest stamp leaves out the stamps at and above <see cref="Oldest"/>. The write counts (#12715) cover the writers whose rows land at or below a reader's bound.
 /// </summary>
 internal sealed class QueryStoreRunsInFlight
 {
@@ -34,7 +34,10 @@ internal sealed class QueryStoreRunsInFlight
     private readonly Dictionary<int, int> _writing = [];
     private long _allServersWrites;
 
-    /// <summary>Records a run of <paramref name="serverId"/> stamped <paramref name="stamp"/>. Disposing the result ends the run, on every exit path of it.</summary>
+    /// <summary>
+    /// Records a run of <paramref name="serverId"/> stamped <paramref name="stamp"/> and counts it as a write: a run stamped at or below a reader's bound
+    /// that starts after the reader's first look lands rows the bound takes. Disposing the result ends the run, on every exit path of it.
+    /// </summary>
     internal IDisposable Enter(int serverId, DateTime stamp)
     {
         lock (_gate)
@@ -90,15 +93,6 @@ internal sealed class QueryStoreRunsInFlight
         return new Write(this, serverId);
     }
 
-    /// <summary>Counts a write to <paramref name="serverId"/>'s Query Store rows made under the write lock, which no read falls inside.</summary>
-    internal void NoteWrite(int serverId)
-    {
-        lock (_gate)
-        {
-            CountWrite(serverId);
-        }
-    }
-
     /// <summary>Counts a write under the write lock to the Query Store rows of every server.</summary>
     internal void NoteWriteToAllServers() => Interlocked.Increment(ref _allServersWrites);
 
@@ -122,7 +116,6 @@ internal sealed class QueryStoreRunsInFlight
     {
         lock (_gate)
         {
-            CountWrite(serverId);
             if (!_stamps.TryGetValue(serverId, out var stamps))
             {
                 return;

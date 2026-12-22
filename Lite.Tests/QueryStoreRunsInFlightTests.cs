@@ -107,18 +107,13 @@ public sealed class QueryStoreRunsInFlightTests : IDisposable
         Assert.False(first.Writing);
         Assert.True(runs.NoWriteSince(1, first));
 
-        runs.NoteWrite(2);
+        runs.BeginWrite(2).Dispose();
         Assert.True(runs.NoWriteSince(1, first));
         Assert.False(runs.NoWriteSince(2, second));
 
         var enteredAt = runs.Mark(1);
-        runs.Enter(1, stamp).Dispose();
+        using var run = runs.Enter(1, stamp);
         Assert.False(runs.NoWriteSince(1, enteredAt));
-        Assert.True(runs.Mark(1).Count >= enteredAt.Count + 2);
-
-        var noted = runs.Mark(1);
-        runs.NoteWrite(1);
-        Assert.False(runs.NoWriteSince(1, noted));
 
         var allFirst = runs.Mark(1);
         var allSecond = runs.Mark(2);
@@ -146,6 +141,34 @@ public sealed class QueryStoreRunsInFlightTests : IDisposable
         Assert.False(ended.Writing);
         Assert.True(ended.Count > during.Count);
         Assert.True(runs.NoWriteSince(1, ended));
+    }
+
+    /// <summary>A backfill slice's write marks its server as writing while it runs, even when it throws, and moves the server's write count (#12715).</summary>
+    [Fact]
+    public async Task ABackfillSliceWrite_MarksItsServerWritingWhileItRuns_AndMovesTheCount()
+    {
+        var fixture = await BuildFixtureAsync();
+        var runs = fixture.DuckDb.QueryStoreRuns;
+        var before = runs.Mark(fixture.ServerId);
+        var anotherServerWritingDuring = true;
+        var writingDuring = false;
+
+        var written = await fixture.Service.WriteBackfillSliceAsync(fixture.ServerId, _ =>
+        {
+            writingDuring = runs.Mark(fixture.ServerId).Writing;
+            anotherServerWritingDuring = runs.Mark(fixture.ServerId + 1).Writing;
+            return 7;
+        }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(7, written);
+        Assert.True(writingDuring);
+        Assert.False(anotherServerWritingDuring);
+        Assert.False(runs.Mark(fixture.ServerId).Writing);
+        Assert.False(runs.NoWriteSince(fixture.ServerId, before));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => fixture.Service.WriteBackfillSliceAsync(fixture.ServerId, _ => throw new InvalidOperationException("the write failed"), TestContext.Current.CancellationToken));
+        Assert.False(runs.Mark(fixture.ServerId).Writing);
     }
 
     [Fact]
