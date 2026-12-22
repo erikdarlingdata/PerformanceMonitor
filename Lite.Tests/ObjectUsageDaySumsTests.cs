@@ -889,7 +889,8 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     /// <summary>
     /// A collection that lands during the read, with rows past every raw range (a day with no rows before, or a day whose newest row is the
     /// range's upper bound), is outside both reads' raw predicate, so the read does not run again and the reply is the one before it landed.
-    /// Only the covered-to end and the count of days with data move, since both read the store's newest rows through now.
+    /// Only the covered-to end and the count of days with data move, since both read every stored row from the window start. The rows sit
+    /// ticks after the day's midnight, so they are never ahead of the clock at any hour.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -900,7 +901,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         {
             if (todayHasRows)
             {
-                Snapshot(c, _today.AddHours(1), _today.AddHours(1), "Sales", 61, 6100, 3, "Adhoc", "select 1 from dbo.Today", viaDimension: false);
+                Snapshot(c, _today.AddTicks(10), _today.AddTicks(10), "Sales", 61, 6100, 3, "Adhoc", "select 1 from dbo.Today", viaDimension: false);
             }
         });
         var start = _today.AddDays(-6).AddHours(12);
@@ -915,15 +916,17 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             using (var c = _store.CreateConnection())
             {
                 c.Open();
-                Snapshot(c, _today.AddHours(2), _today.AddHours(2), "Sales", 61, 6100 + fired, 4, "Adhoc", "select 1 from dbo.Today", viaDimension: false);
+                Snapshot(c, _today.AddTicks(20), _today.AddTicks(20), "Sales", 61, 6100 + fired, 4, "Adhoc", "select 1 from dbo.Today", viaDimension: false);
             }
 
             return Task.CompletedTask;
         });
 
         Assert.Equal(1, fired);
-        Assert.Equal(Canon(beforeExecutions with { CoveredToUtc = executions.CoveredToUtc, DaysWithData = executions.DaysWithData }), Canon(executions));
-        Assert.Equal(Canon(beforeReferences with { CoveredToUtc = references.CoveredToUtc, DaysWithData = references.DaysWithData }), Canon(references));
+        Assert.True(executions.CoveredToUtc > beforeExecutions.CoveredToUtc, "the landed collection was not in the read's window");
+        var daysWithData = beforeExecutions.DaysWithData + (todayHasRows ? 0 : 1);
+        Assert.Equal(Canon(beforeExecutions with { CoveredToUtc = executions.CoveredToUtc, DaysWithData = daysWithData }), Canon(executions));
+        Assert.Equal(Canon(beforeReferences with { CoveredToUtc = references.CoveredToUtc, DaysWithData = daysWithData }), Canon(references));
     }
 
     /// <summary>
@@ -938,7 +941,9 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
         store.NotesNoMeasuredReadHoldForTests = true;
         var rig = new PollingWriterRig(store);
-        store.WritePollClockForTests = new WakeOnlyPollClock(() => store.PollingWriterYieldCountForTests > 1, rig.ReleaseOtherReader, rig.Stop, rig.WriterAsked);
+        /* Yields counted before the read (a parallel class's polling writer during the open's build) are not this read's. */
+        var baseline = store.PollingWriterYieldCountForTests;
+        store.WritePollClockForTests = new WakeOnlyPollClock(() => store.PollingWriterYieldCountForTests > baseline + 1, rig.ReleaseOtherReader, rig.Stop, rig.WriterAsked);
         var queued = false;
         var heldBeforeReferences = false;
         try
