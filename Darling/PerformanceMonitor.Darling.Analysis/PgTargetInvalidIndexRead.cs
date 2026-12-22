@@ -58,6 +58,7 @@ public static class PgTargetInvalidIndexFinding
                 {
                     [PgTargetAdvice.InvalidIndexFigureNotReady] = r.IsReady ? 0 : 1,
                     [PgTargetAdvice.InvalidIndexFigureBytes] = r.IndexBytes,
+                    [PgTargetAdvice.InvalidIndexFigureAttached] = r.IsAttached == true ? 1 : 0,
                 }));
         }
 

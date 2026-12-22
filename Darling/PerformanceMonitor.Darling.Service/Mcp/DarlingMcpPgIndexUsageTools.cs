@@ -51,8 +51,10 @@ public sealed class DarlingMcpPgIndexUsageTools
                  + "planner will never use it, so it reports zero scans forever, while INSERTs and UPDATEs "
                  + "still maintain it and every VACUUM still cleans it. This is the one case where the scan "
                  + "count needs no corroboration: it is dead weight by construction. Rebuild it with "
-                 + "REINDEX INDEX CONCURRENTLY, or drop it - but confirm first that no application is "
-                 + "waiting on the index it was meant to become.";
+                 + "REINDEX INDEX CONCURRENTLY"
+                 + (r.IsAttached == true
+                     ? ". It is attached to a partitioned index of the parent table, so it cannot be dropped on its own."
+                     : ", or drop it - but confirm first that no application is waiting on the index it was meant to become.");
         }
 
         /* #8572: the text is chosen from the row's own flags and its scans. A constraint index that was scanned is not "zero scans", and a
@@ -82,6 +84,13 @@ public sealed class DarlingMcpPgIndexUsageTools
                  + "check is not counted as a scan - and dropping the index drops the constraint with it, "
                  + "which changes what data the table will accept. Treat the scan count as irrelevant here "
                  + "unless you have already decided the constraint itself is not wanted.";
+        }
+
+        if (r.IsAttached == true)
+        {
+            return (scansInWindow > 0 ? "In use: scanned during this window. " : string.Empty)
+                 + "This index is attached to an index on the partitioned parent table, so PostgreSQL refuses to drop it on its own. "
+                 + "Only the parent's index can be dropped, which removes it from every partition, so judge that by the scans on all the partitions.";
         }
 
         if (r.IsUnique && scansInWindow > 0)
@@ -144,6 +153,9 @@ public sealed class DarlingMcpPgIndexUsageTools
 
         return "No scans recorded in this window and no constraint, key or replica-identity role that would "
              + "stop it being dropped." + qualifier
+             + (r.IsAttached is null
+                 ? " Whether it is attached to a partitioned index was not recorded for this sample, so check that before any drop: PostgreSQL refuses to drop an attached index on its own."
+                 : string.Empty)
              + " Two things this data still cannot see: a query that runs less often than the window is "
              + "long - a monthly or quarterly report will look identical to a dead index over 90 days - and "
              + "a rare query whose plan is only acceptable because this index exists. Widen hours_back to "
@@ -224,7 +236,7 @@ public sealed class DarlingMcpPgIndexUsageTools
             return "Critical";
         }
 
-        var blocked = r.IsPrimaryKey || r.SupportsConstraint || r.IsUnique || r.IsReplicaIdentity;
+        var blocked = r.IsPrimaryKey || r.SupportsConstraint || r.IsUnique || r.IsReplicaIdentity || r.IsAttached == true;
         return !blocked && r.ScansInWindow == 0 && r.SampleCount >= MinimumSamplesForADisuseClaim
             ? "Warning"
             : "Healthy";
@@ -387,6 +399,7 @@ public sealed class DarlingMcpPgIndexUsageTools
                 is_partial = r.IsPartial,
                 is_expression = r.IsExpression,
                 supports_constraint = r.SupportsConstraint,
+                is_attached = r.IsAttached,
                 index_method = r.IndexMethod,
                 column_count = r.ColumnCount,
                 /* The definition travels because it is what turns a name into a decision - a human can see

@@ -1636,5 +1636,7 @@ END $$;";
         new Migration(PgPlanCaptureSource.Version, "pg-plan-capture-source", PgPlanCaptureSource.MigrationSql),
         /* V394 (#12363): collect.pg_session_states.comment_tags (jsonb) and comment_maybe_cut, two nullable columns with no default and no backfill, a catalog change only, plus the rule field comment in ck_query_tag_rules_field. An older build never names the columns, so a rollback reads nothing differently. */
         new Migration(PgSessionCommentTags.Version, "pg-session-comment-tags", PgSessionCommentTags.MigrationSql),
+        /* V395 (#12640): collect.pg_index_usage_stats.is_attached, one nullable boolean column with no default and no backfill, a catalog change only. An older build never names the column, so a rollback reads nothing differently. */
+        new Migration(PgIndexUsageAttached.Version, "pg-index-usage-attached", PgIndexUsageAttached.MigrationSql),
     };
 }
