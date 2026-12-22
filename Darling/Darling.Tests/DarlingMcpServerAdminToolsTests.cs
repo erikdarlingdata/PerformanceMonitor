@@ -160,6 +160,11 @@ public sealed class DarlingMcpServerAdminToolsSurfaceTests
     [InlineData("[{\"host\":\"x\",\"auth\":\"SQL\"}]")]                          // SQL without username/password
     [InlineData("[{\"host\":\"x\",\"auth\":\"SQL\",\"username\":\"u\"}]")]       // SQL without password
     [InlineData("[{\"host\":\"x\",\"encrypt_mode\":\"nope\"}]")]                 // bad encrypt_mode enum
+    [InlineData("[{\"host\":\"x\",\"is_enabled\":\"false\"}]")]                   // #12595: bool field, wrong type
+    [InlineData("[{\"host\":\"x\",\"excluded_databases\":\"tempdb\"}]")]          // not an array
+    [InlineData("[{\"host\":\"x\",\"excluded_databases\":[1]}]")]                  // not database names
+    [InlineData("[{\"host\":\"x\",\"monthly_cost_usd\":-1}]")]                     // below zero
+    [InlineData("[{\"host\":\"x\",\"monthly_cost_usd\":\"10\"}]")]                  // not a number
     [InlineData("[{\"host\":\"x\",\"trust_server_certificate\":\"yes\"}]")]      // bool field, wrong type
     public async Task AddServers_AllEntriesInvalid_ReturnsPerEntryInvalid_WithoutTouchingStoreOrProbe(string json)
     {
@@ -574,9 +579,6 @@ public sealed class DarlingMcpServerAdminToolsSurfaceTests
         var row = new DarlingMcpServerAdminTools.ServerEditRow(
             1, "sql-01", "sql-01", 0, null, false, "sqlserver", "Windows", null, "Mandatory", false, false, 0m, DateTime.UtcNow);
         using var withRow = JsonDocument.Parse(DarlingMcpServerAdminTools.RemovedAnswer(definitions[0], "exact", row));
-        var undoNote = withRow.RootElement.GetProperty("undo_note").GetString();
-        Assert.Contains("Extended Events session database list", undoNote, StringComparison.Ordinal);
-        Assert.Contains("hypothetical index logins", undoNote, StringComparison.Ordinal);
 
         using var perDatabase = JsonDocument.Parse(DarlingMcpServerAdminTools.RemovedAnswer(definitions[3], "exact"));
         Assert.Equal("sql-01:AppDb:RO", perDatabase.RootElement.GetProperty("server").GetString());

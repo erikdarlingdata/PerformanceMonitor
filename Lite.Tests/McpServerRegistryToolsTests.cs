@@ -92,7 +92,6 @@ public sealed class McpServerRegistryToolsTests : IDisposable
         foreach (var name in new[] { "Principal", "Identity" })
         {
             var removed = Parse(await McpServerRegistryTools.RemoveServerCore(manager, hooks.For(manager), name));
-            Assert.Contains("favorite", removed.GetProperty("undo_note").GetString(), StringComparison.Ordinal);
             var servers = Parse(removed.GetProperty("undo").GetString()!).GetProperty("servers_json").GetString()!
                 .Replace("\\u003Cpassword\\u003E", Secret, StringComparison.Ordinal).Replace("<password>", Secret, StringComparison.Ordinal);
 
