@@ -1198,8 +1198,6 @@ public static class AlertContextBuilders
         return sb.ToString();
     }
 
-    /* Returns the volumes whose free space is under the configured % or GB threshold (a 0 threshold
-       disables that dimension), worst (lowest free %) first, so the alert names the tightest volume. */
     /// <summary>How many volumes or databases a Volume Free Space or Version Store (PVS) card lists.</summary>
     public const int CapacityCardItems = 5;
 
@@ -1223,6 +1221,8 @@ public static class AlertContextBuilders
         return false;
     }
 
+    /* Returns the volumes whose free space is under the configured % or GB threshold (a 0 threshold
+       disables that dimension), worst (lowest free %) first, so the alert names the tightest volume. */
     public static List<VolumeFreeSpaceInfo> GetBreachedVolumes(List<VolumeFreeSpaceInfo> volumes, double thresholdPercent, double thresholdGb)
     {
         double pct = thresholdPercent;
