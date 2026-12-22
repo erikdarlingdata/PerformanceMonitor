@@ -13,9 +13,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>
 /// Whether the interval between two samples of cumulative checkpointer counters spans a postmaster restart (#3955). The one rule for every
 /// reader that differences them, in C# (<see cref="Spans"/>) and SQL (<see cref="SpansSql"/>). A shutdown checkpoint, like crash
-/// recovery's,
-/// counts as requested, so a spanning interval's requested count, write time, sync time and buffers are UNKNOWN: never zero, never evidence
-/// of pressure (<c>num_timed</c> and <c>num_done</c> do not move). A whole-window difference withholds them.
+/// recovery's, counts as requested, so a spanning interval's requested count, write time, sync time and buffers are
+/// UNKNOWN: never zero, never evidence of pressure (<c>num_timed</c> and <c>num_done</c> do not move). A whole-window
+/// difference withholds them when the window holds a restart.
 /// <para>Both samples carry the start time: spanned when they differ, so skew cannot matter. Only the newer (older predates V139): spanned
 /// when the older was taken before that start, comparing the collector's clock with the server's. Newer lacks it: unknown, not
 /// different.</para>

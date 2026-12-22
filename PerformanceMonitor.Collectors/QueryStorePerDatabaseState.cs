@@ -38,9 +38,8 @@ public static class QueryStorePerDatabaseState
 
     /// <summary>
     /// Key prefixes deliberately NOT pruned, as their keys are not <c>&lt;prefix&gt;&lt;databaseName&gt;</c>. Every <c>*KeyPrefix</c> must
-    /// be in one
-    /// list. <see cref="LegacyLongQuerySession.StateKeyPrefix"/> (#4961) records the one-time long-query session drop: its server-scope
-    /// record is
+    /// be in one list. <see cref="LegacyLongQuerySession.StateKeyPrefix"/> (#4961) records the one-time long-query
+    /// session drop: its server-scope record is
     /// the bare prefix, so a prune would delete it and rerun the drop. Azure SQL Database records are per database and are kept.
     /// </summary>
     public static readonly IReadOnlyList<string> NotKeyedByDatabase = new[]

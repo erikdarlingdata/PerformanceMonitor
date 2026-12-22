@@ -32,9 +32,8 @@ public static class QueryStorePlanWriter
 {
     /// <summary>
     /// Lands a fetch's plans for one database and returns the landed plan_ids in order, so the caller can clear its carry-over set. NULL
-    /// XML gets
-    /// a map row with a NULL digest (#2312), or the probe re-selects it every cycle. The statement filter runs BEFORE the digest (#4348). A
-    /// plan it
+    /// XML gets a map row with a NULL digest (#2312), or the probe re-selects it every cycle. The statement filter runs
+    /// BEFORE the digest (#4348). A plan it
     /// cannot judge within the batch budget is DROPPED with no map row, so it is refetched under a fresh budget. A null
     /// <paramref name="scrub"/>
     /// starts a standalone session.

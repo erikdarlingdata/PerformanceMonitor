@@ -97,9 +97,9 @@ public static class RingBufferTruncationNote
 
     /// <summary>
     /// The health-parser reads' answer (Lite and Darling) for an empty category when the window's system_health runs say the ring buffer
-    /// was
-    /// truncated (#6441). With <paramref name="eventsRead"/> above 0 the first clause says so, with <paramref name="noneQualifiedBecause"/>
-    /// (#6650). <paramref name="stretch"/> is the truncated runs that read the window (inside it and the first after its end) (#6827).
+    /// was truncated (#6441). With <paramref name="eventsRead"/> above 0 the first clause says so, with
+    /// <paramref name="noneQualifiedBecause"/> (#6650). <paramref name="stretch"/> is the truncated runs that read the
+    /// window (inside it and the first after its end) (#6827).
     /// </summary>
     public static string HealthParserMessage(
         string eventType, string serverName, int hoursBack, string truncation, TruncatedStretch stretch,
@@ -133,9 +133,8 @@ public static class RingBufferTruncationNote
     {
         /// <summary>
         /// The truncated stretch of <paramref name="runs"/> (naive UTC, run note), or null. SQL only pre-filters on the label, so only
-        /// notes
-        /// <see cref="TryParse"/> calls truncated count. A time tie for the newest note goes to the greater one, so both products name the
-        /// same.
+        /// notes <see cref="TryParse"/> calls truncated count. A time tie for the newest note goes to the greater one,
+        /// so both products name the same.
         /// </summary>
         public static TruncatedStretch? FromRuns(IEnumerable<(DateTime CollectionTime, string? Note)> runs)
         {

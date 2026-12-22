@@ -14,8 +14,7 @@ namespace PerformanceMonitor.Collectors;
 /// The logging collector is on but there is no stderr-format log file: <c>log_destination</c> lacks <c>stderr</c> (#4019) or the directory
 /// holds none (#3997). Reading csvlog or jsonlog as stderr reads as quiet (#3030) or matches by accident. Adding <c>stderr</c> needs only a
 /// reload. Only the <c>pg_read_file</c> route raises this. The marker fires on the setting, as <c>csvlog</c> alone still writes one small
-/// stderr
-/// file, and a size or message-text test fails on a quiet target or under a translated <c>lc_messages</c>.
+/// stderr file, and a size or message-text test fails on a quiet target or under a translated <c>lc_messages</c>.
 /// </summary>
 public sealed class PgNoStderrLogFileException : Exception
 {

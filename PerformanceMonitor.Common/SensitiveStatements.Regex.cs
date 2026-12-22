@@ -408,9 +408,8 @@ public static partial class SensitiveStatements
     /// <summary>Builds a judge for a pattern source. A failed guard or an uncompilable translation gives one that names every value.
     /// <para><paramref name="headAlternatives"/> above zero compiles two regexes split after that many alternatives (#5320 M1,
     /// <see cref="JudgeHeadAlternatives"/>). A match in either names the value. They share one <paramref name="timeout"/>, and an
-    /// unfinished value
-    /// is <see cref="Verdict.TimedOut"/>. <paramref name="factor"/>, <paramref name="prefilter"/> and <paramref name="clock"/> are for
-    /// tests.</para></summary>
+    /// unfinished value is <see cref="Verdict.TimedOut"/>. <paramref name="factor"/>, <paramref name="prefilter"/> and
+    /// <paramref name="clock"/> are for tests.</para></summary>
     internal static Func<string, Verdict> CreateJudge(
         string source,
         TimeSpan timeout,
@@ -600,9 +599,8 @@ public static partial class SensitiveStatements
 
     /// <summary>
     /// Runs a judge under an elapsed-time budget: once <see cref="Spent"/>, later values are returned as named, unjudged and counted. The
-    /// limit is
-    /// a floor that each new document adds to by size (<see cref="Earn"/>, up to <see cref="MaxLimit"/>, nested values add nothing), so one
-    /// large
+    /// limit is a floor that each new document adds to by size (<see cref="Earn"/>, up to <see cref="MaxLimit"/>,
+    /// nested values add nothing), so one large
     /// report does not starve the rest (#5477). A repeated document returns the first result, withheld marker included, at no charge.
     /// </summary>
     internal sealed class JudgeBudget(

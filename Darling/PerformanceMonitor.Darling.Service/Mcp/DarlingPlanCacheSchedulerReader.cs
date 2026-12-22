@@ -83,9 +83,8 @@ internal static class DarlingPlanCacheSchedulerReader
 
     /// <summary>
     /// The newest CPU-scheduler snapshot in the window, a search bound like Lite's <c>GetCpuSchedulerSnapshotAsync</c>, so a stopped
-    /// collector
-    /// does not answer "NORMAL" from an old row (#3541). A collection can split across rows, so all rows of the newest
-    /// <c>collection_time</c> are
+    /// collector does not answer "NORMAL" from an old row (#3541). A collection can split across rows, so all rows of
+    /// the newest <c>collection_time</c> are
     /// combined (<see cref="CpuSchedulerCollectionSql"/>, #5710). $1 server_id, $2 window start, $3 window end (naive UTC).
     /// </summary>
     public static readonly string CpuSchedulerPressureSql = $"""
@@ -146,8 +145,7 @@ internal static class DarlingPlanCacheSchedulerReader
     /// <c>report.cpu_scheduler_pressure</c>'s CASE (#1410), banded like <c>CpuSchedulerMetrics.ClassifyCpuPressure</c> (Lite and Viewer).
     /// The
     /// worker-exhaustion flag means a task waits for a worker. The proc's HIGH arm for workers above 90% of max is omitted (#8778): idle
-    /// pooled
-    /// and system task workers can put an idle server above 100%.
+    /// pooled and system task workers can put an idle server above 100%.
     /// </summary>
     public static (string Level, string Recommendation) ClassifyCpuSchedulerPressure(
         int totalRunnableTasks, int totalQueuedRequests,

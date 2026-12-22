@@ -20,13 +20,11 @@ public sealed partial class PgTargetFactCollector
 {
     /// <summary>
     /// Per-database counters of the window. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> midpoint, <c>$5</c> max
-    /// gap: a
-    /// longer interval spans an outage and is left out (#8156). The first sample is excluded by ROW_NUMBER, since a first reset moves
-    /// <c>stats_reset</c> from NULL to a timestamp. <c>PgDatabaseSql</c>, <c>FleetPgDeadlockSql</c> and the buffer composite must match
-    /// this shape.
+    /// gap: a longer interval spans an outage and is left out (#8156). The first sample is excluded by ROW_NUMBER,
+    /// since a first reset moves <c>stats_reset</c> from NULL to a timestamp. <c>PgDatabaseSql</c>,
+    /// <c>FleetPgDeadlockSql</c> and the buffer composite must match this shape.
     /// <c>blks_hit</c>/<c>blks_read</c> belong to that composite. <c>intervals</c> makes a zero a measurement. No <c>LIMIT</c>: the
-    /// NULL-named
-    /// shared-relation row sums too.
+    /// NULL-named shared-relation row sums too.
     /// </summary>
     public const string PgTargetDatabaseCountersSql = @"
 WITH differenced AS (
@@ -102,8 +100,8 @@ AND   collection_time >= $4";
     /// Emits <c>PG_TPS</c>, <c>PG_DEADLOCK_RATE</c> and <c>PG_TEMP_SPILL</c>. No <c>PG_HIT_RATIO</c>: it would double-count
     /// <c>PG_BUFFER_CACHE_PRESSURE</c>. Rates divide by observed, not nominal, duration (#3538). The deadlock rate is the counter, not
     /// <c>pg_deadlocks</c> rows, as the log tail is lossy. Config facts must come first: <c>work_mem</c> and <c>max_connections</c> come
-    /// from them,
-    /// and the spill rate is stamped on <c>CONFIG_PG_WORK_MEM</c> because <c>FactScorer.ScoreAll</c> never amplifies a base of 0.
+    /// from them, and the spill rate is stamped on <c>CONFIG_PG_WORK_MEM</c> because <c>FactScorer.ScoreAll</c> never
+    /// amplifies a base of 0.
     /// </summary>
     private async partial Task CollectDatabaseFactsAsync(AnalysisContext context, List<Fact> facts)
     {

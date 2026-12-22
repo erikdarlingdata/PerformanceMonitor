@@ -161,9 +161,8 @@ public static class DarlingIdentityCapacityReader
 {
     /// <summary>
     /// Each scanned database's newest marker and that scan's columns, each beside its oldest sample in the window (a marker with no column
-    /// is one
-    /// row of NULL column fields). $1 server, $2 start, $3 end, $4 database filter. No CTE is read more than once (#6875): PostgreSQL materializes such
-    /// a one
+    /// is one row of NULL column fields). $1 server, $2 start, $3 end, $4 database filter. No CTE is read more than
+    /// once (#6875): PostgreSQL materializes such a one
     /// and the per-column lookup rescans it unindexed. The window bound on the join lets the planner use <c>idx_identity_capacity_time</c>.
     /// </summary>
     public static string ScanSql(DatabaseFilter databases) => $@"

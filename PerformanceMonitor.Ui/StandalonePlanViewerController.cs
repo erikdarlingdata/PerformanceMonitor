@@ -106,9 +106,8 @@ public sealed class StandalonePlanViewerController
 
     /// <summary>
     /// The "+" tab was selected, so add an empty sub-tab. WPF also re-asserts this from inside the container generator when the host tab is
-    /// first
-    /// realized with only "+", and inserting then kills the app (#2825), so that insert is deferred (the item count tells, the generator
-    /// status
+    /// first realized with only "+", and inserting then kills the app (#2825), so that insert is deferred (the item
+    /// count tells, the generator status
     /// does not). UI Automation <c>Select()</c> selects "+" twice per gesture, so a second one before the dispatcher reaches Background
     /// re-selects the new tab (#4684).
     /// </summary>

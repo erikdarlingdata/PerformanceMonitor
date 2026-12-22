@@ -41,12 +41,10 @@ public enum LegacyQueryStoreFreeze
 
 /// <summary>
 /// The legacy Query Store hourly stops refreshing once the corrected hourly covers the hourly tier (#10227). The first detach also waits
-/// for
-/// the legacy daily copy, since that daily is built on this hourly and is read alone before the corrected daily's first day. A detached
-/// store
-/// stays frozen while the copy marker is done, or the latch is written and the milestone holds. Purge coverage, hole repair, purge gate and
-/// history audit drop the view by <see cref="ReadLegacyQueryStoreHourlyFreezeAsync"/>: dropped later, its emptied slot holds the raw
-/// purge
+/// for the legacy daily copy, since that daily is built on this hourly and is read alone before the corrected daily's
+/// first day. A detached store stays frozen while the copy marker is done, or the latch is written and the milestone
+/// holds. Purge coverage, hole repair, purge gate and history audit drop the view by
+/// <see cref="ReadLegacyQueryStoreHourlyFreezeAsync"/>: dropped later, its emptied slot holds the raw purge
 /// for good.
 /// </summary>
 public static partial class TimescaleSupport
@@ -95,9 +93,8 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
     /// Whether this store is at the freeze point. Before the first detach: NotReached until the daily copy is whole, then Frozen at the
     /// milestone.
     /// Once detached: a done marker is Frozen, read before the views so a rebuilding sweep does not re-attach the policy. Otherwise
-    /// NotReached
-    /// with no latch, else Frozen or <see cref="LegacyQueryStoreFreeze.Unknown"/> by the milestone. A failed read is Unknown. A cancel
-    /// throws.
+    /// NotReached with no latch, else Frozen or <see cref="LegacyQueryStoreFreeze.Unknown"/> by the milestone. A failed
+    /// read is Unknown. A cancel throws.
     /// </summary>
     public static async Task<LegacyQueryStoreFreeze> ReadLegacyQueryStoreHourlyFreezeAsync(
         NpgsqlConnection connection, DateTime utcNow, CancellationToken cancellationToken = default)

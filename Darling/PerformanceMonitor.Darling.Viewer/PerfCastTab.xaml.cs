@@ -35,9 +35,8 @@ public sealed record PerfCastPlanRiskRow(
 
 /// <summary>
 /// PerfCast (#10529): one server's read-only CPU headroom projection on the read server's clock (<see cref="ChartZone"/>). A tripped
-/// guardrail
-/// draws the 95% band alone and marks low confidence (#10653). A picker change cancels the read in flight, a server change first clears the
-/// last result, and load failures go to <see cref="StatusChanged"/>.
+/// guardrail draws the 95% band alone and marks low confidence (#10653). A picker change cancels the read in flight, a
+/// server change first clears the last result, and load failures go to <see cref="StatusChanged"/>.
 /// </summary>
 public partial class PerfCastTab : UserControl
 {
@@ -655,9 +654,9 @@ public partial class PerfCastTab : UserControl
 
     /// <summary>
     /// The SQL Server and edition limit rows (#10529), uncapped. Unverified, untested and unknown-limit findings say so in their cells. An
-    /// unknown
-    /// use never shows 0 or a verdict. A core need that cannot be set against its limit says why (<see cref="CoresUseNotInUnit"/>,
-    /// <see cref="CoresUseSocketSizeUnknown"/>). A non-ok or empty read is one row saying so, and no read gives none (#10653).
+    /// unknown use never shows 0 or a verdict. A core need that cannot be set against its limit says why
+    /// (<see cref="CoresUseNotInUnit"/>, <see cref="CoresUseSocketSizeUnknown"/>). A non-ok or empty read is one row
+    /// saying so, and no read gives none (#10653).
     /// </summary>
     internal static IReadOnlyList<PerfCastLimitRow> SqlLimitRows(ViewerPerfCastLimits? limits, double multiplierApplied)
     {

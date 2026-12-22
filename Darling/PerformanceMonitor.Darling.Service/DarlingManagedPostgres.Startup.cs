@@ -382,9 +382,8 @@ public sealed partial class DarlingManagedPostgres
 
     /// <summary>
     /// Runs first-run initdb under <see cref="InitdbIncompleteMarkerFileName"/> (#7191): a killed initdb leaves <c>PG_VERSION</c>, and the
-    /// next
-    /// start would treat the half-made cluster as real for good. The marker is removed only on exit code 0. It is written only for an
-    /// absent or
+    /// next start would treat the half-made cluster as real for good. The marker is removed only on exit code 0. It is
+    /// written only for an absent or
     /// empty data directory, so a mistyped <c>postgres.dataDirectory</c> never gets one.
     /// </summary>
     internal static async Task<(int ExitCode, string Output)> RunInitdbWithMarkerAsync(
@@ -411,13 +410,11 @@ public sealed partial class DarlingManagedPostgres
 
     /// <summary>
     /// Moves a half-made cluster from an unfinished initdb aside (#7191), copying a shared <c>pg-credential.dpapi</c> beside it first, as
-    /// the next
-    /// initdb overwrites it. Never deletes a non-empty folder: the marker can outlive an operator repointing <c>postgres.dataDirectory</c>
-    /// at
+    /// the next initdb overwrites it. Never deletes a non-empty folder: the marker can outlive an operator repointing
+    /// <c>postgres.dataDirectory</c> at
     /// another store or restoring a backup. A folder with <c>postmaster.opts</c> or <c>backup_label</c> is a real store: left alone, marker
     /// deleted. Acts only when the marker names exactly this directory (case-insensitive on Windows only). A failed move keeps the marker
-    /// and
-    /// fails the start.
+    /// and fails the start.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static void DiscardInterruptedInitdb(string dataDirectory, ILogger logger)

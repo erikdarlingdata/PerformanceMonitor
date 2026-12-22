@@ -33,10 +33,9 @@ namespace PerformanceMonitorLite.Investigations;
 /// <summary>
 /// Lite's investigation evidence capture (#6010, twin of Darling's #6001 and #6002): freezes sections from already collected rows when a
 /// request opens. <b>It opens no connection to a monitored server</b>, so Lite stays advise-only. A section is <c>ready</c> and frozen once
-/// its
-/// collector has COMPLETED a run at or after the window end (an empty run counts). Until then it is <c>pending</c>, and past
-/// <see cref="GraceFor"/> <c>not_collected</c>. Darling's rules apply so both freeze the same evidence. The pure shaping is copied because
-/// Lite cannot reference that project.
+/// its collector has COMPLETED a run at or after the window end (an empty run counts). Until then it is <c>pending</c>,
+/// and past <see cref="GraceFor"/> <c>not_collected</c>. Darling's rules apply so both freeze the same evidence. The
+/// pure shaping is copied because Lite cannot reference that project.
 /// </summary>
 public sealed class LiteInvestigationEvidenceCapture
 {
@@ -1070,9 +1069,8 @@ ORDER BY collection_time DESC";
 
     /// <summary>
     /// The section JSON held to <see cref="MaxSectionBytes"/>, dropping lowest-ranked tail rows (<c>rows_dropped</c>). An empty list is a
-    /// true
-    /// "nothing found". <paramref name="databasesDropped"/> is written even when 0, <paramref name="collectorsNotRun"/> only when not empty
-    /// (#10519).
+    /// true "nothing found". <paramref name="databasesDropped"/> is written even when 0,
+    /// <paramref name="collectorsNotRun"/> only when not empty (#10519).
     /// </summary>
     internal static string Fit(DateTime from, DateTime to, List<JsonObject> rows, int? databasesDropped = null, IReadOnlyList<string>? collectorsNotRun = null)
     {
@@ -1160,9 +1158,8 @@ ORDER BY collection_time DESC";
     /// <c>blocking_chains</c> content (#6002): report XML fills what <see cref="Fit"/> leaves of <see cref="MaxSectionBytes"/>, longest
     /// wait first.
     /// A report that does not fit is cut, down to nothing, and flagged <c>report_xml_truncated</c>, never silently. A cut report does not
-    /// parse, so
-    /// <c>maskLiterals</c> and <c>metadataOnly</c> withhold it whole. Every row with a report reserves its flag first, so an earlier report cannot push a
-    /// later
+    /// parse, so <c>maskLiterals</c> and <c>metadataOnly</c> withhold it whole. Every row with a report reserves its
+    /// flag first, so an earlier report cannot push a later
     /// flag over the cap (the store refuses the write). If the reservations do not fit, tail rows are dropped.
     /// </summary>
     internal static string FitReportXml(DateTime from, DateTime to, List<JsonObject> rows, IReadOnlyList<string?> reportXml)

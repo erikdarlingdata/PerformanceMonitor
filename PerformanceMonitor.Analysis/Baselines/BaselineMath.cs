@@ -30,12 +30,10 @@ public static class BaselineMath
 
     /// <summary>
     /// The most specific bucket for (hour, day-of-week), collapsing Full, Hour-only, Flat as samples thin, with hysteresis. Stored sentinel
-    /// tiers
-    /// (hour, -1) and (-1, -1) beat pooled synthesis because medians cannot be pooled (#1743). Only an <see cref="BaselineBucket.IsYoung"/>
-    /// pick
+    /// tiers (hour, -1) and (-1, -1) beat pooled synthesis because medians cannot be pooled (#1743). Only an
+    /// <see cref="BaselineBucket.IsYoung"/> pick
     /// walks to a trustworthy COARSER tier (#3653): a young Full bucket can lack distinct dates for weeks. Zero-history, thin and
-    /// zero-dispersion
-    /// buckets stay put.
+    /// zero-dispersion buckets stay put.
     /// </summary>
     public static BaselineBucket SelectBucket(
         IReadOnlyDictionary<(int HourOfDay, int DayOfWeek), BaselineBucket> baselines,
@@ -169,8 +167,7 @@ public static class BaselineMath
 
     /// <summary>
     /// Absolute dispersion floor for bounded metrics, 0 for server-relative ones. A flat percentage has near-zero variance, so one ordinary
-    /// point
-    /// reads as a huge sigma event. PostgreSQL CPU shares the SQL Server floor: same 0-100 unit (#3691).
+    /// point reads as a huge sigma event. PostgreSQL CPU shares the SQL Server floor: same 0-100 unit (#3691).
     /// </summary>
     public static double AbsStdDevFloorFor(string metricName) => metricName switch
     {

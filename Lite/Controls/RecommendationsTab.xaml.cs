@@ -24,9 +24,8 @@ namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
 /// Lite's advise-only Recommendations tab. No Apply button or privileged execution path, permanently (#2138): a per-workstation store
-/// cannot
-/// hold a shared audit trail of writes. It is a shared tab, so no "Open in Active Queries" link. "Refresh" re-reads the persisted batch,
-/// which
+/// cannot hold a shared audit trail of writes. It is a shared tab, so no "Open in Active Queries" link. "Refresh"
+/// re-reads the persisted batch, which
 /// lacks the drill-down the SQL generators need, so copy-paste SQL is usually absent. "Generate now" populates it.
 /// </summary>
 public partial class RecommendationsTab : UserControl

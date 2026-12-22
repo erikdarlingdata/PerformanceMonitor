@@ -13,12 +13,10 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// A statement's token shape, to match <c>pg_stat_statements</c> text against the text the service sent (#7681). Ignored: whitespace,
-/// comments
-/// (including <c>/*, ... */</c> in squashed lists), unquoted case, a trailing semicolon. Literals are one wildcard and a <c>-</c> before
-/// one is
-/// dropped (the server folds unary minus). A <c>DO</c> body is kept. PostgreSQL 18 squashes only <c>IN (</c> and <c>ARRAY [</c> lists, so
-/// only
-/// those collapse. A <c>;</c> splits into separately stored statements (<see cref="Keys"/>).
+/// comments (including <c>/*, ... */</c> in squashed lists), unquoted case, a trailing semicolon. Literals, <c>$n</c>,
+/// <c>true</c>, <c>false</c> and <c>null</c> are one wildcard and adjacent ones merge. A <c>-</c> before one is dropped, as source text cannot
+/// tell a unary minus the server folds from a binary one it keeps. A <c>DO</c> body is kept. PostgreSQL 18 squashes only <c>IN (</c> and <c>ARRAY [</c> lists, so
+/// only those collapse. A <c>;</c> splits into separately stored statements (<see cref="Keys"/>).
 /// </summary>
 public static class PgStatementShape
 {
