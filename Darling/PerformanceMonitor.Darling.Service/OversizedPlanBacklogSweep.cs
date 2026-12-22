@@ -30,7 +30,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// prevents: the client materializes each plan as one string, and the Large Object Heap churn causes process-wide GC pauses that stall unrelated
 /// collectors (see <see cref="QueryPlanXmlCaptureLimits"/>). <see cref="FetchSql"/> is a single-row <c>sys.dm_exec_text_query_plan</c> call with three
 /// scalar parameters, and <see cref="FetchOnePlanAsync"/> is the only method touching a monitored server, takes one plan and opens and disposes its
-/// own connection. <c>OversizedPlanBacklogPins</c> holds each property.</para>
+/// own connection.</para>
 /// <para>Its own cadence, invoked from <c>DarlingWorker</c>'s fleet-level checks beside the daily purge (the <see cref="DarlingRetention"/> shape), so it
 /// cannot extend a live collection cycle. <see cref="SweepInterval"/> is well below every measured compile age (13.6 hours to 144.6 days), so a pass
 /// is not racing cache eviction.</para>
@@ -322,7 +322,8 @@ WHERE tqp.query_plan IS NOT NULL;";
         NpgsqlDataSource postgres,
         IReadOnlyList<ServerRuntime> servers,
         ILogger? logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ITargetProvider? targetProvider = null)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(servers);
@@ -355,7 +356,7 @@ WHERE tqp.query_plan IS NOT NULL;";
 
                 try
                 {
-                    await SweepServerAsync(postgres, server, tally, logger, cancellationToken).ConfigureAwait(false);
+                    await SweepServerAsync(postgres, server, tally, logger, cancellationToken, targetProvider).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -411,7 +412,8 @@ WHERE tqp.query_plan IS NOT NULL;";
         ServerRuntime server,
         SweepTally tally,
         ILogger? logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ITargetProvider? targetProvider)
     {
         var pending = await ClaimAsync(postgres, server.ServerId, cancellationToken, tally, logger).ConfigureAwait(false);
         tally.PlansClaimed += pending.Count;
@@ -440,7 +442,7 @@ WHERE tqp.query_plan IS NOT NULL;";
             var fetchStart = Stopwatch.GetTimestamp();
 
             var session = SessionFor(plan, scrub);
-            var (verdict, planXml, error) = await FetchOnePlanAsync(server, plan, session, logger, cancellationToken)
+            var (verdict, planXml, error) = await FetchOnePlanAsync(server, plan, session, logger, cancellationToken, targetProvider)
                 .ConfigureAwait(false);
 
             if (!ReferenceEquals(session, scrub))
@@ -688,14 +690,15 @@ WHERE tqp.query_plan IS NOT NULL;";
         OversizedPlanBacklog.PendingPlan plan,
         SensitiveStatements.Session scrub,
         ILogger? logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ITargetProvider? targetProvider)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(PerPlanBudget);
 
         try
         {
-            var provider = TargetProviders.For(server.Target);
+            var provider = targetProvider ?? TargetProviders.For(server.Target);
 
             await using var connection = provider.CreateConnection(server.ConnectionString);
             await connection.OpenAsync(budget.Token).ConfigureAwait(false);
