@@ -28,6 +28,72 @@ public sealed class PgVacuumSessionsAndBloatLiveTests
 {
     private const string SkipReason = "Set DARLING_TEST_PG to a Postgres connection string to run the vacuum session and bloat tests.";
 
+    /// <summary>Both collectors store the address alone, with no /32 or /128 suffix.</summary>
+    [Fact]
+    public async Task ClientAddresses_AreStoredWithoutAMask()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var direct = new NpgsqlConnectionStringBuilder(BaseConnectionString()) { Pooling = false }.ConnectionString;
+        await using var observer = new NpgsqlConnection(direct);
+        await using var holder = new NpgsqlConnection(direct);
+        await using var waiter = new NpgsqlConnection(direct);
+        await observer.OpenAsync(ct);
+        await holder.OpenAsync(ct);
+        await waiter.OpenAsync(ct);
+
+        await using var own = new NpgsqlCommand("SELECT host(inet_client_addr())", observer);
+        var address = await own.ExecuteScalarAsync(ct) as string;
+        Assert.SkipWhen(address is null, "DARLING_TEST_PG connects over a local socket, which has no client address.");
+
+        await CreateActivityAsync(observer, ct);
+        await AddSessionAsync(observer, pid: 100, "select 1", xmin: null, leaderPid: null, ct);
+        await AddSessionAsync(observer, pid: 101, "select 1", xmin: null, leaderPid: null, ct);
+        await AddSessionAsync(observer, pid: 102, "select 1", xmin: null, leaderPid: null, ct);
+        await ExecuteAsync(observer, "UPDATE fake_activity SET client_addr = CASE pid WHEN 100 THEN inet '10.0.0.5' WHEN 101 THEN inet '2001:db8::5' END", ct);
+
+        var stored = new Dictionary<int, string?>();
+        await using (var command = new NpgsqlCommand(StandIn(PgSessionStatesCollector.BuildQueryText(await MajorAsync(observer, ct))), observer))
+        await using (var reader = await command.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                var column = reader.GetOrdinal("client_addr");
+                stored[reader.GetInt32(reader.GetOrdinal("pid"))] = reader.IsDBNull(column) ? null : reader.GetString(column);
+            }
+        }
+
+        Assert.Equal("10.0.0.5", stored[100]);
+        Assert.Equal("2001:db8::5", stored[101]);
+        Assert.Null(stored[102]);
+
+        await ExecuteAsync(holder, "SELECT pg_advisory_lock(12643, 2)", ct);
+        var waiting = ExecuteAsync(waiter, "SELECT pg_advisory_lock(12643, 2)", ct);
+        var context = new CollectorContext
+        {
+            ServerId = -1,
+            ServerName = "pm12643",
+            CollectionTime = DateTime.UtcNow,
+            Deltas = new CollectorDeltaCalculator(),
+            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = await MajorAsync(observer, ct) },
+            ExcludedDatabases = Array.Empty<string>(),
+            CurrentDatabaseName = observer.Database,
+        };
+        PgBlockingCollector.Row? edge = null;
+        while (edge is null)
+        {
+            await using var command = new NpgsqlCommand(PgBlockingCollector.Instance.BuildQuery(context).Text, observer);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            var edges = await PgBlockingCollector.Instance.ReadAsync(reader, context, ct);
+            edge = edges.Where(e => e.BlockedPid == waiter.ProcessID).Cast<PgBlockingCollector.Row?>().SingleOrDefault();
+        }
+
+        await ExecuteAsync(holder, "SELECT pg_advisory_unlock(12643, 2)", ct);
+        await waiting;
+
+        Assert.Equal(address, edge.Value.BlockedClientAddr);
+        Assert.Equal(address, edge.Value.BlockingClientAddr);
+    }
+
     [Fact]
     public async Task CommandTag_IsTheLeadingKeyword()
     {

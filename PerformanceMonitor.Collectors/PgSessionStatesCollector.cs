@@ -358,7 +358,7 @@ SELECT
     f.datname                                                   AS database_name,
     f.usename                                                   AS username,
     f.application_name,
-    f.client_addr::text                                         AS client_addr,
+    host(f.client_addr)                                         AS client_addr,
     f.backend_type,
     f.state,
     f.wait_event_type,
