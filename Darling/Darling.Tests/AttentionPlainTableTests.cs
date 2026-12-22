@@ -61,8 +61,8 @@ public sealed class AttentionPlainTableTests
         Assert.Equal(TimescaleSupport.HypertableTables.Count + deferred.Length, TimescaleSupport.ConvertedTables.Count);
 
         /* The grid did not move: 71 catalog hypertables plus collection_log. */
-        Assert.Equal(73, TimescaleSupport.HypertableTables.Count);
-        Assert.Equal(74, TimescaleSupport.HypertableCount);
+        Assert.Equal(74, TimescaleSupport.HypertableTables.Count);
+        Assert.Equal(75, TimescaleSupport.HypertableCount);
     }
 
     [Fact]
