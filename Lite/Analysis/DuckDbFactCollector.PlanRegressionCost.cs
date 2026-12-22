@@ -84,14 +84,9 @@ public partial class DuckDbFactCollector
     internal static readonly TimeSpan CompareCostScanLookback = TimeSpan.FromHours(PerformanceMonitor.Common.McpHelpers.MaxHoursBack) + TimeSpan.FromDays(14);
 
     /// <summary>
-    /// The cost statement's text. <paramref name="pair"/> true adds the per-window tests and <c>win</c> keys, so the two statements cannot drift.
-    /// <para>
-    /// <paramref name="overlapPass"/> (#9994) aggregates only intervals that more than one scan row holds and passes the rest through,
-    /// because the aggregate hashes every row's struct and a key repeats for about one in fifty.
-    /// </para>
-    /// <para>
-    /// <paramref name="keyed"/> (#9994) reads the two-plan queries from the key pass's <c>/*KEYS*/</c> and scans <see cref="KeyedRowsStep"/> (#11484).
-    /// </para>
+    /// The cost statement's text. <paramref name="pair"/> adds the per-window tests and <c>win</c> keys so the two forms cannot drift.
+    /// <paramref name="overlapPass"/> aggregates only intervals held by more than one scan row, as few keys repeat (#9994).
+    /// <paramref name="keyed"/> reads two-plan queries from the key pass's <c>/*KEYS*/</c> and scans <see cref="KeyedRowsStep"/> (#11484).
     /// </summary>
     private static string BuildPlanRegressionCostSql(bool pair, bool overlapPass = false, bool keyed = false)
     {
@@ -599,18 +594,11 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     internal readonly record struct WindowedPlanRegression(int Window, RankedPlanRegression Row);
 
     /// <summary>
-    /// Runs <see cref="PlanRegressionCostPairSql"/> on the caller's open connection (#9994): one scan of <paramref name="both"/> that returns
-    /// the rows of <paramref name="first"/> and <paramref name="second"/> marked with their window. <paramref name="sql"/> overrides the
-    /// statement (null is <see cref="PlanRegressionCostPairSql"/>).
-    /// <para>
-    /// With <paramref name="keys"/> the statement is <see cref="PlanRegressionCostPairKeyedSql"/> over the keys read for
-    /// <paramref name="databases"/>. A key pass with no database runs no statement.
-    /// </para>
-    /// <para>
-    /// With <paramref name="textLookup"/> (#11672) and a plan reading the hot table and archive files, the statement runs in two steps
-    /// through a temp table (<see cref="TempCandidatesPrefix"/>) so <c>texts</c> reads only files whose footer range can hold a candidate's
-    /// id (<see cref="ArchiveIdBounds"/>). The rows equal the one statement's. The temp table is dropped on every exit.
-    /// </para>
+    /// Runs the two-window cost statement on the caller's open connection (#9994), one scan of <paramref name="both"/> whose rows are
+    /// marked <paramref name="first"/> or <paramref name="second"/>. <paramref name="sql"/> overrides the statement.
+    /// With <paramref name="keys"/> it reads the keys for <paramref name="databases"/>, and no database runs no statement.
+    /// With <paramref name="textLookup"/> (#11672) it runs in two steps through a temp table, dropped on every exit, so only archive files
+    /// whose footer id range can match are read. The rows are the same.
     /// </summary>
     internal static async Task<List<WindowedPlanRegression>> ReadRankedPlanRegressionPairAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, IReadOnlyList<string>? databases,
@@ -826,14 +814,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     internal readonly record struct PlanRegressionKey(long QueryId, string? ReplicaRole);
 
     /// <summary>
-    /// The queries with two plans in a compare's two windows, read once for the whole read in its first hold (#9994) in place of the database list.
-    /// The two-window statement's first step (<see cref="PairTwoPlansSql"/>) groups every row of a batch's databases, so batches would repeat it.
-    /// Every hold's statement reads its databases' keys from the text (<see cref="PlanRegressionCostPairKeyedSql"/>). Keys are kept in memory
-    /// for this read only.
-    /// <para>
-    /// The pass lists only databases that hold a key, with every Regular row each holds in the window. A key with a NULL query_id matches no
-    /// row of the join and is not kept.
-    /// </para>
+    /// The queries with two plans in a compare's windows, read once in the first hold (#9994), as batches would repeat that grouping.
+    /// Lists only databases holding a key, with all their Regular rows. A NULL query_id cannot join and is not kept.
     /// </summary>
     internal sealed class PlanRegressionKeyPass
     {
@@ -991,11 +973,9 @@ HAVING bool_or(two_plans)";
     internal static readonly TimeSpan PlanRegressionHoldTarget = TimeSpan.FromSeconds(1);
 
     /// <summary>
-    /// The longest hold of the store's read lock one batch aims for in a compare's two-window read (#9994). Longer than
-    /// <see cref="PlanRegressionHoldTarget"/> because each batch is its own statement and the compare waits for all of them.
-    /// A first hold priced at <see cref="PlanRegressionOneHoldTolerance"/> times the target ends inside the 4 s a budgeted writer's park
-    /// tail follows (<see cref="PlanRegressionOneHoldCeiling"/>, #9196). The rest goes in one final hold only while estimated inside
-    /// <see cref="RemainderCeiling"/> (#10330, <see cref="RemainderCeilingEstimate"/>).
+    /// The target hold of the store's read lock for one batch of a compare's two-window read (#9994), longer than
+    /// <see cref="PlanRegressionHoldTarget"/> because the compare waits for every batch. A first hold priced within tolerance ends inside
+    /// the park tail a budgeted writer follows (#9196). A final hold takes the rest only under <see cref="RemainderCeiling"/> (#10330).
     /// </summary>
     internal static readonly TimeSpan PlanRegressionComparePairHoldTarget = TimeSpan.FromMilliseconds(1300);
 
@@ -1315,15 +1295,11 @@ HAVING bool_or(two_plans)";
     internal static void SetRowPriceForTests(Func<long, double>? microsPerRow) => s_rowPrice.Value = microsPerRow;
 
     /// <summary>
-    /// How many rows a later hold of a keyed read takes at the row price (#9994): the rows whose statement, <paramref name="holdFixedCost"/>
-    /// plus <see cref="PlanRegressionStatementRowMicroseconds"/> a row, scaled by <paramref name="priceFactor"/>
-    /// (<see cref="PlanRegressionHoldPrice"/>), is priced inside <paramref name="target"/>. Zero when even the fixed cost does not fit.
-    /// The row price comes from a statement that groups every row, which the keyed one does not, so it errs long.
-    /// A later hold takes the more of this and what the previous hold's rate allows
-    /// (<see cref="NextBatchRows(long, TimeSpan, TimeSpan, TimeSpan, TimeSpan, long, TimeSpan)"/>), because a fixed cost past the constant
-    /// would otherwise cost a hold per database. The lift is capped (#10689): the second hold by <see cref="PlanRegressionOneSampleHoldCeiling"/>,
-    /// later holds by the one-hold ceiling at the slower of the last two rates (<see cref="CeilingHoldRows(long, TimeSpan, TimeSpan)"/>).
-    /// The rest is still set against the park tail (<see cref="RemainderCeilingEstimate"/>) and a database is never split.
+    /// Rows a later keyed hold takes at the row price (#9994), with <paramref name="priceFactor"/> scaling
+    /// <paramref name="holdFixedCost"/> plus <see cref="PlanRegressionStatementRowMicroseconds"/> a row inside <paramref name="target"/>.
+    /// Zero when even the fixed cost does not fit. The price is from a statement that groups every row, so it errs long.
+    /// A later hold takes the larger of this and the previous rate's allowance, else a large fixed cost forces a hold per database.
+    /// The lift is capped (#10689).
     /// </summary>
     internal static long PricedHoldRows(TimeSpan target, TimeSpan holdFixedCost, double priceFactor, long listedRows = 0)
     {
@@ -1381,13 +1357,10 @@ HAVING bool_or(two_plans)";
     internal static bool NoDatabaseFits(List<PlanRegressionDatabase> pending, long budget) => pending.Count > 0 && pending[^1].Rows > budget;
 
     /// <summary>
-    /// Takes the next batch off <paramref name="pending"/> (largest database first): databases while their rows fit <paramref name="budget"/>,
-    /// and at least one. With <paramref name="foldRemainder"/> every database left when they all <see cref="RemainderFitsOneHold"/>.
-    /// With <paramref name="onlyWhatFits"/> (the priced first batch, <see cref="FirstBatchRows"/>) it skips each database that does not fit,
-    /// and when none fits (<see cref="NoDatabaseFits"/>) takes the smallest alone, since a database is never split.
-    /// <paramref name="foldBudget"/>, when set, is what the remainder is set against in place of <paramref name="budget"/> (#10330): a
-    /// remainder estimated inside the park tail (<see cref="RemainderCeilingEstimate"/>, <see cref="RemainderCeiling"/>) folds, any other
-    /// does not. From a keyed read's third hold, a remainder past the ceiling at the slower of the last two rates does not fold (#10689).
+    /// Takes the next batch off <paramref name="pending"/> (largest first) while rows fit <paramref name="budget"/>, at least one.
+    /// <paramref name="foldRemainder"/> takes all the rest when they fit one hold. <paramref name="onlyWhatFits"/> skips databases that
+    /// do not fit, else takes the smallest alone, as a database is never split. <paramref name="foldBudget"/> replaces the budget for the
+    /// remainder (#10330). From a keyed read's third hold, a remainder past the ceiling does not fold (#10689).
     /// </summary>
     internal static (List<string> Databases, long Rows) TakeBatch(
         List<PlanRegressionDatabase> pending, long budget, bool foldRemainder, bool onlyWhatFits = false, long? foldBudget = null)
@@ -1579,19 +1552,10 @@ HAVING bool_or(two_plans)";
             .ThenBy(r => key(r).ReplicaRole, StringComparer.Ordinal);
 
     /// <summary>
-    /// Runs a plan regression read (<paramref name="readOne"/>: its statement for the listed databases, or all when the list is null) over
-    /// batches of databases, each under its own hold of the store's read lock, so a housekeeping writer waiting on its budget gets in
-    /// between reads (#9353). The databases are listed with their row counts first, under a hold of their own. One database, or none, is read
-    /// as one statement. <paramref name="onlyDatabases"/> drops databases a read cannot return a row for. The caller orders and cuts the rows
-    /// (<see cref="InRankOrder"/>).
-    /// <para>
-    /// Every read decodes the same columns of the window's Parquet row groups whichever databases it keeps, so a read per database multiplies
-    /// the time by the database count. The first batch is the largest database alone, and each next batch takes databases, largest first,
-    /// while their rows fit what the last hold says one <paramref name="holdTarget"/> can read (<see cref="NextBatchRows"/>). A database is
-    /// never split.
-    /// </para>
-    /// <paramref name="betweenReads"/> is a test seam, run with the lock let go before each read after the first. The plan is taken once,
-    /// before the first hold, because a store reset between holds moves the archive generation and the plan would then read the views.
+    /// Runs a plan regression read over batches of databases, each under its own hold of the store's read lock, so a waiting
+    /// housekeeping writer gets in between (#9353). A read per database costs the Parquet decode again, so batches grow by size.
+    /// A database is never split. The caller orders and cuts the rows. The plan is taken once, before the first hold, because a
+    /// store reset between holds would move the archive generation. <paramref name="betweenReads"/> is a test seam.
     /// </summary>
     internal static Task<(List<T> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionByDatabaseAsync<T>(
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan,
@@ -1601,34 +1565,12 @@ HAVING bool_or(two_plans)";
             betweenReads, onlyDatabases, holdTarget, window, reducedWindows: null);
 
     /// <summary>
-    /// The same read, and when <paramref name="reducedWindows"/> is set (#9994) each hold's statements read a <see cref="QueryStoreReducedSource"/>
-    /// built for those windows, in one read transaction per hold. The database list is built for <paramref name="window"/>.
-    /// <para>
-    /// With <paramref name="firstBatchInListHold"/> (#9994) the list and the first batch share one hold, transaction and source. The first hold
-    /// is priced from the list's rows (<see cref="EstimatedStatement"/>), not its time. Every database goes in as one statement when the read
-    /// <see cref="FitsOneHold"/>. Otherwise the first hold takes the databases that fit <see cref="FirstBatchRows"/>, largest first, or the
-    /// smallest alone. The rest goes in one final hold when estimated inside the configured park tail (<see cref="RemainderCeilingEstimate"/>,
-    /// <see cref="RemainderCeiling"/>, #10330), else in batches sized from the previous hold's time less its fixed cost
-    /// (<see cref="HoldFixedCost"/>, <see cref="NextBatchRows(long, TimeSpan, TimeSpan, TimeSpan, TimeSpan, long, TimeSpan)"/>), never below the
-    /// next database. <see cref="DescribeRemainder"/> and <see cref="DescribeHoldPastTarget"/> log the decisions.
-    /// </para>
-    /// <para>
-    /// With <paramref name="keyPass"/> (#9994, a compare's read) the first hold runs the key pass (<see cref="PlanRegressionKeyPass"/>) in
-    /// place of the list, so only databases holding a two-plan query are listed and statements read their queries from its keys. A multi-database
-    /// read ends that hold with the key pass (#11484) and later holds are sized by <see cref="PlanRegressionKeyedHoldSizer"/>. The second hold
-    /// takes the databases fitting <see cref="FirstBatchRows"/> and, once the server holds its own compare fit
-    /// (<see cref="PlanRegressionHoldFit.Learned"/>, <see cref="PlanRegressionFitRead.Compare"/>, #11345), no more than that fit says fit the
-    /// one-hold ceiling. Each later hold takes whole databases, largest first, while their priced rows fit the hold's room, else the head
-    /// database's keys in key order (a piece). A key is read in exactly one hold. A multi-database hold takes no more rows than the ceiling
-    /// at the earlier holds' rate (<see cref="CeilingHoldRows(long, TimeSpan, TimeSpan)"/>, <see cref="PlanRegressionOneSampleHoldCeiling"/>).
-    /// What each hold spends before its statement is taken out of its time before the fit (#9994, #10673). The read forgets the stored fit
-    /// when its first statement hold runs past the estimate. A one-database read is one hold with the key pass inside.
-    /// </para>
-    /// <para>
-    /// With <paramref name="listPriceableCpu"/> (#11174, the one-window cost read) the list names only databases holding a query the statement
-    /// can return a row for (<see cref="ReadPlanRegressionDatabasesAsync"/>), and a list of none runs no statement. The statement keeps its
-    /// database predicate even when the first batch is every listed database, because the databases the list left out are not read.
-    /// </para>
+    /// As above. With <paramref name="reducedWindows"/> each hold reads a <see cref="QueryStoreReducedSource"/> in one read transaction
+    /// (#9994). <paramref name="firstBatchInListHold"/> shares the list's hold, transaction and source with the first batch. The rest
+    /// goes in one final hold if it fits the park tail (#10330), else in sized batches. With <paramref name="keyPass"/> (compare) the first
+    /// hold runs the key pass instead of the list (#11484), later holds take whole databases or a piece of keys, each key in one hold,
+    /// capped by the server's own fit (#11345). With <paramref name="listPriceableCpu"/> (#11174) the list names only databases that can
+    /// return a row, so the statement keeps its database predicate even for the whole list.
     /// </summary>
     internal static async Task<(List<T> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionByDatabaseAsync<T>(
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan,
@@ -2312,11 +2254,9 @@ HAVING bool_or(two_plans)";
     internal static readonly TimeSpan PlanRegressionCostNewestRowLookback = TimeSpan.FromDays(1);
 
     /// <summary>
-    /// The window the cost statement runs over for <paramref name="context"/> (#9957). A read ending at the clock ends at the newest
-    /// <c>collection_time</c> the store holds for the server, which the statement cannot see past, so the end stays fixed between collections
-    /// and reads share one scan. The newest row is read through the archive view, looking back <see cref="PlanRegressionCostNewestRowLookback"/>.
-    /// An anchored read, a store with no recent row or a failed read keeps the exact window. Rows stored below the newest <c>collection_time</c>
-    /// (the backfill worker's, a repair's deletes) reach a read once the keep's lifetime ends.
+    /// The cost statement's window (#9957). A read ending at the clock ends at the newest <c>collection_time</c> stored, so reads share
+    /// one scan between collections. An anchored read, no recent row or a failed read keeps the exact window.
+    /// Rows written below that time (backfill, repair deletes) reach a read once the keep expires.
     /// </summary>
     internal async Task<PlanRegressionCostWindow> ResolvePlanRegressionCostWindowAsync(AnalysisContext context)
     {
@@ -2346,14 +2286,10 @@ HAVING bool_or(two_plans)";
     }
 
     /// <summary>
-    /// The cost statement's candidates in its own order and cut (#9353): the first <see cref="PlanRegressionCostCap"/> (#9888) by CPU lost,
-    /// factor and key. Read in batches of databases (<see cref="ReadPlanRegressionByDatabaseAsync{T}"/>) with the same rows in the same order as
-    /// one statement. Only databases with a two-plan query reaching the CPU floor are read (#11174,
-    /// <see cref="PlanRegressionPriceableCpuMicroseconds"/>). The rows beyond the cap are counted in <see cref="PlanRegressionStatementTime.LeftOut"/>,
-    /// which depends on the batching because each statement keeps its own rows (#11174). A read for the same server, scan window and
-    /// secondary-database scope made under <see cref="PlanRegressionCostKeep.KeepFor"/> ago is answered from the store's keep (#9888, #9957),
-    /// which holds the whole result, so the cap applies on every read. <paramref name="window"/> is the one
-    /// <see cref="ResolvePlanRegressionCostWindowAsync"/> returned, with <paramref name="plan"/> planned for its start. Null resolves it here.
+    /// The first <see cref="PlanRegressionCostCap"/> candidates by CPU lost, factor and key (#9353, #9888), read in database batches with
+    /// the same rows and order as one statement. Only databases with a two-plan query at the CPU floor are read (#11174).
+    /// <see cref="PlanRegressionStatementTime.LeftOut"/> depends on the batching. The store's keep (#9957) answers repeats and holds the
+    /// whole result, so the cap applies on every read. A null <paramref name="window"/> is resolved here.
     /// </summary>
     internal async Task<(List<PlanRegressionCandidate> Candidates, PlanRegressionStatementTime Time)> ReadPlanRegressionCostAsync(
         AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow? window = null)
@@ -2427,13 +2363,10 @@ HAVING bool_or(two_plans)";
     }
 
     /// <summary>
-    /// #9994: reads the cost statement's rows for two windows of one server in one scan and keeps each window's rows under its own key, so a
-    /// compare's two fact passes are answered from the keep (<see cref="PlanRegressionCostPairSql"/>). The first hold runs the key pass
-    /// (<see cref="PlanRegressionKeyPass"/>) and reads as many databases as <see cref="PlanRegressionComparePairHoldTarget"/> allows under one
-    /// <see cref="QueryStoreReducedSource"/>. The rest are read in batches aiming at the same target.
-    /// Returns false and reads no cost when the keep already holds either window, or when the two cannot share a statement: different servers,
-    /// different secondary-replica scopes, or one window. A failed read is reported and returns false, and each fact pass runs its own statement.
-    /// With <paramref name="overlap"/> the failures of both windows are read once, in slices of collection time, and handed to the windows (#11656).
+    /// Reads the cost rows of two windows in one scan and keeps each under its own key, so a compare's two fact passes hit the keep
+    /// (#9994). Returns false and reads nothing when the keep holds either window, or the windows cannot share a statement
+    /// (different servers or secondary scopes, or one window). A failed read is reported, returns false and each pass reads its own.
+    /// With <paramref name="overlap"/> both windows' failures are read once, in slices of collection time (#11656).
     /// </summary>
     internal async Task<bool> ReadPlanRegressionCostForBothAsync(AnalysisContext first, AnalysisContext second, CompareOverlap? overlap = null)
     {
@@ -2865,13 +2798,9 @@ HAVING bool_or(two_plans)";
     internal const double PlanRegressionPriceableCpuMicroseconds = 9_990_000;
 
     /// <summary>
-    /// The databases that hold Regular runs inside the cost statement's window, for the pass that reads them in turn (#9353), under its own
-    /// short hold of the store's read lock.
-    /// <para>
-    /// With <paramref name="priceableCpu"/> (#11174, the one-window cost read) it lists only databases holding a query the statement can return a
-    /// row for: two distinct non-NULL plan hashes (<c>multi_plan</c>), a non-NULL query_id (the join) and Regular rows whose CPU adds up to
-    /// <see cref="PlanRegressionPriceableCpuMicroseconds"/>. Each listed database keeps the count of every Regular row it holds in the window.
-    /// </para>
+    /// The databases holding Regular runs in the window, under their own short read-lock hold (#9353).
+    /// With <paramref name="priceableCpu"/> (#11174) only databases with a query that can return a row: two non-NULL plan hashes,
+    /// a non-NULL query_id and enough Regular CPU. Each keeps the count of all its Regular rows.
     /// </summary>
     internal static async Task<List<PlanRegressionDatabase>> ReadPlanRegressionDatabasesAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow? window = null,
