@@ -25,16 +25,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The config and trace-flag history tools (<c>get_server_config_changes</c>, <c>get_database_config_changes</c>,
-/// <c>get_trace_flag_changes</c>, plus <c>get_database_scoped_config</c> and <c>get_query_store_health</c>) over Darling's store. The change
-/// tools diff append-only config snapshots through <see cref="DarlingConfigHistoryReader"/>, since Darling has no <c>report.*_changes</c> tables.
-/// All are stored reads.
-///
-/// <para>
-/// Server configuration is checked on its collector schedule, so a change shows at the next run that sees it. Database configuration and trace
-/// flags are captured on connect, so a stable deployment may show no changes until the next connect. The Dashboard's <c>requires_restart</c>,
-/// <c>description</c>, <c>setting_type</c> and <c>change_description</c> are not collected and are omitted.
-/// </para>
+/// The config and trace-flag history tools, plus <c>get_database_scoped_config</c> and <c>get_query_store_health</c>, over
+/// Darling's store. The change tools diff append-only snapshots through <see cref="DarlingConfigHistoryReader"/>, since
+/// Darling has no <c>report.*_changes</c> tables. All are stored reads.
+/// <para>A server configuration change shows at the next collector run that sees it. Database configuration and trace flags
+/// are captured on connect, so a stable deployment may show no changes until then. The Dashboard's <c>requires_restart</c>,
+/// <c>description</c>, <c>setting_type</c> and <c>change_description</c> are not collected and are omitted.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpConfigHistoryTools
@@ -586,11 +582,10 @@ public sealed class DarlingMcpConfigHistoryTools
         databases.IsAll ? null : DarlingMcpBlockingTools.ForChosenDatabases(databases)[" for ".Length..];
 
     /// <summary>
-    /// The window-floor notice for one change tool, from the collector's own table. The probe counts a snapshot or a logged run INSIDE the
-    /// window, and a snapshot from before it does not count as covered, as in the viewer and the web. Config is captured on connect, so a
-    /// server that stayed connected holds no snapshot in a recent window. With no logged run in it either, an empty answer says the store holds
-    /// no collection there. (Lite also counts a pre-window snapshot. Darling does not, so the tool, viewer and web page agree.) A data answer on
-    /// a window of 90 minutes or less starts no probe. An empty one always does.
+    /// The window-floor notice for one change tool. Only a snapshot or a logged run INSIDE the window counts as covered, as in
+    /// the viewer and the web (Lite also counts a pre-window snapshot). Config is captured on connect, so a connected server
+    /// may hold neither, and an empty answer then says the store holds no collection there. A data answer on a window of 90
+    /// minutes or less starts no probe. An empty one always does.
     /// </summary>
     private static Task<McpWindowNotice> ReadNoticeAsync(
         NpgsqlDataSource postgres, string table, string serverName, DateTime windowStart, DateTime windowEnd, bool emptyAnswer, ILogger? logger, CancellationToken cancellationToken) =>

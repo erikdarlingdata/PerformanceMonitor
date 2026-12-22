@@ -15,17 +15,14 @@ using System.Threading;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Who made a read (#5793), as one short string with no personal data. The read record (<c>collect.slow_reads.caller</c> and
-/// <c>collect.read_latency.distinct_callers</c>) stores only what this class returns, never the request, cookie, token or address.
-///
-/// <para><b>MCP:</b> the client's <c>clientInfo</c> name and version, as in <c>claude-desktop 1.2.3</c>. The MCP host is
-/// stateless, so a client on the <c>initialize</c> handshake (protocol 2025-11-25 and earlier) has no client info on a tool
-/// call. Its caller is <c>ua:</c> plus the first product token of its <c>User-Agent</c> (<c>ua:node/22.3.0</c>), the one
-/// header read here. <c>unknown</c> when neither is present.</para>
-///
-/// <para><b>Web and composed panels:</b> <c>web:</c> plus the first 12 hex characters of an HMAC-SHA256 of the web session
-/// key, keyed by a salt drawn at random at process start and never stored or logged, so the value cannot be turned back into
-/// the session key. Two reads in one session share it. A read with no session records <c>web:none</c>.</para>
+/// Who made a read (#5793), one short string with no personal data. The read record (<c>collect.slow_reads.caller</c>,
+/// <c>collect.read_latency.distinct_callers</c>) stores only what this class returns, never the request, cookie, token or
+/// address.
+/// <para><b>MCP:</b> <c>clientInfo</c> name and version. The host is stateless, so a client on the <c>initialize</c> handshake
+/// (protocol 2025-11-25 and earlier) sends none on a tool call, and gets <c>ua:</c> plus the first <c>User-Agent</c> product
+/// token, the one header read here. <c>unknown</c> when neither.</para>
+/// <para><b>Web and composed panels:</b> <c>web:</c> plus 12 hex characters of an HMAC-SHA256 of the session key, under a random
+/// per-process salt never stored or logged, so it cannot be reversed. No session records <c>web:none</c>.</para>
 /// </summary>
 internal static class ReadCaller
 {

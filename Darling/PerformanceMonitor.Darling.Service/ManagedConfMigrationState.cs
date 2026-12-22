@@ -19,15 +19,14 @@ internal static class ManagedConfMigrationState
 {
     /// <summary>
     /// <list type="bullet">
-    /// <item><see cref="Legacy"/>: a v-marker is present in <c>postgresql.conf</c>, or the managed <c>include</c> is
-    /// missing. Only this state may run the legacy appenders (<see cref="DarlingManagedPostgres.EnsureConfAppended"/>).</item>
-    /// <item><see cref="PendingVerify"/>: the include is present, no v-marker, and
-    /// <see cref="ManagedConfMigrationSteps.PendingFileName"/> exists, so a crash landed between
-    /// <see cref="ManagedConfMigrationSteps.WriteTwoSteps"/> and the stamp. Resume, never re-append.</item>
-    /// <item><see cref="Verified"/>: include, no v-marker, no pending file, and
-    /// <see cref="ManagedConfMigrationSteps.IsVerified"/> is true. Step B (#4336) runs from here.</item>
-    /// <item><see cref="MigratedUnstamped"/>: include, no v-marker, no pending file, but the stamp is missing or stale
-    /// (a hand edit of <c>darling-managed.conf</c>, or a crash inside Step B). Re-verify, never re-append.</item>
+    /// <item><see cref="Legacy"/>: a v-marker is in <c>postgresql.conf</c> or the managed <c>include</c> is missing. Only this state may
+    /// run the legacy appenders (<see cref="DarlingManagedPostgres.EnsureConfAppended"/>).</item>
+    /// <item><see cref="PendingVerify"/>: include, no v-marker, <see cref="ManagedConfMigrationSteps.PendingFileName"/> exists (crash
+    /// between <see cref="ManagedConfMigrationSteps.WriteTwoSteps"/> and the stamp). Resume, never re-append.</item>
+    /// <item><see cref="Verified"/>: include, no v-marker, no pending file, <see cref="ManagedConfMigrationSteps.IsVerified"/>. Step B
+    /// (#4336) runs from here.</item>
+    /// <item><see cref="MigratedUnstamped"/>: as Verified but the stamp is missing or stale (hand edit of <c>darling-managed.conf</c>, or a
+    /// crash in Step B). Re-verify, never re-append.</item>
     /// </list>
     /// </summary>
     internal enum Kind

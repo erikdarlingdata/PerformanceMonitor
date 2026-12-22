@@ -6,14 +6,14 @@ using DuckDB.NET.Data;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// One optional-table export request, built by the runner from the registry and the store's reader. It is minimal so the
-/// exporter does not depend on the <c>OptionalTables</c> registry or <c>SqlBuilder.BuildOptionalSelect</c>.
+/// One optional-table export request, built by the runner from the registry and the store's reader. Minimal so the exporter
+/// does not depend on the <c>OptionalTables</c> registry or <c>SqlBuilder.BuildOptionalSelect</c>.
 /// </summary>
 /// <param name="Table">The table name, used for the DuckDB temp table and the output file name.</param>
 /// <param name="TimeColumn">The column the window is filtered on, e.g. "collection_time". Null for a table with none.</param>
 /// <param name="IsSnapshot">
-/// True for a daily-snapshot table (only <c>servers</c> today). A snapshot row gets a <c>snapshot_time</c> column, and
-/// the export runs only when <paramref name="FromUtc"/> is a UTC midnight.
+/// True for a daily-snapshot table. A snapshot row gets a <c>snapshot_time</c> column, and the export runs only when
+/// <paramref name="FromUtc"/> is a UTC midnight.
 /// </param>
 /// <param name="FromUtc">The window start (inclusive), and the snapshot's stamp for a snapshot table.</param>
 /// <param name="ToUtc">The window end (exclusive).</param>
@@ -63,11 +63,10 @@ public sealed class OptionalTableExportResult
 }
 
 /// <summary>
-/// Exports one optional table for one window. Rows stream from the store's reader into DuckDB via the appender, and every
-/// row calls <c>RowAppended(rowBytes)</c> so a wide row closes its part early, as <see cref="ChunkedParquetWriter"/> does
-/// for plan XML. It does not reuse that type because its <c>Complete</c> merges every chunk into one file, which suits wide
-/// tables that cannot be sorted in bounded memory. Optional tables are mostly narrow and the loader benefits from row-group
-/// pruning by server and time, so each flushed chunk is written sorted as its own final part, never merged.
+/// Exports one optional table for one window, streaming from the store's reader into DuckDB. Every row calls
+/// <c>RowAppended(rowBytes)</c> so a wide row closes its part early, as <see cref="ChunkedParquetWriter"/> does for plan XML.
+/// Not that type, whose <c>Complete</c> merges every chunk into one file: each chunk here is written sorted as its own
+/// final part, so the loader can prune row groups by server and time.
 /// </summary>
 public static class OptionalTableExporter
 {

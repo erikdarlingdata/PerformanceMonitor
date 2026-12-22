@@ -22,16 +22,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The two agent-change admin writes (#6401): <c>set_agent_actions_enabled</c> turns the service-wide agent switch
-/// (<c>config_service.agent_actions_enabled</c>) off, and <c>undo_agent_change</c> undoes one non-plan agent change. A plan force or
-/// unforce is undone with <c>undo_plan_change</c>, which reads the monitored server first.
-/// <para>Both call <see cref="AgentChangeUndo"/> as <c>PUT /api/agent-changes/switch</c> and <c>PUT /api/agent-changes/{id}/undo</c> do,
-/// so the refusals are the web's. The tool adds one: a plan change is pointed to <c>undo_plan_change</c>.</para>
-/// <para>MCP turns agent actions off and never on (#6281), so an MCP client cannot give agents back actions a person took away.
-/// <c>enabled: true</c> is refused and writes nothing.</para>
-/// <para>Served only under <c>mcp.allowWrites</c> with a token, and in <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>, so an
-/// agent cannot turn its own brake off or take back a refused change. The journal actor is <c>mcp:</c> plus the token and client
-/// (<see cref="ReadCaller.WriteIdentity"/>).</para>
+/// The agent-change admin writes (#6401): turning the service-wide agent switch off, and undoing one non-plan agent
+/// change. Plan changes go to <c>undo_plan_change</c>, which reads the monitored server first.
+/// <para>Both call <see cref="AgentChangeUndo"/>, so refusals match the web routes.</para>
+/// <para>MCP turns agent actions off, never on (#6281), so a client cannot restore actions a person took away.</para>
+/// <para>Served only under <c>mcp.allowWrites</c> with a token and listed in
+/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>, so an agent cannot release its own brake or take back a refusal.
+/// The journal actor is <c>mcp:</c> plus <see cref="ReadCaller.WriteIdentity"/>.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpAgentChangeAdminTools

@@ -26,16 +26,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #9417: the install check. <c>get_collection_health</c> counts over seven days and lists only collectors that have logged, so it cannot name
-/// the ones that have not run yet. This read keys to the service's start instant (<c>service.started_at</c>): per server and collector, the
-/// first good cycle since the start, the errors and skips since, and the collectors due without a good cycle.
-///
-/// <para>Due excludes collectors disabled by the schedule, not collected on the server's engine (or Always On off, or a readable Query Store
-/// secondary), and fixed time of day ones. A collector that ran recently before the start waits out its interval as the service's seeding does
-/// (<see cref="DarlingWorker.ComputeSeededNextDue"/>), so it is <c>not yet due</c>. One that never ran, or was overdue, is due from the start.</para>
-///
-/// <para>The first full cycle is the first moment every collector due at the start had a good cycle, on every enrolled server. Null with
-/// "not yet" until then, and it never goes back: a collector that came due later and keeps failing does not hold it.</para>
+/// #9417: the install check. <c>get_collection_health</c> lists only collectors that have logged, so this read keys to
+/// <c>service.started_at</c>: per server and collector, the first good cycle since the start, errors and skips since, and those still due.
+/// <para>Due excludes collectors disabled by the schedule, not collected on the server's engine (or Always On off, or a readable Query
+/// Store secondary), and fixed time of day ones. A recent run before the start waits out its interval (see
+/// <see cref="DarlingWorker.ComputeSeededNextDue"/>, <c>not yet due</c>). Never run or overdue is due from the start.</para>
+/// <para>The first full cycle is when every collector due at the start had a good cycle on every enrolled server. Null ("not yet") until
+/// then, and it never goes back: a later-due collector that keeps failing does not hold it.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpCollectorReadinessTools
@@ -200,11 +197,10 @@ public sealed class DarlingMcpCollectorReadinessTools
     }
 
     /// <summary>
-    /// The (server, collector) pairs of the RDS-endpoint collectors that logged a run since <paramref name="fromUtc"/>, the evidence that the
-    /// server is on an RDS endpoint (#12056). One <c>CROSS JOIN LATERAL</c> keyed probe per pair on <c>idx_collection_log_watermark</c>, the
-    /// shape of <see cref="FirstGoodSql"/>. An <c>EXISTS</c> would hash-aggregate every row since the floor and grow with uptime. The caller passes
-    /// the floor the last-run-before-start read uses (<see cref="DarlingWorker.WatermarkFloorLookback"/>). A server with no row since the floor
-    /// has no evidence left and counts as not collected.
+    /// The (server, collector) pairs of the RDS-endpoint collectors that logged a run since <paramref name="fromUtc"/>, the evidence that
+    /// the server is on an RDS endpoint (#12056). Keyed probes like <see cref="FirstGoodSql"/>: an <c>EXISTS</c> would
+    /// hash-aggregate every row since the floor. The caller passes <see cref="DarlingWorker.WatermarkFloorLookback"/>'s
+    /// floor. No row since it counts as not collected.
     /// </summary>
     internal static readonly string LoggedEndpointGatedSql = @"
 SELECT s.server_id, n.collector_name
@@ -308,11 +304,10 @@ CROSS JOIN LATERAL (
 ) d";
 
     /// <summary>
-    /// The newest failed run of each waiting pair among its newest <see cref="FailureLookbackRuns"/> runs since the start (#9880). The inner probe
-    /// takes the newest runs whatever their status and the outer filter keeps the newest failure, because <c>idx_collection_log_watermark</c>
-    /// carries no status and a status filter inside the probe would walk back over every SKIPPED or YIELDED run. The status tells a collector held
-    /// by a setup step (<see cref="CollectorRuntimePrecondition.IsNamedSkip"/>) from one without a first cycle. A pair with no failure among them has
-    /// no row and no <c>last_error</c>. The text is read to <see cref="ErrorReadChars"/> so the cut lands on a word boundary in code.
+    /// The newest failed run of each waiting pair among its newest <see cref="FailureLookbackRuns"/> runs since the start (#9880). The
+    /// status filter is outside the probe because <c>idx_collection_log_watermark</c> has no status. A setup-step skip
+    /// is told apart by <see cref="CollectorRuntimePrecondition.IsNamedSkip"/>. A pair with no failure has no row. Text
+    /// is read to <see cref="ErrorReadChars"/>.
     /// </summary>
     internal static readonly string FailureSql = $@"
 SELECT p.server_id, p.collector_name, f.status, f.collection_time, left(f.error_message, {ErrorReadChars})
@@ -536,11 +531,11 @@ CROSS JOIN LATERAL (
     private static string Name(CollectorFleetLiveness.ServerFacts s) => string.IsNullOrEmpty(s.DisplayName) ? s.ServerName : s.DisplayName;
 
     /// <summary>
-    /// Builds the answer. <paramref name="readDetail"/> reads errors and skips for the pairs it is given (the waiting rows on the page, or every
-    /// pair for one server), so the fleet answer's done rows carry no error counts (#9417). <paramref name="readFailures"/> reads the newest failed
-    /// run of every waiting pair (#9880): a named skip (<see cref="CollectorRuntimePrecondition.IsNamedSkip"/>) is a pair held by a setup step on
-    /// the monitored server, counted apart from one without a first cycle and listed once per distinct step with its servers.
-    /// <paramref name="offset"/> starts the waiting page and <paramref name="budgetBytes"/> holds the reply to the response budget.
+    /// Builds the answer. <paramref name="readDetail"/> reads errors and skips for the pairs given, so the fleet answer's done rows carry
+    /// no error counts (#9417). <paramref name="readFailures"/> reads each waiting pair's newest failure (#9880): a
+    /// named skip (<see cref="CollectorRuntimePrecondition.IsNamedSkip"/>) is counted apart and listed once per
+    /// distinct setup step with its servers. <paramref name="offset"/> starts the waiting page and
+    /// <paramref name="budgetBytes"/> caps the reply.
     /// </summary>
     internal static async Task<string> ComposeAsync(
         List<CollectorFleetLiveness.ServerFacts> servers,

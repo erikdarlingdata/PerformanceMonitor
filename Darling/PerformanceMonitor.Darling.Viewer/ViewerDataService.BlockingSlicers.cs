@@ -25,16 +25,12 @@ namespace PerformanceMonitor.Darling.Viewer;
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Blocking-event buckets for the slicer, at the width <see cref="SlicerBuckets"/> picks for the window ($6 minutes, on the grid
-    /// every width of it divides). Columns feed the slicer's sort-driven metric overlay.
-    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 database filter. The XE arm windows and buckets on the report's
-    /// <c>event_time</c>, the DMV arm on <c>collection_time</c>, which is its event time. $5 is the <see cref="EventWindowFloor"/> for $2
-    /// (XE arm only, no upper bound).
-    ///
+    /// Blocking-event buckets for the slicer at the <see cref="SlicerBuckets"/> width ($6 minutes). $1 server_id, $2/$3 window (naive UTC),
+    /// $4 database filter, $5 the <see cref="EventWindowFloor"/> for $2 (XE arm only). XE buckets on <c>event_time</c>, DMV on
+    /// <c>collection_time</c>.
     /// <para>A parallel query waiting on itself is not blocking (#6645, #6705): both arms carry
     /// <see cref="PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql"/>, so the bars agree with <see cref="BlockingTrendSql"/>.
-    /// The DMV arm is drawn when the FILTERED XE arm has no buckets, so a window whose only XE reports are self-waits falls back
-    /// to the DMV snapshots.</para>
+    /// The DMV arm draws when the FILTERED XE arm is empty, so a window of only self-waits falls back to DMV snapshots.</para>
     /// </summary>
     public const string BlockingSlicerSql = $"""
         WITH bpr AS (

@@ -16,11 +16,8 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Computes the stable, machine-readable dedup fingerprint and the human-readable involved-objects list that
-/// ride on an <see cref="AlertIncident"/> (#1140). Downstream automation matches on the fingerprint to
-/// collapse recurrences. It hashes only stable identity members (involved objects or a natural key, scoped by
-/// server and incident type), so volatile values (wait time, durations, SPIDs, counts) never change it.
-/// Reuses the SHA-256 idiom from <c>PerformanceMonitor.Analysis.InferenceEngine</c>.
+/// The dedup fingerprint and involved-objects list on an <see cref="AlertIncident"/> (#1140). Automation matches on the
+/// fingerprint to collapse recurrences, so it hashes only stable identity members, never volatile values.
 /// </summary>
 public static class AlertFingerprint
 {
@@ -99,15 +96,10 @@ public static class AlertFingerprint
     }
 
     /// <summary>
-    /// The server string to hash into a dedup key: <paramref name="serverName"/> unchanged, except when another
-    /// registration carries the same display name (<paramref name="nameIsShared"/>) and the server has a store
-    /// id, then <c>name#id</c>.
-    ///
-    /// <para>The display name is not unique: two databases registered with blank names on one Azure SQL
-    /// Database logical server both display as the host, and two registrations can share a typed name. Their
-    /// incidents hashed to one key and a pager merged them. A unique name keeps its key byte-identical, because
-    /// changing it would re-deliver every live incident and open a fresh PagerDuty incident. The id is the
-    /// deterministic store id, so keys are stable across restarts.</para>
+    /// The server string hashed into a dedup key: <paramref name="serverName"/>, or <c>name#id</c> when another
+    /// registration shares the display name (<paramref name="nameIsShared"/>) and the server has a store id.
+    /// <para>Display names are not unique (blank names on one Azure logical server), so shared ones would merge in a pager.
+    /// A unique name keeps its key byte-identical, because changing it re-delivers every live incident.</para>
     /// </summary>
     public static string ServerIdentity(string serverName, int? serverId, bool nameIsShared) =>
         nameIsShared && serverId.HasValue

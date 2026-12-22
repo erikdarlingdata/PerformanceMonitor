@@ -23,16 +23,14 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #9641: the command line verbs for external alert sources (<c>--add-alert-source</c>, <c>--rotate-alert-source</c>,
-/// <c>--remove-alert-source</c>, <c>--list-alert-sources</c>, #5654) as MCP tools. They run the verbs' own code
-/// (<see cref="DarlingCliCommands.ChangeAlertSourceAsync"/>, <see cref="DarlingCliCommands.PrintAlertSourceResult"/>), so the
-/// command line text and the tool's <c>report</c> are one text.
-/// <para>The three writes create, change and drop a database login, which the <c>mcp</c> store role cannot do. They run on the store
-/// owner's data source (<see cref="StoreOwnerSource"/>) and are served only under <c>mcp.allowWrites</c> and <c>mcp.allowServerAdmin</c>
-/// together (<see cref="DarlingMcpWritePolicy.ServerAdminTools"/>). The list reads the registry on the MCP data source.</para>
-/// <para>An add or a rotate answers with the new login's password once, inside the connection strings of its <c>report</c>. Nothing logs it,
-/// puts it in an exception message or stores it: only its SCRAM verifier reaches the server (<see cref="ExternalAlertSourceAdmin"/>).
-/// The host's write-call log (<see cref="McpToolLatencyFilter"/>) names the tool, caller and an outcome word, never the answer.</para>
+/// The alert source CLI verbs (#9641, #5654) as MCP tools, running the verbs' own code
+/// (<see cref="DarlingCliCommands.ChangeAlertSourceAsync"/>, <see cref="DarlingCliCommands.PrintAlertSourceResult"/>).
+/// <para>The writes manage a database login, which the <c>mcp</c> role cannot, so they run as store owner
+/// (<see cref="StoreOwnerSource"/>) and need <c>mcp.allowWrites</c> and <c>mcp.allowServerAdmin</c>
+/// (<see cref="DarlingMcpWritePolicy.ServerAdminTools"/>). The list reads on the MCP data source.</para>
+/// <para>Add and rotate return the new password once, in the <c>report</c>'s connection strings. It is never logged,
+/// stored or put in an exception: only its SCRAM verifier reaches the server
+/// (<see cref="ExternalAlertSourceAdmin"/>). <see cref="McpToolLatencyFilter"/> logs tool, caller and outcome only.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpAlertSourceTools

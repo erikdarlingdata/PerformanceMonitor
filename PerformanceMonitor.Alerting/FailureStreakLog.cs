@@ -13,16 +13,11 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// Tracks the failure streaks of a step that runs on every tick for every server, so the exception is written once per
-/// streak rather than on every repeat.
-///
-/// <para>A persistent store fault fails every server on every tick with the same stack, twenty to forty lines in
-/// sinks that render it in full. The first failure of a streak carries the exception, each later one the message only,
-/// and every <see cref="FailureStreakLine.CountEvery"/>th says how long the streak is. A success ends the streak.</para>
-///
-/// <para>The key names the step and what it ran for. <see cref="Failed"/> only decides what the line carries. The
-/// caller writes it through <see cref="FailureStreakLogging.LogFailure"/> (an <see cref="ILogger"/>) or Lite's AppLogger
-/// extension.</para>
+/// Tracks failure streaks of a per-tick, per-server step, so the exception is written once per streak: the first failure
+/// carries it, later ones only the message, and every <see cref="FailureStreakLine.CountEvery"/>th says how long the streak
+/// is. A success ends it.
+/// <para>The key names the step and what it ran for. <see cref="Failed"/> only decides what the line carries. The caller writes
+/// it through <see cref="FailureStreakLogging.LogFailure"/> (an <see cref="ILogger"/>) or Lite's AppLogger extension.</para>
 /// </summary>
 public sealed class FailureStreakLog<TKey> where TKey : notnull
 {

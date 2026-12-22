@@ -44,16 +44,13 @@ public enum McpDatabaseNameMatch
 public readonly record struct McpDatabaseNameResolution(McpDatabaseNameMatch Match, string? Name, IReadOnlyList<string> Candidates);
 
 /// <summary>
-/// #9065: the one rule for the <c>database_name</c> an MCP caller gives, on both SKUs. The reads compare with <c>=</c>, which is
-/// case-sensitive in the store, while SQL Server database names usually follow a case-insensitive collation. The name is resolved
-/// to its stored spelling by <see cref="McpDatabaseNameFilter"/> before the read runs.
-///
-/// <para>An exact match wins, so two names that differ only by case stay two databases. A name is never trimmed. Only when nothing
-/// matches exactly is case ignored, and then a single match is used: two or more are refused with the list.</para>
-///
-/// <para>A host hands in the newest list's names, plus the given spelling when it is on an earlier list in the host's look-back
-/// (Darling the hourly lists, Lite every list), so history stored under a renamed or recreated database's old case stays reachable.
-/// A tool that changes state (<see cref="ChangesState"/>) is never handed another spelling: a case-only mismatch is refused.</para>
+/// The one rule for an MCP caller's <c>database_name</c>, on both SKUs (#9065). Store compares are case-sensitive,
+/// so <see cref="McpDatabaseNameFilter"/> resolves the stored spelling first.
+/// <para>An exact match wins and names are never trimmed. Otherwise a single case-insensitive match is used, and two
+/// or more are refused with the list.</para>
+/// <para>A host passes the newest list's names, plus the given spelling if an earlier list in its look-back has it
+/// (Darling hourly lists, Lite every list), so renamed-case history stays reachable. A state-changing tool
+/// (<see cref="ChangesState"/>) is never handed another spelling: a case-only mismatch is refused.</para>
 /// </summary>
 public static class McpDatabaseNameResolver
 {

@@ -14,14 +14,11 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// #5711: what a stored <c>query_hash</c> is worth as a query identity on the long-query trace.
-/// <para>The trace's <c>sqlserver.query_hash</c> action is statement-level and its events are batch-level, so every
-/// <c>sql_batch_completed</c> and <c>attention</c> event carried <c>0</c> (SQL Server 2016 to 2019). <c>0</c> therefore means
-/// "the engine did not say", never "query number zero", and grouping, counting, joining or labeling by the raw value puts
-/// every such row into one bucket.</para>
-/// <para><see cref="IsUnknown"/> values (NULL, empty, <c>0</c>, <c>0x0000000000000000</c>) are unknown. <see cref="Identity"/>
-/// keys a row by its real hash, else by <see cref="StatementFingerprint"/> over the stored (already scrubbed) text, else by
-/// NULL, so a row with neither joins no group.</para>
-/// <para>#5758: this is the ONE definition. <c>PerformanceMonitor.Analysis.SameStatementPileupDetector.StatementIdentity</c>
+/// <para>The trace's <c>sqlserver.query_hash</c> action is statement-level, so batch and attention events carry
+/// <c>0</c> (SQL Server 2016 to 2019). That means unknown, so grouping or joining on the raw value merges them all.</para>
+/// <para><see cref="Identity"/> keys a row by its real hash, else by <see cref="StatementFingerprint"/> over the stored
+/// (scrubbed) text, else NULL, which joins no group.</para>
+/// <para>#5758: the ONE definition. <c>PerformanceMonitor.Analysis.SameStatementPileupDetector.StatementIdentity</c>
 /// calls <see cref="Identity"/>, and <c>QueryHashIdentityTests</c> pins the cases (#3684).</para>
 /// </summary>
 public static class QueryHashIdentity

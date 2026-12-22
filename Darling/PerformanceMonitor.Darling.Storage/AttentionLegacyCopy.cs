@@ -29,16 +29,13 @@ public interface IBatchWalPacer
 }
 
 /// <summary>
-/// #8967: the background copy of <c>collect.attention_events_legacy</c> rows into <c>collect.attention_events</c>, after V277 made the
-/// attention table a hypertable by renaming the populated table to <c>_legacy</c>. It runs in short transactions that never lock the new
-/// table against a writer, and drops the legacy table at the end.
-/// <para>State is one row in <c>collect.attention_events_legacy_copy</c>: <c>next_page</c>, <c>last_page</c> (the legacy table never changes)
-/// and <c>cutoff</c> (now less the attention retention, naive UTC). Each batch copies one TID range and advances <c>next_page</c> in the SAME
-/// transaction, so a restart resumes at the last committed batch and copies no row twice. Rows older than the cutoff are skipped.</para>
-/// <para>When <c>next_page</c> reaches <c>last_page</c> one transaction deletes the progress row and drops the legacy table under a
-/// <c>lock_timeout</c>. A reader holding the table makes the drop time out, and the next pass retries the drop alone. The progress table is never
-/// dropped, because the schema probe reads it.</para>
-/// <para>After each commit the WAL written goes to <see cref="IBatchWalPacer"/>, the retention purge's pacer. It runs in any TimescaleDB mode.</para>
+/// #8967: background copy of <c>collect.attention_events_legacy</c> into the hypertable <c>collect.attention_events</c> (V277), in short
+/// transactions that never lock the new table against a writer, then drops the legacy table.
+/// <para>State is one row in <c>collect.attention_events_legacy_copy</c>. Each batch copies one TID range and advances <c>next_page</c> in
+/// the SAME transaction, so a restart copies nothing twice. Rows older than the retention <c>cutoff</c> are skipped.</para>
+/// <para>At <c>last_page</c> one transaction deletes the progress row and drops the legacy table under a <c>lock_timeout</c>. A timed-out
+/// drop is retried alone. The progress table is never dropped, because the schema probe reads it.</para>
+/// <para>WAL after each commit goes to <see cref="IBatchWalPacer"/>, the retention purge's pacer. Runs in any TimescaleDB mode.</para>
 /// </summary>
 public static class AttentionLegacyCopy
 {

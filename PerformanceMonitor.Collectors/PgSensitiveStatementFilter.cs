@@ -11,15 +11,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The one pattern that names a statement whose text can carry a credential (#4348), shared by every place that stores
-/// PostgreSQL statement text: <c>StoreStatementStats</c> and the two collectors that store a monitored target's text,
-/// <c>PgStatementText</c> and <c>PgBlockingCollector</c>. The pattern lives in <see cref="SensitiveStatements"/>, and
-/// this class keeps the PostgreSQL helpers that embed it in SQL.
-///
-/// <para>A PostgreSQL regex, not a .NET one: the pattern uses POSIX ARE syntax (<c>[[:&lt;:]]</c>, <c>[[:&gt;:]]</c>,
-/// <c>[[:space:]]</c>) that only PostgreSQL understands, and it has no backslash so it means the same under either
-/// <c>standard_conforming_strings</c> setting. Callers evaluate it in SQL with a
-/// <c>CASE WHEN text ~* pattern THEN placeholder ELSE text END</c>, so there is no divergent .NET copy.</para>
+/// The one pattern for statements whose text can carry a credential (#4348), shared by everything that stores PostgreSQL statement text:
+/// <c>StoreStatementStats</c>, <c>PgStatementText</c> and <c>PgBlockingCollector</c>. It lives in <see cref="SensitiveStatements"/>.
+/// <para>PostgreSQL regex only (POSIX ARE), no backslash, so <c>standard_conforming_strings</c> does not matter. Callers evaluate it in
+/// SQL (<c>CASE WHEN text ~* pattern THEN placeholder ELSE text END</c>), so there is no .NET copy.</para>
 /// </summary>
 public static class PgSensitiveStatementFilter
 {

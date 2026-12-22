@@ -22,17 +22,13 @@ internal readonly record struct ServerWatermarkEntry(
     long? NumericValue);
 
 /// <summary>
-/// In-memory cache of each server's per-collector watermark, keyed like <see cref="DarlingCollectorRunner"/>'s other
-/// per-server-and-collector dictionaries (#4197 part b). It holds the answer and does not read it: the first read for a pair, or
-/// the first after <see cref="InvalidateServer"/>/<see cref="Invalidate"/>, goes to the store through the runner's
-/// <c>GetLastCollectedTimeAsync</c> family. Query Store's per-database watermark is cached by <c>DatabaseWatermarkCache</c>.
-///
-/// <para><b>Advance:</b> after a batch COMMITS, the caller calls <see cref="Advance"/> with the max watermark over the rows the
-/// batch wrote, and the cache keeps the GREATER of that and its value. A batch that writes zero rows must not call it.</para>
-///
-/// <para><b>Invalidate:</b> any fault in a run (collection, dedup, write, or cancel) drops the entry so the next run re-seeds
-/// from the store. A watermark that advances past uncommitted rows skips events (data loss), while one that lags only
-/// re-collects duplicates.</para>
+/// In-memory cache of each server's per-collector watermark, keyed like <see cref="DarlingCollectorRunner"/>'s other per-pair
+/// dictionaries (#4197). It does not read: a miss (first use or after <see cref="InvalidateServer"/>/<see cref="Invalidate"/>) goes to
+/// the store via <c>GetLastCollectedTimeAsync</c>. Query Store's per-database watermark is in <c>DatabaseWatermarkCache</c>.
+/// <para><b>Advance:</b> only after a batch COMMITS, with the max over the rows written. The cache keeps the greater. An empty batch
+/// must not call <see cref="Advance"/>.</para>
+/// <para><b>Invalidate:</b> any fault (collection, dedup, write or cancel) drops the entry so the next run re-seeds. A watermark past
+/// uncommitted rows loses events, while a lagging one only re-collects duplicates.</para>
 /// </summary>
 internal sealed class ServerWatermarkCache
 {

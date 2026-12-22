@@ -17,13 +17,12 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 /// <summary>
 /// The PerfCast tenant unit (#10528, part of #10523): "add 15 databases like the ones I have". Pure: no store access.
 /// <list type="bullet">
-/// <item>A new tenant is a typical database by each measure: for CPU the median tenant database by mean CPU over the counted hours,
-/// and the band's upper edge the 90th percentile database, each by nearest rank. Storage takes its own median and 90th percentile by
-/// size now and by growth per day. A template names one database instead, for every measure.</item>
-/// <item>Only part of server CPU is tied to a database. The share is stated on the hours both measured, and the untied CPU moves
-/// along the line fitted against the CPU tied to databases.</item>
-/// <item>The per-server check is the queries multiplier check's line (<c>CpuHeadroomEngine.FitQuieterJudgeBusiest</c>) with the CPU
-/// tied to databases as the load. On a failing server the tenant unit is not offered for CPU, and storage still uses it.</item>
+/// <item>A new tenant is the median database by each measure, with the 90th percentile as the upper edge, by nearest rank (CPU by mean
+/// over counted hours, storage by size now and growth per day). A template names one database for every measure.</item>
+/// <item>Only part of server CPU is tied to a database. The share is stated on hours both measured, and untied CPU follows a line fitted
+/// against tied CPU.</item>
+/// <item>The per-server check is <c>CpuHeadroomEngine.FitQuieterJudgeBusiest</c> with tied CPU as load. A failing server offers no tenant
+/// unit for CPU, and storage still uses it.</item>
 /// </list>
 /// </summary>
 public static class TenantGrowthEngine

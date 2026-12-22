@@ -19,16 +19,13 @@ using PerformanceMonitor.Darling.Storage.FinOps;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// FinOps Database Sizes, Storage Growth and Optimization reads, ported from Lite's <c>LocalDataService.FinOps.*</c> storage halves.
-/// The DuckDB SQL ports near-verbatim. The heatmap's two DuckDB commands become two pooled Npgsql commands.
-/// SQL is <c>public const</c> so tests pin it.
-///
-/// <para>#4245: the single-server "latest snapshot" reads (<see cref="GetDatabaseSizeLatestAsync"/>, <see cref="GetDatabaseSizeSummaryAsync"/>,
-/// and <see cref="GetStorageGrowthAsync"/>'s current-size CTE) do not use a correlated <c>collection_time = (SELECT MAX(...))</c>.
-/// On a hypertable the PostgreSQL planner builds one subplan per retained chunk for it. They go through
-/// <see cref="DarlingFinOpsStorageGrowthReader.GetLatestDatabaseSizeSnapshotAsync"/>, a bounded probe whose result binds as a literal.
-/// The 7-day and 30-day comparison points use <see cref="DarlingFinOpsStorageGrowthReader.GetDatabaseSizeSnapshotAtOrBeforeAsync"/>,
-/// bounded above. A latest read must not carry an upper bound, or a collector clock ahead of the reader's hides a snapshot.</para>
+/// FinOps Database Sizes, Storage Growth and Optimization reads, ported from Lite's <c>LocalDataService.FinOps.*</c> storage
+/// halves. SQL is <c>public const</c> so tests pin it.
+/// <para>#4245: the single-server latest-snapshot reads avoid a correlated <c>collection_time = (SELECT MAX(...))</c>, which
+/// plans one subplan per retained chunk on a hypertable. They use
+/// <see cref="DarlingFinOpsStorageGrowthReader.GetLatestDatabaseSizeSnapshotAsync"/> (result binds as a literal), and the 7- and
+/// 30-day points use <see cref="DarlingFinOpsStorageGrowthReader.GetDatabaseSizeSnapshotAtOrBeforeAsync"/> (bounded above). A
+/// latest read must not have an upper bound, or a collector clock ahead of the reader's hides a snapshot.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {

@@ -9,16 +9,12 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The restart arm of a long-window read that takes its rows from the hourly interval rollups of
-/// <c>collect.query_stats</c> and <c>collect.procedure_stats</c> (#4605). A restart row has
-/// <c>sample_interval_seconds = 0</c>: a first sighting, an uncredited counter reset or a gap past the policy. Its delta
-/// cannot be rated, so the rollups exclude it and these reads take it from raw. They carry presence, not CPU, since every
-/// counter delta of such a row is 0. The Custom Views runner (<c>DarlingWebEndpoints.RunComposedPanelCoreAsync</c>) runs
-/// them beside the rollups after the count guard.
-/// <para>Each read carries the predicate of its partial index in <see cref="PgTableTuning"/>
-/// (<see cref="PgTableTuning.QueryStatsServerRestartRowIndexName"/>,
-/// <see cref="PgTableTuning.ProcedureStatsServerRestartRowIndexName"/>), because the planner uses a partial index only
-/// when the read implies its predicate. <c>$1</c> is the start, inclusive, and <c>$2</c> the end, exclusive.</para>
+/// The restart rows for long-window reads of the hourly interval rollups of <c>query_stats</c> and
+/// <c>procedure_stats</c> (#4605). Rows with <c>sample_interval_seconds = 0</c> cannot be rated, so rollups exclude
+/// them and reads take presence from raw. <c>DarlingWebEndpoints.RunComposedPanelCoreAsync</c> runs them after the
+/// count guard.
+/// <para>Each read carries its partial index's predicate from <see cref="PgTableTuning"/>, or the planner cannot use
+/// it. <c>$1</c> is the start, inclusive, and <c>$2</c> the end, exclusive.</para>
 /// </summary>
 public static class IntervalRollupRestartRows
 {

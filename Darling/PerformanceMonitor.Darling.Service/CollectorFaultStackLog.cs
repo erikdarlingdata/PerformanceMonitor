@@ -12,17 +12,11 @@ using System.Collections.Concurrent;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #5003: decides which collector failures get their stack written to the service log. The first failure of each kind
-/// from each collector since the service started is written once more with its full text, and repeats keep the one line.
-///
-/// <para>A kind is the collector, the exception's type and the type of the exception underneath it. The root type is
-/// part of it because an RDS log read wraps every fault in <see cref="Targets.RdsLogUnavailableException"/>, so a network
-/// fault and a bug inside the read would otherwise share one first line.</para>
-///
-/// <para>An <see cref="OutOfMemoryException"/>, itself or underneath, is never given a stack: building the text
-/// allocates, and the line already written has to survive.</para>
-///
-/// <para>The kind is claimed even when building the text throws, with one short line naming what threw.</para>
+/// #5003: the first failure of each kind from each collector since service start gets its full text logged once more.
+/// <para>A kind includes the underlying exception's type, since an RDS log read wraps every fault in
+/// <see cref="Targets.RdsLogUnavailableException"/>. An <see cref="OutOfMemoryException"/> at either level gets no stack,
+/// because building the text allocates and the line already written has to survive.</para>
+/// <para>The kind is claimed even when building the text throws.</para>
 /// </summary>
 internal sealed class CollectorFaultStackLog
 {

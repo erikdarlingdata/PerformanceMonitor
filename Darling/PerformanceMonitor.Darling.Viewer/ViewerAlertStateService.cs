@@ -14,15 +14,11 @@ using System.Text.Json;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Viewer-local per-server alert acknowledgement state, the "ack-until-worse" half of Lite's <c>AlertStateService</c>, keyed on
-/// the Postgres <c>server_id</c>. Persisted to a small JSON file so it survives a restart. Thread-safe via <c>_lock</c>.
-///
+/// Viewer-local per-server alert acknowledgement ("ack-until-worse", as in Lite's <c>AlertStateService</c>), keyed on
+/// <c>server_id</c>, persisted to a small JSON file and thread-safe via <c>_lock</c>.
 /// <para>Silence is not here: "Silence This Server" writes a store-side mute rule
-/// (<see cref="ViewerDataService.BuildServerSilenceRule"/>) that the service honors, so muted alerts are dropped by
-/// <see cref="ServerAttentionDeriver"/>. Acknowledgement is viewer-local: it quiets the badge without stopping email, Teams
-/// or Slack delivery.</para>
-///
-/// <para>An acknowledgement holds until an alert with a later <c>alert_time</c> arrives, then
+/// (<see cref="ViewerDataService.BuildServerSilenceRule"/>) that the service honors. Acknowledgement only quiets the badge,
+/// without stopping email, Teams or Slack delivery. It holds until a later <c>alert_time</c> arrives, then
 /// <see cref="UpdateAlertState"/> clears it.</para>
 /// </summary>
 public sealed class ViewerAlertStateService

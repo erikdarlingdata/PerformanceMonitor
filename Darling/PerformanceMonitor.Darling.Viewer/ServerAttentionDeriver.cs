@@ -27,16 +27,10 @@ public readonly record struct ServerAttentionState(
     string Summary);
 
 /// <summary>
-/// Turns a batch of polled <see cref="ViewerAlertRow"/> (the <c>config_alert_log</c> read that feeds the tray toasts) into
-/// per-server attention state for the sidebar and tab badges, the headless viewer's stand-in for Lite's per-tab badge counts.
-/// Pure and clock-free so the rules are unit-testable.
-/// <para>Two rows never light a badge, matching the toast path and Lite's silence semantics:</para>
-/// <list type="bullet">
-/// <item><b>Muted rows.</b> A silenced server (a store-side whole-server mute rule) logs its later alerts flagged <c>muted</c>,
-/// so excluding them mirrors Lite's "a silenced server shows no badge".</item>
-/// <item><b>Resolution notices.</b> A "&#8230; Cleared / Resolved / Restored" row (<see cref="ViewerAlertRow.IsResolved"/>, via the
-/// shared <c>AlertMetricClassifier</c>) is good news, not an actionable alert.</item>
-/// </list>
+/// Turns polled <see cref="ViewerAlertRow"/> rows (the tray toasts' <c>config_alert_log</c> read) into per-server
+/// attention state for sidebar and tab badges. Pure and clock-free.
+/// <para>As in the toast path and Lite's silence semantics, muted rows and resolution notices
+/// (<see cref="ViewerAlertRow.IsResolved"/>) never light a badge.</para>
 /// </summary>
 public static class ServerAttentionDeriver
 {

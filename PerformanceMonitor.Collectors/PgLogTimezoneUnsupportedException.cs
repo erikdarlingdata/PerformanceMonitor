@@ -11,15 +11,12 @@ using System;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The PostgreSQL server log is timestamped in a zone that is not UTC, so its events cannot be stored (#2993).
-/// <see cref="PgLogEntryAssembler"/> is the one throw site, read by both <see cref="PgDeadlockLogParser"/> and
+/// The PostgreSQL server log is stamped in a non-UTC zone, so its events cannot be stored (#2993).
+/// <see cref="PgLogEntryAssembler"/> is the one throw site, read by <see cref="PgDeadlockLogParser"/> and
 /// <see cref="PgLogEventClassifier"/>.
-///
-/// <para>The log prefix carries the zone as an abbreviation (<c>CST</c> is US Central, China Standard or Cuba
-/// Standard), so there is no correct conversion. Only "is the offset zero" is answerable, and <c>occurred_at</c>
-/// is a naive UTC column. Storing the row would put it in the wrong trend bucket with nothing erroring, and
-/// dropping it would read as no deadlocks. Thrown, the runner records a non-fatal degradation status naming
-/// <c>log_timezone</c>, which an operator can change.</para>
+/// <para>The prefix gives only an abbreviation (<c>CST</c> is three zones), so only "is the offset zero" is answerable, and
+/// <c>occurred_at</c> is naive UTC. Storing the row would mis-bucket it silently and dropping it would read as no deadlocks,
+/// so the runner records a non-fatal degradation status naming <c>log_timezone</c>.</para>
 /// </summary>
 public sealed class PgLogTimezoneUnsupportedException : Exception
 {

@@ -16,15 +16,12 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// Database-scoped configurations from sys.database_scoped_configurations for each online user database (on-load only).
-///
-/// <para>On-prem, RDS and Managed Instance list databases, then EXECUTE <c>[db].sys.sp_executesql</c> per database on one
-/// connection (#3755). Azure SQL DB rejects a three-part reference to any database but the current one, so the host
-/// connects per database (<see cref="RunsPerDatabase"/>) and <see cref="BuildQuery"/> runs the payload bare.
-/// Hosts test <c>RunsPerDatabase</c> before asking for an enumeration, and <see cref="BuildEnumerationQuery"/> returns null
-/// on Azure. Both shapes are built from the single <see cref="PayloadBodyText"/>.</para>
-///
-/// <para>The payload screens system databases on <c>DB_ID()</c> (<c>database_id > 4 OR database_id = 2</c>). Redundant
-/// on-prem, where the list applies it. Load-bearing on an Azure logical-server registration, whose list includes master.</para>
+/// <para>On-prem, RDS and Managed Instance run <c>[db].sys.sp_executesql</c> per database on one connection (#3755).
+/// Azure SQL DB rejects a three-part reference to another database, so the host connects per database
+/// (<see cref="RunsPerDatabase"/>), which hosts test before asking for an enumeration
+/// (<see cref="BuildEnumerationQuery"/> is null there). Both shapes are built from <see cref="PayloadBodyText"/>.</para>
+/// <para>The payload's <c>DB_ID()</c> screen of system databases matters on an Azure logical-server registration,
+/// whose list includes master.</para>
 /// </summary>
 public sealed class DatabaseScopedConfigCollector : CollectorDefinitionBase<DatabaseScopedConfigCollector.Row>
 {
@@ -154,11 +151,10 @@ EXECUTE [{escapedDbName}].sys.sp_executesql
         => new(ReadRowsAsync(item, reader, rows, cancellationToken));
 
     /// <summary>
-    /// Azure SQL DB per-database path (#3755). The payload has no database_name column, so it comes from
-    /// <see cref="CollectorContext.CurrentDatabaseName"/>, the database the host connected to. Same reader contract as the enumerated path.
-    ///
-    /// <para>Throws when CurrentDatabaseName is unset: rows under a blank database would be indistinguishable from each other in the
-    /// Scoped Configuration grid and <c>get_database_scoped_config</c>.</para>
+    /// Azure SQL DB per-database path (#3755): the payload has no database_name column, so it comes from
+    /// <see cref="CollectorContext.CurrentDatabaseName"/>. Same reader contract as the enumerated path.
+    /// <para>Throws when that is unset: rows under a blank database could not be told apart in the Scoped Configuration
+    /// grid and <c>get_database_scoped_config</c>.</para>
     /// </summary>
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {

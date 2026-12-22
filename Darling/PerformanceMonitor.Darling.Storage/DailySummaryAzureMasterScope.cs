@@ -17,17 +17,14 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #4925: the daily summary for an Azure SQL Database master target that has separately monitored databases. A master's blocked-process
-/// reports and deadlocks include events from sibling databases, which are counted as their own targets, so the master's day counted them
-/// twice. This scopes the two event CTEs of <see cref="DailySummarySql.RangeSql"/> the way the alert sweep and the fleet card do, without
-/// touching the frozen statement.
-/// <para>The deadlock scope is a <c>FILTER</c> clause, not a <c>WHERE</c>, so the day spine and the signal-presence count are unchanged:
-/// a day whose only events belonged to a sibling still exists and counts its sources as present. The blocked-process scope is a predicate
-/// on the report source, so a sibling's reports never reach the hourly wait chain (#7028). The database names are <c>$5</c> (a
-/// <c>text[]</c>). The DMV blocking CTE is left alone: a master's DMV sees only its own sessions.</para>
-/// <para>Deadlocks whose row names an own database count in SQL. A row stamped NULL, <c>master</c> or a sibling's name may be a
-/// sibling-only graph, so those go through <see cref="GraphDeadlocksByDayAsync"/>, which counts a graph unless every process in it ran
-/// in a listed database.</para>
+/// #4925: the daily summary for an Azure SQL Database master target with separately monitored databases. Its blocked-process
+/// reports and deadlocks include sibling events, counted as their own targets, so this scopes the two event CTEs of
+/// <see cref="DailySummarySql.RangeSql"/> like the alert sweep and the fleet card, without touching the frozen statement.
+/// <para>The deadlock scope is a <c>FILTER</c>, not a <c>WHERE</c>, so a day holding only sibling events still exists and counts
+/// its sources present. The blocked-process scope filters the report source, so sibling reports never reach the hourly wait
+/// chain (#7028). Names are <c>$5</c> (<c>text[]</c>). A master's DMV sees only its own sessions, so that CTE is left alone.</para>
+/// <para>Deadlocks naming an own database count in SQL. A row stamped NULL, <c>master</c> or a sibling may be a sibling-only
+/// graph, so <see cref="GraphDeadlocksByDayAsync"/> counts it unless every process ran in a listed database.</para>
 /// </summary>
 public static class DailySummaryAzureMasterScope
 {

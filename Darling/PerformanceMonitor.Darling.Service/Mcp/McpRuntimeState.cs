@@ -9,16 +9,12 @@
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The live MCP enable and port state, published by the worker and observed by <see cref="DarlingMcpHostService"/>'s
-/// supervisor loop (#1560). It lets the viewer's Settings toggle (config_service.mcp_enabled / mcp_port) take effect
-/// without a service restart: the worker's reload beacon publishes the store row and the host starts, stops or rebinds.
-///
-/// <para>Before the first <see cref="Publish"/> the host uses the file-loaded values. The LAN-exposure block
-/// (mcp.network) is not carried here: exposure is file-defined and restart-only, but the store toggle still acts as an
-/// instant kill switch for an exposed server.</para>
-///
-/// <para>One writer (the worker's sweep thread), one reader (the host's supervisor). State is one immutable record
-/// reference, so the reader never sees a torn (Enabled, Port) pair.</para>
+/// The live MCP enable and port state, published by the worker and read by <see cref="DarlingMcpHostService"/>'s supervisor
+/// loop (#1560), so the Settings toggle takes effect without a restart. Before the first <see cref="Publish"/> the host uses
+/// the file values.
+/// <para>The <c>mcp.network</c> exposure block is not carried: it is file-defined and restart-only, but the store toggle still
+/// kills an exposed server at once. One writer (worker sweep thread), one reader. State is one immutable record reference, so
+/// the reader never sees a torn (Enabled, Port) pair.</para>
 /// </summary>
 public sealed class McpRuntimeState
 {

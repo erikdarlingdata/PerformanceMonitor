@@ -77,15 +77,10 @@ public class MuteRuleService
     }
 
     /// <summary>
-    /// Replaces the cache with the store's rules and purges expired ones. Runs at start and on every
-    /// control-plane reload.
-    ///
-    /// <para>A failed load must not reduce the rules in force: the store read is awaited before the cache
-    /// assignment and nothing is caught here, so a throwing read leaves the loaded rules in place. A catch
-    /// here, or a cache write above the await, would un-mute every rule on a store blip. A first load needs
-    /// no special case, since the cache is already empty. An empty list from a successful read still empties
-    /// the cache (the operator deleted the last rule), and <see cref="IMuteRuleStore"/> must tell the two apart.</para>
-    ///
+    /// Replaces the cache with the store's rules and purges expired ones, at start and on every control-plane reload.
+    /// <para>A failed load must not reduce the rules in force: the read is awaited before the cache assignment and nothing is
+    /// caught here. A catch here, or a cache write above the await, would un-mute every rule on a store blip. An empty list from
+    /// a successful read still empties the cache, so <see cref="IMuteRuleStore"/> must tell the two apart.</para>
     /// <para>Callers handle the throw, since an unhandled one takes down a host whose collection is healthy.</para>
     /// </summary>
     public async Task LoadAsync()

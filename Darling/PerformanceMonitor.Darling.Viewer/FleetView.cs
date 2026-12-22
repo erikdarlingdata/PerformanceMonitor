@@ -15,16 +15,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Owns the fleet: the authoritative full server set (<see cref="All"/>) and the projected rows the sidebar renders
-/// (<see cref="Visible"/>), a mix of group headers and servers.
-///
-/// <para>Consumers that ask "does this server exist" or "give me the whole fleet" use <see cref="All"/>, never the bound
-/// list, which may be a subset or mixed row type.</para>
-///
-/// <para>Tags are opt-in. With none defined, <see cref="Visible"/> is the flat ordered server list. The grouped tree
-/// (Favorites, tags, Untagged) appears once the first tag exists.</para>
-///
-/// <para>No WPF dependency, so the projection and lookup rules are unit-testable without a window.</para>
+/// Owns the fleet: the full server set (<see cref="All"/>) and the sidebar's rows (<see cref="Visible"/>), headers and servers.
+/// Ask <see cref="All"/>, never the bound list, whether a server exists. <see cref="Visible"/> is flat until a tag exists, then the
+/// tree (Favorites, tags, Untagged). No WPF dependency, so it is testable without a window.
 /// </summary>
 internal sealed class FleetView
 {

@@ -16,16 +16,13 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// DuckDB-backed <see cref="IMuteRuleStore"/> over <c>config_mute_rules</c>. Every method throws on failure and
-/// <see cref="MuteRuleService"/> keeps the try/catch, logging and in-memory cache (persist-then-cache order).
-/// <see cref="LoadAllAsync"/> throws too, so an empty list never also means "could not read": a swallow would report a
-/// silently NARROWED set in force, since the rows read before the fault are already in the list.
-/// <para>The write lock on <see cref="InsertAsync"/> is spare (#2463), unlike the other sites.
-/// <c>FindingStore.MuteStoryAsync</c> appends under the READ lock, and an append needs only that.
-/// <c>config_mute_rules</c> is UPDATEd by an operator (<see cref="UpdateAsync"/>, <see cref="SetEnabledAsync"/>) and
-/// DELETEd by the operator and a timer-driven expiry purge (<see cref="DeleteAsync"/>, <see cref="DeleteExpiredAsync"/>)
-/// that can run at the same instant. DuckDB fails the loser of a collision, so those take the write lock.
-/// <see cref="InsertAsync"/> stays on it so the store speaks with one voice. Rule on <c>DuckDbInitializer.s_dbLock</c>.</para>
+/// DuckDB-backed <see cref="IMuteRuleStore"/> over <c>config_mute_rules</c>. Every method throws on failure, and
+/// <see cref="MuteRuleService"/> keeps the try/catch, logging and cache (persist-then-cache order). <see cref="LoadAllAsync"/>
+/// throws too: a swallow would report a silently NARROWED set in force, as rows read before the fault are already listed.
+/// <para>UPDATEs (<see cref="UpdateAsync"/>, <see cref="SetEnabledAsync"/>) and DELETEs (<see cref="DeleteAsync"/> and the
+/// timer's <see cref="DeleteExpiredAsync"/>) can run at the same instant and DuckDB fails the loser, so they take the write
+/// lock. <see cref="InsertAsync"/> needs only the read lock an append takes (<c>FindingStore.MuteStoryAsync</c> does), and
+/// keeps the write lock so the store is consistent (#2463). Rule on <c>DuckDbInitializer.s_dbLock</c>.</para>
 /// </summary>
 public sealed class DuckDbMuteRuleStore : IMuteRuleStore
 {

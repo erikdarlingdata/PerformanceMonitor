@@ -62,16 +62,11 @@ public static class CollectorCadence
         ClampDue(lastUtc + interval, nowUtc, interval) <= nowUtc;
 
     /// <summary>
-    /// A deterministic, restart-stable per-server phase offset within a cadence period (#1553) that breaks the fleet-wide
-    /// lockstep at cadence boundaries. <paramref name="serverId"/> is an FNV-1a hash of the server's name
-    /// (<c>ServerIdHelper.GetDeterministicHashCode</c>), so a plain modulo spreads it across <c>[0, period)</c>. If #2218 ever
-    /// makes ids sequential, extra mixing has to come back here, because consecutive integers modulo a period line up. Restart-stable
-    /// because it is a pure function of the id, with no <see cref="Random"/>.
-    ///
-    /// <para>A non-positive period yields no offset. It is applied at initial cadence stamps and never to the steady-state
-    /// advance of a grid: the Darling worker's cold-start sweep spread, its on-connect analysis stamp and, capped at 150
-    /// seconds, its seed jitter for an overdue or never-run collector (#1575). A daily collector's run time takes its fixed
-    /// per-server spread from it over one hour (#4938, <see cref="CollectorRunTime.Spread"/>).</para>
+    /// A restart-stable per-server phase offset within a cadence period (#1553), to break fleet-wide lockstep.
+    /// <paramref name="serverId"/> is a name hash, so a plain modulo spreads it. Sequential ids (#2218) would need mixing.
+    /// <para>Zero for a non-positive period. Applied at initial cadence stamps, never to the steady-state grid advance: the
+    /// Darling cold-start spread, on-connect analysis stamp and seed jitter (capped at 150 seconds, #1575), and a daily
+    /// collector's run-time spread over one hour (#4938, <see cref="CollectorRunTime.Spread"/>).</para>
     /// </summary>
     public static TimeSpan CadencePhaseOffset(int serverId, int periodSeconds)
     {

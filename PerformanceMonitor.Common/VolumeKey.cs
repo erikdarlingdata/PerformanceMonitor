@@ -9,15 +9,11 @@
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// How a read names the disk volume a database file sits on, shared by Lite (DuckDB) and Darling (PostgreSQL) (#7704).
-/// SQL Server on Linux returns NULL for <c>volume_mount_point</c> in <c>sys.dm_os_volume_stats</c> though total and free
-/// bytes are reported, and the collector stores it as it comes. Reads that group by volume (the Volume Free Space alert, the
-/// DISK_SPACE fact, the Daily Health Report, the Database Sizes <c>Volume</c> column) would drop such rows.
-/// <para>The key is the stored name, or for a row with no name and a volume total, the directory of the file's
-/// <c>physical_name</c> (<c>/var/opt/mssql/data</c>). The directory names the disk better than its total size does, and two
-/// disks of one size stay apart. Two directories on one disk show as two volumes with the same free figure, which is
-/// accepted. A row with no name and no volume total (Azure SQL Database) has no key, so a read filtering on
-/// <c>volume_total_mb &gt; 0</c> or a not-null key leaves it out. It reads stored rows and the collector is unchanged.</para>
+/// How a read names a database file's disk volume, shared by Lite (DuckDB) and Darling (PostgreSQL) (#7704). SQL Server on
+/// Linux returns NULL for <c>volume_mount_point</c> with totals reported, so grouping by volume would drop those rows.
+/// <para>The key is the stored name, else (with a volume total) the directory of <c>physical_name</c>, which keeps two disks of
+/// one size apart. Two directories on one disk show as two volumes with the same free figure, which is accepted. A row with
+/// neither (Azure SQL Database) has no key, so reads filtering on <c>volume_total_mb &gt; 0</c> or a key skip it.</para>
 /// </summary>
 public static class VolumeKey
 {

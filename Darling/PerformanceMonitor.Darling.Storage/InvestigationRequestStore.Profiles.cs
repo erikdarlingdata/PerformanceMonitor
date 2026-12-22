@@ -133,16 +133,13 @@ public sealed partial class InvestigationRequestStore
     }
 
     /// <summary>
-    /// Saves the environment profile of one scope: the fleet (both null), one server or one tag. One row per scope, and a blank
-    /// text removes the scope's profile. <c>modified_by</c> is <c>person:&lt;login&gt;</c>. The write and its journal row
-    /// (<c>profile_saved</c> or <c>profile_removed</c>, request NULL, reason naming the scope) run in one transaction, since the
-    /// profile goes into every brief of its scope (#5632). A blank save on a scope with no profile changes and journals nothing.
-    /// Returns whether a row was written or removed. Throws <see cref="ArgumentException"/> with the rule's sentence when the
-    /// login or profile is refused. A store error (SQLSTATE 42501 for a login with no write grant) propagates.
-    /// <para>#6274: <paramref name="expectedModifiedAt"/> is the <c>modified_at</c> the writer's screen read for the scope, or
-    /// null when it showed no profile. The scope's row is locked first. A row that is gone, whose <c>modified_at</c> differs, or
-    /// a first save that finds a profile already there throws <see cref="InvestigationProfileConflictException"/> and writes
-    /// nothing, so two admins' edits never silently replace one another.</para>
+    /// Saves the environment profile of one scope: fleet (both null), server or tag. One row per scope, and blank text removes it.
+    /// <c>modified_by</c> is <c>person:&lt;login&gt;</c>. The write and its journal row run in one transaction, since the profile goes into
+    /// every brief of its scope (#5632). A blank save with no profile does nothing. Returns whether a row was written or removed.
+    /// Throws <see cref="ArgumentException"/> when login or profile is refused. A store error (42501, no write grant) propagates.
+    /// <para>#6274: <paramref name="expectedModifiedAt"/> is the <c>modified_at</c> the writer's screen read, or null for none. The row is
+    /// locked first. A gone row, a different <c>modified_at</c>, or a first save finding a profile throws
+    /// <see cref="InvestigationProfileConflictException"/> and writes nothing, so two admins never silently overwrite each other.</para>
     /// </summary>
     public async Task<bool> SaveProfileAsync(
         int? scopeServerId, int? scopeTagId, string? profileText, string login, DateTime? expectedModifiedAt,

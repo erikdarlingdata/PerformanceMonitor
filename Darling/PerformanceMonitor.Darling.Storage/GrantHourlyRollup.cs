@@ -11,16 +11,12 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V354 (#11213): <c>collect.query_stats_grant_hourly</c>, a grant-only hourly continuous aggregate over
-/// <c>collect.query_stats</c> that holds each hour's newest grant for the high-impact read's memory rank.
-/// <para><c>grant_pick</c> is <c>MAX(ARRAY[...])</c> of the four-element array the reader's hourly route builds:
-/// collection time and plan creation time as epoch microseconds, the CPU delta, then the grant. A missing
-/// creation time or CPU delta takes the smallest bigint and a missing grant takes -1, so each sorts below every
-/// real value, and the reader maps -1 back to NULL.</para>
-/// <para>Created <c>WITH NO DATA</c>, materialized only, off the hourly phase grid
-/// (<see cref="TimescaleSupport.OffGridAggregates"/>) with the io hourly's refresh policy, so its first run
-/// fills the last day. Not compressed. A store without TimescaleDB gets nothing. An older build never reads it,
-/// so rolling back needs no step.</para>
+/// V354 (#11213): <c>collect.query_stats_grant_hourly</c>, a grant-only hourly continuous aggregate with each hour's newest grant for the
+/// high-impact read's memory rank.
+/// <para><c>grant_pick</c> is <c>MAX(ARRAY[...])</c>: collection time and plan creation time (epoch microseconds), CPU delta, grant.
+/// Missing creation time or CPU delta take the smallest bigint, a missing grant -1 (the reader maps it back to NULL).</para>
+/// <para>Created <c>WITH NO DATA</c>, materialized only, off the hourly phase grid (<see cref="TimescaleSupport.OffGridAggregates"/>)
+/// with the io hourly's refresh policy. Not compressed. None without TimescaleDB. Rollback needs no step.</para>
 /// </summary>
 public static class GrantHourlyRollup
 {

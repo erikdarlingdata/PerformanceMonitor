@@ -29,16 +29,15 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>edit_server</c> (#5240): changes one monitored server's settings in place, so the row keeps its <c>server_id</c> and tags, history and
-/// per-id settings stay attached. Only a fixed list of columns is written, never <c>server_id</c>, <c>engine</c>, <c>is_enabled</c>,
-/// <c>excluded_databases</c>, <c>plan_force_bot_enabled</c> or <c>remediation_*</c>. <c>capture_plans</c> and <c>alert_delivery_mode_override</c>
-/// (#9635) are written with a column UPDATE the <c>mcp</c> role holds, which the web edit route's role does not.
-/// <para>The stored secret cannot be read back, so a change to how a SQL or service-principal row is reached must carry the secret again and is
-/// probed before it is saved. A secret goes through <see cref="ValidateSecret"/> and is never put in an answer or log.</para>
+/// <c>edit_server</c> (#5240): changes one monitored server in place, keeping <c>server_id</c>, tags and history. Only a fixed column
+/// list is written, never <c>server_id</c>, <c>engine</c>, <c>is_enabled</c>, <c>excluded_databases</c>, <c>plan_force_bot_enabled</c>
+/// or <c>remediation_*</c>. <c>capture_plans</c> and <c>alert_delivery_mode_override</c> (#9635) use a column UPDATE the <c>mcp</c>
+/// role holds and the web edit route's role does not.
+/// <para>A stored secret cannot be read back, so changing how a SQL or service-principal row is reached must resend it, and it is probed
+/// before saving. Secrets go through <see cref="ValidateSecret"/> and are never put in an answer or log.</para>
 /// <para>The row is read without a lock, probed, then written in one transaction by <c>config.edit_monitored_server</c>, which compares
-/// <c>modified_at</c> to the token the edit read, so a write that landed in between answers <c>conflict</c>. It takes
-/// <see cref="IdentityLockSql"/> first, the lock the add's INSERT takes, and rechecks the address under it. The check before the probe is only a
-/// fast refusal (#5240).</para>
+/// <c>modified_at</c> (else <c>conflict</c>). It takes <see cref="IdentityLockSql"/> first, as the add's INSERT does, and rechecks the
+/// address under it. The pre-probe check is only a fast refusal (#5240).</para>
 /// </summary>
 public sealed partial class DarlingMcpServerAdminTools
 {
@@ -253,11 +252,11 @@ public sealed partial class DarlingMcpServerAdminTools
     internal const string ServerIdNamePrefix = "id:";
 
     /// <summary>
-    /// The registrations a name answers to for an edit (#9693), the one rule <c>edit_server</c> and <c>--edit-server</c> share. A name matches a
-    /// registration's display name or storage name (case-insensitive), or its id as <c>id:&lt;server_id&gt;</c>. A registration matching several ways is
-    /// one match. Two or more matches are all returned as <c>exact</c> and the caller refuses, because an edit can change where a saved password is sent.
-    /// The id form always picks one registration, since a plain registration's storage name is the display name its read-only and per-database
-    /// registrations get by default. Any other name is matched as part of a name (<see cref="ResolveForRemoval"/>), except the id form.
+    /// The registrations a name answers to for an edit (#9693), the one rule <c>edit_server</c> and <c>--edit-server</c> share: display
+    /// name, storage name (case-insensitive) or <c>id:&lt;server_id&gt;</c>. Two or more matches all return as
+    /// <c>exact</c> and the caller refuses, because an edit can change where a saved password is sent. Only the id form always
+    /// picks one, since a plain registration's storage name is the default display name of its read-only and
+    /// per-database twins. With no exact match, a non-id name matches part of a name (<see cref="ResolveForRemoval"/>).
     /// </summary>
     internal static ServerNameMatch ResolveForEdit(IReadOnlyList<RegisteredServer> servers, string serverName)
     {

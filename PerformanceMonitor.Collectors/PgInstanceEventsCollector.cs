@@ -14,16 +14,14 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The control-plane events of an Aurora or RDS PostgreSQL instance: failover, restart, parameter change, maintenance and low storage (#12056).
-/// The twins are the service starts and the Availability Group failovers of a SQL Server target.
-///
-/// <para>There is no SQL. A failover or restart is not visible from a database connection, and the source is RDS <c>DescribeEvents</c> over the RDS API with
-/// the same role the log and Performance Insights readers use. The worker dispatches this collector's name to <c>DarlingCollectorRunner.IngestPgInstanceEventsAsync</c>,
-/// so <see cref="BuildQuery"/> and <see cref="ReadAsync"/> never run. They exist for the interface and so <see cref="PgSchemaGenerator"/> can emit the table.</para>
-///
-/// <para>Stock PostgreSQL has no control plane, so <see cref="AppliesTo"/> is false there and the read reports not collected, never an empty timeline.</para>
-///
-/// <para>A plain table, one row per event. The watermark is the newest <c>event_time</c>.</para>
+/// Control-plane events of an Aurora or RDS PostgreSQL instance: failover, restart, parameter change, maintenance, low storage
+/// (#12056). Twins: a SQL Server target's service starts and Availability Group failovers.
+/// <para>There is no SQL, as a connection cannot see a failover or restart: the source is RDS <c>DescribeEvents</c>, under the
+/// log and Performance Insights readers' role. The worker dispatches to
+/// <c>DarlingCollectorRunner.IngestPgInstanceEventsAsync</c>, so <see cref="BuildQuery"/> and <see cref="ReadAsync"/> never run.
+/// They satisfy the interface and let <see cref="PgSchemaGenerator"/> emit the table.</para>
+/// <para>Stock PostgreSQL has no control plane, so <see cref="AppliesTo"/> is false there and the read reports not collected,
+/// never an empty timeline. One row per event, watermarked by the newest <c>event_time</c>.</para>
 /// </summary>
 public sealed class PgInstanceEventsCollector : PostgresCollectorDefinitionBase<PgInstanceEventsCollector.Row>
 {

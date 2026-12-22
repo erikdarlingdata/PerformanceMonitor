@@ -12,16 +12,11 @@ using System.Collections.Concurrent;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The once-a-day nudge for a self-hosted target still on the text route (#4046). A target that has not granted
-/// <c>pg_read_binary_file</c> has not necessarily hit the 22021 byte, and the fault message in
-/// <c>DarlingWorker.PostgresFaultOutcome</c> fires only once a bad byte lands in the window. This is the earlier,
-/// throttled signal.
-///
-/// <para>Process-wide and static, like <see cref="PgReadBinaryFileCapability"/>'s cache, so a restart notes once more
-/// from an empty dictionary. <see cref="Reset"/> is for tests, which share this state.</para>
-///
-/// <para>Only <c>pg_log_events</c> applies this: the caller in <c>DarlingWorker.RunOneAsync</c> gates on the collector
-/// name, so a target with all three log-tail collectors gets one note a day.</para>
+/// The once-a-day nudge for a self-hosted target still on the text route, not granted <c>pg_read_binary_file</c> (#4046). Earlier than
+/// the 22021 fault message in <c>DarlingWorker.PostgresFaultOutcome</c>, which needs a bad byte in the window.
+/// <para>Static like <see cref="PgReadBinaryFileCapability"/>'s cache, so a restart notes again. <see cref="Reset"/> is for tests.</para>
+/// <para>Only <c>pg_log_events</c> applies it (gated in <c>DarlingWorker.RunOneAsync</c>), so one note a day covers all three log
+/// tails.</para>
 /// </summary>
 public static class PgReadBinaryFileAdvisory
 {

@@ -17,16 +17,12 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #12116: stores the pg_cron job list as one snapshot, only when it differs from the newest stored snapshot or that
-/// snapshot is <see cref="PgCronJobRunsCollector.JobHeartbeat"/> old, like <see cref="ServerConfigChangeGate"/> (#11009).
+/// #12116: stores the pg_cron job list as one snapshot, only when it differs from the newest stored one or that one is
+/// <see cref="PgCronJobRunsCollector.JobHeartbeat"/> old, like <see cref="ServerConfigChangeGate"/> (#11009).
 /// Run rows (<c>run_id</c> set) always pass.
-///
-/// <para>Every snapshot carries one marker row (<c>job_id</c> and <c>run_id</c> both NULL), so a list that became empty
-/// still stores something and a read does not keep showing the last jobs. No read returns the marker as a job or run.</para>
-///
-/// <para>The comparison reads the store, so a restart compares against what was stored. The job's command is never
-/// collected (#12103), so a command change alone is not a difference. A store written before the marker has job rows and
-/// no marker, so the first collection after the upgrade stores a snapshot with one.</para>
+/// <para>A marker row (NULL <c>job_id</c> and <c>run_id</c>) lets an emptied list store something. No read returns it.</para>
+/// <para>Compared against the store, so restarts hold. The job's command is never collected (#12103), and a store with
+/// no marker gets one on the first collection.</para>
 /// </summary>
 internal static class PgCronJobChangeGate
 {
