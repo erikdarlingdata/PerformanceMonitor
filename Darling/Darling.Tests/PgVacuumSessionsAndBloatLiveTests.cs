@@ -41,7 +41,7 @@ public sealed class PgVacuumSessionsAndBloatLiveTests
             ("COMMIT;", "COMMIT"),
             ("\r\n\t select\n 1", "SELECT"),
             ("/* a * note / here */ VACUUM t", "VACUUM"),
-            ("-- note\r\n  /* more **/\nanalyse t", "ANALYSE"),
+            ("-- note\r\n  /* more **/\nanalyze t", "ANALYZE"),
             ("-- vacuum", "(other)"),
             ("-- vacuum\n(select 1)", "(other)"),
             ("/* vacuum", "(other)"),

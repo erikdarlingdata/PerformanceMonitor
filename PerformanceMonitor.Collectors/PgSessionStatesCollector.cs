@@ -211,7 +211,7 @@ WITH activity AS
             WHEN {LeadingKeywordSql} IN
                  ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'BEGIN', 'START', 'COMMIT', 'ROLLBACK',
                   'SAVEPOINT', 'RELEASE', 'DECLARE', 'FETCH', 'MOVE', 'CLOSE', 'COPY', 'CREATE', 'ALTER',
-                  'DROP', 'TRUNCATE', 'GRANT', 'REVOKE', 'VACUUM', 'ANALYZE', 'ANALYSE', 'REINDEX', 'CLUSTER',
+                  'DROP', 'TRUNCATE', 'GRANT', 'REVOKE', 'VACUUM', 'ANALYZE', 'REINDEX', 'CLUSTER',
                   'REFRESH', 'LOCK', 'CALL', 'DO', 'EXECUTE', 'PREPARE', 'EXPLAIN', 'SET', 'RESET', 'SHOW',
                   'LISTEN', 'NOTIFY', 'UNLISTEN', 'CHECKPOINT', 'WITH', 'VALUES', 'TABLE')
                 THEN {LeadingKeywordSql}
