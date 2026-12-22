@@ -17,10 +17,8 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Darling's versioned schema migrations: plain SQL scripts applied on startup, each once inside its own
-/// transaction (tracked in darling_schema_version). V1 comes from <see cref="PgSchemaGenerator.GenerateFullSchema"/>,
-/// later versions are append-only. Migrations stay engine-plain: TimescaleDB hypertable conversion is runtime setup
-/// (<see cref="TimescaleSupport"/>) so the same store works on plain PostgreSQL.
+/// Darling's versioned schema migrations, each applied once in its own transaction and append-only after V1
+/// (<see cref="PgSchemaGenerator.GenerateFullSchema"/>). Plain PostgreSQL: <see cref="TimescaleSupport"/> converts at runtime.
 /// </summary>
 public static partial class PgMigrations
 {
@@ -54,68 +52,41 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     private const long MigrationLockKey = 0x4441524C_494E47; /* "DARLING" */
 
     /// <summary>
-    /// Command timeout (seconds) for applying one migration, above Npgsql's 30s default so a data-moving rung
-    /// (V23's <c>migrate_data =&gt; true</c> rewrite) is not abandoned half-done. Mirrors
-    /// <see cref="TimescaleSupport"/>'s runtime-conversion budget.
-    ///
-    /// <para>The budget is per RUNG: <see cref="MigrateLockedAsync"/> sends one <c>NpgsqlCommand</c> with the
-    /// rung's whole SQL, which is the unit the floor in <see cref="MigrationLockWaitTimeoutSeconds"/> counts.
-    /// The cancel is honoured on every rung (measured for #2894: each aborts promptly with a whole-rung
-    /// rollback, and a rung parked behind a peer's table lock ends at the budget with nothing stamped).</para>
-    ///
-    /// <para>It bounds backend SILENCE, not wall clock. Npgsql implements it as a socket READ timeout that
-    /// every backend message restarts, so a rung that emits <c>RAISE NOTICE</c> progress is never cancelled.
-    /// No rung does today: V23's only <c>RAISE</c> is in its failure handler, and the two messages
-    /// <c>create_hypertable</c> emits arrive within 3 s, which puts V23's ceiling at about 303 s.</para>
-    ///
-    /// <para>A rung named in <see cref="DeclaredRungCommandTimeoutSeconds"/> runs under its declared bound.
-    /// Every other rung and every bookkeeping statement runs under this one.</para>
+    /// Command timeout (seconds) per rung and per bookkeeping statement, above Npgsql's default so a data-moving rung is
+    /// not cut off (#2894). Rungs in <see cref="DeclaredRungCommandTimeoutSeconds"/> use their own.
+    /// <para>It bounds backend SILENCE, not wall clock: Npgsql's socket read timeout restarts on every backend
+    /// message, so a rung that emits <c>RAISE NOTICE</c> progress is never cancelled.</para>
     /// </summary>
     internal const int MigrationCommandTimeoutSeconds = 300;
 
     /// <summary>
-    /// V281's command timeout (seconds), #9089: six times the default bound (see
-    /// <see cref="MigrationCommandTimeoutSeconds"/>). V281 is silent, so the default caps its total time, and
-    /// its three passes (backfill from the <c>collect.query_store_text</c> heap, primary key sort, foreign key
-    /// validation joining both tables) scale with that heap. A rung cancelled on a large cold heap fails the
-    /// upgrade on every retry while holding SHARE ROW EXCLUSIVE on the text table. The bound stays finite, and
-    /// the rung's own <c>lock_timeout</c> still ends a lock wait inside the default bound.
+    /// V281's command timeout (seconds), #9089. The rung is silent and its time scales with the
+    /// <c>collect.query_store_text</c> heap, so the default would fail every retry. Its own <c>lock_timeout</c> still ends
+    /// a lock wait inside the default bound.
     /// </summary>
     internal const int V281CommandTimeoutSeconds = 6 * MigrationCommandTimeoutSeconds;
 
     /// <summary>
-    /// V293's command timeout (seconds), #9277: six times the default bound, equal to
-    /// <see cref="V281CommandTimeoutSeconds"/> so <see cref="MigrationLockWaitTimeoutSeconds"/> stays as it is.
-    /// Without TimescaleDB, or while the start-path swap to a hypertable keeps losing its lock,
-    /// <c>collect.attention_events</c> is one plain table and the partial index build reads the whole heap in
-    /// one statement. The statement's lock wait comes out of the same bound (the rung's own <c>lock_timeout</c>,
-    /// the default less 20 s, is kept), and a rung that runs out of time rolls back and fails every start.
+    /// V293's command timeout (seconds), #9277, equal to <see cref="V281CommandTimeoutSeconds"/>. Without a hypertable
+    /// the index build reads all of <c>collect.attention_events</c> in one statement, lock wait included.
     /// </summary>
     internal const int V293CommandTimeoutSeconds = 6 * MigrationCommandTimeoutSeconds;
 
     /// <summary>
-    /// V298's command timeout (seconds), #9304: six times the default bound, equal to
-    /// <see cref="V281CommandTimeoutSeconds"/> so <see cref="MigrationLockWaitTimeoutSeconds"/> stays as it is.
-    /// V298 is silent and has V281's shape for both dimension tables (backfill reads each heap, foreign key
-    /// validation reads both sides, the primary key sorts the digests), so the default bound would fail every start.
+    /// V298's command timeout (seconds), #9304, equal to <see cref="V281CommandTimeoutSeconds"/>: V281's silent shape
+    /// over both dimension tables.
     /// </summary>
     internal const int V298CommandTimeoutSeconds = 6 * MigrationCommandTimeoutSeconds;
 
     /// <summary>
-    /// V348's command timeout (seconds), #11050: six times the default bound, equal to
-    /// <see cref="V293CommandTimeoutSeconds"/> so the longest declared bound does not move. The rung is
-    /// floor-setting, so <see cref="MigrationLockWaitTimeoutSeconds"/> gains one default bound. V293's case on
-    /// <c>collect.query_stats</c>: without TimescaleDB the partial index build reads the whole plain heap in
-    /// one statement, and its lock wait comes out of the same bound.
+    /// V348's command timeout (seconds), #11050: V293's case on <c>collect.query_stats</c>.
     /// </summary>
     internal const int V348CommandTimeoutSeconds = 6 * MigrationCommandTimeoutSeconds;
 
     /// <summary>
-    /// The rungs that run under a longer command timeout than <see cref="MigrationCommandTimeoutSeconds"/>, by
-    /// version, in seconds, read by <see cref="RungCommandTimeoutSeconds"/>. A rung belongs here when it is
-    /// silent, moves data an earlier rung stored, and its time follows an unbounded table.
-    /// <see cref="MigrationLockWaitTimeoutSeconds"/> derives from the longest entry, and
-    /// <c>MigrationDataMovingRungCensusPins</c> requires every floor-setting rung to state whether it is here.
+    /// Rungs with a longer command timeout, by version: a rung belongs here when it is silent, moves data an earlier rung
+    /// stored, and its time follows an unbounded table. <c>MigrationDataMovingRungCensusPins</c> requires every
+    /// floor-setting rung to state whether it is here.
     /// </summary>
     internal static IReadOnlyDictionary<int, int> DeclaredRungCommandTimeoutSeconds { get; } = new Dictionary<int, int>
     {
@@ -133,75 +104,29 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
         DeclaredRungCommandTimeoutSeconds.TryGetValue(version, out var declared) ? declared : defaultCommandTimeoutSeconds;
 
     /// <summary>
-    /// Lock-wait budget (seconds) for acquiring <see cref="MigrationLockKey"/>. Separate from
-    /// <see cref="MigrationCommandTimeoutSeconds"/>: the lock is held while <see cref="MigrateLockedAsync"/>
-    /// applies EVERY pending rung, so a sibling waits for a whole multi-rung session, not one statement.
-    ///
-    /// <para>Spent by polling <c>pg_try_advisory_lock</c> (<see cref="TryAcquireMigrationLockAsync"/>, every
-    /// <see cref="MigrationLockPollIntervalSeconds"/>), not by blocking in <c>pg_advisory_lock</c>. The blocking
-    /// form expires on time but surfaces as <c>NpgsqlException("Exception while reading from stream")</c>, which
-    /// the caller logs by <c>ex.Message</c> alone, the #2874 misdiagnosis shape. Polling also logs the wait as it happens.</para>
-    ///
-    /// <para><b>Floor:</b> the total the lock can legitimately be held. A rung is floor-setting when it touches
-    /// data an earlier rung created and is big enough to spend this budget (V22, V23, V39, V104, V281, V293,
-    /// V298, V348). V62 and V77 are costed at zero (a single-row table, a few state rows). The budget is the
-    /// larger of every floor-setting rung at the default bound plus one bound of margin, and the longest
-    /// <see cref="DeclaredRungCommandTimeoutSeconds"/> bound plus that margin. The sums are not added, because
-    /// V281 reads rows only on a store that had the text table (V74), while V22, V23 and V39 apply on every
-    /// such store. <c>MigrationDataMovingRungCensusPins</c> resolves each statement's TARGET (an index on a table
-    /// the same rung creates is free) and fails the build when the floor-setting set stops matching.</para>
-    ///
-    /// <para><b>No upper bound in code.</b> <c>MigrateAsync</c>'s one caller, <c>DarlingWorker.RunCollectionLoopAsync</c>,
-    /// passes the plain stopping token: no <c>CancelAfter</c>, no <c>HostOptions.StartupTimeout</c>, no health
-    /// check. Too short and the waiter throws into <c>DarlingWorker</c>'s <c>LogCritical</c>-and-return, which ends
-    /// that instance's collection loop until restart. #2936's retry does not rescue it, because
-    /// <c>StartupFailureTriage</c> retries the bare <see cref="TimeoutException"/> only within a 120 s wall-clock
-    /// budget, so one expiry is terminal by design. Too long only delays its own first cycle (MCP and web start
-    /// independently). So it errs long but stays FINITE, so a wedged holder gives a readable deadline (#2874).</para>
-    ///
-    /// <para><b>On expiry</b> <see cref="TryAcquireMigrationLockAsync"/> reads the stamp table once. The applier
-    /// commits each rung with its stamp, so a stamp of N proves rung N and below committed. A store already at
-    /// <see cref="StorageVersion.SchemaVersion"/> has nothing to apply: it returns 0 applied with a warning naming
-    /// the holder-hunting query. A store BELOW it throws a <see cref="TimeoutException"/> carrying both versions and
-    /// that query. It never proceeds without a positive version match. The split matters because a dead peer's
-    /// session advisory lock can outlive it, and a current store must not die at this budget.</para>
-    ///
-    /// <para><b>A rung that overruns</b> is cancelled by <see cref="MigrationCommandTimeoutSeconds"/> (#2894),
-    /// but a rung that keeps TALKING restarts the Npgsql read timeout on every backend message. A <c>RAISE</c>
-    /// inside a <c>LOOP</c> is never cancelled. <c>EXCEPTION WHEN query_canceled</c> is the silent one: the
-    /// applier sees SUCCESS and stamps the version although the rung's work never ran, breaking "a stamp of N
-    /// proves rung N committed". <c>MigrationDataMovingRungCensusPins</c> fails the build on that shape.</para>
-    ///
-    /// <para>Out-of-band watchdogs (<c>pg_cancel_backend</c> and <c>pg_terminate_backend</c> arrive through the
-    /// same <c>CHECK_FOR_INTERRUPTS</c>, and terminate's <c>57P01</c> is retryable in <c>StartupFailureTriage</c>)
-    /// and server-side timeouts (<c>statement_timeout</c> is per statement, <c>transaction_timeout</c> needs
-    /// PostgreSQL 17 and ends the session with FATAL) were considered for #2894 and not built.</para>
+    /// Wait (seconds) for <see cref="MigrationLockKey"/>, held across EVERY pending rung. Polled, not blocked, because
+    /// <c>pg_advisory_lock</c> expiry surfaces as a bare stream read error (#2874).
+    /// <para><b>Floor:</b> the larger of every floor-setting rung (a big one over data an earlier rung created) at the
+    /// default bound and the longest <see cref="DeclaredRungCommandTimeoutSeconds"/> entry, plus one bound of margin.
+    /// <c>MigrationDataMovingRungCensusPins</c> fails the build when the set drifts. Too short ends that instance's
+    /// collection loop until restart, so it errs long but finite.</para>
+    /// <para><b>On expiry</b> a store already at this build's version applies nothing (a dead peer's lock can outlive it),
+    /// and a store below it throws <see cref="TimeoutException"/>.</para>
+    /// <para><b>Overruns:</b> a rung that keeps emitting messages is never cancelled (#2894), and one that catches
+    /// <c>query_canceled</c> is stamped without its work. The pin test rejects that shape.</para>
     /// </summary>
     private const int MigrationLockWaitTimeoutSeconds = V281CommandTimeoutSeconds + (3 * MigrationCommandTimeoutSeconds);
 
-    /// <summary>
-    /// Gap (seconds) between <c>pg_try_advisory_lock</c> attempts while a sibling migrator holds the lock.
-    /// Short against the work waited for, since the ordinary contended case is over by the first retry. One
-    /// second keeps poll traffic negligible beside a hypertable rewrite, and the answer cannot change faster
-    /// than the holder commits a rung.
-    /// </summary>
+    /// <summary>Gap (seconds) between <c>pg_try_advisory_lock</c> attempts.</summary>
     private const int MigrationLockPollIntervalSeconds = 1;
 
-    /// <summary>
-    /// Elapsed wait between "still waiting" log lines, separate from <see cref="MigrationLockPollIntervalSeconds"/>:
-    /// how often to ASK is notice latency, how often to SAY is what a human can read. At 30 s a wait that runs the
-    /// full budget emits tens of lines, and ordinary contention stays silent.
-    /// </summary>
+    /// <summary>Seconds between "still waiting" log lines, so ordinary contention stays silent.</summary>
     private const int MigrationLockWaitLogIntervalSeconds = 30;
 
     /// <summary>
-    /// Applies every migration newer than the store's current version, each in its own transaction, stamping
-    /// darling_schema_version as it goes. Idempotent and safe under concurrent callers (advisory-locked).
-    /// The connection must be open.
-    ///
-    /// <para>Returns the number applied. A rung is NEVER applied without the lock, but 0 can also mean a sibling
-    /// held the lock for the whole <see cref="MigrationLockWaitTimeoutSeconds"/> while the store already carried
-    /// this build's version. A store below it throws <see cref="TimeoutException"/> instead.</para>
+    /// Applies every pending migration on an open connection, advisory-locked. Returns the number applied: 0 can also
+    /// mean a sibling held the lock the whole wait while the store already carried this version. A store below it throws
+    /// <see cref="TimeoutException"/>.
     /// </summary>
     public static Task<int> MigrateAsync(NpgsqlConnection connection, CancellationToken cancellationToken = default)
         => MigrateAsync(connection, logger: null, observer: null, cancellationToken);
@@ -212,16 +137,10 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
         => MigrateAsync(connection, logger, observer: null, cancellationToken);
 
     /// <summary>
-    /// The logger-aware overload. After applying migrations it best-effort sets the database-default
-    /// <c>search_path = collect, config, public</c> (V8) so every future connection resolves bare table names.
-    /// Best-effort because <c>ALTER DATABASE</c> needs the owner privilege a least-privilege BYO login may lack,
-    /// so a failure is warned via <paramref name="logger"/> and never fails the migration
-    /// (see <see cref="TrySetDatabaseSearchPathAsync"/>).
-    ///
-    /// <para>On every call it also drops <c>idx_query_stats_host_hourly_hash</c> if the store holds it again
-    /// (<see cref="HostHourlyHashIndexDrop.ReassertAsync"/>), because V322 runs once and the viewer reads the
-    /// index's absence as V322's mark, and the stamp tables' foreign keys V326 drops
-    /// (<see cref="PayloadDimensionSeenForeignKeyDrop.ReassertAsync"/>). Both are failure-isolated like the search path.</para>
+    /// The logger-aware overload. It also best-effort sets the database <c>search_path</c> (V8, needs owner privilege, a
+    /// failure is warned via <paramref name="logger"/>, see <see cref="TrySetDatabaseSearchPathAsync"/>).
+    /// <para>Each call re-drops an index V322 removed and the foreign keys V326 drops, since those rungs run once and the
+    /// viewer reads the index's absence as V322's mark.</para>
     /// </summary>
     public static async Task<int> MigrateAsync(
         NpgsqlConnection connection, ILogger? logger, IMigrationRungObserver? observer, CancellationToken cancellationToken = default)
@@ -277,12 +196,8 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     }
 
     /// <summary>
-    /// Takes <see cref="MigrationLockKey"/> by polling <c>pg_try_advisory_lock</c> for at most
-    /// <see cref="MigrationLockWaitTimeoutSeconds"/>, logging every <see cref="MigrationLockWaitLogIntervalSeconds"/>.
-    ///
-    /// <para>TRUE means the lock is held. FALSE means the budget expired AND the store already reports
-    /// <see cref="StorageVersion.SchemaVersion"/>, so the caller applies nothing. Expiry against a store BELOW
-    /// this build's version throws, because those rungs cannot be applied without the lock.</para>
+    /// Polls for <see cref="MigrationLockKey"/>. TRUE: the lock is held. FALSE: the budget expired and the store is
+    /// already at <see cref="StorageVersion.SchemaVersion"/>. Expiry below that version throws.
     /// </summary>
     private static async Task<bool> TryAcquireMigrationLockAsync(
         NpgsqlConnection connection, ILogger? logger, int waitBudgetSeconds, CancellationToken cancellationToken)
@@ -388,12 +303,8 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     internal static long MigrationLockKeyForTests => MigrationLockKey;
 
     /// <summary>
-    /// The rung ids the store has stamped, empty when the stamp table does not exist yet. Read on the
-    /// lock-wait expiry path only.
-    ///
-    /// <para>The <c>SET search_path</c> lets the bare name resolve either spelling, since the stamp table lives
-    /// in <c>public</c> before V8 and in <c>collect</c> after it. <c>to_regclass</c> answers NULL for a missing
-    /// table, so a fresh store whose holder has not committed V1 is an empty set, not a failed statement.</para>
+    /// The stamped rung ids, empty when the stamp table does not exist. The <c>search_path</c> covers both its schemas
+    /// (<c>public</c> before V8, <c>collect</c> after).
     /// </summary>
     private static async Task<HashSet<int>> ReadStampedVersionsAsync(
         NpgsqlConnection connection, CancellationToken cancellationToken)
@@ -423,12 +334,8 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     }
 
     /// <summary>
-    /// #12180: the highest rung id that keeps the dense, in-order rule. V1 to this id apply and are checked by
-    /// <c>MAX(version)</c>, because every store holding a higher id ran all of them first. A rung above it is a
-    /// unique id that can land in any order, so the applier, the newer-store and behind-build checks, the role
-    /// checks, the diagnostics bundle and the Viewer gate work from the SET of stamped ids. A check against a
-    /// fixed version at or below this id may keep <c>MAX(version) >= N</c>. A check above it must test that the
-    /// id is stamped.
+    /// #12180: the highest rung id under the dense, in-order rule, checkable by <c>MAX(version)</c>. A rung above it can
+    /// land in any order, so a check above it must test that the id is stamped.
     /// </summary>
     public const int DenseLadderTop = 375;
 
@@ -440,10 +347,8 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
         => version <= DenseLadderTop ? version > highestStamped : !stamped.Contains(version);
 
     /// <summary>
-    /// #12180: the highest version the store has reached with every rung below it applied, for checks against a
-    /// fixed version (the Viewer's connect gate and its <c>version &gt;= N</c> reads). With nothing pending it is
-    /// the highest stamped id. With a rung of this build's ladder missing it is the id just below the lowest
-    /// missing one, so a store behind this build never passes a gate that wants the build's top.
+    /// #12180: the highest version reached with every rung below it applied, for fixed-version gates. A missing rung
+    /// caps it just below that rung, so a store behind this build never passes a gate wanting the build's top.
     /// </summary>
     public static int EffectiveStoreVersion(IReadOnlyCollection<int> stamped) => EffectiveStoreVersion(Scripts, stamped);
 
@@ -484,11 +389,8 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     internal const string RollbackReadmeSection = "\"Rolling back to an older build\" in docs/darling/admin.md";
 
     /// <summary>
-    /// #5773, #12180: logs ONE warning when the store has stamped a rung id this build's ladder lacks, and returns
-    /// whether it did. A newer build migrated the store (the documented rollback restores install files, not the
-    /// store). Rungs are additive, so this build keeps starting, but an older build can read newer data
-    /// differently (the README section lists each case). The check is by id, not by maximum, because rungs land
-    /// in any order. Tests plant any pair of <paramref name="storeVersions"/> and <paramref name="buildLadder"/> without a store.
+    /// #5773, #12180: warns once when the store has a stamped rung this build lacks (a rollback) and returns whether it
+    /// did. Rungs are additive, so the build still starts. Checked by id, not maximum, as rungs land in any order.
     /// </summary>
     internal static bool WarnIfStoreNewerThanBuild(ILogger? logger, IReadOnlyCollection<int> storeVersions, IReadOnlyList<Migration> buildLadder)
     {
@@ -524,10 +426,8 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     }
 
     /// <summary>
-    /// Test seam: <see cref="MigrateLockedAsync"/> over a supplied ladder and default rung bound, so a test can
-    /// show in seconds what a rung's command timeout does. A rung's entry in
-    /// <see cref="DeclaredRungCommandTimeoutSeconds"/> is read as for the shipped ladder. The caller does not hold
-    /// the advisory lock, so use it only on a store no other migrator reaches. The observer hears each rung (#9415).
+    /// Test seam: <see cref="MigrateLockedAsync"/> over a supplied ladder and bound (#9415). It takes no advisory lock,
+    /// so use it only on a store no other migrator reaches.
     /// </summary>
     internal static Task<int> ApplyLadderForTestsAsync(
         NpgsqlConnection connection, ILogger? logger, IReadOnlyList<Migration> ladder, int defaultCommandTimeoutSeconds,
@@ -766,10 +666,8 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
         """;
 
     /// <summary>
-    /// #5582: after a rung hit <c>lock_timeout</c>, logs the sessions that hold a lock on a <c>collect</c> table.
-    /// At most once per <see cref="LockHolderLogInterval"/>, claimed only after the lookup worked, so a failed
-    /// lookup does not mute the next attempt. The lookup runs in its own transaction with server-side limits.
-    /// A fault in the diagnostic is swallowed, because the rung's own failure is what the caller reports. A cancel is not.
+    /// #5582: after a rung hit <c>lock_timeout</c>, logs who holds locks on <c>collect</c> tables, rate limited by
+    /// <see cref="LockHolderLogInterval"/> and claimed only after a lookup worked. A fault is swallowed, a cancel is not.
     /// </summary>
     internal static async Task LogLockHoldersAsync(
         NpgsqlConnection connection, ILogger? logger, int version, string name, string reason, CancellationToken cancellationToken, Func<DateTime>? utcNow = null)
@@ -831,15 +729,8 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     }
 
     /// <summary>
-    /// Best-effort: make <c>search_path = collect, config, public</c> the database default, so every future
-    /// connection (collector writes, MCP host, Viewer, <c>psql</c>/<c>pg_dump</c>, BYO) resolves bare table names
-    /// to the V8 schemas. Complements the session <c>SET</c> in <see cref="MigrateAsync"/> and the
-    /// <c>Search Path</c> keyword the managed connection strings carry.
-    ///
-    /// <para>Outside the V8 transaction and swallowing failure: <c>ALTER DATABASE</c> needs the owner
-    /// privilege a least-privilege BYO login may lack, and the moves already committed. A failure logs a warning
-    /// telling the operator to run the statement as owner. Idempotent. Targets the connection's live database
-    /// name, identifier-quoted.</para>
+    /// Best-effort database-default <c>search_path</c>, so every connection resolves bare table names to the V8 schemas.
+    /// Outside the V8 transaction, because <c>ALTER DATABASE</c> needs an owner privilege a BYO login may lack.
     /// </summary>
     public static async Task TrySetDatabaseSearchPathAsync(
         NpgsqlConnection connection, ILogger? logger = null, CancellationToken cancellationToken = default)

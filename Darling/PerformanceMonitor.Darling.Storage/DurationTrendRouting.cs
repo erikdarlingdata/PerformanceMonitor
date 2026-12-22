@@ -12,19 +12,9 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Where an unkeyed duration trend (query-stats, procedure-stats) reads from, and what it says about what it served: the tier
-/// decision, the hourly-tier SQL, the raw-tier SQL (<see cref="BuildBucketedRawTrendSql"/>, #3653 A11) and the coverage description.
-/// The MCP reader (<c>DarlingTrendReader</c>, #3590) and the desktop viewer's Performance Trends tab
-/// (<c>ViewerDataService.QueryTrends</c>, #3653) share it.
-///
-/// <para>It lives in Storage because the viewer does not reference the service assembly (#1661 / #2530), beside
-/// <see cref="QueryStoreTrendRouting"/>. The MCP reader keeps its own named constants for its tests and payload, and
-/// DarlingMcpTrendToolsTests pins them equal to what this file produces.</para>
-///
-/// <para>Not <see cref="RetentionTierRouter"/>: that is the built-in tabs' three-tier ladder with a one-day margin. This is
-/// get_query_trend's (#2353) two-tier ladder with a one-hour margin under raw. The widest accepted window (seven days) sits inside
-/// the hourly horizon so the daily tier is never reached, and a one-day raw margin would push every three-to-four-day window onto
-/// the hourly tier for nothing. Both ladders use the same <see cref="TierCoverage"/> primitives.</para>
+/// Source, SQL and coverage text for an unkeyed duration trend (query-stats, procedure-stats), shared by the MCP
+/// reader and the viewer. It is in Storage because the viewer does not reference the service assembly (#1661,
+/// #2530). Not <see cref="RetentionTierRouter"/>: this two-tier ladder has a one-hour margin under raw, not a day.
 /// </summary>
 public static class DurationTrendRouting
 {
@@ -63,39 +53,25 @@ public static class DurationTrendRouting
     public static readonly TimeSpan TruncationSlack = TimeSpan.FromMinutes(90);
 
     /// <summary>
-    /// Whether the raw per-collection table can serve a window, by the age of its oldest point measured from wall clock (#2353).
-    ///
-    /// <para>The second parameter is <c>now</c>, not the window's end. Retention drops chunks by elapsed time, so whether raw still
-    /// holds a row depends on how long ago it happened. Measuring against the end would call a two-hour window from ten days ago
-    /// "recent" and route it to a tier that dropped those rows. Width is not consulted.</para>
+    /// Whether raw can serve a window (#2353). The second parameter is <c>now</c>, not the window's end: retention
+    /// drops chunks by age, so an old narrow window is not in raw. Width is not consulted.
     /// </summary>
     public static bool ShouldUseRawTier(DateTime startUtc, DateTime nowUtc) =>
         startUtc >= nowUtc - TimescaleSupport.RawRetentionSpan + RawTierMargin;
 
     /// <summary>
-    /// The clock the tier decision (<see cref="ShouldUseRawTier"/>, <see cref="ResolveTier"/>) measures against, captured once where
-    /// a window is built (#5638, #5725). When the window's end is now (<paramref name="windowEndIsNow"/>: an MCP call with no
-    /// <c>as_of</c>, a sliding viewer range) that end is the clock. A second <c>DateTime.UtcNow</c> read a few milliseconds later
-    /// would push a start sitting on the raw boundary (<see cref="TimescaleSupport.RawRetentionSpan"/> less
-    /// <see cref="RawTierMargin"/>) past it and flip a raw read to hourly. When the end is an anchor in the past it is never the
-    /// clock: retention drops by age, so the clock is one <paramref name="wallClock"/> reading (the real clock unless a test passes
-    /// one). The MCP tools (<c>DarlingMcpTrendTools.TierClock</c>) and the viewer's Performance Trends load call this definition.
+    /// The clock the tier decision measures against, captured once (#5638, #5725). A window ending now uses its end,
+    /// since a second clock read can push a start on the raw boundary past it. A past anchor uses the real clock,
+    /// because retention drops by age.
     /// </summary>
     public static DateTime TierClock(bool windowEndIsNow, DateTime windowEndUtc, Func<DateTime>? wallClock = null) =>
         windowEndIsNow ? windowEndUtc : (wallClock?.Invoke() ?? DateTime.UtcNow);
 
     /// <summary>
-    /// The one tier decision every unkeyed duration trend makes (#3541 A2): get_query_trend's age rule
-    /// (<see cref="ShouldUseRawTier"/>), degraded to what the store has and has materialized, in that order.
-    ///
-    /// <para>Availability (#1664): a plain-PostgreSQL store has no continuous aggregates and a relation is resolved at parse time, so
-    /// an age-only rule sent a 168-hour window to a missing view (42P01). Raw is right there: nothing ever drops it.</para>
-    ///
-    /// <para>Coverage (#1759): a rollup created <c>WITH NO DATA</c> serves only what a refresh or backfill has materialized, so the
-    /// hourly tier can be shallower than raw, whose purge the arming gate holds paused. Raw wins only when measured to reach further
-    /// back than the rollup's floor (<see cref="TierCoverage.ReachesFurtherBack"/>). Null coverage is inert. Hourly is never
-    /// abandoned merely because the window starts below its floor: raw keeps four days against the rollup's ninety, so dropping to
-    /// raw would return less. The caller discloses the unreached part (<see cref="DescribeCoverage"/>).</para>
+    /// The one tier decision for unkeyed duration trends (#3541 A2): <see cref="ShouldUseRawTier"/>, degraded to what
+    /// the store has. A plain-PostgreSQL store has no continuous aggregates, so raw (#1664). Raw also wins when
+    /// measured to reach further back than the rollup's floor (#1759). Starting below that floor alone keeps hourly,
+    /// and the caller discloses the unreached part (<see cref="DescribeCoverage"/>).
     /// </summary>
     public static RetentionTier ResolveTier(DateTime startUtc, DateTime nowUtc, bool hourlyAvailable, TierCoverage coverage)
     {
@@ -164,21 +140,11 @@ public static class DurationTrendRouting
     public static string SourceWord(RetentionTier tier) => tier == RetentionTier.Raw ? "raw" : "hourly";
 
     /// <summary>
-    /// The hourly-tier duration trend over <paramref name="hourlyView"/> (#3541 A2): the same two per-second rates the raw reads
-    /// compute, from the continuous aggregate, for windows whose oldest point raw does not hold. Summing
-    /// <c>elapsed_time_sum</c> and <c>execution_count_sum</c> across the identity columns per bucket equals the raw read's
-    /// <c>GROUP BY collection_time</c> one grain finer. <c>bucket</c> is projected as <c>collection_time</c> to keep the point shape.
-    ///
-    /// <para>The denominator is the bucket width, not a LAG: an hour bucket's width is known (<see cref="HourlyBucketSecondsSql"/>),
-    /// so no bucket has the NULL interval of a LAG's first collection. An hour the collector covered only partly (a restart
-    /// mid-hour, a gap past the delta policy) reads low, never high.</para>
-    ///
-    /// <para>Materialized-only, like every rollup (#1759): the current hour is never materialized and an hour is added one to two
-    /// hours after it ends, so the series trails the clock by up to three hours.</para>
-    ///
-    /// <para>With <paramref name="withDatabaseFilter"/>, $4 is the viewer's guarded <c>text[]</c> database filter (#1319). Without
-    /// it the text is the MCP reader's constant byte for byte, which its pin asserts. $1 server_id, $2/$3 window (naive UTC, $3
-    /// exclusive: a bucket is stamped at its start, so the hour beginning at $3 is not read).</para>
+    /// The hourly-tier duration trend over <paramref name="hourlyView"/> (#3541 A2), with the raw read's two
+    /// per-second rates and <c>bucket</c> projected as <c>collection_time</c>. The denominator is the bucket width, so
+    /// a partly collected hour reads low. Materialized-only (#1759), so it trails the clock by up to three hours.
+    /// <para>Without <paramref name="withDatabaseFilter"/> the text is the MCP reader's constant byte for byte (pinned).
+    /// $1 server_id, $2/$3 window (naive UTC, $3 exclusive), $4 database filter.</para>
     /// </summary>
     public static string BuildHourlyTrendSql(string hourlyView, bool withDatabaseFilter, bool coverIdleHours = false, bool fromSummary = false)
     {
@@ -383,16 +349,10 @@ public static class DurationTrendRouting
     }
 
     /// <summary>
-    /// #5449: the CTEs (<c>run_hours</c> and <c>idle_hours</c>) that add the idle hours to the hourly read. An hour is in the series
-    /// when the rollup has a row, or a SUCCESS run of the collector falls in it and raw <c>procedure_stats</c> holds no row in that
-    /// hour: a collector that ran and stored nothing measured zero work. A run's point is the <c>collect.collection_log</c> time less
-    /// its <c>duration_ms</c>, the instant the raw tier plots an idle run at.
-    ///
-    /// <para>The raw-row test keeps the one or two trailing hours the aggregate has not materialized a gap on a busy server, not a
-    /// false 0. An outage hour (no rollup row, no run) stays a gap. Hours older than the log (60 days), or on a store that never
-    /// logged runs, read as the rollup alone. An old materialization hole past raw retention, with runs, reads 0. Uses the log's
-    /// watermark index. Only idle runs (<c>rows_collected = 0</c>) make an hour: a busy run starting at H:59:58 plots in the next
-    /// hour, and counting it would fill an outage hour with 0. $1 server_id, $2/$3 window (naive UTC, $3 exclusive).</para>
+    /// #5449: the CTEs that add idle hours to the hourly read: a SUCCESS run of the collector with no raw row in the
+    /// hour measured zero work. The raw-row test keeps unmaterialized trailing hours a gap, and an outage hour stays
+    /// a gap. Only idle runs (<c>rows_collected = 0</c>) count, since a busy run can plot in the next hour.
+    /// $1 server_id, $2/$3 window (naive UTC, $3 exclusive).
     /// </summary>
     private static string ProcedureIdleHoursSql()
         => $"""
@@ -430,28 +390,12 @@ public static class DurationTrendRouting
         => BuildHourlyTrendSql(TimescaleSupport.QueryStatsHourlyView, withDatabaseFilter);
 
     /// <summary>
-    /// The per-collection CTE both raw-tier bucketed statements read (<see cref="BuildBucketedRawTrendSql"/>; #3897, #4234): per
-    /// collection, the summed <c>delta_elapsed_time</c> (to ms) and <c>delta_execution_count</c> and the interval the store has
-    /// (#3653 A11), the gap-to-previous-collection LAG only where the store never recorded one.
-    ///
-    /// <para>The interval is read, not recomputed: <c>sample_interval_seconds</c> is stamped per row from the same two collection
-    /// instants a LAG would see. A restart zeroes the delta, and a LAG would divide that 0 by the real elapsed seconds into a
-    /// confident <c>0.00 ms/sec</c> when nothing was knowable.</para>
-    ///
-    /// <para>Three states per collection (#2234 / #3540): <c>MAX</c> over the collection's rows, because a plan first seen in a
-    /// steady pass (a TOP (150) readmission) stores 0 beside its siblings' real interval. MAX is 0 only when every row was
-    /// unknowable (a restart), and <c>NULLIF</c> turns that into NULL rates: an unrated collection, never <c>0.00</c>. A NULL MAX is
-    /// a pre-V128 collection, and only there does the LAG stand in. <c>COALESCE(NULLIF(sample_interval_seconds, 0), LAG)</c> would
-    /// be wrong: it falls back to a fabricated interval on the restart row. No <c>ELSE 0</c>: a collection with no rate keeps its row
-    /// with NULL rate columns (#3541 A12).</para>
-    ///
-    /// <para>With <paramref name="withDatabaseFilter"/>, $4 is the viewer's database clause, applied inside the aggregates (#5414
-    /// M1), not in the WHERE: the collection's interval is the collection's whichever databases were asked about. A collection where
-    /// the chosen database had no rows (query-stats keeps only plans that ran in the last ten minutes) stays in the bucket as zero
-    /// work over its real seconds instead of vanishing from the denominator and reading the rate high. <c>matched_rows</c> counts
-    /// the rows that passed the filter and decides only whether the chosen databases had any row in the whole window (the tool's
-    /// <c>empty</c>), never which buckets exist (#5414 round 2). Unfiltered, the text carries no FILTER and no <c>matched_rows</c>.
-    /// Reads the base table, since no text columns are projected. $1 server_id, $2/$3 window (naive UTC).</para>
+    /// The per-collection CTE of the raw-tier bucketed statements (#3897, #4234). The interval is the stored
+    /// <c>sample_interval_seconds</c>, since a restart's zeroed delta over a LAG reads as <c>0.00</c>. <c>MAX</c> over
+    /// the rows: 0 is a restart (unrated), NULL is pre-V128 and only then LAG stands in (#2234, #3540, #3541).
+    /// <para>The database filter sits inside the aggregates, not the WHERE, so a collection keeps its real seconds
+    /// (#5414). <c>matched_rows</c> only decides the tool's <c>empty</c>.
+    /// $1 server_id, $2/$3 window (naive UTC), $4 database filter.</para>
     /// </summary>
     private static string RawCollectionsCte(string rawTable, bool withDatabaseFilter, bool includeElapsed = true)
     {
@@ -558,40 +502,16 @@ public static class DurationTrendRouting
     public static string QueryExecutionCollectionsCte() => RawCollectionsCte("query_stats", withDatabaseFilter: true, includeElapsed: false);
 
     /// <summary>
-    /// #5449: the per-collection CTE the bucketed raw statement reads for <c>procedure_stats</c>, in place of
-    /// <see cref="RawCollectionsCte"/>. The collector stores no row for a procedure that did no work in a cycle, so a minute in which
-    /// nothing ran is a measured 0, not missing data, and the stored collections alone are not the time axis.
-    ///
-    /// <para>The axis is the collector's SUCCESS runs. A run that stored rows is a point at its stored <c>collection_time</c> (the
-    /// run's start). A run that stored none is an idle point with work 0 at the <c>collect.collection_log</c> time less its
-    /// <c>duration_ms</c>, because the log row is written after the run finishes and <c>duration_ms</c> never exceeds the wall clock.
-    /// A run owns the rows stamped after the previous SUCCESS run's log time up to its own, and is idle when it owns none. Stored
-    /// collections and runs are merged into one ordered list, so there is one sort and no probe per run. A failed run is no point:
-    /// the next point's gap covers it. Without a log the axis is the stored collections alone.</para>
-    ///
-    /// <para>Sums for a stored collection (#5638): the collector writes one row per (collection, database) to
-    /// <see cref="ProcedureStatsTotals"/> in the same transaction, so the sums come from a handful of totals rows instead of about a
-    /// thousand <c>procedure_stats</c> rows. The sources are stitched at the server's floor, <c>MIN(collection_time)</c> of the totals
-    /// table for <c>$1</c> (<c>totals_floor</c>, <c>infinity</c> when none): a collection at or after it reads the totals, an earlier
-    /// one (written before the upgrade, which backfills nothing) reads the rows, so none is read from both. Each measure is the same
-    /// aggregate of the same values, NULL where every value was NULL, so the three-state interval contract holds from either source.
-    /// The floor is its own scalar CTE so the rows arm carries <c>collection_time &lt; floor</c> as an index range and TimescaleDB
-    /// excludes later chunks. A store below the V176 rung has no table: the Viewer's connect gate blocks it and the service migrates
-    /// first.</para>
-    ///
-    /// <para>A point's seconds are the gap to the previous point, or NULL (unrated, counted by the bucket) when the gap passes
-    /// <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>, the collector's own limit. A shorter outage sits in the next
-    /// point's gap, whose deltas measured it. A stored collection whose rows all carry interval 0 is a restart (#3540) and stays
-    /// unrated. The first point uses the stored interval it carries (an idle one has none). A returning procedure's whole delta lands
-    /// in the run that stored it and divides by that run's gap, so the bucket's total work over its seconds is exact and that run's own
-    /// rate and peak read high.</para>
-    ///
-    /// <para>Both tables are read from <c>$2 - 1 hour</c> so the first point has its previous point, and points before <c>$2</c> are
-    /// dropped afterward. Runs are read to <c>$3 + 1 hour</c> because a run is logged after it finishes: an idle run that began inside
-    /// the window but was logged past <c>$3</c> still plots its 0. Stored rows and points stop at <c>$3</c>. With
-    /// <paramref name="withDatabaseFilter"/> the clause applies inside the sums as in <see cref="RawCollectionsCte"/> and an idle
-    /// point carries <c>matched_rows</c> 0. Ends in a CTE named <c>raw</c> with the query grain's columns. $1 server_id, $2/$3 window
-    /// (naive UTC).</para>
+    /// #5449: <see cref="RawCollectionsCte"/> for <c>procedure_stats</c>. No row is stored for an idle procedure, so
+    /// the axis is the collector's SUCCESS runs, and a run with no rows is a measured 0 at its log time less
+    /// <c>duration_ms</c>. A failed run is no point.
+    /// <para>Sums come from <see cref="ProcedureStatsTotals"/> (#5638) from the server's totals floor on, and from the
+    /// rows before it, since the upgrade backfills nothing. The floor is its own scalar CTE so TimescaleDB excludes
+    /// later chunks.</para>
+    /// <para>A point's seconds are the gap to the previous point, NULL beyond
+    /// <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> or for a restart (#3540). Reads reach an hour
+    /// before <c>$2</c>, and runs an hour past <c>$3</c>, since a run is logged after it finishes.
+    /// $1 server_id, $2/$3 window (naive UTC). Ends in a CTE named <c>raw</c>.</para>
     /// </summary>
     private static string ProcedureCollectionsCte(bool withDatabaseFilter, bool withProcedureFilter, bool procedureRowsByName)
     {
@@ -811,26 +731,11 @@ stored AS
     }
 
     /// <summary>
-    /// The raw-tier duration trend bucketed (#3897): the per-collection CTE (<c>RawCollectionsCte</c>, same three-state interval and
-    /// no-ELSE rate arms), with each collection counted in the bucket of <c>$4</c> minutes its collection time falls in.
-    ///
-    /// <para>A bucket's rate is its summed work over its summed seconds, time-weighted, never an average of per-collection rates,
-    /// which would weight a 30-second collection like a 300-second one. Only rated collections enter either sum: an unrated one
-    /// (a restart's stored 0, or a pre-V128 first collection with no LAG) carries fabricated zeros and would dilute the bucket toward
-    /// 0. A bucket with nothing rated has NULL rates (#3541 A12), and <c>unrated_collections</c> counts every collection left out.
-    /// The peak is the worst single collection's rate, so a one-minute regression survives an hour-wide bucket.</para>
-    ///
-    /// <para><c>first_collection_time</c> is the bucket's first collection, rated or not, and is what <c>effective_start</c>
-    /// reports: a bucket start is not a collection the store held. With <paramref name="withDatabaseFilter"/>, $4 is the viewer's
-    /// guarded <c>text[]</c> database filter (#1319) and the bucket width moves to $5. Every MCP caller passes <c>false</c>, so the
-    /// text and its $4 width are what #3897 ran. <c>collection_count</c> (#4234) is <c>COUNT(*)</c> over the same population as
-    /// <c>first_collection_time</c>, trailing so the MCP tools, which read positionally and stop at <c>unrated_collections</c>, are
-    /// unaffected. The viewer's chart uses it to tell a singleton bucket from a merged one. $1 server_id, $2/$3 window (naive UTC),
-    /// [$4 database filter], the last $ the bucket width in minutes.</para>
-    ///
-    /// <para><paramref name="procedureRowsByName"/> (#8570) is the one-procedure read for a store that has
-    /// <see cref="ProcedureStatsNameIndex"/>: the same rows out, with the procedure's rows read by name and the collections taken
-    /// from the per-collection totals. Off, the filter sits inside the sums.</para>
+    /// The raw-tier duration trend bucketed (#3897). A bucket's rate is summed work over summed seconds of rated
+    /// collections only, so unrated ones do not dilute it, and the peak is the worst single collection.
+    /// <c>first_collection_time</c> feeds <c>effective_start</c>. <c>collection_count</c> (#4234) is trailing because
+    /// the MCP tools read by position. $1 server_id, $2/$3 window (naive UTC), [$4 database filter], then the bucket
+    /// width in minutes. <paramref name="procedureRowsByName"/> (#8570) needs <see cref="ProcedureStatsNameIndex"/>.
     /// </summary>
     public static string BuildBucketedRawTrendSql(string rawTable, bool withDatabaseFilter, bool withProcedureFilter = false, bool procedureRowsByName = false)
     {
@@ -889,15 +794,10 @@ stored AS
     }
 
     /// <summary>
-    /// The hourly-tier duration trend bucketed (#3897): <see cref="BuildHourlyTrendSql"/>'s rollup read with the hours gathered into
-    /// buckets of <c>$4</c> minutes (a whole number of hours, other widths are refused). A bucket's rate is its hours' summed work over
-    /// <see cref="HourlyBucketSecondsSql"/> per hour the rollup holds in it, so a bucket cut short by the window or with an
-    /// unmaterialized newest hour is not read low. The rollup keeps hourly sums, so the peak is the busiest hour, and no hour is
-    /// unrated because its denominator is known. $1 server_id, $2/$3 window (naive UTC, $3 exclusive: a bucket is stamped at its
-    /// start), $4 the bucket width in minutes. With <paramref name="withDatabaseFilter"/> (#5244: every hourly rollup groups by
-    /// <c>database_name</c>), $4 is the guarded <c>text[]</c> filter (<see cref="DatabaseFilter.Clause"/>) and the width moves to $5,
-    /// as in <see cref="BuildBucketedRawTrendSql"/>. With <paramref name="coverIdleHours"/> (#5449, procedure rollups only) the hours
-    /// <see cref="ProcedureIdleHoursSql"/> finds count as zero work, so a quiet hour is in the bucket's seconds.
+    /// The hourly-tier trend bucketed (#3897): whole hours only. Each hour the rollup holds counts
+    /// <see cref="HourlyBucketSecondsSql"/>, so a cut bucket is not read low. The peak is the busiest hour.
+    /// <paramref name="coverIdleHours"/> (#5449, procedure rollups only) counts idle hours as zero work.
+    /// $1 server_id, $2/$3 window (naive UTC, $3 exclusive), [$4 database filter], then the bucket width in minutes.
     /// </summary>
     public static string BuildBucketedHourlyTrendSql(string hourlyView, bool withDatabaseFilter = false, bool coverIdleHours = false, bool withProcedureFilter = false, bool fromSummary = false)
     {
@@ -1009,11 +909,9 @@ stored AS
     }
 
     /// <summary>
-    /// #6303: the average CPU per execution of one procedure, in the buckets of <see cref="BuildBucketedRawTrendSql"/> (raw) or
-    /// <see cref="BuildBucketedHourlyTrendSql"/> (hourly: <paramref name="hourlyFromClause"/> is the route's relation). A bucket's
-    /// figure is summed worker time over summed executions, NULL when nothing executed. The hourly rollup has no spills or reads
-    /// columns, so this is the only extra series. Rows with stored interval 0 (restart) are left out on both tiers.
-    /// $1 server_id, $2/$3 window (naive UTC), $4 database filter, $5 the procedure's name, $6 the bucket width in minutes.
+    /// #6303: average CPU per execution of one procedure, in the raw or hourly trend's buckets, NULL when nothing
+    /// executed. Rows with stored interval 0 (restart) are left out.
+    /// $1 server_id, $2/$3 window (naive UTC), $4 database filter, $5 the procedure's name, $6 bucket minutes.
     /// </summary>
     public static string BuildProcedureAvgCpuSql(bool hourly, string hourlyFromClause)
     {
@@ -1055,12 +953,9 @@ stored AS
         => BuildHourlyTrendSql(TimescaleSupport.ProcedureStatsHourlyView, withDatabaseFilter, coverIdleHours: true);
 
     /// <summary>
-    /// #7608: the query-history trend over an hourly rollup relation (<paramref name="hourlyRelation"/>: <c>query_stats_hourly</c>,
-    /// its interval-honest successor, or a stitched relation). The rollup keeps one row per <c>sql_handle</c> per hour, so the three
-    /// measures are summed per bucket. #8063: hours are gathered into buckets of <c>$6</c> minutes (a whole number of hours) from the
-    /// shared origin, the first clamped to the window's start. Columns the rollup lacks are typed NULLs in the raw query's ordinals,
-    /// and <c>collection_count</c> is NULL because the rollup does not count collections.
-    /// $1 server_id, $2 database_name, $3 query_hash, $4/$5 window (naive UTC, end exclusive), $6 the bucket width in minutes.
+    /// #7608: the query-history trend over an hourly rollup relation, in whole-hour buckets (#8063). Columns the rollup
+    /// lacks are typed NULLs in the raw query's ordinals.
+    /// $1 server_id, $2 database_name, $3 query_hash, $4/$5 window (naive UTC, end exclusive), $6 bucket minutes.
     /// </summary>
     public static string BuildQueryHistoryHourlySql(string hourlyRelation)
     {
@@ -1104,11 +999,9 @@ stored AS
     }
 
     /// <summary>
-    /// #8801: <see cref="BuildQueryHistoryHourlySql"/> with the hours the rollup has not built read from the raw rows. The rollup side
-    /// stops below <c>$7</c>, the rollup's measured end (<see cref="RollupCoverage.HourlyEndCeiling"/>), and the raw side sums
-    /// <c>query_stats</c> from <c>$7</c> to the window's end into the same buckets, so each hour comes from one side. A raw row's
-    /// first collection is its hour's start, as the rollup stamps it. $1 to $6 as <see cref="BuildQueryHistoryHourlySql"/> (the end
-    /// is inclusive on the raw side), $7 the rollup's end (naive UTC).
+    /// #8801: <see cref="BuildQueryHistoryHourlySql"/> with unbuilt hours read from raw. <c>$7</c>, the rollup's
+    /// measured end (<see cref="RollupCoverage.HourlyEndCeiling"/>), splits the two, so each hour comes from one side.
+    /// $5 is inclusive on the raw side.
     /// </summary>
     public static string BuildQueryHistoryHourlyWithRawTailSql(string hourlyRelation)
     {
