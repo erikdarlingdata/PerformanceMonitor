@@ -39,7 +39,7 @@ public sealed class DailySummaryStitchedRangeTests
 
         var windowStart = DaysAgo(10);
         var stitched = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage, windowStart);
-        var single = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage.HourlyRelationFor(Legacy, windowStart));
+        var single = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage.HourlyRelationNameFor(Legacy, windowStart));
 
         Assert.Equal(single, stitched);
 
@@ -67,7 +67,7 @@ public sealed class DailySummaryStitchedRangeTests
 
         var windowStart = DaysAgo(10);
         var stitched = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage, windowStart);
-        var single = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage.HourlyRelationFor(Legacy, windowStart));
+        var single = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage.HourlyRelationNameFor(Legacy, windowStart));
 
         Assert.Equal(single, stitched);
         Assert.Contains($"FROM collect.{Successor}", stitched, StringComparison.Ordinal);
