@@ -19,22 +19,17 @@ using PerformanceMonitor.Darling.Service.Mcp;
 namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
-/// The words that differ between the two network listeners' TLS log lines (#5288). Every other word of every text
-/// <see cref="DarlingListenerTls.Resolve"/> logs is shared, so a line is not edited in two hosts.
+/// The words that differ between the two network listeners' TLS log lines (#5288).
 /// </summary>
-/// <param name="Section">The <c>darling.json</c> section that owns the listener, <c>"web"</c> or <c>"mcp"</c>. It is also
-/// handed to <see cref="DarlingWebTls.Describe"/> and <see cref="DarlingWebTls.Load"/>, so every message names the
-/// <c>{Section}.network.tls</c> block to edit.</param>
-/// <param name="Surface">The listener's name at the head of a sentence ("{Surface} TLS is misconfigured").</param>
+/// <param name="Section">The <c>darling.json</c> section owning the listener, <c>"web"</c> or <c>"mcp"</c>.</param>
+/// <param name="Surface">The listener's name at the head of a sentence.</param>
 /// <param name="Endpoint">The listener's name in the middle of a sentence.</param>
-/// <param name="Client">What connects to the listener, for "every browser will report a name mismatch".</param>
-/// <param name="Reach">The verb for how a client gets to the listener ("browse to it by IP").</param>
-/// <param name="RefusalTail">How a refusal ends: the web and MCP listeners bind loopback-only, the metrics port binds nothing.</param>
-/// <param name="CleartextLead">The opening clause of the cleartext warning, up to and including "in the clear". It names what
-/// crosses the segment: the dashboard's token and session cookie, or the MCP endpoint's token and every tool result.</param>
-/// <param name="HasHostGuard">True when the listener checks the Host header against an allowlist, so a certificate without an IP
-/// SAN can never match. False for the metrics port, which a scraper reaches by whatever name its target holds, so a DNS-name-only
-/// certificate gets no SAN warning.</param>
+/// <param name="Client">What connects to the listener.</param>
+/// <param name="Reach">The verb for how a client gets to it.</param>
+/// <param name="RefusalTail">How a refusal ends: web and MCP bind loopback-only, the metrics port binds nothing.</param>
+/// <param name="CleartextLead">The cleartext warning's opening clause, naming what crosses the segment.</param>
+/// <param name="HasHostGuard">True when the Host header is checked against an allowlist, so a certificate with no IP SAN
+/// never matches. False for the metrics port, which a scraper reaches by any name.</param>
 internal sealed record ListenerTlsLabels(
     string Section,
     string Surface,
@@ -83,77 +78,44 @@ internal sealed record ListenerTlsLabels(
 }
 
 /// <summary>
-/// What <see cref="DarlingListenerTls.Resolve"/> decided for one listener's TLS block.
-///
-/// <para>Kestrel decides HTTPS from "the listener was handed a certificate", not from "TLS was configured" (#5288), so "TLS
-/// configured, network mode on, no certificate" must be impossible or the host binds the LAN in plain HTTP after TLS was asked
-/// for. <see cref="DarlingListenerTls.Resolve"/> therefore returns one of three shapes:</para>
-/// <list type="bullet">
-/// <item><description><c>Expose = true</c>, no certificate: only for <see cref="DarlingWebTls.TlsShape.NotConfigured"/> (plain
-/// HTTP, after a cleartext warning).</description></item>
-/// <item><description><c>Expose = true</c>, a certificate: a usable PKCS#12 bundle or PEM pair.</description></item>
-/// <item><description><c>Expose = false</c>, no certificate: every other outcome, with a Critical line.</description></item>
-/// </list>
-///
-/// <para>A returned certificate belongs to the caller, which adopts it into its field before anything else can fail.
-/// <see cref="DarlingListenerTls.Resolve"/> disposes the one it loaded on every path that does not hand it back.</para>
+/// What <see cref="DarlingListenerTls.Resolve"/> decided. Kestrel serves HTTPS only when handed a certificate (#5288), so
+/// configured TLS with no certificate must never expose. It exposes without one only for
+/// <see cref="DarlingWebTls.TlsShape.NotConfigured"/>. The caller owns a returned certificate.
 /// </summary>
-/// <param name="Expose">Whether the listener may bind its LAN address at all. False means bind loopback-only.</param>
-/// <param name="Certificate">The certificate the network listener must present, or null when it has none.</param>
-/// <param name="Shape">What the block asked for, so a host can tell "no certificate because none was asked for"
-/// from "no certificate although one was asked for".</param>
+/// <param name="Expose">Whether the listener may bind its LAN address. False means loopback-only.</param>
+/// <param name="Certificate">The certificate the network listener presents, or null.</param>
+/// <param name="Shape">What the block asked for.</param>
 internal readonly record struct ListenerTlsOutcome(
     bool Expose,
     DarlingWebTls.LoadedCertificate? Certificate,
     DarlingWebTls.TlsShape Shape)
 {
     /// <summary>
-    /// True when the outcome breaks the fail-closed invariant: the listener may expose itself, a <c>tls</c> block was written, and
-    /// no certificate came back. <see cref="DarlingListenerTls.Resolve"/> never produces it. A host checks anyway and refuses with
-    /// its own Critical line, because being wrong means plain HTTP on the LAN.
+    /// True when the outcome would expose a configured TLS block with no certificate. <see cref="DarlingListenerTls.Resolve"/>
+    /// never produces it, but hosts check anyway because being wrong means plain HTTP on the LAN.
     /// </summary>
     internal bool ExposesWithoutItsCertificate
         => Expose && Certificate is null && Shape != DarlingWebTls.TlsShape.NotConfigured;
 }
 
 /// <summary>
-/// The TLS start path both network listeners share: the web dashboard (<c>web.network.tls</c>) and the MCP endpoint
-/// (<c>mcp.network.tls</c>) (#2562, #3514, #3517, #5288). It is one copy because a second copy of this fail-closed logic is where
-/// one of the two would stop failing closed.
-///
-/// <para>TLS stays out of the pure bind ladder (<see cref="DarlingHostBinding.ResolveBind"/>) because loading a certificate reads
-/// files and a clock. A certificate failure degrades like a token failure, Critical and then loopback-only. This class only
-/// decides whether a listener may expose itself, and with what certificate.</para>
+/// The TLS start path both listeners share (#2562, #3514, #3517, #5288), one copy so neither stops failing closed. It is
+/// outside <see cref="DarlingHostBinding.ResolveBind"/> because loading a certificate reads files and a clock.
 /// </summary>
 internal static class DarlingListenerTls
 {
     /// <summary>
-    /// Reads one listener's <c>tls</c> block and decides whether, and with what certificate, the listener may expose itself.
-    /// Effectful (files, a clock, the logger, the published state), so it is not part of the pure bind ladder.
-    ///
-    /// <para>The result is one of the three shapes of <see cref="ListenerTlsOutcome"/>: expose with no certificate only for an
-    /// unconfigured block, expose with a certificate for a usable one, and refuse (loopback-only) for everything else: an ambiguous
-    /// or incomplete block, a file that cannot be loaded, an expired or not-yet-valid certificate, and any throw after the load. A
-    /// configured block never resolves to "carry on without it".</para>
-    ///
-    /// <para>The certificate's facts reach the worker's alert sweep before the lifetime verdict is acted on, so a refused certificate
-    /// still raises a Critical self-alert (#3514). A not-yet-valid refusal also publishes the verdict (#3517). A load failure, or a
-    /// throw after the load, clears the state, because the listener will serve loopback-only.</para>
-    ///
-    /// <para>The loaded certificate is a local here, disposed on the lifetime refusal and in the catch, because a static helper
-    /// cannot reach a host's field. The certificate that is returned is the caller's.</para>
+    /// Decides whether, and with what certificate, the listener may expose itself. A configured block that fails refuses
+    /// (loopback-only). The certificate's facts reach the alert sweep before the lifetime verdict, so a refused one still
+    /// raises a Critical self-alert (#3514, #3517).
     /// </summary>
-    /// <param name="logger">Where the Warning, Critical and Information lines go.</param>
-    /// <param name="certState">This listener's own singleton, never the other listener's, so a web restart can
-    /// never clear or resolve an MCP alert.</param>
-    /// <param name="labels">The words that differ per listener; see <see cref="ListenerTlsLabels"/>.</param>
-    /// <param name="tls">The listener's <c>tls</c> block, or null when it has none.</param>
-    /// <param name="listenIp">The LAN address the listener will bind. A wildcard (<c>0.0.0.0</c> or <c>::</c>) skips
-    /// the iPAddress SAN check, because there is no single address to compare.</param>
+    /// <param name="logger">Where the log lines go.</param>
+    /// <param name="certState">This listener's own singleton, so a web restart can never resolve an MCP alert.</param>
+    /// <param name="labels">The words that differ per listener.</param>
+    /// <param name="tls">The listener's <c>tls</c> block, or null.</param>
+    /// <param name="listenIp">The LAN address to bind. A wildcard skips the iPAddress SAN check.</param>
     /// <param name="port">The listener's port, for the name-mismatch text.</param>
-    /// <param name="hostName">The DNS name the listener's Host guard admits besides its IP: the web's
-    /// <c>publicBaseUrl</c> host, the MCP host name, or null when there is none. A certificate that names it
-    /// satisfies the name check even with no iPAddress SAN.</param>
+    /// <param name="hostName">The DNS name the Host guard admits, or null. A certificate naming it passes without an IP SAN.</param>
     internal static ListenerTlsOutcome Resolve(
         ILogger logger,
         ListenerTlsCertificateState certState,
@@ -336,9 +298,8 @@ internal static class DarlingListenerTls
     }
 
     /// <summary>
-    /// Logs a Warning when ordinary users (<c>Users</c>, <c>Authenticated Users</c>, <c>Everyone</c>) can read the file that holds
-    /// the private key: the PEM key, or the whole PKCS#12 bundle. Called before the load so a key that fails to load is still named.
-    /// A path that is empty, absent or unreadable is skipped and the load reports it.
+    /// Warns when ordinary users can read the private-key file. Called before the load so a key that fails to load is still
+    /// named.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private static void WarnWhenKeyFileIsReadableByUsers(
@@ -366,15 +327,12 @@ internal static class DarlingListenerTls
     }
 
     /// <summary>
-    /// The warning for a key file that ordinary users can read: it names the file and gives the <c>icacls</c> line that leaves it
-    /// to SYSTEM, Administrators and the service account. Pure.
+    /// The warning for a key file ordinary users can read, with the <c>icacls</c> line that restricts it. Pure.
     /// </summary>
-    /// <param name="shape">Which file it is: the PKCS#12 bundle for <see cref="DarlingWebTls.TlsShape.Pfx"/>,
-    /// otherwise the PEM private key.</param>
+    /// <param name="shape">The PKCS#12 bundle for <see cref="DarlingWebTls.TlsShape.Pfx"/>, else the PEM key.</param>
     /// <param name="path">The file, as the loader read it.</param>
-    /// <param name="detail">The owner-and-exposure parenthetical (<c>DarlingFileSecurity.DescribeOwnerAndExposure</c>),
-    /// or an empty string.</param>
-    /// <param name="account">The account the service runs as, which the <c>icacls</c> line grants read.</param>
+    /// <param name="detail">The owner-and-exposure parenthetical (<c>DarlingFileSecurity.DescribeOwnerAndExposure</c>), or empty.</param>
+    /// <param name="account">The service account, which the <c>icacls</c> line grants read.</param>
     [SupportedOSPlatform("windows")]
     internal static string KeyFileReadableWarning(DarlingWebTls.TlsShape shape, string path, string detail, string account)
     {
@@ -387,9 +345,8 @@ internal static class DarlingListenerTls
     }
 
     /// <summary>
-    /// True when the PKCS#12 password the loader will read is a literal in the config file: <c>pfxPassword</c> is set, is not an
-    /// <c>env:</c>/<c>file:</c> reference, and the DPAPI slot (<c>encryptedPfxPassword</c>), which
-    /// <see cref="WebTlsConfig.ResolvePfxPassword"/> prefers, is blank. Reads no secret, so it cannot throw.
+    /// True when the PKCS#12 password is a literal in the config (not <c>env:</c>/<c>file:</c>, and no DPAPI
+    /// <c>encryptedPfxPassword</c>, which <see cref="WebTlsConfig.ResolvePfxPassword"/> prefers). Reads no secret.
     /// </summary>
     private static bool UsesPlaintextPfxPassword(WebTlsConfig tls)
         => !string.IsNullOrWhiteSpace(tls.PfxPassword)
@@ -422,13 +379,8 @@ internal static class DarlingListenerTls
     }
 
     /// <summary>
-    /// The shared body of the one <c>UseHttps</c> call each host keeps: the leaf, the intermediates that must travel with it, and
-    /// the protocol floor (TLS 1.2 or 1.3). Kestrel presents only what it is handed, so a missing intermediate is an incomplete
-    /// chain and a failed handshake on clients that have not cached it, and MCP clients (mostly Node and Python SDKs) never fetch
-    /// one (#2562, #5288).
-    ///
-    /// <para>A host makes exactly one <c>UseHttps</c> call, on its network listener, and the loopback listeners stay plain HTTP.
-    /// The call is not shared because a second one is how a loopback listener would acquire a certificate.</para>
+    /// The leaf, its intermediates and a TLS 1.2 floor. Kestrel presents only what it is handed, and MCP clients never fetch a
+    /// missing intermediate (#2562, #5288). The <c>UseHttps</c> call is not shared, so a loopback listener gets no certificate.
     /// </summary>
     /// <param name="https">The options Kestrel hands the <c>UseHttps</c> callback.</param>
     /// <param name="certificate">What <see cref="Resolve"/> returned.</param>
@@ -453,12 +405,10 @@ internal static class DarlingListenerTls
     internal const string LoopbackOverHttpsPhrase = "the one listener serves HTTPS to loopback too";
 
     /// <summary>
-    /// The start line's sentence about loopback. With TLS on and a specific listen IP the loopback listeners stay plain HTTP, so
-    /// <paramref name="plainHttpPhrase"/> is accurate. With TLS on and a listen that <see cref="DarlingHostBinding.ShouldAddLoopbackListeners"/>
-    /// declines there is one HTTPS listener for everyone, and "plain HTTP" would send a local client to the wrong scheme. With no
-    /// TLS the line is unchanged. Pure, text only.
+    /// The start line's loopback sentence. With TLS and a listen <see cref="DarlingHostBinding.ShouldAddLoopbackListeners"/>
+    /// declines, one HTTPS listener serves everyone, so "plain HTTP" would be wrong.
     /// </summary>
-    /// <param name="plainHttpPhrase">The host's own words for "loopback is also bound, plain HTTP".</param>
+    /// <param name="plainHttpPhrase">The host's words for "loopback is also bound, plain HTTP".</param>
     /// <param name="tlsServed">Whether the network listener was handed a certificate.</param>
     /// <param name="primaryBind">The address the network listener binds.</param>
     internal static string DescribeLoopbackListener(string plainHttpPhrase, bool tlsServed, IPAddress primaryBind)
@@ -472,20 +422,9 @@ internal static class DarlingListenerTls
     }
 
     /// <summary>
-    /// The name-mismatch warning, or null when there is nothing to say. Warns when the certificate names neither the listen IP (an
-    /// iPAddress SAN, skipped for a wildcard listen) nor the host name the Host guard admits (a dNSName SAN, exact or a one-label
-    /// wildcard). It never refuses: the listener works after a click-through. Uses the store's own iPAddress SAN reader.
-    ///
-    /// <para>The anti-DNS-rebind Host allowlist accepts only <c>localhost</c>, a loopback literal, the listen IP and, since #4220,
-    /// the one host name the operator wrote. A LAN client therefore reaches the listener by IP or that name, so a DNS-name-only
-    /// certificate is unusable unless it carries that name (#5288).</para>
-    ///
-    /// <para>An IP literal as the host name (a <c>publicBaseUrl</c> of <c>http://10.0.0.5:5153</c>) is ignored here, because a
-    /// dNSName SAN cannot carry it.</para>
-    ///
-    /// <para>A certificate carries dNSName SANs in ASCII (punycode, <c>xn--bcher-kva.example</c>) and a <c>publicBaseUrl</c> host can
-    /// be Unicode (<c>b&#252;cher.example</c>), so the name is mapped with <c>IdnMapping.GetAscii</c> for the match only (#5288).
-    /// Warning texts name the host as given.</para>
+    /// The name-mismatch warning, or null. Warns when the certificate names neither the listen IP (skipped for a wildcard)
+    /// nor the Host guard's admitted name (#4220, #5288). Never refuses. An IP literal host name is ignored, since a dNSName
+    /// SAN cannot carry it, and a Unicode name is matched as punycode.
     /// </summary>
     /// <param name="labels">The listener's words.</param>
     /// <param name="certificate">The loaded leaf.</param>
@@ -543,9 +482,8 @@ internal static class DarlingListenerTls
     }
 
     /// <summary>
-    /// Whether the certificate carries a dNSName SAN that names <paramref name="hostName"/>, exactly or through a one-label
-    /// wildcard (<see cref="DnsNameMatchesSan"/>). Reads only the SAN extension (OID 2.5.29.17), so a subject common name never
-    /// counts, as in every modern client.
+    /// Whether a dNSName SAN names <paramref name="hostName"/> (<see cref="DnsNameMatchesSan"/>). Reads only the SAN
+    /// extension, so a subject common name never counts, as in modern clients.
     /// </summary>
     internal static bool SanCoversDnsName(X509Certificate2 certificate, string hostName)
     {
@@ -584,11 +522,8 @@ internal static class DarlingListenerTls
     }
 
     /// <summary>
-    /// Pure: does a dNSName SAN value name <paramref name="hostName"/>? Case-insensitive, ignoring one trailing dot on either side.
-    /// A wildcard counts only as the whole left-most label (<c>*.corp.local</c>) and stands for exactly one label: it names
-    /// <c>darling.corp.local</c> but not <c>corp.local</c> or <c>a.darling.corp.local</c>. A partial or misplaced wildcard
-    /// (<c>d*.corp.local</c>, <c>darling.*.local</c>, <c>*</c>) names nothing (RFC 6125), so a pattern no client accepts never
-    /// silences the warning.
+    /// Whether a dNSName SAN names <paramref name="hostName"/>, ignoring case and one trailing dot. A wildcard counts only as
+    /// the whole left-most label and stands for exactly one label (RFC 6125).
     /// </summary>
     internal static bool DnsNameMatchesSan(string sanName, string hostName)
     {
@@ -639,10 +574,8 @@ internal static class DarlingListenerTls
     }
 
     /// <summary>
-    /// The ASCII (punycode) form of <paramref name="dnsName"/>, which is what a certificate's dNSName SAN carries (#5288):
-    /// <c>b&#252;cher.example</c> becomes <c>xn--bcher-kva.example</c>. An ASCII name is returned untouched, case included. A name
-    /// the mapping refuses (an empty label, a label over 63 characters encoded, a lone surrogate) is returned as given and can
-    /// only fail to match, so the mapping's exception never reaches start-up.
+    /// The punycode form of <paramref name="dnsName"/>, as SANs carry it (#5288). A name the mapping refuses is returned as
+    /// given so the exception never reaches start-up.
     /// </summary>
     private static string ToAsciiForSanMatch(string dnsName)
     {
