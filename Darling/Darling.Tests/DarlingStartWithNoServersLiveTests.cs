@@ -157,7 +157,7 @@ public sealed class DarlingStartWithNoServersLiveTests
         {
             await using var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
-            await using (var block = new NpgsqlCommand("CREATE SCHEMA _timescaledb_catalog", connection))
+            await using (var block = new NpgsqlCommand("DROP EXTENSION IF EXISTS timescaledb CASCADE; CREATE SCHEMA _timescaledb_catalog", connection))
             {
                 await block.ExecuteNonQueryAsync(ct);
             }
