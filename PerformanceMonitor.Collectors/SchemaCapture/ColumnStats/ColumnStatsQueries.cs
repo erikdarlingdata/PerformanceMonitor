@@ -32,14 +32,13 @@ public static class ColumnStatsQueries
     public const string HasSelectSql = "SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'SELECT')";
 
     /// <summary>
-    /// Result set 1: one row per candidate statistic, largest tables first, capped at <see cref="ColumnStatsModel.MaxStatisticsPerDatabase"/>.
-    /// stats_date is <c>STATS_DATE</c> in server local time, for the change check. stats_date_utc is the same instant in UTC,
-    /// converted with <c>AT TIME ZONE</c> where SQL Server reports its zone (<c>CURRENT_TIMEZONE_ID()</c>: 2022 and later, Azure),
-    /// else shifted by the current offset, which is an hour off across a daylight saving change. Lists are comma-joined with a
-    /// backslash escaping <c>\</c> and <c>,</c> inside a name, as SchemaCatalogQueries writes them. The cap applies to ids before
-    /// names are resolved.
-    /// Result set 2: counts of statistics left out, each in one bucket, first match winning: memory_optimized,
-    /// xml_spatial_columnstore, filtered, never_updated, over_cap.
+    /// Result set 1: one row per candidate statistic, largest tables first, capped at
+    /// <see cref="ColumnStatsModel.MaxStatisticsPerDatabase"/> (on ids, before names resolve). stats_date is <c>STATS_DATE</c> in
+    /// server local time, for the change check. stats_date_utc is that instant in UTC: by <c>AT TIME ZONE</c> where SQL Server
+    /// reports its zone (<c>CURRENT_TIMEZONE_ID()</c>: 2022 and later, Azure), else by the current offset (an hour off across a
+    /// daylight saving change). Lists are comma-joined, a backslash escaping <c>\</c> and <c>,</c>, as SchemaCatalogQueries writes them.
+    /// Result set 2: counts of statistics left out, one bucket each, first match wins: memory_optimized, xml_spatial_columnstore,
+    /// filtered, never_updated, over_cap.
     /// Result set 3: object_id, stats_id of EVERY candidate, only when over the cap, so the caller can tell a dropped statistic
     /// from one beyond the cap.
     /// </summary>
@@ -190,12 +189,12 @@ DROP TABLE #pm_cs_base;
     /// <summary>
     /// Reads each statistic's header and density vector with DBCC SHOW_STATISTICS (never the histogram), each in its own TRY/CATCH.
     /// Result sets: (1) headers keyed by object_id, stats_id, with Persisted Sample Percent when
-    /// <paramref name="headerHasPersistedSamplePercent"/> (Updated is login-language text, so it is never converted);
-    /// (2) density rows with ord (1-based), all_density and average_length (DBCC's Columns text is discarded, names come from
-    /// the catalog); (3) errors: object_id, stats_id, error_number, error_message.
+    /// <paramref name="headerHasPersistedSamplePercent"/> (Updated is login-language text, never converted);
+    /// (2) density rows with ord (1-based), all_density, average_length (names come from the catalog, not DBCC's Columns text);
+    /// (3) errors: object_id, stats_id, error_number, error_message.
     /// Error 213 (column count mismatch) means the header shape is wrong: the loop stops, records it, and the caller reruns with
-    /// the other flag value. After a lock timeout (1222) on one statistic, later statistics of the same object_id are not tried and
-    /// each gets a 1222 errors row, so a table under a schema lock costs one LOCK_TIMEOUT wait.
+    /// the other flag value. After a lock timeout (1222), later statistics of the same object_id are not tried and each gets a 1222
+    /// errors row, so a table under a schema lock costs one LOCK_TIMEOUT wait.
     /// </summary>
     public static string BuildReadBatch(IReadOnlyList<(int ObjectId, int StatsId)> stats, bool headerHasPersistedSamplePercent)
     {
