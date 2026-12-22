@@ -542,6 +542,33 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         Assert.Equal(1, lookups);
     }
 
+    /// <summary>#4605: the count guard and the panel statement read one snapshot. A raw row committed after it began (between the id lookup and
+    /// the guard) sits in the window's leading raw edge and is not in the rows. A panel statement on its own connection, or a READ COMMITTED
+    /// transaction, would take it, past a guard that never counted it.</summary>
+    [Fact]
+    public async Task TheGuardAndThePanel_ReadOneSnapshot_ARowCommittedAfterItBeganIsNotInTheRows()
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+        var clean = await RunAsync(store, PanelByDatabase, ServerA);
+        AssertHybridTaken(clean.Payload!);
+
+        ComposePanelRunner.AfterServerIdsLookup.Value = _ =>
+            QsAsync(store, ServerA, "MixedDb", "HM", "0xM", store.Layout.H1.AddSeconds(-2), 1_000_000, 300);
+        ComposeRunOutcome raced;
+        try
+        {
+            raced = await RunAsync(store, PanelByDatabase, ServerA);
+        }
+        finally
+        {
+            ComposePanelRunner.AfterServerIdsLookup.Value = null;
+        }
+
+        AssertHybridTaken(raced.Payload!);
+        Assert.Equal(ValueOf((JsonArray)clean.Payload!["rows"]!, "MixedDb"), ValueOf((JsonArray)raced.Payload!["rows"]!, "MixedDb"), 6);
+    }
+
     /// <summary>#10279: a fault in the id lookup the snapshot makes abandons the snapshot. The panel opens a fresh connection and reads raw, and
     /// that statement resolves its own ids in its own transaction (a second lookup), so the run still answers, and with the rows the hourly route
     /// gives on a clean run. The fault is injected before the first lookup's statement runs, so it is the same on every run.</summary>
