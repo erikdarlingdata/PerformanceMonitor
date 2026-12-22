@@ -27,10 +27,9 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public abstract class ListenerTlsCertificateState
 {
     /// <summary>A listener's loaded certificate. Times are UTC (X.509 <c>NotBefore</c>/<c>NotAfter</c> are local).
-    /// <see cref="RefusedNotYetValid"/>
-    /// is the host's load-time verdict and stays true until it publishes again or clears (#3517). <see cref="LoadRefusal"/> is why the
-    /// certificate could not load, null when it did. The date and identity fields of such a snapshot are
-    /// blank.</summary>
+    /// <see cref="RefusedNotYetValid"/> is the host's load-time verdict and stays true until it publishes again or clears
+    /// (#3517). <see cref="LoadRefusal"/> is why the certificate could not load, null when it did. When it is set, the date
+    /// and identity fields are blank.</summary>
     public sealed record Snapshot(
         DateTimeOffset NotBeforeUtc,
         DateTimeOffset NotAfterUtc,
@@ -65,8 +64,7 @@ public abstract class ListenerTlsCertificateState
 
     /// <summary><see cref="Clear"/> for a start that adopted a certificate but never served it (owning host only). It keeps a load refusal,
     /// a not-yet-valid refusal or an expired certificate (at or before <paramref name="nowUtc"/>): the listener is
-    /// loopback-only on that verdict,
-    /// and a cleared state would resolve the Critical.</summary>
+    /// loopback-only on that verdict, and a cleared state would resolve the Critical.</summary>
     public void ClearUnlessRefusal(DateTimeOffset nowUtc)
     {
         var current = _current;
