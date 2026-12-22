@@ -163,6 +163,41 @@ public sealed class PgConnectionStatsLiveTests
         Assert.All(points, p => Assert.Equal((2L, 2L), (p.Total, p.Active)));
     }
 
+    /// <summary>A new store has no statistics on its tables, and a plan that joins the peaks back to them ran past the read's timeout.</summary>
+    [Fact]
+    public async Task TheTrend_AnswersOnTablesWithNoStatistics_WithTheStatesOfEachBucketsPeak()
+    {
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(ConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var start = new DateTime(2031, 6, 10, 0, 0, 0, DateTimeKind.Utc);
+        await using (var seed = store.CreateCommand("""
+            ALTER TABLE pg_connection_stats SET (autovacuum_enabled = false);
+            ALTER TABLE pg_write_stats SET (autovacuum_enabled = false);
+            INSERT INTO pg_connection_stats (collection_id, collection_time, server_id, server_name, is_total, is_other, total_connections, groups_total, sessions_established, state_is_redacted)
+            SELECT m, TIMESTAMP '2031-06-10' + m * interval '1 minute', -12769, 'pm12769', TRUE, FALSE, 24 + 8 * (m % 5), 8, 1000 + m * 3, FALSE
+            FROM generate_series(1, 1440) AS m;
+            INSERT INTO pg_connection_stats (collection_id, collection_time, server_id, server_name, is_total, is_other, state, database_name, username, connections, new_connections, long_idle_connections, state_is_redacted)
+            SELECT 10000 + m * 10 + g, TIMESTAMP '2031-06-10' + m * interval '1 minute', -12769, 'pm12769', FALSE, FALSE,
+                   (ARRAY['active', 'idle', 'idle in transaction (aborted)', '(hidden)'])[1 + g % 4], 'db' || g, 'u', 3 + m % 5, 0, 0, FALSE
+            FROM generate_series(1, 1440) AS m, generate_series(1, 8) AS g;
+            INSERT INTO pg_write_stats (collection_id, collection_time, server_id, server_name, postmaster_start_time)
+            SELECT m, TIMESTAMP '2031-06-10' + m * interval '1 minute', -12769, 'pm12769', TIMESTAMP '2031-01-01' FROM generate_series(1, 1440) AS m;
+            """))
+        {
+            await seed.ExecuteNonQueryAsync(ct);
+        }
+
+        var points = await DarlingPgConnectionStatsReader.GetTrendAsync(store, Server, start, start.AddDays(1), 10, ct);
+
+        /* 144 whole buckets and the one that holds only the window's last capture, whose total is the lowest. */
+        Assert.Equal(145, points.Count);
+        Assert.All(points.Take(144), p => Assert.Equal((56L, 14L, 14L, 14L, 14L), (p.Total, p.Active, p.Idle, p.IdleInTransaction, p.Hidden)));
+        Assert.Equal((24L, 6L), (points[144].Total, points[144].Active));
+        Assert.All(points, p => Assert.Equal(3, p.NewSessionsPerMinute));
+    }
+
     [Fact]
     public async Task AnIntervalOverAServerChange_GetsNoRate_ThoughTheCounterRose()
     {

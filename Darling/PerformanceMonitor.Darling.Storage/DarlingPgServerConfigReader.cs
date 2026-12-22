@@ -196,14 +196,14 @@ public static class DarlingPgServerConfigReader
         LIMIT $3
         """;
 
+    /// <summary>How far before a change window its baseline capture is looked for.</summary>
+    public static readonly TimeSpan BaselineReach = TimeSpan.FromDays(7);
+
     /// <summary>
     /// Value changes between consecutive snapshots, newest first. <c>LAG</c> over the per-setting series, so a row appears only where the value moved.
     /// <para>A setting that APPEARS is not a change: <c>LAG</c> is NULL for the first snapshot of every setting, and reporting "changed from nothing to 4MB"
     /// would fabricate hundreds of changes after an upgrade and again for each extension whose GUCs appear on load. The <c>prev IS NOT NULL</c> guard prevents it.</para>
     /// </summary>
-    /// <summary>How far before a change window its baseline capture is looked for.</summary>
-    public static readonly TimeSpan BaselineReach = TimeSpan.FromDays(7);
-
     public const string ConfigChangesSql = """
         WITH ordered AS (
             SELECT
