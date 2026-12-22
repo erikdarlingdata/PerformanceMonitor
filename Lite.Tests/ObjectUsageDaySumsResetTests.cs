@@ -660,10 +660,11 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
     public async Task ACheckpointInTheFirstPassFromEmptySums_LeavesTheNextPassesBuildingANewDayEach_UntilAMeasureHoldsThem()
     {
         var start = await SeedSixDaysAsync();
+        var log = new LevelLog();
 
         /* A CHECKPOINT after the day's catalog slice writes the day, so the pass ends on a measure that holds it while its start measure was empty. */
         var checkpoints = 0;
-        Assert.Equal(1, await PassAsync(Roomy(), afterStep: step =>
+        Assert.Equal(1, await PassAsync(Roomy(), log, afterStep: step =>
         {
             if (step == "day catalog")
             {
@@ -674,9 +675,11 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         Assert.Equal(1, checkpoints);
         Assert.True(SumsBytesAsTheyStand() > 0);
 
-        /* With no bytes per row to project from, each pass with no CHECKPOINT before it tries one new day, as from empty sums. */
-        Assert.Equal(1, await PassAsync(Roomy()));
-        Assert.Equal(1, await PassAsync(Roomy()));
+        /* With no bytes per row to project from, each pass with no CHECKPOINT before it tries one new day, as from empty sums.
+           The days that rule leaves are no stop at the bound, with room to spare. */
+        Assert.Equal(1, await PassAsync(Roomy(), log));
+        Assert.Equal(1, await PassAsync(Roomy(), log));
+        Assert.Equal(0, log.StopLines);
 
         /* A measure after a CHECKPOINT holds the three days, so the next pass builds the rest within the cap. */
         Assert.True(CheckpointedSumsBytes() > 0);
@@ -735,12 +738,15 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         await SeedSixDaysAsync();
         var log = new LevelLog();
 
-        /* The first pass stops after its one day. Only the stop line counts: other Information lines (a long hold) are not it. */
+        /* The first pass from empty sums builds its one new day and leaves the rest to the one-new-day rule, which is no stop.
+           Only the stop line counts: other Information lines (a long hold) are not it. */
         Assert.Equal(1, await PassAsync(Tiny(), log));
-        Assert.Equal(1, log.StopLines);
+        Assert.Equal(0, log.StopLines);
 
+        /* The next pass starts on a measure past the target and logs the stop line, and the pass after it logs none. */
         Assert.True(CheckpointedSumsBytes() > 0);
         Assert.Equal(0, await PassAsync(Tiny(), log));
+        Assert.Equal(1, log.StopLines);
         Assert.Equal(0, await PassAsync(Tiny(), log));
         Assert.Equal(1, log.StopLines);
 

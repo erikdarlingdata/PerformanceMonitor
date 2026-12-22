@@ -60,7 +60,7 @@ internal static class ObjectUsageDaySums
     /// <summary>
     /// The bytes the sums tables and their catalog take, counted as the hot store's reset point is: the distinct blocks their segments and string
     /// overflow sit in (a shared block counts whole) times the block size (#12526). A segment no CHECKPOINT has written has no block and counts
-    /// nothing, so a pass measures at its start and projects its own growth from it (#12536).
+    /// nothing, so a pass measures at its start, projects its own growth from it, and measures again at its end (#12536, #12575).
     /// </summary>
     internal static long UsedBytes(DuckDBConnection connection)
     {
@@ -443,7 +443,7 @@ AND   c.day < CAST($3 AS DATE)";
         private double _taken;
 
         /// <summary>Whether a new day of <paramref name="rows"/> source rows fits beside what the pass took. With no size to project from, a pass tries one new day.
-        /// <paramref name="capped"/> tells that the day was refused for the cap on new days alone, which is not a stop at the bound.</summary>
+        /// <paramref name="capped"/> tells that the day was refused for the cap on new days alone (the one new day included), which is not a stop at the bound.</summary>
         internal bool TakeNew(long rows, int newDaysTried, int newCap, out bool capped)
         {
             capped = false;
@@ -454,7 +454,8 @@ AND   c.day < CAST($3 AS DATE)";
 
             if (perRow is not { } bytes)
             {
-                return newDaysTried == 0;
+                capped = newDaysTried > 0;
+                return !capped;
             }
 
             capped = newDaysTried >= newCap;
