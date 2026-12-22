@@ -224,4 +224,27 @@ public sealed class RdsDeadlockReportResumeTests
         await ingest();
         Assert.Single(stored);
     }
+
+    [Fact]
+    public async Task AReportFinishedByTheMarkerlessLastChunkOfARotatedFile_IsStoredOnce()
+    {
+        var client = new RdsRotationFakeRds(Older) { Body = Header + DetailFirst };
+        var (ingest, stored) = Ingestor(client, new RdsFakeCollectorState());
+
+        await ingest();
+        Assert.Empty(stored);
+
+        client.Listed = new[] { Older, Newest };
+        client.Body = DetailRest + Hint;
+        client.OmitMarker = true;
+        await ingest();
+        Assert.Single(stored);
+
+        client.Body = Other;
+        client.OmitMarker = false;
+        await ingest();
+
+        var row = Assert.Single(stored);
+        Assert.Equal(PgDeadlockLogParser.Extract(Whole).Single().DeadlockHash, row.DeadlockHash);
+    }
 }

@@ -159,6 +159,20 @@ public class CustomAlertRuleHealthTests
     }
 
     [Fact]
+    public void ClassifyNeverFiring_LongInterval_NeedsNoDataPastTwoEvaluations()
+    {
+        var row = Rule(9, "slow cadence", ValidJson("\"evaluationIntervalSeconds\":1800"));
+        var def = Parse(row.DefinitionJson);
+        var now = DateTime.UtcNow;
+        CustomAlertRuleHealthIssue? After(int minutes) => CustomAlertEvaluator.ClassifyNeverFiring(
+            row, def, null, "slow cadence", new[] { (1, "PROD01") }, now.AddMinutes(-minutes), now);
+
+        /* One empty evaluation: the next one, 30 minutes on, has not run yet. */
+        Assert.Null(After(25));
+        Assert.Contains("over 60 minutes", After(61)!.Reason);
+    }
+
+    [Fact]
     public void ClassifyNeverFiring_AllScope_EmptyFleet_IsNotFlaggedForScope()
     {
         // An "all"-scoped rule is not a per-rule defect just because the fleet is momentarily empty.
