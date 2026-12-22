@@ -42,7 +42,7 @@ public sealed class StoreJobAlertEndingTests
             return Task.FromResult<AlertDelivery?>(AlertDelivery.FromFanout(
                 new EmailFanoutResult(
                     EmailOutcome: AlertChannelOutcome.NotAttempted, SendError: null,
-                    WebhookOutcome: Webhook, WebhookSendError: null, AnyChannelConfigured: Configured),
+                    WebhookOutcome: Webhook, WebhookSendError: Webhook == AlertChannelOutcome.Failed ? "refused" : null, AnyChannelConfigured: Configured),
                 muted: false, trayChannelPresent: false));
         }
     }
