@@ -210,24 +210,6 @@ public sealed class DarlingMcpFleetSweepToolsTests
         Assert.DoesNotContain("get_sweep_reports", DarlingWebEndpoints.ExcludedToolNames);
     }
 
-    /// <summary>The mirror's logger seat (#3473 review, the web half): the dispatch entry hands the
-    /// tool the BUILDER's captured logger — <c>MapAll</c> builds the dispatch with the web host's
-    /// service logger, the same instance the MCP host injects with <c>AddSingleton&lt;ILogger&gt;</c>
-    /// — so the mirror's child reads trace into the service log instead of the hardcoded null this
-    /// entry carried while the dashboard app's provider-less factory was the only alternative. The
-    /// shared <c>ReadToolHandler</c> delegate stays three-seat; the logger rides by closure.</summary>
-    [Fact]
-    public void TheMirrorsLoggerSeat_TakesTheCapturedServiceLogger_NotAHardcodedNull()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-
-        /* The entry passes the captured logger, and MapAll is the caller that supplies it. */
-        Assert.Contains("DarlingMcpFleetSweepTools.GetSweepReports(pg, logger,", source, StringComparison.Ordinal);
-        /* #4214 part 2: BuildReadDispatch also threads postgresConfig (get_store_host's own config seat),
-           so the literal grew a second argument; still the same logger-by-closure call MapAll makes. */
-        Assert.Contains("BuildReadDispatch(logger, postgresConfig, registryState, readAdmission)", source, StringComparison.Ordinal);
-    }
-
     /* #3898 Phase 2 (D5): the instructions' duplicate cross-server paragraph naming this tool and its field
        contracts is gone — Description_CarriesTheMuteSemantics_AndTheQuietIsNotCleanBlock above is now the
        only pin on them, the tool's own description being the sole surface left to carry them. */

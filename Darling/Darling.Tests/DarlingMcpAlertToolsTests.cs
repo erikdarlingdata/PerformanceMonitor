@@ -654,32 +654,6 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         Assert.Empty(targets);
     }
 
-    /// <summary>
-    /// The SELECT's column count and the positional read must agree. Every field on
-    /// <c>AlertSettingsReadRow</c> is read by ORDINAL, so a column inserted anywhere but the end re-maps
-    /// every field after it — silently, since the types mostly line up. Derived rather than hand-counted so
-    /// the next knob cannot get this wrong.
-    /// </summary>
-    [Fact]
-    public void AlertSettingsSelect_ColumnCount_MatchesTheOrdinalsRead()
-    {
-        var source = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingAlertReader.cs"));
-
-        var sql = Reader.AlertSettingsSelectSql;
-        var select = sql[(sql.IndexOf("SELECT", StringComparison.Ordinal) + 6)..
-                          sql.IndexOf("FROM config_alert_settings", StringComparison.Ordinal)];
-        var columns = select.Replace("\n", " ").Split(',', StringSplitOptions.RemoveEmptyEntries).Length;
-
-        var at = source.IndexOf("return new AlertSettingsReadRow(", StringComparison.Ordinal);
-        var body = source[at..source.IndexOf(");", at, StringComparison.Ordinal)];
-        var ordinals = System.Text.RegularExpressions.Regex.Matches(body, @"reader\.\w+\((\d+)\)")
-            .Select(m => int.Parse(m.Groups[1].Value)).Distinct().ToList();
-
-        Assert.Equal(columns, ordinals.Count);
-        Assert.Equal(columns - 1, ordinals.Max());
-    }
-
     private static JsonArray PostgresFamilies(Reader.AlertSettingsReadRow row) =>
         (JsonArray)JsonSerializer.SerializeToNode(DarlingPgAlertFamilies.Build(row), McpHelpers.JsonOptions)!;
 
@@ -1430,7 +1404,7 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
     /// above fails on a missing or unaccepted KEY rather than on a value. Named arguments deliberately: a new
     /// column makes this stop compiling until someone supplies it, which is the moment to decide whether the
     /// payload and the writer learn about it too. (Ordinal safety of the SELECT itself is
-    /// <see cref="AlertSettingsSelect_ColumnCount_MatchesTheOrdinalsRead"/>'s job, not this one's.)</summary>
+    /// <see cref="AlertSettingsColumnReadLiveTests"/>'s job, not this one's.)</summary>
     private static Reader.AlertSettingsReadRow SampleSettingsRow() => new(
         Enabled: true,
         CpuEnabled: true, CpuThresholdPercent: 80, CpuMode: "sql",

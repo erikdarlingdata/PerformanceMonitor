@@ -8,7 +8,6 @@
 
 using System;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Common;
 using Xunit;
@@ -18,14 +17,11 @@ namespace Darling.Tests;
 /// <summary>
 /// #5244 PR4 review L2 and L3: the empty answers of the tools that take <c>database_name</c> echo it the way their answers
 /// with rows do (the name for one database, "the chosen databases" for two or more, null for all), and a long-query answer
-/// that a filter emptied no longer sends the reader to the opt-in switch. The behaviour of the shared helper is run; the
-/// tools' empty paths need a store, so their wiring is pinned from source, and Lite's twin tests run the same paths for real.
+/// that a filter emptied no longer sends the reader to the opt-in switch. The behaviour of the shared helper is run here, and
+/// Lite's twin tests run the tools' empty paths.
 /// </summary>
 public sealed class EmptyAnswerDatabaseEchoTests
 {
-    private static string Tool(string file) =>
-        RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", file);
-
     [Theory]
     [InlineData(null)]
     [InlineData("DbA")]
@@ -46,38 +42,5 @@ public sealed class EmptyAnswerDatabaseEchoTests
         var json = McpHelpers.StatusForDatabase("empty", "m", "DbA", new { effective_start = "2026-01-01" });
 
         Assert.Contains("\"database_name\":\"DbA\",\"hints\":{", json, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// L2, trends: <c>EmptyStatus</c> takes the filter and writes the echo, and every call passes it: a call that left it off
-    /// would not compile, so the count of calls is the count of answers.
-    /// </summary>
-    [Fact]
-    public void TrendEmptyStatus_WritesTheEcho_AndEveryCallPassesTheFilter()
-    {
-        var source = Tool("DarlingMcpTrendTools.cs");
-
-        var body = source[source.IndexOf("private static string EmptyStatus(", StringComparison.Ordinal)..];
-        body = body[..body.IndexOf("disclosure.WriteTo(envelope);", StringComparison.Ordinal)];
-        Assert.Contains("[\"database_name\"] = databases.Describe()", body, StringComparison.Ordinal);
-
-        var calls = Regex.Matches(source, @"EmptyStatus\(\s*""(empty|unavailable)""", RegexOptions.Singleline).Count;
-        /* #7167: an offline server's empty answer is wrapped in DarlingServerOfflineNote.EmptyAsync(..., EmptyStatus(..., disclosure, databases), cancellationToken, windowStart), so the call ends on the filter or on the wrapper's closing (#7724: its last argument is the window start). */
-        var withFilter = Regex.Matches(source, @"disclosure, databases\)(?:, cancellationToken(?:, startUtc)?\))?;", RegexOptions.Singleline).Count;
-        Assert.True(calls >= 8, $"expected the trend tools' eight empty answers, found {calls}");
-        Assert.Equal(calls, withFilter);
-    }
-
-    /// <summary>L2, the other tools: no empty answer of theirs is built without the echo.</summary>
-    [Theory]
-    [InlineData("DarlingMcpLongQueryTools.cs", 2)] // #5984: the second is the unknown query tag name, which echoes the database filter too.
-    [InlineData("DarlingMcpPlanCorrectionTools.cs", 1)]
-    [InlineData("DarlingMcpQueryStoreClutterTools.cs", 3)] // #5633 review (finding D): the third is the empty page naming the databases the read left out; it keeps the database echo.
-    public void EmptyAnswers_GoThroughStatusForDatabase(string file, int expected)
-    {
-        var source = Tool(file);
-
-        Assert.Equal(expected, Regex.Matches(source, @"McpHelpers\.StatusForDatabase\(\s*""(empty|unavailable)""", RegexOptions.Singleline).Count);
-        Assert.DoesNotMatch(@"McpHelpers\.Status\(\s*""(empty|unavailable)""", source);
     }
 }

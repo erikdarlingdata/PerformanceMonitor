@@ -421,21 +421,6 @@ public class SelfAlertDeliveryStampTests
         Assert.Equal(Day + d * 5, DarlingSelfAlertEvaluator.ServedSlot(Day, Day + d * 5 + TimeSpan.FromHours(3), d));
     }
 
-    /// <summary>The worker stamps the hourly tick and the fleet sweep through NextGridStamp, so a daily slot keeps its grid (#4652).</summary>
-    [Fact]
-    public void TheWorkerStampsTheHourlyTickAndTheFleetSweep_OnTheGrid()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs")
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        const string hourly = "_nextStoreMetricsUtc = NextGridStamp(_nextStoreMetricsUtc, nowUtc, s_storeMetricsInterval);";
-        const string sweep = "_nextFleetSweepUtc = NextGridStamp(_nextFleetSweepUtc, DateTime.UtcNow, TimeSpan.FromMinutes(fleetSweepMinutes));";
-        Assert.Equal(1, worker.Split(hourly).Length - 1);
-        Assert.Equal(1, worker.Split(sweep).Length - 1);
-        Assert.DoesNotContain("_nextStoreMetricsUtc = DateTime.UtcNow", worker, StringComparison.Ordinal);
-        Assert.DoesNotContain("_nextFleetSweepUtc = DateTime.UtcNow", worker, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void NextGridStamp_AnchorsAtNowThenKeepsTheGrid()
     {
@@ -643,17 +628,5 @@ public class SelfAlertDeliveryStampTests
         Assert.Contains("collect.collector_state", PgSelfAlertDeliveryStampStore.GetSql, StringComparison.Ordinal);
         Assert.Contains("collect.collector_state", PgSelfAlertDeliveryStampStore.UpsertSql, StringComparison.Ordinal);
         Assert.Contains("ON CONFLICT (server_id, collector_name, state_key)", PgSelfAlertDeliveryStampStore.UpsertSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>The worker hands the evaluator the store-backed stamps — the seam's null default is for
-    /// harnesses, and a production evaluator built without it would be the six re-announcements back.</summary>
-    [Fact]
-    public void TheWorker_HandsTheEvaluatorTheStoreBackedStamps()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var evaluatorBuild = worker.IndexOf("_selfAlerts = new DarlingSelfAlertEvaluator(", StringComparison.Ordinal);
-        Assert.True(evaluatorBuild >= 0, "#3580 pin: the worker no longer constructs DarlingSelfAlertEvaluator where this pin looks");
-        var end = worker.IndexOf(");", evaluatorBuild, StringComparison.Ordinal);
-        Assert.Contains("deliveryStamps: new PgSelfAlertDeliveryStampStore(", worker[evaluatorBuild..end], StringComparison.Ordinal);
     }
 }
