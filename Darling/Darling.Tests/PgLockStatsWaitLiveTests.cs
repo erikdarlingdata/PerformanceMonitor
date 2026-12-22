@@ -58,6 +58,10 @@ public sealed class PgLockStatsWaitLiveTests
             /* The PostgreSQL 13 query runs too: the waiting lock is listed, and its wait is not measured. */
             var old = Assert.Single(await CollectAsync(collector, 13, ct), r => r.RelationName == "pm12639_wait" && !r.Granted);
             Assert.Null(old.OldestWaitMs);
+
+            /* Major 0 is a server not probed yet: it gets the newest query, not the one that never measures a wait. */
+            var unprobed = Assert.Single(await CollectAsync(collector, 0, ct), r => r.RelationName == "pm12639_wait" && !r.Granted);
+            Assert.NotNull(unprobed.OldestWaitMs);
         }
         finally
         {
@@ -132,6 +136,8 @@ public sealed class PgLockStatsWaitLiveTests
         var major = await ScalarAsync<int>(collector, "SELECT current_setting('server_version_num')::int / 10000", ct);
         var database = await ScalarAsync<string>(collector, "SELECT current_database()::text", ct);
         await ExecAsync(holder, "SELECT pg_advisory_lock(g) FROM generate_series(1, 5) AS g", ct);
+        /* The collector's own session holds one too, and leaves itself out of the count. */
+        await ExecAsync(collector, "SELECT pg_advisory_lock(6)", ct);
 
         var row = Assert.Single(await CollectAsync(collector, major, ct), r => r.DatabaseName == database && r.LockType == "advisory");
 

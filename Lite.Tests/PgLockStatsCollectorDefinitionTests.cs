@@ -98,23 +98,6 @@ public class PgLockStatsCollectorDefinitionTests
             PgLockStatsCollector.Instance.PayloadColumns.Single(c => c.Name == "relation_oid").Type);
 
     /// <summary>
-    /// The collector excludes its own backend, NULL-safely: a prepared transaction's lock has a NULL pid and must survive (#12639).
-    /// </summary>
-    [Fact]
-    public void ItExcludesItsOwnBackend()
-        => Assert.Matches(new Regex(@"l\.pid\s+IS DISTINCT FROM\s+pg_catalog\.pg_backend_pid\(\)"), Sql());
-
-    /// <summary>PostgreSQL 13 has no <c>pg_locks.waitstart</c>, so the query must not name it there (#12639).</summary>
-    [Fact]
-    public void WaitTime_IsNullBeforePostgres14()
-    {
-        var sql = PgLockStatsCollector.BuildQueryText(13);
-
-        Assert.Contains("NULL::double precision AS oldest_wait_ms", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("l.waitstart", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The wait is only computed for ungranted rows. A granted lock has no wait, and reporting 0 would read
     /// as "granted instantly" — a measurement — where NULL is the absence of one.
     /// </summary>

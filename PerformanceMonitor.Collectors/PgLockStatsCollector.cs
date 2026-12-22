@@ -69,8 +69,8 @@ public sealed class PgLockStatsCollector : PostgresCollectorDefinitionBase<PgLoc
     internal static string BuildQueryText(int postgresMajorVersion)
     {
         /* #12639: pg_locks.waitstart (PostgreSQL 14) is the only record of when a lock wait began. It is NULL for a moment after the
-           wait starts, and earlier versions have no such column: both are "not measured", never 0. */
-        var oldestWait = postgresMajorVersion >= 14
+           wait starts, and earlier versions have no such column: both are "not measured", never 0. Major 0 (not probed) reads as the newest. */
+        var oldestWait = postgresMajorVersion is 0 or >= 14
             ? """
               max(CASE WHEN NOT l.granted
                            THEN EXTRACT(EPOCH FROM (clock_timestamp() - l.waitstart)) * 1000
