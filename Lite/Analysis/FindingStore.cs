@@ -775,7 +775,7 @@ WHERE server_id = $1 OR server_id IS NULL OR server_id = 0";
 
     /// <summary>
     /// Inserts one finding in the batch's transaction. Throws rather than continuing, so the batch is discarded (#2448).
-    /// Takes no token (#2443): an interrupted INSERT (<c>duckdb_interrupt</c>) can leave a committed row.
+    /// #2443 exempt: takes no token, because an interrupted INSERT (<c>duckdb_interrupt</c>) can leave a committed row.
     /// </summary>
     private static async Task InsertFindingAsync(
         DuckDBConnection connection, DuckDBTransaction transaction, AnalysisFinding finding)
