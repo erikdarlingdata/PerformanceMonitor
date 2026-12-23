@@ -155,6 +155,9 @@ public sealed class PgBouncerStatsCollector : PgBouncerCollectorBase<PgBouncerSt
 
     public override string Name => "pg_pgbouncer_stats";
 
+    /* Few rows per run with a time index, and a hypertable would move the refresh grid. */
+    public override bool StaysPlainTable => true;
+
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
         new CollectorColumn("pgbouncer_address", CollectorColumnType.Varchar),
@@ -212,6 +215,9 @@ public sealed class PgBouncerClientsCollector : PgBouncerCollectorBase<PgBouncer
         long GroupsTotal);
 
     public override string Name => "pg_pgbouncer_clients";
+
+    /* Few rows per run with a time index, and a hypertable would move the refresh grid. */
+    public override bool StaysPlainTable => true;
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {

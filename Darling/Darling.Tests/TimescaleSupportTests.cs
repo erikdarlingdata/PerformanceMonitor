@@ -2635,10 +2635,11 @@ LIMIT 1", connection))
             + "recorded heaviest ceiling, so the heaviest refresh's window no longer clears that ceiling with "
             + "the watch line's lead intact - re-take the width against its own upper bound (#3188)");
 
-        /* #12844: the three PgBouncer tables take the hypertable count to 80, so the band is 27 minutes. The heaviest refresh
-           starts at :13, so its window is 60 - 13 - 27 - 1 = 19 minutes: the slot is 1,140 s, the watch line 950 s and the
-           guard-width alternative 900 s. */
-        Assert.Equal(27, TimescaleSupport.CompressionPhaseBandMinutes);
+        /* #12769: pg_connection_stats takes the hypertable count to 76, so the band is 76 / 3 rounded up = 26 minutes. The heaviest
+           refresh starts at :13 now that the light band keeps no position for the query_stats io hourly, so its window is the remainder
+           60 - 13 - 26 - 1 = 20 minutes: the slot is 1,200 s, the watch line 1,000 s, the guard-width alternative 960 s. A 79th
+           hypertable takes the next minute. */
+        Assert.Equal(26, TimescaleSupport.CompressionPhaseBandMinutes);
         Assert.Equal(
             (TimescaleSupport.HypertableCount + TimescaleSupport.CompressionPhaseMaxPerMinute - 1)
             / TimescaleSupport.CompressionPhaseMaxPerMinute,
@@ -2674,7 +2675,7 @@ LIMIT 1", connection))
         Assert.Equal(
             TimescaleSupport.LightBandSpanMinutes + TimescaleSupport.CompressionPhaseGuardMinutes,
             TimescaleSupport.HeaviestRefreshStartMinute);
-        Assert.Equal(19, TimescaleSupport.HeaviestRefreshWindowMinutes);
+        Assert.Equal(20, TimescaleSupport.HeaviestRefreshWindowMinutes);
         Assert.Equal(
             TimescaleSupport.MinutesInHourlyCadence
             - TimescaleSupport.HeaviestRefreshStartMinute
@@ -2737,7 +2738,7 @@ LIMIT 1", connection))
         var heaviestMinute = TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.HeaviestHourlyRefreshView);
 
         Assert.Equal(
-            new[] { 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58 },
+            new[] { 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58 },
             TimescaleSupport.CompressionPhaseMinutes.ToArray());
         Assert.Equal(TimescaleSupport.CompressionPhaseBandMinutes, TimescaleSupport.CompressionPhaseMinutes.Count);
 
@@ -2790,7 +2791,7 @@ LIMIT 1", connection))
         /* #12769: ten light starts at :00-:09 exclude :00-:12, the io hourly at :28 excludes :28-:31 inside the heaviest window, and the tail
            at :59 excludes :59, eighteen minutes. The band is 26 minutes, so the heaviest window is the 20 minutes :13-:32. */
         Assert.Equal(18, excludedByGuard.Length);
-        Assert.Equal(19, excludedByHeaviestWindow.Length);
+        Assert.Equal(20, excludedByHeaviestWindow.Length);
         Assert.Contains(heaviestMinute + 1, excludedByHeaviestWindow);
         Assert.Empty(excludedByGuard.Intersect(TimescaleSupport.CompressionPhaseMinutes));
         Assert.Empty(excludedByHeaviestWindow.Intersect(TimescaleSupport.CompressionPhaseMinutes));
@@ -2884,8 +2885,8 @@ LIMIT 1", connection))
            1,260 * 5 / 6 = 1,050 s and the ceiling sits 154 s under it, 17% of itself. */
         /* #12769: the band is 26 minutes, the heaviest starts at :13 and the window is 20, so the line is 1,200 * 5 / 6 = 1,000 s and the ceiling
            sits 104 s under it, 11% of itself. Still ordered. */
-        Assert.Equal(6, (TimescaleSupport.RefreshSlotWarningSeconds - ceiling) * 100 / ceiling);
-        Assert.Equal(54, TimescaleSupport.RefreshSlotWarningSeconds - ceiling);
+        Assert.Equal(11, (TimescaleSupport.RefreshSlotWarningSeconds - ceiling) * 100 / ceiling);
+        Assert.Equal(104, TimescaleSupport.RefreshSlotWarningSeconds - ceiling);
     }
 
     /* ─────────────────── #3044: the watch on the LIVE figure, not the constant ─────────────────── */
@@ -2916,10 +2917,10 @@ LIMIT 1", connection))
         /* #10226: the freeze takes the two interval hourlies off the grid, the window is 21 minutes, the slot
            21 * 60 = 1,260 s and the five-sixths line 1,260 * 5 / 6 = 1,050 s. */
         /* #12769: the window is 20 minutes, the slot 1,200 s and the line 1,200 * 5 / 6 = 1,000 s. */
-        Assert.Equal(1140, TimescaleSupport.RefreshPhaseSlotSeconds);
+        Assert.Equal(1200, TimescaleSupport.RefreshPhaseSlotSeconds);
         Assert.Equal(TimescaleSupport.HeaviestRefreshWindowMinutes * 60, TimescaleSupport.RefreshPhaseSlotSeconds);
 
-        Assert.Equal(950, TimescaleSupport.RefreshSlotWarningSeconds);
+        Assert.Equal(1000, TimescaleSupport.RefreshSlotWarningSeconds);
         Assert.Equal(
             TimescaleSupport.RefreshPhaseSlotSeconds * 5 / 6,
             TimescaleSupport.RefreshSlotWarningSeconds);
@@ -2940,7 +2941,7 @@ LIMIT 1", connection))
             "the watch line is at or past the slot it is meant to give warning of");
         /* The remaining sixth: 1,140 / 6 = 190 s of lead (was 1,260 / 6 = 210 before #5329). */
         /* #12769: 1,200 / 6 = 200 s of lead. */
-        Assert.Equal(190, TimescaleSupport.RefreshPhaseSlotSeconds - TimescaleSupport.RefreshSlotWarningSeconds);
+        Assert.Equal(200, TimescaleSupport.RefreshPhaseSlotSeconds - TimescaleSupport.RefreshSlotWarningSeconds);
     }
 
     /// <summary>
@@ -3066,7 +3067,7 @@ LIMIT 1", connection))
             TimescaleSupport.RefreshPhaseSlotSeconds - (TimescaleSupport.CompressionPhaseGuardMinutes * 60);
         /* #10226: the 1,260 s window gives 1,260 - 240 = 1,020 s. */
         /* #12769: the 1,200 s window gives 1,200 - 240 = 960 s, still above the 896 s ceiling. */
-        Assert.Equal(900, alternative);
+        Assert.Equal(960, alternative);
         Assert.True(
             alternative < TimescaleSupport.RefreshSlotWarningSeconds,
             "the alternative is no longer the LOWER of the two lines, so the paragraph rejecting it as the "
@@ -3088,7 +3089,7 @@ LIMIT 1", connection))
            load-bearing one. The next light member would reverse it, and this assertion is where that shows. */
         /* #10226: 1,020 - 896 = 124 s at the 1,260 s window. */
         /* #12769: 960 - 896 = 64 s at the 1,200 s window. */
-        Assert.Equal(4, alternative - ceiling);
+        Assert.Equal(64, alternative - ceiling);
 
         /* The chosen line still clears the ceiling; the alternative would too. Stated as the verdicts the
            classifier produces where it can be (the ceiling against the shipped line) and as the inequality
@@ -3104,7 +3105,7 @@ LIMIT 1", connection))
             + $"{ceiling} s recorded ceiling");
         /* #10226: 1,050 - 1,020 = 30 s at the 1,260 s window. */
         /* #12769: 1,000 - 960 = 40 s at the 1,200 s window. */
-        Assert.Equal(50, TimescaleSupport.RefreshSlotWarningSeconds - alternative);
+        Assert.Equal(40, TimescaleSupport.RefreshSlotWarningSeconds - alternative);
 
         /* THE COUPLING, as the derivations rather than as prose. The alternative is the slot less one guard
            band, so it moves with the light class's declared width; the chosen line tracks only the window.
@@ -3139,7 +3140,7 @@ LIMIT 1", connection))
            restored window the guard band (240 s) is unchanged and the sixth is 210 s (was 180 during Q12). */
         Assert.Equal(240, TimescaleSupport.RefreshPhaseSlotSeconds - alternative);
         /* #12769: 1,200 / 6 = 200 s of lead. */
-        Assert.Equal(190, TimescaleSupport.RefreshPhaseSlotSeconds - TimescaleSupport.RefreshSlotWarningSeconds);
+        Assert.Equal(200, TimescaleSupport.RefreshPhaseSlotSeconds - TimescaleSupport.RefreshSlotWarningSeconds);
     }
 
     /// <summary>
@@ -3172,8 +3173,8 @@ LIMIT 1", connection))
         /* #5329: the 1,140 s window leaves 1,140 - 896 = 244 s clear, 78.6% of the window. */
         /* #10226: the 1,260 s window leaves 1,260 - 896 = 364 s clear, 71.1% of the window. */
         /* #12769: the 1,200 s window leaves 1,200 - 896 = 304 s clear, 74.7% of the window. */
-        Assert.Equal(244, atTheCeiling.ClearOfSlotSeconds);
-        Assert.Equal(78.6, atTheCeiling.PercentOfSlot, 1); /* #12844: the 1,140 s window again */
+        Assert.Equal(304, atTheCeiling.ClearOfSlotSeconds);
+        Assert.Equal(74.7, atTheCeiling.PercentOfSlot, 1);
 
         /* The lead-time line, five sixths of the window: 83.3% of it, 1,260 / 6 = 210 s clear (the percentage
            is the same five-sixths fraction at any window width). The run is past the watch line too, which is
@@ -3183,7 +3184,7 @@ LIMIT 1", connection))
         Assert.Equal(TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot, atTheLeadLine.Headroom);
         /* #10226: the window is 1,260 s, so the sixth is 210 s clear. */
         /* #12769: the window is 1,200 s, so the sixth is 200 s clear. */
-        Assert.Equal(190, atTheLeadLine.ClearOfSlotSeconds);
+        Assert.Equal(200, atTheLeadLine.ClearOfSlotSeconds);
         Assert.Equal(83.3, atTheLeadLine.PercentOfSlot, 1);
 
         /* The watch line, which is where APPROACHING starts: the slot less the line is the clearance a run
@@ -3467,7 +3468,7 @@ LIMIT 1", connection))
         /* #5329: the two io hourlies take the window to 1,140 s, so the knob sits 240 s inside the wall. */
         /* #10226: the freeze takes the window back to 1,260 s, so the knob sits 360 s inside the wall. */
         /* #12769: the window is 1,200 s, so the knob sits 300 s inside the wall. */
-        Assert.Equal(240, TimescaleSupport.RefreshPhaseSlotSeconds - (hourlyCadenceSeconds * ShippedWarnPercent / 100));
+        Assert.Equal(300, TimescaleSupport.RefreshPhaseSlotSeconds - (hourlyCadenceSeconds * ShippedWarnPercent / 100));
 
         /* And where the knob's own clamp lets an operator move it to — well past the wall, with the
            grid's precondition broken and nothing said. */
@@ -3498,7 +3499,7 @@ LIMIT 1", connection))
         /* #5329: 950 - 900 = 50 s (was 150 s at the 1,260 s window). */
         /* #10226: the freeze takes the window back to 1,260 s, so 1,050 - 900 = 150 s. */
         /* #12769: the line is 1,000 s, so 1,000 - 900 = 100 s. */
-        Assert.Equal(50, TimescaleSupport.RefreshSlotWarningSeconds - (hourlyCadenceSeconds * ShippedWarnPercent / 100));
+        Assert.Equal(100, TimescaleSupport.RefreshSlotWarningSeconds - (hourlyCadenceSeconds * ShippedWarnPercent / 100));
         Assert.True(
             hourlyCadenceSeconds * ShippedWarnPercent / 100 <= TimescaleSupport.RefreshSlotWarningSeconds
             && TimescaleSupport.RefreshSlotWarningSeconds < TimescaleSupport.RefreshPhaseSlotSeconds,
@@ -3713,7 +3714,7 @@ LIMIT 1", connection))
         Assert.True(TimescaleSupport.TryCompressionPhaseMinutesFor("wait_stats", out var waitStats));
         /* #8053: the band opens at :35, the minute after the heaviest refresh's window. */
         /* #12769: the band is 26 minutes, so it opens at :33. */
-        Assert.Equal(32, waitStats);
+        Assert.Equal(33, waitStats);
         Assert.Equal(TimescaleSupport.CompressionPhaseMinutes[0], waitStats);
 
         /* A FOREIGN hypertable is left unphased rather than assigned a minute this code has no basis for

@@ -61,15 +61,15 @@ public sealed class CompressionPhaseAssignmentTests
             .OrderBy(minute => minute)
             .ToArray();
 
-        /* #12844: the band is 27 minutes (:32-:58), so indices 28/29/30 land on slots 1/2/3 -> :33, :34, :35. */
-        Assert.Equal(new[] { 33, 34, 35 }, before);
-        Assert.Equal(new[] { minutes[1], minutes[2], minutes[3] }, before);
+        /* #12769: the band is 26 minutes (:33-:58), so indices 28/29/30 land on slots 2/3/4 -> :35, :36, :37. */
+        Assert.Equal(new[] { 35, 36, 37 }, before);
+        Assert.Equal(new[] { minutes[2], minutes[3], minutes[4] }, before);
         for (var index = 1; index < before.Length; index++)
         {
             Assert.Equal(before[index - 1] + 1, before[index]);
         }
 
-        /* AFTER: slots 0, 9 and 18 of the same band, in the list's own order — longest run first, which is
+        /* AFTER: slots 0, 8 and 17 of the same band, in the list's own order — longest run first, which is
            the band's widest clearance first. */
         Assert.Equal(3, TimescaleSupport.HeaviestCompressionTables.Count);
         var after = TimescaleSupport.HeaviestCompressionTables
@@ -80,8 +80,8 @@ public sealed class CompressionPhaseAssignmentTests
             })
             .ToArray();
 
-        Assert.Equal(new[] { minutes[0], minutes[9], minutes[18] }, after);
-        Assert.Equal(new[] { 32, 41, 50 }, after);
+        Assert.Equal(new[] { minutes[0], minutes[8], minutes[17] }, after);
+        Assert.Equal(new[] { 33, 41, 50 }, after);
     }
 
     /// <summary>
@@ -240,10 +240,11 @@ public sealed class CompressionPhaseAssignmentTests
     [Fact]
     public void TheGridDoesNotMove_TheAssignmentIsAPermutationOfTheSameMinutes()
     {
-        /* #12844: the three PgBouncer tables take the hypertable count to 80, and the band is the count over the 3-per-minute cap:
-           27 minutes, from :32. The heaviest refresh starts at :13 and its window gives that minute up (20 -> 19). */
-        Assert.Equal(27, TimescaleSupport.CompressionPhaseBandMinutes);
-        Assert.Equal(27, TimescaleSupport.CompressionPhaseMinutes.Count);
+        /* #12769: pg_connection_stats takes the hypertable count to 76, and the band is that count over the 3-per-minute cap, rounded up: 26
+           minutes. The band starts at :33. The light band keeps no position for the query_stats io hourly, so the heaviest refresh starts
+           at :13 and its window keeps its 20 minutes. */
+        Assert.Equal(26, TimescaleSupport.CompressionPhaseBandMinutes);
+        Assert.Equal(26, TimescaleSupport.CompressionPhaseMinutes.Count);
         /* #3653 (LC): back to 21 minutes now that the legacy trio froze off the refresh grid and their
            successors took the three positions instead of staying appended behind it (was 18 during Q12). */
         /* #5329: 19 now that the two io hourlies joined the phase grid as light members (14 light members, the
@@ -252,16 +253,16 @@ public sealed class CompressionPhaseAssignmentTests
         /* #10226: 21 now that the freeze takes the query and procedure interval hourlies off the grid (11 light members, the window
            re-derives 19 -> 21; TimescaleSupportTests pins the derivation). The heaviest refresh starts 2 minutes earlier, so its window
            still ends at :34 and the band, its 24 minutes and the cap are unchanged. */
-        Assert.Equal(19, TimescaleSupport.HeaviestRefreshWindowMinutes);
-        /* The heaviest refresh starts at :13, so the last minute of its 19-minute window is :31. */
-        Assert.Equal(31, TimescaleSupport.AggregateCompressionBandMinute);
+        Assert.Equal(20, TimescaleSupport.HeaviestRefreshWindowMinutes);
+        /* The heaviest refresh starts at :13, so the last minute of its 20-minute window is :32. */
+        Assert.Equal(32, TimescaleSupport.AggregateCompressionBandMinute);
         Assert.Equal(3, TimescaleSupport.CompressionPhaseMaxPerMinute);
 
         Assert.Equal(
             TimescaleSupport.CompressionPhaseBandMinutes,
             TimescaleSupport.CompressionPhaseMinutes.Count);
         Assert.Equal(
-            new[] { 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58 },
+            new[] { 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58 },
             TimescaleSupport.CompressionPhaseMinutes.ToArray());
 
         /* The assignment's IMAGE is the band and nothing but the band, which is the permutation claim stated
