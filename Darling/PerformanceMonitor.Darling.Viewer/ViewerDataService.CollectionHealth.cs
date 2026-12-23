@@ -565,6 +565,42 @@ public sealed partial class ViewerDataService
         }
     }
 
+    /// <summary>
+    /// #12805: Run at, Next run and Run time, read as the web and <c>get_collection_health</c> read them. A store or role
+    /// that cannot answer (42P01, 42501) or any other failed read leaves them empty and is logged.
+    /// </summary>
+    public async Task ApplyCollectorRunTimesAsync(int serverId, IReadOnlyList<CollectorHealthRow> rows, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var readings = await CollectorRunTimeReads.ReadAsync(
+                _dataSource, serverId, rows.Select(r => new CollectorRunTimeRow(r.CollectorName, r.LastRunTime, r.FrequencyMinutes)).ToList(),
+                DateTime.UtcNow, CollectorRunTimeReads.LastRunLookback, ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
+                async token => DarlingServerClocksReader.ClockFor(
+                    await DarlingServerClocksReader.GetAsync(_dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, token), serverId).ToUtc,
+                () => System.Diagnostics.Trace.TraceWarning("#12805 the viewer role cannot read config.config_collector_run_times (42501), so collector run times are not shown."),
+                ViewerReadScope.Effective(cancellationToken));
+            ApplyRunTimes(rows, readings);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"#12805 the collector run time read failed for server {serverId}; those columns are left empty: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>#12805: puts each collector's reading on its row. A row with no reading is left blank.</summary>
+    internal static void ApplyRunTimes(
+        IEnumerable<CollectorHealthRow> rows, IReadOnlyDictionary<string, CollectorRunTimeReading> readings)
+    {
+        foreach (var row in rows)
+        {
+            readings.TryGetValue(row.CollectorName, out var reading);
+            row.RunAt = reading?.RunAt;
+            row.NextRunUtc = reading?.NextRunUtc;
+            row.SkippedDayNote = reading?.SkippedDayNote;
+        }
+    }
+
     /* #8533: the Sweep Pressure tab captions the two panels GetSweepPressureAsync feeds in literals, "Sweep Pressure (trailing 7
        days)" and "Heaviest Collectors (trailing 7 days)", and that read takes its window from CollectionHealthWindow.Days. This
        constant compiles only while the window is seven days, so the window cannot change under a caption that says otherwise. */
@@ -1556,6 +1592,19 @@ public class CollectorHealthRow
     public string LastErrorFormatted => LastErrorTime.HasValue
         ? ViewerTimeHelper.FormatForDisplay(LastErrorTime.Value, "yyyy-MM-dd HH:mm:ss")
         : "";
+
+    /// <summary>#12805: the run time as <c>HH:MM</c> on the monitored server's clock, or null when the collector has none.</summary>
+    public string? RunAt { get; set; }
+
+    /// <summary>#12805: the next due time (UTC) of a collector with a run time, or null when it has none or is disabled.</summary>
+    public DateTime? NextRunUtc { get; set; }
+
+    public string NextRunFormatted => NextRunUtc.HasValue
+        ? ViewerTimeHelper.FormatForDisplay(NextRunUtc.Value, "yyyy-MM-dd HH:mm:ss")
+        : "";
+
+    /// <summary>#12805: set only when a day was skipped.</summary>
+    public string? SkippedDayNote { get; set; }
 
     /// <summary>
     /// The informational note plus its "all N runs" / "N of M runs" qualifier (#1837) and, for a persistently empty

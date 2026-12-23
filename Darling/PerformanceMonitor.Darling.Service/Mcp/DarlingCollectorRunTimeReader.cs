@@ -8,128 +8,50 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
-using PerformanceMonitor.Collectors;
-using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #4938: what <c>get_collection_health</c> shows for a collector that has a run time. <see cref="RunAt"/> is 24-hour
-/// <c>HH:MM</c> on the monitored server's clock. <see cref="NextRunUtc"/> is null when the collector is disabled.
-/// <see cref="SkippedDayNote"/> is set only when a day was skipped (see <see cref="DarlingCollectorRunTimeReader.SkippedDayNoteFor"/>).
-/// </summary>
-internal sealed record CollectorRunTimeReading(string RunAt, DateTime? NextRunUtc, string? SkippedDayNote = null)
-{
-    /// <summary>The next due time as the round-trip text every other stamp on the health payload uses, or null.</summary>
-    public string? NextRunUtcText => McpHelpers.FormatUtcInstant(NextRunUtc);
-}
-
-/// <summary>
-/// #4938: which collectors on one server have a run time and when each is next due, for the health tool, resolved as the
-/// service does (<see cref="StoreConfigProvider.ResolveSchedule"/>, <see cref="CollectorRunTime.NextDue"/>).
-/// <para>A run counts as the worker's connect-time read does: newest <c>collection_log</c> row of any status
-/// (<see cref="DarlingWorker.ReadCollectorWatermarksAsync"/>) within <see cref="DarlingWorker.WatermarkFloorLookback"/>.</para>
-/// <para>Nothing is memoized, so a just-set run time shows at once.</para>
+/// #4938: the service's side of <see cref="CollectorRunTimeReads"/>, for <c>get_collection_health</c>. It supplies the
+/// service's read deadline, its server clock, its log, and the worker's connect-time floor: a last run older than
+/// <see cref="DarlingWorker.WatermarkFloorLookback"/> counts as never run
+/// (<see cref="DarlingWorker.ReadCollectorWatermarksAsync"/>).
 /// </summary>
 internal static class DarlingCollectorRunTimeReader
 {
-    /// <summary>The fleet row and this server's row, the only two layers <see cref="StoreConfigProvider.ResolveSchedule"/>
-    /// reads for one server. $1 server_id. The table is small (one row per override), so this is one cheap read.</summary>
-    public const string ScheduleSql = """
-        SELECT server_id, collector_name, frequency_minutes, retention_days, enabled
-        FROM config.config_collector_schedules
-        WHERE server_id = $1 OR server_id IS NULL
-        """;
+    public const string ScheduleSql = CollectorRunTimeReads.ScheduleSql;
 
-    /// <summary>The same two layers of the run times, from their own table (<c>config.config_collector_run_times</c>), which the
-    /// service reads the same way (<see cref="StoreConfigProvider.RunTimesSelectSql"/>): a run time is not a column of the
-    /// schedule rows, because the viewer's schedule Save deletes and re-inserts those. $1 server_id. Schema-qualified, so a 42P01
-    /// from it can only mean this table is missing.</summary>
-    public const string RunTimeSql = """
-        SELECT server_id, collector_name, run_at_minute
-        FROM config.config_collector_run_times
-        WHERE server_id = $1 OR server_id IS NULL
-        """;
+    public const string RunTimeSql = CollectorRunTimeReads.RunTimeSql;
 
-    /// <summary>Every run time, fleet-wide and every server's, for a schedule read that is not scoped to one server (#11009).</summary>
-    public const string AllRunTimeSql = """
-        SELECT server_id, collector_name, run_at_minute
-        FROM config.config_collector_run_times
-        """;
+    public const string AllRunTimeSql = CollectorRunTimeReads.AllRunTimeSql;
 
-    private static readonly IReadOnlyDictionary<string, CollectorRunTimeReading> s_none =
-        new Dictionary<string, CollectorRunTimeReading>(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// The run time and next due time of every collector in <paramref name="rows"/> that has a run time on this server.
-    /// The clock is read only when a run time exists. A store below V160 has no run-time table, so 42P01 answers none.
-    /// </summary>
-    public static async Task<IReadOnlyDictionary<string, CollectorRunTimeReading>> ReadAsync(
+    public static Task<IReadOnlyDictionary<string, CollectorRunTimeReading>> ReadAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<CollectorHealth> rows, DateTime nowUtc,
-        Microsoft.Extensions.Logging.ILogger? logger = null, CancellationToken cancellationToken = default)
-    {
-        var overrides = new List<ScheduleOverride>();
-        await using (var command = postgres.CreateCommand(ScheduleSql))
-        {
-            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-            DarlingMcpReadParameters.AddInt(command, serverId);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                overrides.Add(new ScheduleOverride(
-                    reader.IsDBNull(0) ? null : reader.GetInt32(0),
-                    reader.GetString(1),
-                    reader.IsDBNull(2) ? null : reader.GetInt32(2),
-                    reader.IsDBNull(3) ? null : reader.GetInt32(3),
-                    reader.IsDBNull(4) ? null : reader.GetBoolean(4)));
-            }
-        }
+        Microsoft.Extensions.Logging.ILogger? logger = null, CancellationToken cancellationToken = default) =>
+        CollectorRunTimeReads.ReadAsync(
+            postgres, serverId, rows.Select(ToRow).ToList(), nowUtc, DarlingWorker.WatermarkFloorLookback, McpCommandDeadlines.ReadSeconds,
+            async token => (await DarlingServerClockReader.ReadAsync(postgres, serverId, token)).ToUtc,
+            () => WarnDenied(WarnTo(logger)), cancellationToken);
 
-        var runTimes = await ReadRunTimesAsync(postgres, serverId, logger, cancellationToken);
-        var layered = StoreConfigProvider.MergeRunTimes(overrides, runTimes);
-
-        if (!layered.Any(o => o.RunAtMinute is >= 0))
-        {
-            return s_none;
-        }
-
-        var clock = await DarlingServerClockReader.ReadAsync(postgres, serverId, cancellationToken);
-        return Compute(serverId, layered, rows, clock.ToUtc, nowUtc);
-    }
-
-    /// <summary>The fleet's and this server's run-time rows. A store below V160 (42P01) or a role that may not read the table
-    /// (42501, one warning) answers an empty list. Any other failure propagates. Matches the state code, not the message text:
-    /// lc_messages is not always English.</summary>
+    /// <summary><see cref="CollectorRunTimeReads.ReadRunTimesAsync(NpgsqlDataSource,int?,int,Action,CancellationToken)"/>.</summary>
     internal static Task<IReadOnlyList<RunTimeOverride>> ReadRunTimesAsync(
         NpgsqlDataSource postgres, int? serverId, Microsoft.Extensions.Logging.ILogger? logger, CancellationToken cancellationToken) =>
-        ReadRunTimesAsync(
-            async () =>
-            {
-                var runTimes = new List<RunTimeOverride>();
-                await using var command = postgres.CreateCommand(serverId is null ? AllRunTimeSql : RunTimeSql);
-                command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-                if (serverId is int scopedServerId)
-                {
-                    DarlingMcpReadParameters.AddInt(command, scopedServerId);
-                }
+        CollectorRunTimeReads.ReadRunTimesAsync(
+            postgres, serverId, McpCommandDeadlines.ReadSeconds, () => WarnDenied(WarnTo(logger)), cancellationToken);
 
-                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    runTimes.Add(new RunTimeOverride(
-                        reader.IsDBNull(0) ? null : reader.GetInt32(0),
-                        reader.GetString(1),
-                        reader.GetInt16(2)));
-                }
+    /// <summary>The read and the warning passed in, so the two refusals are testable without a store.</summary>
+    internal static Task<IReadOnlyList<RunTimeOverride>> ReadRunTimesAsync(
+        Func<Task<List<RunTimeOverride>>> read, Action<string> warn) =>
+        CollectorRunTimeReads.ReadRunTimesAsync(read, () => WarnDenied(warn));
 
-                return runTimes;
-            },
-            WarnTo(logger));
+    private static void WarnDenied(Action<string> warn) =>
+        warn("get_collection_health: the MCP role cannot read config.config_collector_run_times (42501), so collector run times are not shown. "
+            + "Run " + DarlingManagedRoles.ProvisionRolesScriptPath + " on the store to grant it SELECT.");
 
     /// <summary>The warning's destination: the MCP tool's logger, which reaches the service log. The service wires no Trace
     /// listener, so a Trace warning would reach nothing; Trace stays only as the fallback when no logger was passed.</summary>
@@ -146,92 +68,13 @@ internal static class DarlingCollectorRunTimeReader
             }
         };
 
-    /// <summary>The state-code handling of <see cref="ReadRunTimesAsync(NpgsqlDataSource,int,CancellationToken)"/>, with the read
-    /// and the warning passed in so the two refusals are testable without a store.</summary>
-    internal static async Task<IReadOnlyList<RunTimeOverride>> ReadRunTimesAsync(
-        Func<Task<List<RunTimeOverride>>> read, Action<string> warn)
-    {
-        try
-        {
-            return await read();
-        }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
-        {
-            return Array.Empty<RunTimeOverride>();
-        }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.InsufficientPrivilege)
-        {
-            warn("get_collection_health: the MCP role cannot read config.config_collector_run_times (42501), so collector run times are not shown. "
-                + "Run " + DarlingManagedRoles.ProvisionRolesScriptPath + " on the store to grant it SELECT.");
-            return Array.Empty<RunTimeOverride>();
-        }
-    }
-
-    /// <summary>
-    /// Pure: the readings for the collectors that have a run time. <paramref name="localToUtc"/> is the server clock's conversion,
-    /// or <see cref="CollectorRunTime.LocalIsUtc"/> while no clock is known.
-    /// </summary>
     internal static IReadOnlyDictionary<string, CollectorRunTimeReading> Compute(
         int serverId, IReadOnlyList<ScheduleOverride> overrides, IEnumerable<CollectorHealth> rows,
-        Func<DateTime, DateTime> localToUtc, DateTime nowUtc)
-    {
-        var result = new Dictionary<string, CollectorRunTimeReading>(StringComparer.OrdinalIgnoreCase);
-        foreach (var row in rows)
-        {
-            var collector = row.CollectorName;
-            if (!CollectorScheduleDefaults.All.ContainsKey(collector))
-            {
-                continue;
-            }
+        Func<DateTime, DateTime> localToUtc, DateTime nowUtc) =>
+        CollectorRunTimeReads.Compute(serverId, overrides, rows.Select(ToRow), localToUtc, nowUtc, DarlingWorker.WatermarkFloorLookback);
 
-            var schedule = StoreConfigProvider.ResolveSchedule(collector, serverId, overrides);
-            if (schedule.RunAtMinute is not int minute)
-            {
-                continue;
-            }
+    internal static string? SkippedDayNoteFor(CollectorHealth row, int intervalMinutes, DateTime nextRunUtc, DateTime nowUtc) =>
+        CollectorRunTimeReads.SkippedDayNoteFor(ToRow(row), intervalMinutes, nextRunUtc, nowUtc);
 
-            DateTime? next = null;
-            string? note = null;
-            if (schedule.Enabled)
-            {
-                var interval = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes);
-
-                /* The worker's floor: a last run older than it counts as never run. The health row's stamp is naive UTC. */
-                DateTime? last = row.LastRunTime is DateTime stamp && stamp >= nowUtc - DarlingWorker.WatermarkFloorLookback
-                    ? DateTime.SpecifyKind(stamp, DateTimeKind.Utc)
-                    : null;
-                next = CollectorRunTime.NextDue(nowUtc, last, minute, interval, serverId, localToUtc);
-                note = SkippedDayNoteFor(row, interval, next.Value, nowUtc);
-            }
-
-            result[collector] = new CollectorRunTimeReading(CollectorRunTime.Format(minute), next, note);
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// #4938: a run time skips a day that could not start inside its 60-minute grace and never replays it, so the collector
-    /// can cross its stale line before the next slot. The note says why and when the next run is.
-    /// <para>Needs a last run (any status) older than the stale line and than one interval plus grace plus an hour (DST),
-    /// and a next run ahead. Never a band input.</para>
-    /// </summary>
-    internal static string? SkippedDayNoteFor(CollectorHealth row, int intervalMinutes, DateTime nextRunUtc, DateTime nowUtc)
-    {
-        if (row.LastRunTime is not DateTime lastRun || nextRunUtc <= nowUtc)
-        {
-            return null;
-        }
-
-        var hoursSinceLastRun = (nowUtc - DateTime.SpecifyKind(lastRun, DateTimeKind.Utc)).TotalHours;
-        var staleLineHours = CollectorHealthClassifier.StaleThresholdHours(row.FrequencyMinutes);
-        var longestOnTimeGapHours = (intervalMinutes + CollectorRunTime.GraceMinutes + 60) / 60.0;
-        if (hoursSinceLastRun <= staleLineHours || hoursSinceLastRun <= longestOnTimeGapHours)
-        {
-            return null;
-        }
-
-        return string.Create(CultureInfo.InvariantCulture,
-            $"Skipped day: no run for {hoursSinceLastRun:0.#} hours, past this collector's {staleLineHours:0.#}-hour stale line, and its next run is not due until {nextRunUtc:u}. With a run time, a day that could not start within {CollectorRunTime.GraceMinutes} minutes of its slot is skipped, not replayed.");
-    }
+    private static CollectorRunTimeRow ToRow(CollectorHealth row) => new(row.CollectorName, row.LastRunTime, row.FrequencyMinutes);
 }

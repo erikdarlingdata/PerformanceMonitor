@@ -4476,6 +4476,12 @@
                                 <DataGridTextColumn Binding="{Binding LastSuccessFormatted}" Width="140" MinWidth="140" SortMemberPath="LastSuccessTime">
                                     <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="LastSuccessFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Last Success" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                 </DataGridTextColumn>
+                                <DataGridTextColumn x:Name="CollectorRunAtColumn" Binding="{Binding RunAt}" Width="80" MinWidth="80" Visibility="Collapsed">
+                                    <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="RunAt" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Run at" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
+                                </DataGridTextColumn>
+                                <DataGridTextColumn x:Name="CollectorNextRunColumn" Binding="{Binding NextRunFormatted}" Width="140" MinWidth="140" SortMemberPath="NextRunUtc" Visibility="Collapsed">
+                                    <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="NextRunFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Next run" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
+                                </DataGridTextColumn>
                                 <DataGridTextColumn Binding="{Binding LastRunFormatted}" Width="140" MinWidth="140" SortMemberPath="LastRunTime">
                                     <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="LastRunFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Last Run" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                 </DataGridTextColumn>
@@ -4488,6 +4494,14 @@
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
                                             <TextBlock Text="{Binding RecoveredNote}" TextTrimming="CharacterEllipsis" ToolTip="{Binding RecoveredNote}"/>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTemplateColumn x:Name="CollectorRunTimeNoteColumn" Width="220" MinWidth="160" SortMemberPath="SkippedDayNote" Visibility="Collapsed">
+                                    <DataGridTemplateColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="SkippedDayNote" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Run time" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTemplateColumn.Header>
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding SkippedDayNote}" TextTrimming="CharacterEllipsis" ToolTip="{Binding SkippedDayNote}"/>
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>

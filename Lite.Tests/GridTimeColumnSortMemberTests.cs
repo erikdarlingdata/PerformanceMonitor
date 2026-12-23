@@ -106,6 +106,7 @@ public sealed class GridTimeColumnSortMemberTests : IDisposable
         { "Controls/ServerTab.xaml", "TraceFlagChangesGrid", "ChangeTimeLocal", Name(typeof(TraceFlagChangeRow)), "ChangeTime" },
         { "Controls/ServerTab.xaml", "CollectionHealthGrid", "LastSuccessFormatted", Name(typeof(CollectorHealthRow)), "LastSuccessTime" },
         { "Controls/ServerTab.xaml", "CollectionHealthGrid", "LastRunFormatted", Name(typeof(CollectorHealthRow)), "LastRunTime" },
+        { "Controls/ServerTab.xaml", "CollectionHealthGrid", "NextRunFormatted", Name(typeof(CollectorHealthRow)), "NextRunUtc" },
         { "Controls/ServerTab.xaml", "CollectionHealthGrid", "LastErrorFormatted", Name(typeof(CollectorHealthRow)), "LastErrorTime" },
         { "Controls/ServerTab.xaml", "CollectionLogGrid", "CollectionTimeFormatted", Name(typeof(CollectionLogRow)), "CollectionTime" },
         { "Windows/CollectionLogWindow.xaml", "LogDataGrid", "CollectionTimeFormatted", Name(typeof(CollectionLogRow)), "CollectionTime" },

@@ -1579,6 +1579,8 @@ public partial class ServerTab : UserControl
             /* #4989: the grid reads only the newest CollectionLogGridCap runs, so its notice goes through the cap-aware step. */
             var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
             await RefreshCappedGridBannerAsync(QueryWindowRelation.CollectionLog, CollectionLogWindowTruncatedBanner, windowStart, windowEnd, collectionLogTask.Result, LocalDataService.CollectionLogGridCap, row => row.CollectionTime, ct: ct);
+
+            await ShowCollectorRunTimesAsync(collectionHealthTask.Result, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1590,6 +1592,34 @@ public partial class ServerTab : UserControl
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshCollectionHealthAsync failed: {ex}");
         }
+    }
+
+    /// <summary>
+    /// #12805: fills Run at, Next run and Run time after the grid is drawn, as the web's columns do. Each column is hidden
+    /// while no row fills it. A failed read leaves them hidden and is logged.
+    /// </summary>
+    private async System.Threading.Tasks.Task ShowCollectorRunTimesAsync(List<CollectorHealthRow> rows, CancellationToken ct)
+    {
+        if (_collectorRunTimes is null) return;
+        try
+        {
+            var readings = await Task.Run(() => _collectorRunTimes.ReadAsync(_dataService, _serverId, rows, DateTime.UtcNow), ct);
+            ct.ThrowIfCancellationRequested();
+            McpCollectorRunTimes.Apply(rows, readings);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] collector run times could not be read: {ex.Message}");
+        }
+
+        if (rows.Any(row => row.RunAt is not null)) _collectionHealthFilterMgr!.UpdateData(rows);
+        CollectorRunAtColumn.Visibility = rows.Any(row => row.RunAt is not null) ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+        CollectorNextRunColumn.Visibility = rows.Any(row => row.NextRunUtc is not null) ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+        CollectorRunTimeNoteColumn.Visibility = rows.Any(row => row.SkippedDayNote is not null) ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
     }
 
     /// <summary>
