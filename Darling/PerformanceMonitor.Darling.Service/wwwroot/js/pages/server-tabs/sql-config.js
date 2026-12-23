@@ -64,7 +64,7 @@ const SCOPED_CONFIG_COLUMNS = [
 /* The scoped-configuration read groups settings under each database; the grid wants one row per setting. The
    rows live in the panel's closure, not module state, so the 60 s repaint rebuilds them from the read. */
 export function scopedConfigPanel(server) {
-  const { panel, body } = panelShell("Database Scoped Configuration", "Newest snapshot, taken when the service connected", 2, "get_database_scoped_config");
+  const { panel, body } = panelShell("Database Scoped Configuration", "Latest snapshot, taken when the service connected", 2, "get_database_scoped_config");
   const signal = getPanelSignal();
   (async () => {
     const res = await readTool("get_database_scoped_config", { server }, signal);

@@ -14,7 +14,7 @@ import { pgSeverityWord } from "./shared.js";
 export const PG_SUBSCRIPTION_COLUMNS = [
   { key: "database", label: "Database" },
   { key: "subscription", label: "Subscription" },
-  { key: "state", label: "State" },
+  { key: "state", label: "State", display: (r) => (r.state === "no_worker" ? "no worker" : r.state) },
   { key: "lag_seconds", label: "Lag (s)", format: "num1" },
   { key: "sync_workers", label: "Sync Workers" },
   { key: "apply_errors_in_window", label: "Apply Errors" },
@@ -28,8 +28,8 @@ export const PG_REPLICATION_STATS_COLUMNS = [
   { key: "sync_state", label: "Sync" },
   { key: "replay_lag_ms", label: "Replay Lag", format: "ms" },
   { key: "worst_replay_lag_ms", label: "Worst Lag", format: "ms" },
-  { key: "replay_bytes_behind", label: "Bytes Behind", format: "int" },
-  { key: "worst_replay_bytes_behind", label: "Worst Behind", format: "int" },
+  { key: "replay_bytes_behind", label: "Bytes Behind", format: "bytes" },
+  { key: "worst_replay_bytes_behind", label: "Worst Behind", format: "bytes" },
   { key: "samples", label: "Samples", format: "int" },
 ];
 

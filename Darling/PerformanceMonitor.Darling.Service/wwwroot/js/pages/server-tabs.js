@@ -289,7 +289,7 @@ export const SERVER_TABS = [
         },
         {
           title: "Memory Grants",
-          subtitle: "newest snapshot, per resource pool",
+          subtitle: "latest snapshot, per resource pool",
           viz: "table",
           windowNote: false,
           rowsKey: "grants",
@@ -308,7 +308,7 @@ export const SERVER_TABS = [
         },
         {
           title: "Resource Semaphore",
-          subtitle: "newest snapshot, per semaphore and pool",
+          subtitle: "latest snapshot, per semaphore and pool",
           viz: "table",
           windowNote: false,
           rowsKey: "grants",
@@ -319,13 +319,13 @@ export const SERVER_TABS = [
       ...fanout("get_plan_cache_bloat", { server, hours: ctx.hours }, [
         {
           title: "Plan Cache",
-          subtitle: "newest snapshot",
+          subtitle: "latest snapshot",
           viz: "stat",
           stats: PLAN_CACHE_STATS,
         },
         {
           title: "Plan Cache by Type",
-          subtitle: "newest snapshot",
+          subtitle: "latest snapshot",
           windowNote: false,
           viz: "table",
           rowsKey: "cache_types",
@@ -606,8 +606,6 @@ export const SERVER_TABS = [
           bucketKey: "bucket_minutes",
           noteKind: QUERIES_TREND_NOTE,
           emptyText: "No query duration samples in this window.",
-          /* #11930: an empty trend keeps the chart's reserved height, so the panels below do not move up when one of these ends empty. */
-          holdHeight: true,
         },
         {
           title: "Executions per Second",
@@ -619,7 +617,6 @@ export const SERVER_TABS = [
           bucketKey: "bucket_minutes",
           noteKind: QUERIES_TREND_NOTE,
           emptyText: "No query executions recorded in this window.",
-          holdHeight: true,
         },
       ])),
       lazyPanel({ title: "Procedure Duration Trend", viz: "line", noteKind: QUERIES_TREND_NOTE }, () => linePanel(
@@ -636,7 +633,6 @@ export const SERVER_TABS = [
           noteKind: QUERIES_TREND_NOTE,
           emptyText:
             "No stored-procedure activity in this window. A server that runs no stored procedures shows nothing here.",
-          holdHeight: true,
         }
       )),
       lazyPanel({ title: "Query Store Duration Trend", viz: "line" }, () => linePanel(
@@ -653,7 +649,6 @@ export const SERVER_TABS = [
           seamCaption: queryStoreSeamCaption,
           emptyText:
             "No Query Store activity in this window.",
-          holdHeight: true,
         }
       )),
       /* #2520: the same table this tab always had, now with the drill-down attached. The CPU tab keeps the
@@ -1622,7 +1617,7 @@ export const POSTGRES_TABS = [
         "columns",
         PG_COLUMN_STATS_COLUMNS,
         "planner statistics, a negative n_distinct is a ratio",
-        "No column statistics in this window. They are collected once a day, for tables above a size floor and only where the monitoring login can read the table."
+        "No column statistics in this window."
       ),
       tablePanel(
         "Disk Usage and WAL Archiving",
@@ -1636,7 +1631,7 @@ export const POSTGRES_TABS = [
       ...fanout("get_pg_capacity_forecast", { server, as_of: activeRangeEnd(server) }, [
         {
           title: "Capacity Forecast",
-          subtitle: "when disk, transaction IDs, MultiXacts, sequences and connections run out, computed from the stored history",
+          subtitle: "when each resource runs out, from the stored history",
           viz: "table",
           rowsKey: "capacity",
           rowsFrom: pgCapacityRows,
@@ -1735,7 +1730,7 @@ export const POSTGRES_TABS = [
            pending_note while the members still show). Not drawn on a target with no control plane, as the signals panel is not. */
         {
           title: "Cluster Members",
-          subtitle: "newest snapshot",
+          subtitle: "latest snapshot",
           viz: "table",
           rowsKey: "cluster_members",
           columns: PG_INSTANCE_MEMBER_COLUMNS,
@@ -1745,7 +1740,7 @@ export const POSTGRES_TABS = [
         },
         {
           title: "Pending Maintenance",
-          subtitle: "queued by AWS, newest snapshot",
+          subtitle: "queued by AWS, latest snapshot",
           viz: "table",
           rowsKey: "pending_maintenance",
           columns: PG_INSTANCE_MAINTENANCE_COLUMNS,
@@ -1767,7 +1762,7 @@ export const POSTGRES_TABS = [
         { server, limit: 5 },
         "deadlocks",
         PG_DEADLOCK_GRAPH_COLUMNS,
-        "the whole wait graph as the server wrote it, including every participant's statement, SQL normalized",
+        "each wait graph as the server wrote it, SQL normalized",
         "No deadlock graph stored for this server. If you expected one, Plan Capture Readiness above shows whether the server log can be read."
       ),
     ],
@@ -2102,7 +2097,7 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 25 },
         "subscriptions",
         PG_SUBSCRIPTION_COLUMNS,
-        "stalled first, no_worker means nothing is applying",
+        "stalled first, no worker means changes are not being applied",
         "No logical replication subscription on this server. That is expected unless this server subscribes to a publisher."
       ),
       tablePanel(

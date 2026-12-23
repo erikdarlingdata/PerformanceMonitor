@@ -136,7 +136,7 @@ export const PG_WRAPAROUND_TABLE_COLUMNS = [
   { key: "kind", label: "Kind" },
   { key: "owner_table", label: "TOAST Of" },
   { key: "worst_age", label: "Worst Age", format: "int" },
-  { key: "counter", label: "Counter" },
+  { key: "counter", label: "Counter", display: (r) => ({ xid: "XID", multixact: "MultiXact" })[r.counter] || r.counter },
   { key: "pct_toward_wraparound", label: "% to Wraparound", format: "num2" },
   { key: "xid_age", label: "XID Age", format: "int" },
   { key: "multixid_age", label: "MultiXact Age", format: "int" },

@@ -91,7 +91,7 @@ public sealed class WebDetails7702BehaviourTests
     public void TheDatabaseScopedConfigurationSubtitle_SaysWhenTheSnapshotWasTaken_NotTheSystemView()
     {
         var heading = Run().GetProperty("scopedHeading").GetString()!;
-        Assert.Contains("Newest snapshot, taken when the service connected", heading, StringComparison.Ordinal);
+        Assert.Contains("Latest snapshot, taken when the service connected", heading, StringComparison.Ordinal);
         Assert.DoesNotContain("sys.", heading, StringComparison.Ordinal);
     }
 

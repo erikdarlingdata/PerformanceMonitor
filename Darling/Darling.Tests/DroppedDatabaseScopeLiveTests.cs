@@ -76,7 +76,7 @@ public sealed class DroppedDatabaseScopeLiveTests
         var baseline = await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, GoldenServerId, 1000m, TimeoutSeconds, cancellationToken: ct);
         Assert.NotNull(Find(baseline, "idle database"));
         Assert.Contains("SalesA.", Find(baseline, "uncompressed object")!.Detail, StringComparison.Ordinal);
-        Assert.Contains("OrdersA", Find(baseline, "low IO latency")!.Detail, StringComparison.Ordinal);
+        Assert.Contains("OrdersA", Find(baseline, "low I/O latency")!.Detail, StringComparison.Ordinal);
         var baselineInputs = await DarlingFinOpsIndexAnalysisReader.GetIndexCleanupInputsAsync(dataSource, GoldenServerId, TimeoutSeconds, cancellationToken: ct);
         Assert.Contains(baselineInputs, i => i.DatabaseName == "SalesA");
 
@@ -94,7 +94,7 @@ public sealed class DroppedDatabaseScopeLiveTests
         Assert.Null(Find(rows, "idle database"));
         Assert.Null(Find(rows, "uncompressed object"));
         Assert.DoesNotContain(rows, r => r.Detail.Contains("ArchiveA", StringComparison.Ordinal) || r.Detail.Contains("SalesA", StringComparison.Ordinal));
-        Assert.Contains("OrdersA", Find(rows, "low IO latency")!.Detail, StringComparison.Ordinal);
+        Assert.Contains("OrdersA", Find(rows, "low I/O latency")!.Detail, StringComparison.Ordinal);
 
         var inputs = await DarlingFinOpsIndexAnalysisReader.GetIndexCleanupInputsAsync(dataSource, GoldenServerId, TimeoutSeconds, cancellationToken: ct);
         Assert.DoesNotContain(inputs, i => i.DatabaseName == "SalesA");

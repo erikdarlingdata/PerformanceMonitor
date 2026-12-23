@@ -124,6 +124,7 @@ public sealed class WebDetails7655BehaviourTests
     [InlineData("wraparoundCritical", "Critical: failsafe range")]
     [InlineData("autovacuumWarning", "Warning: past threshold and growing")]
     [InlineData("autovacuumCritical", "Critical: far past threshold")]
+    [InlineData("slotsWal", "Warning: retaining WAL")]
     [InlineData("slotsWarning", "Warning: inactive and growing")]
     [InlineData("slotsPlainWarning", "Warning")]
     public void TheSeverityTile_PrintsAPlainWord_NotTheReadsToken(string tile, string expected)

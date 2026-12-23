@@ -1085,15 +1085,14 @@ function waitLinkCell(server, row, timeKey) {
 
 /* #1949 ordering, which every query grid in both apps follows: the time/identity anchor, then the QUERY TEXT,
    then the metrics. Text pushed behind the metrics is text nobody scrolls to.
-   The desktop grid's columns in its order, except that Query and Module sit right of Database (the rule above)
-   rather than behind the two timestamps. The ungrouped columns are the core set and always show; the rest follow the toggles in
+   The desktop grid's columns in its order, except that Query sits right of Database (the rule above) and Module
+   follows the numbers, so Execs and the CPU columns that rank the list are in view at 1280 px. The ungrouped columns are the core set and always show; the rest follow the toggles in
    TOP_QUERY_GROUPS, all off at first. Last Execution and Creation Time arrive as UTC instants (the read converts them from the monitored
    server's clock) and print in the browser's local time; every grouped field is omitted by the read on the hourly tier and prints a dash. */
 export const TOP_QUERY_COLUMNS = [
   { key: "database_name", label: "Database", name: true },
   tagColumn(),
-  { key: "query_text", label: "Query", valueList: false, render: (r) => codeDisclosure(r.query_text) },
-  { key: "host_object", label: "Module" },
+  { key: "query_text", label: "Query", valueList: false, wrap: true, render: (r) => codeDisclosure(r.query_text) },
   { key: "last_execution_time", label: "Last Execution", format: "time", group: "Times" },
   { key: "creation_time", label: "Creation Time", format: "time", group: "Times" },
   { key: "execution_count", label: "Execs", format: "int" },
@@ -1132,6 +1131,7 @@ export const TOP_QUERY_COLUMNS = [
   { key: "max_reserved_threads", label: "Max Rsvd Threads", format: "int", group: "Parallelism" },
   { key: "min_used_threads", label: "Min Used Threads", format: "int", group: "Parallelism" },
   { key: "max_used_threads", label: "Max Used Threads", format: "int", group: "Parallelism" },
+  { key: "host_object", label: "Module" },
   { key: "query_hash", label: "Query Hash", mono: true },
   { key: "query_plan_hash", label: "Plan Hash", group: "Hashes and handles", mono: true },
   { key: "sql_handle", label: "SQL Handle", group: "Hashes and handles", mono: true },
@@ -1309,6 +1309,7 @@ const SERIES_TRENDS = {
     levels: true,
     emptyText: "No successful collector runs in this window.",
     emptyWins: true,
+    noteShort: "The five collectors with the longest run in the window.",
     note: "One line per collector, the five with the longest run in the window. Each point is the longest run in its bucket, and a collector needs runs in two buckets to draw a line, so a collector that ran in only one bucket of a short window has no line.",
     minPoints: 2,
     charts: [
@@ -1363,7 +1364,8 @@ export function seriesTrendPanel(server, ctx, kind) {
       keptWindowStrip(res),
       discontinuityStrip(res.data, { delta: spec.levels !== true }),
       ...spec.charts.flatMap(draw),
-      el("div", { class: "mp-metric-note", text: spec.note }),
+      el("div", { class: "mp-metric-note", text: spec.noteShort || spec.note }),
+      spec.noteShort ? disclosure("More detail", spec.note) : null,
       chartNote(res.data, spec.noteKind),
     ]);
   })();
@@ -1527,11 +1529,12 @@ export const HEAVIEST_COLUMNS = [
    prints its plain name (#7486), so a tile and the grid under it name one severity one way. The three severity levels are
    the words the other severity tiles and columns use, and a reason follows its level in words. */
 const PG_SEVERITY_WORDS = { ok: "Healthy", warning: "Warning", critical: "Critical" };
+const PG_ACRONYMS = { wal: "WAL", xid: "XID" };
 export function pgSeverityWord(token) {
   if (token == null || token === "") return null;
   const [level, ...reason] = String(token).split("_");
   const word = PG_SEVERITY_WORDS[level.toLowerCase()] || level.charAt(0).toUpperCase() + level.slice(1).toLowerCase();
-  return reason.length ? word + ": " + reason.join(" ") : word;
+  return reason.length ? word + ": " + reason.map((w) => PG_ACRONYMS[w.toLowerCase()] || w).join(" ") : word;
 }
 const PG_SEVERITY_TILE = { key: "worst_severity", label: "Severity", display: (d) => pgSeverityWord(d.worst_severity), small: true };
 
