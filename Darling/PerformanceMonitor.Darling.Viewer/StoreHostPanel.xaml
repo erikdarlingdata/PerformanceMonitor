@@ -13,13 +13,29 @@
                 </DataTrigger>
             </Style.Triggers>
         </Style>
+        <!-- #12805: the web grids' copy and CSV, as the neighbouring grids' menu offers them. -->
+        <ContextMenu x:Key="DataGridContextMenu">
+            <MenuItem Header="Copy _Cell" Click="CopyCell_Click">
+                <MenuItem.Icon><TextBlock Text="&#x1F4CB;"/></MenuItem.Icon>
+            </MenuItem>
+            <MenuItem Header="Copy _Row" Click="CopyRow_Click">
+                <MenuItem.Icon><TextBlock Text="&#x1F4C4;"/></MenuItem.Icon>
+            </MenuItem>
+            <MenuItem Header="Copy _All Rows" Click="CopyAllRows_Click">
+                <MenuItem.Icon><TextBlock Text="&#x1F4D1;"/></MenuItem.Icon>
+            </MenuItem>
+            <Separator/>
+            <MenuItem Header="_Export to CSV..." Click="ExportToCsv_Click">
+                <MenuItem.Icon><TextBlock Text="&#x1F4CA;"/></MenuItem.Icon>
+            </MenuItem>
+        </ContextMenu>
     </UserControl.Resources>
     <StackPanel>
         <TextBlock Text="Store host" FontWeight="Bold" FontSize="13" Margin="0,0,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
         <TextBlock x:Name="MessageText" TextWrapping="Wrap" Margin="0,4" Foreground="{DynamicResource ForegroundMutedBrush}"/>
         <StackPanel x:Name="Body" Visibility="Collapsed">
             <TextBlock x:Name="HeadlineText" TextWrapping="Wrap" Margin="0,0,0,4" Foreground="{DynamicResource ForegroundMutedBrush}"/>
-            <DataGrid x:Name="FactsGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserSortColumns="False"
+            <DataGrid x:Name="FactsGrid" AutoGenerateColumns="False" IsReadOnly="True" ContextMenu="{StaticResource DataGridContextMenu}" CanUserSortColumns="False"
                       GridLinesVisibility="Horizontal" HeadersVisibility="Column">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Host" Binding="{Binding Host}" Width="190"/>
@@ -34,7 +50,7 @@
             </DataGrid>
 
             <TextBlock Text="Settings" FontWeight="Bold" Margin="0,10,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
-            <DataGrid x:Name="SettingsGrid" AutoGenerateColumns="False" IsReadOnly="True"
+            <DataGrid x:Name="SettingsGrid" AutoGenerateColumns="False" IsReadOnly="True" ContextMenu="{StaticResource DataGridContextMenu}"
                       GridLinesVisibility="Horizontal" HeadersVisibility="Column">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Setting" Binding="{Binding Name}" Width="230" FontFamily="Consolas"/>
@@ -50,7 +66,7 @@
             <TextBlock Text="Planner costs" FontWeight="Bold" Margin="0,10,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
             <TextBlock x:Name="PlannerWarningText" TextWrapping="Wrap" Margin="0,0,0,4" Visibility="Collapsed"
                        Foreground="{DynamicResource ForegroundMutedBrush}"/>
-            <DataGrid x:Name="PlannerGrid" AutoGenerateColumns="False" IsReadOnly="True"
+            <DataGrid x:Name="PlannerGrid" AutoGenerateColumns="False" IsReadOnly="True" ContextMenu="{StaticResource DataGridContextMenu}"
                       GridLinesVisibility="Horizontal" HeadersVisibility="Column">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Setting" Binding="{Binding Name}" Width="230" FontFamily="Consolas"/>
