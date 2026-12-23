@@ -301,17 +301,17 @@ public sealed partial class DarlingMcpDataTools
 
                 if (filtered)
                 {
-                    return McpHelpers.Status(
+                    return McpHelpers.WatchedStatus(McpHelpers.Status(
                         "empty",
-                        $"No collector runs on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} matched {McpHelpers.DescribeCollectionLogFilters(collector_name, min_duration_ms, status)}. This says nothing about the window as a whole: the filters were applied, so unfiltered runs may well exist. Drop them to see what the window holds, and check collector_name against the names get_collection_health lists, since it is matched exactly.", emptyNotice.AsHints());
+                        $"No collector runs on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} matched {McpHelpers.DescribeCollectionLogFilters(collector_name, min_duration_ms, status)}. This says nothing about the window as a whole: the filters were applied, so unfiltered runs may well exist. Drop them to see what the window holds, and check collector_name against the names get_collection_health lists, since it is matched exactly.", emptyNotice.AsHints()));
                 }
 
-                return McpHelpers.Status(
+                return McpHelpers.WatchedStatus(McpHelpers.Status(
                     "empty",
                     emptyNotice.QuietUnlessCut(
                         factual: $"No collector runs recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                         coveredClaim: ". This server HAS collected before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent runs."),
-                    emptyNotice.AsHints());
+                    emptyNotice.AsHints()));
             }
 
             var result = rows.Select(r => new
