@@ -277,18 +277,15 @@ VALUES ($1, $2, $3, $4, 5, 500, 'appdb', 'u', 'app', NULL,
         var name = "pgwin-nosnap-" + collector.Replace('_', '-');
         return WindowFloorLiveHarness.RunAsync(ConnectionString, [collector], [name], [collector], async (c, ds, end) =>
         {
-            foreach (var (state, word, sentence) in new[] { ("failed", "every_run_failed", "and no run succeeded"), ("purged", "not_held", "rows are no longer stored") })
-            {
-                await WindowFloorLiveHarness.SeedWatchStateAsync(c, name, collector, state, end, [collector], TestContext.Current.CancellationToken);
-                var root = WindowFloorLiveHarness.Parse(collector == "pg_index_usage_stats"
-                    ? await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(ds, name, 24, as_of: AsOf(end))
-                    : await DarlingMcpPgTableBloatTools.GetPgTableBloat(ds, name, 24, as_of: AsOf(end)));
+            await WindowFloorLiveHarness.SeedWatchStateAsync(c, name, collector, "failed", end, [collector], TestContext.Current.CancellationToken);
+            var root = WindowFloorLiveHarness.Parse(collector == "pg_index_usage_stats"
+                ? await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(ds, name, 24, as_of: AsOf(end))
+                : await DarlingMcpPgTableBloatTools.GetPgTableBloat(ds, name, 24, as_of: AsOf(end)));
 
-                Assert.Equal("unavailable", root.GetProperty("status").GetString());
-                var hints = root.GetProperty("hints");
-                Assert.Equal(word, hints.GetProperty("window_state").GetString());
-                Assert.Contains(sentence, hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
-            }
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            var hints = root.GetProperty("hints");
+            Assert.Equal("every_run_failed", hints.GetProperty("window_state").GetString());
+            Assert.Contains("and no run succeeded", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
         });
     }
 

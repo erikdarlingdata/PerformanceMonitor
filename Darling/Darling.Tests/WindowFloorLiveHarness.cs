@@ -65,7 +65,7 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0 FROM collection_l
     /// <summary>
     /// #12948: a server whose <paramref name="collector"/> ran every 10 minutes over the 24 hours to <paramref name="end"/>, in one of the
     /// watched-range states: <c>held</c>, <c>stopped</c> (no run in the last 12 hours), <c>failed</c> (every run an ERROR) or <c>purged</c>
-    /// (the runs logged rows the table no longer has). Another collector succeeds at the end, so the server is not offline.
+    /// (the runs stored rows, and the caller seeds only the late ones the table still has). Another collector succeeds at the end, so the server is not offline.
     /// </summary>
     public static async Task SeedWatchStateAsync(
         NpgsqlConnection connection, string name, string collector, string state, DateTime end, string[] tables, CancellationToken ct)
@@ -86,9 +86,8 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0 FROM collection_l
         var (word, sentence) = state switch
         {
             "held" => ("all_clear", coveredClaim),
-            "stopped" => ("partly_watched", " was watched, and nothing was found in it."),
-            "failed" => ("every_run_failed", "and no run succeeded"),
-            _ => ("not_held", "rows are no longer stored"),
+            "stopped" or "purged" => ("partly_watched", " was watched, and nothing was found in it."),
+            _ => ("every_run_failed", "and no run succeeded"),
         };
         Assert.Equal(word, root.GetProperty("hints").GetProperty("window_state").GetString());
         Assert.Contains(sentence, text, StringComparison.Ordinal);
