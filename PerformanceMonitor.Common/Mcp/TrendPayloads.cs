@@ -809,7 +809,8 @@ internal static class TrendPayloads
     {
         head["bucket"] = TrendBuckets.Word(bucketMinutes);
         head["bucket_minutes"] = bucketMinutes;
-        head["aggregate_note"] = TrendBuckets.Sizing(requested, autoBudget, pointsOverTarget);
+        /* #12988: pointsOverTarget is a bound from the window's length; the note names the points this reply holds. */
+        head["aggregate_note"] = TrendBuckets.Sizing(requested, autoBudget, pointsOverTarget is null ? null : waits.Count + blocked.Count);
         head["note"] = $"Each point is one {TrendBuckets.Adjective(bucketMinutes)} bucket stamped at the bucket's start (a point in the window's first bucket at the window's start). {CurrentWaitsFiguresNote}";
         /* Two series in one payload because they are read together: a wait-type spike with no blocked sessions is a resource wait,
            and the same spike WITH them is contention. */
