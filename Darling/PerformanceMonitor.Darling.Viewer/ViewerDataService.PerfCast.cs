@@ -109,7 +109,7 @@ public sealed record ViewerPerfCastPlanRisk(string State, string Sentence, PlanR
         var timedOut = failure is TimeoutException || failure.InnerException is TimeoutException || failure is OperationCanceledException;
         return new ViewerPerfCastPlanRisk(Failed, timedOut
             ? string.Create(CultureInfo.InvariantCulture, $"The plan risk read timed out after {timeoutSeconds} s, so no plan risks are given. The CPU projection is unaffected.")
-            : $"The plan risk read failed ({failure.GetType().Name}), so no plan risks are given. The CPU projection is unaffected.", null);
+            : $"The plan risk read failed ({DarlingPlanRiskRead.FailureName(failure)}), so no plan risks are given. The CPU projection is unaffected.", null);
     }
 }
 

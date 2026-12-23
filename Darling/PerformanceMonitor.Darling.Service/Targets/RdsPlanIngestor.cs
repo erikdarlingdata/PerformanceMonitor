@@ -88,7 +88,8 @@ public sealed class RdsPlanIngestor
 
         /* #4708: a rotated file is finished and the newest file opened in the SAME cycle (bounded), rather than
            the old file on one cycle and the new one on the next. */
-        var outcome = await RdsLogSource.RunPassesAsync(
+        var outcome = await _logs.RunPassesAsync(
+            nameof(RdsPlanIngestor), serverId, host,
             () => IngestPassAsync(serverId, storageName, host, pgLogUsesCsvlog, loginConnectionString, role, store, cancellationToken));
 
         /* #9523: the store time of the whole cycle (the restore above, each pass's COPY and position save) goes out
