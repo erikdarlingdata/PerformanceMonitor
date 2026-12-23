@@ -417,7 +417,7 @@ VALUES ($1, $2, $3, $4, $5, 'rpc_completed', 'Db', 'SELECT 1', 5000000)",
         var text = hints.GetProperty("effective_start").GetString()!;
         Assert.EndsWith("Z", text, StringComparison.Ordinal);
         Assert.Equal(McpHelpers.FormatEffectiveStart(floor), text);
-        Assert.Contains("was watched", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+        Assert.Contains("known to have been watched, and nothing was found in it", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
         AssertNoReachKey(hints);
     }
 
