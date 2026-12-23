@@ -90,8 +90,6 @@ GROUP BY source_id, metric_name
 
     private sealed record Member(string Id, string? Role, string? Class, string? StorageType, double? MinAcu, double? MaxAcu, DateTime? ChangedAt);
 
-    /// <param name="aurora">True for Aurora. RDS has no billed I/O check, and only RDS counts low free memory.</param>
-    /// <param name="cpuPrecondition">Why Performance Insights has no data for this server, or null.</param>
     /// <summary>
     /// The checks for an Aurora or RDS PostgreSQL target, or null for every other target. The service and the Viewer both decide here.
     /// </summary>
@@ -170,6 +168,8 @@ GROUP BY source_id, metric_name
         }
     }
 
+    /// <param name="aurora">True for Aurora. RDS has no billed I/O check, and only RDS counts low free memory.</param>
+    /// <param name="cpuPrecondition">Why Performance Insights has no data for this server, or null.</param>
     public static async Task<PgAwsCostAnswer> ReadAsync(
         NpgsqlDataSource dataSource, int serverId, bool aurora, decimal monthly, DateTime nowUtc, string? cpuPrecondition,
         int commandTimeoutSeconds, CancellationToken cancellationToken = default)
