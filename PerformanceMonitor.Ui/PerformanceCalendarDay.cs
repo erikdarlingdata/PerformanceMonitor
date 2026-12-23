@@ -38,6 +38,9 @@ namespace PerformanceMonitor.Ui
         /// <summary>#12805: <see cref="DailySummaryRetention.Note"/> for the day, or null for a collected one.</summary>
         public string? DataNote { get; init; }
 
+        /// <summary>#12805: the short line the day detail shows for <see cref="DataNote"/>, whose text is its tooltip.</summary>
+        public string? ShortDataNote { get; init; }
+
         /// <summary>The day's top wait type (for the panel's key-metrics line).</summary>
         public string TopWaitType { get; init; } = string.Empty;
 

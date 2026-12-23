@@ -80,8 +80,6 @@ public partial class ViewerServerTab
            await is not priced against contention that has already finished. */
         readFanOut.Release();
 
-        /* #12805: after the declared width ends, like the role read below, so it adds no lane to it. */
-        await Timed(timer, "collector cost read", _dataService.ApplyCollectorCostAsync(_server.ServerId, healthTask.Result));
         _extensionsNotOffered = notOfferedTask.Result;
         /* #12027: a PostgreSQL target's stored role is one keyed row, read on its own after the width above ends, so it adds no lane to the reads priced there. */
         var roleTask = ReadPostgresRoleAsync();
@@ -99,6 +97,10 @@ public partial class ViewerServerTab
         ShowServerConnectionState();
         ShowConnectionFailures(healthTask.Result);
         AskAlertReadsOnce();
+        /* #12805: the columns the grid shows beside its first rows, read once those are drawn. A failed read leaves them blank. */
+        await Timed(timer, "collector cost read", _dataService.ApplyCollectorCostAsync(_server.ServerId, healthTask.Result));
+        _collectionHealthFilterMgr!.UpdateData(healthTask.Result);
+        CollapseEmptyCollectorColumns(healthTask.Result);
         /* #8549: the two reads that follow the join are store reads too, so they are named rather than counted as client work. */
         await Timed(timer, "skipped slots read", ShowSkippedCyclesAsync());
         await Timed(timer, "sweep pressure read", ShowSweepPressureAsync());

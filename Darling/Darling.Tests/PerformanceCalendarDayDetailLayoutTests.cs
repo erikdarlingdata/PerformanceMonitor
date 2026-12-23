@@ -112,13 +112,14 @@ public sealed class PerformanceCalendarDayDetailLayoutTests
             {
                 calendar.SelectedDate = day;
                 var note = (TextBlock)calendar.FindName("DayDetailNote");
-                return note.Visibility == Visibility.Visible ? note.Text : "";
+                return note.Visibility == Visibility.Visible ? note.Text + "|" + System.Windows.Automation.AutomationProperties.GetHelpText(note) : "";
             }
 
             return new List<string> { Note(DoubleClicked), Note(Clicked) };
         });
 
-        Assert.Equal(DailySummaryRetention.PurgedDayMessage(DoubleClicked, "alpha", new DateTime(2026, 8, 10)), texts[0]);
+        Assert.Equal("This day's data is older than the store keeps, so it has no health verdict.|"
+            + DailySummaryRetention.PurgedDayMessage(DoubleClicked, "alpha", new DateTime(2026, 8, 10)), texts[0]);
         Assert.Equal("", texts[1]);
     }
 

@@ -1182,10 +1182,10 @@ LIMIT 1";
         return items;
     }
 
-    /// <summary>Shared reader for the two collection-log projections (identical column list).</summary>
     private static long PhaseMs(NpgsqlDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? 0 : Convert.ToInt64(reader.GetValue(ordinal));
 
+    /// <summary>Shared reader for the two collection-log projections (identical column list).</summary>
     private static async Task<List<CollectionLogRow>> ReadCollectionLogAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {
         var items = new List<CollectionLogRow>();

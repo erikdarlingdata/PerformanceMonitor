@@ -364,6 +364,7 @@ namespace PerformanceMonitor.Ui
             DayDetailWhyLabel.Visibility = Visibility.Visible;
 
             var note = day?.DataNote;
+            var shortNote = day?.ShortDataNote ?? note;
             var purged = day?.Purged ?? (RetentionHorizon is { } horizon
                 && DailySummaryRetention.StateFor(selected.Value, 0, 0, horizon) == DailySummaryDataState.Purged);
             if (purged)
@@ -371,9 +372,10 @@ namespace PerformanceMonitor.Ui
                 DayDetailWhyLabel.Visibility = Visibility.Collapsed;
                 DayDetailReasons.ItemsSource = null;
                 note = DailySummaryRetention.PurgedDayMessage(selected.Value, ServerName, RetentionHorizon);
+                shortNote = DailySummaryRetention.ShortNote(DailySummaryDataState.Purged);
             }
 
-            DayDetailNote.Text = note ?? string.Empty;
+            EmptyState.SetShortened(DayDetailNote, shortNote ?? string.Empty, note == shortNote ? null : note);
             DayDetailNote.Visibility = note == null ? Visibility.Collapsed : Visibility.Visible;
 
             // Key metrics only make sense for a collected day.

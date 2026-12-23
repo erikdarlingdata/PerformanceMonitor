@@ -49,6 +49,7 @@ public partial class ServerTab : UserControl
                 PeakBlockMs = r.MaxBlockDurationMs,
                 Purged = r.DataState == DailySummaryDataState.Purged,
                 DataNote = r.RetentionHorizon is { } horizon ? DailySummaryRetention.Note(r.DataState, horizon, r.SignalSourcesPresent) : null,
+                ShortDataNote = r.RetentionHorizon is null ? null : DailySummaryRetention.ShortNote(r.DataState),
             }).ToList();
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)

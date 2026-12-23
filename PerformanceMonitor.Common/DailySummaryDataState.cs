@@ -96,6 +96,16 @@ namespace PerformanceMonitor.Common
             CultureInfo.InvariantCulture,
             $"{summaryDate:yyyy-MM-dd} is before {serverName}'s retention_horizon ({retentionHorizon:yyyy-MM-dd}): the per-signal tables the health band reads (deadlocks, blocking, CPU, memory, waits) have been purged for that day, so no health verdict is possible and the counts would be zeros by construction, not by measurement. Longer-lived sources may still record the day: collection_runs and alert_count below are real where non-zero.");
 
+        /// <summary>#12805: what a calendar's day detail shows for a day that is not <see cref="DailySummaryDataState.Collected"/>. The full
+        /// text (<see cref="PurgedDayMessage"/> or <see cref="Note"/>) goes in its tooltip.</summary>
+        public static string? ShortNote(DailySummaryDataState state) => state switch
+        {
+            DailySummaryDataState.Purged => "This day's data is older than the store keeps, so it has no health verdict.",
+            DailySummaryDataState.PastHorizon => "Some of this day's data is older than the store keeps, so it has no health verdict.",
+            DailySummaryDataState.NoRunRecord => "No collector run is recorded for this day, so its counts may be incomplete.",
+            _ => null,
+        };
+
         /// <summary>The one-sentence reason a non-collected day carries on its row, <c>null</c> for a collected day.
         /// It says what the zeros are, so a reader seeing <c>deadlock_count: 0</c> beside <c>health_band: NoData</c>
         /// need not guess which to believe.</summary>
