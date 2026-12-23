@@ -90,6 +90,11 @@ let fleetCards = [
   { server_id: 9, server_name: "srv-i", display_name: "" },
 ];
 let fleetDown = false;
+/* The registry (/api/admin/servers), which also holds a disabled server; null answers with an error. */
+let registry = [
+  { server_id: 7, server_name: "srv-g", display_name: "Server G" },
+  { server_id: 12, server_name: "srv-off", display_name: "Server Off" },
+];
 const ruleReads = [];
 let canEdit = true;
 let gate = null;
@@ -104,6 +109,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (url === "/api/session") return reply(200, { can_edit: canEdit });
   if (url === "/api/read/list_query_tags") return reply(200, { status: "ok", tag_count: tagList.length, tags: tagList, map, ...(listCut ? { truncated: true, assignments_returned: 2 } : {}) });
   if (url === "/api/fleet") return fleetDown ? reply(500, { error: "fleet down" }) : reply(200, { cards: fleetCards, tags: [] });
+  if (url === "/api/admin/servers") return registry ? reply(200, { servers: registry }) : reply(500, { error: "registry down" });
   if ((url === "/api/query-tag-rules" || url.startsWith("/api/query-tag-rules?")) && method === "GET") {
     ruleReads.push(url);
     const asked = url.includes("?server_id=") ? Number(url.split("?server_id=")[1]) : null;
@@ -249,6 +255,23 @@ try {
       const afterTick = { shown: field(main, "rule_server_filter").value, rules: items("data-rule-id").map((n) => n.attrs["data-rule-id"]) };
       await pickServer("rule_server_filter", "");
       return { first, picked, tickRead, afterTick, back: { read: ruleReads[ruleReads.length - 1], rules: items("data-rule-id").map((n) => n.attrs["data-rule-id"]) } };
+    },
+    /* #12805: rules on a server that is gone (99) and on a disabled one (12), first with the registry unread. */
+    serverRemoved: async () => {
+      const rule = (id, server_id) => ({ id, field: "host", pattern: "x*", priority: 20, enabled: true, tag_id: 1, tag: "Reports", server_id });
+      rulesList = [rule(7, 99), rule(8, 12)];
+      const names = () => items("data-rule-id").map((n) => n.textContent);
+      const known = registry;
+      registry = null;
+      await mountPage();
+      const unread = names();
+      registry = known;
+      await page.renderManageQueryTags(main);
+      await settle();
+      const read = names();
+      const edit = all(main, (n) => n.attrs["aria-label"] === "Edit rule 7")[0];
+      await fire(edit, "click");
+      return { unread, read, options: all(field(main, "server_id"), (n) => n.tag === "option").map((n) => n.textContent) };
     },
     fleetDown: async () => {
       fleetDown = true;

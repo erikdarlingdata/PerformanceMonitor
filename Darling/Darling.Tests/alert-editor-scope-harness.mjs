@@ -35,7 +35,7 @@ let mod;
 try {
   fs.cpSync(jsDir, dir, { recursive: true });
   const file = path.join(dir, "alert-editor.js");
-  fs.appendFileSync(file, "\nexport { definitionToModel as __scopeHarnessLoad, modelToDefinition as __scopeHarnessSave, previewRequest as __scopeHarnessPreview, hysteresisSection as __harnessSamples, advancedSection as __harnessAdvanced, alertSaveBlocker as __harnessBlocker, readyToCheck as __harnessReady, thresholdInput as __harnessThreshold };\n");
+  fs.appendFileSync(file, "\nexport { definitionToModel as __scopeHarnessLoad, modelToDefinition as __scopeHarnessSave, previewRequest as __scopeHarnessPreview, hysteresisSection as __harnessSamples, advancedSection as __harnessAdvanced, alertSaveBlocker as __harnessBlocker, readyToCheck as __harnessReady, thresholdInput as __harnessThreshold, blankModel as __harnessBlank, seededModel as __harnessSeeded };\n");
   mod = await import(pathToFileURL(file).href);
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
@@ -90,7 +90,14 @@ function unreadableCritical() {
   return mod.__harnessBlocker(model);
 }
 
+/* #12805: what a rule starts with, by where it came from. */
+const starts = (m) => [m.windowHours, m.breachSamples, m.clearSamples];
+
 console.log(JSON.stringify({
+  startsNew: starts(mod.__harnessBlank()),
+  startsSeeded: starts(mod.__harnessSeeded({ name: "x" })),
+  startsStored: starts(mod.__scopeHarnessLoad({ metric: { ...metric, hours: 6 }, predicate, hysteresis: { breachSamples: 5, clearSamples: 4 } }, "rule", "", true)),
+  startsStoredBare: starts(mod.__scopeHarnessLoad({ metric: { source: "wait_stats" }, predicate }, "rule", "", true)),
   critical: unreadableCritical(),
   breach: ["0", "-2", "2.5"].map((t) => typed("Breach samples", t)),
   clear: ["0", "-2", "2.5"].map((t) => typed("Clear samples", t)),

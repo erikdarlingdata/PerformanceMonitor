@@ -106,6 +106,19 @@ public sealed class AlertEditorScopeBehaviourTests
     }
 
     [Fact]
+    public void ANewRule_StartsWithTheViewersValues_AndAStoredRuleKeepsItsOwn()
+    {
+        var shape = Run();
+        double[] Starts(string key) => shape.GetProperty(key).EnumerateArray().Select(v => v.GetDouble()).ToArray();
+
+        Assert.Equal(new[] { 0.25, 3, 2 }, Starts("startsNew"));
+        Assert.Equal(new[] { 0.25, 3, 2 }, Starts("startsSeeded"));
+        Assert.Equal(new double[] { 6, 5, 4 }, Starts("startsStored"));
+        // A definition that leaves them out runs with the backend's defaults, so the editor shows those.
+        Assert.Equal(new double[] { 1, 1, 1 }, Starts("startsStoredBare"));
+    }
+
+    [Fact]
     public void AServersListWithNoMode_LoadsAsServers_AndSavesThatMode()
     {
         var shape = Run().GetProperty("serversOnly");

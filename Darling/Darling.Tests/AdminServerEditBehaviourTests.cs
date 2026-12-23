@@ -825,7 +825,7 @@ public sealed class AdminServerEditBehaviourTests
         // Echo is listed without a server_id, so it has no button.
         Assert.Equal(new[] { "Alpha", "Bravo", "Echo" }, Strings(page.GetProperty("rows")));
         Assert.Equal(
-            "3 servers. Add, remove, enable or disable, and excluded databases are in the desktop Manage Servers window.",
+            "3 servers. Add, remove, enable or disable a server, and set its excluded databases, capture plans and alert delivery mode, in the desktop Manage Servers window.",
             Assert.Single(Strings(page.GetProperty("notice"))));
     }
 

@@ -21,6 +21,7 @@
  */
 
 import { storeHeaders, el, mount, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, parseUtc, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
+import { METRIC_NAMES } from "../metric-names.js";
 import * as api from "../alerts-api.js";
 
 /** The most characters a note holds (KnownPatternMatcher.MaxNoteLength). The server refuses more; the counter only warns early. */
@@ -58,9 +59,9 @@ function expiryToSend(boxText, stored) {
   return parseUtc(stored).toISOString();
 }
 
-/** The write body for a form's raw string values. Blank server, metric, time and expiry are null (any / never); blank zone is the
- *  browser's zone only when a time of day is set. The whole entry is sent every time: PUT replaces. */
-export function formToBody(values, zoneFallback, storedExpiry) {
+/** The write body for a form's raw string values. Blank server, metric, time and expiry are null (any / never). A blank zone
+ *  is null, which the matcher reads as UTC (#12805). The whole entry is sent every time: PUT replaces. */
+export function formToBody(values, storedExpiry) {
   const text = (k) => (values[k] == null ? "" : String(values[k]).trim());
   const time = text("time_of_day");
   const zone = text("time_zone");
@@ -70,7 +71,7 @@ export function formToBody(values, zoneFallback, storedExpiry) {
     server_id: /^-?\d+$/.test(server) ? Number(server) : null,
     metric_name: text("metric_name") || null,
     time_of_day: time || null,
-    time_zone: time ? zone || zoneFallback || null : null,
+    time_zone: time ? zone || null : null,
     window_minutes: time && /^\d+$/.test(windowText) ? Number(windowText) : null,
     note: values.note == null ? "" : String(values.note),
     expires_at_utc: expiryToSend(text("expires_at_utc"), storedExpiry),
@@ -78,12 +79,12 @@ export function formToBody(values, zoneFallback, storedExpiry) {
 }
 
 /** The form values for an entry read from get_known_patterns. */
-export function valuesOf(e, zoneFallback) {
+export function valuesOf(e) {
   return {
     server_id: e.server_id == null ? "" : String(e.server_id),
     metric_name: e.metric_name || "",
     time_of_day: e.time_of_day || "",
-    time_zone: e.time_zone || zoneFallback || "",
+    time_zone: e.time_zone || "",
     window_minutes: e.window_minutes == null ? "" : String(e.window_minutes),
     note: e.note || "",
     expires_at_utc: isoToLocalInput(e.expires_at_utc),
@@ -251,7 +252,7 @@ function entryRow(e, canEdit) {
   ];
   if (canEdit) {
     cells.push(el("td", { class: "mute-actions" }, [
-      el("button", { class: "btn", type: "button", text: "Edit", onClick: () => openForm({ mode: "edit", id: e.id, storedExpiry: e.expires_at_utc, values: valuesOf(e, browserZoneOrBlank()) }) }),
+      el("button", { class: "btn", type: "button", text: "Edit", onClick: () => openForm({ mode: "edit", id: e.id, storedExpiry: e.expires_at_utc, values: valuesOf(e) }) }),
       el("button", { class: "btn", type: "button", text: "Delete", onClick: () => remove(e) }),
     ]));
   }
@@ -333,9 +334,10 @@ function formNode() {
     el("div", { class: "meta", text: "An alert that matches ALL filled fields shows this note. Blank fields match anything." }),
     form.banner ? el("div", { class: "strip error", role: "alert", "data-role": "refusal", text: form.banner }) : null,
     labelled("Server", serverSelect()),
-    labelled("Metric (blank = any alert)", textInput("metric_name", "Metric", "text")),
+    labelled("Metric (blank = any alert)", textInput("metric_name", "Metric", "text", { list: "known-pattern-metrics" }),
+      el("datalist", { id: "known-pattern-metrics" }, METRIC_NAMES.map((m) => el("option", { value: m })))),
     timeRow,
-    labelled("Time zone (IANA id)", textInput("time_zone", "Time zone", "text", { placeholder: browserZoneOrBlank() })),
+    labelled("Time zone (IANA id, blank = UTC)", textInput("time_zone", "Time zone", "text")),
     labelled("Window, minutes either side (0 to " + MAX_WINDOW + ", blank = " + DEFAULT_WINDOW + ")", textInput("window_minutes", "Window minutes", "text", { inputmode: "numeric" })),
     labelled("Note (required, " + MAX_NOTE + " characters at most)", note, counter),
     expiresRow,
@@ -369,7 +371,7 @@ async function submit() {
   if (saveButton) saveButton.disabled = true;
   let res;
   try {
-    const body = formToBody(f.values, browserZoneOrBlank(), f.storedExpiry);
+    const body = formToBody(f.values, f.storedExpiry);
     res = f.mode === "create" ? await createEntry(body) : await replaceEntry(f.id, body);
   } finally {
     busy = false;

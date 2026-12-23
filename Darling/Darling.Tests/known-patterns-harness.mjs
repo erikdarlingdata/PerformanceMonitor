@@ -280,6 +280,23 @@ try {
       button(main, "Save").fire("click"); await tick();
       out.writes = writes.map((w) => ({ method: w.method, url: w.url, req: w.req }));
     },
+    /* #12805: the metric box suggests names and takes any text, and a cleared zone box is sent as null. */
+    async metricAndZone() {
+      const main = newMain(); await page.renderKnownPatterns(main);
+      button(main, "New known pattern").fire("click");
+      const listId = field(main, "metric_name").attrs.list;
+      out.choices = main.find((n) => n.tag === "datalist" && n.attrs.id === listId).flatMap((d) => d.children.map((o) => o.attrs.value));
+      type(main, "metric_name", "Custom:abc");
+      type(main, "time_of_day", "02:00");
+      type(main, "time_zone", "");
+      type(main, "note", "n");
+      entries = [entry({ time_zone: null })];
+      button(main, "Save").fire("click"); await tick();
+      button(main, "Edit").fire("click");
+      out.editZone = field(main, "time_zone").attrs.value;
+      button(main, "Save").fire("click"); await tick();
+      out.sent = writes.map((w) => ({ metric: w.req.metric_name, zone: w.req.time_zone }));
+    },
     async remove() {
       entries = [entry()];
       writeReply = () => ({ status: 200, body: { status: "deleted", id: 5 } });
@@ -309,9 +326,9 @@ try {
       out.under = role(main, "note-counter").textContent;
     },
     async pure() {
-      out.timeOnlyZone = page.formToBody({ time_of_day: "02:00", time_zone: "", note: "n" }, "Europe/Paris");
-      out.noTimeNoZone = page.formToBody({ time_zone: "Europe/Paris", window_minutes: "30", note: "n" }, "Europe/Paris");
-      out.negativeServer = page.formToBody({ server_id: "-1714925380", note: "n" }, "UTC");
+      out.timeOnlyZone = page.formToBody({ time_of_day: "02:00", time_zone: "", note: "n" });
+      out.noTimeNoZone = page.formToBody({ time_zone: "Europe/Paris", window_minutes: "30", note: "n" });
+      out.negativeServer = page.formToBody({ server_id: "-1714925380", note: "n" });
       out.interpret400 = page.interpretWrite(400, { status: "invalid", error: "The refusal." });
       out.interpret404 = page.interpretWrite(404, { status: "not_found" }).kind;
       out.interpret403 = page.interpretWrite(403, {}).kind;

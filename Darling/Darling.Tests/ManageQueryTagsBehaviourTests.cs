@@ -160,16 +160,30 @@ public sealed class ManageQueryTagsBehaviourTests
     }
 
     [Fact]
-    public void ARuleOnAKnownServer_ShowsItsName_AnUnlistedIdFallsBackToServerN_AndANameLessCardShowsTheServerName()
+    public void ARuleOnAKnownServer_ShowsItsName_AnUnlistedIdReadsRemoved_AndANameLessCardShowsTheServerName()
     {
         if (!TryRun("ruleServerNames", out var r)) return;
 
         var rules = Strings(r.GetProperty("rules"));
         Assert.Contains("(Server G)", rules[1]);
         Assert.DoesNotContain("server 7", rules[1]);
-        Assert.Contains("(server 99)", rules[2]);
+        Assert.Contains("(server 99 (removed))", rules[2]);
         Assert.Contains("(srv-i)", rules[3]);
         Assert.Equal(new[] { "All servers", "Server G", "Server H", "srv-i" }, Strings(r.GetProperty("options")));
+    }
+
+    [Fact]
+    public void ARemovedServer_ReadsRemovedInTheListAndThePick_ButNotBeforeThatIsKnown_AndADisabledOneKeepsItsName()
+    {
+        if (!TryRun("serverRemoved", out var r)) return;
+
+        var unread = Strings(r.GetProperty("unread"));
+        Assert.Contains("(server 99)", unread[0]);
+        Assert.Contains("(server 12)", unread[1]);
+        var read = Strings(r.GetProperty("read"));
+        Assert.Contains("(server 99 (removed))", read[0]);
+        Assert.Contains("(Server Off)", read[1]);
+        Assert.Contains("server 99 (removed)", Strings(r.GetProperty("options")));
     }
 
     [Fact]

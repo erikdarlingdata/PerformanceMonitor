@@ -52,6 +52,12 @@ const MIN_WINDOW_HOURS = 1 / 60;
 const MIN_INTERVAL_SECONDS = 30;
 const DEFAULT_WINDOW_HOURS = 1;
 
+/* #12805: what a new rule starts with, the same as the desktop viewer. A stored rule or a template that leaves one of these out
+   keeps the backend's own default instead (definitionToModel). */
+const NEW_RULE_WINDOW_HOURS = 15 / 60;
+const NEW_RULE_BREACH_SAMPLES = 3;
+const NEW_RULE_CLEAR_SAMPLES = 2;
+
 /* The evaluation-window choices (all within [MinWindowHours, MaxWindowHours]); a loaded rule's own window is added
    if it is not one of these, so the select always shows exactly what is applied. */
 const WINDOW_OPTIONS = [
@@ -160,7 +166,7 @@ function blankModel() {
     expiresOriginal: null,
     expired: false,
     metric: scalarMetricModel(),
-    windowHours: DEFAULT_WINDOW_HOURS,
+    windowHours: NEW_RULE_WINDOW_HOURS,
     op: "gt",
     warn: "",
     critical: "",
@@ -168,8 +174,8 @@ function blankModel() {
     upper: "",
     critLower: "",
     critUpper: "",
-    breachSamples: 1,
-    clearSamples: 1,
+    breachSamples: NEW_RULE_BREACH_SAMPLES,
+    clearSamples: NEW_RULE_CLEAR_SAMPLES,
     scopeMode: "all",
     scopeServers: [],
     scopeTagId: null,

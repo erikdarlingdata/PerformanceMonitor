@@ -193,7 +193,7 @@ export async function renderManageQueryTags(main) {
   const formBox = el("div", {});
   const body = el("div", {});
   mount(main, [headEl, noticeBox, formBox, body]);
-  live = { main, headEl, noticeBox, formBox, body, canEdit, tags: [], rules: [], map: null, rulesError: null, servers: [], filterSel: null };
+  live = { main, headEl, noticeBox, formBox, body, canEdit, tags: [], rules: [], map: null, rulesError: null, servers: [], registry: new Map(), checkedIds: new Set(), filterSel: null };
   if (form) mount(formBox, formNode());
   mount(body, loadingStrip("Loading query tags…"));
   await refresh(live);
@@ -218,6 +218,7 @@ async function refresh(state) {
   state.rulesError = r ? null : ruleRes.message || "The rules could not be read.";
   if (r) state.rules = Array.isArray(r.rules) ? r.rules : [];
   state.rulesFilter = filter;
+  await checkUnlisted(state);
   if (selectedId != null && !state.tags.some((x) => x.id === selectedId)) selectedId = null;
   draw(state);
   refreshOptions(state);
@@ -235,10 +236,25 @@ async function loadServers(state) {
   state.serversLoaded = true;
 }
 
-/** A server's name for the page: its display name or server name, "server N" when the fleet does not list it. */
+/* #12805: the fleet leaves out a disabled server, and one added since it was read. An id it does not list is looked up in the registry
+   once, so only a server that is gone is called removed. A failed read is tried again on the next tick. */
+async function checkUnlisted(state) {
+  if (!state.serversLoaded) return;
+  const ids = [ruleServerFilter, ...[...state.rules, ...state.tags.flatMap((t) => t.assignments)].map((x) => x.server_id)]
+    .filter((id) => id != null && id !== "").map(Number)
+    .filter((id) => !state.checkedIds.has(id) && !state.servers.some((s) => s.id === id));
+  if (!ids.length) return;
+  const res = await apiGet("/api/admin/servers");
+  if (res.kind !== "data" || !res.data || !Array.isArray(res.data.servers)) return;
+  for (const s of res.data.servers) if (Number.isInteger(s.server_id)) state.registry.set(s.server_id, s.display_name || s.server_name);
+  ids.forEach((id) => state.checkedIds.add(id));
+}
+
+/** A server's name for the page. An id that is no longer registered reads "server N (removed)", and plain "server N" until that is known. */
 function serverLabel(state, id) {
   const known = state.servers.find((s) => s.id === Number(id));
-  return known ? known.label : "server " + id;
+  if (known) return known.label;
+  return state.registry.get(Number(id)) || "server " + id + (state.checkedIds.has(Number(id)) ? " (removed)" : "");
 }
 
 /** The options of a server pick list: the blank choice first, then every server; a value the fleet no longer lists stays selectable. */

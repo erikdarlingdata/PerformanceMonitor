@@ -27,6 +27,7 @@
 
 import { storeHash, storeHeaders, el, mount, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
 import * as api from "../alerts-api.js";
+import { METRIC_NAMES } from "../metric-names.js";
 
 /** The editable text scope/pattern fields, in form order, with their labels. `reason` and the expiry follow. */
 export const TEXT_FIELDS = [
@@ -42,6 +43,7 @@ export const TEXT_FIELDS = [
   { key: "reason", label: "Reason" },
 ];
 const EXPIRY = "expires_at_utc";
+const NEW_RULE_LASTS_MS = 24 * 60 * 60 * 1000;
 /* #6231: the optional start; until it passes the rule is stored and listed but mutes nothing (a quiet window set ahead of planned work). */
 const STARTS = "starts_at_utc";
 /* server_id is not a form field: it arrives from an Alert History pre-fill and rides along in the create body, so
@@ -411,6 +413,8 @@ function openForm(f) {
   form = { errors: {}, banner: null, exists: null, confirmEmpty: false, ...f };
   /* A new rule's schedule zone starts as the browser's; it rides along only when times are filled in (see scheduleOf). */
   if (form.values[RECUR_ZONE] == null) form.values[RECUR_ZONE] = browserZoneOrBlank();
+  /* #12805: a new rule, from a link too, starts with an end so a forgotten mute does not last forever. A cleared box means never. */
+  if (form.mode === "create" && form.values[EXPIRY] == null) form.values[EXPIRY] = isoToLocalInput(new Date(Date.now() + NEW_RULE_LASTS_MS).toISOString());
   drawForm();
 }
 
@@ -534,6 +538,10 @@ function fieldRow(key, label, type) {
     input,
     form.errors[key] ? el("span", { class: "mute-rules-field-error", text: form.errors[key] }) : null,
   ]);
+  if (key === "metric_name") {
+    input.setAttribute("list", "mute-metrics");
+    row.appendChild(el("datalist", { id: "mute-metrics" }, METRIC_NAMES.map((m) => el("option", { value: m }))));
+  }
   if (TIME_BOX_REFUSALS[key]) (form.boxes || (form.boxes = {}))[key] = { input, row, note: null };
   return row;
 }

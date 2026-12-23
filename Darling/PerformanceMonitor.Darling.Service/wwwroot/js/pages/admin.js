@@ -846,7 +846,7 @@ function failure(res, emptyPrefix) {
 /* The Servers tab's note, by what the session probe said (#5240). A probe that failed is not the same as a read-only
    seat: reloading fixes the first and never the second, so each gets its own words. */
 const NOTE_READ_ONLY = "This sign-in is read-only. Add, edit and remove servers in the desktop Manage Servers window.";
-const NOTE_EDITING = "Add, remove, enable or disable, and excluded databases are in the desktop Manage Servers window.";
+const NOTE_EDITING = "Add, remove, enable or disable a server, and set its excluded databases, capture plans and alert delivery mode, in the desktop Manage Servers window.";
 const NOTE_PROBE_FAILED = "Could not check whether this sign-in can make changes. Reload the page.";
 
 function serversNote(session) {
