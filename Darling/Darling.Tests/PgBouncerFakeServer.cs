@@ -32,7 +32,7 @@ internal enum FakeTls
     Silent,
 }
 
-/// <summary>A scripted PgBouncer console on a loopback port, one connection at a time. Every reply carries a notice to be skipped.</summary>
+/// <summary>A scripted PgBouncer console on a loopback port. Every reply carries a notice to be skipped.</summary>
 internal sealed class FakePgBouncer : IDisposable
 {
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
@@ -131,17 +131,32 @@ internal sealed class FakePgBouncer : IDisposable
 
     private async Task AcceptAsync()
     {
-        try
+        while (!_stop.IsCancellationRequested)
         {
-            while (!_stop.IsCancellationRequested)
+            try
             {
-                using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
-                await ServeAsync(client.GetStream(), _stop.Token);
+                var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                _ = Task.Run(() => HandleAsync(client, _stop.Token));
+            }
+            catch (Exception)
+            {
+                /* The listener stops with the server. */
             }
         }
-        catch (Exception)
+    }
+
+    private async Task HandleAsync(TcpClient client, CancellationToken ct)
+    {
+        using (client)
         {
-            /* The listener stops with the server, and a client that hangs up early ends its connection. */
+            try
+            {
+                await ServeAsync(client.GetStream(), ct);
+            }
+            catch (Exception)
+            {
+                /* A client that hangs up early ends only its own connection. */
+            }
         }
     }
 
