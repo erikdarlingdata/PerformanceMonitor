@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -469,7 +470,113 @@ AND   hypertable_name = 'query_store_stats';";
         Assert.Contains(start, answer.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
     }
 
+    /// <summary>#12963: a short read of every database reads raw alone, so its empty answer over a window the interval table still holds points at
+    /// the two calls that read the table, and both return rows.</summary>
+    [Fact]
+    public async Task AShortWindowRawLost_WhileTheTableHoldsIt_PointsAtTheCallsThatReadTheTable()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(timescale: true, ct);
+        await LogStoredRowsAsync(rig, ct);
+        await DropRawChunksOlderThanAsync(rig, S.AddDays(2), ct);
+
+        var end = S.AddHours(27);
+        var answer = await TopAsync(rig, end, hours: 6, database: null, ct);
+
+        await AssertWindowNotReadAsync(rig, answer, end, hours: 6, notHeld: false, ct);
+        var message = answer.GetProperty("message").GetString();
+        Assert.Contains("hours_back", message, StringComparison.Ordinal);
+        Assert.Contains("database_name", message, StringComparison.Ordinal);
+        Assert.Equal(message, answer.GetProperty("hints").GetProperty("truncation_note").GetString());
+        Assert.NotEqual(0, (await TopAsync(rig, end, hours: 24, database: null, ct)).GetProperty("queries").GetArrayLength());
+        Assert.NotEqual(0, (await TopAsync(rig, end, hours: 6, database: "qsA", ct)).GetProperty("queries").GetArrayLength());
+    }
+
+    /// <summary>#12963: the gate serves the table for a window that ends before the table's read start, because it only compares the two floors.
+    /// The answer then names no start after the window, and says the rows are not held only where the table cannot hold them either.</summary>
+    [Fact]
+    public async Task AWindowThatEndsBeforeTheTablesReadStart_IsNotRead_AndNamesNoStartAfterIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(timescale: true, ct);
+        await LogStoredRowsAsync(rig, ct);
+        await DropRawChunksOlderThanAsync(rig, S.AddDays(2), ct);
+        await PurgeTableAsync(rig.Connection, S.AddMinutes(90), ct);
+
+        /* The table's oldest interval starts at S + 2 h, so nothing is held before it, whichever tier the read asks. */
+        var before = S.AddHours(1);
+        await AssertWindowNotReadAsync(rig, await TopAsync(rig, before, hours: 24, database: null, ct), before, hours: 24, notHeld: true, ct);
+        await AssertWindowNotReadAsync(rig, await TopAsync(rig, before, hours: 6, database: "qsA", ct), before, hours: 6, notHeld: true, ct);
+        await AssertWindowNotReadAsync(rig, await TopAsync(rig, before, hours: 6, database: null, ct), before, hours: 6, notHeld: true, ct);
+
+        /* Between that interval and the read start the table still holds rows, which the read leaves out. */
+        var margin = S.AddHours(27);
+        foreach (var hours in new[] { 6, 24 })
+        {
+            var answer = await TopAsync(rig, margin, hours, database: null, ct);
+            await AssertWindowNotReadAsync(rig, answer, margin, hours, notHeld: false, ct);
+            Assert.Contains(McpHelpers.FormatEffectiveStart(S.AddHours(2) + QueryStoreIntervalWide.PurgeEdgeMargin), answer.GetProperty("message").GetString(), StringComparison.Ordinal);
+        }
+
+        /* A table that began after the window holds nothing of it. */
+        await ForceFilledSinceAsync(rig.Connection, S.AddHours(30), ct);
+        await AssertWindowNotReadAsync(rig, await TopAsync(rig, margin, hours: 6, database: null, ct), margin, hours: 6, notHeld: true, ct);
+
+        /* A slow cadence keeps the read at raw's floor, above rows the table holds. */
+        await ForceFilledSinceAsync(rig.Connection, S.AddDays(-1), ct);
+        await ExecAsync(rig.Connection,
+            $"INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes) VALUES ({ServerId}, 'query_store', 240)", null, ct);
+        var slow = await TopAsync(rig, S.AddHours(30), hours: 24, database: null, ct);
+        await AssertWindowNotReadAsync(rig, slow, S.AddHours(30), hours: 24, notHeld: false, ct);
+        Assert.Contains(McpHelpers.FormatEffectiveStart(S.AddDays(2)), slow.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>#12963: the same table route in get_query_store_regressions, for a server first collected inside the baseline window. Its rows were
+    /// stored and purged, so the answer is not that nothing was ever collected.</summary>
+    [Fact]
+    public async Task Regressions_OverAPurgedWindow_ServedByTheTables_SayItIsNotHeld()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(timescale: true, ct);
+        await LogStoredRowsAsync(rig, ct);
+        await ExecAsync(rig.Connection, "DELETE FROM collect.collection_log WHERE server_id = @server_id AND collection_time < @cutoff", S.AddDays(-3), ct);
+        await DropRawChunksOlderThanAsync(rig, S.AddDays(2), ct);
+        await PurgeTableAsync(rig.Connection, S.AddMinutes(90), ct);
+
+        var answer = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(
+            rig.Postgres, ServerName, hours_back: 24, as_of: AsOf(S), cancellationToken: ct)).RootElement;
+
+        var runs = await RunsAsync(rig, S.AddDays(-1).AddDays(-DarlingQueryStoreRegressionReader.BaselineLookbackDays), S, ct);
+        Assert.Equal("unavailable", answer.GetProperty("status").GetString());
+        Assert.Equal(DarlingMcpWindowNotice.NotHeldFinding("Query Store", "there is nothing to compare", runs), answer.GetProperty("message").GetString());
+        Assert.Equal(JsonValueKind.Null, answer.GetProperty("hints").GetProperty("effective_start").ValueKind);
+    }
+
     /* ---- helpers ------------------------------------------------------------------------------------------ */
+
+    private static string AsOf(DateTime naiveUtc) => DateTime.SpecifyKind(naiveUtc, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
+
+    private static Task LogStoredRowsAsync(Rig rig, CancellationToken ct) =>
+        ExecAsync(rig.Connection, "UPDATE collect.collection_log SET rows_collected = 3 WHERE server_id = @server_id", null, ct);
+
+    private static async Task<JsonElement> TopAsync(Rig rig, DateTime end, int hours, string? database, CancellationToken ct) =>
+        JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(
+            rig.Postgres, ServerName, hours, TestTop, database_name: database, as_of: AsOf(end), cancellationToken: ct)).RootElement;
+
+    private static async Task<long> RunsAsync(Rig rig, DateTime start, DateTime end, CancellationToken ct) =>
+        (await DarlingCollectorRunFactsReader.ReadAsync(rig.Postgres, ServerId, "query_store", start, end, ct)).SuccessfulRunsInWindow ?? 0;
+
+    /// <summary>The answer for a window that was stored and not read: a cut window without a start. <paramref name="notHeld"/> says whether it
+    /// is the sentence that no tier holds the rows.</summary>
+    private static async Task AssertWindowNotReadAsync(Rig rig, JsonElement answer, DateTime end, int hours, bool notHeld, CancellationToken ct)
+    {
+        Assert.True(answer.GetProperty("status").GetString() == "unavailable", answer.ToString());
+        var hints = answer.GetProperty("hints");
+        Assert.True(hints.GetProperty("window_truncated").GetBoolean(), answer.ToString());
+        Assert.True(hints.GetProperty("effective_start").ValueKind == JsonValueKind.Null, answer.ToString());
+        var finding = DarlingMcpWindowNotice.NotHeldFinding("Query Store", "no query can be ranked", await RunsAsync(rig, end.AddHours(-hours), end, ct));
+        Assert.True(notHeld == (finding == answer.GetProperty("message").GetString()), answer.ToString());
+    }
 
     /// <summary>
     /// Runs the real retention delete for the interval table (#5569: the row-capped cursor form, batch by

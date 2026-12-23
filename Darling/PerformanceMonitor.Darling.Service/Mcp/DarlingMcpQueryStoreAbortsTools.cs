@@ -189,13 +189,15 @@ public sealed class DarlingMcpQueryStoreAbortsTools
                 var anyRuns = await DarlingDataReader.QueryStoreWindowHasRowsOnTierAsync(postgres, resolved.ServerId, requestedStart, windowEnd, databases, read.Table, cancellationToken);
                 if (anyRuns)
                 {
-                    return McpHelpers.StatusForDatabase(
+                    return McpHelpers.WatchedStatus(McpHelpers.StatusForDatabase(
                         "empty",
                         $"No Query Store query on {resolved.DisplayName} had an aborted or exception run {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}"
                         + (scopeName is null ? "" : $" for {(databases.Names.Count > 1 ? DatabaseFilter.ManyDatabasesDescription : "database '" + scopeName + "'")}")
-                        + ". Other runs were recorded in the window, so this is a measured zero"
-                        + (!watched.IsAllClear ? " only over what was watched. " + watched.Sentence : truncated ? ", over the part of the window the store holds (see effective_start)." : "."),
-                        scopeName, hints);
+                        + ". Other runs were recorded in the window"
+                        + (watched.State == "partly_watched" ? ", so this is a measured zero only over what was watched. " + watched.Sentence
+                            : !watched.IsAllClear ? ". " + watched.Sentence
+                            : ", so this is a measured zero" + (truncated ? ", over the part of the window the store holds (see effective_start)." : ".")),
+                        scopeName, hints));
                 }
 
                 /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */

@@ -542,6 +542,18 @@ internal static partial class DarlingDataReader
     internal static TimeSpan QueryStoreTopTableMinWindow(DatabaseFilter databases) =>
         databases.IsAll ? QueryStoreTopMinWindow : TimeSpan.Zero;
 
+    /// <summary>#12963: the gate's plan for the shortest window ending at <paramref name="endUtc"/> that a top read of every database may
+    /// take from the interval table, or null when the gate says raw. Reads no Query Store row.</summary>
+    internal static async Task<QueryStoreIntervalWide.WideReadPlan?> QueryStoreTopShortestTablePlanAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        var plan = await QueryStoreIntervalWide.ResolveReadAsync(
+            connection, serverId, endUtc - QueryStoreTopMinWindow, endUtc, literalWindowEnd: null, QueryStoreTopMinWindow,
+            McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken);
+        return plan.UseTable ? plan : null;
+    }
+
     public static Task<List<QueryStoreRow>> GetQueryStoreTopAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, string? databaseName,
         CancellationToken cancellationToken = default) =>

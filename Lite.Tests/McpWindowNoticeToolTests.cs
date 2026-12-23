@@ -866,7 +866,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
     /// <summary>
     /// #5015: a filter whose database has captures in the baseline and none in the window is a missing recent side FOR THAT
     /// DATABASE, not the all-clear: the server-wide probe saw both sides (another database wrote the window), and no query of
-    /// the filtered database was compared. The answer is the server-wide "nothing collected IN the last N hour(s)" one, with
+    /// the filtered database was compared. The answer is the server-wide "nothing collected in the last N hour(s)" one, with
     /// the window hints, naming the database.
     /// </summary>
     [Fact]
@@ -883,7 +883,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         AssertTruncatedAt(EmptyHints(root), floor, "query_store_stats");
         var message = root.GetProperty("message").GetString()!;
         Assert.Contains("database_name 'Db'", message, StringComparison.Ordinal);
-        Assert.Contains("nothing of it collected IN the last 24 hours", message, StringComparison.Ordinal);
+        Assert.Contains("nothing of it collected in the last 24 hours", message, StringComparison.Ordinal);
         Assert.Contains("NOT the all-clear", message, StringComparison.Ordinal);
         Assert.DoesNotContain("this is the all-clear", message, StringComparison.Ordinal);
     }
@@ -960,7 +960,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
 
         var root = Root(await McpQueryTools.GetQueryStoreRegressions(Service(), _serverManager, ServerName, hours_back: 24));
 
-        Assert.Contains("nothing collected IN the last 24 hours", root.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains("nothing collected in the last 24 hours", root.GetProperty("message").GetString(), StringComparison.Ordinal);
         AssertTruncatedAt(EmptyHints(root), floor, "query_store_stats");
     }
 
@@ -1020,7 +1020,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
 
     /// <summary>
     /// #5015, RED: rows only from 30 days ago leave a 168-hour grid with no columns, and the answer used to say "nothing
-    /// collected IN the last 168 hour(s)" beside <c>window_truncated: false</c>, a contradiction. The store holds no
+    /// collected in the last 168 hour(s)" beside <c>window_truncated: false</c>, a contradiction. The store holds no
     /// collection in the window, so the keys now say so.
     /// </summary>
     [Fact]
@@ -1032,7 +1032,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
 
         var root = Root(await McpQueryTools.GetQueryHeatmap(Service(), _serverManager, ServerName, hours_back: 168));
 
-        Assert.Contains("nothing collected IN the last 168 hours", root.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains("nothing collected in the last 168 hours", root.GetProperty("message").GetString(), StringComparison.Ordinal);
         /* #7459: nothing in the window while older rows exist is a collector that may have stopped, which is unavailable and not a true negative. */
         Assert.Equal("unavailable", root.GetProperty("status").GetString());
         AssertNothingHeld(root.GetProperty("hints"), "query_stats");

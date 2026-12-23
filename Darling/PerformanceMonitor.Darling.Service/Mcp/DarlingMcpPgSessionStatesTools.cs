@@ -518,8 +518,9 @@ public sealed class DarlingMcpPgSessionStatesTools
 
         if (DarlingMcpWindowNotice.HoldsNothing(notice))
         {
-            return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, displayName, end, McpHelpers.Status(
-                "empty",
+            /* No offline sentence in front (#12963): the rows were recorded, so "nothing was recorded" would be false. */
+            return McpHelpers.Status(
+                "unavailable",
                 DarlingMcpWindowNotice.NotHeldFinding(
                     "session", "no session can be shown", kept.CapturesTotal,
                     $"{(kept.CapturesWithSessions == 0 ? "none" : kept.CapturesWithSessions.ToString(CultureInfo.InvariantCulture))} of them found one"),
@@ -532,7 +533,7 @@ public sealed class DarlingMcpPgSessionStatesTools
                     window_truncated = notice.WindowTruncated,
                     window_state = notice.WindowState,
                     truncation_note = notice.TruncationNote,
-                }), cancellationToken, start);
+                });
         }
 
         if (kept.CapturesTotal > 0)
@@ -540,8 +541,8 @@ public sealed class DarlingMcpPgSessionStatesTools
             return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, displayName, end, McpHelpers.Status(
                 "empty",
                 notice.QuietUnlessCut(
-                    factual: $"No session held a transaction open past the collector's floor on {displayName} in the last "
-                        + $"{CountText.Plural(hoursBack, "hour")}, across {CountText.Plural(kept.CapturesTotal, "capture")}",
+                    factual: $"No session held a transaction open past the collector's floor on {displayName} "
+                        + $"{McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, across {CountText.Plural(kept.CapturesTotal, "capture")}",
                     coveredClaim: ". This is the healthy "
                         + "state and a real all-clear rather than missing data - the collector stores nothing when "
                         + "every transaction is short.",

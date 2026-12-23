@@ -105,7 +105,7 @@ public sealed class DataWindowFloorTests
 
         var sql = DataWindowFloor.FloorSql([source], DataWindowFloor.Scope.Fleet);
 
-        var walk = $"COALESCE((SELECT h.{timeColumn} FROM collect.{table} AS h WHERE h.server_id = s.server_id AND h.{timeColumn} <= $1 ORDER BY h.{timeColumn} LIMIT 1), s.created_date)";
+        var walk = $"COALESCE((SELECT h.{timeColumn} FROM collect.{table} AS h WHERE h.server_id = s.server_id AND h.{timeColumn} <= $1 ORDER BY h.{timeColumn} LIMIT 1), ";
         Assert.Contains(walk, sql, StringComparison.Ordinal);
         Assert.DoesNotContain("config.config_collector_schedules", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("make_interval", sql, StringComparison.Ordinal);

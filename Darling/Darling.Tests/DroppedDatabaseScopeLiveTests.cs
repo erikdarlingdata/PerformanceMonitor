@@ -203,6 +203,13 @@ public sealed class DroppedDatabaseScopeLiveTests
            unavailable), and this server is meant to be collecting. */
         await WindowFloorLiveHarness.SeedWatchedAsync(connection, serverName, "procedure_stats", now.AddDays(-8), now.AddMinutes(-5), ct);
 
+        /* The row those runs stored: a procedure's first sighting has zero deltas, so it is on record and does not rank. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle,
+                                           delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds)
+              VALUES ($1,$2,$3,$4,'GoneDb','dbo','usp_Work','0xHGoneDb',0,0,0,0,60)",
+            CollectionIdGenerator.Next(), now.AddMinutes(-90), serverId, serverName);
+
         await SnapshotAsync(connection, serverId, serverName, TimeSpan.FromHours(1), ct, "GoneDb", "LiveDb");
         await SnapshotAsync(connection, serverId, serverName, TimeSpan.FromMinutes(5), ct, "LiveDb");
 
@@ -286,6 +293,72 @@ public sealed class DroppedDatabaseScopeLiveTests
         Assert.Empty(LeftOut(later.RootElement));
         using var past = JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresByCpu(dataSource, serverName, hours_back: 168, top: 1, offset: McpHelpers.MaxTop));
         Assert.Equal("offset", past.RootElement.GetProperty("hints").GetProperty("parameter").GetString());
+    }
+
+    /// <summary>#12963: rows of a dropped database alone are held rows, so no top read calls their window purged. A row that ranks is returned (with
+    /// a mark, except by get_query_store_top, which does not tell a dropped database apart), and one that does not rank leaves an empty page.</summary>
+    [Theory]
+    [InlineData("query_stats", 900, "queries")]
+    [InlineData("query_stats", 0, "queries")]
+    [InlineData("procedure_stats", 900, "procedures")]
+    [InlineData("procedure_stats", 0, "procedures")]
+    [InlineData("query_store", 900, "queries")]
+    public async Task ATopRead_WhoseOnlyRowsAreADroppedDatabases_DoesNotCallThemPurged(string collector, int executions, string rowsField)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), BaseSkip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        const string serverName = "dropped-scope-held";
+        var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
+        await DarlingMcpTestData.RegisterServerAsync(connection, serverId, serverName, ct);
+        var now = DarlingMcpTestData.Naive(DateTime.UtcNow);
+        foreach (var minutes in new[] { 5, 90 })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1,$2,$3,$4,$5,100,'SUCCESS',1)",
+                CollectionIdGenerator.Next(), serverId, serverName, collector, now.AddMinutes(-minutes));
+        }
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, collector switch
+        {
+            "query_stats" => @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash, sql_handle, query_text,
+                                   delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+                               VALUES ($1,$2,$3,$4,'GoneDb','0xQ1','0xP1','0xH1','SELECT 1',$5,$5 * 1000,$5 * 2000,60)",
+            "procedure_stats" => @"INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle,
+                                       delta_execution_count, delta_worker_time, delta_elapsed_time, delta_spills, sample_interval_seconds)
+                                   VALUES ($1,$2,$3,$4,'GoneDb','dbo','usp_Work','0xH1',$5,$5 * 1000,$5 * 2000,0,60)",
+            _ => @"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, query_hash, query_plan_hash, query_text,
+                       execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time)
+                   VALUES ($1,$2,$3,$4,'GoneDb',1,1,'0xQ1','0xP1','SELECT 1',$5,1000,800,$2)",
+        }, CollectionIdGenerator.Next(), now.AddMinutes(-90), serverId, serverName, (long)executions);
+        await SnapshotAsync(connection, serverId, serverName, TimeSpan.FromHours(1), ct, "GoneDb", "LiveDb");
+        await SnapshotAsync(connection, serverId, serverName, TimeSpan.FromMinutes(5), ct, "LiveDb");
+
+        var json = collector switch
+        {
+            "query_stats" => await DarlingMcpDataTools.GetTopQueriesByCpu(dataSource, serverName, hours_back: 24, cancellationToken: ct),
+            "procedure_stats" => await DarlingMcpDataTools.GetTopProceduresByCpu(dataSource, serverName, hours_back: 24, cancellationToken: ct),
+            _ => await DarlingMcpDataTools.GetQueryStoreTop(dataSource, serverName, hours_back: 24, cancellationToken: ct),
+        };
+
+        using var answer = JsonDocument.Parse(json);
+        if (executions > 0)
+        {
+            var row = Assert.Single(answer.RootElement.GetProperty(rowsField).EnumerateArray());
+            Assert.Equal("GoneDb", row.GetProperty("database_name").GetString());
+            Assert.Equal(collector != "query_store", row.TryGetProperty("database_dropped", out var mark) && mark.GetBoolean());
+            return;
+        }
+
+        Assert.True(answer.RootElement.GetProperty("status").GetString() == "empty", json);
+        Assert.DoesNotContain("no longer holds", answer.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.True(answer.RootElement.GetProperty("hints").GetProperty("effective_start").ValueKind == JsonValueKind.String, json);
     }
 
     /// <summary>

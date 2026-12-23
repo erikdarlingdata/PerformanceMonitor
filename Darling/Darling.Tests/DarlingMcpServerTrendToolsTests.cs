@@ -346,9 +346,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
             Assert.All(pps, pp => Assert.Equal(550.0, pp.GetProperty("multi_use_mb").GetDouble(), 2));
             Assert.All(pps, pp => Assert.EndsWith("Z", pp.GetProperty("time").GetString(), StringComparison.Ordinal));
 
-            // A window with nothing in it, on a server that HAS collected, says empty.
+            // A window with nothing in it and no logged run says that nobody watched it (#12948).
             var quiet = await DarlingMcpServerTrendTools.GetServerTrend(postgres, "plan_cache", ServerName, 1, end.AddDays(-3).ToString("o", System.Globalization.CultureInfo.InvariantCulture));
-            Assert.Equal("empty", DarlingMcpTestData.StatusOf(quiet));
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(quiet));
 
             // A null column is omitted, not written as null.
             await DarlingMcpTestData.ExecAsync(connection, ct, $"UPDATE plan_cache_stats SET single_use_size_mb = NULL, multi_use_size_mb = NULL WHERE server_id = {ServerId}");

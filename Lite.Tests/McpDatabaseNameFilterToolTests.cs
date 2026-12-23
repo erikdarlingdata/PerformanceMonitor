@@ -214,13 +214,13 @@ public sealed class McpDatabaseNameFilterToolTests : IClassFixture<SharedDuckDbF
         var cased = await McpHealthParserTools.GetSevereErrors(
             _dataService, _serverManager, ServerName, database_name: "proddb");
         using (var doc = JsonDocument.Parse(cased))
-            Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
 
         var none = await McpHealthParserTools.GetSevereErrors(
             _dataService, _serverManager, ServerName, database_name: "NoSuchDb");
         Assert.False(McpHelpers.IsErrorEnvelope(none), $"tool returned an error: {none}");
         using var noneDoc = JsonDocument.Parse(none);
-        Assert.Equal("empty", noneDoc.RootElement.GetProperty("status").GetString());
+        Assert.Equal("unavailable", noneDoc.RootElement.GetProperty("status").GetString());
         Assert.Contains("for the database NoSuchDb", none);
     }
 
