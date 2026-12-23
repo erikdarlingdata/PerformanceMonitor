@@ -52,6 +52,9 @@ public partial class InvestigationsWindow : Window
     internal InvestigationsWindow(ViewerDataService dataService, bool readOnly, string login)
     {
         InitializeComponent();
+        AskUnsavedProfile = () => MessageBox.Show(this,
+            "There are unsaved changes to the environment profile. Yes saves them, No discards them, and Cancel keeps editing.",
+            "Save changes?", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         _login = login;
         IsEditable = !readOnly;
@@ -216,8 +219,54 @@ public partial class InvestigationsWindow : Window
         }
     }
 
+    private sealed record FeedbackInput(int Verdict, int Corrected, string Missed, string Comment);
+
+    private static readonly FeedbackInput NoFeedbackInput = new(0, 0, "", "");
+
+    /// <summary>What was typed for each report until it is saved, so it is never saved on another report (#12970).</summary>
+    private readonly Dictionary<Guid, FeedbackInput> _feedbackInputs = new();
+    private Guid? _feedbackInputFor;
+
+    private void KeepFeedbackInputPerReport(Guid? next)
+    {
+        if (next == _feedbackInputFor)
+        {
+            return;
+        }
+
+        var input = new FeedbackInput(FeedbackVerdictBox.SelectedIndex, FeedbackCorrectedBox.SelectedIndex, FeedbackMissedBox.Text, FeedbackCommentBox.Text);
+        if (_feedbackInputFor is { } left)
+        {
+            _feedbackInputs[left] = input;
+            input = NoFeedbackInput;
+        }
+
+        /* Feedback typed with no report selected goes to the report chosen next. */
+        _feedbackInputFor = next;
+        ShowFeedbackInput(next is { } id && _feedbackInputs.TryGetValue(id, out var kept) ? kept : input);
+    }
+
+    private void ShowFeedbackInput(FeedbackInput input)
+    {
+        FeedbackVerdictBox.SelectedIndex = input.Verdict;
+        FeedbackCorrectedBox.SelectedIndex = input.Corrected;
+        FeedbackMissedBox.Text = input.Missed;
+        FeedbackCommentBox.Text = input.Comment;
+    }
+
+    /// <summary>After a good save: that report's typed feedback is dropped, and the boxes are emptied when they show it.</summary>
+    internal void ClearFeedbackInput(Guid requestId)
+    {
+        _feedbackInputs.Remove(requestId);
+        if (_feedbackInputFor == requestId)
+        {
+            ShowFeedbackInput(NoFeedbackInput);
+        }
+    }
+
     private void ShowFeedbackOf(FeedbackReportItem? item)
     {
+        KeepFeedbackInputPerReport(item?.Row.RequestId);
         if (item is null)
         {
             FeedbackReportHeader.Text = "Select a report to see it and the feedback it has.";
@@ -234,17 +283,45 @@ public partial class InvestigationsWindow : Window
         FeedbackGivenGrid.ItemsSource = row.Feedback.Select(f => new FeedbackGivenItem(f)).ToList();
     }
 
-    private void SetScopes(ViewerRouteScopeInputs? inputs)
+    internal void SetScopes(ViewerRouteScopeInputs? inputs)
     {
         var fleet = new ScopeChoice("Fleet (every server)", null, null);
         var servers = inputs?.Servers.OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
             .Select(s => new ScopeChoice("Server: " + s.Name, s.Id, null)).ToList() ?? new List<ScopeChoice>();
         var tags = inputs?.Tags.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
             .Select(t => new ScopeChoice("Tag: " + t.Name, null, t.Id)).ToList() ?? new List<ScopeChoice>();
-        NoteScopeBox.ItemsSource = new[] { fleet }.Concat(servers).ToList();
-        NoteScopeBox.SelectedIndex = 0;
-        ProfileScopeBox.ItemsSource = new[] { fleet }.Concat(servers).Concat(tags).ToList();
-        ProfileScopeBox.SelectedIndex = 0;
+        SetScopeList(NoteScopeBox, new[] { fleet }.Concat(servers).ToList());
+        var edited = HasUnsavedProfile;
+        _movingProfileScope = true;
+        try
+        {
+            SetScopeList(ProfileScopeBox, new[] { fleet }.Concat(servers).Concat(tags).ToList());
+        }
+        finally
+        {
+            _movingProfileScope = false;
+        }
+
+        if (edited)
+        {
+            _profileScope = ProfileScopeBox.SelectedItem as ScopeChoice;
+        }
+        else
+        {
+            ShowProfileOfScope();
+        }
+    }
+
+    /// <summary>Fills a scope picker and keeps its choice by id. A chosen scope that is gone leaves nothing chosen, never the
+    /// fleet, so text typed for one server is not saved for all of them (#12970).</summary>
+    private static void SetScopeList(ComboBox box, List<ScopeChoice> scopes)
+    {
+        var first = box.ItemsSource is null;
+        var chosen = box.SelectedItem as ScopeChoice;
+        box.ItemsSource = scopes;
+        box.SelectedIndex = first ? 0
+            : chosen is null ? -1
+            : scopes.FindIndex(s => s.ServerId == chosen.ServerId && s.TagId == chosen.TagId);
     }
 
     private async Task LoadRequestsAsync()
@@ -289,7 +366,10 @@ public partial class InvestigationsWindow : Window
         try
         {
             _profiles = await _dataService.GetInvestigationProfilesAsync();
-            ShowProfileOfScope();
+            if (!HasUnsavedProfile)
+            {
+                ShowProfileOfScope();
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -297,12 +377,108 @@ public partial class InvestigationsWindow : Window
         }
     }
 
+    /// <summary>Asks what to do with an unsaved profile text; a test answers in its place.</summary>
+    internal Func<MessageBoxResult> AskUnsavedProfile { get; set; }
+
+    /// <summary>The scope, text and version the profile box was filled from. The version stays with the typed text, so a
+    /// save after a refresh is still refused when somebody else saved in between (#12970).</summary>
+    private ScopeChoice? _profileScope;
+    private string _profileReadText = "";
+    private DateTime? _profileReadVersion;
+    private bool _movingProfileScope;
+    private bool _confirmingProfile;
+    private bool _savingProfile;
+    private bool _allowClose;
+
+    private bool HasUnsavedProfile => IsEditable && !string.Equals(ProfileTextBox.Text, _profileReadText, StringComparison.Ordinal);
+
+    private InvestigationProfileViewRow? ProfileOf(ScopeChoice? scope) => scope is null ? null
+        : _profiles.FirstOrDefault(p => p.ScopeServerId == scope.ServerId && p.ScopeTagId == scope.TagId);
+
+    /// <summary>True when the typed profile text may be replaced: it is saved, or the user saved or discarded it.</summary>
+    private async Task<bool> ConfirmLeaveProfileAsync()
+    {
+        if (_savingProfile || _confirmingProfile)
+        {
+            return false;
+        }
+
+        if (!HasUnsavedProfile)
+        {
+            return true;
+        }
+
+        _confirmingProfile = true;
+        try
+        {
+            var answer = AskUnsavedProfile();
+            if (answer == MessageBoxResult.Yes)
+            {
+                await SaveProfileCommandAsync();
+                return !HasUnsavedProfile;
+            }
+
+            return answer == MessageBoxResult.No;
+        }
+        finally
+        {
+            _confirmingProfile = false;
+        }
+    }
+
+    private void SelectProfileScope(ScopeChoice? scope)
+    {
+        _movingProfileScope = true;
+        try
+        {
+            ProfileScopeBox.SelectedItem = scope;
+        }
+        finally
+        {
+            _movingProfileScope = false;
+        }
+    }
+
+    /// <summary>
+    /// Holds the close while the profile text is unsaved and asks from a later dispatcher frame, because WPF refuses
+    /// <c>Close()</c> inside <c>Closing</c> and the Close button asks to close twice. A window never shown has no typed text.
+    /// </summary>
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (_allowClose || !IsLoaded || !HasUnsavedProfile)
+        {
+            return;
+        }
+
+        e.Cancel = true;
+        if (!_confirmingProfile)
+        {
+            _ = Dispatcher.InvokeAsync(async () =>
+            {
+                if (!_allowClose && await ConfirmLeaveProfileAsync())
+                {
+                    _allowClose = true;
+                    Close();
+                }
+            });
+        }
+    }
+
     private void ShowProfileOfScope()
     {
         var scope = ProfileScopeBox.SelectedItem as ScopeChoice;
-        var profile = scope is null ? null
-            : _profiles.FirstOrDefault(p => p.ScopeServerId == scope.ServerId && p.ScopeTagId == scope.TagId);
+        var profile = ProfileOf(scope);
+        _profileScope = scope;
+        _profileReadVersion = profile?.ModifiedAtUtc;
         ProfileTextBox.Text = profile?.ProfileText ?? "";
+        _profileReadText = ProfileTextBox.Text;
+        ProfileTheirsPanel.Visibility = Visibility.Collapsed;
+        ShowProfileModified(profile);
+    }
+
+    private void ShowProfileModified(InvestigationProfileViewRow? profile)
+    {
         ProfileModifiedText.Text = profile is null ? "No profile yet."
             : "Saved " + ViewerTimeHelper.FormatFleetWide(profile.ModifiedAtUtc, "yyyy-MM-dd HH:mm")
               + (profile.ModifiedBy is { } by ? " by " + by : "");
@@ -524,8 +700,7 @@ public partial class InvestigationsWindow : Window
             });
             if (result.Outcome is InvestigationFeedbackOutcome.Recorded or InvestigationFeedbackOutcome.Replaced)
             {
-                FeedbackMissedBox.Text = "";
-                FeedbackCommentBox.Text = "";
+                ClearFeedbackInput(selected.Row.RequestId);
                 await LoadFeedbackAsync();
             }
         }
@@ -566,10 +741,15 @@ public partial class InvestigationsWindow : Window
             return;
         }
 
-        var scope = NoteScopeBox.SelectedItem as ScopeChoice;
+        if (NoteScopeBox.SelectedItem is not ScopeChoice scope)
+        {
+            ShowStatus("Choose the fleet or a server in Scope.");
+            return;
+        }
+
         try
         {
-            await _dataService.WriteInvestigationNoteAsync(scope?.ServerId, NoteMetricBox.Text, NoteTextBox.Text, _login, days);
+            await _dataService.WriteInvestigationNoteAsync(scope.ServerId, NoteMetricBox.Text, NoteTextBox.Text, _login, days);
             ShowStatus("Note written.");
             NoteTextBox.Text = "";
             await LoadNotesAsync();
@@ -583,6 +763,11 @@ public partial class InvestigationsWindow : Window
     /// <summary>Save Profile: checks the scope and the text, then saves (or, blank, removes) the scope's profile.</summary>
     internal async Task SaveProfileCommandAsync()
     {
+        if (_savingProfile)
+        {
+            return;
+        }
+
         var scope = ProfileScopeBox.SelectedItem as ScopeChoice;
         if (SaveProfileError(scope, ProfileTextBox.Text) is { } error)
         {
@@ -590,19 +775,21 @@ public partial class InvestigationsWindow : Window
             return;
         }
 
+        /* Text typed or a scope chosen while the write runs would be replaced by its answer. */
+        _savingProfile = true;
+        ProfileTextBox.IsReadOnly = true;
+        ProfileScopeBox.IsEnabled = false;
         try
         {
             /* The version this window showed (#6274): a profile saved by someone else since is refused, not overwritten. */
-            var shown = _profiles.FirstOrDefault(p => p.ScopeServerId == scope!.ServerId && p.ScopeTagId == scope.TagId);
-            await _dataService.SaveInvestigationProfileAsync(scope!.ServerId, scope.TagId, ProfileTextBox.Text, _login, shown?.ModifiedAtUtc);
+            await _dataService.SaveInvestigationProfileAsync(scope!.ServerId, scope.TagId, ProfileTextBox.Text, _login, _profileReadVersion);
+            _profileReadText = ProfileTextBox.Text;
             ShowStatus(string.IsNullOrWhiteSpace(ProfileTextBox.Text) ? "Profile removed." : "Profile saved.");
             await LoadProfilesAsync();
         }
-        catch (PerformanceMonitor.Darling.Storage.InvestigationProfileConflictException ex)
+        catch (PerformanceMonitor.Darling.Storage.InvestigationProfileConflictException)
         {
-            /* Show what is saved now, so the next save carries its version. */
-            await LoadProfilesAsync();
-            ShowStatus(ex.Message);
+            await ShowProfileConflictAsync(scope!);
         }
         catch (ArgumentException ex)
         {
@@ -613,6 +800,37 @@ public partial class InvestigationsWindow : Window
         {
             ShowStatus("Could not save the profile: " + ex.Message);
         }
+        finally
+        {
+            _savingProfile = false;
+            ProfileTextBox.IsReadOnly = !IsEditable;
+            ProfileScopeBox.IsEnabled = true;
+        }
+    }
+
+    /// <summary>A refused save keeps the typed text, shows the saved text under it, and takes the saved version, so the next
+    /// save replaces that text on purpose (#12970).</summary>
+    private async Task ShowProfileConflictAsync(ScopeChoice scope)
+    {
+        try
+        {
+            _profiles = await _dataService.GetInvestigationProfilesAsync();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ShowStatus("Somebody else changed this profile first, so your text was not saved, and the saved text could not be read: " + ex.Message);
+            return;
+        }
+
+        var saved = ProfileOf(scope);
+        _profileReadVersion = saved?.ModifiedAtUtc;
+        _profileReadText = saved?.ProfileText ?? "";
+        ProfileTheirsBox.Text = _profileReadText;
+        ProfileTheirsPanel.Visibility = saved is null ? Visibility.Collapsed : Visibility.Visible;
+        ShowProfileModified(saved);
+        ShowStatus(saved is null
+            ? "Somebody else removed this profile first, so your text was not saved. Save Profile again to add it."
+            : "Somebody else saved this profile first, so your text was not saved. Their text is under yours. Save Profile again to replace it.");
     }
 
     private void ShowStatus(string message) => StatusText.Text = message;
@@ -643,7 +861,27 @@ public partial class InvestigationsWindow : Window
 
     private async void SaveFeedback_Click(object sender, RoutedEventArgs e) => await SaveFeedbackCommandAsync();
 
-    private void ProfileScopeBox_SelectionChanged(object sender, SelectionChangedEventArgs e) => ShowProfileOfScope();
+    private async void ProfileScopeBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_movingProfileScope)
+        {
+            return;
+        }
+
+        if (HasUnsavedProfile)
+        {
+            var next = ProfileScopeBox.SelectedItem as ScopeChoice;
+            SelectProfileScope(_profileScope);
+            if (!await ConfirmLeaveProfileAsync())
+            {
+                return;
+            }
+
+            SelectProfileScope(next);
+        }
+
+        ShowProfileOfScope();
+    }
 
     private async void CloseRequest_Click(object sender, RoutedEventArgs e) => await CloseRequestCommandAsync();
 

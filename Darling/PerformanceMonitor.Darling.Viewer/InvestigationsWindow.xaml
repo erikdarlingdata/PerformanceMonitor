@@ -294,6 +294,7 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <TextBlock Grid.Row="0" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,8"
                                Text="What your agent should know about this environment: the fleet's profile, then the server's or its tag's. The brief states it as written. Darling enforces only the route limits; a profile is guidance, not a limit. Save a blank profile to remove it."/>
@@ -309,6 +310,11 @@
                              VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Profile text"/>
                     <StackPanel x:Name="SaveProfilePanel" Grid.Row="3" Orientation="Horizontal" Margin="0,8,0,0">
                         <Button Content="_Save Profile" Width="100" Height="26" Click="SaveProfile_Click"/>
+                    </StackPanel>
+                    <StackPanel x:Name="ProfileTheirsPanel" Grid.Row="4" Margin="0,8,0,0" Visibility="Collapsed">
+                        <TextBlock Text="The saved text:" Margin="0,0,0,4"/>
+                        <TextBox x:Name="ProfileTheirsBox" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="140"
+                                 VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Saved profile text"/>
                     </StackPanel>
                 </Grid>
             </TabItem>

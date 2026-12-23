@@ -1899,6 +1899,57 @@ try {
       const notes = all(main, (n) => n.classList.contains("strip")).map((n) => n.textContent).filter((t) => /could not be read/.test(t));
       return { options, hasServer7, listed, notes, writes: requests.filter((r) => r.method === "PUT").map((r) => r.body) };
     },
+    /* #12970: text typed for the fleet and server 7, a refused fleet save, then a second one. */
+    profileConflict: async () => {
+      let saved = { scope_server_id: null, scope_tag_id: null, profile_text: "first", modified_at_utc: "2026-01-01T00:00:00Z" };
+      scopeSetup("disabled", (method, url, sent) => {
+        if (method === "GET" && url === "/api/environment-profiles") return { status: 200, body: { can_edit: true, max_length: 4000, profiles: [saved] } };
+        if (method === "PUT" && url === "/api/environment-profiles") {
+          return sent.expected_modified_at === saved.modified_at_utc
+            ? { status: 200, body: { status: "saved" } } : { status: 409, body: { error: "changed" } };
+        }
+        return null;
+      });
+      await mountPage("profiles");
+      const text = () => byAttr(main, "data-field", "profile-text")[0].value;
+      const press = async () => { await fire(byAttr(main, "data-action", "save-profile")[0], "click"); await settle(30); };
+      await typeInto(byAttr(main, "data-field", "profile-text")[0], "mine");
+      field("profile-scope").value = "s7";
+      await fire(field("profile-scope"), "change");
+      const otherScope = text();
+      field("profile-scope").value = "";
+      await fire(field("profile-scope"), "change");
+      const back = text();
+      saved = { ...saved, profile_text: "theirs", modified_at_utc: "2026-02-02T00:00:00Z" };
+      /* A redraw reads the newer version; the typed text still belongs to the older one. */
+      await mountPage("profiles");
+      await press();
+      const kept = text();
+      const theirs = byAttr(main, "data-role", "profile-theirs-text").map((n) => n.textContent);
+      await press();
+      return { otherScope, back, kept, theirs, versions: requests.filter((r) => r.method === "PUT").map((r) => r.body.expected_modified_at) };
+    },
+    /* #12970: a note typed for server 7, which is then gone from the list. */
+    noteServerGone: async () => {
+      state.canEdit = true;
+      state.sessionReply = () => ({ status: 200, body: { can_edit: true, signed_in_admin: true, managed_store: false, admin_writes_off: false, probe_failed: false } });
+      let servers = [{ server_id: 7, display_name: "Seven" }];
+      state.responder = (method, url) => {
+        if (method === "GET" && url === "/api/investigation-notes/pending") return { status: 200, body: { can_decide: true, can_edit: true, notes: [] } };
+        if (method === "PUT" && url === "/api/investigation-notes") return { status: 200, body: { status: "approved", note_id: 1 } };
+        if (method === "GET") return { status: 200, body: { can_edit: true, can_write: true, can_write_notes: true, can_decide: true, servers } };
+        return { status: 404, body: { error: "no such request " + url } };
+      };
+      await mountPage("pending");
+      const note = (name) => byAttr(main, "data-note-field", name)[0];
+      await typeInto(note("server_id"), "7");
+      await typeInto(note("note_text"), "only for seven");
+      servers = [];
+      await mountPage("pending");
+      await fire(byAttr(main, "data-action", "write-note")[0], "click");
+      await settle(30);
+      return { status: byAttr(main, "data-note-write-status", "1")[0].textContent, writes: requests.filter((r) => r.method === "PUT").length };
+    },
     /* #7949: what the scope pickers (routes, profiles and the People grant box all read it) are built from. */
     scopes: async (param) => {
       scopeSetup(param, () => null);
