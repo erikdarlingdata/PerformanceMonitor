@@ -175,7 +175,7 @@ public sealed class PgSchemaCatalogSqlLiveTests
 
         var changes = new (string Sql, string Kind, string Name)[]
         {
-            ("ALTER TABLE app.t ALTER COLUMN amount TYPE numeric(12,2) USING amount", "table", "t"),
+            ("ALTER TABLE app.t ALTER COLUMN ratio TYPE numeric", "table", "t"),
             ("ALTER TABLE app.t ALTER COLUMN code SET DEFAULT 'y'", "table", "t"),
             ("ALTER TABLE app.t SET (fillfactor = 70)", "table", "t"),
             ("DROP INDEX app.t_code_ix; CREATE INDEX t_code_ix ON app.t (code, id)", "index", "t_code_ix"),
