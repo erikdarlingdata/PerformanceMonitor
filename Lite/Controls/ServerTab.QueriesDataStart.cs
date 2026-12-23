@@ -57,7 +57,7 @@ public partial class ServerTab
     /// <para>#4966: it names the START of the first column drawn (<see cref="FirstColumnDrawn"/>) or the coverage start,
     /// whichever is earlier (<see cref="EarlierOfFloorAndRowShown"/>), as the viewer's heatmap does.</para>
     /// </summary>
-    private System.Threading.Tasks.Task RefreshQueryHeatmapBannerAsync(HeatmapResult drawn, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshQueryHeatmapBannerAsync(HeatmapResult drawn, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         return RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStats, QueryHeatmapWindowTruncatedBanner, windowStart, windowEnd, FirstColumnDrawn(drawn));
@@ -69,7 +69,7 @@ public partial class ServerTab
     /// looks like a span with no pressure. The banner takes the same pair as the Queries grids, since
     /// <see cref="LocalDataService.GetMemoryPressureEventsAsync"/> uses the same <c>GetTimeRange</c> call.
     /// </summary>
-    private System.Threading.Tasks.Task RefreshMemoryPressureEventsBannerAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshMemoryPressureEventsBannerAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         return RefreshWindowTruncatedBannerAsync(QueryWindowRelation.MemoryPressureEvents, MemoryPressureEventsWindowTruncatedBanner, windowStart, windowEnd);
