@@ -1091,7 +1091,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         Assert.EndsWith("Z", text, StringComparison.Ordinal);
         Assert.True(Math.Abs((ParseUtc(text) - firstRun).TotalSeconds) < 5,
             $"effective_start {text} should be the first run {firstRun:o}");
-        Assert.Contains("was watched, and nothing was found in it", root.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+        Assert.Contains("watched, and nothing was found in it", root.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
         AssertNoReachKey(root);
     }
 

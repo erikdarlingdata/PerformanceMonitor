@@ -154,8 +154,10 @@ FROM prior";
         /* Runs that stored nothing have no rows to lose, so the floor is asked only when it can change the verdict. */
         if (range is not { RowsStored: 0 } && (range.LastOkUtc ?? range.PriorOkUtc) is not null)
         {
+            /* A run that caught up on the start covers it from the run before, and with no run in the range it lies after the end (#12948). */
+            var heldTo = range.LastOkUtc is null && range.NextOkUtc is { } next ? next : end;
             var held = QueryWindowRelationOfCollector(collectorName) is { } relation
-                ? await GetQueryWindowFloorAsync(relation, serverId, start - gap, end, includeAlsoCovered: false)
+                ? await GetQueryWindowFloorAsync(relation, serverId, range.PriorOkUtc ?? start - gap, heldTo, includeAlsoCovered: false)
                 : start;
             range = range with { HeldFromUtc = held is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null };
         }

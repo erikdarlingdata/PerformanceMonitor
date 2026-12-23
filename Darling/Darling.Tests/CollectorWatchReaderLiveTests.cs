@@ -68,6 +68,8 @@ VALUES ($1, $2, $2, TRUE, $3, $3)", ServerId, ServerName, Naive(end.AddDays(-10)
         }
 
         WatchedRangePlantedLog.Check((collector, hours) => read[(collector, hours)], end);
+        WatchedRangePlantedLog.CheckBetweenTwoRuns(
+            await CollectorWatchReader.ReadAsync(store, ServerId, null, "deadlocks", end.AddHours(-7.7), end.AddHours(-7.1), ct));
 
         /* One read for many pairs gives each pair the single judge's verdict, also for a server added inside the range, for runs that stored rows
            the table does not hold, and for a server nobody knows. */
@@ -108,6 +110,7 @@ FROM (VALUES ('deadlocks', 0), ('query_stats', 5)) AS r (collector, stored), gen
         Assert.Contains("true negative", await AnswerAsync(DarlingMcpDataTools.GetCurrentWaitsTrend(store, ServerName, 20), "all_clear"), StringComparison.Ordinal);
 
         /* The deadlock runs stop two hours in. */
+        await ExecAsync("DELETE FROM collect.collection_log WHERE collector_name = 'deadlocks'");
         foreach (var hour in new[] { 24, 23, 22 }) await RunAsync("deadlocks", hour);
         var stopped = await AnswerAsync(DarlingMcpBlockingTools.GetDeadlockTrend(store, ServerName, 24), "partly_watched");
         Assert.Contains(" was watched, and nothing was found in it.", stopped, StringComparison.Ordinal);

@@ -643,7 +643,7 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
         Assert.EndsWith("Z", text, StringComparison.Ordinal);
         Assert.True(Math.Abs((ParseUtc(text) - floor).TotalSeconds) < 5,
             $"effective_start {text} should be the seeded floor {floor:o}");
-        Assert.Contains("was watched", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+        Assert.Contains("known to have been watched, and nothing was found in it", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
         AssertNoReachKey(hints);
     }
 

@@ -81,7 +81,7 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
 /// <param name="OtherRuns">Every other run inside the range.</param>
 /// <param name="LastOtherStatus">The status of the newest of those.</param>
 /// <param name="LastOtherUtc">Its time.</param>
-/// <param name="LostRuns">Runs that found their capture session missing or the blocked process threshold at 0, so nothing was recorded
+/// <param name="LostRuns">Runs whose capture session was missing or could not be created, or that found the blocked process threshold at 0, so nothing was recorded
 /// for a later run to catch up on. Counted from the last good run before the range to <paramref name="NextOkUtc"/>.</param>
 /// <param name="HoleCount">Holes longer than <see cref="Gap"/> between good runs, counted inside the range.</param>
 /// <param name="HoleFromUtc">The start of the longest one.</param>
@@ -137,9 +137,10 @@ public sealed record WatchedRange(
     /// <summary>The first good run that can have caught up on the start.</summary>
     public DateTime? FirstCatchUpUtc => FirstOkUtc ?? NextOkUtc;
 
-    /// <summary>The first good run is late but can have stored what happened since the one before the range, so the reader fills
-    /// <see cref="PriorOkUtc"/> (#12948).</summary>
-    public bool NeedsPriorRun => FirstCatchUpUtc is { } first && first > StartUtc + StartGap && CaughtUp(StartUtc, first);
+    /// <summary>The first good run is late, or comes only after the range, but can have stored what happened since the one before the
+    /// range, so the reader fills <see cref="PriorOkUtc"/> (#12948).</summary>
+    public bool NeedsPriorRun =>
+        FirstCatchUpUtc is { } first && (LastOkUtc is null || first > StartUtc + StartGap) && CaughtUp(StartUtc, first);
 
     /// <summary>The run at <paramref name="nextUtc"/> stored everything since <paramref name="fromUtc"/>.</summary>
     private bool CaughtUp(DateTime fromUtc, DateTime nextUtc) =>
@@ -182,6 +183,13 @@ public sealed record WatchedRange(
         /* Failed runs in the range outweigh a good one before it, unless a later run caught up (#12948). */
         if (OkRuns == 0 && !(OtherRuns > 0 ? endCaughtUp : ends))
         {
+            /* Each such run finished and logged SUCCESS, so the reason is the setting and not the read (#12948). */
+            if (LostRuns > 0 && LastOtherStatus == "SUCCESS" && CollectorName == "blocked_process_report")
+            {
+                return new(WatchKind.EveryRunFailed,
+                    "The blocked process threshold is 0 on this server, so no blocked process report was raised and nothing was watched.");
+            }
+
             return OtherRuns > 0
                 ? new(WatchKind.EveryRunFailed,
                     $"The {CollectorName} collector ran {CountText.Plural(OtherRuns, "time")} in this range and {(LastOtherStatus == "SUCCESS" ? "no run finished its read (last:" : $"no run succeeded (last: {LastOtherStatus}")} at {time(LastOtherUtc ?? EndUtc)}), so nothing was watched.")
@@ -213,9 +221,16 @@ public sealed record WatchedRange(
             return new(WatchKind.AllClear, null, from, to);
         }
 
+        /* The first good run is the history's own edge, so the part before it is unknown and not unwatched. A server added at that edge
+           has no earlier part (#12948). */
+        var historyEdge = LogFromUtc is { } edge && edge > StartUtc && from == FirstOkUtc && from > StartUtc + StartGap && from <= edge + gap
+            && !(ServerAddedUtc > edge - gap);
         return new(
             WatchKind.PartlyWatched,
-            $"Only {time(from)} to {time(to)} was watched{(overRows ? "" : ", and nothing was found in it")}."
+            (historyEdge
+                ? $"The run history starts at {time(LogFromUtc!.Value)}, so only {time(from)} to {time(to)} is known to have been watched"
+                : $"Only {time(from)} to {time(to)} was watched")
+                + (overRows ? "." : ", and nothing was found in it.")
                 + (hole ? $" The longest gap in it is {time(HoleFromUtc!.Value)} to {time(HoleToUtc!.Value)}." : ""),
             from, to);
     }
