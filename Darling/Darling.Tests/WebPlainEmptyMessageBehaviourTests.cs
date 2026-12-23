@@ -105,7 +105,10 @@ public sealed class WebPlainEmptyMessageBehaviourTests
 
         AssertShort(r, "longLossy", First.TrimEnd('.') + ", and events were lost before collection, so this is incomplete.", lossy);
         AssertShort(r, "longLossyWins", First.TrimEnd('.') + ", and events were lost before collection, so this is incomplete.", lossy);
-        AssertShort(r, "longCut", First.TrimEnd('.') + ", and the collected data does not cover the whole range.", m.GetProperty("quiet").GetString()!);
+        const string Watched = "Only 10:00 to 11:00 was watched, and nothing was found in it.";
+        AssertShort(r, "longCut", Watched, m.GetProperty("cut").GetString()!);
+        AssertShort(r, "longCutPanel", Watched, m.GetProperty("cut").GetString()!);
+        AssertShort(r, "longCutNoText", First.TrimEnd('.') + ", and the collected data does not cover the whole range.", m.GetProperty("quiet").GetString()!);
     }
 
     [Fact]

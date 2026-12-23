@@ -958,6 +958,13 @@ VALUES ($1, $2, $3, 'system_health_events', $4, 12, 'SUCCESS', 0, 'ring_buffer_t
 INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
 VALUES ($1, $2, $3, 'system_health_events', $4, 12, $5, 0, $6)",
             _nextId++, _serverId, ServerName, Naive(Anchor), status, note);
+        /* #12948: the true negative needs the whole window watched, so the collector ran through it as well. */
+        await ExecuteAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+SELECT $1 + row_number() OVER (), $2, $3, 'system_health_events', $4::TIMESTAMP - to_minutes(g.m * 5), 12, $5, 0, $6
+FROM range(1, 2305) AS g(m)",
+            _nextId, _serverId, ServerName, Naive(Anchor), status, note);
+        _nextId += 10_000;
 
         var root = Root(await CallAsync(tool));
 

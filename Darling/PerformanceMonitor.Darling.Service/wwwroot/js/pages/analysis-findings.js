@@ -32,7 +32,7 @@
 
 import { getSession, peekSession } from "../views-api.js";
 import { pgQueryIdLink, badActorQueryId, planCompareCall, pgQueryHref } from "./pg-query-link.js";
-import { el, apiGet, apiWrite, listOnlyNote, readToolWithinKeptHistory, keptWindowStrip, noticeStrip, readErrorStrip, emptyStrip, loadingStrip, localTime, bandClass, dbScopeChip, storeHash, plainEmptyStrip } from "../util.js";
+import { el, apiGet, apiWrite, listOnlyNote, readToolWithinKeptHistory, keptWindowStrip, noticeStrip, readErrorStrip, emptyStrip, dataClaimStrip, loadingStrip, localTime, bandClass, dbScopeChip, storeHash, plainEmptyStrip } from "../util.js";
 
 /** The desktop's severity cutoffs: >= 1.5 Critical, >= 0.75 Warning, else Info. */
 export function severityLabel(severity) {
@@ -547,7 +547,7 @@ export function renderFindings(server, res) {
   const groups = groupFindings(data.findings);
   /* #5558: databases left out because this node holds only a secondary copy of them in an availability group. */
   const replicaNote = typeof data.secondary_replica_note === "string" && data.secondary_replica_note ? noticeStrip(data.secondary_replica_note) : null;
-  if (!groups.length) return [keptWindowStrip(res), replicaNote, emptyStrip("No findings in this window.")];
+  if (!groups.length) return [keptWindowStrip(res), replicaNote, dataClaimStrip(data) || emptyStrip("No findings in this window.")];
   return [
     keptWindowStrip(res),
     replicaNote,

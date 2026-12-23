@@ -17,7 +17,7 @@
  * draws a line of zeros for time nobody sampled. The read's own empty or unavailable answer is that sentence.
  */
 
-import { el, readToolWithinKeptHistory, keptWindowStrip, mount, loadingStrip, readErrorStrip, emptyStrip, chartNote, chartNoteText, windowFromHours, fmtPlain, dbScopeChip } from "../util.js";
+import { el, readToolWithinKeptHistory, keptWindowStrip, mount, loadingStrip, readErrorStrip, emptyStrip, dataClaimStrip, chartNote, chartNoteText, windowFromHours, fmtPlain, dbScopeChip } from "../util.js";
 import { zoomableLineChart, chartZoomScope, CATEGORICAL_COLORS } from "../charts.js";
 import { panelEmptyStrip } from "../panels.js";
 
@@ -120,7 +120,7 @@ export function memoryGrantChartPanels(server, ctx) {
       }
       const { points, series } = grantChartSeries(res.data.entries, metrics);
       if (!points.length) {
-        mount(target.body, [keptWindowStrip(res), emptyStrip(emptyText)]);
+        mount(target.body, [keptWindowStrip(res), dataClaimStrip(res.data) || emptyStrip(emptyText)]);
         continue;
       }
       const counts = unit === "count";

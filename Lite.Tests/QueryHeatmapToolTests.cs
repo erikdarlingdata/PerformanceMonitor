@@ -79,7 +79,10 @@ public sealed class QueryHeatmapToolTests : IClassFixture<SharedDuckDbFixture>, 
     public async Task NothingEverStored_AfterACleanCollectorRun_IsEmptyNotUnavailable()
     {
         var service = new LocalDataService(_duckDb);
-        await SeedCollectionLogAsync("query_stats", "SUCCESS", DateTime.UtcNow.AddMinutes(-2));
+        for (var hour = 0; hour <= 25; hour++)
+        {
+            await SeedCollectionLogAsync("query_stats", "SUCCESS", DateTime.UtcNow.AddMinutes(-2).AddHours(-hour));
+        }
 
         var root = Root(await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24));
 

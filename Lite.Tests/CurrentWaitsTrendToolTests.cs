@@ -87,7 +87,10 @@ public sealed class CurrentWaitsTrendToolTests : IClassFixture<SharedDuckDbFixtu
     {
         var service = new LocalDataService(_duckDb);
         await SeedWaitAsync(DateTime.UtcNow.AddHours(-48), "LCK_M_X", 500, blockingSessionId: 99, database: "AppDb");
-        await SeedCollectionLogAsync(DateTime.UtcNow.AddMinutes(-5), "SUCCESS", null);
+        for (var minutes = 10; minutes <= 250; minutes += 10)
+        {
+            await SeedCollectionLogAsync(DateTime.UtcNow.AddMinutes(-minutes), "SUCCESS", null);
+        }
 
         var clear = await McpHealthTools.GetCurrentWaitsTrend(service, _serverManager, ServerName, 1, null);
         var root = JsonDocument.Parse(clear).RootElement;
@@ -123,7 +126,10 @@ public sealed class CurrentWaitsTrendToolTests : IClassFixture<SharedDuckDbFixtu
     public async Task NeverSampled_ButTheCollectorRanClean_IsEmpty_AndAFaultingRunStaysUnavailable()
     {
         var service = new LocalDataService(_duckDb);
-        await SeedCollectionLogAsync(DateTime.UtcNow.AddMinutes(-5), "SUCCESS", null);
+        for (var minutes = 10; minutes <= 250; minutes += 20)
+        {
+            await SeedCollectionLogAsync(DateTime.UtcNow.AddMinutes(-minutes), "SUCCESS", null);
+        }
 
         var healthy = JsonDocument.Parse(await McpHealthTools.GetCurrentWaitsTrend(service, _serverManager, ServerName, 4, null)).RootElement;
         Assert.Equal("empty", healthy.GetProperty("status").GetString());
@@ -268,7 +274,7 @@ public sealed class CurrentWaitsTrendToolTests : IClassFixture<SharedDuckDbFixtu
 
     /// <summary>
     /// #7877 review, Darling's twin: no hours_back ceiling here either, and the ladder gives up at one day. 9 series x 31 day-buckets = 279 points
-    /// misses the 200 target but fits the 1,500 cap, so the widest width is served with a note that says so. 51 series is 1,581, over the cap at
+    /// misses the 200 target but fits the 1,500 cap, so the widest width is served, and the note goes by the 9 points the reply holds (#12988). 51 series is 1,581, over the cap at
     /// every width, so the automatic path and an explicit width are both refused, and the refusal names the window, not a width.
     /// </summary>
     [Fact]
@@ -285,8 +291,9 @@ public sealed class CurrentWaitsTrendToolTests : IClassFixture<SharedDuckDbFixtu
         Assert.Equal(9, missed.GetProperty("waiting_tasks").GetArrayLength() + missed.GetProperty("blocked_sessions").GetArrayLength());
         var note = missed.GetProperty("aggregate_note").GetString()!;
         Assert.Contains("widest bucket", note, StringComparison.Ordinal);
-        Assert.Contains("could not bring this answer near 200 points", note, StringComparison.Ordinal);
-        Assert.Contains("it serves 279", note, StringComparison.Ordinal);
+        /* #12988: 279 is the bound for the window; the reply holds 9 points, under the target. */
+        Assert.DoesNotContain("could not bring", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("279", note, StringComparison.Ordinal);
         Assert.DoesNotContain("chosen to keep this answer near", note, StringComparison.Ordinal);
 
         var named = JsonDocument.Parse(await McpHealthTools.GetCurrentWaitsTrend(service, _serverManager, ServerName, 720, null, null, 1440)).RootElement;

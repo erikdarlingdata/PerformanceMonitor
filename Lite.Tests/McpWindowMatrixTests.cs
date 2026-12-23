@@ -387,10 +387,17 @@ public sealed class McpWindowMatrixTests : IClassFixture<SharedDuckDbFixture>, I
         Assert.Equal(truncated, Hint(doc.RootElement, "window_truncated")?.GetBoolean());
     }
 
-    /// <summary>wait_stats rows from <paramref name="firstHoursBack"/> hours back and 30 minutes back, and ONE finding an hour old.</summary>
+    /// <summary>wait_stats rows from <paramref name="firstHoursBack"/> hours back and 30 minutes back, the collector's runs from the first
+    /// of them to now, and ONE finding an hour old.</summary>
     private async Task SeedWaitStatsAndOneRecentFindingAsync(double firstHoursBack)
     {
         var now = DateTime.UtcNow;
+        for (var back = firstHoursBack; back >= 0; back -= 0.5)
+        {
+            await ExecAsync("INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) VALUES ($1, $2, $3, 'wait_stats', $4, 'SUCCESS', 1)",
+                _nextId--, _serverId, ServerName, Naive(now.AddHours(-back)));
+        }
+
         foreach (var at in new[] { Naive(now.AddHours(-firstHoursBack)), Naive(now.AddMinutes(-30)) })
         {
             await ExecAsync("INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, waiting_tasks_count, wait_time_ms, signal_wait_time_ms, delta_waiting_tasks, delta_wait_time_ms, delta_signal_wait_time_ms, sample_interval_seconds) VALUES ($1, $2, $3, $4, 'CXPACKET', 10, 100, 10, 5, 50, 5, 60)", _nextId--, at, _serverId, ServerName);

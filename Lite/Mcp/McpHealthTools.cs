@@ -26,7 +26,7 @@ public sealed class McpHealthTools
     /// <summary>get_server_summary's description, VERBATIM Darling's (#3541 A10); the cross-SKU census pins them
     /// equal. Names the three clocks the payload carries, because the payload used to carry one.</summary>
     internal const string ServerSummaryDescription =
-        "Gets a quick health overview for a SQL Server instance: current CPU %, memory usage, recent blocking count, and deadlock count. Use this for a fast health check before drilling into specific areas. THREE CLOCKS, NAMED: cpu_percent is the newest CPU snapshot and cpu_captured_at is its instant; memory_mb is the newest memory snapshot and memory_captured_at is its instant; last_collection is the newest collection of ANY collector for this server - the store's freshness, NOT the age of the two figures above. cpu_percent is null, and cpu_captured_at with it, when the newest CPU snapshot is older than the freshness bound; memory_mb is still the newest memory snapshot at any age. blocking_count and deadlock_count cover the counts_window_hours ending now.";
+        "Gets a quick health overview for a SQL Server instance: current CPU %, memory usage, recent blocking count, and deadlock count. Use this for a fast health check before drilling into specific areas. THREE CLOCKS, NAMED: cpu_percent is the newest CPU snapshot and cpu_captured_at is its instant; memory_mb is the newest memory snapshot and memory_captured_at is its instant; last_collection is the newest collection of ANY collector for this server - the store's freshness, NOT the age of the two figures above. cpu_percent is null, and cpu_captured_at with it, when the newest CPU snapshot is older than the freshness bound; memory_mb is still the newest memory snapshot at any age. blocking_count and deadlock_count cover the counts_window_hours ending now. blocking_measured or deadlocks_measured false: that 0 was not watched.";
 
     /// <summary>The span <c>GetServerSummaryAsync</c>'s blocking and deadlock counts cover (its two
     /// <c>UtcNow.AddHours(-1)</c> bounds), published so "recent" has a number. Darling's twin is
@@ -48,6 +48,9 @@ public sealed class McpHealthTools
             memory_captured_at = McpHelpers.FormatUtcInstant(summary.MemoryCollectionTime),
             blocking_count = summary.BlockingCount,
             deadlock_count = summary.DeadlockCount,
+            /* #12948: false when the count is 0 and no collector watched the hour, so the 0 is not an all-clear. */
+            blocking_measured = summary.BlockingIsMeasured,
+            deadlocks_measured = summary.DeadlocksAreMeasured,
             counts_window_hours = ServerSummaryCountsWindowHours,
             last_collection = McpHelpers.FormatUtcInstant(summary.LastCollectionTime)
         }, McpHelpers.JsonOptions);
@@ -1277,8 +1280,7 @@ public sealed class McpHealthTools
 
                 return McpHelpers.Status(
                     "empty",
-                    McpHelpers.QuietUnlessCut(
-                        emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                    emptyNotice.QuietUnlessCut(
                         factual: $"No collector runs recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
                         coveredClaim: ". This server HAS collected before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent runs."),
                     emptyNotice.AsHints());
@@ -1461,7 +1463,8 @@ public sealed class McpHealthTools
 
                 return McpHelpers.Status(
                     "empty",
-                    $"No collector runs recorded fleet-wide {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}. At least one enabled server has collected before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent runs.");
+                    $"No collector runs recorded fleet-wide {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}. At least one enabled server has collected before, but no run is logged in this window, so nothing shows that any server was watched in it: widen hours_back to find the most recent runs.",
+                    new { window_state = "not_held" });
             }
 
             var result = rows.Select(r => new
@@ -1586,7 +1589,7 @@ public sealed class McpHealthTools
                 var healthyEmpty = everCollected
                     ? null
                     : await McpRuntimePrecondition.HealthyEmptyMessageAsync(
-                        dataService, resolved.ServerId, resolved.DisplayName, "waiting_tasks", "waiting-task samples");
+                        dataService, resolved.ServerId, resolved.DisplayName, "waiting_tasks", "waiting-task samples", (windowEnd.AddHours(-hours), windowEnd));
                 if (healthyEmpty != null)
                 {
                     /* #7005: the window notice rides every empty answer of this tool. */
@@ -1595,18 +1598,17 @@ public sealed class McpHealthTools
 
                 if (everCollected)
                 {
-                    /* #12940: the all-clear only for a window the store holds. No floor means no row and no logged run in the window. */
+                    /* #12940: the all-clear only for a window the store holds. #12959: a window before the first kept row names where the data starts. */
                     var windowStart = windowEnd.AddHours(-hours);
-                    var notice = McpQueryTools.WindowNotice(
-                        await dataService.GetQueryWindowFloorAsync(QueryWindowRelation.WaitingTasks, resolved.ServerId, windowStart, windowEnd),
-                        windowStart, "waiting_tasks", emptyAnswer: true);
-                    return await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status(
+                    var notice = await McpQueryTools.EmptyWindowNoticeAsync(
+                        dataService, QueryWindowRelation.WaitingTasks, resolved.ServerId, windowStart, windowEnd, "waiting_tasks");
+                    return await McpQueryTools.WithEmptyWindowNoticeAsync(McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            notice.WindowTruncated, notice.EffectiveStart,
+                        McpQueryTools.QuietWindowMessage(
+                            notice,
                             factual: $"Nothing was waiting on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
-                            coveredClaim: ". The collector HAS sampled this server, so this is a genuine all-clear for the window rather than missing data."),
-                        notice.AsHints()), windowStart);
+                            coveredClaim: ". The collector HAS sampled this server, so this is a genuine all-clear for the window rather than missing data.")),
+                        dataService, notice, resolved.ServerId, windowStart, windowEnd);
                 }
 
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(McpHelpers.Status(
@@ -1637,19 +1639,38 @@ public sealed class McpHealthTools
     /// deadlocks. Within blocking the floor is the earlier of the two (<see cref="LocalDataService.EarlierCoverageFloor"/>), since either
     /// covering the window covers it. Across the two series it is the later (<see cref="LocalDataService.LaterCoverageFloor"/>): a series
     /// started inside the window has an empty head that reads as "none happened". A null probe gives way to the other floor. Each probe
-    /// reads its series' window column. A data answer over 90 minutes or less starts no probe, an empty answer always
-    /// probes both.
+    /// reads its series' window column. A data answer over 90 minutes or less starts no probe. An empty answer asks
+    /// <see cref="JudgeBlockingStatsAsync"/> instead.
     /// </summary>
     private static Task<McpQueryTools.McpWindowNotice> BlockingStatsWindowNoticeAsync(
-        LocalDataService dataService, int serverId, int hours, DateTime windowEnd, bool emptyAnswer = false)
+        LocalDataService dataService, int serverId, int hours, DateTime windowEnd)
     {
         var requestedStart = windowEnd.AddHours(-hours);
         return McpQueryTools.WindowNoticeAsync(
             async () => LocalDataService.LaterCoverageFloor(
                 await dataService.GetQueryWindowFloorAsync(QueryWindowRelation.BlockedProcessReports, serverId, requestedStart, windowEnd),
                 await dataService.GetQueryWindowFloorAsync(QueryWindowRelation.Deadlocks, serverId, requestedStart, windowEnd)),
-            requestedStart, windowEnd, "blocked_process_report and deadlocks", emptyAnswer: emptyAnswer);
+            requestedStart, windowEnd, "blocked_process_report and deadlocks");
     }
+
+    /// <summary>#12948: how much of the window each series of <c>get_blocking_stats</c> was watched. Either blocking collector can show blocking.</summary>
+    private static async Task<(WatchVerdict Blocking, WatchVerdict Deadlocks)> JudgeBlockingStatsAsync(
+        LocalDataService dataService, int serverId, int hours, DateTime windowEnd, bool overRows)
+    {
+        var start = windowEnd.AddHours(-hours);
+        return (
+            WatchVerdict.Either(
+                await dataService.JudgeWatchedRangeAsync(serverId, "blocked_process_report", start, windowEnd, overRows: overRows),
+                await dataService.JudgeWatchedRangeAsync(serverId, "dmv_blocking_snapshot", start, windowEnd, overRows: overRows)),
+            await dataService.JudgeWatchedRangeAsync(serverId, "deadlocks", start, windowEnd, overRows: overRows));
+    }
+
+    /// <summary>The <c>windows</c> block of <c>get_blocking_stats</c>: the state of each series (#12948).</summary>
+    private static object BlockingStatsWindows((WatchVerdict Blocking, WatchVerdict Deadlocks) watched) => new
+    {
+        blocking = new { state = watched.Blocking.State, note = watched.Blocking.Sentence },
+        deadlocks = new { state = watched.Deadlocks.State, note = watched.Deadlocks.Sentence },
+    };
 
     [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). Incident counts say how OFTEN; this says how BAD. Ten one-second blocks and one ten-minute block are the same count and are not the same problem. The source key names the collector that answered, blocked-process-report or DMV snapshot; the DMV snapshot is used only when the blocked process reports have no rows for the chosen databases, so source can differ between filters." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetBlockingStats(
@@ -1706,9 +1727,9 @@ public sealed class McpHealthTools
                 var everRan =
                     await dataService.HasAnyBlockingCollectorRunAsync(resolved.ServerId)
                     || await dataService.HasAnyDeadlockCollectorRunAsync(resolved.ServerId);
-                var emptyNotice = everRan
-                    ? await BlockingStatsWindowNoticeAsync(dataService, resolved.ServerId, hours, windowEnd, emptyAnswer: true)
-                    : default;
+                /* #12948: the claim needs both series watched to the end of the window. */
+                var emptyWatched = await JudgeBlockingStatsAsync(dataService, resolved.ServerId, hours, windowEnd, overRows: false);
+                var emptyNotice = McpQueryTools.WindowNotice(windowEnd.AddHours(-hours), windowEnd.AddHours(-hours), "blocked_process_report and deadlocks", emptyAnswer: true).Judged(WatchVerdict.Both(emptyWatched.Deadlocks, emptyWatched.Blocking), windowEnd);
                 /* #8146: this read spans the blocked-process reports and the deadlocks, so the ring-buffer loss of either collector rides the empty answer's hints. */
                 var emptyLoss = everRan ? RingBufferLossAnswer.Combine(
                     await dataService.GetLossRunsInWindowAsync(resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowEnd.AddHours(-hours), windowEnd),
@@ -1716,8 +1737,7 @@ public sealed class McpHealthTools
                 return RingBufferLossAnswer.AttachToHints(everRan
                     ? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: database == null
                                 ? $"No blocking or deadlocks recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}"
                                 : $"No blocking{McpDatabaseSelection.ForChosen(new[] { database })} (and no deadlocks, which are not limited by database) recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
@@ -1725,7 +1745,15 @@ public sealed class McpHealthTools
                             coveredClaim: emptyLoss is null
                                 ? ". The blocking collectors have run successfully for this server, so there was no blocking or deadlock in this window."
                                 : ". The blocking collectors have run successfully for this server, but " + RingBufferLossAnswer.LostEventsClaim + "."),
-                        emptyNotice.AsHints()), windowEnd.AddHours(-hours))
+                        new
+                        {
+                            effective_start = emptyNotice.EffectiveStart,
+                            effective_end = emptyNotice.EffectiveEnd,
+                            window_truncated = emptyNotice.WindowTruncated,
+                            window_state = emptyNotice.WindowState,
+                            truncation_note = emptyNotice.TruncationNote,
+                            windows = BlockingStatsWindows(emptyWatched),
+                        }), windowEnd.AddHours(-hours))
                     : McpHelpers.Status(
                         "unavailable",
                         $"The blocking collectors have NEVER run successfully for {resolved.DisplayName}, so this is NOT a clean bill of health: nothing looked. Blocked-process reports need the XE session running, or the DMV blocking snapshot collector enabled; check those before concluding this server does not block."),
@@ -1733,6 +1761,7 @@ public sealed class McpHealthTools
             }
 
             var notice = await BlockingStatsWindowNoticeAsync(dataService, resolved.ServerId, hours, windowEnd);
+            var watched = await JudgeBlockingStatsAsync(dataService, resolved.ServerId, hours, windowEnd, overRows: true);
 
             /* #8146: the ring-buffer loss of the two collectors this read spans is a top-level key when there was any. */
             return RingBufferLossAnswer.Attach(JsonSerializer.Serialize(new
@@ -1745,6 +1774,8 @@ public sealed class McpHealthTools
                 effective_start = notice.EffectiveStart,
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
+                /* #12948: an empty series beside a full one is a zero only where its own collector watched. */
+                windows = BlockingStatsWindows(watched),
                 /* #5244: the database the blocking series is limited to (the deadlock series never is); null for all.
                    After the three notice keys, as on Darling's twin. */
                 database_name = database,

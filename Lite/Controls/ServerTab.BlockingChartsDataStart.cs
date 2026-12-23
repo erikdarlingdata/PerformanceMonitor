@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Controls;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Helpers;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Services;
@@ -65,19 +66,35 @@ public partial class ServerTab
     /// #5098: the blocking chart's note. The DMV branch is the shared step. The XE branch names the combined start
     /// (<see cref="LocalDataService.GetBlockingXeDataStartAsync"/>) through the same guarded probe, so a failed probe costs only the note.
     /// </summary>
-    private async System.Threading.Tasks.Task RefreshBlockingBannerAsync(
-        bool blockingFromXe, TextBlock banner, DateTime start, DateTime end, DateTime? earliestDrawn, IReadOnlyList<string>? databaseNames)
+    private async System.Threading.Tasks.Task<WatchVerdict?> RefreshBlockingBannerAsync(
+        bool blockingFromXe, TextBlock banner, DateTime start, DateTime end, DateTime? earliestDrawn, IReadOnlyList<string>? databaseNames, bool overRows = true)
     {
         if (!blockingFromXe)
         {
-            await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.BlockedProcessReports, banner, start, end, earliestDrawn);
-            return;
+            return await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.BlockedProcessReports, banner, start, end, earliestDrawn, overRows: overRows);
         }
 
         var floor = await ProbeWindowFloorOrNullAsync(
             () => Task.Run(() => _dataService.GetBlockingXeDataStartAsync(_serverId, start, end, databaseNames)),
             $"[{_server.DisplayName}] {QueryWindowRelation.BlockedProcessReports}", start, end);
-        ApplyWindowFloorToBanner(banner, EarlierOfFloorAndRowShown(floor, earliestDrawn), start, GetPickerZone());
+        /* #12948: the chart drew the reports alone, so their collector alone shows what was watched. */
+        var watched = await JudgeRelationForBannerAsync(QueryWindowRelation.BlockedProcessReports, start, end, includeAlsoCovered: false);
+        ApplyWindowFloorToBanner(banner, EarlierOfFloorAndRowShown(floor, earliestDrawn), start, GetPickerZone(), watched, end);
+        return watched;
+    }
+
+    /// <summary>
+    /// An empty chart's flat zero line and its text say that the range was watched (#12948). When it was not, the sentence takes the plot's
+    /// place, as in the Viewer, and <paramref name="banner"/> does not repeat it.
+    /// </summary>
+    internal static void ShowEmptyChartWatched(ScottPlot.WPF.WpfPlot chart, TextBlock banner, bool empty, WatchVerdict? watched)
+    {
+        var unwatched = empty ? watched?.Sentence : null;
+        PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(chart, unwatched);
+        if (unwatched is not null)
+        {
+            banner.Visibility = System.Windows.Visibility.Collapsed;
+        }
     }
 
     /// <summary>The Trends sub-tab's three notes, over the SAME UTC window the three reads took.</summary>
@@ -88,8 +105,10 @@ public partial class ServerTab
         var (start, end) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         var blockingFromXe = await BlockingReadTookXeAsync(start, end, databaseNames);
         await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.WaitStats, LockWaitTrendTruncationBanner, start, end);
-        await RefreshBlockingBannerAsync(blockingFromXe, BlockingTrendTruncationBanner, start, end, EarliestBlockingTrendPointDrawn(blocking), databaseNames);
-        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.Deadlocks, DeadlockTrendTruncationBanner, start, end, EarliestBlockingTrendPointDrawn(deadlocks));
+        var blockingWatched = await RefreshBlockingBannerAsync(blockingFromXe, BlockingTrendTruncationBanner, start, end, EarliestBlockingTrendPointDrawn(blocking), databaseNames, overRows: blocking.Count > 0);
+        ShowEmptyChartWatched(BlockingTrendChart, BlockingTrendTruncationBanner, blocking.Count == 0, blockingWatched);
+        var deadlocksWatched = await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.Deadlocks, DeadlockTrendTruncationBanner, start, end, EarliestBlockingTrendPointDrawn(deadlocks), overRows: deadlocks.Count > 0);
+        ShowEmptyChartWatched(DeadlockTrendChart, DeadlockTrendTruncationBanner, deadlocks.Count == 0, deadlocksWatched);
     }
 
     /// <summary>The Blocking Stats sub-tab's two notes (one per chart pair).</summary>

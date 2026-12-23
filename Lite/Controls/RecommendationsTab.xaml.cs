@@ -189,7 +189,8 @@ public partial class RecommendationsTab : UserControl
                 var serverClock = await ReadCardClockAsync(_dataService, serverId, _openTabClock);
 
                 var replicaNote = await ReadReplicaNoteAsync(serverId);
-                ApplyViewModel(LiteRecommendationsViewModel.FromItems(items, serverClock).WithReplicaNote(replicaNote));
+                var unwatched = items.Count == 0 ? await UnwatchedNoteAsync(_dataService, serverId, serverClock) : null;
+                ApplyViewModel(LiteRecommendationsViewModel.FromGenerated(items, serverClock, unwatched, replicaNote));
             }
             while (_reloadRequested);
         }
@@ -203,6 +204,23 @@ public partial class RecommendationsTab : UserControl
         {
             _isBusy = false;
         }
+    }
+
+    /// <summary>The hours one analysis pass looks back, on this tab and in the background.</summary>
+    private const int AnalysisHours = 4;
+
+    /// <summary>
+    /// Why an empty list is not "All clear" (#12948): what the waits collector, which measures a pass's coverage, watched of the last
+    /// <see cref="AnalysisHours"/> hours. Null when it watched all of them. Lite stores no result of a pass that found nothing, so a
+    /// reload asks the run history.
+    /// </summary>
+    internal static async Task<string?> UnwatchedNoteAsync(LocalDataService dataService, int serverId, ServerClock clock)
+    {
+        var end = DateTime.UtcNow;
+        var zone = ServerTimeHelper.DisplayZoneFor(ServerTimeHelper.CurrentDisplayMode, clock);
+        var verdict = await Task.Run(() => dataService.JudgeWatchedRangeAsync(serverId, "wait_stats", end.AddHours(-AnalysisHours), end,
+            t => ServerTimeHelper.FormatInstant(t, zone, "yyyy-MM-dd HH:mm"), overRows: true));
+        return verdict.Sentence;
     }
 
     /// <summary>
@@ -263,7 +281,7 @@ public partial class RecommendationsTab : UserControl
                 /* #3941: the store's shared baseline tier, which the scheduled passes keep warm. */
                 BaselineCache.For(_duckDb));
 
-            var findings = await Task.Run(() => analysisService.AnalyzeAsync(serverId, serverName, hoursBack: 4));
+            var findings = await Task.Run(() => analysisService.AnalyzeAsync(serverId, serverName, hoursBack: AnalysisHours));
 
             if (analysisService.InsufficientDataMessage is { Length: > 0 } message)
             {
@@ -290,6 +308,9 @@ public partial class RecommendationsTab : UserControl
                 return;
             }
 
+            var notAllClear = WindowCoverage.NotAllClearNote(
+                analysisService.LastWindowCoverage,
+                CollectionCaveats.Describe(analysisService.LastCollectionFailures, analysisService.LastCollectionFamilyCount));
             StatusText.Text = string.Empty;
             /* #8542: the cards of a fresh analysis follow the store's forcing state the way the stored load's do. */
             var items = await Task.Run(() => LiteRecommendationsReader.MapWithForcePlanStateAsync(
@@ -300,7 +321,12 @@ public partial class RecommendationsTab : UserControl
             var serverClock = await ReadCardClockAsync(_dataService, serverId, _openTabClock);
 
             var replicaNote = await ReadReplicaNoteAsync(serverId);
-            ApplyViewModel(LiteRecommendationsViewModel.FromItems(items, serverClock).WithReplicaNote(replicaNote));
+            if (items.Count == 0)
+            {
+                notAllClear ??= await UnwatchedNoteAsync(_dataService, serverId, serverClock);
+            }
+
+            ApplyViewModel(LiteRecommendationsViewModel.FromGenerated(items, serverClock, notAllClear, replicaNote));
         }
         catch (Exception ex)
         {

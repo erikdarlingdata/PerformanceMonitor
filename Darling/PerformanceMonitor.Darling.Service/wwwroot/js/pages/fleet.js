@@ -347,7 +347,7 @@ const PROBE_FLEET = {
 const PROBE_PG_CARD = {
   is_postgres: true, total_cpu_percent: 10, cpu_severity: "Healthy", pg_connections: 40, pg_max_connections: 100, pg_connection_percent: 40, memory_mb: 4096,
   memory_severity: "Unknown", blocking_count: 0, blocking_captures: 60, blocking_measured: true, blocking_severity: "Healthy", window_hours: 1,
-  deadlock_count: 0, deadlock_severity: "Healthy", deadlock_rate_per_hour: 0, collector_count: 40, healthy_collector_count: 36, failed_collector_count: 0,
+  deadlock_count: 0, deadlock_measured: true, deadlock_severity: "Healthy", deadlock_rate_per_hour: 0, collector_count: 40, healthy_collector_count: 36, failed_collector_count: 0,
   not_collected_collector_count: 3, no_permission_collector_count: 1, collector_severity: "Healthy", pg_uptime_seconds: 259200, pg_pending_restart_count: 5,
   pg_pending_restart_advisory:
     "5 settings are waiting for a restart: max_connections, max_wal_senders, shared_buffers, shared_preload_libraries, wal_buffers",
@@ -1102,13 +1102,18 @@ export function metricBands(c, store) {
   const windowWords = windowPhrase(c.window_hours);
   const blockingWait = c.blocking_count > 0 && c.max_blocking_wait_ms > 0 ? "max wait " + fmtMs(c.max_blocking_wait_ms) : null;
   const blockingDetail = [windowWords, blockingWait].filter(Boolean).join(", ") || null;
-  const blockingUnmeasured = c.is_postgres === true && c.blocking_measured !== true;
+  /* #12948: a 0 that no collector watched to the window's end is "--". A SQL Server reply without the field shows its count. */
+  const notWatched = "not watched" + (windowWords ? " in the " + windowWords : "");
+  const blockingUnmeasured = c.is_postgres === true ? c.blocking_measured !== true : c.blocking_measured === false;
+  const deadlocksUnmeasured = c.deadlock_measured === false;
   const blockingValue = blockingUnmeasured
     ? "--"
     : c.is_postgres === true
     ? fmtInt(c.blocking_count) + (c.blocking_count === 1 ? " capture" : " captures")
     : fmtInt(c.blocking_count);
-  const blockingChipDetail = blockingUnmeasured
+  const blockingChipDetail = blockingUnmeasured && c.is_postgres !== true
+    ? notWatched
+    : blockingUnmeasured
     ? "not checked" + (windowWords ? " in the " + windowWords : "")
     : c.is_postgres === true && c.blocking_detail
     ? c.blocking_detail
@@ -1192,7 +1197,7 @@ export function metricBands(c, store) {
     /* #7616 / #7654: a PostgreSQL target's Blocking is how many of its per-minute blocking captures saw any blocking, so the value names that unit.
        A measured 0 prints "0 captures". "--" is only for a target with no capture in the window, and the detail says so in words. */
     chip("Blocking", blockingValue, sevOf(c.blocking_severity), known(blockingChipDetail)),
-    chip("Deadlocks", fmtInt(c.deadlock_count), sevOf(c.deadlock_severity), known(deadlockDetail)),
+    chip("Deadlocks", deadlocksUnmeasured ? "--" : fmtInt(c.deadlock_count), sevOf(c.deadlock_severity), known(deadlocksUnmeasured ? notWatched : deadlockDetail)),
     chip("Collectors", collectorsValue, collectorsSeverity, collectorsDetail, true),
     /* #6875: a chip only when a column is at the warning bar or past it. It is not a band: nothing above reads it, and a server without one shows no extra chip. */
     ...identityCapacityChip(c, store),

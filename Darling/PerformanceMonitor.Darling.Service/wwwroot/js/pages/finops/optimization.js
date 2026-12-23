@@ -13,7 +13,7 @@
 
 import { VIZ } from "../../panels.js";
 import { planColumn } from "../plan-viewer.js";
-import { el, mount, loadingStrip, emptyStrip, captionStrip, noticeStrip, readErrorStrip, errorStrip, readTool, applyFormat } from "../../util.js";
+import { el, mount, loadingStrip, emptyStrip, dataClaimStrip, captionStrip, noticeStrip, readErrorStrip, errorStrip, readTool, applyFormat } from "../../util.js";
 import { gatedEmptyStrip, gatedSections } from "./gate.js";
 import { finopsWindowControl } from "./window.js";
 
@@ -129,7 +129,7 @@ function sectionView(title, s, columns, emptyText, notice, isCaveat) {
     // #7402: a count or a window is a quiet caption. A cut list or a shortened window is a caveat and stays yellow.
     content = [captionStrip(notice(section), section.truncated === true || (isCaveat ? isCaveat(section) : false)), VIZ.table(section, { rowsKey: "rows", columns, emptyText })];
   } else if (section.status === "empty") {
-    content = [emptyStrip(emptyText)];
+    content = [dataClaimStrip(section) || emptyStrip(emptyText)];
   } else {
     content = [noticeStrip(section.message ?? "This section was not collected.")];
   }

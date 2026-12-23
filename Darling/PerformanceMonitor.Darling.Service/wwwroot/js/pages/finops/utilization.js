@@ -16,7 +16,7 @@
 
 import { renderPanel, VIZ } from "../../panels.js";
 import { READ_FIELDS } from "../../read-fields.js";
-import { el, mount, loadingStrip, readErrorStrip, errorStrip, readTool, fmtInt, snapshotAgeSubtitle } from "../../util.js";
+import { claimBlockedBy, el, mount, loadingStrip, readErrorStrip, errorStrip, readTool, fmtInt, snapshotAgeSubtitle } from "../../util.js";
 import { plainText } from "../../plain-text.js";
 import { gatedEmptyStrip, PG_NOT_COLLECTED } from "./gate.js";
 const CPU_HOURS = 24;
@@ -188,11 +188,12 @@ function loadTopDatabases(body, server, ctx) {
       if (res.kind === "error") return mount(body, readErrorStrip(res.message));
       if (res.kind === "empty") return mount(body, [el("h3", { text: "Top Databases by Total CPU" }), gatedEmptyStrip(res, ctx)]);
       const data = res.data || {};
+      const claim = claimBlockedBy(res);
       mount(body, [
         el("h3", { text: "Top Databases by Total CPU" }),
-        VIZ.table(data, { rowsKey: "top_by_total", columns: TOP_TOTAL_COLUMNS, emptyText: "No database used CPU in the last 24 hours." }),
+        VIZ.table(data, { rowsKey: "top_by_total", columns: TOP_TOTAL_COLUMNS, emptyText: claim || "No database used CPU in the last 24 hours." }),
         el("h3", { text: "Top Databases by Avg CPU / Execution" }),
-        VIZ.table(data, { rowsKey: "top_by_avg", columns: TOP_AVG_COLUMNS, emptyText: "No database had executions in the last 24 hours." }),
+        VIZ.table(data, { rowsKey: "top_by_avg", columns: TOP_AVG_COLUMNS, emptyText: claim || "No database had executions in the last 24 hours." }),
       ]);
     } catch (e) {
       if (e?.name !== "AbortError") mount(body, errorStrip("Could not render this tab: " + (e && e.message ? e.message : String(e))));

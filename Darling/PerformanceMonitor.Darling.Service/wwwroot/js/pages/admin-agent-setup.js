@@ -22,6 +22,7 @@
 
 import { VIZ } from "../panels.js";
 import { el, mount, errorStrip, emptyStrip, noticeStrip, noticeStripWithDetail, captionStrip, disclosure, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { overLimit, limitLine } from "../investigation-writes.js";
 
 export const AGENT_LEVEL_CHOICES = [
   { value: "", label: "Inherit" },
@@ -462,7 +463,10 @@ export function profileOutcome(res) {
 }
 
 let profileScope = "";
-let profileText = null;
+/* The typed text of each scope until it is saved (#12970): {text, version, conflict, theirs}. `version` is the saved profile the text
+   was typed over, so a save after a redraw is still refused when somebody else saved in between. After a refusal `conflict` is true until
+   the next read, whose text becomes `theirs` and whose version the next save carries, so that save replaces it on purpose. */
+const profileDrafts = new Map();
 let profileStatus = null;
 let profileBusy = false;
 
@@ -501,51 +505,82 @@ function profileForm(profiles, fleet, maxLength, ctx) {
     [profileScope].concat(profiles.map((p) => (p.scope_server_id != null ? "s" + p.scope_server_id : p.scope_tag_id != null ? "t" + p.scope_tag_id : ""))));
   const scope = el("select", { class: "tag-input", "data-field": "profile-scope" }, choices.map((o) => el("option", { value: o.value, text: o.label })));
   scope.value = profileScope;
-  const textBox = el("textarea", { class: "tag-input", rows: "8", maxlength: String(maxLength), "data-field": "profile-text" });
+  const textBox = el("textarea", { class: "tag-input", rows: "8", "data-field": "profile-text" });
+  const limit = limitLine(textBox, maxLength);
   const profileOf = (value) => {
     const ids = profileScopeIds(value);
     return profiles.find((x) => (x.scope_server_id ?? null) === ids.scope_server_id && (x.scope_tag_id ?? null) === ids.scope_tag_id);
   };
   const savedOf = (value) => profileOf(value)?.profile_text ?? "";
-  textBox.value = profileText !== null ? profileText : savedOf(profileScope);
+  const versionOf = (value) => profileOf(value)?.modified_at_utc ?? null;
+  const theirsBox = el("div", { "data-role": "profile-theirs" });
+  const showScope = () => {
+    const draft = profileDrafts.get(profileScope);
+    if (draft && draft.conflict) Object.assign(draft, { conflict: false, version: versionOf(profileScope), theirs: savedOf(profileScope) });
+    textBox.value = draft ? draft.text : savedOf(profileScope);
+    limit.sync();
+    mount(theirsBox, draft && draft.theirs
+      ? el("details", { open: "" }, [el("summary", { text: "The saved text" }), el("pre", { class: "code", "data-role": "profile-theirs-text", text: draft.theirs })])
+      : []);
+  };
+  showScope();
   scope.addEventListener("change", () => {
     profileScope = scope.value;
-    profileText = null;
-    textBox.value = savedOf(scope.value);
+    showScope();
   });
-  textBox.addEventListener("input", () => { profileText = textBox.value; });
+  textBox.addEventListener("input", () => {
+    limit.sync();
+    const draft = profileDrafts.get(profileScope);
+    if (draft) draft.text = textBox.value;
+    else profileDrafts.set(profileScope, { text: textBox.value, version: versionOf(profileScope), conflict: false, theirs: "" });
+  });
   const save = el("button", {
     class: "btn primary", type: "button", text: "Save profile", "data-action": "save-profile",
     onClick: async () => {
       if (profileBusy) return;
+      const over = overLimit("Profile", textBox.value, maxLength);
+      if (over) {
+        profileStatus = { message: "The profile was not saved. " + over, isError: true };
+        await ctx.repaint();
+        return;
+      }
       profileBusy = true;
       /* Disabled while the write runs, so a second press sends nothing; enabled again before the repaint. */
       save.disabled = true;
+      textBox.disabled = true;
+      scope.disabled = true;
+      const saving = scope.value;
+      const draft = profileDrafts.get(saving);
       let out;
       try {
-        /* The version the page read for this scope (#6274): a profile saved by someone else since is refused with 409, not overwritten.
+        /* The version the text was typed over (#6274): a profile saved by someone else since is refused with 409, not overwritten.
            A scope with no profile sends none, and the store refuses it if a profile has appeared. */
-        const read = profileOf(scope.value);
+        const version = draft ? draft.version : versionOf(saving);
         const res = await apiWrite("PUT", "/api/environment-profiles", {
-          ...profileScopeIds(scope.value), profile_text: textBox.value,
-          ...(read ? { expected_modified_at: read.modified_at_utc } : {}),
+          ...profileScopeIds(saving), profile_text: textBox.value,
+          ...(version !== null ? { expected_modified_at: version } : {}),
         });
         out = profileOutcome(res);
-        /* After a refusal the draft is dropped, so the repaint shows what is saved now and the next save carries its version. */
-        if (res && res.status === 409) profileText = null;
+        if (res && res.status === 409) {
+          profileDrafts.set(saving, { text: textBox.value, version, conflict: true, theirs: "" });
+          out.message = "The profile was not saved, because somebody else changed it first. Your text is kept. Save profile again to replace theirs.";
+        }
       } catch (e) {
         out = { message: "Could not save the profile: " + (e && e.message ? e.message : String(e)), isError: true };
       }
       profileBusy = false;
       save.disabled = false;
+      textBox.disabled = false;
+      scope.disabled = false;
       if (out.message) profileStatus = { message: out.message, isError: out.isError };
-      if (out.isError === false) profileText = null;
+      if (out.isError === false) profileDrafts.delete(saving);
       await ctx.repaint();
     },
   });
   return el("div", { class: "tag-form", "data-profile-form": "1" }, [
     el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Scope:" }), scope]),
-    el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Profile:" }), textBox]),
+    el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Profile:" }), textBox, limit.node]),
     save,
+    theirsBox,
   ]);
 }

@@ -159,6 +159,21 @@ public sealed class ManageQueryTagsBehaviourTests
         Assert.Contains("would_tag: 0xAA (application = <script>x</script>)", text);
     }
 
+    /// <summary>#12968: a blank or non-whole priority is refused in the form, on Edit and on New.</summary>
+    [Fact]
+    public void ABlankOrFractionalPriority_IsRefusedInTheForm_AndNothingIsSent()
+    {
+        if (!TryRun("rulePriority", out var r)) return;
+
+        var tries = r.GetProperty("tries").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "", "1.5", "", "1.5" }, tries.Select(t => t.GetProperty("value").GetString()));
+        Assert.All(tries, t =>
+        {
+            Assert.Equal(0, t.GetProperty("calls").GetInt32());
+            Assert.Contains("Priority (lower runs first) must be a whole number", t.GetProperty("text").GetString());
+        });
+    }
+
     [Fact]
     public void ARuleOnAKnownServer_ShowsItsName_AnUnlistedIdReadsRemoved_AndANameLessCardShowsTheServerName()
     {

@@ -49,19 +49,24 @@ const alertRow = (over) => ({ server_id: 7, server_name: "Display Name", stored_
 const scenarios = {
   bodies: () => ({
     engine: bodyFor(alertRow({})),
-    engineDetail: bodyFor(alertRow({ detail_text: "  Database: Sales\n  Wait Type: LCK_M_X" })),
+    engineDetail: bodyFor(alertRow({ metric_name: "Long-Running Query", detail_text: "  Database: Sales\n  Wait Type: LCK_M_X" })),
     self: bodyFor(alertRow({ server_id: 0, server_name: "Display", stored_server_name: "Monitor Store", metric_name: "Disk Pressure" })),
   }),
   prefill: () => ({
     engine: j(c.mutePrefillParams(alertRow({}))),
     self: j(c.mutePrefillParams(alertRow({ server_id: 0, server_name: "Display", stored_server_name: "Monitor Store", metric_name: "Disk Pressure" }))),
     oldPayload: j(c.mutePrefillParams(alertRow({ stored_server_name: undefined }))),
-    detail: j(c.mutePrefillParams(alertRow({ detail_text: "Alert\n  Database: Sales\n  Wait Type: LCK_M_X\n  Job Name: Nightly\n  Blocked Query: SELECT 1\nFROM t\n  Other: x" }))),
+    detail: j(c.mutePrefillParams(alertRow({ metric_name: "Unlisted Alert", detail_text: "Alert\n  Database: Sales\n  Wait Type: LCK_M_X\n  Job Name: Nightly\n  Blocked Query: SELECT 1\nFROM t\n  Other: x" }))),
     custom: j(c.mutePrefillParams(alertRow({ metric_name: "Custom:abc", detail_text: "  Database: master" }))),
-    longQuery: c.mutePrefillParams(alertRow({ detail_text: "  Query: " + "q".repeat(300) })).query_text_pattern.length,
+    longQuery: c.mutePrefillParams(alertRow({ metric_name: "Long-Running Query", detail_text: "  Query: " + "q".repeat(300) })).query_text_pattern.length,
     parsed: j(p.parsePrefill("?server_id=7&server_name=stored-host&metric_name=High%20CPU")),
     body: j(p.formToCreateBody(p.parsePrefill("?server_id=7&server_name=stored-host&metric_name=High%20CPU"))),
   }),
+  /* #12952: the pattern fields "Mute this alert" fills for each metric, from a detail text that holds all five. */
+  prefillByMetric: () => Object.fromEntries(JSON.parse(process.env.MUTE_METRICS).map((metric_name) => {
+    const params = c.mutePrefillParams(alertRow({ metric_name, detail_text: "Alert\n  Database: Sales\n  Wait Type: LCK_M_X\n  Job Name: Nightly\n  Client Application: App\n  Query: SELECT 1" }));
+    return [metric_name, Object.keys(params).filter((k) => k.endsWith("_pattern") && params[k] !== null)];
+  })),
   /* #6286: a link fills only the fields the app's own links send; reason, external source, start and expiry are ignored. */
   linkPrefill: () => {
     const query = "?server_id=7&server_name=stored-host&metric_name=High%20CPU&database_pattern=Sales&wait_type_pattern=LCK_M_X"

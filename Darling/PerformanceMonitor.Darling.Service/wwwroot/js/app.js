@@ -44,6 +44,7 @@ import { el, mount, apiGet, apiGetFleetShell, setPollRender, readTool, localTime
 import { startFrontDoor as startFrontDoorIn, refreshPicker, rememberStore, frontDoorStores, isKnownStore, locateServer, ambiguousStrip, locateFailureStrip } from "./store-picker.js";
 import { initAccountMenu, getMe } from "./account-menu.js";
 import { makeScrollReset } from "./scroll-reset.js";
+import { holdForUnsavedEdits, keepEditsAfterSessionExpiry } from "./unsaved-edits.js";
 import { renderFleet } from "./pages/fleet.js";
 import { renderAg } from "./pages/ag.js";
 import { renderSweeps } from "./pages/sweeps.js";
@@ -337,6 +338,8 @@ export function scopeVerdict(session, routeName) {
 }
 
 function route(opts) {
+  if (holdForUnsavedEdits()) return;
+
   /* The session-expired takeover owns the DOM from the moment it fires until the operator signs in again —
      see showSignedOutState/onSessionExpired below (#4187). hashchange keeps calling this (a stray click, the
      back button), and re-dispatching to a page here would just start a fresh round of reads that fail the
@@ -923,6 +926,7 @@ function showSignedOutState(message, login) {
   mount(serverList, []);
   mount(viewList, []);
   mount(statusbar, el("span", { class: "sb-item muted", text: "Signed out" }));
+  if (keepEditsAfterSessionExpiry()) return;
   mount(main, el("div", { class: "strip error", role: "alert" }, [
     (message || "Your session is no longer valid.") + " ",
     el("a", {

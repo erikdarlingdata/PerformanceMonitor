@@ -30,12 +30,14 @@
 import { el, mount, apiGetFleet, readToolWithinKeptHistory, storeHash } from "./util.js";
 import { renderPanel, VIZ } from "./panels.js";
 import { withCatalogWords } from "./read-fields.js";
+import { withEmptyText } from "./pages/pg-index-candidates.js";
 import { orderServers } from "./server-order.js";
 import { SERIES_COLORS, normalizeColor } from "./charts.js";
 import { renderComposedPanelCard } from "./compose.js";
 import { buildCreateAlertAction } from "./alert-seed.js";
 import * as api from "./views-api.js";
 import { buildSaveWarningsStrip, savedViewWarnings } from "./view-save-warnings.js";
+import { savedWithNewerEditsStrip, watchUnsavedEdits } from "./unsaved-edits.js";
 import { refreshChoiceOf } from "./refresh-policy.js";
 import { buildRefreshControl } from "./refresh-control.js";
 import { buildViewMetaFields } from "./view-meta-fields.js";
@@ -482,13 +484,23 @@ function buildEditor(main, ctx) {
     refreshSaveState();
   }
 
+  let saving = false;
   function refreshSaveState() {
     const problem = saveBlocker(model, ctx.catalog);
-    saveBtn.disabled = problem != null || metaFields.blocked;
-    mount(saveStatus, problem ? el("span", { class: "muted", text: problem }) : null);
+    saveBtn.disabled = saving || problem != null || metaFields.blocked;
+    if (!saving) mount(saveStatus, problem ? el("span", { class: "muted", text: problem }) : null);
   }
 
+  const saveBody = () => ({
+    name: model.name.trim(),
+    description: model.description ? model.description : null,
+    definition: modelToDefinition(model),
+    ...metaForSave(model, ctx.stored, ctx.session),
+  });
+
   async function onSave() {
+    if (saving) return;
+    saving = true;
     saveBtn.disabled = true;
 
     /* Auto-derive-on-save (B1): seed any field-less table/line/stat panel from a fresh live sample so the stored
@@ -496,9 +508,11 @@ function buildEditor(main, ctx) {
        EVERY seat). A panel with no live sample stays un-derived and is caught by the field-config backstop below. */
     mount(saveStatus, el("span", { class: "muted", text: "Preparing…" }));
     await ensureFieldConfigs(model, ctx.catalog);
+    if (!edits.isOpen()) return; /* left while the samples were read: nothing is saved */
 
     const problem = saveBlocker(model, ctx.catalog) || fieldConfigProblem(model);
     if (problem) {
+      saving = false;
       saveBtn.disabled = false;
       rebuildPanels(); // surface any field-config the auto-derive DID populate
       mount(saveStatus, el("span", { class: "strip error", text: problem }));
@@ -507,12 +521,8 @@ function buildEditor(main, ctx) {
 
     mount(saveStatus, el("span", { class: "muted", text: "Saving…" }));
 
-    const body = {
-      name: model.name.trim(),
-      description: model.description ? model.description : null,
-      definition: modelToDefinition(model),
-      ...metaForSave(model, ctx.stored, ctx.session),
-    };
+    const body = saveBody();
+    const sent = edits.capture();
 
     let res;
     if (ctx.editingId != null) {
@@ -521,26 +531,32 @@ function buildEditor(main, ctx) {
     } else {
       res = await api.createView(body);
     }
+    saving = false;
+    if (!edits.isOpen()) return;
 
     if (res.kind === "data" && res.data) {
+      const typedSince = edits.saved(sent);
       /* #7565: a save the service accepted with warnings stays on the page, so the advice is read before the redirect.
          The saved view is now the one being edited, so a second Save updates it rather than creating a twin. */
       const warnings = savedViewWarnings(res.data);
-      if (warnings.length > 0) {
+      if (warnings.length > 0 || typedSince) {
         ctx.editingId = res.data.id;
         ctx.loadedVersion = res.data.version;
         saveBtn.textContent = "Save changes"; /* the saved view has an id now, so the button updates it rather than creating */
-        saveBtn.disabled = false;
-        mount(saveStatus, buildSaveWarningsStrip(warnings, storeHash("#/view/") + encodeURIComponent(res.data.id)));
+        refreshSaveState();
+        mount(saveStatus, [
+          typedSince ? savedWithNewerEditsStrip() : null,
+          warnings.length > 0 ? buildSaveWarningsStrip(warnings, storeHash("#/view/") + encodeURIComponent(res.data.id)) : null,
+        ]);
         return;
       }
 
-      location.hash = storeHash("#/view/") + encodeURIComponent(res.data.id);
+      edits.leaveTo(storeHash("#/view/") + encodeURIComponent(res.data.id));
       return;
     }
 
-    saveBtn.disabled = false;
-    handleSaveError(res, saveStatus, ctx, main);
+    refreshSaveState();
+    handleSaveError(res, saveStatus, ctx, main, edits);
   }
 
   mount(main, [
@@ -560,15 +576,16 @@ function buildEditor(main, ctx) {
   ]);
 
   rebuildPanels();
+  const edits = watchUnsavedEdits(main, saveBody);
 }
 
 /* On a 409 while EDITING, the row changed under us (stale version) or the name now collides — either way, offer
    to reload the latest (discarding local edits) so the operator re-applies against fresh state. */
-function handleSaveError(res, saveStatus, ctx, main) {
+function handleSaveError(res, saveStatus, ctx, main, edits) {
   const parts = [el("span", { text: res.message || "Could not save the view." })];
   if (res.status === 409 && ctx.editingId != null) {
     const reload = el("button", { class: "btn small", type: "button", text: "Reload latest" });
-    reload.addEventListener("click", () => renderEditor(main, ctx.editingId));
+    reload.addEventListener("click", () => edits.confirmReload(() => renderEditor(main, ctx.editingId)));
     parts.push(reload);
   }
   mount(saveStatus, el("div", { class: "strip error" }, parts));
@@ -940,9 +957,9 @@ function buildReadPanelEditor(p, index, ctx, kindToggle) {
       mount(previewBox, el("div", { class: "strip empty", text: problem }));
       return;
     }
-    /* #8492: the preview takes the catalog's words and rules for a read table's own columns (withCatalogWords), the step the saved view
+    /* #8492: the preview takes the catalog's words and rules for a read table's own columns (withCatalogWords) and the read's own empty text (withEmptyText), the steps the saved view
        takes on its way to renderPanel, so the two draw the same cells. */
-    mount(previewBox, renderPanel(withCatalogWords(panelToDesc(p))));
+    mount(previewBox, renderPanel(withCatalogWords(withEmptyText(panelToDesc(p)))));
   }
 
   rebuildParams();

@@ -1,0 +1,77 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using PerformanceMonitor.Common;
+using Xunit;
+
+namespace PerformanceMonitor.WatchedRangeTests;
+
+/// <summary>
+/// One planted <c>collection_log</c> and what it must be judged as (#12948). Lite.Tests and Darling.Tests compile the same file, so the
+/// DuckDB and the PostgreSQL read are held to one answer.
+/// </summary>
+internal static class WatchedRangePlantedLog
+{
+    internal const string AbandonedNote = "wall-clock budget (60s) reached; cycle abandoned";
+
+    internal const string ThresholdOffNote = "blocked_process_threshold_off=1";
+
+    /// <summary>One run, with its age in hours at the end of the range.</summary>
+    internal sealed record Run(string Collector, double HoursBefore, string Status = "SUCCESS", string? Note = null);
+
+    internal static readonly IReadOnlyList<Run> Runs =
+    [
+        .. Hourly("waiting_tasks", 24, 0),
+        .. Hourly("query_snapshots", 24, 12),
+        .. Hourly("dmv_blocking_snapshot", 24, 14),
+        .. Hourly("dmv_blocking_snapshot", 8, 0),
+        .. Hourly("memory_clerks", 24, 0).Select(r => r with { Status = "ERROR" }),
+        .. Hourly("latch_stats", 24, 0).Select(r => r with { Note = AbandonedNote }),
+        .. Hourly("blocked_process_report", 24, 0).Select(r => r with { Note = ThresholdOffNote }),
+        .. Hourly("tempdb_stats", 3, 0),
+        .. Hourly("perfmon_stats", 24, 0).Where(r => r.HoursBefore % 4 == 0),
+        new("trace_flags", 20),
+    ];
+
+    private static IEnumerable<Run> Hourly(string collector, int from, int to) =>
+        Enumerable.Range(to, from - to + 1).Select(h => new Run(collector, h));
+
+    internal static void Check(Func<string, int, WatchedRange?> read, DateTime end)
+    {
+        void Expect(string collector, int hours, WatchKind kind, double? fromHours = null, double? toHours = null, (double From, double To)? hole = null)
+        {
+            var range = read(collector, hours);
+            Assert.NotNull(range);
+            var verdict = range.Judge();
+            Assert.True(kind == verdict.Kind, $"{collector} over {hours}h: expected {kind}, got {verdict.Kind}: {verdict.Sentence} from {range}");
+            if (fromHours is { } f) Assert.Equal(end.AddHours(-f), verdict.FromUtc);
+            if (toHours is { } t) Assert.Equal(end.AddHours(-t), verdict.ToUtc);
+            if (hole is { } h)
+            {
+                Assert.Equal(end.AddHours(-h.From), range.HoleFromUtc);
+                Assert.Equal(end.AddHours(-h.To), range.HoleToUtc);
+                Assert.Contains("The longest gap in it is", verdict.Sentence!, StringComparison.Ordinal);
+            }
+        }
+
+        Expect("waiting_tasks", 24, WatchKind.AllClear);
+        Expect("query_snapshots", 24, WatchKind.PartlyWatched, 24, 12);
+        Expect("dmv_blocking_snapshot", 24, WatchKind.PartlyWatched, 24, 0, (14, 8));
+        Expect("memory_clerks", 24, WatchKind.EveryRunFailed);
+        Expect("latch_stats", 24, WatchKind.EveryRunFailed);
+        Expect("blocked_process_report", 24, WatchKind.EveryRunFailed);
+        Assert.Contains("no run finished its read (last: at ", read("blocked_process_report", 24)!.Judge().Sentence!, StringComparison.Ordinal);
+        Expect("memory_grant_stats", 24, WatchKind.NotWatched);
+        Expect("tempdb_stats", 24, WatchKind.PartlyWatched, 3, 0);
+        Expect("perfmon_stats", 24, WatchKind.AllClear);
+        Expect("trace_flags", 4, WatchKind.AllClear);
+    }
+}

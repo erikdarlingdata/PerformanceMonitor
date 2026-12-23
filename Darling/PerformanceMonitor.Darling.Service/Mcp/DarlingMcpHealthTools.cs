@@ -17,6 +17,7 @@ using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 
 #pragma warning disable CA1707 // MCP tools use snake_case naming convention
 
@@ -36,7 +37,7 @@ public sealed class DarlingMcpHealthTools
     /// <summary>get_server_summary's description, VERBATIM Lite's (#3541 A10); the cross-SKU census pins them
     /// equal (so the PostgreSQL not_collected answer, #7159, is not named here: Lite has no PostgreSQL targets; the envelope itself says it). Names the three clocks the payload carries, because the payload used to carry one.</summary>
     internal const string ServerSummaryDescription =
-        "Gets a quick health overview for a SQL Server instance: current CPU %, memory usage, recent blocking count, and deadlock count. Use this for a fast health check before drilling into specific areas. THREE CLOCKS, NAMED: cpu_percent is the newest CPU snapshot and cpu_captured_at is its instant; memory_mb is the newest memory snapshot and memory_captured_at is its instant; last_collection is the newest collection of ANY collector for this server - the store's freshness, NOT the age of the two figures above. cpu_percent is null, and cpu_captured_at with it, when the newest CPU snapshot is older than the freshness bound; memory_mb is still the newest memory snapshot at any age. blocking_count and deadlock_count cover the counts_window_hours ending now.";
+        "Gets a quick health overview for a SQL Server instance: current CPU %, memory usage, recent blocking count, and deadlock count. Use this for a fast health check before drilling into specific areas. THREE CLOCKS, NAMED: cpu_percent is the newest CPU snapshot and cpu_captured_at is its instant; memory_mb is the newest memory snapshot and memory_captured_at is its instant; last_collection is the newest collection of ANY collector for this server - the store's freshness, NOT the age of the two figures above. cpu_percent is null, and cpu_captured_at with it, when the newest CPU snapshot is older than the freshness bound; memory_mb is still the newest memory snapshot at any age. blocking_count and deadlock_count cover the counts_window_hours ending now. blocking_measured or deadlocks_measured false: that 0 was not watched.";
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_server_summary"), Description(ServerSummaryDescription)]
@@ -69,6 +70,10 @@ public sealed class DarlingMcpHealthTools
                     "unavailable",
                     $"No data available for {resolved.DisplayName}. The collector may not have run yet.");
 
+            var now = DateTime.UtcNow;
+            var watched = await DarlingFleetReader.ReadCardsWatchedAsync(
+                postgres, [resolved.ServerId], now.AddHours(-DarlingHealthReader.ServerSummaryCountsWindowHours), now, now, cancellationToken, logger);
+
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
@@ -80,7 +85,10 @@ public sealed class DarlingMcpHealthTools
                 memory_mb = summary.MemoryMb,
                 memory_captured_at = McpHelpers.FormatUtcInstant(summary.MemoryCapturedAt),
                 blocking_count = summary.BlockingCount,
+                /* #12948: a 0 is a measurement only when its collector watched the window to its end. */
+                blocking_measured = summary.BlockingCount > 0 || CardWatchReader.BlockingWatched(watched, resolved.ServerId),
                 deadlock_count = summary.DeadlockCount,
+                deadlocks_measured = summary.DeadlockCount > 0 || CardWatchReader.DeadlocksWatched(watched, resolved.ServerId, isPostgres: false),
                 counts_window_hours = DarlingHealthReader.ServerSummaryCountsWindowHours,
                 last_collection = McpHelpers.FormatUtcInstant(summary.LastCollectionTime)
             }, McpHelpers.JsonOptions);

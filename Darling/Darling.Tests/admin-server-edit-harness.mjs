@@ -1274,6 +1274,109 @@ try {
         writes: requests.filter((r) => r.method === "PUT").length,
       };
     },
+    /* #12974: the feedback form's start and its limit. "own": another person's answer and this person's own (`mine`) are on the report.
+       "other": only the other person's. "long": a comment one character over the limit, then Record. Returns the boxes, the PUTs and the status. */
+    feedbackStart: async (kind) => {
+      state.canEdit = true;
+      const id = "11111111-1111-1111-1111-111111111111";
+      const line = (author, mine, verdict, comment) => ({ verdict, corrected_verdict: "false_positive", missed_step: "step of " + author, comment, author, mine, recorded_at_utc: "2026-10-01T01:00:00Z" });
+      const held = [line("bob", false, "wrong", "bob says")].concat(kind === "own" ? [line("ann", true, "partly", "ann says")] : []);
+      state.responder = (method, url) => {
+        if (method === "GET" && url === "/api/investigation-feedback") {
+          return { status: 200, body: { hours_back: 168, can_record: true, requests_returned: 1, truncated: false, families: [], requests: [{
+            request_id: id, server_name: "alpha", family: "blocking", first_metric: "Blocking", opened_at_utc: "2026-10-01T00:00:00Z",
+            reported_at_utc: "2026-10-01T00:10:00Z", agent_id: "agent-a", report_verdict: "real", root_cause: "the nightly load blocks", summary: null, feedback: held }] } };
+        }
+        if (method === "PUT") return { status: 200, body: { status: "recorded", request_id: id, author: "ann" } };
+        return { status: 404, body: { error: "no such request " + url } };
+      };
+      await mountPage("feedback");
+      const box = (name) => byAttr(main, "data-fb-field", name)[0];
+      const boxes = ["verdict", "corrected_verdict", "missed_step", "comment"].map((n) => box(n).value);
+      let count = null;
+      if (kind === "long") {
+        await typeInto(box("comment"), "x".repeat(4001));
+        count = byAttr(main, "data-over-limit").map(text).filter(Boolean);
+        await fire(byAttr(main, "data-fb-save", id)[0], "click");
+      }
+      return { boxes, count, cuts: "maxlength" in box("comment").attrs, typed: box("comment").value.length,
+        writes: requests.filter((r) => r.method === "PUT").length, status: byAttr(main, "data-fb-status").map(text) };
+    },
+    /* #12974: the Write a note form. "removed" and "unreadable": server 5 is picked, the poll redraws with a list that lacks it or cannot be
+       read, then Write note, then Fleet is picked and Write note again. "slow": the poll redraws while the write is out and the new button is
+       pressed. "notNumber": the days box holds text the browser gives as blank, the poll redraws, then Write note. "long": a note over the limit. */
+    noteWrite: async (kind) => {
+      state.canEdit = true;
+      state.servers = [server(1, "Alpha"), server(5, "Echo")];
+      state.responder = (method, url) => {
+        if (method === "GET" && url === "/api/investigation-notes/pending") return { status: 200, body: { notes_returned: 0, truncated: false, notes: [] } };
+        if (method === "PUT" && url === "/api/investigation-notes") return { status: 200, body: { status: "approved", note_id: 9 } };
+        return { status: 404, body: { error: "no such request " + url } };
+      };
+      await mountPage("pending");
+      const box = (name) => byAttr(main, "data-note-field", name)[0];
+      const save = () => byAttr(main, "data-action", "write-note")[0];
+      const status = () => byAttr(main, "data-note-write-status", "1").map(text).join("|");
+      const writes = () => requests.filter((r) => r.method === "PUT").map((r) => r.body);
+      const redraw = async () => {
+        const before = save();
+        if (activeElement) activeElement.blur();
+        page.renderAdmin(main, "pending", { poll: true });
+        await settle(30);
+        if (save() === before) throw new Error("the poll did not redraw the form");
+      };
+      await typeInto(box("note_text"), kind === "long" ? "x".repeat(2001) : "the import runs at night");
+      if (kind === "removed" || kind === "unreadable") {
+        await typeInto(box("server_id"), "5");
+        if (kind === "removed") state.servers = [server(1, "Alpha")];
+        else state.listReply = () => ({ status: 500, body: { error: "The store did not answer." } });
+        await redraw();
+        const choice = box("server_id").children.filter((o) => o.attrs.value === "5").map(text);
+        await fire(save(), "click");
+        const refused = { choice, picked: box("server_id").value, status: status(), writes: writes(), text: box("note_text").value };
+        await typeInto(box("server_id"), "");
+        await fire(save(), "click");
+        return { refused, writes: writes() };
+      }
+      if (kind === "slow") {
+        let release;
+        state.gate = new Promise((r) => { release = r; });
+        const first = fire(save(), "click");
+        await settle(30);
+        state.gate = null;
+        await redraw();
+        const disabled = save().disabled;
+        await forceClick(save());
+        await settle(30);
+        const during = writes().length;
+        release();
+        await first;
+        await settle(30);
+        return { disabled, during, after: writes().length, status: status(), enabled: !save().disabled, text: box("note_text").value };
+      }
+      if (kind === "notNumber") {
+        box("days").validity = { badInput: true };
+        await typeInto(box("days"), "");
+        await redraw();
+      }
+      const count = byAttr(main, "data-over-limit").map(text).filter(Boolean);
+      await fire(save(), "click");
+      return { count, cuts: "maxlength" in box("note_text").attrs, status: status(), writes: writes(), text: box("note_text").value.length };
+    },
+    /* #12974: the agent changes switch turned off, with the connection lost during the write. Returns the strips and the list reads after it. */
+    agentSwitchLost: async () => {
+      state.canEdit = true;
+      let enabled = true;
+      state.responder = (method, url) => {
+        if (method === "GET" && url === "/api/agent-changes") return { status: 200, body: { enabled, can_decide: true, refusals: [], changes: [] } };
+        if (method === "PUT") { enabled = false; throw new Error("connection reset"); }
+        return { status: 404, body: { error: "no such request " + url } };
+      };
+      await mountPage("agent-changes");
+      await clickText(main, "Turn off agent changes");
+      await settle(30);
+      return { text: main.textContent, reads: requests.filter((r) => r.method === "GET" && r.url === "/api/agent-changes").length };
+    },
     /* #5903: Approve on the Pending Notes tab. The page acts on the answer's reread flag: it reads the list again after an
        approval or a 404 (the list is stale) and does NOT after a 403 refusal or a 500 (the list is right, the person is told why). */
     decide: async (kind) => {
@@ -1928,6 +2031,55 @@ try {
       const listed = all(main, (n) => n.tag === "td").map((n) => n.textContent).filter((t) => t.startsWith("Server:"));
       const notes = all(main, (n) => n.classList.contains("strip")).map((n) => n.textContent).filter((t) => /could not be read/.test(t));
       return { options, hasServer7, listed, notes, writes: requests.filter((r) => r.method === "PUT").map((r) => r.body) };
+    },
+    /* #12970: text typed for the fleet and server 7, a refused fleet save, then a second one. */
+    profileConflict: async () => {
+      let saved = { scope_server_id: null, scope_tag_id: null, profile_text: "first", modified_at_utc: "2026-01-01T00:00:00Z" };
+      scopeSetup("disabled", (method, url, sent) => {
+        if (method === "GET" && url === "/api/environment-profiles") return { status: 200, body: { can_edit: true, max_length: 4000, profiles: [saved] } };
+        if (method === "PUT" && url === "/api/environment-profiles") {
+          return sent.expected_modified_at === saved.modified_at_utc
+            ? { status: 200, body: { status: "saved" } } : { status: 409, body: { error: "changed" } };
+        }
+        return null;
+      });
+      await mountPage("profiles");
+      const text = () => byAttr(main, "data-field", "profile-text")[0].value;
+      const press = async () => { await fire(byAttr(main, "data-action", "save-profile")[0], "click"); await settle(30); };
+      await typeInto(byAttr(main, "data-field", "profile-text")[0], "mine");
+      field("profile-scope").value = "s7";
+      await fire(field("profile-scope"), "change");
+      const otherScope = text();
+      field("profile-scope").value = "";
+      await fire(field("profile-scope"), "change");
+      const back = text();
+      saved = { ...saved, profile_text: "theirs", modified_at_utc: "2026-02-02T00:00:00Z" };
+      /* A redraw reads the newer version; the typed text still belongs to the older one. */
+      await mountPage("profiles");
+      await press();
+      const kept = text();
+      const theirs = byAttr(main, "data-role", "profile-theirs-text").map((n) => n.textContent);
+      await press();
+      return { otherScope, back, kept, theirs, versions: requests.filter((r) => r.method === "PUT").map((r) => r.body.expected_modified_at) };
+    },
+    /* #12974: a pasted profile text over the limit, then one at the limit. */
+    profileOverLimit: async () => {
+      scopeSetup("disabled", (method, url) => {
+        if (url !== "/api/environment-profiles") return null;
+        return { status: 200, body: method === "GET" ? { can_edit: true, max_length: 4000, profiles: [] } : { status: "saved" } };
+      });
+      await mountPage("profiles");
+      const box = () => byAttr(main, "data-field", "profile-text")[0];
+      const count = () => byAttr(main, "data-over-limit").map(text).filter(Boolean);
+      const press = async () => { await fire(byAttr(main, "data-action", "save-profile")[0], "click"); await settle(30); };
+      await typeInto(box(), "x".repeat(4001));
+      const typed = count();
+      await press();
+      const refused = { cut: "maxlength" in box().attrs, length: box().value.length, count: count(), text: text(main), writes: requests.filter((r) => r.method === "PUT").length };
+      await typeInto(box(), "x".repeat(4000));
+      const atLimit = count();
+      await press();
+      return { typed, refused, atLimit, writes: requests.filter((r) => r.method === "PUT").length };
     },
     /* #7949: what the scope pickers (routes, profiles and the People grant box all read it) are built from. */
     scopes: async (param) => {

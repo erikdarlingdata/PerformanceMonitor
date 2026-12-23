@@ -91,5 +91,66 @@ for (const [name, body] of Object.entries(answers({ message: "No session, in the
   await settle();
   out[name].sessions = bodies(pair);
 }
+
+/* #12948: every place that says "nothing happened" in its own words, over each answer of the watched-range rule. An empty reply carries the
+   fields under `hints`, and a data reply carries them at its top level (get_blocking_stats: per arm, under `windows`). */
+const { VIZ } = await load("/panels.js");
+await load("/pages/system-events-charts.js");
+const { buildStrips } = await load("/pages/overview-strips.js");
+const { sectionCard } = await load("/pages/query-tag-usage.js");
+const { renderFindings } = await load("/pages/analysis-findings.js");
+const { seriesTrendPanel } = await load("/pages/server-tabs/shared.js");
+const { fileIoPanel } = await load("/pages/server-tabs/sql-io.js");
+
+const judged = {
+  held: { window_truncated: false, window_state: "all_clear", effective_start: at },
+  partway: { window_truncated: true, window_state: "partly_watched", effective_start: at, effective_end: "2026-01-05T06:00:00Z",
+    truncation_note: "Only 2026-01-05T00:00:00Z to 2026-01-05T06:00:00Z was watched, and nothing was found in it. The longest gap in it is 2026-01-05T01:00:00Z to 2026-01-05T03:00:00Z." },
+  failed: { window_truncated: true, window_state: "every_run_failed",
+    truncation_note: "The deadlocks collector ran 24 times in this range and no run succeeded (last: PERMISSION_ERROR at 2026-01-05T06:00:00Z), so nothing was watched." },
+  purged: { window_truncated: true, window_state: "not_held", truncation_note: "The deadlocks collector ran in this range, but its rows are no longer stored." },
+};
+const line = { rowsKey: "trend", xKey: "time", series: [{ key: "count", label: "Count" }], emptyText: "ALLCLEAR" };
+const zeros = [{ time: at, count: 0 }, { time: "2026-01-05T01:00:00Z", count: 0 }];
+const params = { server: "example-01", hours: 24 };
+const io = [{ time: at, file_name: "a", database_name: "d", file_type: "ROWS", avg_read_latency_ms: 4, avg_write_latency_ms: null, read_mb_per_sec: 1, write_mb_per_sec: null }];
+const claims = {};
+for (const [name, fields] of Object.entries(judged)) {
+  const empty = { status: "empty", message: "Tool words.", hints: fields };
+  const read = { kind: "empty", status: "empty", message: "Tool words.", hints: fields, data: empty };
+  const good = { kind: "empty", status: "empty", message: "Tool words.", hints: judged.held, data: { ...empty, hints: judged.held } };
+  const strip = (reads) => { const b = buildStrips(reads).find((s) => s.key === "blocking"); return b.note + (b.noteDetail ? " | " + b.noteDetail : ""); };
+  const row = {
+    zeroPoints: VIZ.line({ trend: [], ...fields }, line).textContent,
+    arm: VIZ.line({ trend: [], windows: { blocking: judged.held, deadlocks: fields } }, { ...line, floorKey: "windows.deadlocks" }).textContent,
+    allZero: VIZ.line({ trend: zeros, ...fields }, { ...line, allZeroText: "ALLCLEAR" }).textContent,
+    counter: VIZ.healthCounter({ entries: zeros, ...fields }, { ...line, rowsKey: "entries", zeroText: "ALLCLEAR" }).textContent,
+    stat: VIZ.stat({ ...fields }, { stats, emptyText: "ALLCLEAR" }).textContent,
+    stripBlocking: strip({ blocking: read, deadlocks: good }),
+    stripDeadlocks: strip({ blocking: good, deadlocks: read }),
+    tagSection: sectionCard({ name: "waits", title: "Waits" }, { status: "empty", ...fields }, () => {}, "ALLCLEAR").textContent,
+    findings: renderFindings("example-01", { kind: "data", data: { findings: [], ...fields } }).filter(Boolean).map((n) => n.textContent).join(""),
+  };
+  reply = empty;
+  /* One read each: a second panel over one read points at the first. */
+  const own = [
+    { title: "Wins", ...line, viz: "line", emptyWins: true },
+    { title: "Line", ...line, viz: "stat", stats, emptyLine: true },
+  ].flatMap((spec) => fanout("get_probe_own_" + ++run, params, [spec]));
+  await settle();
+  [row.wins, row.plainLine] = bodies(own);
+  reply = { series: [{ file_label: "a", trend: io }], trend: io, ...fields };
+  const charts = [seriesTrendPanel("example-01", { hours: 24, label: "last 24 hours" }, "file_io_throughput"), fileIoPanel("example-01", { hours: 24, label: "last 24 hours" })];
+  await settle();
+  row.ioCharts = charts.map((c) => c.textContent).join(" ");
+  claims[name] = row;
+}
+out.claims = claims;
+const more = await load("/util.js");
+out.reasons = {
+  gate: more.claimBlockedBy({ kind: "empty", status: "not_collected", message: "Not on this engine.", data: { status: "not_collected" } }),
+  finding: more.claimBlockedBy({ kind: "data", data: { status: "empty", finding: "Tool finding." } }),
+  unknown: more.claimBlockedBy({ kind: "data", data: { status: "empty", finding: "Nothing held it.", hints: { window_state: "unknown", window_truncated: false } } }),
+};
 console.log(JSON.stringify(out));
 process.exit(0);

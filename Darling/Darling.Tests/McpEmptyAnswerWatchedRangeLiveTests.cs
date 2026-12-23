@@ -1,0 +1,223 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Mcp;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #12948: an empty answer of the SQL Server MCP tools claims a quiet range only when the collector watched the range to its end. Each case plants
+/// the rows the answer needs and one shape of run history over the last 24 hours.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class McpEmptyAnswerWatchedRangeLiveTests
+{
+    private const string Db = "AppDb";
+    private static readonly string[] Tables = ["system_health_events", "wait_stats", "query_stats", "procedure_stats", "query_store_stats", "attention_events"];
+
+    [Theory]
+    /* Held to the end: the all-clear is said. */
+    [InlineData("health_other_type", "system_health_events", "held", "Not a blind spot.")]
+    [InlineData("health_nothing_stored", "system_health_events", "held", "true negative rather than missing data")]
+    [InlineData("wait_types", "wait_stats", "held", "so this window was quiet")]
+    [InlineData("wait_trend", "wait_stats", "held", "so there was no waiting on it in this window")]
+    [InlineData("heatmap", "query_stats", "held", "A server that is up and idle looks exactly like this")]
+    [InlineData("heatmap_filtered", "query_stats", "held", "A server that is up and idle looks exactly like this")]
+    [InlineData("regressions", "query_store", "held", "this is the all-clear")]
+    [InlineData("timeouts", "attention", "held", "No client timeouts on")]
+    [InlineData("queries_tag", "query_stats", "held", "carries query tag 'untagged'. The tag filter was applied in SQL")]
+    [InlineData("queries_parallel", "query_stats", "held", "has a cached plan with lifetime max_dop >= 2. The filter was applied in SQL over the whole window")]
+    [InlineData("procedures_tag", "procedure_stats", "held", "carries query tag 'untagged'. The tag filter was applied in SQL")]
+    [InlineData("query_store_tag", "query_store", "held", "carries query tag 'untagged'. The tag filter was applied in SQL")]
+    /* Stopped partway. */
+    [InlineData("health_other_type", "system_health_events", "partway", "Not a blind spot.")]
+    [InlineData("health_nothing_stored", "system_health_events", "partway", "true negative rather than missing data")]
+    [InlineData("wait_types", "wait_stats", "partway", "so this window was quiet")]
+    [InlineData("wait_trend", "wait_stats", "partway", "so there was no waiting on it in this window")]
+    [InlineData("heatmap", "query_stats", "partway", "A server that is up and idle looks exactly like this")]
+    [InlineData("heatmap_filtered", "query_stats", "partway", null)]
+    [InlineData("regressions", "query_store", "partway", "this is the all-clear")]
+    [InlineData("queries_tag", "query_stats", "partway", "carries query tag 'untagged'. The tag filter")]
+    [InlineData("queries_parallel", "query_stats", "partway", "over the whole window")]
+    [InlineData("procedures_tag", "procedure_stats", "partway", "carries query tag 'untagged'. The tag filter")]
+    [InlineData("query_store_tag", "query_store", "partway", "carries query tag 'untagged'. The tag filter")]
+    /* Watched from partway on: client timeouts only take a fresh newest run for an answer. */
+    [InlineData("timeouts", "attention", "late", null)]
+    /* Every run failed. */
+    [InlineData("health_other_type", "system_health_events", "failed", "Not a blind spot.")]
+    [InlineData("wait_types", "wait_stats", "failed", "so this window was quiet")]
+    [InlineData("heatmap", "query_stats", "failed", "A server that is up and idle looks exactly like this")]
+    [InlineData("heatmap_filtered", "query_stats", "failed", null)]
+    [InlineData("regressions", "query_store", "failed", "this is the all-clear")]
+    [InlineData("queries_tag", "query_stats", "failed", "carries query tag 'untagged'. The tag filter")]
+    [InlineData("queries_parallel", "query_stats", "failed", "over the whole window")]
+    [InlineData("procedures_tag", "procedure_stats", "failed", "carries query tag 'untagged'. The tag filter")]
+    [InlineData("query_store_tag", "query_store", "failed", "carries query tag 'untagged'. The tag filter")]
+    public async Task AnEmptyAnswer_ClaimsAQuietRange_OnlyWhenTheRangeWasWatchedToItsEnd_AgainstDevPostgres(string read, string collector, string runs, string? allClear)
+    {
+        var name = $"darling-mcp-watched-{read}-{runs}";
+        await WindowFloorLiveHarness.RunAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG"), [collector], [name], Tables, async (connection, postgres, _) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var now = DateTime.UtcNow;
+            var end = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Utc);
+            await WindowFloorLiveHarness.SeedServerAsync(connection, name, end.AddDays(-30), collector, null, 60, end, Tables, ct);
+            await SeedRunsAsync(connection, name, collector, runs == "late" ? end.AddHours(-10) : end.AddHours(-26), runs == "partway" ? end.AddHours(-5) : end,
+                runs == "failed" ? "ERROR" : "SUCCESS", read == "health_nothing_stored" ? "event_file_events=0" : runs == "failed" ? "Execution Timeout Expired." : null, ct);
+            /* The server itself stays reachable: another collector keeps running, so the offline answer does not speak first. */
+            await SeedRunsAsync(connection, name, "cpu_utilization", end.AddHours(-26), end, "SUCCESS", null, ct);
+            await SeedRowsAsync(connection, name, read, end, ct);
+
+            var root = JsonDocument.Parse(await CallAsync(postgres, name, read, ct)).RootElement;
+
+            var message = root.GetProperty("message").GetString()!;
+            if (runs == "held")
+            {
+                Assert.Equal("empty", root.GetProperty("status").GetString());
+                Assert.Contains(allClear!, message, StringComparison.Ordinal);
+                Assert.DoesNotContain("was watched", message, StringComparison.Ordinal);
+                return;
+            }
+
+            Assert.Contains(runs == "failed" ? "and no run succeeded" : "was watched, and nothing was found in it.", message, StringComparison.Ordinal);
+            Assert.Equal(runs == "failed" ? "every_run_failed" : "partly_watched", root.GetProperty("hints").GetProperty("window_state").GetString());
+            if (allClear is not null)
+            {
+                Assert.DoesNotContain(allClear, message, StringComparison.Ordinal);
+            }
+        });
+    }
+
+    /// <summary>A filter that matches nothing over a range the collector never ran in is not a filter that matched no query.</summary>
+    [Theory]
+    [InlineData("queries_tag", "query_stats")]
+    [InlineData("procedures_tag", "procedure_stats")]
+    [InlineData("query_store_tag", "query_store")]
+    public async Task AFilteredMiss_OverARangeWithNoRuns_SaysNothingWasWatched_AgainstDevPostgres(string read, string collector)
+    {
+        var name = $"darling-mcp-watched-{read}-none";
+        await WindowFloorLiveHarness.RunAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG"), [collector], [name], Tables, async (connection, postgres, _) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var end = DateTime.UtcNow;
+            await WindowFloorLiveHarness.SeedServerAsync(connection, name, end.AddDays(-30), collector, null, 60, end, Tables, ct);
+
+            var root = JsonDocument.Parse(await CallAsync(postgres, name, read, ct)).RootElement;
+
+            Assert.Contains($"The {collector} collector did not run in this range, so nothing was watched.", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            Assert.Equal("not_watched", root.GetProperty("hints").GetProperty("window_state").GetString());
+        });
+    }
+
+    /// <summary>
+    /// The run log outlives the rows. Runs that stored rows which are gone do not make an unread range "not collected yet", and the
+    /// rows counted in the log are not rows a filter was tried on.
+    /// </summary>
+    [Theory]
+    [InlineData("wait_trend", "wait_stats", "have been collected")]
+    [InlineData("queries", "query_stats", "none of them match")]
+    public async Task AMiss_OverRowsThatAreGone_DoesNotSpeakForThem_AgainstDevPostgres(string read, string collector, string falseClaim)
+    {
+        var name = $"darling-mcp-watched-{read}-gone";
+        await WindowFloorLiveHarness.RunAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG"), [collector], [name], Tables, async (connection, postgres, _) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            /* wait_stats has a 30-day purge schedule, so its rows are gone by the range's age. query_stats has none: only the missing rows show it. */
+            var end = collector == "wait_stats" ? DateTime.UtcNow.AddDays(-40) : DateTime.UtcNow;
+            await WindowFloorLiveHarness.SeedServerAsync(connection, name, end.AddDays(-30), collector, null, 60, end, Tables, ct);
+            await SeedRunsAsync(connection, name, collector, end.AddHours(-26), end, "SUCCESS", null, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collection_log SET rows_collected = 5 WHERE server_id = $1 AND collector_name = $2",
+                ServerIdHelper.GetDeterministicHashCode(name), collector);
+
+            var message = JsonDocument.Parse(await CallAsync(postgres, name, read, ct, end.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture))).RootElement.GetProperty("message").GetString()!;
+
+            Assert.DoesNotContain(falseClaim, message, StringComparison.Ordinal);
+            Assert.Contains("are no longer stored", message, StringComparison.Ordinal);
+        });
+    }
+
+    private static Task<string> CallAsync(NpgsqlDataSource postgres, string name, string read, CancellationToken ct, string? asOf = null) => read switch
+    {
+        "health_other_type" or "health_nothing_stored" => DarlingMcpHealthParserTools.GetMemoryNodeOOM(postgres, name, 24, 50),
+        "wait_types" => DarlingMcpDataTools.GetWaitTypes(postgres, name, 24),
+        "wait_trend" => DarlingMcpDataTools.GetWaitTrend(postgres, "PAGEIOLATCH_SH", name, 24, asOf, cancellationToken: ct),
+        "heatmap" => DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, name, 24),
+        "heatmap_filtered" => DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, name, 24, database_name: Db),
+        "regressions" => DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, name, 24, cancellationToken: ct),
+        "timeouts" => DarlingMcpClientTimeoutTools.GetClientTimeouts(postgres, name, 24, cancellationToken: ct),
+        "queries" => DarlingMcpDataTools.GetTopQueriesByCpu(postgres, name, 24, 10, database_name: Db, cancellationToken: ct),
+        "queries_tag" => DarlingMcpDataTools.GetTopQueriesByCpu(postgres, name, 24, 10, tag: "untagged", cancellationToken: ct),
+        "queries_parallel" => DarlingMcpDataTools.GetTopQueriesByCpu(postgres, name, 24, 10, parallel_only: true, cancellationToken: ct),
+        "procedures_tag" => DarlingMcpDataTools.GetTopProceduresByCpu(postgres, name, 24, 10, tag: "untagged", cancellationToken: ct),
+        "query_store_tag" => DarlingMcpDataTools.GetQueryStoreTop(postgres, name, 24, 10, tag: "untagged", cancellationToken: ct),
+        _ => throw new ArgumentOutOfRangeException(nameof(read), read, null)
+    };
+
+    private static Task SeedRunsAsync(NpgsqlConnection connection, string name, string collector, DateTime from, DateTime to, string status, string? note, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
+SELECT row_number() OVER () + (SELECT COALESCE(MAX(log_id), 0) FROM collection_log), $1, $2, $3, t, 10, $6, NULLIF($7, ''), 0 FROM generate_series($4::timestamp, $5::timestamp, interval '15 minutes') AS t",
+            ServerIdHelper.GetDeterministicHashCode(name), name, collector, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to), status, note ?? "");
+
+    /// <summary>The rows without which the read answers from an earlier branch: history before the range, or idle captures inside it.</summary>
+    private static async Task SeedRowsAsync(NpgsqlConnection connection, string name, string read, DateTime end, CancellationToken ct)
+    {
+        var serverId = ServerIdHelper.GetDeterministicHashCode(name);
+        switch (read)
+        {
+            case "health_other_type":
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
+VALUES ($1, $2, $3, $4, $2, 'error_reported', '<event/>')",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-48)), serverId, name);
+                break;
+            case "wait_trend":
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_waiting_tasks, delta_wait_time_ms, delta_signal_wait_time_ms)
+VALUES ($1, $2, $3, $4, 'CXPACKET', 10, 5000, 100)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-8)), serverId, name);
+                break;
+            case "wait_types":
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_waiting_tasks, delta_wait_time_ms, delta_signal_wait_time_ms)
+VALUES ($1, $2, $3, $4, 'CXPACKET', 10, 5000, 100)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-48)), serverId, name);
+                break;
+            case "heatmap" or "heatmap_filtered":
+                foreach (var hours in new[] { 23, 6 })
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sample_interval_seconds,
+    delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, delta_logical_writes, query_text)
+VALUES ($1, $2, $3, $4, $5, '0xIDLE', 60, 0, 0, 999000, 0, 0, 'SELECT 1')",
+                        CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-hours)), serverId, name, Db);
+                }
+
+                break;
+            case "regressions":
+                foreach (var (hours, interval) in new[] { (9 * 24, 3L), (3 * 24, 2L), (6, 1L) })
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        @"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
+    execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, runtime_stats_interval_id, query_text, last_execution_time)
+VALUES ($1, $2, $3, $4, $5, 100, 9, 'Regular', 50, 1000, 1000, 100, $6, 'SELECT 1', $2)",
+                        CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-hours)), serverId, name, Db, interval);
+                }
+
+                break;
+        }
+    }
+}

@@ -3275,7 +3275,7 @@ public sealed class DarlingSelfAlertTests
         const double authoredDaysAgo = 30d;
         var authored = MuteClock.AddDays(-authoredDaysAgo);
 
-        var store = new FakeMuteRuleStore().Seed(Mute(authoredDaysAgo, id: ruleId));
+        var store = new FakeMuteRuleStore().Seed(Mute(authoredDaysAgo, metric: "Failed Agent Job", id: ruleId));
         Assert.Equal(authored, store.Row(ruleId)!.CreatedAtUtc);
 
         Assert.Equal("updated", StatusOf(await DarlingMcpAlertTools.UpdateMuteRuleCore(

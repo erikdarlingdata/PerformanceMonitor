@@ -19,7 +19,7 @@
  * only arithmetic here is the one the desktop does too: the file I/O strip is the read latency of every file at a bucket,
  * weighted by that file's reads. The reads' times are UTC stamps; the axis and the readout show them in local time. A strip with no samples says so; it is never a zero line.
  */
-import { el, mount, parseUtc, axisTime, windowFromHours, readTool, readToolWithinKeptHistory, getActiveDatabaseFilter, keptWindowStrip, emptyStrip, readErrorStrip } from "../util.js";
+import { el, mount, parseUtc, axisTime, windowFromHours, readTool, readToolWithinKeptHistory, getActiveDatabaseFilter, keptWindowStrip, emptyStrip, readErrorStrip, claimBlockedBy, claimLine } from "../util.js";
 import { firstSentence } from "../plain-text.js";
 import { chartZoomScope } from "../charts.js";
 import { gapThresholdMs, splitAtGaps, bucketMsOf, xTickIntervals } from "../chart-gaps.js";
@@ -165,7 +165,14 @@ export function buildStrips(reads) {
   };
   /* Blocking and deadlocks are events: a window with none is a true "nothing happened", said on the strip, but a read that FAILED is an error. */
   const blockNote = [reads.blocking, reads.deadlocks].find((r) => r && r.kind === "error");
-  blocking.note = blockNote ? blockNote.message : "No blocking or deadlocks in this window.";
+  /* #12948: the sentence speaks for both reads, so either one that did not watch the whole range takes its place, named for its series. */
+  const claims = [["Blocking", reads.blocking], ["Deadlocks", reads.deadlocks]]
+    .map(([label, res]) => [label, claimBlockedBy(res)])
+    .filter(([, text]) => text)
+    .map(([label, text]) => [label, claimLine(text)]);
+  const sayBoth = (part) => (claims.length === 2 && claims[0][1].full === claims[1][1].full ? claims[0][1][part] : claims.map(([label, line]) => label + ": " + line[part]).join(" "));
+  blocking.note = blockNote ? blockNote.message : claims.length ? sayBoth("short") : "No blocking or deadlocks in this window.";
+  if (!blockNote && claims.length && sayBoth("full") !== blocking.note) blocking.noteDetail = sayBoth("full");
   /* #7921: the strip has two reads. A failed one is named for its series, so when the other read answers points the header says which line is
      missing instead of the strip reading as "no blocking". */
   blocking.errorNote = [failedNote(reads.blocking, blocking.series[0].label), failedNote(reads.deadlocks, "Deadlocks")].filter(Boolean).join(" ") || null;
@@ -424,9 +431,11 @@ export function drawStrips(strips, domain, width, onZoom) {
       const text = s.note || "No samples in this window.";
       const short = text.length > 110 ? firstSentence(text) : text;
       none.textContent = short;
-      if (short !== text) {
+      /* #12948: the whole sentence behind a shortened line, as the line's tooltip: a drawn text has no room for "More detail". */
+      const whole = s.noteDetail || text;
+      if (whole !== short) {
         const full = svg("title");
-        full.textContent = text;
+        full.textContent = whole;
         none.appendChild(full);
       }
       g.appendChild(none);

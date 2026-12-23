@@ -957,6 +957,8 @@ console.log(JSON.stringify({
   tzOffset,
   fetches,
   notices: strips("notice"),
+  /* #12948: an empty panel whose own line is the window note. */
+  windowLines: strips("empty plain-empty watch-claim"),
   errors: strips("error"),
   /* The page's read-error count (the footer's Updated time stamps only while it holds still): a red strip counts, a notice does not. */
   readErrors: modules.util.readErrorCount(),

@@ -186,7 +186,8 @@ public sealed class DarlingMcpPgStatementTools
                     ?? (hoursBack <= TimescaleSupport.RawRetentionSpan.TotalHours
                         ? DarlingMcpDataTools.EmptyCollectorRan(
                             await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "pg_statement_stats", windowStart, now, cancellationToken),
-                            "pg_statement_stats", hoursBack, "executed statements", DatabaseFilter.All, requireDeltaBaseline: true)
+                            "pg_statement_stats", hoursBack, "executed statements", DatabaseFilter.All, requireDeltaBaseline: true,
+                            watched: await CollectorWatchReader.JudgeAsync(postgres, resolved.ServerId, null, "pg_statement_stats", windowStart, now, cancellationToken: cancellationToken))
                         : null)
                     ?? await DarlingServerOfflineNote.UnavailableAsync(
                         postgres, resolved.ServerId, resolved.DisplayName,
@@ -687,7 +688,10 @@ public sealed class DarlingMcpPgStatementTools
         }
 
         var facts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, serverId, collector, start, end, cancellationToken);
-        return facts.RanFoundNothing(collector, hoursBack, "rows for this statement", null, false, null) is { } ran
+        var watched = facts.SuccessfulRunsInWindow is > 0
+            ? await CollectorWatchReader.JudgeAsync(postgres, serverId, null, collector, start, end, cancellationToken: cancellationToken)
+            : null;
+        return facts.RanFoundNothing(collector, hoursBack, "rows for this statement", null, false, null, watched) is { } ran
             ? (PgQueryDetailStatus.Empty, ran)
             : (PgQueryDetailStatus.Unavailable, $"The {collector} collector recorded no successful run on {serverName} in this window, so there is nothing to say about this statement from it.");
     }

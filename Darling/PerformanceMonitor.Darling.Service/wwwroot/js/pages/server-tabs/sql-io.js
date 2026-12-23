@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { routeHash, el, readToolWithinKeptHistory, keptWindowStrip, mount, readErrorStrip, emptyStrip, noticeStrip, fmtInt, windowFromHours, getActiveDatabaseFilter, parseUtc, plainEmptyStrip } from "../../util.js";
+import { routeHash, el, readToolWithinKeptHistory, keptWindowStrip, mount, readErrorStrip, emptyStrip, dataClaimStrip, noticeStrip, fmtInt, windowFromHours, getActiveDatabaseFilter, parseUtc, plainEmptyStrip } from "../../util.js";
 import { estimatedPlotPx } from "../../trend-points.js";
 import { getPanelSignal } from "../../panels.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS } from "../../charts.js";
@@ -50,7 +50,7 @@ export function fileIoPanel(server, ctx) {
        feeding both. Each chart keeps its own top series by its own peak; a bucket with no reads (or no writes) has a null figure and is left out of that chart rather than drawn as 0. */
     const read = pivot(rows.filter((r) => r.avg_read_latency_ms != null), { xKey: "time", seriesKey: "line", valueKey: "avg_read_latency_ms" });
     const write = pivot(rows.filter((r) => r.avg_write_latency_ms != null), { xKey: "time", seriesKey: "line", valueKey: "avg_write_latency_ms" });
-    if (!read.series.length && !write.series.length) return mount(body, [keptWindowStrip(res), emptyStrip("No file I/O samples in this window.")]);
+    if (!read.series.length && !write.series.length) return mount(body, [keptWindowStrip(res), dataClaimStrip(res.data) || emptyStrip("No file I/O samples in this window.")]);
     colorByName(read.series, write.series);
     /* #3653 A5: the payload's baseline discontinuities as a notice above the chart. */
     /* #2802: axis spans the requested window (ctx.hours ending now), not the pivoted data's own extent. A
@@ -58,7 +58,7 @@ export function fileIoPanel(server, ctx) {
     const draw = (title, data, id, empty) =>
       data.series.length
         ? [el("h4", { text: title }), zoomableLineChart({ atTime: { server }, points: data.points, xKey: "time", series: data.series, formatValue: (v, o) => fmtInt(v, o) + " ms", unit: "ms", ...windowFromHours(res.keptHours || ctx.hours), bucketMs }, id, chartZoomScope(ctx.hours))]
-        : [el("h4", { text: title }), emptyStrip(empty)];
+        : [el("h4", { text: title }), dataClaimStrip(res.data) || emptyStrip(empty)];
     mount(body, [
       keptWindowStrip(res),
       discontinuityStrip(res.data),

@@ -157,6 +157,36 @@ public sealed class McpSnapshotCollectionGapNoteTests : IClassFixture<SharedDuck
         Assert.False(HasGapHint(root));
     }
 
+    /// <summary>#12948: a run that is missing counts like a failed one, and a range watched to its end keeps its text.</summary>
+    [Theory]
+    [InlineData("SUCCESS", 0, "all_clear", null)]
+    [InlineData("SUCCESS", 35, "partly_watched", " was watched, and nothing was found in it.")]
+    [InlineData("ERROR", 0, "every_run_failed", "no run succeeded")]
+    public async Task EmptyAnswer_SaysHowMuchOfTheRangeWasWatched(string status, int newestMinutesAgo, string state, string? sentence)
+    {
+        var now = DateTime.UtcNow;
+        /* Another collector's run keeps the server online. */
+        await SeedRunAsync("wait_stats", now.AddMinutes(-1), "SUCCESS", null);
+        for (var minutes = 60; minutes >= newestMinutesAgo; minutes -= 5)
+        {
+            await SeedRunAsync("waiting_tasks", now.AddMinutes(-minutes), status, null);
+        }
+
+        var root = await ReadAsync("get_waiting_tasks");
+
+        Assert.Equal("empty", root.GetProperty("status").GetString());
+        var message = root.GetProperty("message").GetString()!;
+        if (sentence is null)
+        {
+            Assert.Equal("No waiting tasks captured in the specified time range. The monitor's own statements are left out. Pass include_monitor=true to include them.", message);
+            return;
+        }
+
+        Assert.Contains(sentence, message, StringComparison.Ordinal);
+        Assert.Equal(state, root.GetProperty("hints").GetProperty("window_state").GetString());
+        Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
+    }
+
     private async Task SeedRunAsync(string collector, DateTime atUtc, string status, long? fanoutItems)
     {
         using var readLock = _duckDb.AcquireReadLock();

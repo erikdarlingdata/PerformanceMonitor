@@ -957,7 +957,13 @@ WHERE server_id = $1";
 
     /// <summary>Rewrites a server's excluded-databases list (the Excluded Databases editor). The statement and the bounds are
     /// <see cref="MonitoredServerExclusions"/>, shared with the set_server_excluded_databases MCP tool (#6230).</summary>
-    public async Task SetMonitoredServerExcludedDatabasesAsync(int serverId, IEnumerable<string> excludedDatabases, CancellationToken cancellationToken = default)
+    public Task SetMonitoredServerExcludedDatabasesAsync(int serverId, IEnumerable<string> excludedDatabases, CancellationToken cancellationToken = default) =>
+        SetMonitoredServerExcludedDatabasesAsync(serverId, excludedDatabases, read: null, cancellationToken);
+
+    /// <summary>The editor's save: with <paramref name="read"/>, a stored list that is not the one read is refused with
+    /// <see cref="MonitoredServerChangedException"/> (#12970).</summary>
+    public async Task SetMonitoredServerExcludedDatabasesAsync(
+        int serverId, IEnumerable<string> excludedDatabases, IReadOnlyList<string>? read, CancellationToken cancellationToken = default)
     {
         var names = MonitoredServerExclusions.Prepare(excludedDatabases);
         if (MonitoredServerExclusions.Refusal(names) is string refusal)
@@ -965,8 +971,13 @@ WHERE server_id = $1";
             throw new InvalidOperationException(refusal);
         }
 
-        await using var command = MonitoredServerExclusions.CreateSetCommand(_dataSource, serverId, names, ViewerCommandDeadlines.CurrentInteractiveReadSeconds);
-        await ExecuteWriteAsync(command, cancellationToken);
+        await using var command = read is null
+            ? MonitoredServerExclusions.CreateSetCommand(_dataSource, serverId, names, ViewerCommandDeadlines.CurrentInteractiveReadSeconds)
+            : MonitoredServerExclusions.CreateSetIfUnchangedCommand(_dataSource, serverId, names, read, ViewerCommandDeadlines.CurrentInteractiveReadSeconds);
+        if (await ExecuteWriteAsync(command, cancellationToken) == 0 && read is not null)
+        {
+            throw new MonitoredServerChangedException();
+        }
     }
 
     /// <summary>One server's "Databases that get Extended Events sessions" list (#7639, V247); empty when none is set or the server is gone.</summary>
@@ -977,7 +988,13 @@ WHERE server_id = $1";
     }
 
     /// <summary>Rewrites a server's "Databases that get Extended Events sessions" list (#7639, V247). Empty means every database.</summary>
-    public async Task SetMonitoredServerXeSessionDatabasesAsync(int serverId, IEnumerable<string> databases, CancellationToken cancellationToken = default)
+    public Task SetMonitoredServerXeSessionDatabasesAsync(int serverId, IEnumerable<string> databases, CancellationToken cancellationToken = default) =>
+        SetMonitoredServerXeSessionDatabasesAsync(serverId, databases, read: null, cancellationToken);
+
+    /// <summary>The editor's save: with <paramref name="read"/>, a stored list that is not the one read is refused with
+    /// <see cref="MonitoredServerChangedException"/> (#12970).</summary>
+    public async Task SetMonitoredServerXeSessionDatabasesAsync(
+        int serverId, IEnumerable<string> databases, IReadOnlyList<string>? read, CancellationToken cancellationToken = default)
     {
         var names = MonitoredServerExclusions.Prepare(databases);
         if (MonitoredServerXeSessionDatabases.Refusal(names) is string refusal)
@@ -985,8 +1002,13 @@ WHERE server_id = $1";
             throw new InvalidOperationException(refusal);
         }
 
-        await using var command = MonitoredServerXeSessionDatabases.CreateSetCommand(_dataSource, serverId, names, ViewerCommandDeadlines.CurrentInteractiveReadSeconds);
-        await ExecuteWriteAsync(command, cancellationToken);
+        await using var command = read is null
+            ? MonitoredServerXeSessionDatabases.CreateSetCommand(_dataSource, serverId, names, ViewerCommandDeadlines.CurrentInteractiveReadSeconds)
+            : MonitoredServerXeSessionDatabases.CreateSetIfUnchangedCommand(_dataSource, serverId, names, read, ViewerCommandDeadlines.CurrentInteractiveReadSeconds);
+        if (await ExecuteWriteAsync(command, cancellationToken) == 0 && read is not null)
+        {
+            throw new MonitoredServerChangedException();
+        }
     }
 
     /// <summary>Binds the 22 upsert/insert parameters ($1..$22) from a row (created_at/modified_at are server-side).</summary>

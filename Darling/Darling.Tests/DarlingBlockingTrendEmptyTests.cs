@@ -163,7 +163,11 @@ public sealed class DarlingBlockingTrendEmptyTests
 
             /* ── the collector ran inside the window and stored nothing: a genuine all-clear ── */
             var t10 = MinutesAgo(10);
-            await SeedRunAsync(connection, ct, "blocked_process_report", t10);
+            /* Runs every 20 minutes back past the window start, so the whole window was watched (#12948). */
+            for (var minutes = 10; minutes <= 250; minutes += 20)
+            {
+                await SeedRunAsync(connection, ct, "blocked_process_report", MinutesAgo(minutes));
+            }
             await SeedRunAsync(connection, ct, "dmv_blocking_snapshot", t10);
 
             var clear = await DarlingMcpBlockingTools.GetBlockingTrend(dataSource, ServerName, 4);
@@ -181,7 +185,7 @@ public sealed class DarlingBlockingTrendEmptyTests
             /* The denominator is the honest part: "no blocking" means something different across two
                captures than across two hundred, and the caller cannot supply that number itself. */
             var hints = clearRoot.GetProperty("hints");
-            Assert.Equal(2, hints.GetProperty("capture_count").GetInt64());
+            Assert.Equal(13, hints.GetProperty("capture_count").GetInt64());
             Assert.Equal(2, hints.GetProperty("captures").GetArrayLength());
 
             /* ── a real event: the trend payload comes back, envelope gone ── */
@@ -229,14 +233,17 @@ public sealed class DarlingBlockingTrendEmptyTests
         try
         {
             await RegisterHeldServerAsync(connection, ct);
-            await SeedRunAsync(connection, ct, "dmv_blocking_snapshot", MinutesAgo(10));
+            for (var minutes = 10; minutes <= 250; minutes += 20)
+            {
+                await SeedRunAsync(connection, ct, "dmv_blocking_snapshot", MinutesAgo(minutes));
+            }
 
             var root = JsonDocument.Parse(
                 await DarlingMcpBlockingTools.GetBlockingTrend(dataSource, ServerName, 4)).RootElement;
 
             Assert.Equal("empty", root.GetProperty("status").GetString());
             Assert.Contains("genuine all-clear", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
-            Assert.Equal(1, root.GetProperty("hints").GetProperty("capture_count").GetInt64());
+            Assert.Equal(12, root.GetProperty("hints").GetProperty("capture_count").GetInt64());
 
             bodySucceeded = true;
         }
@@ -287,7 +294,10 @@ public sealed class DarlingBlockingTrendEmptyTests
             Assert.Equal("unavailable", stillNever.GetProperty("status").GetString());
             Assert.Contains("EVER", stillNever.GetProperty("message").GetString()!, StringComparison.Ordinal);
 
-            await SeedRunAsync(connection, ct, "deadlocks", MinutesAgo(10));
+            for (var minutes = 10; minutes <= 250; minutes += 20)
+            {
+                await SeedRunAsync(connection, ct, "deadlocks", MinutesAgo(minutes));
+            }
             var clear = JsonDocument.Parse(
                 await DarlingMcpBlockingTools.GetDeadlockTrend(dataSource, ServerName, 4)).RootElement;
             Assert.Equal("empty", clear.GetProperty("status").GetString());
@@ -296,7 +306,7 @@ public sealed class DarlingBlockingTrendEmptyTests
             var clearText = clear.GetProperty("message").GetString()!;
             Assert.Contains("genuine all-clear", clearText, StringComparison.Ordinal);
             Assert.DoesNotContain("EVER", clearText, StringComparison.Ordinal);
-            Assert.Equal(1, clear.GetProperty("hints").GetProperty("capture_count").GetInt64());
+            Assert.Equal(12, clear.GetProperty("hints").GetProperty("capture_count").GetInt64());
             /* #7010: the window keys ride beside the run counts under hints. */
             Assert.True(clear.GetProperty("hints").TryGetProperty("window_truncated", out _));
 
@@ -347,7 +357,7 @@ public sealed class DarlingBlockingTrendEmptyTests
             await SeedRunAsync(connection, ct, "blocked_process_report", run, note);
             await SeedRunAsync(connection, ct, "deadlocks", run, note);
 
-            var asOf = windowEndHoursAgo == 0 ? null : WebDataStartNote.FormatWindowEnd(HoursAgo(windowEndHoursAgo));
+            var asOf = windowEndHoursAgo == 0 ? null : WebDataStartNote.FormatWindowEnd(DateTime.SpecifyKind(HoursAgo(windowEndHoursAgo), DateTimeKind.Utc));
             foreach (var answer in new[]
             {
                 await DarlingMcpBlockingTools.GetBlockingTrend(dataSource, ServerName, 4, as_of: asOf),
@@ -355,11 +365,12 @@ public sealed class DarlingBlockingTrendEmptyTests
             })
             {
                 var root = JsonDocument.Parse(answer).RootElement;
-                Assert.Equal("empty", root.GetProperty("status").GetString());
+                Assert.True(root.GetProperty("status").GetString() == "empty", answer);
                 var hints = root.GetProperty("hints");
                 Assert.Equal(1, hints.GetProperty("capture_count").GetInt64());
                 Assert.True(hints.GetProperty("window_truncated").GetBoolean());
-                Assert.Equal(windowEndHoursAgo == 0 ? JsonValueKind.String : JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
+                /* The one run in the window is what was watched, so the answer names it (#12948). */
+                Assert.Equal(JsonValueKind.String, hints.GetProperty("effective_start").ValueKind);
                 var message = root.GetProperty("message").GetString()!;
                 Assert.DoesNotContain("all-clear", message, StringComparison.Ordinal);
                 Assert.Equal(ringBufferLoss, message.Contains("hints.ring_buffer_loss", StringComparison.Ordinal));

@@ -346,7 +346,7 @@ public sealed class DarlingMcpQueryHeatmapTools
             /* #6453: nothing ever stored, but the query_stats collector's newest run completed clean: the plan cache had
                nothing to read, which collection health calls HEALTHY, so this is a true negative and not "unavailable". */
             var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                postgres, serverId, serverName, "query_stats", "query stats", cancellationToken);
+                postgres, serverId, serverName, "query_stats", "query stats", (start, end), cancellationToken);
             if (healthyEmpty != null)
             {
                 return McpHelpers.Status("empty", healthyEmpty);
@@ -366,6 +366,13 @@ public sealed class DarlingMcpQueryHeatmapTools
                 notice.AsHints()), cancellationToken);
         }
 
+        if (!notice.IsUnavailable)
+        {
+            notice = notice.Judged(await CollectorWatchReader.JudgeAsync(postgres, serverId, null, "query_stats", start, end, cancellationToken: cancellationToken), end);
+        }
+
+        /* #12948: a filtered answer keeps its own sentence, and the part of the range nobody watched is said after it. */
+        var unwatched = notice.WatchSentence is { } sentence ? " " + sentence : "";
         return McpHelpers.Status(
             "empty",
             McpHelpers.QuietUnlessCut(
@@ -373,10 +380,11 @@ public sealed class DarlingMcpQueryHeatmapTools
                    not the window, and the covered sentence is the one that says so. */
                 notice.WindowTruncated && databaseFilter.IsAll, notice.EffectiveStart,
                 factual: $"Query stats WERE collected for {serverName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, but no capture recorded an execution: every row carried a zero execution delta, so nothing lands on the grid",
-                coveredClaim: databaseFilter.Names.Count > 1
+                coveredClaim: (databaseFilter.Names.Count > 1
                     ? ". A server that is up and idle looks exactly like this, and so does a filter on the chosen databases matching nothing collected."
-                    : ". A server that is up and idle looks exactly like this, and so does a database_name filter matching nothing collected.",
-                tail: " Delta-based collection also needs a SECOND cycle before the first non-zero row exists."),
+                    : ". A server that is up and idle looks exactly like this, and so does a database_name filter matching nothing collected.") + unwatched,
+                tail: " Delta-based collection also needs a SECOND cycle before the first non-zero row exists.",
+                note: notice.WatchSentence),
             notice.AsHints());
     }
 }

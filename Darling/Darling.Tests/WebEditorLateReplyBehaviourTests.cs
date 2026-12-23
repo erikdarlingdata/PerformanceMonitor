@@ -119,4 +119,13 @@ public sealed class WebEditorLateReplyBehaviourTests
         Assert.Equal("b2_rows", fields.GetProperty("rowsKey").GetString());
         Assert.Equal("y", fields.GetProperty("xKey").GetString());
     }
+
+    /// <summary>#12989: the preview gives each source's reason, as the saved view does, and points at no field the page lacks.</summary>
+    [Fact]
+    public void APreviewOfIndexCandidatesWithNoCandidate_GivesTheSourcesReason()
+    {
+        var text = Result.Value.GetProperty("noCandidatePreview").GetString()!;
+        Assert.Contains("Reason A.", text);
+        Assert.DoesNotContain("see sources", text);
+    }
 }

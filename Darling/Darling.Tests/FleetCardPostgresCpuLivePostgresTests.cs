@@ -304,12 +304,12 @@ public sealed class FleetCardPostgresCpuLivePostgresTests
             Assert.Equal(FleetCpuSource.RingBuffer, sqlServer.CpuSource);
             Assert.Null(sqlServer.InstanceCpuPercent);
             /* #3272's other half, live: the same engine gate that made the Aurora card claim nothing must
-               leave a SQL Server card MEASURED. Healthy here is earned — the views exist for this engine
-               and hold no pressure, no blocking and no deadlock for this sentinel. The unit matrix covers
-               the Warning and Critical arms; what this adds is that the gate reads the real column. */
+               leave a SQL Server card's memory MEASURED. The unit matrix covers the Warning and Critical arms;
+               what this adds is that the gate reads the real column. No blocking or deadlock collector ran for
+               this sentinel, so those two zeros are not measured (#12948). */
             Assert.Equal(HealthSeverity.Healthy, sqlServer.MemorySeverity);
-            Assert.Equal(HealthSeverity.Healthy, sqlServer.BlockingSeverity);
-            Assert.Equal(HealthSeverity.Healthy, sqlServer.DeadlockSeverity);
+            Assert.Equal(HealthSeverity.Unknown, sqlServer.BlockingSeverity);
+            Assert.Equal(HealthSeverity.Unknown, sqlServer.DeadlockSeverity);
             Assert.Equal(FleetDeadlockSource.CollectorSilent, sqlServer.DeadlockSource);
 
             /* All four arms present in one call, which is what makes the read's per-server keying and the

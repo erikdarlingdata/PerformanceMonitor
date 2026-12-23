@@ -929,12 +929,51 @@ public partial class ServerTab : UserControl
     /// <see cref="PerformanceMonitor.Collectors.CollectorContext.EventFallbackWindow"/> before the storing run. The Query
     /// Heatmap passes its first column's start (<see cref="FirstColumnDrawn"/>, #4966).</para>
     /// </summary>
-    private async System.Threading.Tasks.Task RefreshWindowTruncatedBannerAsync(QueryWindowRelation relation, TextBlock banner, DateTime startUtc, DateTime endUtc, DateTime? earliestRowShownUtc = null, bool includeAlsoCovered = true, CancellationToken ct = default)
+    private async System.Threading.Tasks.Task<WatchVerdict?> RefreshWindowTruncatedBannerAsync(QueryWindowRelation relation, TextBlock banner, DateTime startUtc, DateTime endUtc, DateTime? earliestRowShownUtc = null, bool includeAlsoCovered = true, bool overRows = true, CancellationToken ct = default)
     {
         var floor = await ProbeWindowFloorOrNullAsync(
             () => Task.Run(() => _dataService.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc, includeAlsoCovered: includeAlsoCovered, cancellationToken: ct)),
             $"[{_server.DisplayName}] {relation}", startUtc, endUtc, ct);
-        ApplyWindowFloorToBanner(banner, EarlierOfFloorAndRowShown(floor, earliestRowShownUtc), startUtc, GetPickerZone());
+        var watched = await JudgeRelationForBannerAsync(relation, startUtc, endUtc, includeAlsoCovered, overRows, ct);
+        ApplyWindowFloorToBanner(banner, EarlierOfFloorAndRowShown(floor, earliestRowShownUtc), startUtc, GetPickerZone(), watched, endUtc);
+        return watched;
+    }
+
+    /// <summary><see cref="JudgeRelationAsync"/> with this tab's server facts and display zone.</summary>
+    private async System.Threading.Tasks.Task<WatchVerdict?> JudgeRelationForBannerAsync(
+        QueryWindowRelation relation, DateTime startUtc, DateTime endUtc, bool includeAlsoCovered = true, bool overRows = true, CancellationToken ct = default)
+    {
+        var zone = GetPickerZone();
+        var watched = await Task.Run(() => JudgeRelationAsync(_dataService, _serverId, relation, startUtc, endUtc, zone, includeAlsoCovered, _awsRdsKind, _sqlMajorVersion, overRows));
+        ct.ThrowIfCancellationRequested();
+        return watched;
+    }
+
+    /// <summary>
+    /// #12948: how much of the window the relation's collectors watched, worded for a banner above rows in <paramref name="zone"/>.
+    /// Null, no claim, for a relation the probe reads by rows alone, for collectors that never run on this engine (the grid's own
+    /// note says so) and for a cancelled read. Either source of a two-source relation can show the window was watched.
+    /// </summary>
+    internal static async System.Threading.Tasks.Task<WatchVerdict?> JudgeRelationAsync(
+        LocalDataService dataService, int serverId, QueryWindowRelation relation, DateTime startUtc, DateTime endUtc, TimeZoneInfo zone,
+        bool includeAlsoCovered = true, PerformanceMonitor.Collectors.AwsRdsKind awsRdsKind = PerformanceMonitor.Collectors.AwsRdsKind.None, int sqlMajorVersion = 0, bool overRows = true)
+    {
+        WatchVerdict? verdict = null;
+        foreach (var source in new QueryWindowRelation?[] { relation, includeAlsoCovered ? LocalDataService.QueryWindowRelationAlsoCoveredBy(relation) : null })
+        {
+            if (source is not { } from
+                || LocalDataService.QueryWindowRelationCollector(from) is not { } collector
+                || await McpEngineCapability.NotCollectedStatusAsync(dataService, serverId, "", collector, awsRdsKind, sqlMajorVersion) is not null)
+            {
+                continue;
+            }
+
+            var one = await Task.Run(() => dataService.JudgeWatchedRangeAsync(serverId, collector, startUtc, endUtc,
+                t => PerformanceMonitor.Ui.DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"), overRows));
+            verdict = verdict is null ? one : WatchVerdict.Either(verdict, one);
+        }
+
+        return ReadScope.IsCancelled ? null : verdict;
     }
 
     /// <summary>
@@ -1036,14 +1075,34 @@ public partial class ServerTab : UserControl
     /// <summary>
     /// The verdict and banner for one probe result: the 90-minute slack of <see cref="McpQueryTools.IsWindowTruncated"/> (as the
     /// MCP tools use), then the "Showing since" text. A floor at or before the window's start and a null floor (nothing to report
-    /// on) both hide the banner. A capped grid at its cap goes through <see cref="ApplyCappedWindowFloorToBanner"/> instead.
+    /// on) both hide the banner, unless <paramref name="watched"/> says the window was not watched (#12948): then its sentence shows.
+    /// A window that only started late and was watched to <paramref name="endUtc"/> keeps "Showing since". A capped grid at its cap goes through <see cref="ApplyCappedWindowFloorToBanner"/> instead.
     /// internal so tests can drive it without the UserControl.
     /// </summary>
-    internal static bool ApplyWindowFloorToBanner(TextBlock banner, DateTime? floor, DateTime startUtc, TimeZoneInfo zone)
+    internal static bool ApplyWindowFloorToBanner(TextBlock banner, DateTime? floor, DateTime startUtc, TimeZoneInfo zone,
+        WatchVerdict? watched = null, DateTime? endUtc = null)
     {
         var truncated = McpQueryTools.IsWindowTruncated(floor, startUtc);
         SetWindowTruncatedBanner(banner, truncated, floor ?? startUtc, zone);
-        return truncated;
+        if (watched?.Sentence is not { } sentence)
+        {
+            return truncated;
+        }
+
+        if (truncated && watched.ToUtc is { } to && to >= endUtc)
+        {
+            /* #12948: a late start with a hole after it: the start keeps its words and the hole is named too. */
+            var hole = sentence.IndexOf(" The longest gap", StringComparison.Ordinal);
+            banner.Text += hole < 0 ? "" : "." + sentence[hole..];
+        }
+        else
+        {
+            banner.Text = sentence;
+            banner.Visibility = System.Windows.Visibility.Visible;
+        }
+
+        banner.TextWrapping = System.Windows.TextWrapping.Wrap;
+        return true;
     }
 
     /// <summary>

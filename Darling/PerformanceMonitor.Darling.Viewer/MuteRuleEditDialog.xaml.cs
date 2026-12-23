@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Notifications;
@@ -18,7 +19,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// Add/Edit mute-rule editor, the viewer port of Lite's <c>MuteRuleDialog</c>. On Save it composes the edited
-/// <see cref="MuteRule"/> and the caller persists it. New rules default to <see cref="DefaultExpiration"/>.
+/// <see cref="MuteRule"/> and <see cref="Save"/> persists it. New rules default to <see cref="DefaultExpiration"/>.
 /// </summary>
 public partial class MuteRuleEditDialog : Window
 {
@@ -31,15 +32,24 @@ public partial class MuteRuleEditDialog : Window
 
     public MuteRule Rule { get; private set; }
 
+    /// <summary>The store write, run while the dialog is open (#12961): null when it saved, else the text to show. Unset, Save only closes.</summary>
+    internal Func<Task<string?>>? Save { get; set; }
+
+    private readonly DialogSave _saver;
+
     /// <summary>The schedule fields, Monday first, one box per day. Each box's tag is its <see cref="DayOfWeek"/>.</summary>
     private readonly List<CheckBox> _dayBoxes = new();
 
     /// <summary>Whether the store keeps a recurring schedule (V231, #7040). False hides the fields, and the rule is saved with none.</summary>
     private readonly bool _scheduleSupported;
 
+    /// <summary>The rule being edited, as stored: a pattern it already holds stays savable (#12952).</summary>
+    private readonly MuteRule? _stored;
+
     public MuteRuleEditDialog(MuteRule? existingRule = null, bool scheduleSupported = true)
     {
         InitializeComponent();
+        _saver = new DialogSave(this, SaveButton, StatusText);
         /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
@@ -51,6 +61,7 @@ public partial class MuteRuleEditDialog : Window
         {
             Title = "Edit Mute Rule";
             HeaderText.Text = "Edit Mute Rule";
+            _stored = existingRule;
             Rule = existingRule.Clone();
             PopulateFromRule(Rule);
         }
@@ -89,15 +100,15 @@ public partial class MuteRuleEditDialog : Window
         else
             /* #8350: an alert with no metric name cannot be muted by type. Say so, instead of leaving "(any)" to read as a choice. */
             MetricScopeNote.Visibility = Visibility.Visible;
-        if (!string.IsNullOrEmpty(context.DatabaseName))
+        if (MuteRulePatternFields.AllowsDatabase(context.MetricName) && !string.IsNullOrEmpty(context.DatabaseName))
             DatabasePatternBox.Text = context.DatabaseName;
-        if (context.SeedQueryTextPattern(PerformanceMonitor.Common.SensitiveStatements.Text) is { } seededQueryText)
+        if (MuteRulePatternFields.AllowsQueryText(context.MetricName) && context.SeedQueryTextPattern(PerformanceMonitor.Common.SensitiveStatements.Text) is { } seededQueryText)
             QueryTextPatternBox.Text = seededQueryText;
-        if (!string.IsNullOrEmpty(context.WaitType))
+        if (MuteRulePatternFields.AllowsWaitType(context.MetricName) && !string.IsNullOrEmpty(context.WaitType))
             WaitTypePatternBox.Text = context.WaitType;
-        if (!string.IsNullOrEmpty(context.JobName))
+        if (MuteRulePatternFields.AllowsJobName(context.MetricName) && !string.IsNullOrEmpty(context.JobName))
             JobNamePatternBox.Text = context.JobName;
-        if (!string.IsNullOrEmpty(context.ClientAppName))
+        if (MuteRulePatternFields.AllowsClientApp(context.MetricName) && !string.IsNullOrEmpty(context.ClientAppName))
             ClientAppPatternBox.Text = context.ClientAppName;
     }
 
@@ -314,21 +325,27 @@ public partial class MuteRuleEditDialog : Window
         Rule.Action = ActionBox.SelectedIndex == 1 ? MuteRuleActions.Digest : MuteRuleActions.Mute;
         Rule.ServerName = string.IsNullOrWhiteSpace(ServerNameBox.Text) ? null : ServerNameBox.Text.Trim();
 
-        Rule.DatabasePattern = DatabasePatternBox.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(DatabasePatternBox.Text)
+        Rule.DatabasePattern = !string.IsNullOrWhiteSpace(DatabasePatternBox.Text)
             ? DatabasePatternBox.Text.Trim() : null;
-        Rule.QueryTextPattern = QueryTextPatternBox.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(QueryTextPatternBox.Text)
+        Rule.QueryTextPattern = !string.IsNullOrWhiteSpace(QueryTextPatternBox.Text)
             ? QueryTextPatternBox.Text.Trim() : null;
-        Rule.WaitTypePattern = WaitTypePatternBox.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(WaitTypePatternBox.Text)
+        Rule.WaitTypePattern = !string.IsNullOrWhiteSpace(WaitTypePatternBox.Text)
             ? WaitTypePatternBox.Text.Trim() : null;
-        Rule.JobNamePattern = JobNamePatternBox.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(JobNamePatternBox.Text)
+        Rule.JobNamePattern = !string.IsNullOrWhiteSpace(JobNamePatternBox.Text)
             ? JobNamePatternBox.Text.Trim() : null;
-        Rule.ClientAppPattern = ClientAppPatternBox.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(ClientAppPatternBox.Text)
+        Rule.ClientAppPattern = !string.IsNullOrWhiteSpace(ClientAppPatternBox.Text)
             ? ClientAppPatternBox.Text.Trim() : null;
 
         if (MetricCombo.SelectedIndex > 0 && MetricCombo.SelectedItem is ComboBoxItem selected)
             Rule.MetricName = selected.Content?.ToString();
         else
             Rule.MetricName = null;
+
+        if (MuteRulePatternFields.Unusable(Rule, _stored) is { } unusable)
+        {
+            MessageBox.Show(MuteRulePatternFields.DialogRefusal(unusable, Rule.MetricName), "Mute Rule", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
 
         Rule.ExpiresAtUtc = ExpiryFromSelection(ExpirationCombo.SelectedIndex, _keptExpiry, DateTime.UtcNow);
 
@@ -361,7 +378,7 @@ public partial class MuteRuleEditDialog : Window
             if (result != MessageBoxResult.Yes) return;
         }
 
-        DialogResult = true;
+        _saver.Run(Save);
     }
 
     /// <summary>The start the Starts combo stands for (#6231). When the rule being edited already had a start, entry 0 is "Keep" and
@@ -424,19 +441,12 @@ public partial class MuteRuleEditDialog : Window
 
         var metric = (MetricCombo.SelectedItem as ComboBoxItem)?.Content?.ToString();
 
-        /* #1839's "Blocking Wait Time" carries the same blocked-process context as "Blocking Detected",
-           so it offers the same database/query-text pattern fields. */
-        /* Database State carries the database whose state changed, so a rule from it is scoped to that database. */
-        /* #1119: Report Failure is judged per report: the database is the report server catalog and the statement pattern is matched against the
-           report's path, so a pattern mutes one report (its whole path) or a report name in every folder. */
-        bool showDatabase = metric is null or "(any)" or "Blocking Detected" or "Blocking Wait Time" or "Deadlocks Detected" or "Long-Running Query" or "Database State" or "Report Failure" or AlertFamily.ClientTimeoutsMetric;
-        /* #10153: Wait Pile-up carries the wait type it fired on (the worst one), the same key the engine mutes on. */
-        bool showWaitType = metric is null or "(any)" or "Poison Wait" or "Long-Running Query" or "Wait Pile-up";
-        bool showQueryText = metric is null or "(any)" or "Blocking Detected" or "Blocking Wait Time" or "Long-Running Query" or "Report Failure";
-        bool showJobName = metric is null or "(any)" or "Long-Running Job" or "Failed Agent Job";
-        /* #5640: Client Timeouts offers Database AND Client Application, the two dimensions its alert carries, so the
-           same "Mute this alert" click makes the same rule here, in Lite and on the web page. */
-        bool showClientApp = metric is null or "(any)" or AlertFamily.ClientTimeoutsMetric;
+        /* A box that holds text stays on screen (#12952): a hidden one would be saved without the person seeing it. */
+        bool showDatabase = MuteRulePatternFields.AllowsDatabase(metric) || !string.IsNullOrWhiteSpace(DatabasePatternBox.Text);
+        bool showWaitType = MuteRulePatternFields.AllowsWaitType(metric) || !string.IsNullOrWhiteSpace(WaitTypePatternBox.Text);
+        bool showQueryText = MuteRulePatternFields.AllowsQueryText(metric) || !string.IsNullOrWhiteSpace(QueryTextPatternBox.Text);
+        bool showJobName = MuteRulePatternFields.AllowsJobName(metric) || !string.IsNullOrWhiteSpace(JobNamePatternBox.Text);
+        bool showClientApp = MuteRulePatternFields.AllowsClientApp(metric) || !string.IsNullOrWhiteSpace(ClientAppPatternBox.Text);
 
         DatabaseLabel.Visibility = DatabasePatternBox.Visibility = showDatabase ? Visibility.Visible : Visibility.Collapsed;
         WaitTypeLabel.Visibility = WaitTypePatternBox.Visibility = showWaitType ? Visibility.Visible : Visibility.Collapsed;

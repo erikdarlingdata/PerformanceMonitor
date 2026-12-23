@@ -523,7 +523,7 @@ public sealed class WebPlainTextTests
         var o = Run(
         [
             /* DarlingMcpTools.cs: the empty Analysis Findings answer. The page has no analysis action, so the sentence goes. */
-            "No findings in the requested time range. Run analyze_server to generate new findings.",
+            "No findings in the requested time range. This does not show that analysis ran in this range. Run analyze_server to generate new findings.",
             /* A read a tab shows becomes that tab. */
             "If a replica is SUPPOSED to be attached, check get_pg_replication_slots.",
             /* CollectorRuntimePrecondition: a collector becomes its display name. */
@@ -535,7 +535,7 @@ public sealed class WebPlainTextTests
             "Could not find dbo.get_orders; ask for get_pg_xmin_horizon again.",
             "Nothing to report.",
         ], out _);
-        Assert.Equal("No findings in the requested time range.", o[0]);
+        Assert.Equal("No findings in the requested time range. This does not show that analysis ran in this range.", o[0]);
         Assert.Equal("If a replica is supposed to be attached, check the Slots section of the Replication tab.", o[1]);
         Assert.Equal("The Trace Flags collector has never run against this server, while the server itself is up.", o[2]);
         Assert.Equal("No rows. Check the Trace Flags collector's latest successful run.", o[3]);

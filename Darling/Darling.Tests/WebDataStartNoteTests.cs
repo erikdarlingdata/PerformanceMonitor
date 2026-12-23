@@ -597,7 +597,8 @@ public sealed class WebDataStartNoteTests
         if (!WebRangeKeptHistoryBehaviourTests.TryRun("floorPg:" + tab + "|" + read, out var r)) return;
 
         var expected = panels.Length == 0 ? [] : panels.Split('|');
-        var notices = Strings(r, "notices");
+        /* #12948: a stat panel with no value says the note as its own line, so the strip above it is not drawn twice. */
+        var notices = Strings(r, "notices").Concat(Strings(r, "windowLines")).ToArray();
         Assert.Equal(expected.Length, notices.Length);
         foreach (var heading in expected)
         {
@@ -671,7 +672,7 @@ public sealed class WebDataStartNoteTests
 
         /* #4966: the empty envelope carries the note too, drawn above its message, and a read's answer is composed in the
            browser's zone for the envelope as it is for rows. #8577: a pinned read's window strip leads them. */
-        Assert.Contains("mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)], desc, true);", panels, StringComparison.Ordinal);
+        Assert.Contains("mountLoaded(body, [kept, readPinStrip(desc, res), saysClaim(strip) ? null : windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), strip], desc, true);", panels, StringComparison.Ordinal);
 
         /* The strip is a grid's. No line path asks for it. */
         Assert.DoesNotContain("windowFloorStrip(trend", tabs, StringComparison.Ordinal);

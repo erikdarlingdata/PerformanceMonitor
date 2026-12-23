@@ -76,6 +76,53 @@ if (scenario === "rows") {
   const res = await util.apiGet("/api/read/get_pg_index_candidates");
   out.kind = res.kind;
   out.rows = page.candidateRows(res.data?.candidates || []).length;
+} else if (scenario === "panels") {
+  /* #12989: the shipped panels of a PostgreSQL server's tabs, each loaded with one stand-in answer, as the text its body drew. */
+  document.createElementNS = (_ns, t) => new FakeNode(t);
+  FakeNode.prototype.setAttribute = function (k, v) { this.attrs[k] = String(v); if (k === "class") this.className = String(v); };
+  let answer = null;
+  globalThis.fetch = async () => new Response(JSON.stringify(answer), { status: 200, headers: { "Content-Type": "application/json" } });
+  const { POSTGRES_TABS } = await import(pathToFileURL(root + "/pages/server-tabs.js").href);
+  const ctx = { hours: 48, label: "last 48 hours", card: {}, databases: [] };
+  const load = async (title, body) => {
+    answer = body;
+    for (const tab of POSTGRES_TABS) {
+      let nodes = [];
+      try { nodes = tab.build("s", ctx).flat(Infinity).filter(Boolean); } catch { continue; }
+      const panel = nodes.flatMap((n) => (n.all ? n.all((x) => x.attrs["data-title"] === title) : []))[0];
+      if (!panel) continue;
+      const drawn = panel.children[panel.children.length - 1];
+      for (let i = 0; i < 200 && /loading/i.test(drawn.className + " " + drawn.textContent); i++) await new Promise((r) => setImmediate(r));
+      return drawn.textContent;
+    }
+    throw new Error("no panel " + title);
+  };
+  /* CollectorEngineCapability's two sentences for an extension the engine does not offer, and one for another engine gap. */
+  const engine = "srv runs Aurora PostgreSQL. It does not offer the pg_qualstats extension (the extension is not in pg_available_extensions), so this server does not collect the pg_qualstats extension's sampled predicate selectivity, and never will. There is no setup step that adds it. This is a permanent engine capability gap, not a collection outage: there is nothing to start.";
+  const managed = "srv runs Azure Database for PostgreSQL. It does not offer the pg_qualstats extension (it is not in azure.extensions and CREATE EXTENSION answers that it is not available), so this server does not collect the pg_qualstats extension's sampled predicate selectivity, and never will. There is no setup step that adds it, and no grant changes it. This is a permanent engine capability gap, not a collection outage: there is nothing to start.";
+  const otherGap = "srv runs an old engine. The collector needs a newer version. This is a permanent engine capability gap, not a collection outage.";
+  /* DarlingMcpPgIndexCandidateTools.MissAsync's sentences for a source with no row. */
+  const noRun = (c) => "No " + c + " row in the window and no clean run of the " + c + " collector is logged in it, so this is NOT an all-clear. get_collection_log shows its runs.";
+  const cleanRun = (c) => "The " + c + " collector completed a clean run at 2026-01-02T03:04:05.0000000Z and stored nothing for the window.";
+  const message = "Service message. Not read clean: qualstats (see sources).";
+  const answerOf = (status, hours_back, qualstats, fk) => ({
+    status, message, hours_back, warnings: [], candidates: [],
+    sources: [{ name: "qualstats", state: qualstats[0], reason: qualstats[1] }, { name: "fk", state: fk[0], reason: fk[1] }],
+  });
+  const fkEmpty = ["empty", cleanRun("pg_index_gaps")];
+  const show = async (name, body) => { out[name] = await load("Index Candidates", body); };
+  await show("engine", answerOf("empty", 48, ["not_collected", engine], fkEmpty));
+  await show("managed", answerOf("empty", 48, ["not_collected", managed], fkEmpty));
+  await show("otherGap", answerOf("empty", 48, ["not_collected", otherGap], fkEmpty));
+  await show("bothEmpty", answerOf("empty", 48, ["empty", cleanRun("pg_predicate_stats")], fkEmpty));
+  await show("shortRange", answerOf("unavailable", 4, ["empty", cleanRun("pg_predicate_stats")], ["unavailable", noRun("pg_index_gaps")]));
+  await show("longRange", answerOf("unavailable", 168, ["unavailable", noRun("pg_predicate_stats")], ["unavailable", noRun("pg_index_gaps")]));
+  await show("readFailed", answerOf("unavailable", 4, ["empty", cleanRun("pg_predicate_stats")], ["unavailable", "The stored read failed: 57014: timeout"]));
+  await show("precondition", answerOf("precondition", 48, ["precondition", "The extension is not installed."], fkEmpty));
+  await show("notCollected", answerOf("not_collected", 48, ["not_collected", engine], ["not_collected", "Reason B."]));
+  await show("noSources", { status: "unavailable", message: "The read gave no detail." });
+  out.withCandidates = await load("Index Candidates", { status: "ok", message, sources: [{ name: "qualstats", state: "not_collected", reason: engine }, { name: "fk", state: "used", reason: null }], warnings: [], candidates: [bare] });
+  out.other = await load("Checkpoints and WAL", { status: "empty", message: "Nothing was written.", sources: [{ name: "qualstats", state: "unavailable", reason: "Not for this panel." }] });
 } else {
   throw new Error("unknown scenario " + scenario);
 }

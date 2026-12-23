@@ -590,7 +590,7 @@ AND   s.server_id <> 0";
            else depends on another read. The tag filtering by visibleTagIds is in-memory and stays after the groups. */
         var ((cpu, pgCpu, memory, memoryPressure, threads, blocking, deadlocks, pgDeadlocks, pgBlocking),
             (lastCollection, collectionHealth, tags, agentAlertGaps, databaseProtection, tagForest, deadlockTiers, blockingTiers),
-            (identityCapacity, databaseStates, agReplicaProblems, collectionState, pgInstance, pgCapacity)) = await RunGroupsAsync(
+            (identityCapacity, databaseStates, agReplicaProblems, collectionState, pgInstance, pgCapacity, cardsWatched)) = await RunGroupsAsync(
             async groupToken =>
             {
                 var cpuRead = await Stepped("fleet:cpu", () => ReadCpuAsync(postgres, now, groupToken));
@@ -654,7 +654,10 @@ AND   s.server_id <> 0";
                 var pgInstanceRead = await Stepped("fleet:pg_instance", () => DarlingPgInstanceReader.ReadAsync(
                     postgres, servers.Where(s => ClassifyEngineKind(s.EngineKind).IsPostgres).Select(s => s.ServerId).ToArray(), now, McpCommandDeadlines.ReadSeconds, groupToken));
                 var pgCapacityRead = await Stepped("fleet:pg_capacity", () => ReadPgCapacityAsync(postgres, now, groupToken, logger));
-                return (identityCapacityRead, databaseStatesRead, agReplicaProblemsRead, collectionStateRead, pgInstanceRead, pgCapacityRead);
+                var cardsWatchedRead = await Stepped("fleet:cards_watched", () => ReadCardsWatchedAsync(
+                    postgres, servers.Where(s => !ClassifyEngineKind(s.EngineKind).IsPostgres).Select(s => s.ServerId).ToArray(),
+                    windowStartUtc, windowEndUtc, now, groupToken, logger));
+                return (identityCapacityRead, databaseStatesRead, agReplicaProblemsRead, collectionStateRead, pgInstanceRead, pgCapacityRead, cardsWatchedRead);
             },
             cancellationToken);
         var (failingCollectors, collectionHealthAgeSeconds) = collectionHealth;
@@ -718,7 +721,9 @@ AND   s.server_id <> 0";
             cards.Add(BuildCard(
                 server, c, pg, m, mp, t, b, deadlock, pgDeadlock, collected.LastCollection, collectors, serverTags, now,
                 windowEndUtc - windowStartUtc, deadlockTiers, collected.RegisteredAt, collected.OlderCollection, serverAgentAlertGaps, serverDatabaseProtection, serverIdentityCapacity, blockingTiers, serverPgBlocking, serverDatabaseStates,
-                attempted: collected.Attempted, agReplicaProblems: serverAgReplicaProblems, pgInstance: serverPgInstance, pgCapacity: serverPgCapacity));
+                attempted: collected.Attempted, agReplicaProblems: serverAgReplicaProblems, pgInstance: serverPgInstance, pgCapacity: serverPgCapacity,
+                blockingWatched: CardWatchReader.BlockingWatched(cardsWatched, server.ServerId),
+                deadlocksWatched: CardWatchReader.DeadlocksWatched(cardsWatched, server.ServerId, isPostgres: false)));
         }
 
         return BuildRollup(cards, now, windowStartUtc, windowEndUtc, worstCount, tagForest, collectionHealthAgeSeconds,
@@ -827,6 +832,24 @@ AND   c.column_name IS NOT NULL";
         {
             logger?.LogWarning(ex, "Fleet overview: the capacity forecast could not be read; the cards carry none");
             return new Dictionary<int, PgCapacityForecastStore.Soon>();
+        }
+    }
+
+    /// <summary>The SQL Server collectors that watched the window to its end (#12948). A failed read answers none: it shows nothing
+    /// about the window, so a zero count reads as not measured.</summary>
+    internal static async Task<IReadOnlySet<(int ServerId, string Collector)>> ReadCardsWatchedAsync(
+        NpgsqlDataSource postgres, IReadOnlyList<int> serverIds, DateTime startUtc, DateTime endUtc, DateTime nowUtc,
+        CancellationToken cancellationToken, ILogger? logger = null)
+    {
+        try
+        {
+            return await CardWatchReader.ReadAsync(
+                postgres, serverIds, startUtc, endUtc < nowUtc ? endUtc : nowUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(ex, "The watched window could not be read; a zero blocking or deadlock count reads as not measured");
+            return new HashSet<(int ServerId, string Collector)>();
         }
     }
 
@@ -968,7 +991,9 @@ AND   c.column_name IS NOT NULL";
         bool attempted = false,
         FleetAgReplicaProblems? agReplicaProblems = null,
         DarlingPgInstanceReader.Row? pgInstance = null,
-        PgCapacityForecastStore.Soon? pgCapacity = null)
+        PgCapacityForecastStore.Soon? pgCapacity = null,
+        bool blockingWatched = true,
+        bool deadlocksWatched = true)
     {
 
         /* #7028: the band and the card read ONE count, the blocking waits (#5644) of the source the alerts would
@@ -994,11 +1019,11 @@ AND   c.column_name IS NOT NULL";
         var deadlockCount = isPostgres ? pgDeadlock.Count : deadlock.Count;
         var deadlockLastSeen = isPostgres ? pgDeadlock.LastSeen : deadlock.LastSeen;
         var deadlockCollectorBand = isPostgres ? collectors.PgDeadlockBand : collectors.DeadlockBand;
-        /* Whether the count is a MEASUREMENT. On SQL Server it always is: COUNT(*) over the graph table is
-           an observation even at zero (#3272's engine-not-collector rule). On PostgreSQL the count is a
+        /* Whether the count is a MEASUREMENT. On SQL Server a graph is an observation, and a
+           zero is one only when the collector watched the window to its end (#12948). On PostgreSQL the count is a
            counter DIFFERENCE, and a difference of fewer than two samples is not zero deadlocks, it is no
            reading - see FleetPgDeadlockSql's intervals paragraph. */
-        var deadlockMeasured = !isPostgres || pgDeadlock.Intervals > 0;
+        var deadlockMeasured = isPostgres ? pgDeadlock.Intervals > 0 : deadlockCount > 0 || deadlocksWatched;
 
         /* One expression for "total non-idle host CPU, from whichever collector has it" (#3267), shared with
            the viewer's card so the two cannot drift on the fallback. cpuPercent stays the SQL-Server-process
@@ -1031,9 +1056,8 @@ AND   c.column_name IS NOT NULL";
            claiming health.
 
            Deadlocks left this set in #3539: both engines now have a source behind the reading (the graph
-           capture or the server counter). The SQL Server arm keeps the engine-not-collector rule
-           ServerMetricSources states - a silent deadlocks collector reads zero and bands Healthy, with
-           deadlock_source and the coverage block disclosing the gap. The PostgreSQL arm is gated on the
+           capture or the server counter). On the SQL Server arm a zero from a collector that did not
+           watch the window bands Unknown (#12948), and deadlock_source and the coverage block name the gap. The PostgreSQL arm is gated on the
            instrument instead: its count is a difference, and a window with fewer than two samples per
            series has had no difference taken, so the band reads Unknown there rather than a Healthy
            computed from an empty set. That is also what keeps #3539 A6's card - an online PostgreSQL
@@ -1045,7 +1069,7 @@ AND   c.column_name IS NOT NULL";
         var pgBlockingMeasured = isPostgres && pgBlocking is { CapturesTotal: > 0 };
         int? blockingForBand = isPostgres
             ? (pgBlockingMeasured ? (int)Math.Min(pgBlocking!.CapturesWithBlocking, int.MaxValue) : null)
-            : blockingCount;
+            : blockingCount > 0 || blockingWatched ? blockingCount : null;
         if (isPostgres)
         {
             blockingCount = blockingForBand ?? 0;
@@ -1162,6 +1186,7 @@ AND   c.column_name IS NOT NULL";
             HasMemoryPressure = memoryPressureForBand,
             MemorySeverity = ServerHealthClassifier.MemorySeverity(memoryPressureForBand),
             BlockingCount = blockingCount,
+            BlockingWatched = blockingWatched,
             BlockingCaptures = isPostgres ? pgBlocking?.CapturesTotal ?? 0 : null,
             MaxBlockingWaitMs = maxBlockingWaitMs,
             /* #7028: the largest gated DMV snapshot total in the window, the Blocking Wait Time alert's measure. Null
@@ -1187,7 +1212,8 @@ AND   c.column_name IS NOT NULL";
             /* Through deadlocksForBand rather than the raw int so the rate and the severity below are
                derived from ONE value: the chip and the viewer detail line render this on non-null alone,
                and a rate published for a count the band did not see is the #3017 confusion one field
-               over. Null exactly when the PostgreSQL arm took no difference (#3539). */
+               over. Null when the PostgreSQL arm took no difference (#3539) or a zero
+               was not watched (#12948). */
             DeadlockRatePerHour = deadlocksForBand.HasValue
                 ? ServerHealthClassifier.DeadlockRatePerHour(deadlocksForBand.Value, deadlockWindow)
                 : null,
@@ -2885,10 +2911,16 @@ public sealed class FleetServerCard
     /// Null on SQL Server, whose count is blocked-session waits.</summary>
     [JsonPropertyName("blocking_captures")] public long? BlockingCaptures { get; init; }
 
-    /// <summary>#7616 / #7654: whether <see cref="BlockingCount"/> is a measurement. Always true on SQL Server. On PostgreSQL it is true
+    /// <summary>#7616 / #7654: whether <see cref="BlockingCount"/> is a measurement. On SQL Server a count above 0 is one, and a 0 is
+    /// one only when a blocking collector watched the window to its end (#12948). On PostgreSQL it is true
     /// when at least one capture ran in the window, so a measured 0 reads 0 and a target with no capture reads not measured
     /// (<c>blocking_severity</c> is Unknown, and the fleet total leaves the server out).</summary>
-    [JsonPropertyName("blocking_measured")] public bool BlockingMeasured => !IsPostgres || BlockingCaptures > 0;
+    [JsonPropertyName("blocking_measured")] public bool BlockingMeasured =>
+        IsPostgres ? BlockingCaptures > 0 : BlockingCount > 0 || BlockingWatched;
+
+    /// <summary>#12948: whether a SQL Server blocking collector watched the card's window to its end. Defaults to false, the direction
+    /// that cannot claim health.</summary>
+    [JsonIgnore] public bool BlockingWatched { get; init; }
 
     /// <summary>What <see cref="BlockingCount"/> counts: <c>waits</c> on SQL Server, <c>captures</c> on PostgreSQL.</summary>
     [JsonPropertyName("blocking_unit")] public string BlockingUnit => IsPostgres ? "captures" : "waits";
@@ -2916,12 +2948,11 @@ public sealed class FleetServerCard
     /// separately monitored databases, the newest of the deadlocks its count includes.</summary>
     [JsonPropertyName("deadlock_last_seen")] [JsonConverter(typeof(NullableUtcInstantJsonConverter))] public DateTime? DeadlockLastSeen { get; init; }
 
-    /// <summary>Whether <see cref="DeadlockCount"/> is a measurement this card banded on (#3539): always on SQL Server (a graph count is an
-    /// observation even at zero), and on PostgreSQL only when at least one counter difference was taken in the window. Not serialized,
-    /// since <c>deadlock_rate_per_hour</c> null and <c>deadlock_severity</c> Unknown already say it. <see cref="ToHealthMetrics"/> needs it
+    /// <summary>Whether <see cref="DeadlockCount"/> is a measurement this card banded on (#3539): on SQL Server a count above 0, or a 0 whose
+    /// collector watched the window to its end (#12948), and on PostgreSQL only when at least one counter difference was taken in the window. <see cref="ToHealthMetrics"/> needs it
     /// to hand the re-band the same null. Defaults to false, the direction that cannot claim health.</summary>
-    [JsonIgnore]
-    public bool DeadlockMeasured { get; init; }
+    [JsonPropertyName("deadlock_measured")] public bool DeadlockMeasured { get; init; }
+
     /// <summary>Deadlocks per HOUR over the card's window — the figure <c>deadlock_severity</c> banded on
     /// (#3368), or null when the window was too short to normalise. Published beside the raw count because a
     /// card that bands on a number it does not show leaves a reader unable to tell which tier was
@@ -3082,8 +3113,7 @@ public sealed class FleetServerCard
         /* #3539 A3: the count's denominator, for the same reason the deadlock window travels below. */
         BlockingWindow = BlockingWindow,
         /* The engine's own instrument's count since #3539, handed to the re-band exactly as the card
-           banded it: measured on every SQL Server card, and on a PostgreSQL card only when a difference
-           was taken - see DeadlockMeasured. */
+           banded it, null when the card says it is not measured - see DeadlockMeasured. */
         DeadlockCount = DeadlockMeasured ? DeadlockCount : null,
         /* #3368: the three travel together for the reason the CPU trio above does. Without the window the
            re-band would have no denominator and the worst-first score would rank every deadlocking server

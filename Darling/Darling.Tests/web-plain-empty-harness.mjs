@@ -102,7 +102,12 @@ out.emptyWins = describe(panelEmptyStrip({ emptyWins: true, emptyText: "No deadl
   out.longNotCollected = strip("not_collected", quiet, panel);
   out.longLossy = strip("empty", lossy, panel, { ring_buffer_loss: { events_lost: 3 } });
   out.longLossyWins = strip("empty", lossy, { ...panel, emptyWins: true }, { ring_buffer_loss: { events_lost: 3 } });
-  out.longCut = strip("empty", quiet, { ...panel, emptyLine: true }, { window_truncated: true });
+  /* #12948: a range that was not watched to its end, as the server words it. */
+  const cut = { window_state: "partly_watched", truncation_note: "Only 10:00 to 11:00 was watched, and nothing was found in it. The longest gap in it is 10:20 to 10:40, and the collector ran again after it." };
+  out.longMessages.cut = cut.truncation_note;
+  out.longCut = strip("empty", quiet, { ...panel, emptyLine: true }, cut);
+  out.longCutPanel = strip("empty", quiet, panel, cut);
+  out.longCutNoText = strip("empty", quiet, {}, cut);
 }
 
 /* #7410: `emptyLine: true` says the panel's own empty sentence for a true negative and keeps the tool's text behind a click. A reply that is not a true negative keeps the tool's text. */

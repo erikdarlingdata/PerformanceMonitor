@@ -143,8 +143,7 @@ public sealed class DarlingMcpPgAutovacuumTools
                     hints = emptyNotice.AsHints(),
                     cleared_tables = cleared,
                     cleared_note = clearedNote,
-                    finding = McpHelpers.QuietUnlessCut(
-                        emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                    finding = emptyNotice.QuietUnlessCut(
                         factual: cleared.Count > 0
                             ? "No table on this server has dead tuples, pending analyze work, inserts since its last vacuum, or "
                                 + "autovacuum disabled in the collector's newest complete capture; the tables in cleared_tables had it earlier "

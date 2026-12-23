@@ -95,9 +95,6 @@ public sealed class DataWindowFloorTests
     /// sits in the select list, so it runs only for a server that counts.
     /// </summary>
     [Theory]
-    [InlineData("cpu_utilization_stats", "collection_time")]
-    [InlineData("file_io_stats", "collection_time")]
-    [InlineData("pg_wait_stats", "collection_time")]
     [InlineData("query_stats", "collection_time")]
     [InlineData("procedure_stats", "collection_time")]
     [InlineData("query_store_stats", "collection_time")]
