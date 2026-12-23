@@ -42,7 +42,19 @@ function roundTrip(scope) {
   return { scopeMode: model.scopeMode, scopeServers: model.scopeServers, scopeTagId: model.scopeTagId, saved: mod.__scopeHarnessSave(model).scope };
 }
 
+/* #12845: a saved grouped rule, saved again as it is and with a new threshold. */
+const grouped = { metric: { ...metric, groupBy: ["wait_type"] }, predicate };
+
+function groupedSave(warn) {
+  const model = mod.__scopeHarnessLoad(grouped, "rule", "", true);
+  if (warn != null) model.warn = warn;
+  return mod.__scopeHarnessSave(model);
+}
+
 console.log(JSON.stringify({
+  groupedStored: grouped,
+  groupedUnchanged: groupedSave(null),
+  groupedChanged: groupedSave("2000"),
   serversOnly: roundTrip({ servers: ["alpha", "beta"] }),
   tagOnly: roundTrip({ tagId: 7 }),
   both: roundTrip({ servers: ["alpha"], tagId: 7 }),

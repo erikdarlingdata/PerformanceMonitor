@@ -58,6 +58,17 @@ public sealed class AlertEditorScopeBehaviourTests
     private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()!).ToArray();
 
     [Fact]
+    public void AGroupedRule_SavesItsStoredDefinition_UntilASettingChanges()
+    {
+        var shape = Run();
+        Assert.True(JsonElement.DeepEquals(shape.GetProperty("groupedStored"), shape.GetProperty("groupedUnchanged")));
+
+        var changed = shape.GetProperty("groupedChanged");
+        Assert.False(changed.GetProperty("metric").TryGetProperty("groupBy", out _));
+        Assert.Equal(2000, changed.GetProperty("predicate").GetProperty("warnThreshold").GetInt32());
+    }
+
+    [Fact]
     public void AServersListWithNoMode_LoadsAsServers_AndSavesThatMode()
     {
         var shape = Run().GetProperty("serversOnly");
