@@ -99,9 +99,10 @@ export function drawTimeline(model, domain, width, onBrush) {
     const yMax = s.max != null ? s.max : niceMax(Math.max(...all) * 1.05);
     const y = (v) => py0 + PLOT_H - ((v - s.min) / (yMax - s.min || 1)) * PLOT_H;
     const top1 = svg("text", { x: plotL - 6, y: py0 + 9, "text-anchor": "end", class: "axis" });
-    top1.textContent = fmtNum(yMax);
+    const fmtAxis = s.format || fmtNum;
+    top1.textContent = fmtAxis(yMax);
     const bot = svg("text", { x: plotL - 6, y: py0 + PLOT_H, "text-anchor": "end", class: "axis" });
-    bot.textContent = fmtNum(s.min);
+    bot.textContent = fmtAxis(s.min);
     g.appendChild(top1);
     g.appendChild(bot);
     let legend = plotL;
@@ -119,7 +120,7 @@ export function drawTimeline(model, domain, width, onBrush) {
         }
       }
       if (s.series.length > 1) {
-        const key = svg("text", { class: "strip-readout", x: plotR, y: top + 12, "text-anchor": "end", fill: c.color });
+        const key = svg("text", { class: "strip-key", x: plotR, y: top + 12, "text-anchor": "end", fill: c.color });
         key.textContent = c.label;
         key.setAttribute("dx", String(-(legend - plotL)));
         g.appendChild(key);

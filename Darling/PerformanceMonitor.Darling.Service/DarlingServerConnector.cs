@@ -580,6 +580,12 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
     {
         var storageName = config.StorageName;
 
+        /* #12824: an entry stored before the rule still connects, and says so once per connect. */
+        if (PostgresHostSetting.Refusal(config.Host) is { } commaHost)
+        {
+            logger?.LogWarning("Server '{Server}': {Problem}", config.DisplayName, commaHost);
+        }
+
         /* #6143: an RDS Proxy endpoint accepts only the startup parameters AWS lists, and 'options' is not one. */
         var host = new NpgsqlConnectionStringBuilder(connectionString).Host;
         if (RdsEndpoint.IsProxyHost(host))

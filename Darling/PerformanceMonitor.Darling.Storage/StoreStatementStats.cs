@@ -28,7 +28,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// name.</para>
 /// <para>Secrets: utility statements keep their literals, including passwords, so the conf turns <c>track_utility</c> off and the reader
 /// and
-/// scrub guard stores that track them anyway. The pattern holds no backslash and both functions pin <c>standard_conforming_strings</c>,
+/// scrub guard stores that track them anyway. The pattern holds no backslash and every reader pins <c>standard_conforming_strings</c>,
 /// because a caller's <c>SET</c> would otherwise disable a backslash pattern at call time (#3904).</para>
 /// </summary>
 public static class StoreStatementStats
@@ -49,6 +49,12 @@ public static class StoreStatementStats
     /// write counters. It is a new function because <c>CREATE OR REPLACE</c> cannot change result columns, and an older build keeps calling the old one.
     /// </summary>
     public const string WriteCounterFunctionName = "store_statement_stats_v2";
+
+    /// <summary>
+    /// The text reader (#12866): the rows of the query ids it is given, with their text under <see cref="FunctionName"/>'s rules, so the
+    /// rules run on the statements a tool shows. The calls and time tell a top-level run of a statement from a nested one.
+    /// </summary>
+    public const string TextFunctionName = "store_statement_texts";
 
     /// <summary>The oldest extension version the reader can serve. 1.8 (PostgreSQL 13) renamed <c>total_time</c>
     /// to <c>total_exec_time</c> and added the plan-time columns the reader selects. <c>pg_upgrade</c> never
@@ -197,15 +203,7 @@ WHERE e.extname = 'pg_stat_statements'";
         s.shared_blks_hit,
         s.shared_blks_read,
         s.temp_blks_written,
-        CASE
-            WHEN s.query IS NULL THEN NULL
-            WHEN s.query = {QuoteLiteral(InsufficientPrivilegeText)} THEN s.query
-            WHEN s.query ~* {QuoteLiteral(ReadableStatementPattern)}
-             AND s.query !~* {RegexOperand(SensitiveStatementPattern)}
-             AND NOT (pg_catalog.current_setting('server_version_num')::integer < 160000
-                      AND s.query ~* {QuoteLiteral(SelectIntoPattern)}) THEN s.query
-            ELSE {QuoteLiteral(WithheldText)}
-        END
+        {TextRuleSql()}
     FROM {extension}.pg_stat_statements AS s
     LEFT JOIN pg_catalog.pg_roles AS r
       ON r.oid = s.userid
@@ -257,6 +255,63 @@ AS {tag}
 {infoBody}
 {tag};
 REVOKE ALL ON FUNCTION {config}.{InfoFunctionName}() FROM PUBLIC;";
+    }
+
+    /// <summary>The text of one <c>pg_stat_statements</c> row (<c>s</c>) as a reader returns it: both text readers use this one rule.</summary>
+    private static string TextRuleSql() => $@"CASE
+            WHEN s.query IS NULL THEN NULL
+            WHEN s.query = {QuoteLiteral(InsufficientPrivilegeText)} THEN s.query
+            WHEN s.query ~* {QuoteLiteral(ReadableStatementPattern)}
+             AND s.query !~* {RegexOperand(SensitiveStatementPattern)}
+             AND NOT (pg_catalog.current_setting('server_version_num')::integer < 160000
+                      AND s.query ~* {QuoteLiteral(SelectIntoPattern)}) THEN s.query
+            ELSE {QuoteLiteral(WithheldText)}
+        END";
+
+    /// <summary>
+    /// The text reader (<see cref="TextFunctionName"/>, #12866), built with the same guards as <see cref="BuildFunctionSql"/>. The id
+    /// filter is a WHERE clause, so the text rules run on the wanted rows only.
+    /// </summary>
+    public static string BuildTextFunctionSql(string configSchema, string extensionSchema)
+    {
+        var config = QuoteIdentifier(configSchema);
+        var extension = QuoteIdentifier(extensionSchema);
+        var readerBody = $@"    SELECT
+        COALESCE(r.rolname::text, s.userid::text),
+        s.queryid,
+        s.calls,
+        s.total_exec_time,
+        {TextRuleSql()}
+    FROM {extension}.pg_stat_statements AS s
+    LEFT JOIN pg_catalog.pg_roles AS r
+      ON r.oid = s.userid
+    WHERE s.dbid =
+    (
+        SELECT d.oid
+        FROM pg_catalog.pg_database AS d
+        WHERE d.datname = pg_catalog.current_database()
+    )
+    AND   s.queryid = ANY($1);";
+        var tag = DollarTag("fn", readerBody);
+
+        return $@"
+CREATE OR REPLACE FUNCTION {config}.{TextFunctionName}(bigint[])
+RETURNS TABLE
+(
+    role_name text,
+    queryid bigint,
+    calls bigint,
+    total_exec_ms double precision,
+    query text
+)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+SET standard_conforming_strings = on
+AS {tag}
+{readerBody}
+{tag};
+REVOKE ALL ON FUNCTION {config}.{TextFunctionName}(bigint[]) FROM PUBLIC;";
     }
 
     /// <summary>
@@ -490,6 +545,7 @@ BEGIN
             EXECUTE pg_catalog.format('GRANT EXECUTE ON FUNCTION %I.{FunctionName}() TO %I', {QuoteLiteral(configSchema)}, grantee);
             EXECUTE pg_catalog.format('GRANT EXECUTE ON FUNCTION %I.{InfoFunctionName}() TO %I', {QuoteLiteral(configSchema)}, grantee);
             EXECUTE pg_catalog.format('GRANT EXECUTE ON FUNCTION %I.{WriteCounterFunctionName}() TO %I', {QuoteLiteral(configSchema)}, grantee);
+            EXECUTE pg_catalog.format('GRANT EXECUTE ON FUNCTION %I.{TextFunctionName}(bigint[]) TO %I', {QuoteLiteral(configSchema)}, grantee);
         END IF;
     END LOOP;
 END
@@ -623,6 +679,11 @@ FROM
         await using (var writeCounters = new NpgsqlCommand(BuildWriteCounterFunctionSql(configSchema, extensionSchema), connection) { CommandTimeout = SetupTimeoutSeconds })
         {
             await writeCounters.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using (var texts = new NpgsqlCommand(BuildTextFunctionSql(configSchema, extensionSchema), connection) { CommandTimeout = SetupTimeoutSeconds })
+        {
+            await texts.ExecuteNonQueryAsync(cancellationToken);
         }
 
         await using (var grant = new NpgsqlCommand(BuildGrantSql(configSchema, readerRoles), connection) { CommandTimeout = SetupTimeoutSeconds })

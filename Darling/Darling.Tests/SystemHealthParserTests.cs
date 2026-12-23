@@ -544,4 +544,26 @@ public class SystemHealthParserTests
         Assert.Empty(result.SchedulerIssues);
         Assert.Empty(result.SignificantWaits);
     }
+
+    [Theory]
+    [InlineData("55", "61", "", true)]
+    [InlineData("55", "55", "KEY: 5:72057594 (abc)", false)]
+    [InlineData("55", null, "KEY: 5:72057594 (abc)", true)]
+    [InlineData("55", null, "THREADPOOL", false)]
+    public void ParseCpuTasks_BlockingFlag_NeedsAnotherSessionOrALockWithNoBlocker(string blocked, string? blocker, string resource, bool expected)
+    {
+        var spid = blocker is null ? "" : " spid=\"" + blocker + "\"";
+        var report = "<blocked-process-report><blocked-process><process spid=\"" + blocked + "\" waitresource=\"" + resource + "\"/></blocked-process>" +
+            "<blocking-process><process" + spid + "/></blocking-process></blocked-process-report>";
+
+        Assert.Equal(expected, ParseBlockingFlag(report));
+    }
+
+    [Fact]
+    public void ParseCpuTasks_NoBlockedProcessReport_IsNotBlocking() => Assert.False(ParseBlockingFlag(""));
+
+    private static bool? ParseBlockingFlag(string report) =>
+        SystemHealthParser.ParseCpuTasks(
+            "<event name=\"sp_server_diagnostics_component_result\"><data name=\"data\"><value><queryProcessing><blockingTasks>" +
+            report + "</blockingTasks></queryProcessing></value></data></event>")!.DidBlockingOccur;
 }

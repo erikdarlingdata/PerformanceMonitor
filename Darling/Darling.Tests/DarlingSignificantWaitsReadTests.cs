@@ -150,6 +150,41 @@ public sealed class DarlingSignificantWaitsReadTests
     private static DateTime HoursAgo(int hours) =>
         DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddHours(-hours));
 
+    [Fact]
+    public async Task WorkerThreadWait_WithSessionZeroAndNoStatement_IsReturned()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live significant-waits read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await PlantWaitAsync(connection, ct, HoursAgo(1), WorkerWaitXml);
+
+            var root = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSignificantWaits(postgres, ServerName, hours_back: 4)).RootElement;
+            Assert.Equal("SOS_WORKER", Assert.Single(root.GetProperty("waits").EnumerateArray()).GetProperty("wait_type").GetString());
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    private const string WorkerWaitXml =
+        "<event name=\"wait_info\" timestamp=\"2026-07-05T12:04:30.900Z\">" +
+        "<data name=\"wait_type\"><value>196</value><text>SOS_WORKER</text></data>" +
+        "<data name=\"duration\"><value>1500</value></data>" +
+        "<action name=\"session_id\"><value>0</value></action></event>";
+
     private static async Task PlantWaitAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime eventTimeUtc, string eventXml) =>
         await DarlingMcpTestData.ExecAsync(connection, ct, @"

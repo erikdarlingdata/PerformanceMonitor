@@ -92,6 +92,30 @@ public sealed class HeadroomPlanRiskLineFailureLiveTests
         });
     }
 
+    [Fact]
+    public async Task APlanReadTheStoreRefuses_AnswersFailedWithTheSqlState_AndNoServerText()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(HeadroomPlanRiskTestData.GrantAndSpillAsync, async (postgres, ct) =>
+        {
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = _ =>
+                throw new PostgresException("value from a row", "ERROR", "ERROR", "XX000");
+            try
+            {
+                var section = await DarlingMcpHeadroomPlanRisk.ReadSectionAsync(
+                    postgres, BoxId, BoxServer, "get_headroom_projection", AsOf, 21, 30, null, ct).WaitAsync(AnswerBound, ct);
+
+                var node = JsonSerializer.SerializeToElement(section.Node);
+                Assert.Equal(DarlingMcpHeadroomPlanRisk.StateFailed, node.GetProperty("state").GetString());
+                Assert.Contains("XX000", node.GetProperty("sentence").GetString()!, StringComparison.Ordinal);
+                Assert.DoesNotContain("value from a row", node.GetProperty("sentence").GetString()!, StringComparison.Ordinal);
+            }
+            finally
+            {
+                DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = null;
+            }
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

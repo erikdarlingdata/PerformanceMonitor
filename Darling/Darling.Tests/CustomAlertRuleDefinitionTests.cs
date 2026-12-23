@@ -660,7 +660,7 @@ public class CustomAlertRuleDefinitionTests
         var json = PerfmonRateRule(CounterPin);
 
         // Loading a rule saved before the check (the evaluator, test-now, the notebook builder) does not enforce it ...
-        var (def, error) = CustomAlertRuleDefinition.TryParse(json, enforcePerfmonRate: false);
+        var (def, error) = CustomAlertRuleDefinition.TryParse(json, enforceWriteRules: false);
         Assert.Null(error);
         Assert.NotNull(def);
 

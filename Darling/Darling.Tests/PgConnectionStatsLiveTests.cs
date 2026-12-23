@@ -276,6 +276,69 @@ public sealed class PgConnectionStatsLiveTests
         Assert.Equal("group_by", refused.RootElement.GetProperty("hints").GetProperty("parameter").GetString());
     }
 
+    [Fact]
+    public async Task TheTool_CountsTheGroupsOfTheGroupByItWasAsked_OverTheWindow()
+    {
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(ConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var store = await SeededGroupsAsync(scratch.ConnectionString, ct);
+
+        foreach (var (groupBy, expected) in new[] { ("state", 2), ("database", 4), ("user", 3), ("application", 3), ("client", 4) })
+        {
+            using var doc = JsonDocument.Parse(
+                await DarlingMcpPgConnectionTools.GetPgConnections(store, "pm12769", group_by: groupBy, limit: 100, cancellationToken: ct));
+            var root = doc.RootElement;
+            Assert.False(root.GetProperty("truncated").GetBoolean());
+            Assert.Equal((groupBy, expected, expected),
+                (groupBy, root.GetProperty("groups").GetArrayLength(), root.GetProperty("groups_total").GetInt32()));
+        }
+    }
+
+    [Fact]
+    public async Task TheTool_GivesTheFullGroupCount_WhenTheLimitCutsTheRows()
+    {
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(ConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var store = await SeededGroupsAsync(scratch.ConnectionString, ct);
+
+        using var doc = JsonDocument.Parse(
+            await DarlingMcpPgConnectionTools.GetPgConnections(store, "pm12769", group_by: "database", limit: 1, cancellationToken: ct));
+
+        Assert.True(doc.RootElement.GetProperty("truncated").GetBoolean());
+        Assert.Equal(1, doc.RootElement.GetProperty("groups").GetArrayLength());
+        Assert.Equal(4, doc.RootElement.GetProperty("groups_total").GetInt32());
+    }
+
+    /* Two states with several combinations each, a database seen only in the earlier capture, and a collector "others" row. */
+    private static async Task<NpgsqlDataSource> SeededGroupsAsync(string connectionString, CancellationToken ct)
+    {
+        var store = NpgsqlDataSource.Create(connectionString);
+        await using (var connection = await OpenAsync(connectionString, "pm12769_register", ct))
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, Server, "pm12769", ct);
+        }
+
+        var latest = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-5);
+        var earlier = latest.AddMinutes(-1);
+        await CombinationAsync(store, earlier, "idle", "db3", "u1", "app1", "10.0.0.1", ct);
+        await TotalAsync(store, earlier, 1, null, ct);
+        await CombinationAsync(store, latest, "idle", "db1", "u1", "app1", "10.0.0.1", ct);
+        await CombinationAsync(store, latest, "idle", "db2", "u1", "app1", "10.0.0.1", ct);
+        await CombinationAsync(store, latest, "active", "db1", "u2", "app1", "10.0.0.2", ct);
+        await CombinationAsync(store, latest, "active", "db2", "u2", "app2", null, ct);
+        await InsertAsync(store, latest, "false, true, 'idle', NULL, NULL, NULL, NULL, 2, 0, 0, 1, NULL, NULL, NULL, NULL", ct);
+        await TotalAsync(store, latest, 6, null, ct);
+        return store;
+    }
+
+    private static Task CombinationAsync(
+        NpgsqlDataSource store, DateTime at, string state, string database, string user, string application, string? client,
+        CancellationToken ct) =>
+        InsertAsync(store, at, "false, false, $3, $4, $5, $6, $7, 1, 0, 0, 1, NULL, NULL, NULL, NULL", ct,
+            state, database, user, application, (object?)client ?? DBNull.Value);
+
     private static async Task SettingsAsync(NpgsqlDataSource store, DateTime at, int maxConnections, CancellationToken ct)
     {
         foreach (var (name, value) in new[] { ("max_connections", maxConnections), ("superuser_reserved_connections", 3) })

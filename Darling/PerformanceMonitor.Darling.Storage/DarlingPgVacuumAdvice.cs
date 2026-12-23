@@ -75,7 +75,7 @@ WHERE server_id = $1";
     /// <summary>
     /// The stored table samples, the table's autovacuum log runs, wraparound ages, worker saturation and worker progress samples turned into advice by
     /// <see cref="PgVacuumRecommendations"/>. Advice only: nothing here runs. A source the store cannot read (a store without the worker table, no
-    /// config snapshot) leaves its items out and the result's basis says which. <paramref name="skipped"/> hears each skipped source with its exception
+    /// config snapshot) leaves its items out and the result's limits say which. <paramref name="skipped"/> hears each skipped source with its exception
     /// and whether the read failed (true) or is an expected skip (false, #12514): a store without the table, or a cancelled call (<see cref="IsFailedRead"/>).
     /// </summary>
     public static async Task<Section> ReadAsync(
@@ -91,7 +91,7 @@ WHERE server_id = $1";
         var named = behind.Take(TableCap).ToList();
 
         /* #12362 part B: the table's own automatic vacuum runs from the server log. A read that fails (#12504) or finds no run for these tables leaves
-           the advice on the statistics views, and the basis says which. Vacuum runs only, one more than the cap: analyze runs would use up the cap, and
+           the advice on the statistics views, and the limits say which. Vacuum runs only, one more than the cap: analyze runs would use up the cap, and
            the extra run is what tells "at least the cap" from an exact count. */
         var runsByTable = new Dictionary<(string? Database, string Relation), List<PgVacuumRecommendations.LogRun>>();
         var logReadFailed = false;
