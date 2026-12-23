@@ -46,6 +46,11 @@ public sealed class WebStatTilesTests
             Assert.Equal(Edition, grid.GetProperty("title").GetString());
             Assert.Contains("cut", grid.GetProperty("valueClass").GetString()!.Split(' '));
         }
+
+        /* A sentence that says why a value is missing wraps: it is not cut to one line. */
+        var sentence = doc.RootElement.GetProperty("sentence");
+        Assert.Equal("This server does not report its memory state.", sentence.GetProperty("value").GetString());
+        Assert.DoesNotContain("cut", sentence.GetProperty("valueClass").GetString()!.Split(' '));
     }
 
     private static bool TryRun(out string output)

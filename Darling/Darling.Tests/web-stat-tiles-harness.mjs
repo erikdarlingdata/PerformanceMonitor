@@ -53,6 +53,7 @@ const EDITION = "Enterprise Edition: Core-based Licensing (64-bit)";
 const properties = {
   engine_edition: 3, product_version: "16.0.4175.1", edition: EDITION, product_level: "RTM", product_update_level: "CU16", cpu_count: 32, socket_count: 2,
   cores_per_socket: 8, hyperthread_ratio: 16, physical_memory_mb: 262144, is_clustered: false, is_hadr_enabled: true,
+  state_note: "This server does not report its memory state.",
 };
 globalThis.fetch = async () => ({ status: 200, ok: true, text: async () => JSON.stringify(properties) });
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 10)); };
@@ -103,6 +104,13 @@ try {
   refreshUnit(live, old, fresh);
   await settle();
   out.swapped = { ...look(live), newGrid: live.byClass("stats")[0] !== before };
+
+  /* A tile whose value is missing shows the sentence that says why. */
+  const noted = root();
+  noted.appendChild(renderPanel({ title: "Memory", read: "get_memory_stats", viz: "stat", stats: [{ key: "state", label: "State", format: "text", small: true, nullKey: "state_note" }], params: { server: "SRV1" } }));
+  await settle();
+  const sentence = noted.byClass("value")[0];
+  out.sentence = { value: sentence.textContent, valueClass: sentence.className };
   console.log(JSON.stringify(out));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });

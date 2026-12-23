@@ -1682,8 +1682,9 @@ function vizStat(data, desc) {
     /* `small` shrinks a long text value (a state name, a database name). A dash is not text, and at 1rem it drew
        smaller than the dashes of the tiles beside it (#7409), so a missing value keeps the full tile size. */
     const hasValue = raw != null || (why != null && why !== "");
-    /* A small text value (an edition name) stays on one line, so the row is as tall as its loading tile; the title has the whole text. A wait name wraps instead. */
-    const cut = !!(s.small && hasValue && !s.breakAfterUnderscore);
+    /* A small text value (an edition name) stays on one line, so the row is as tall as its loading tile; the title has the whole text. A wait name, and a sentence
+       that says why the value is missing, wrap instead. */
+    const cut = !!(s.small && raw != null && !s.breakAfterUnderscore);
     const valueClass = "value" + (s.small && hasValue ? " small" : "") + (cut ? " cut" : "") + (sev ? " " + sevClass(sev) : "");
     /* `appendKey` adds a second field of the payload after the value, when it has one: the product level "RTM" and its update level "CU20" read "RTM CU20" (#6159). */
     const extra = raw != null && s.appendKey ? getPath(data, s.appendKey) : null;
