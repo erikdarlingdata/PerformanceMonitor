@@ -543,7 +543,7 @@ export function awsRdsNotCollectedLine(text) {
     The mark opens with "This is a" because a runtime-precondition sentence (an extension that is not installed, a skipped
     source) says "not a permanent engine capability gap": matching the bare phrase turned that fixable state into "does not
     apply to this kind of server" (release walk, PG18 OS CPU by Query). */
-const ENGINE_GATE_MARK = "This is a permanent engine capability gap";
+export const ENGINE_GATE_MARK = "This is a permanent engine capability gap";
 
 /** #7548: the grant that lets the monitoring login read pg_stats, said once for the panels that need it. */
 const PG_STATS_GRANT = "Run GRANT pg_read_all_data TO <login> on PostgreSQL 14 and above, or GRANT SELECT on the tables on 13.";

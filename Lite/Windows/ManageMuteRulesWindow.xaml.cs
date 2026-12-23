@@ -46,6 +46,11 @@ public partial class ManageMuteRulesWindow : Window
         {
             /* A reset can start while the dialog is open; re-check so the message shows now. The service no longer caches an edit its store refused. */
             if (PendingRestoreNotice.Refuse("config_mute_rules", this)) return;
+            if (MuteRuleDuplicates.Find(_muteRuleService.GetRules(), dialog.Rule, DateTime.UtcNow) is not null)
+            {
+                MessageBox.Show(this, MuteRuleDuplicates.Notice, "Mute Rule", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
             var saved = await _muteRuleService.AddRuleAsync(dialog.Rule);
             if (saved) _rules.Add(dialog.Rule);
             else PendingRestoreNotice.SaveFailed(this);

@@ -181,6 +181,22 @@ public sealed class SlackBotTokenSettingsTests
         Assert.Equal("The service has published no key.", refused.Message);
     }
 
+    // #12974: a swapped token is refused before it replaces a good one. One the store already holds stays, so another setting can be saved.
+    [Fact]
+    public void TheViewerSave_RefusesATokenWithoutItsPrefix_ButNotOneAlreadyStored()
+    {
+        using var key = PasswordPrivateKey.Generate();
+        var sealer = new ViewerPasswordSealer(key.PublicKey);
+
+        var refused = Assert.Throws<ViewerPasswordRefusedException>(
+            () => ViewerWebhookSealing.ResolveSettingsRow(new NotificationRow { SlackBotToken = AppToken }, null, sealer, null));
+        Assert.Equal("The Slack bot token must start with xoxb-.", refused.Message);
+
+        var row = new NotificationRow { SlackBotToken = AppToken };
+        ViewerWebhookSealing.ResolveSettingsRow(row, new NotificationRow { SlackBotToken = AppToken }, sealer, null);
+        Assert.True(PasswordSeal.IsSealed(row.SlackBotToken));
+    }
+
     internal sealed class CapturingLogger : ILogger
     {
         public List<string> Lines { get; } = new();
@@ -331,6 +347,16 @@ public sealed class SlackBotTokenMcpLiveTests
             Assert.Empty(opened.Failures);
             Assert.Equal(BotToken, opened.Webhooks.SlackBotToken);
             Assert.Equal(AppToken, opened.Webhooks.SlackAppToken);
+
+            /* #12974: a swapped token is refused and the saved one stays, which the read after the clear below shows. */
+            var swapped = await DarlingMcpAlertTools.UpdateNotificationChannelsAsync(
+                mcp, new DarlingMcpAlertTools.NotificationChannelsRequest(
+                    null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+                    AppToken, null),
+                ring, null, ct);
+            Assert.Equal("invalid", JsonDocument.Parse(swapped).RootElement.GetProperty("status").GetString());
+            Assert.Contains("The Slack bot token must start with xoxb-.", swapped, StringComparison.Ordinal);
+            Assert.DoesNotContain(AppToken, swapped, StringComparison.Ordinal);
 
             /* The role cannot read a token column; the function stores only sealed text; a clear removes one and keeps the other. */
             await using (var denied = mcp.CreateCommand("SELECT slack_bot_token FROM config.config_notification"))

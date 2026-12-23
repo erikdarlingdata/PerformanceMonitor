@@ -34,6 +34,7 @@ public sealed class MuteRulesBehaviourTests
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "mute-rules-harness.mjs"));
         psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "mute-rules.js"));
         psi.ArgumentList.Add(scenario);
+        psi.Environment["MUTE_METRICS"] = JsonSerializer.Serialize(AlertFamily.MetricFamilies.Keys.Append("Unlisted Alert"));
 
         Process proc;
         try
@@ -160,9 +161,10 @@ public sealed class MuteRulesBehaviourTests
         Assert.False(rule.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 8, MetricName = "High CPU" }, now));
         Assert.False(rule.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "Blocking" }, now));
 
+        /* High CPU carries no database or wait type, so the narrowed rule comes from a metric that carries both (#12952). */
         var narrowed = await CreateFrom(r.GetProperty("engineDetail"), 7);
-        Assert.True(narrowed.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "High CPU", DatabaseName = "Sales", WaitType = "LCK_M_X" }, now));
-        Assert.False(narrowed.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "High CPU", DatabaseName = "Other", WaitType = "LCK_M_X" }, now));
+        Assert.True(narrowed.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "Long-Running Query", DatabaseName = "Sales", WaitType = "LCK_M_X" }, now));
+        Assert.False(narrowed.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "Long-Running Query", DatabaseName = "Other", WaitType = "LCK_M_X" }, now));
     }
 
     [Fact]
@@ -198,6 +200,21 @@ public sealed class MuteRulesBehaviourTests
         Assert.Equal(JsonValueKind.Null, r.GetProperty("custom").GetProperty("database_pattern").ValueKind);
         Assert.Equal(200, r.GetProperty("longQuery").GetInt32());
         Assert.Equal(7, r.GetProperty("body").GetProperty("server_id").GetInt32());
+    }
+
+    /// <summary>#12952: a pattern the create would refuse is not filled in, and one it accepts is, for every metric.</summary>
+    [Fact]
+    public void ThePrefill_FillsExactlyThePatternsTheCreateAccepts_ForEveryMetric()
+    {
+        if (!TryRun("prefillByMetric", out var r)) return;
+
+        foreach (var metric in r.EnumerateObject())
+        {
+            var accepted = Enum.GetValues<MutePatternField>().Where(f => MuteRulePatternFields.Allows(f, metric.Name)).Select(MuteRulePatternFields.WireName);
+            Assert.Equal(accepted.Order(StringComparer.Ordinal), metric.Value.EnumerateArray().Select(f => f.GetString()).Order(StringComparer.Ordinal));
+        }
+
+        Assert.Equal(AlertFamily.MetricFamilies.Count + 1, r.EnumerateObject().Count());
     }
 
     [Fact]

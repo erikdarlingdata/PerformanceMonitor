@@ -114,8 +114,9 @@
 
                     <StackPanel x:Name="CloseRequestPanel" Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,8,0,0">
                         <TextBlock Text="Reason:" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <TextBox x:Name="CloseReasonBox" Width="420" MaxLength="500" AutomationProperties.Name="Close reason"/>
+                        <TextBox x:Name="CloseReasonBox" Width="420" AutomationProperties.Name="Close reason"/>
                         <Button Content="_Close Request" Width="110" Height="26" Margin="8,0,0,0" Click="CloseRequest_Click"/>
+                        <TextBlock x:Name="CloseReasonLimitText" VerticalAlignment="Center" Margin="8,0,0,0" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     </StackPanel>
                 </Grid>
             </TabItem>
@@ -203,6 +204,7 @@
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
                         <WrapPanel Grid.Row="0" Orientation="Horizontal">
                             <TextBlock Text="The report was:" VerticalAlignment="Center" Margin="0,0,6,0"/>
@@ -219,7 +221,8 @@
                                 <ComboBoxItem Content="needs_person"/>
                             </ComboBox>
                             <TextBlock Text="Step the agent missed:" VerticalAlignment="Center" Margin="12,0,6,0"/>
-                            <TextBox x:Name="FeedbackMissedBox" MinWidth="200" Width="300" MaxLength="4000" AutomationProperties.Name="Missed step"/>
+                            <TextBox x:Name="FeedbackMissedBox" MinWidth="200" Width="300" AutomationProperties.Name="Missed step"/>
+                            <TextBlock x:Name="FeedbackMissedLimitText" VerticalAlignment="Center" Margin="8,0,0,0" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                         </WrapPanel>
                         <Grid Grid.Row="1" Margin="0,6,0,0">
                             <Grid.ColumnDefinitions>
@@ -227,9 +230,10 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBox Grid.Column="0" x:Name="FeedbackCommentBox" MinHeight="44" MaxHeight="90" TextWrapping="Wrap" AcceptsReturn="True"
-                                     VerticalScrollBarVisibility="Auto" MaxLength="4000" AutomationProperties.Name="Feedback comment"/>
+                                     VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Feedback comment"/>
                             <Button Grid.Column="1" Content="Save Fee_dback" Width="110" Height="26" Margin="8,0,0,0" VerticalAlignment="Top" Click="SaveFeedback_Click"/>
                         </Grid>
+                        <TextBlock x:Name="FeedbackCommentLimitText" Grid.Row="2" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     </Grid>
                 </Grid>
             </TabItem>
@@ -269,6 +273,7 @@
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
                         <StackPanel Grid.Row="0" Orientation="Horizontal">
                             <TextBlock Text="Server:" VerticalAlignment="Center" Margin="0,0,6,0"/>
@@ -279,10 +284,11 @@
                             <TextBox x:Name="NoteDaysBox" Width="50" Text="90" AutomationProperties.Name="Note lifetime in days"/>
                         </StackPanel>
                         <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,6,0,0">
-                            <TextBox x:Name="NoteTextBox" Width="760" Height="54" TextWrapping="Wrap" AcceptsReturn="True" MaxLength="2000"
+                            <TextBox x:Name="NoteTextBox" Width="760" Height="54" TextWrapping="Wrap" AcceptsReturn="True"
                                      AutomationProperties.Name="Note text"/>
                             <Button Content="_Write Note" Width="100" Height="26" Margin="8,0,0,0" VerticalAlignment="Top" Click="WriteNote_Click"/>
                         </StackPanel>
+                        <TextBlock x:Name="NoteLimitText" Grid.Row="2" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     </Grid>
                 </Grid>
             </TabItem>
@@ -306,10 +312,11 @@
                         <TextBlock x:Name="ProfileModifiedText" VerticalAlignment="Center" Margin="12,0,0,0"
                                    Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     </StackPanel>
-                    <TextBox Grid.Row="2" x:Name="ProfileTextBox" TextWrapping="Wrap" AcceptsReturn="True" MaxLength="4000"
+                    <TextBox Grid.Row="2" x:Name="ProfileTextBox" TextWrapping="Wrap" AcceptsReturn="True"
                              VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Profile text"/>
                     <StackPanel x:Name="SaveProfilePanel" Grid.Row="3" Orientation="Horizontal" Margin="0,8,0,0">
                         <Button Content="_Save Profile" Width="100" Height="26" Click="SaveProfile_Click"/>
+                        <TextBlock x:Name="ProfileLimitText" VerticalAlignment="Center" Margin="8,0,0,0" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     </StackPanel>
                     <StackPanel x:Name="ProfileTheirsPanel" Grid.Row="4" Margin="0,8,0,0" Visibility="Collapsed">
                         <TextBlock Text="The saved text:" Margin="0,0,0,4"/>

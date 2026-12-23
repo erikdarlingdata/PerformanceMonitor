@@ -80,8 +80,38 @@ public sealed class SlackBotTokenWebBehaviourTests
         Assert.False(r.GetProperty("botOnly").TryGetProperty("slack_app_token", out _));
         Assert.Equal("-", r.GetProperty("cleared").GetProperty("slack_bot_token").GetString());
         Assert.Equal("-", r.GetProperty("cleared").GetProperty("slack_app_token").GetString());
-        Assert.Equal(TypedBot, r.GetProperty("typedWins").GetProperty("slack_bot_token").GetString());
         Assert.Empty(r.GetProperty("blank").EnumerateObject());
+    }
+
+    // #12974: a token in the wrong box, and a token typed beside a ticked Remove, are refused in words that never repeat the token.
+    [Fact]
+    public void ThePage_RefusesAWrongPrefix_AndATokenBesideRemove_AndSendsNothing()
+    {
+        var r = Run("refusal");
+
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("good").ValueKind);
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("marker").ValueKind);
+        Assert.Equal("The Slack bot token must start with xoxb-.", r.GetProperty("swapped").GetString());
+        Assert.Equal("The Slack app-level token must start with xapp-.", r.GetProperty("wrongApp").GetString());
+        Assert.Equal("Slack bot token: Type a token or tick Remove, not both.", r.GetProperty("both").GetString());
+
+        var save = Run("save");
+        Assert.Equal(0, save.GetProperty("writes").GetInt32());
+        Assert.True(save.GetProperty("kept").GetBoolean());
+    }
+
+    // #12974: the route decides, whatever the page sent.
+    [Theory]
+    [InlineData("slack_bot_token", TypedApp, "The Slack bot token must start with xoxb-.")]
+    [InlineData("slack_app_token", TypedBot, "The Slack app-level token must start with xapp-.")]
+    public void TheWrite_RefusesATokenWithoutItsPrefix(string field, string typed, string expected)
+    {
+        using var key = PasswordPrivateKey.Generate();
+
+        var refused = DarlingWebSlackBotTokens.BuildWrite(new JsonObject { [field] = typed }, DarlingPasswordKey.FromPrivateKey(key));
+
+        Assert.Equal(expected, refused.Error);
+        Assert.Empty(refused.Values);
     }
 
     [Fact]

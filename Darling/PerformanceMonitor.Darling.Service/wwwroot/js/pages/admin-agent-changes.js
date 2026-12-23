@@ -224,6 +224,8 @@ async function flip(enabled, ctx) {
   try {
     const res = await apiWrite("PUT", "/api/agent-changes/switch", { enabled });
     if (res && res.status === 200) status = { message: enabled ? "Agent changes are on." : "Agent changes are off.", isError: false };
+    /* #12974: no answer came, so the write may have landed. The repaint below reads the switch again. */
+    else if (res && res.status === 0) status = { message: "The service did not answer, so it is not known whether the switch changed. Check its state before you try again.", isError: true };
     else if (res && !res.expired) status = { message: (res.body && res.body.error) || "The switch was not changed.", isError: true };
   } finally {
     setBusy(false);

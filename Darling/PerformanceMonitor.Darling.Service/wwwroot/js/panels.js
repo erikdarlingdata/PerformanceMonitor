@@ -154,9 +154,12 @@ export function emptyShare() {
  * #7410: the strip an empty reply draws in a panel. A panel's agreed sentence (emptyWins) or a reply with no structured reason shows
  * the message as before. A reply that names a missing extension, a source the login cannot read, or plan capture that is not ready
  * shows one plain sentence built from its `hints`, and the tool's full text is behind "More detail". A panel whose
- * `extensionMissingLine` says what is not collected uses that sentence for a missing extension.
+ * `extensionMissingLine` says what is not collected uses that sentence for a missing extension. A panel with `emptyFrom` (#12989) words the
+ * reply from its fields, and a null from it leaves the message.
  */
 export function panelEmptyStrip(desc, res) {
+  const own = typeof desc.emptyFrom === "function" && !res.notHeld ? desc.emptyFrom(res.data) : null;
+  if (own) return emptyStrip(own);
   /* #8577: a read pinned with `as_of` words its window in the message ("in the last 4 hours"), which says "ending now"; name the pinned one. */
   const pin = desc.asOfIgnored ? null : readPinWindow(desc.params, res.keptHours != null ? res.keptHours : desc.windowHours);
   if (pin && typeof res.message === "string") res = { ...res, message: pinnedWindowText(res.message, pin) };

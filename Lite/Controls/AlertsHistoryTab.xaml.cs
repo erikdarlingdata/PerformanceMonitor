@@ -774,6 +774,11 @@ public partial class AlertsHistoryTab : UserControl
     internal async System.Threading.Tasks.Task SaveMuteRuleAsync(MuteRule rule)
     {
         if (MuteRuleService == null) return;
+        if (MuteRuleDuplicates.Find(MuteRuleService.GetRules(), rule, DateTime.UtcNow) is not null)
+        {
+            MessageBox.Show(MuteRuleDuplicates.Notice, "Mute Rule", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
         try
         {
             var saved = await MuteRuleService.AddRuleAsync(rule);

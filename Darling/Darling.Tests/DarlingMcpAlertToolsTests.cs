@@ -2030,7 +2030,7 @@ public sealed class UpdateMuteRuleTests
             ExpiresAtUtc = expiresAtUtc,
             Reason = "fixture reason",
             ServerName = "fixture-server",
-            MetricName = "High CPU",
+            MetricName = "Custom:1",
             DatabasePattern = "fixture-db",
             QueryTextPattern = "fixture-query",
             WaitTypePattern = "fixture-wait",
@@ -2102,7 +2102,7 @@ public sealed class UpdateMuteRuleTests
         var row = store.Row(RuleId)!;
         Assert.Equal("root cause found", row.Reason);
         Assert.Equal("fixture-server", row.ServerName);
-        Assert.Equal("High CPU", row.MetricName);
+        Assert.Equal("Custom:1", row.MetricName);
         Assert.Equal("fixture-db", row.DatabasePattern);
         Assert.Equal("fixture-query", row.QueryTextPattern);
         Assert.Equal("fixture-wait", row.WaitTypePattern);
@@ -2301,7 +2301,7 @@ public sealed class CreateMuteRuleCoreTests
         var result = await DarlingMcpAlertTools.CreateMuteRuleCore(store, /*lang=json*/ """
             {
               "server_name": "pm-server-1",
-              "metric_name": "High CPU",
+              "metric_name": "Custom:1",
               "database_pattern": "sales",
               "query_text_pattern": "UPDATE big",
               "wait_type_pattern": "LCK",
@@ -2502,7 +2502,7 @@ public sealed class RepeatedCreateMuteRuleTests
     private static Task<string> ViaMcp(
         IMuteRuleStore store,
         string? server = "pm-server-1",
-        string? metric = "High CPU",
+        string? metric = "Custom:1",
         string? database = "sales",
         string? query = "UPDATE big",
         string? wait = "LCK",
@@ -2514,7 +2514,7 @@ public sealed class RepeatedCreateMuteRuleTests
     private static Task<string> ViaWeb(
         IMuteRuleStore store,
         string? server = "pm-server-1",
-        string? metric = "High CPU",
+        string? metric = "Custom:1",
         string? database = "sales",
         string? query = "UPDATE big",
         string? wait = "LCK",
@@ -2650,7 +2650,7 @@ public sealed class RepeatedCreateMuteRuleTests
 
     [Theory]
     [InlineData("server_name", "pm-server-2")]
-    [InlineData("metric_name", "Blocking Detected")]
+    [InlineData("metric_name", "Custom:2")]
     [InlineData("database_pattern", "hr")]
     [InlineData("query_text_pattern", "DELETE big")]
     [InlineData("wait_type_pattern", "PAGEIOLATCH")]
@@ -2660,13 +2660,13 @@ public sealed class RepeatedCreateMuteRuleTests
         foreach (var create in new Func<FakeMuteRuleStore, string, Task<string>>[]
                  {
                      (s, f) => ViaMcp(s, expires: Expiry(30), server: f == "server_name" ? different : "pm-server-1",
-                         metric: f == "metric_name" ? different : "High CPU",
+                         metric: f == "metric_name" ? different : "Custom:1",
                          database: f == "database_pattern" ? different : "sales",
                          query: f == "query_text_pattern" ? different : "UPDATE big",
                          wait: f == "wait_type_pattern" ? different : "LCK",
                          job: f == "job_name_pattern" ? different : "nightly"),
                      (s, f) => ViaWeb(s, expires: Expiry(30), server: f == "server_name" ? different : "pm-server-1",
-                         metric: f == "metric_name" ? different : "High CPU",
+                         metric: f == "metric_name" ? different : "Custom:1",
                          database: f == "database_pattern" ? different : "sales",
                          query: f == "query_text_pattern" ? different : "UPDATE big",
                          wait: f == "wait_type_pattern" ? different : "LCK",
@@ -2726,7 +2726,7 @@ public sealed class RepeatedCreateMuteRuleTests
         {
             Id = "lapsed",
             ServerName = "pm-server-1",
-            MetricName = "High CPU",
+            MetricName = "Custom:1",
             DatabasePattern = "sales",
             QueryTextPattern = "UPDATE big",
             WaitTypePattern = "LCK",
@@ -2750,7 +2750,7 @@ public sealed class RepeatedCreateMuteRuleTests
         {
             Id = "kept-to-the-microsecond",
             ServerName = "pm-server-1",
-            MetricName = "High CPU",
+            MetricName = "Custom:1",
             DatabasePattern = "sales",
             QueryTextPattern = "UPDATE big",
             WaitTypePattern = "LCK",
@@ -2776,7 +2776,7 @@ public sealed class RepeatedCreateMuteRuleTests
             Id = id,
             CreatedAtUtc = DateTime.UtcNow.AddDays(-ageDays),
             ServerName = "pm-server-1",
-            MetricName = "High CPU",
+            MetricName = "Custom:1",
             DatabasePattern = "sales",
             QueryTextPattern = "UPDATE big",
             WaitTypePattern = "LCK",
