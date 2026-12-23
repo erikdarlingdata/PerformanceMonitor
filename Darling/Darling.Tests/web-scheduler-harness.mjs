@@ -103,6 +103,9 @@ const sandbox = {
   /* #12273: the per-query page, and the route parser app.js asks first. */
   renderPgQuery: renderPage,
   pgQueryRoute: () => null,
+  /* #12817: the server log page and its route parser. */
+  renderPgLogs: renderPage,
+  pgLogsRoute: () => null,
   renderEditor: renderPage,
   renderNotebookEditor: renderPage,
   renderAlertEditor: renderPage,
