@@ -99,7 +99,8 @@ public sealed class QueryStoreRegressionsBudgetTests : IClassFixture<SharedDuckD
         Assert.Equal(3, smallRoot.GetProperty("regressions").GetArrayLength());
         Assert.True(smallRoot.GetProperty("truncated").GetBoolean());
 
-        var wideRoot = Root(await McpQueryTools.GetQueryStoreRegressions(service, _serverManager, ServerName, limit: 50));
+        var wideRoot = Root(await McpQueryTools.GetQueryStoreRegressionsAsync(
+            service, _serverManager, ServerName, 24, null, 50, false, null, McpDataDetail.Full, fetch: null, McpQueryStoreLivePlans.Budget));
         Assert.Equal(RegressedQueryCount, wideRoot.GetProperty("regression_count").GetInt32());
         Assert.Equal(RegressedQueryCount, wideRoot.GetProperty("returned_count").GetInt32());
         Assert.False(wideRoot.GetProperty("truncated").GetBoolean());
