@@ -560,11 +560,12 @@ export function firstSentence(text) {
 }
 
 /** #12805: what an empty answer says it cannot vouch for: events the ring buffer lost (`hints.ring_buffer_loss`), or a window the
-    collected data does not cover (`hints.window_truncated`, or `notHeld` from the reply reader, #12933). Null when it says neither. */
-export function emptyCaveat(res) {
+    collected data does not cover (`hints.window_truncated`, or `notHeld` from the reply reader, #12933). Null when it says neither.
+    `noteShown` is true when the panel already draws the reply's own note about a partly covered window above its empty text. */
+export function emptyCaveat(res, noteShown) {
   const h = (res && res.hints) || {};
   if (h.ring_buffer_loss || (res && res.data && res.data.ring_buffer_loss)) return "Events were lost before collection, so this is incomplete.";
-  return h.window_truncated === true || (res && res.notHeld) ? "The collected data does not cover the whole range." : null;
+  return (h.window_truncated === true && !noteShown) || (res && res.notHeld) ? "The collected data does not cover the whole range." : null;
 }
 
 /**
@@ -572,7 +573,7 @@ export function emptyCaveat(res) {
  * (a short one, a setup step, the sentence an offline server collected through, or a reply with no status). `emptyText` is the panel's
  * own sentence for a true negative; it is not used over an answer that lost events, was cut, or says it is not an all-clear.
  */
-export function longEmptyLine(res, emptyText) {
+export function longEmptyLine(res, emptyText, noteShown) {
   const message = res && typeof res.message === "string" ? res.message : "";
   if (message.length <= LONG_EMPTY || (res.data && typeof res.data.collected_through === "string")) return null;
   const first = firstSentence(message);
@@ -581,7 +582,9 @@ export function longEmptyLine(res, emptyText) {
     return /ran successfully|have been purged/.test(message) ? first : "No data was collected for this range. Check Collection Health.";
   }
   if (res.status === "empty") {
-    const caveat = emptyCaveat(res);
+    /* #12933: nothing was read for this window, so the panel's own sentence would be a false all-clear. */
+    if (res.notHeld) return first.length > LONG_EMPTY ? "The store holds no data for this window." : first;
+    const caveat = emptyCaveat(res, noteShown);
     if (caveat) {
       /* #12805: one sentence. A first sentence too long for a panel gives way to the panel's own, unless it says it is not an all-clear. */
       const lead = first.length > LONG_EMPTY && emptyText && !OWN_SENTENCE.some((words) => message.toLowerCase().includes(words)) ? emptyText : first;

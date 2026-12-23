@@ -115,16 +115,20 @@ export function getPanelSignal() {
   return panelSignal;
 }
 
+/** True when the panel draws the reply's own note about a partly covered window above its empty text (#12933), so the text need not repeat it. */
+const windowNoteShown = (desc, res) => !!(desc && res.data && res.data.window_truncated === true && windowFloorStrip(res.data, desc));
+
 /**
  * The sentence an empty envelope shows (#5644 W16). A panel that sets `emptyWins` has ONE agreed sentence for its
  * empty state (the Blocking tab's deadlock panels, whose reads each worded "nothing happened" differently), and it
  * replaces the read's own message; every other panel keeps the server's message.
  */
 export function emptyHeadline(desc, res) {
+  const noteShown = windowNoteShown(desc, res);
   /* Only a TRUE negative (status "empty") takes the panel's sentence. A "not_collected" (an Azure SQL Database has no system_health
      session), "unavailable" or "precondition" envelope is a different statement, and "No deadlocks" over it would be a false
      all-clear that also drops the server's own engine-gate line; those keep the read's message. */
-  return desc && desc.emptyWins && desc.emptyText && res.status === "empty" && !emptyCaveat(res) ? desc.emptyText : res.message;
+  return desc && desc.emptyWins && desc.emptyText && res.status === "empty" && !emptyCaveat(res, noteShown) ? desc.emptyText : res.message;
 }
 
 /**
@@ -149,13 +153,14 @@ export function panelEmptyStrip(desc, res) {
   /* #8577: a read pinned with `as_of` words its window in the message ("in the last 4 hours"), which says "ending now"; name the pinned one. */
   const pin = desc.asOfIgnored ? null : readPinWindow(desc.params, res.keptHours != null ? res.keptHours : desc.windowHours);
   if (pin && typeof res.message === "string") res = { ...res, message: pinnedWindowText(res.message, pin) };
+  const noteShown = windowNoteShown(desc, res);
   /* #12805: an opt-in collector that is off says why and where to turn it on; the read's text says it is off. */
-  if (desc.offLine && /It is off by default|\(default OFF\)/.test(res.message || "") && !emptyCaveat(res)) return plainEmptyStrip(res, desc.offLine);
+  if (desc.offLine && /It is off by default|\(default OFF\)/.test(res.message || "") && !emptyCaveat(res, noteShown)) return plainEmptyStrip(res, desc.offLine);
   if (emptyHeadline(desc, res) !== res.message) return emptyStrip(emptyHeadline(desc, res));
   /* A panel with `emptyLine` says that plain sentence for a true negative and keeps the tool's own text behind "More detail" (#7410). */
-  if (desc.emptyLine && res.status === "empty" && !emptyCaveat(res)) return plainEmptyStrip(res, desc.emptyLine === true ? desc.emptyText : desc.emptyLine);
+  if (desc.emptyLine && res.status === "empty" && !emptyCaveat(res, noteShown)) return plainEmptyStrip(res, desc.emptyLine === true ? desc.emptyText : desc.emptyLine);
   const extension = res.hints && res.hints.reason === "extension_missing" ? desc.extensionMissingLine : undefined;
-  return plainEmptyStrip(res, shortEmptyLine(res, extension) || longEmptyLine(res, desc.emptyText));
+  return plainEmptyStrip(res, shortEmptyLine(res, extension) || longEmptyLine(res, desc.emptyText, noteShown));
 }
 
 /**
