@@ -780,7 +780,7 @@ public sealed class McpQueryTools
         GetQueryStoreRegressionsAsync(
             dataService, serverManager, server_name, hours_back, database_name, limit, full_text, as_of,
             dataDetail?.Mode ?? McpDataDetail.Full, fetch: null, McpQueryStoreLivePlans.Budget,
-            offset: offset, responseByteBudget: null);
+            offset: offset, responseByteBudget: McpResponseBudget.DefaultBytes);
 
     /// <summary>
     /// The body of <c>get_query_store_regressions</c>. <paramref name="fetch"/> is the live Query Store plan fetch (null: the one for the
@@ -918,7 +918,7 @@ public sealed class McpQueryTools
                     return row;
                 }), note: null);
                 var fit = System.Text.Json.Nodes.JsonNode.Parse(Cap(smallest, probeBudget, noteForKept: null))!["regressions"]!.AsArray().Count;
-                planRows = shownRows.Take(fit + 1000).ToList();
+                planRows = shownRows.Take(fit).ToList();
             }
 
             /* #10842: each shown row's compiled parameters, from the plan its group ran under last in the recent window. One store read for

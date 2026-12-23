@@ -54,7 +54,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
 #pragma warning restore CA1068
         => GetQueryStoreRegressions(
             postgres, server_name, hours_back, DatabaseFilter.One(database_name), limit, full_text, as_of, logger, cancellationToken,
-            offset, null);
+            offset, McpResponseBudget.DefaultBytes);
 
     /// <summary>#11340: the truncation_note sentence for the intervals an as_of read counted from a snapshot collected after as_of. The field
     /// timer reads this text word for word, so the singular and the plural are fixed forms, not one with "(s)".</summary>
