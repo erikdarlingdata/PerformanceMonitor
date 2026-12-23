@@ -1635,17 +1635,21 @@ export function visibleStats(stats, data) {
    row keeps one column a tile. Where there is no ResizeObserver (a test's fake DOM) the CSS auto-fit stays. */
 function balanceTiles(grid, count) {
   if (count < 3 || typeof ResizeObserver !== "function") return;
-  const balance = () => {
+  /* Measuring and writing are two steps, so a batch of swaps reads every grid before it writes any (#11848). */
+  const measure = () => {
     const width = grid.clientWidth;
-    if (!width) return;
+    if (!width) return null;
     const gap = parseFloat(getComputedStyle(grid).columnGap) || 12;
     const across = Math.max(1, Math.floor((width + gap) / (150 + gap)));
     const rows = Math.ceil(count / across);
-    grid.style.gridTemplateColumns = "repeat(" + Math.ceil(count / rows) + ", minmax(0, 1fr))";
+    return "repeat(" + Math.ceil(count / rows) + ", minmax(0, 1fr))";
+  };
+  const apply = (columns) => {
+    if (columns) grid.style.gridTemplateColumns = columns;
   };
   /* The observer's first call comes after a grid that replaced another has painted, so the code that puts it on the page calls this too (balanceNow). */
-  grid.balanceTiles = balance;
-  new ResizeObserver(balance).observe(grid);
+  grid.balanceTiles = { measure, apply };
+  new ResizeObserver(() => apply(measure())).observe(grid);
 }
 
 /* stat: desc = { stats:[{key,label,format,small?,sev?,nullKey?}], emptyText? } over the tool's top-level object. A stat
@@ -1682,9 +1686,9 @@ function vizStat(data, desc) {
     /* `small` shrinks a long text value (a state name, a database name). A dash is not text, and at 1rem it drew
        smaller than the dashes of the tiles beside it (#7409), so a missing value keeps the full tile size. */
     const hasValue = raw != null || (why != null && why !== "");
-    /* A small text value (an edition name) stays on one line, so the row is as tall as its loading tile; the title has the whole text. A wait name, and a sentence
-       that says why the value is missing, wrap instead. */
-    const cut = !!(s.small && raw != null && !s.breakAfterUnderscore);
+    /* A small text value (an edition name) stays on one line, so the row is as tall as its loading tile; the title has the whole text. A wait name, a sentence
+       that says why the value is missing, and text made by `display(data)` (an error message a touch screen could not read from a title) wrap instead. */
+    const cut = !!(s.small && raw != null && made == null && !s.breakAfterUnderscore);
     const valueClass = "value" + (s.small && hasValue ? " small" : "") + (cut ? " cut" : "") + (sev ? " " + sevClass(sev) : "");
     /* `appendKey` adds a second field of the payload after the value, when it has one: the product level "RTM" and its update level "CU20" read "RTM CU20" (#6159). */
     const extra = raw != null && s.appendKey ? getPath(data, s.appendKey) : null;

@@ -53,6 +53,32 @@ public sealed class WebStatTilesTests
         Assert.DoesNotContain("cut", sentence.GetProperty("valueClass").GetString()!.Split(' '));
     }
 
+    [Fact]
+    public void Panels_swapped_in_one_batch_read_every_stat_grid_before_they_write_any()
+    {
+        if (!TryRun(out var output)) return;
+
+        using var doc = JsonDocument.Parse(output);
+        var batch = doc.RootElement.GetProperty("batch");
+        Assert.True(batch.GetProperty("swapped").GetBoolean(), "the two swaps did not happen");
+        Assert.All(batch.GetProperty("columns").EnumerateArray(), c => Assert.Equal("repeat(5, minmax(0, 1fr))", c.GetString()));
+        var ops = batch.GetProperty("ops").GetString()!;
+        Assert.Contains('r', ops);
+        Assert.Equal(2, ops.Count(c => c == 'w'));
+        Assert.True(ops.LastIndexOf('r') < ops.IndexOf('w'), "a layout read came after a write: " + ops);
+    }
+
+    [Fact]
+    public void Text_made_by_display_is_not_cut_to_one_line()
+    {
+        if (!TryRun(out var output)) return;
+
+        using var doc = JsonDocument.Parse(output);
+        var made = doc.RootElement.GetProperty("display");
+        Assert.Equal("failed: This server does not report its memory state.", made.GetProperty("value").GetString());
+        Assert.DoesNotContain("cut", made.GetProperty("valueClass").GetString()!.Split(' '));
+    }
+
     private static bool TryRun(out string output)
     {
         output = "";

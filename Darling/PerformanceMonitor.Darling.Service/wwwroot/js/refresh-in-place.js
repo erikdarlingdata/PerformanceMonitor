@@ -312,13 +312,24 @@ function flushSwaps() {
     if (failed && !find(job.old, isError)) noteRefreshError(job.old, failed.textContent, 1);
     else batch.push(job);
   });
-  if (batch.length) keepScroll(() => batch.forEach((job) => swapUnit(job.old, job.fresh)));
+  if (batch.length) {
+    keepScroll(() => {
+      batch.forEach((job) => swapUnit(job.old, job.fresh));
+      balanceNow(batch.map((job) => job.old));
+    });
+  }
 }
 
-/** Set the columns of each stat grid under `root` now that it is on the page (panels.js balanceTiles), before its first paint. */
-export function balanceNow(root) {
-  if (typeof root.querySelectorAll !== "function") return;
-  for (const grid of root.querySelectorAll(".stats")) if (grid.balanceTiles) grid.balanceTiles();
+/** Set the columns of each stat grid under `roots` (one node or a list) now that they are on the page (panels.js balanceTiles), before their first paint.
+ *  Every grid is measured before any is written, so a batch costs one layout (#11848). */
+export function balanceNow(roots) {
+  const grids = [];
+  for (const root of Array.isArray(roots) ? roots : [roots]) {
+    if (typeof root.querySelectorAll !== "function") continue;
+    for (const grid of root.querySelectorAll(".stats")) if (grid.balanceTiles) grids.push(grid);
+  }
+  const columns = grids.map((grid) => grid.balanceTiles.measure());
+  grids.forEach((grid, i) => grid.balanceTiles.apply(columns[i]));
 }
 
 function swapUnit(old, fresh) {
@@ -328,7 +339,6 @@ function swapUnit(old, fresh) {
   old.className = fresh.className + (solo ? " " + SOLO : "");
   old.hidden = fresh.hidden;
   if (old.style && fresh.style) old.style.display = fresh.style.display;
-  balanceNow(old);
 }
 
 /** Run `done` once none of `nodes` has a loading strip left; at once when none has one now. Returns a cancel function. */

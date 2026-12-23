@@ -11,16 +11,20 @@ const WIDTH = 1108;
 const observed = [];
 globalThis.ResizeObserver = class { constructor(cb) { this.cb = cb; } observe() { observed.push(this.cb); } disconnect() {} };
 globalThis.MutationObserver = class { observe() {} disconnect() {} };
-globalThis.getComputedStyle = () => ({ columnGap: "12px" });
+/* While `ops` is a list, each layout read of a stat grid adds "r" and each column write adds "w". */
+let ops = null;
+const note = (op) => { if (ops) ops.push(op); };
+globalThis.getComputedStyle = () => { note("r"); return { columnGap: "12px" }; };
 
 class FakeNode {
   constructor(tag) {
-    this.tag = tag; this.children = []; this.attrs = {}; this.parent = null; this._text = ""; this.className = ""; this.dataset = {}; this.hidden = false; this.isRoot = false; this.style = {};
+    this.tag = tag; this.children = []; this.attrs = {}; this.parent = null; this._text = ""; this.className = ""; this.dataset = {}; this.hidden = false; this.isRoot = false;
+    this.style = new Proxy({}, { set: (t, k, v) => { if (k === "gridTemplateColumns") note("w"); t[k] = v; return true; } });
     this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
   }
   get firstChild() { return this.children[0] || null; }
   get isConnected() { let n = this; while (n.parent) n = n.parent; return n.isRoot; }
-  get clientWidth() { return this.isConnected ? WIDTH : 0; }
+  get clientWidth() { if (this.className.includes("stats")) note("r"); return this.isConnected ? WIDTH : 0; }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { this._text = String(v); this.children.forEach((c) => (c.parent = null)); this.children = []; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
@@ -104,6 +108,27 @@ try {
   refreshUnit(live, old, fresh);
   await settle();
   out.swapped = { ...look(live), newGrid: live.byClass("stats")[0] !== before };
+
+  /* Two panels swapped in one batch. */
+  const pair = root();
+  const olds = [renderPanel(desc()), renderPanel(desc())];
+  olds.forEach((n) => pair.appendChild(n));
+  const freshes = [renderPanel(desc()), renderPanel(desc())];
+  await settle();
+  const oldGrids = pair.byClass("stats");
+  ops = [];
+  olds.forEach((old, i) => refreshUnit(pair, old, freshes[i]));
+  await settle();
+  const grids = pair.byClass("stats");
+  out.batch = { ops: ops.join(""), swapped: grids.length === 2 && grids.every((g) => !oldGrids.includes(g)), columns: grids.map((g) => g.style.gridTemplateColumns || null) };
+  ops = null;
+
+  /* Text made by display(data) from a small stat. */
+  const shownByDisplay = root();
+  shownByDisplay.appendChild(renderPanel({ title: "Log", read: "get_server_properties", viz: "stat", stats: [{ key: "state_note", label: "Error log", small: true, display: (d) => "failed: " + d.state_note }], params: { server: "SRV1" } }));
+  await settle();
+  const made = shownByDisplay.byClass("value")[0];
+  out.display = { value: made.textContent, valueClass: made.className };
 
   /* A tile whose value is missing shows the sentence that says why. */
   const noted = root();
