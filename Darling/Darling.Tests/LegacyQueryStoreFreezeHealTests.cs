@@ -1863,6 +1863,130 @@ public sealed class LegacyQueryStoreFreezeHealTests
         });
 
     /// <summary>
+    /// #12895: a pass whose cap is spent stops in the check for corrected-only days. It cuts nothing and heals nothing, counts no
+    /// failed pass and saves where it stopped, and the next pass finishes and heals the missing day.
+    /// </summary>
+    [Fact]
+    public Task AHealWhoseCapIsSpent_StopsInTheCheck_CutsNothing_AndTheNextPassFinishes()
+        => RunLiveAsync("check stops on the cap", async (connection, ct) =>
+        {
+            await FreezeWithBoundaryDay15Async(connection, ct);
+            var day13 = D0.AddDays(13);
+            var legacy13 = await DailyHashAsync(connection, LegacyDaily, day13, day13.AddDays(1), ct);
+            await DropCorrectedDayAsync(connection, day13, ct);
+            var below = await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-60), D0.AddDays(15), ct);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, null, Reached.AddDays(1), ct, capSpent: () => true));
+
+            Assert.Equal(below, await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-60), D0.AddDays(15), ct));
+            Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            Assert.NotNull(await CheckProgressAsync(connection, ct));
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+
+            Assert.Equal(legacy13, await DailyHashAsync(connection, CorrectedDaily, day13, day13.AddDays(1), ct));
+            Assert.Null(await CheckProgressAsync(connection, ct));
+        });
+
+    /// <summary>#12895: a day found by a pass that stopped is kept by the cut a later pass runs.</summary>
+    [Fact]
+    public Task ADayFoundByAStoppedPass_IsKeptByTheCutOfTheNextPass()
+        => RunLiveAsync("found day survives a stop", async (connection, ct) =>
+        {
+            await FreezeWithBoundaryDay15Async(connection, ct);
+            var first = D0.AddDays(-60);
+            await AddCorrectedKeyAsync(connection, first, ct, "onlyC");
+            var onlyC = await CorrectedKeyValuesAsync(connection, first, "onlyC", ct);
+            await DropCorrectedDayAsync(connection, D0.AddDays(13), ct);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, null, Reached.AddDays(1), ct, capSpent: () => true));
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+
+            Assert.Equal(onlyC, await CorrectedKeyValuesAsync(connection, first, "onlyC", ct));
+        });
+
+    /// <summary>
+    /// #12895: progress saved against another materialization is not used. It says every day below 15 was checked and holds nothing,
+    /// so a pass that used it would cut day 14 and delete the key only the corrected daily holds there.
+    /// </summary>
+    [Fact]
+    public Task ProgressFromAnotherMaterialization_IsNotUsed()
+        => RunLiveAsync("stale progress not used", async (connection, ct) =>
+        {
+            await FreezeWithBoundaryDay15Async(connection, ct);
+            var day14 = D0.AddDays(14);
+            await AddCorrectedKeyAsync(connection, day14, ct, "onlyC");
+            var onlyC = await CorrectedKeyValuesAsync(connection, day14, "onlyC", ct);
+            await DropCorrectedDayAsync(connection, D0.AddDays(13), ct);
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, capSpent: () => true);
+            var saved = (await CheckProgressAsync(connection, ct))!;
+            await WriteCheckProgressAsync(connection, WithField(WithField(saved, "mat", "another"), "next", $"{D0.AddDays(15):yyyy-MM-dd}"), ct);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+
+            Assert.Equal(onlyC, await CorrectedKeyValuesAsync(connection, day14, "onlyC", ct));
+        });
+
+    /// <summary>#12895: a slice refresh of the corrected daily that reaches a checked day can add a key there, so it drops the saved
+    /// progress. One that starts past the checked days leaves it, or the hole walk would restart the check every time.</summary>
+    [Fact]
+    public Task ASliceRefresh_DropsTheCheckProgress_OnlyWhenItReachesACheckedDay()
+        => RunLiveAsync("slice refresh drops progress", async (connection, ct) =>
+        {
+            await FreezeWithBoundaryDay15Async(connection, ct);
+            await DropCorrectedDayAsync(connection, D0.AddDays(13), ct);
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, capSpent: () => true);
+            var saved = (await CheckProgressAsync(connection, ct))!;
+
+            /* A clock at the test data keeps retention's droppable chunk, which raises the refresh floor, off these days (#10830). */
+            async Task RefreshDays16And17()
+            {
+                var run = await RollupBackfill.RunSliceResultAtAsync(
+                    connection, CorrectedDaily, D0.AddDays(16), D0.AddDays(18), new RefreshDisclosure(_ => { }), D0.AddDays(16), ct);
+                Assert.Null(run.SkippedBelowFloor);
+                Assert.Equal(D0.AddDays(16), run.RefreshedFrom);
+            }
+
+            await RefreshDays16And17();
+            Assert.Equal(saved, await CheckProgressAsync(connection, ct));
+
+            await WriteCheckProgressAsync(connection, WithField(saved, "next", $"{D0.AddDays(17):yyyy-MM-dd}"), ct);
+            await RefreshDays16And17();
+
+            Assert.Null(await CheckProgressAsync(connection, ct));
+        });
+
+    /* The key is written out so these tests also build against a copy that keeps no progress (#12895). */
+    private const string CheckKey = "qs_corrected_daily_copy_check";
+
+    private static async Task<string?> CheckProgressAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var read = new NpgsqlCommand(TimescaleSupport.ReadQueryStoreDailyCopyStateSql, connection);
+        read.Parameters.AddWithValue(CheckKey);
+        return await read.ExecuteScalarAsync(ct) as string;
+    }
+
+    private static async Task WriteCheckProgressAsync(NpgsqlConnection connection, string progress, CancellationToken ct)
+    {
+        await using var write = new NpgsqlCommand(TimescaleSupport.UpsertQueryStoreDailyCopyStateSql, connection);
+        write.Parameters.AddWithValue(CheckKey);
+        write.Parameters.AddWithValue(progress);
+        await write.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>The saved row <paramref name="progress"/> with its field <paramref name="name"/> set to <paramref name="value"/>.</summary>
+    private static string WithField(string progress, string name, string value)
+    {
+        var fields = progress.Split(';');
+        var at = Array.FindIndex(fields, f => f.StartsWith(name + "=", StringComparison.Ordinal));
+        Assert.True(at >= 0, progress);
+        fields[at] = $"{name}={value}";
+        return string.Join(';', fields);
+    }
+
+    /// <summary>
     /// #10692: the corrected-only days read compares the key as row text (the comparison the #10581 delete makes) so the anti join can
     /// hash. A NULL module name on both sides is the same key, so a day whose keys all match is not a corrected-only day. A NULL on one
     /// side against an empty string on the other is two keys, so the day is one.
