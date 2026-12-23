@@ -158,10 +158,10 @@ out.tabNote = { cls: cls(note), text: note.textContent };
 /* 8 and 17. The Blocking tab's strips. */
 const single = await draw("blocking", "single");
 const sliceOf = (root, title) => byClass(root, "slicer").find((n) => n.attrs["data-slicer"] === title);
-const reports = sliceOf(single, "Blocked process reports");
+const reports = sliceOf(single, "Blocked Process Reports");
 out.singleSample = { dots: byClass(reports, "slicer-dot").length, stem: (byClass(reports, "slicer-line")[0].attrs.d || "").split("L").length };
-out.multiSample = { dots: byClass(sliceOf(await draw("blocking", "many"), "Blocked process reports"), "slicer-dot").length };
-out.sparseSample = { dots: byClass(sliceOf(await draw("blocking", "sparse"), "Blocked process reports"), "slicer-dot").length };
+out.multiSample = { dots: byClass(sliceOf(await draw("blocking", "many"), "Blocked Process Reports"), "slicer-dot").length };
+out.sparseSample = { dots: byClass(sliceOf(await draw("blocking", "sparse"), "Blocked Process Reports"), "slicer-dot").length };
 const deadlocks = sliceOf(single, "Deadlocks");
 out.emptyStrip = { hidden: deadlocks.parentNode.style.display === "none" };
 const none = await draw("blocking", "none");
