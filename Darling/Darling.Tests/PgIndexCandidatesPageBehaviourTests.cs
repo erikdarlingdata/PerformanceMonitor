@@ -104,10 +104,10 @@ public sealed class PgIndexCandidatesPageBehaviourTests
         Assert.Equal(JsonValueKind.Null, r.GetProperty("used").ValueKind);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("none").ValueKind);
         Assert.Equal("Sampled predicates (pg_qualstats) was read clean and found nothing. reason for empty.", Str(r, "empty"));
-        Assert.Equal("Sampled predicates (pg_qualstats) could not be read, so this is not an all-clear. reason for unavailable.", Str(r, "unavailable"));
+        Assert.Equal("Sampled predicates (pg_qualstats) gave no answer for this range, so this is not an all-clear. reason for unavailable.", Str(r, "unavailable"));
         Assert.Equal("Sampled predicates (pg_qualstats) is not collected on this server. reason for not_collected.", Str(r, "not_collected"));
         Assert.Equal("Sampled predicates (pg_qualstats) is waiting on a setup step on the monitored server. reason for precondition.", Str(r, "precondition"));
-        Assert.Equal("Sampled predicates (pg_qualstats) could not be read, so this is not an all-clear.", Str(r, "noReason"));
+        Assert.Equal("Sampled predicates (pg_qualstats) gave no answer for this range, so this is not an all-clear.", Str(r, "noReason"));
         Assert.Equal("The predicate read was cut.", Str(r, "warned"));
     }
 

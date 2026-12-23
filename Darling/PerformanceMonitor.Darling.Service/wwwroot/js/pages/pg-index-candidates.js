@@ -29,7 +29,7 @@ const SOURCE_LABELS = {
 /** What each source state the read can answer with means, in the words of a sentence that follows the source name. "used" says nothing. */
 const SOURCE_STATE_TEXT = {
   empty: "was read clean and found nothing",
-  unavailable: "could not be read, so this is not an all-clear",
+  unavailable: "gave no answer for this range, so this is not an all-clear",
   not_collected: "is not collected on this server",
   precondition: "is waiting on a setup step on the monitored server",
 };
