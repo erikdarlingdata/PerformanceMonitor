@@ -726,29 +726,33 @@ public partial class AlertsHistoryTab : UserControl
         }
 
         var dialog = new MuteRuleEditDialog(context, await _dataService.SupportsMuteRecurrenceAsync()) { Owner = Window.GetWindow(this) };
-        if (dialog.ShowDialog() != true)
+        dialog.Save = () =>
         {
-            return;
-        }
-
-        /* A server-scoped rule keys on the row's store id (the name is not unique). Only when the operator left
-           the server name as the row spelled it: an edited name is a deliberate by-name rule. */
-        if (context.ServerId is not (null or 0)
-            && !string.IsNullOrEmpty(dialog.Rule.ServerName)
-            && string.Equals(dialog.Rule.ServerName, context.ServerName, StringComparison.Ordinal))
+            ScopeToRowServer(dialog.Rule, context);
+            return SaveMuteRuleAsync(dialog.Rule);
+        };
+        if (dialog.ShowDialog() == true)
         {
-            dialog.Rule.ServerId = context.ServerId;
+            await LoadAlertsAsync();
+            StatusChanged?.Invoke($"mute rule created at {ViewerTimeHelper.RefreshedStamp()}");
         }
-
-        await SaveMuteRuleAsync(dialog.Rule);
     }
 
-    /// <summary>Saves <paramref name="rule"/> and reloads. A failure shows plain words in the status line (#10088).</summary>
-    internal async Task SaveMuteRuleAsync(MuteRule rule)
+    /// <summary>A server-scoped rule keys on the row's store id (the name is not unique), only while the server name is as the row
+    /// spelled it: an edited name is a by-name rule. A second save after a refusal decides it again.</summary>
+    internal static void ScopeToRowServer(MuteRule rule, AlertMuteContext context) =>
+        rule.ServerId = context.ServerId is not (null or 0)
+            && !string.IsNullOrEmpty(rule.ServerName)
+            && string.Equals(rule.ServerName, context.ServerName, StringComparison.Ordinal)
+                ? context.ServerId
+                : null;
+
+    /// <summary>Saves <paramref name="rule"/>. A failure shows plain words in the status line (#10088) and is the answer. Null when it saved.</summary>
+    internal async Task<string?> SaveMuteRuleAsync(MuteRule rule)
     {
         if (_dataService == null)
         {
-            return;
+            return "Could not save the mute rule, so it was not applied.";
         }
 
         try
@@ -764,13 +768,15 @@ public partial class AlertsHistoryTab : UserControl
                 ViewerLogger.Info("AlertsHistory",
                     $"Created mute rule (server={rule.ServerName ?? "any"}, metric={rule.MetricName ?? "any"}, expires={expiry})");
             }
-            await LoadAlertsAsync();
-            StatusChanged?.Invoke($"mute rule created at {ViewerTimeHelper.RefreshedStamp()}");
+
+            return null;
         }
         catch (Exception ex)
         {
-            ReportActionFailure(ViewerRefreshFailure.ActionFailed("AlertsHistory", "Mute rule save",
-                "Could not save the mute rule, so it was not applied.", ex));
+            var failure = ViewerRefreshFailure.ActionFailed("AlertsHistory", "Mute rule save",
+                "Could not save the mute rule, so it was not applied.", ex);
+            ReportActionFailure(failure);
+            return failure;
         }
     }
 

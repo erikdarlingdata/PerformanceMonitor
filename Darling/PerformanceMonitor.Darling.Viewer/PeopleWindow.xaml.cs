@@ -179,8 +179,9 @@ public partial class PeopleWindow : Window
         }
 
         var dialog = new PersonIdentityDialog(person.DisplayName) { Owner = this };
-        if (dialog.ShowDialog() == true)
-            await RunAsync(() => _dataService.AddPersonIdentityAsync(person.PersonId, dialog.Kind, dialog.ExternalId, _login));
+        dialog.Save = async () =>
+            await RunAsync(() => _dataService.AddPersonIdentityAsync(person.PersonId, dialog.Kind, dialog.ExternalId, _login)) ? null : StatusText.Text;
+        dialog.ShowDialog();
     }
 
     private async void RemoveIdentity_Click(object sender, RoutedEventArgs e)
@@ -216,8 +217,9 @@ public partial class PeopleWindow : Window
         }
 
         var dialog = new PersonGrantDialog(person.DisplayName, inputs) { Owner = this };
-        if (dialog.ShowDialog() == true)
-            await RunAsync(() => _dataService.AddPersonGrantAsync(person.PersonId, dialog.Capability, dialog.Kinds, dialog.ScopeServerId, dialog.ScopeTagId, _login));
+        dialog.Save = async () =>
+            await RunAsync(() => _dataService.AddPersonGrantAsync(person.PersonId, dialog.Capability, dialog.Kinds, dialog.ScopeServerId, dialog.ScopeTagId, _login)) ? null : StatusText.Text;
+        dialog.ShowDialog();
     }
 
     private async void RemoveGrant_Click(object sender, RoutedEventArgs e)

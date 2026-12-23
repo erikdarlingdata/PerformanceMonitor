@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Notifications;
@@ -18,7 +19,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// Add/Edit mute-rule editor, the viewer port of Lite's <c>MuteRuleDialog</c>. On Save it composes the edited
-/// <see cref="MuteRule"/> and the caller persists it. New rules default to <see cref="DefaultExpiration"/>.
+/// <see cref="MuteRule"/> and <see cref="Save"/> persists it. New rules default to <see cref="DefaultExpiration"/>.
 /// </summary>
 public partial class MuteRuleEditDialog : Window
 {
@@ -31,6 +32,11 @@ public partial class MuteRuleEditDialog : Window
 
     public MuteRule Rule { get; private set; }
 
+    /// <summary>The store write, run while the dialog is open (#12961): null when it saved, else the text to show. Unset, Save only closes.</summary>
+    internal Func<Task<string?>>? Save { get; set; }
+
+    private readonly DialogSave _saver;
+
     /// <summary>The schedule fields, Monday first, one box per day. Each box's tag is its <see cref="DayOfWeek"/>.</summary>
     private readonly List<CheckBox> _dayBoxes = new();
 
@@ -40,6 +46,7 @@ public partial class MuteRuleEditDialog : Window
     public MuteRuleEditDialog(MuteRule? existingRule = null, bool scheduleSupported = true)
     {
         InitializeComponent();
+        _saver = new DialogSave(this, SaveButton, StatusText);
         /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
@@ -361,7 +368,7 @@ public partial class MuteRuleEditDialog : Window
             if (result != MessageBoxResult.Yes) return;
         }
 
-        DialogResult = true;
+        _saver.Run(Save);
     }
 
     /// <summary>The start the Starts combo stands for (#6231). When the rule being edited already had a start, entry 0 is "Keep" and

@@ -8,9 +8,11 @@
 
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Notifications;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 
@@ -20,9 +22,15 @@ public partial class MuteRuleDialog : Window
 {
     public MuteRule Rule { get; private set; }
 
+    /// <summary>The store write, run while the dialog is open (#12961): null when it saved, else the text to show. Unset, Save only closes.</summary>
+    internal Func<Task<string?>>? Save { get; set; }
+
+    private readonly DialogSave _saver;
+
     public MuteRuleDialog(MuteRule? existingRule = null)
     {
         InitializeComponent();
+        _saver = new DialogSave(this, SaveButton, StatusText);
         AppendCensusMetrics();
 
         if (existingRule != null)
@@ -223,7 +231,7 @@ public partial class MuteRuleDialog : Window
             if (result != MessageBoxResult.Yes) return;
         }
 
-        DialogResult = true;
+        _saver.Run(Save);
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e)
