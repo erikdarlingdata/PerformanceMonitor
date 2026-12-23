@@ -179,7 +179,10 @@ public static class DarlingPgLogSummaryReader
         CancellationToken cancellationToken = default)
     {
         var step = StepSeconds(endUtc - startUtc);
-        await using var command = dataSource.CreateCommand(SummarySql);
+        /* The window's events are sorted whole. At a small work_mem those sorts spill to disk, so this one read runs with 64 MB
+           (raise-only, transaction-local). The scope is declared first, so it is disposed after the reader. */
+        await using var scope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(dataSource, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+        await using var command = scope.CreateCommand(SummarySql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
