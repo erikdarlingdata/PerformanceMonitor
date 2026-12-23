@@ -15,6 +15,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// and the viewer all use it.</summary>
 public static class ServerConnectionRule
 {
+    /// <summary>The refusal for a change to where or how a kept PgBouncer password is sent (#12844).</summary>
+    public const string PgBouncerKeptText =
+        "This server has a PgBouncer password stored. Send the PgBouncer password again with a change to where or how it is sent.";
+
     /// <summary>The sentence a refused change of how a server is reached gives when the row keeps its stored password. The
     /// web and MCP edit, the viewer and the store's own trigger and edit function (<c>provision-roles.sql</c>,
     /// <c>DarlingManagedRoles</c>, which keep the text literal) all answer with exactly this text.</summary>
