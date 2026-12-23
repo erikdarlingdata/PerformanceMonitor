@@ -1,0 +1,251 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+
+namespace PerformanceMonitor.Darling.Storage;
+
+/// <summary>
+/// Reads the three PgBouncer tables (#12844). Every window is (start, end]: <c>$1</c> is the server, <c>$2</c> the start and
+/// <c>$3</c> the end.
+/// </summary>
+public static class DarlingPgBouncerReader
+{
+    /// <summary>The most points the waiting series holds.</summary>
+    public const int MaxWaitingPoints = 120;
+
+    /// <summary>One row of the newest pools run, a console's total row or a pool.</summary>
+    public sealed record PoolRow(
+        DateTime CollectionTimeUtc, string Address, bool IsTotal, string? ConsoleStatus, string? ConsoleMessage, string? Database,
+        string? Username, string? PoolMode, long? ClientsActive, long? ClientsWaiting, long? MaxWaitUs, long? ServersActive,
+        long? ServersIdle, long? ServersUsed, long? ServersTested, long? ServersLogin, string? BackendHost, int? BackendPort,
+        long? PoolSize, bool? Paused);
+
+    /// <summary>An address's newest total row in the window.</summary>
+    public sealed record ConsoleRow(
+        string Address, string? Status, string? Message, string? Version, long? Clients, long? MaxClientConn,
+        long? DefaultPoolSize, DateTime SeenAtUtc);
+
+    public sealed record WaitingPoint(DateTime TimeUtc, long ClientsWaiting, long? MaxWaitUs);
+
+    public sealed record TrafficRow(
+        string Address, string? Database, double? QueriesPerSecond, double? TransactionsPerSecond, double? AvgQueryUs,
+        double? AvgTransactionUs, double? AvgWaitUs, long? ReceivedBytes, long? SentBytes, long? ClientLogins);
+
+    public sealed record ClientRow(
+        string Address, string? State, string? Database, string? Username, string? Application, string? ClientAddr, long Clients,
+        long? MaxWaitUs, bool IsOther);
+
+    public sealed record ClientPage(IReadOnlyList<ClientRow> Rows, long GroupsTotal);
+
+    public const string NewestPoolsSql = """
+        SELECT
+            p.collection_time, p.pgbouncer_address, p.is_total, p.console_status, p.console_message, p.database_name, p.username,
+            p.pool_mode, p.clients_active, p.clients_waiting, p.max_wait_us, p.servers_active, p.servers_idle, p.servers_used,
+            p.servers_tested, p.servers_login, p.backend_host, p.backend_port, p.pool_size, p.paused
+        FROM pg_pgbouncer_pools AS p
+        WHERE p.server_id = $1
+        AND   p.collection_time = (
+                  SELECT MAX(n.collection_time)
+                  FROM pg_pgbouncer_pools AS n
+                  WHERE n.server_id = $1
+                  AND   n.collection_time > $2
+                  AND   n.collection_time <= $3)
+        ORDER BY p.pgbouncer_address
+        """;
+
+    /// <summary>An address that answered with no pool has 0 clients. One that did not answer has none known.</summary>
+    public const string ConsolesSql = """
+        WITH newest AS (
+            SELECT DISTINCT ON (t.pgbouncer_address)
+                t.pgbouncer_address, t.console_status, t.console_message, t.version, t.max_client_conn, t.default_pool_size,
+                t.collection_time
+            FROM pg_pgbouncer_pools AS t
+            WHERE t.server_id = $1
+            AND   t.collection_time > $2
+            AND   t.collection_time <= $3
+            AND   t.is_total
+            ORDER BY t.pgbouncer_address, t.collection_time DESC)
+        SELECT
+            n.pgbouncer_address, n.console_status, n.console_message, n.version,
+            CASE WHEN n.console_status = 'ok' THEN COALESCE((
+                SELECT SUM(COALESCE(p.clients_active, 0) + COALESCE(p.clients_waiting, 0))
+                FROM pg_pgbouncer_pools AS p
+                WHERE p.server_id = $1
+                AND   p.collection_time = n.collection_time
+                AND   p.pgbouncer_address = n.pgbouncer_address
+                AND   NOT p.is_total), 0)::bigint END,
+            n.max_client_conn, n.default_pool_size, n.collection_time
+        FROM newest AS n
+        ORDER BY n.pgbouncer_address
+        """;
+
+    /// <summary><c>$4</c> is the seconds one point covers. A run where no console answered is left out, so it stays a gap.</summary>
+    public const string WaitingSql = """
+        WITH runs AS (
+            SELECT
+                p.collection_time,
+                COALESCE(SUM(p.clients_waiting) FILTER (WHERE NOT p.is_total), 0)::bigint AS clients_waiting,
+                COALESCE(MAX(p.max_wait_us) FILTER (WHERE NOT p.is_total), 0) AS max_wait_us
+            FROM pg_pgbouncer_pools AS p
+            WHERE p.server_id = $1
+            AND   p.collection_time > $2
+            AND   p.collection_time <= $3
+            GROUP BY p.collection_time
+            HAVING bool_or(p.console_status = 'ok'))
+        SELECT MAX(r.collection_time), MAX(r.clients_waiting), MAX(r.max_wait_us)
+        FROM runs AS r
+        GROUP BY LEAST(FLOOR(EXTRACT(EPOCH FROM (r.collection_time - $2)) / $4)::int, 119)
+        ORDER BY 1
+        """;
+
+    /// <summary>
+    /// The difference between neighbouring rows of one address and database. A pair in which any total went down is a restart
+    /// and counts as nothing. A rate divides by the seconds of the pairs that carried its total. <c>$4</c> is the row limit.
+    /// </summary>
+    public const string TrafficSql = """
+        WITH rows AS (
+            SELECT
+                s.pgbouncer_address, s.database_name,
+                EXTRACT(EPOCH FROM (s.collection_time - LAG(s.collection_time) OVER w)) AS secs,
+                s.transactions - LAG(s.transactions) OVER w AS xacts,
+                s.queries - LAG(s.queries) OVER w AS queries,
+                s.server_assignments - LAG(s.server_assignments) OVER w AS assignments,
+                s.received_bytes - LAG(s.received_bytes) OVER w AS received,
+                s.sent_bytes - LAG(s.sent_bytes) OVER w AS sent,
+                s.transaction_time_us - LAG(s.transaction_time_us) OVER w AS xact_us,
+                s.query_time_us - LAG(s.query_time_us) OVER w AS query_us,
+                s.wait_time_us - LAG(s.wait_time_us) OVER w AS wait_us,
+                s.client_logins - LAG(s.client_logins) OVER w AS logins
+            FROM pg_pgbouncer_stats AS s
+            WHERE s.server_id = $1
+            AND   s.collection_time > $2
+            AND   s.collection_time <= $3
+            WINDOW w AS (PARTITION BY s.pgbouncer_address, s.database_name ORDER BY s.collection_time)),
+        pairs AS (
+            SELECT *,
+                COALESCE(LEAST(xacts, queries, assignments, received, sent, xact_us, query_us, wait_us, logins) < 0, false) AS restarted
+            FROM rows)
+        SELECT
+            pgbouncer_address,
+            database_name,
+            (SUM(queries) FILTER (WHERE NOT restarted)
+                / NULLIF(SUM(secs) FILTER (WHERE NOT restarted AND queries IS NOT NULL), 0))::float8 AS queries_per_second,
+            (SUM(xacts) FILTER (WHERE NOT restarted)
+                / NULLIF(SUM(secs) FILTER (WHERE NOT restarted AND xacts IS NOT NULL), 0))::float8 AS transactions_per_second,
+            (SUM(query_us) FILTER (WHERE NOT restarted AND queries IS NOT NULL)
+                / NULLIF(SUM(queries) FILTER (WHERE NOT restarted AND query_us IS NOT NULL), 0))::float8,
+            (SUM(xact_us) FILTER (WHERE NOT restarted AND xacts IS NOT NULL)
+                / NULLIF(SUM(xacts) FILTER (WHERE NOT restarted AND xact_us IS NOT NULL), 0))::float8,
+            (SUM(wait_us) FILTER (WHERE NOT restarted AND xacts IS NOT NULL)
+                / NULLIF(SUM(xacts) FILTER (WHERE NOT restarted AND wait_us IS NOT NULL), 0))::float8,
+            (SUM(received) FILTER (WHERE NOT restarted))::bigint,
+            (SUM(sent) FILTER (WHERE NOT restarted))::bigint,
+            (SUM(logins) FILTER (WHERE NOT restarted))::bigint
+        FROM pairs
+        GROUP BY pgbouncer_address, database_name
+        ORDER BY queries_per_second DESC NULLS LAST, transactions_per_second DESC NULLS LAST, pgbouncer_address, database_name
+        LIMIT $4
+        """;
+
+    /// <summary>The newest clients run in the window. <c>$4</c> is the row limit.</summary>
+    public const string ClientsSql = """
+        WITH newest AS (
+            SELECT c.*
+            FROM pg_pgbouncer_clients AS c
+            WHERE c.server_id = $1
+            AND   c.collection_time = (
+                      SELECT MAX(n.collection_time)
+                      FROM pg_pgbouncer_clients AS n
+                      WHERE n.server_id = $1
+                      AND   n.collection_time > $2
+                      AND   n.collection_time <= $3))
+        SELECT
+            n.pgbouncer_address, n.state, n.database_name, n.username, n.application_name, n.client_addr, n.clients, n.max_wait_us,
+            n.is_other,
+            (SELECT SUM(a.total)::bigint
+             FROM (SELECT MAX(groups_total) AS total FROM newest GROUP BY pgbouncer_address) AS a)
+        FROM newest AS n
+        ORDER BY n.clients DESC, n.pgbouncer_address, n.database_name, n.username, n.application_name, n.client_addr, n.state
+        LIMIT $4
+        """;
+
+    public static Task<List<PoolRow>> GetNewestPoolsAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        ReadAsync(dataSource, NewestPoolsSql, serverId, startUtc, endUtc, null, r => new PoolRow(
+            Utc(r, 0), r.GetString(1), r.GetBoolean(2), Text(r, 3), Text(r, 4), Text(r, 5), Text(r, 6), Text(r, 7), Number(r, 8),
+            Number(r, 9), Number(r, 10), Number(r, 11), Number(r, 12), Number(r, 13), Number(r, 14), Number(r, 15), Text(r, 16),
+            r.IsDBNull(17) ? null : r.GetInt32(17), Number(r, 18), r.IsDBNull(19) ? null : r.GetBoolean(19)), cancellationToken);
+
+    public static Task<List<ConsoleRow>> GetConsolesAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        ReadAsync(dataSource, ConsolesSql, serverId, startUtc, endUtc, null, r => new ConsoleRow(
+            r.GetString(0), Text(r, 1), Text(r, 2), Text(r, 3), Number(r, 4), Number(r, 5), Number(r, 6), Utc(r, 7)), cancellationToken);
+
+    public static Task<List<WaitingPoint>> GetWaitingAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        ReadAsync(
+            dataSource, WaitingSql, serverId, startUtc, endUtc, (endUtc - startUtc).TotalSeconds / MaxWaitingPoints,
+            r => new WaitingPoint(Utc(r, 0), r.GetInt64(1), Number(r, 2)), cancellationToken);
+
+    public static Task<List<TrafficRow>> GetTrafficAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        CancellationToken cancellationToken = default) =>
+        ReadAsync(dataSource, TrafficSql, serverId, startUtc, endUtc, limit, r => new TrafficRow(
+            r.GetString(0), Text(r, 1), Real(r, 2), Real(r, 3), Real(r, 4), Real(r, 5), Real(r, 6), Number(r, 7), Number(r, 8),
+            Number(r, 9)), cancellationToken);
+
+    public static async Task<ClientPage> GetClientsAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = await ReadAsync(dataSource, ClientsSql, serverId, startUtc, endUtc, limit, r => (
+            Row: new ClientRow(
+                r.GetString(0), Text(r, 1), Text(r, 2), Text(r, 3), Text(r, 4), Text(r, 5), r.GetInt64(6), Number(r, 7),
+                r.GetBoolean(8)),
+            Total: Number(r, 9)), cancellationToken);
+
+        return new ClientPage(rows.ConvertAll(x => x.Row), rows.Count == 0 ? 0 : rows[0].Total ?? 0);
+    }
+
+    private static async Task<List<T>> ReadAsync<T>(
+        NpgsqlDataSource dataSource, string sql, int serverId, DateTime startUtc, DateTime endUtc, object? fourth,
+        Func<NpgsqlDataReader, T> map, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(sql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        if (fourth is not null)
+        {
+            command.Parameters.AddWithValue(fourth);
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var rows = new List<T>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(map(reader));
+        }
+
+        return rows;
+    }
+
+    private static DateTime Utc(NpgsqlDataReader reader, int ordinal) => DateTime.SpecifyKind(reader.GetDateTime(ordinal), DateTimeKind.Utc);
+
+    private static string? Text(NpgsqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+
+    private static long? Number(NpgsqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetInt64(ordinal);
+
+    private static double? Real(NpgsqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal);
+}

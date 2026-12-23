@@ -109,6 +109,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_perfmon_trend` | `collect.perfmon_stats`<br>`collect.v_perfmon_stats` |
 | `get_pg_autovacuum_health` | `collect.pg_autovacuum_stats`<br>`collect.pg_log_events` |
 | `get_pg_blocking` | `collect.pg_blocking_edges`<br>`collect.collection_log` |
+| `get_pg_bouncer` | `collect.pg_pgbouncer_pools`<br>`collect.pg_pgbouncer_stats`<br>`collect.pg_pgbouncer_clients`<br>`collect.collection_log`<br>`config.config_monitored_servers` |
 | `get_pg_buffer_usage` | `collect.pg_buffer_usage` |
 | `get_pg_column_stats` | `collect.pg_column_stats`<br>`collect.pg_table_bloat_stats`<br>`collect.collection_log` |
 | `get_pg_cpu_utilization` | `collect.pg_cpu_utilization` |
