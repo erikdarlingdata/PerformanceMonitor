@@ -220,7 +220,7 @@ public sealed class CollectorRunEmptyReasonTests
     [InlineData(0L, "unavailable")]
     public void PgIoStats_EmptyWindow_IsEmptyOnlyWithTwoRunsInIt(long runsInWindow, string expected)
     {
-        var (status, finding) = DarlingMcpPgIoTools.EmptyWindowAnswer(new CollectorRunFacts(runsInWindow, runsInWindow, runsInWindow == 0 ? null : Last, 0), 24);
+        var (status, finding) = DarlingMcpPgIoTools.EmptyWindowAnswer(new CollectorRunFacts(runsInWindow, runsInWindow, runsInWindow == 0 ? null : Last, 0), 24, new McpWindowNotice(null, false, null));
 
         Assert.Equal(expected, status);
         Assert.DoesNotContain("has not run yet", finding, StringComparison.Ordinal);

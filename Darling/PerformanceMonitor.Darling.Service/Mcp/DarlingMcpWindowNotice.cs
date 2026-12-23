@@ -429,8 +429,9 @@ internal static class DarlingMcpWindowNotice
         return (notice, keptFrom > requestedStart ? keptFrom.Value.AddTicks(-TimeSpan.TicksPerMicrosecond) : null);
     }
 
-    /// <summary>#12933: true when no part of the window is kept, so nothing found in it is no all-clear.</summary>
-    internal static bool HoldsNothing(McpWindowNotice notice) => notice is { WindowTruncated: true, EffectiveStart: null };
+    /// <summary>#12933: true when no part of the window is kept, so nothing found in it is no all-clear. A judge that could not read
+    /// (#12948, <c>unknown</c>) does not show that the rows are gone.</summary>
+    internal static bool HoldsNothing(McpWindowNotice notice) => notice is { WindowTruncated: true, EffectiveStart: null, WindowState: not "unknown" };
 
     /// <summary>#12933: the finding for a window whose rows are gone while its captures are still logged.</summary>
     internal static string NotHeldFinding(string rowsName, string unknown, long captures, string? sawAny = null) =>

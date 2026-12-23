@@ -244,6 +244,51 @@ VALUES ($1, $2, $3, $4, 5, 500, 'appdb', 'u', 'app', NULL,
         });
     }
 
+    /// <summary>#12948: the all-clear stands only over a range watched to its end. Session states and xmin answer a range with no successful capture before this. These reads take coverage from the logged runs, so a purge does not show here.</summary>
+    [Theory]
+    [InlineData("get_pg_replication_stats", "that is the expected answer", "held stopped failed")]
+    [InlineData("get_pg_autovacuum_health", "the healthy case rather than missing data", "held stopped failed")]
+    [InlineData("get_pg_replication_slots", "so it is not itself retaining WAL", "held stopped failed")]
+    [InlineData("get_pg_session_states", "a real all-clear rather than missing data", "held stopped")]
+    [InlineData("get_pg_xmin_horizon", "Vacuum is free to reclaim dead rows", "held stopped")]
+    public async Task AnAllClear_SaysWhatWasWatched_AgainstDevPostgres(string read, string coveredClaim, string states)
+    {
+        var t = Of(read);
+        await RunAsync(t, "watch", async (c, ds, end, name) =>
+        {
+            foreach (var state in states.Split(' '))
+            {
+                await WindowFloorLiveHarness.SeedWatchStateAsync(c, name, t.Collector, state, end, [t.Table], TestContext.Current.CancellationToken);
+                var root = WindowFloorLiveHarness.Parse(await t.Call(ds, name, 24, end));
+
+                Assert.Equal("empty", root.GetProperty("status").GetString());
+                WindowFloorLiveHarness.AssertWatchState(
+                    root, root.GetProperty(root.TryGetProperty("finding", out _) ? "finding" : "message").GetString()!, state, coveredClaim);
+            }
+        });
+    }
+
+    /// <summary>#12948: the index usage and table bloat answers with no snapshot carry the watched-range state under hints.</summary>
+    [Theory]
+    [InlineData("pg_index_usage_stats")]
+    [InlineData("pg_table_bloat_stats")]
+    public Task ANoSnapshotAnswer_CarriesTheWatchState_AgainstDevPostgres(string collector)
+    {
+        var name = "pgwin-nosnap-" + collector.Replace('_', '-');
+        return WindowFloorLiveHarness.RunAsync(ConnectionString, [collector], [name], [collector], async (c, ds, end) =>
+        {
+            await WindowFloorLiveHarness.SeedWatchStateAsync(c, name, collector, "failed", end, [collector], TestContext.Current.CancellationToken);
+            var root = WindowFloorLiveHarness.Parse(collector == "pg_index_usage_stats"
+                ? await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(ds, name, 24, as_of: AsOf(end))
+                : await DarlingMcpPgTableBloatTools.GetPgTableBloat(ds, name, 24, as_of: AsOf(end)));
+
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            var hints = root.GetProperty("hints");
+            Assert.Equal("every_run_failed", hints.GetProperty("window_state").GetString());
+            Assert.Contains("and no run succeeded", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+        });
+    }
+
     [Theory]
     [MemberData(nameof(ToolNames))]
     public async Task ANotCollectedAnswer_StaysBare_AndStartsNoProbe_AgainstDevPostgres(string read)
