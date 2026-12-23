@@ -664,83 +664,52 @@ public partial class ViewerServerTab
         await LoadPgActivityAsync();
     }
 
-    /// <summary>Activity: blocking and query shapes. All reads fire together so switching sub-tabs needs no second load.</summary>
+    /// <summary>Activity: blocking and query shapes. One load reads every section, so switching sub-tabs needs no second load.</summary>
     private async Task LoadPgActivityAsync(ViewerLoadTimer? timer = null)
     {
         var (startUtc, endUtc) = GetWindowUtc();
 
-        /* The block is ten reads of its own, so it runs alone and the other sections start after it. */
+        /* #12941: each section draws when its own reads end. A section's number is its reads in flight at once, and the runner keeps their sum
+           within the read limit. */
+        var byStatement = PgTopByStatementCheckBox.IsChecked == true;
+        var topReads = byStatement ? 4 : 3;
         await RunPgSectionsAsync(
         [
-            Section("blocking, top queries and databases", PgBlockingNote, () => LoadPgActivityMainAsync(startUtc, endUtc, timer),
-                PgBlockingChainsGrid, PgBlockingCyclesGrid, PgTopQueriesGrid, PgTopFingerprintsGrid, PgDatabaseStatsGrid),
-        ]);
-
-        await RunPgSectionsAsync(
-        [
-            Section("lock statistics", PgLockStatsNote, () => LoadPgLockStatsAsync(startUtc, endUtc, timer), PgLockStatsGrid),
-            Section("functions", PgFunctionStatsNote, () => LoadPgFunctionStatsAsync(startUtc, endUtc, timer), PgFunctionStatsGrid),
-            Section("kernel statistics", PgKernelStatsNote, () => LoadPgKernelStatsAsync(startUtc, endUtc, timer), PgKernelStatsGrid),
-            Section("captured plans", PgCapturedPlansNote, () => LoadPgPlanCaptureAsync(startUtc, endUtc, timer), PgCapturedPlansGrid),
-            Section("deadlocks", PgDeadlocksNote, () => LoadPgDeadlocksAsync(startUtc, endUtc, timer), PgDeadlocksGrid),
-            Section("log events", PgLogEventsNote, () => LoadPgLogEventsAsync(startUtc, endUtc, timer), PgLogEventsGrid),
+            Section("blocking", PgBlockingNote, 4, () => LoadPgBlockingSectionAsync(startUtc, endUtc, timer), PgBlockingChainsGrid, PgBlockingCyclesGrid),
+            Section("databases", PgDatabasesNote, 2, () => LoadPgDatabasesSectionAsync(startUtc, endUtc, timer), PgDatabaseStatsGrid),
+            Section("top queries", PgStatementsNote, topReads, () => LoadPgTopQueriesSectionAsync(startUtc, endUtc, byStatement, timer),
+                PgTopQueriesGrid, PgTopFingerprintsGrid),
+            Section("lock statistics", PgLockStatsNote, 2, () => LoadPgLockStatsAsync(startUtc, endUtc, timer), PgLockStatsGrid),
+            Section("functions", PgFunctionStatsNote, 3, () => LoadPgFunctionStatsAsync(startUtc, endUtc, timer), PgFunctionStatsGrid),
+            Section("kernel statistics", PgKernelStatsNote, 2, () => LoadPgKernelStatsAsync(startUtc, endUtc, timer), PgKernelStatsGrid),
+            Section("captured plans", PgCapturedPlansNote, 2, () => LoadPgPlanCaptureAsync(startUtc, endUtc, timer), PgCapturedPlansGrid),
+            Section("deadlocks", PgDeadlocksNote, 2, () => LoadPgDeadlocksAsync(startUtc, endUtc, timer), PgDeadlocksGrid),
+            Section("log events", PgLogEventsNote, 2, () => LoadPgLogEventsAsync(startUtc, endUtc, timer), PgLogEventsGrid),
             Section("instance events", PgInstanceEventsNote, () => LoadPgInstanceEventsAsync(startUtc, endUtc, timer), PgInstanceEventsGrid),
-            Section("database trends", PgDatabaseTrendNote, () => LoadPgActivityTrendsAsync(startUtc, endUtc, timer)),
+            Section("database trends", PgDatabaseTrendNote, 2, () => LoadPgActivityTrendsAsync(startUtc, endUtc, timer)),
             .. PgConnectionSections(startUtc, endUtc, timer),
         ]);
     }
 
-    private async Task LoadPgActivityMainAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    private async Task LoadPgBlockingSectionAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
-
-        /* Six reads, and the three data-start probes (#4966) started beside them: priced together. */
-        using var readFanOut = ViewerReadFanOut.Of(10);
+        /* Three reads and the data-start probe (#4966): priced together. */
+        using var readFanOut = ViewerReadFanOut.Of(4);
 
         var countsTask = Timed(timer, "PostgreSQL blocking capture counts read", _dataService.GetPgBlockingCaptureCountsAsync(_server.ServerId, startUtc, endUtc));
         var chainsTask = Timed(timer, "PostgreSQL blocking chains read", _dataService.GetPgBlockingChainsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         var cyclesTask = Timed(timer, "PostgreSQL blocking cycles read", _dataService.GetPgBlockingCyclesAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
 
-        /* #12278: pg_statement_stats applies to every PostgreSQL target since #2625, so this is false on stock
-           PostgreSQL too and the read runs wherever pg_stat_statements is installed. When the collector's own
-           gate is on, the read is skipped and the panel carries the capability sentence instead: skipped rather
-           than run-and-discarded, because the answer cannot change between now and the query returning. */
-        var statementsGatedOff = PgCollectorIsGatedOff("pg_statement_stats");
-        /* #12050: the "By statement" grid. Read only while the box is ticked, so the default view runs the reads it always did. */
-        var byStatement = PgTopByStatementCheckBox.IsChecked == true;
-        /* #12201: the Top Waits read feeds the per-query grid, which the ticked box hides, so it runs only while that grid is shown. */
-        var statementsTask = statementsGatedOff
-            ? Task.FromResult(new ViewerDataService.PgTopQueriesRead(new List<DarlingPgStatementReader.PgStatementRow>(), null))
-            : Timed(timer, "PostgreSQL top queries read", _dataService.GetPgTopQueriesAsync(_server.ServerId, startUtc, endUtc, withWaits: !byStatement));
-
-        var fingerprintsTask = byStatement && !statementsGatedOff
-            ? Timed(timer, "PostgreSQL top statements by fingerprint read", _dataService.GetPgTopFingerprintsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit))
-            : Task.FromResult(new DarlingPgStatementReader.PgFingerprintGroupPage(new List<DarlingPgStatementReader.PgFingerprintGroupRow>(), 0, 0));
-
-        var databasesTask = Timed(timer, "PostgreSQL database stats read", _dataService.GetPgDatabaseStatsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
-
-        /* #4677: the eviction inputs behind the caveat under the statement grid. Not read when the collector is
-           gated off: there are no statements to qualify. */
-        var evictionsTask = statementsGatedOff
-            ? Task.FromResult(new DarlingPgStatementReader.PgEvictionInfo(false, null, null))
-            : Timed(timer, "PostgreSQL statement evictions read", _dataService.GetPgStatementEvictionsAsync(_server.ServerId, startUtc, endUtc));
-
-        /* #4966: where each grid's table starts. Started beside the reads and kept OUT of the WhenAll below, so a probe
-           that throws costs only its banner. The blocking chains and cycles read one table and share one banner. */
+        /* #4966: where the grids' table starts. The chains and cycles read one table and share one banner. Kept OUT of the WhenAll, so a probe
+           that throws costs only its banner. */
         var blockingStartTask = PgCollectorIsGatedOff("pg_blocking") ? Task.FromResult<DateTime?>(null) : Timed(timer, "PostgreSQL blocking data start read", StartPgDataStartProbe("pg_blocking", startUtc, endUtc));
-        var statementsStartTask = statementsGatedOff ? Task.FromResult<DateTime?>(null) : Timed(timer, "PostgreSQL statement stats data start read", StartPgDataStartProbe("pg_statement_stats", startUtc, endUtc));
-        var databasesStartTask = Timed(timer, "PostgreSQL database stats data start read", StartPgDataStartProbe("pg_database_stats", startUtc, endUtc));
 
-        /* #5022: a join that throws skips the banner step, so each probe is watched (nested: one helper call per probe). */
-        await AwaitReadWatchingProbeAsync(
-            AwaitReadWatchingProbeAsync(
-                AwaitReadWatchingProbeAsync(
-                    Task.WhenAll(countsTask, chainsTask, cyclesTask, statementsTask, databasesTask, evictionsTask, fingerprintsTask),
-                    blockingStartTask, "PostgreSQL Blocking"),
-                statementsStartTask, "PostgreSQL Top Queries"),
-            databasesStartTask, "PostgreSQL Database Stats");
+        /* #5022: a join that throws skips the banner step, so the probe is watched. */
+        await AwaitReadWatchingProbeAsync(Task.WhenAll(countsTask, chainsTask, cyclesTask), blockingStartTask, "PostgreSQL Blocking");
 
         /* Released here rather than at the closing brace: nothing after this contends with these reads. */
         readFanOut.Release();
+        ViewerReadScope.Current.ThrowIfCancellationRequested(); // an answer for a range no longer shown is not drawn
 
         var counts = countsTask.Result;
         var chains = chainsTask.Result;
@@ -762,6 +731,61 @@ public partial class ViewerServerTab
                   + "collector's status."
                 : $"{counts.CapturesWithBlocking:N0} of {counts.CapturesTotal:N0} captures in this window "
                   + $"saw blocking{(chains.Count == 0 && cycles.Count == 0 ? ", and none of them produced a chain or a cycle in view" : "")}.";
+
+        UpdateTruncationBanner(PgBlockingDataStartBanner, await DataStartOrNullAsync(blockingStartTask, "PostgreSQL Blocking"), startUtc);
+    }
+
+    private async Task LoadPgDatabasesSectionAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
+        using var readFanOut = ViewerReadFanOut.Of(2);
+
+        var databasesTask = Timed(timer, "PostgreSQL database stats read", _dataService.GetPgDatabaseStatsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
+        var databasesStartTask = Timed(timer, "PostgreSQL database stats data start read", StartPgDataStartProbe("pg_database_stats", startUtc, endUtc));
+
+        await AwaitReadWatchingProbeAsync(databasesTask, databasesStartTask, "PostgreSQL Database Stats");
+
+        readFanOut.Release();
+        ViewerReadScope.Current.ThrowIfCancellationRequested();
+
+        ClientStep(timer, "PostgreSQL database stats grid build", () => PgDatabaseStatsGrid.ItemsSource = databasesTask.Result.Select(PgDisplay.Database).ToList());
+        PgDatabasesNote.Text = PanelNote("pg_database_stats", databasesTask.Result.Count,
+            "No database counter moved in this window.");
+
+        UpdateTruncationBanner(PgDatabasesDataStartBanner, await DataStartOrNullAsync(databasesStartTask, "PostgreSQL Database Stats"), startUtc);
+    }
+
+    private async Task LoadPgTopQueriesSectionAsync(DateTime startUtc, DateTime endUtc, bool byStatement, ViewerLoadTimer? timer)
+    {
+        /* The statements and evictions reads, the fingerprints read when the box is ticked, and the data-start probe (#4966). */
+        using var readFanOut = ViewerReadFanOut.Of(byStatement ? 4 : 3);
+
+        /* #12278: pg_statement_stats applies to every PostgreSQL target since #2625, so this is false on stock
+           PostgreSQL too and the read runs wherever pg_stat_statements is installed. When the collector's own
+           gate is on, the read is skipped and the panel carries the capability sentence instead: skipped rather
+           than run-and-discarded, because the answer cannot change between now and the query returning. */
+        var statementsGatedOff = PgCollectorIsGatedOff("pg_statement_stats");
+        /* #12201: the Top Waits read feeds the per-query grid, which the ticked box hides, so it runs only while that grid is shown. */
+        var statementsTask = statementsGatedOff
+            ? Task.FromResult(new ViewerDataService.PgTopQueriesRead(new List<DarlingPgStatementReader.PgStatementRow>(), null))
+            : Timed(timer, "PostgreSQL top queries read", _dataService.GetPgTopQueriesAsync(_server.ServerId, startUtc, endUtc, withWaits: !byStatement));
+
+        var fingerprintsTask = byStatement && !statementsGatedOff
+            ? Timed(timer, "PostgreSQL top statements by fingerprint read", _dataService.GetPgTopFingerprintsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit))
+            : Task.FromResult(new DarlingPgStatementReader.PgFingerprintGroupPage(new List<DarlingPgStatementReader.PgFingerprintGroupRow>(), 0, 0));
+
+        /* #4677: the eviction inputs behind the caveat under the statement grid. Not read when the collector is
+           gated off: there are no statements to qualify. */
+        var evictionsTask = statementsGatedOff
+            ? Task.FromResult(new DarlingPgStatementReader.PgEvictionInfo(false, null, null))
+            : Timed(timer, "PostgreSQL statement evictions read", _dataService.GetPgStatementEvictionsAsync(_server.ServerId, startUtc, endUtc));
+
+        /* #4966: where the grid's table starts, kept OUT of the WhenAll so a probe that throws costs only its banner. */
+        var statementsStartTask = statementsGatedOff ? Task.FromResult<DateTime?>(null) : Timed(timer, "PostgreSQL statement stats data start read", StartPgDataStartProbe("pg_statement_stats", startUtc, endUtc));
+
+        await AwaitReadWatchingProbeAsync(Task.WhenAll(statementsTask, evictionsTask, fingerprintsTask), statementsStartTask, "PostgreSQL Top Queries");
+
+        readFanOut.Release();
+        ViewerReadScope.Current.ThrowIfCancellationRequested();
 
         ClientStep(timer, "PostgreSQL top queries grid build", () => PgTopQueriesGrid.ItemsSource = statementsTask.Result.Rows.Select(PgDisplay.Statement).ToList());
         PgStatementsNote.Text = PanelNote("pg_statement_stats", statementsTask.Result.Rows.Count,
@@ -795,13 +819,7 @@ public partial class ViewerServerTab
             PgStatementsNote.Text += " " + insightsNote;
         }
 
-        ClientStep(timer, "PostgreSQL database stats grid build", () => PgDatabaseStatsGrid.ItemsSource = databasesTask.Result.Select(PgDisplay.Database).ToList());
-        PgDatabasesNote.Text = PanelNote("pg_database_stats", databasesTask.Result.Count,
-            "No database counter moved in this window.");
-
-        UpdateTruncationBanner(PgBlockingDataStartBanner, await DataStartOrNullAsync(blockingStartTask, "PostgreSQL Blocking"), startUtc);
         UpdateTruncationBanner(PgStatementsDataStartBanner, await DataStartOrNullAsync(statementsStartTask, "PostgreSQL Top Queries"), startUtc);
-        UpdateTruncationBanner(PgDatabasesDataStartBanner, await DataStartOrNullAsync(databasesStartTask, "PostgreSQL Database Stats"), startUtc);
     }
 
     /// <summary>

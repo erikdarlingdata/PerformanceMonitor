@@ -22,20 +22,41 @@ public partial class ViewerServerTab
     /// <summary>How many sections read at once.</summary>
     internal const int PgSectionWidth = 4;
 
-    internal sealed record PgSection(Func<Task> Load, Action<Exception> Failed);
+    /// <summary><paramref name="Reads"/> is how many store reads the section has in flight at once.</summary>
+    internal sealed record PgSection(Func<Task> Load, Action<Exception> Failed, int Reads = 1);
 
-    /// <summary>Runs the sections, at most <see cref="PgSectionWidth"/> at a time. A cancelled load throws and reports no section.</summary>
+    /// <summary>Runs the sections in list order, at most <see cref="PgSectionWidth"/> at a time and with no more than
+    /// <see cref="ViewerReadFanOut.MaxConcurrentReads"/> reads between them, since a read past the pool's size waits for a connection (#12941).
+    /// A cancelled load throws and reports no section.</summary>
     internal static async Task RunPgSectionsAsync(IReadOnlyList<PgSection> sections)
     {
         var cancel = ViewerReadScope.Current;
         using var readFanOut = ViewerReadFanOut.Of(PgSectionWidth);
         using var gate = new SemaphoreSlim(PgSectionWidth);
+        var readLimit = ViewerReadFanOut.MaxConcurrentReads;
+        using var readSlots = new SemaphoreSlim(readLimit);
+        /* One section at a time collects its slots, so two cannot each hold half of what they need. */
+        using var turn = new SemaphoreSlim(1);
 
         async Task RunAsync(PgSection section)
         {
             await gate.WaitAsync(cancel);
+            var held = 0;
             try
             {
+                await turn.WaitAsync(cancel);
+                try
+                {
+                    for (var reads = Math.Min(section.Reads, readLimit); held < reads; held++)
+                    {
+                        await readSlots.WaitAsync(cancel);
+                    }
+                }
+                finally
+                {
+                    turn.Release();
+                }
+
                 cancel.ThrowIfCancellationRequested();
                 await section.Load();
             }
@@ -45,6 +66,11 @@ public partial class ViewerServerTab
             }
             finally
             {
+                if (held > 0)
+                {
+                    readSlots.Release(held);
+                }
+
                 gate.Release();
             }
         }
@@ -54,7 +80,10 @@ public partial class ViewerServerTab
     }
 
     private PgSection Section(string name, TextBlock note, Func<Task> load, params DataGrid[] grids) =>
-        new(load, failure =>
+        Section(name, note, 1, load, grids);
+
+    private PgSection Section(string name, TextBlock note, int reads, Func<Task> load, params DataGrid[] grids) =>
+        new(load, Reads: reads, Failed: failure =>
         {
             foreach (var grid in grids)
             {
