@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -129,7 +130,7 @@ public sealed class DarlingBlockingTrendEmptyTests
 
         try
         {
-            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await RegisterHeldServerAsync(connection, ct);
 
             /* ── never collected: NOT an all-clear, and it must refuse to read as one ── */
             var never = await DarlingMcpBlockingTools.GetBlockingTrend(dataSource, ServerName, 4);
@@ -227,7 +228,7 @@ public sealed class DarlingBlockingTrendEmptyTests
 
         try
         {
-            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await RegisterHeldServerAsync(connection, ct);
             await SeedRunAsync(connection, ct, "dmv_blocking_snapshot", MinutesAgo(10));
 
             var root = JsonDocument.Parse(
@@ -268,7 +269,7 @@ public sealed class DarlingBlockingTrendEmptyTests
 
         try
         {
-            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await RegisterHeldServerAsync(connection, ct);
 
             var never = JsonDocument.Parse(
                 await DarlingMcpBlockingTools.GetDeadlockTrend(dataSource, ServerName, 4)).RootElement;
@@ -315,6 +316,70 @@ public sealed class DarlingBlockingTrendEmptyTests
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
                 await DeleteRowsAsync(cleanup, cleanupCt));
         }
+    }
+
+    /// <summary>#12940: a window the store holds only the newer part of, or nothing of (its runs are older than the server's registration),
+    /// keeps the run count and the status but claims no all-clear. The ring buffer loss stays beside it.</summary>
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(120, false)]
+    public async Task AWindowTheStoreDoesNotHold_ClaimsNoAllClear_AgainstDevPostgres(int windowEndHoursAgo, bool ringBufferLoss)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live blocking-trend empty test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var run = HoursAgo(windowEndHoursAgo).AddMinutes(-10);
+            var note = ringBufferLoss ? "ring_buffer_evicted=12 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000" : null;
+            await SeedRunAsync(connection, ct, "blocked_process_report", run, note);
+            await SeedRunAsync(connection, ct, "deadlocks", run, note);
+
+            var asOf = windowEndHoursAgo == 0 ? null : WebDataStartNote.FormatWindowEnd(HoursAgo(windowEndHoursAgo));
+            foreach (var answer in new[]
+            {
+                await DarlingMcpBlockingTools.GetBlockingTrend(dataSource, ServerName, 4, as_of: asOf),
+                await DarlingMcpBlockingTools.GetDeadlockTrend(dataSource, ServerName, 4, as_of: asOf),
+            })
+            {
+                var root = JsonDocument.Parse(answer).RootElement;
+                Assert.Equal("empty", root.GetProperty("status").GetString());
+                var hints = root.GetProperty("hints");
+                Assert.Equal(1, hints.GetProperty("capture_count").GetInt64());
+                Assert.True(hints.GetProperty("window_truncated").GetBoolean());
+                Assert.Equal(windowEndHoursAgo == 0 ? JsonValueKind.String : JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
+                var message = root.GetProperty("message").GetString()!;
+                Assert.DoesNotContain("all-clear", message, StringComparison.Ordinal);
+                Assert.Equal(ringBufferLoss, message.Contains("hints.ring_buffer_loss", StringComparison.Ordinal));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>A server registered 30 days ago, so the store holds any short window (#12940).</summary>
+    private static async Task RegisterHeldServerAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1",
+            ServerId, DarlingMcpTestData.Naive(HoursAgo(24 * 30)));
     }
 
     /// <summary>
@@ -367,14 +432,14 @@ public sealed class DarlingBlockingTrendEmptyTests
     /// <summary>A collector run that SUCCEEDED and stored nothing — the row that makes an empty trend
     /// interpretable, and the one the edge tables can never produce.</summary>
     private static async Task SeedRunAsync(
-        NpgsqlConnection connection, CancellationToken ct, string collector, DateTime collectionTimeUtc) =>
+        NpgsqlConnection connection, CancellationToken ct, string collector, DateTime collectionTimeUtc, string? note = null) =>
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO collection_log
     (log_id, server_id, server_name, collector_name, collection_time,
      duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             CollectionIdGenerator.Next(), ServerId, ServerName, collector,
-            DarlingMcpTestData.Naive(collectionTimeUtc), 100, "SUCCESS", null, 0, 80, 20);
+            DarlingMcpTestData.Naive(collectionTimeUtc), 100, "SUCCESS", note, 0, 80, 20);
 
     private static async Task SeedBlockedProcessReportAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime eventTimeUtc) =>
