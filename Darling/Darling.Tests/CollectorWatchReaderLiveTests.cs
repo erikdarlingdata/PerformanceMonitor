@@ -68,6 +68,8 @@ VALUES ($1, $2, $2, TRUE, $3, $3)", ServerId, ServerName, Naive(end.AddDays(-10)
         }
 
         WatchedRangePlantedLog.Check((collector, hours) => read[(collector, hours)], end);
+        WatchedRangePlantedLog.CheckBetweenTwoRuns(
+            await CollectorWatchReader.ReadAsync(store, ServerId, null, "deadlocks", end.AddHours(-7.7), end.AddHours(-7.1), ct));
 
         async Task<string> AnswerAsync(Task<string> call, string state)
         {
@@ -81,6 +83,7 @@ VALUES ($1, $2, $2, TRUE, $3, $3)", ServerId, ServerName, Naive(end.AddDays(-10)
         Assert.Contains("true negative", await AnswerAsync(DarlingMcpDataTools.GetCurrentWaitsTrend(store, ServerName, 20), "all_clear"), StringComparison.Ordinal);
 
         /* The deadlock runs stop two hours in. */
+        await ExecAsync("DELETE FROM collect.collection_log WHERE collector_name = 'deadlocks'");
         foreach (var hour in new[] { 24, 23, 22 }) await RunAsync("deadlocks", hour);
         var stopped = await AnswerAsync(DarlingMcpBlockingTools.GetDeadlockTrend(store, ServerName, 24), "partly_watched");
         Assert.Contains(" was watched, and nothing was found in it.", stopped, StringComparison.Ordinal);

@@ -47,6 +47,8 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
         var daily = Held() with { IntervalMinutes = 1440, FirstOkUtc = Start.AddHours(-20), LastOkUtc = Start.AddHours(-20), OkRuns = 0, RowsStored = null };
         var dailyFailed = daily with { OtherRuns = 1, LastOtherStatus = "ERROR", LastOtherUtc = Start.AddHours(4) };
         var notStarted = none with { StartUtc = End.AddHours(1) };
+        var historyEdge = Held() with { FirstOkUtc = Start.AddHours(5), LogFromUtc = Start.AddHours(5).AddMinutes(-1) };
+        var thresholdOff = none with { CollectorName = "blocked_process_report", CatchesUp = true, OtherRuns = 3, LostRuns = 3, LastOtherStatus = "SUCCESS", LastOtherUtc = End };
         var limit = TimeSpan.FromHours(1);
         foreach (var (name, range, kind) in new (string, WatchedRange, WatchKind)[]
         {
@@ -77,6 +79,9 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
             ("a hole past the catch-up limit", caughtUp with { MaxCatchup = limit }, WatchKind.PartlyWatched),
             ("a late start past the limit", lateStart with { MaxCatchup = limit }, WatchKind.PartlyWatched),
             ("a late end past the limit", stoppedThenCaughtUp with { MaxCatchup = limit }, WatchKind.PartlyWatched),
+            ("no run in or just before a short range, then caught up", none with { CatchesUp = true, StartUtc = End.AddMinutes(-10), PriorOkUtc = End.AddHours(-1), NextOkUtc = End.AddMinutes(2), HeldFromUtc = End.AddHours(-1) }, WatchKind.AllClear),
+            ("a start before the run history", historyEdge, WatchKind.PartlyWatched),
+            ("the blocked process threshold at 0", thresholdOff, WatchKind.EveryRunFailed),
             ("not started", notStarted, WatchKind.NotWatched),
         })
         {
@@ -89,6 +94,10 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
         var stopped = Held() with { LastOkUtc = Start.AddHours(2) };
         Assert.Equal("Only 2026-05-01 00:00:00 UTC to 2026-05-01 02:00:00 UTC was watched, and nothing was found in it.", stopped.Judge().Sentence);
         Assert.Equal("Only 0:00 to 2:00 was watched.", stopped.Judge(t => t.Hour + ":00", overRows: true).Sentence);
+        Assert.Equal("The run history starts at 4:59, so only 5:00 to 0:00 is known to have been watched, and nothing was found in it.", historyEdge.Judge(t => t.ToString("H:mm")).Sentence);
+        Assert.Equal("The run history starts at 4:59, so only 5:00 to 0:00 is known to have been watched.", historyEdge.Judge(t => t.ToString("H:mm"), overRows: true).Sentence);
+        Assert.StartsWith("Only 2026-05-01 05:00:00 UTC to ", (historyEdge with { ServerAddedUtc = Start.AddHours(5) }).Judge().Sentence, StringComparison.Ordinal);
+        Assert.StartsWith("Only 2026-05-01 05:00:00 UTC to ", (historyEdge with { LogFromUtc = Start.AddHours(2) }).Judge().Sentence, StringComparison.Ordinal);
         Assert.Equal(WatchKind.AllClear, WatchVerdict.Either(stopped.Judge(), Held().Judge()).Kind);
         Assert.Equal(WatchKind.PartlyWatched, WatchVerdict.Both(stopped.Judge(), Held().Judge()).Kind);
     }
@@ -133,5 +142,6 @@ VALUES ($1, $2, 'WatchedSrv', $3, $4, 10, $5, $6, 0)";
         }
 
         WatchedRangePlantedLog.Check((collector, hours) => read[(collector, hours)], end);
+        WatchedRangePlantedLog.CheckBetweenTwoRuns(await service.GetWatchedRangeAsync(ServerId, "deadlocks", end.AddHours(-7.7), end.AddHours(-7.1)));
     }
 }

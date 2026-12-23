@@ -216,17 +216,19 @@ public static class CollectorWatchReader
         /* Runs that stored nothing have no rows to lose, so the floor is asked only when it can change the verdict. */
         if (range is not { RowsStored: 0 } && (range.LastOkUtc ?? range.PriorOkUtc) is not null)
         {
-            range = range with { HeldFromUtc = await HeldFromAsync(postgres, id, name, collectorName, start, end, gap, range.RowsStored > 0, cancellationToken) };
+            /* A run that caught up on the start covers it from the run before, and with no run in the range it lies after the end (#12948). */
+            var heldTo = range.LastOkUtc is null && range.NextOkUtc is { } next ? next : end;
+            range = range with { HeldFromUtc = await HeldFromAsync(postgres, id, name, collectorName, range.PriorOkUtc ?? start - gap, start, heldTo, range.RowsStored > 0, cancellationToken) };
         }
 
         return range;
     }
 
-    /// <summary>Where the collector's rows start, asked from one gap before the range so a daily collector's last rows count. A table
+    /// <summary>Where the collector's rows start, asked from <paramref name="from"/>, before the range, so a daily collector's last rows count. A table
     /// the floor cannot probe answers the start: nothing shows its rows are gone. A table with no purge schedule has only its oldest row
     /// for an edge, so when <paramref name="runsStoredRows"/> and no row is left in the range, the rows are gone (null).</summary>
     private static async Task<DateTime?> HeldFromAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, DateTime start, DateTime end, TimeSpan gap, bool runsStoredRows,
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, DateTime from, DateTime start, DateTime end, bool runsStoredRows,
         CancellationToken cancellationToken)
     {
         if (CollectorCatalog.Find(collectorName) is not { } schema
@@ -240,7 +242,7 @@ public static class CollectorWatchReader
             await using var command = Command(postgres,
                 $"SELECT EXISTS (SELECT 1 FROM {PgSchemaGenerator.CollectSchema}.{source.Relation} AS f WHERE f.server_id = $1 AND f.{source.TimeColumn} >= $2 AND f.{source.TimeColumn} <= $3)");
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-            AddTimestamp(command, start - gap);
+            AddTimestamp(command, from);
             AddTimestamp(command, end);
             if (await command.ExecuteScalarAsync(cancellationToken) is false)
             {
@@ -249,7 +251,7 @@ public static class CollectorWatchReader
         }
 
         var held = await DataWindowFloor.GetAsync(
-            postgres, [source], [serverName], start - gap, end, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+            postgres, [source], [serverName], from, end, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
         return held is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null;
     }
 
