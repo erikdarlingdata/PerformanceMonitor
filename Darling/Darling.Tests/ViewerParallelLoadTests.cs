@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Darling.Tests;
 using System.Windows;
 using Npgsql;
 using PerformanceMonitor.Analysis.Baselines;
