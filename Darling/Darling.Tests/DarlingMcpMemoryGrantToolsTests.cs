@@ -600,7 +600,7 @@ FROM generate_series(1, " + samples + ") g",
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean());
             Assert.Equal(System.Text.Json.JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
-            Assert.Contains("no collection of memory_pressure_events", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+            Assert.Contains("did not run in this range, so nothing was watched.", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
         });
 
     [Fact]

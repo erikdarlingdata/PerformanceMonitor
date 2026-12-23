@@ -268,6 +268,46 @@ VALUES ($1, $2, $3, $4, 5, 500, 'appdb', 'u', 'app', NULL,
         });
     }
 
+    /// <summary>#12948: the log and event reads call an empty range healthy only where their collector watched it. Instance events answer a failed run before this.</summary>
+    [Theory]
+    [InlineData("pg_deadlocks", "the server had no deadlocks, which is the healthy answer", "held stopped none failed")]
+    [InlineData("pg_log_events", "the server wrote none, which is the healthy answer", "held stopped none failed")]
+    [InlineData("pg_instance_events", "AWS recorded none, which is the healthy answer", "held stopped")]
+    public Task AnEmptyEventRead_SaysWhatWasWatched_AgainstDevPostgres(string collector, string coveredClaim, string states)
+    {
+        var name = "pgwin-event-" + collector.Replace('_', '-');
+        return WindowFloorLiveHarness.RunAsync(ConnectionString, [collector], [name], [collector], async (c, ds, end) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            foreach (var state in states.Split(' '))
+            {
+                await WindowFloorLiveHarness.SeedWatchStateAsync(c, name, collector, state == "none" ? "stopped" : state, end, [collector], ct);
+                if (state == "none")
+                {
+                    await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collection_log WHERE server_name = $1 AND collector_name = $2", name, collector);
+                }
+
+                var root = WindowFloorLiveHarness.Parse(collector switch
+                {
+                    "pg_deadlocks" => await DarlingMcpPgDeadlockTools.GetPgDeadlocks(ds, name, 24, as_of: AsOf(end)),
+                    "pg_log_events" => await DarlingMcpPgLogEventTools.GetPgLogEvents(ds, name, 24, as_of: AsOf(end)),
+                    _ => await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(ds, name, 24, as_of: AsOf(end)),
+                });
+                Assert.True(root.GetProperty("status").GetString() == "empty", root.ToString());
+                var text = root.GetProperty("message").GetString()!;
+                if (state == "none")
+                {
+                    Assert.Contains("did not run in this range, so nothing was watched.", text, StringComparison.Ordinal);
+                    Assert.DoesNotContain(coveredClaim, text, StringComparison.Ordinal);
+                }
+                else
+                {
+                    WindowFloorLiveHarness.AssertWatchState(root, text, state, coveredClaim);
+                }
+            }
+        });
+    }
+
     /// <summary>#12948: the index usage and table bloat answers with no snapshot carry the watched-range state under hints.</summary>
     [Theory]
     [InlineData("pg_index_usage_stats")]

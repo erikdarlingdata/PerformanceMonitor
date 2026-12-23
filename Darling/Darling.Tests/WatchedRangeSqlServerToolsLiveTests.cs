@@ -66,6 +66,92 @@ public sealed class WatchedRangeSqlServerToolsLiveTests
             AssertNotQuiet(quietWords, failed);
         });
 
+    /// <summary>
+    /// The reads whose empty text says that nothing was found: unchanged over a watched range, and closed by what was watched when the
+    /// collector stopped, did not run or failed every time.
+    /// </summary>
+    [Theory]
+    [InlineData("get_long_query_completions", "long_query_completions", "found in the specified time range. The ")]
+    [InlineData("get_default_trace_events", "default_trace_events", "found in the requested time range.")]
+    [InlineData("get_memory_pressure_events", "memory_pressure_events", "found in the requested time range.")]
+    [InlineData("get_job_history", "job_history", "matched in the requested time range.")]
+    [InlineData("get_query_store_aborts", "query_store", "Query Store may be off for the target databases, or nothing ran.")]
+    [InlineData("get_query_store_aborts:runs", "query_store", "so this is a measured zero.")]
+    [InlineData("get_server_config_changes", "server_config", "across the captured snapshots.")]
+    [InlineData("get_trace_flag_changes", "trace_flags", "; none falls in this window.")]
+    public async Task AnEmptyAnswer_NamesWhatWasWatched_AgainstDevPostgres(string tool, string collector, string watchedWords) =>
+        await RunAsync(async (connection, dataSource, ct) =>
+        {
+            await SeedRunAsync(connection, ct, collector, Now.AddHours(-72), "SUCCESS", null);
+            await SeedConfigRowsAsync(connection, ct);
+            if (tool.EndsWith(":runs", StringComparison.Ordinal))
+            {
+                await SeedQueryStoreRowAsync(connection, ct, Now.AddMinutes(-1430));
+            }
+
+            foreach (var (state, sentence) in new[]
+                     {
+                         ("all_clear", ""), ("partly_watched", "was watched, and nothing was found in it."),
+                         ("not_watched", "did not run in this range, so nothing was watched."), ("every_run_failed", "and no run succeeded"),
+                     })
+            {
+                /* The trace flags are read on connect, so runs days apart still cover a range. */
+                if (collector == "trace_flags" && state != "all_clear") break;
+                await ClearRunsAsync(connection, ct);
+                if (state != "not_watched")
+                {
+                    await SeedRunsAsync(connection, ct, state == "partly_watched" ? 12 : 0, state == "every_run_failed" ? "ERROR" : "SUCCESS", collector);
+                }
+
+                var (status, message, root) = await CallAsync(dataSource, tool);
+                Assert.Equal("empty", status);
+                Assert.Equal(state, root.GetProperty("hints").GetProperty("window_state").GetString());
+                Assert.Contains(state == "all_clear" ? watchedWords : sentence, message, StringComparison.Ordinal);
+                if (state == "all_clear")
+                {
+                    Assert.DoesNotContain("was watched", message, StringComparison.Ordinal);
+                }
+                else if (!watchedWords.StartsWith("found", StringComparison.Ordinal) && !watchedWords.StartsWith("matched", StringComparison.Ordinal) && !watchedWords.StartsWith("across", StringComparison.Ordinal))
+                {
+                    Assert.DoesNotContain(watchedWords, message, StringComparison.Ordinal);
+                }
+            }
+        });
+
+    /// <summary>A coverage probe that fails costs the row floor, not the sentence about the collector's runs.</summary>
+    [Fact]
+    public async Task AFailedCoverageProbe_KeepsTheWatchedRangeSentence_AgainstDevPostgres() =>
+        await RunAsync(async (connection, dataSource, ct) =>
+        {
+            var (start, end) = (Now.AddHours(-24), Now);
+            async Task<McpWindowNotice> ReadAsync()
+            {
+                DarlingMcpWindowNotice.TestOnlyProbe = () => throw new TimeoutException("the probe's deadline passed");
+                try
+                {
+                    return await DarlingMcpWindowNotice.ReadAsync(
+                        () => DarlingMcpWindowNotice.Probe(dataSource, "deadlocks", ServerName, start, end, ct),
+                        start, end, "deadlocks", emptyAnswer: true,
+                        watched: DarlingMcpWindowNotice.WatchedBy(dataSource, ServerName, start, end, null, ct, "deadlocks"), cancellationToken: ct);
+                }
+                finally
+                {
+                    DarlingMcpWindowNotice.TestOnlyProbe = null;
+                }
+            }
+
+            await SeedRunsAsync(connection, ct, 0, "ERROR", "deadlocks");
+            var failed = await ReadAsync();
+            Assert.Equal("every_run_failed", failed.WindowState);
+            Assert.Contains("no run succeeded", failed.QuietUnlessCut("No deadlock", ": all clear."), StringComparison.Ordinal);
+
+            await ClearRunsAsync(connection, ct);
+            await SeedRunsAsync(connection, ct, 0, "SUCCESS", "deadlocks");
+            var watched = await ReadAsync();
+            Assert.True(watched.IsUnavailable);
+            Assert.Equal("No deadlock: all clear.", watched.QuietUnlessCut("No deadlock", ": all clear."));
+        });
+
     /// <summary>Blocking stats answers for two halves: a half that did not run is named, and its zero is not a zero.</summary>
     [Fact]
     public async Task BlockingStats_NamesTheHalfThatWasNotWatched_AgainstDevPostgres() =>
@@ -130,6 +216,13 @@ public sealed class WatchedRangeSqlServerToolsLiveTests
             "get_query_duration_trend" => await DarlingMcpTrendTools.GetQueryDurationTrend(ds, ServerName, 24),
             "get_query_store_duration_trend" => await DarlingMcpTrendTools.GetQueryStoreDurationTrend(ds, ServerName, 24),
             "get_server_trend" => await DarlingMcpServerTrendTools.GetServerTrend(ds, "total_waits", ServerName, 24),
+            "get_long_query_completions" => await DarlingMcpLongQueryTools.GetLongQueryCompletions(ds, ServerName, 24),
+            "get_default_trace_events" => await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(ds, ServerName, 24),
+            "get_memory_pressure_events" => await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, ServerName, 24),
+            "get_job_history" => await DarlingMcpJobTools.GetJobHistory(ds, ServerName, 24),
+            "get_query_store_aborts" or "get_query_store_aborts:runs" => await DarlingMcpQueryStoreAbortsTools.GetQueryStoreAborts(ds, ServerName, 24),
+            "get_server_config_changes" => await DarlingMcpConfigHistoryTools.GetServerConfigChanges(ds, ServerName, 24),
+            "get_trace_flag_changes" => await DarlingMcpConfigHistoryTools.GetTraceFlagChanges(ds, ServerName, 24),
             _ => throw new ArgumentOutOfRangeException(nameof(tool), tool, null),
         };
         var root = JsonDocument.Parse(answer).RootElement;
@@ -211,16 +304,34 @@ public sealed class WatchedRangeSqlServerToolsLiveTests
         await DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, delta_execution_count, delta_elapsed_time, delta_worker_time) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             CollectionIdGenerator.Next(), t, ServerId, ServerName, "AppDb", "0xWATCHED", 10L, 20000L, 10000L);
-        await DarlingMcpTestData.ExecAsync(connection, ct,
+        await SeedQueryStoreRowAsync(connection, ct, at);
+    }
+
+    private static Task SeedQueryStoreRowAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, execution_count, avg_duration_us, runtime_stats_interval_id, interval_start_time_utc) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
-            CollectionIdGenerator.Next(), t, ServerId, ServerName, "AppDb", 7L, 9L, "Regular", 10L, 2000L, 1L, t);
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, "AppDb", 7L, 9L, "Regular", 10L, 2000L, 1L, DarlingMcpTestData.Naive(at));
+
+    /// <summary>Two equal server configuration captures and one trace flag, all before the range, so nothing changes inside it.</summary>
+    private static async Task SeedConfigRowsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        foreach (var hours in new[] { -74, -73 })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO server_config (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(Now.AddHours(hours)), ServerId, ServerName, "max degree of parallelism", 4L, 4L, true, true);
+        }
+
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO trace_flags (config_id, capture_time, server_id, server_name, trace_flag, status, is_global, is_session) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(Now.AddHours(-73)), ServerId, ServerName, 1117, true, true, false);
     }
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         foreach (var table in new[]
                  {
-                     "collection_log", "wait_stats", "memory_stats", "file_io_stats", "query_stats", "query_store_stats", "servers", "config_monitored_servers",
+                     "collection_log", "wait_stats", "memory_stats", "file_io_stats", "query_stats", "query_store_stats", "server_config", "trace_flags", "servers", "config_monitored_servers",
                  })
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM {table} WHERE server_id = $1", ServerId);
