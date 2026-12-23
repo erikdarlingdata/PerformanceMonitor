@@ -1567,7 +1567,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         var steps = new List<string>();
         var atRewrite = CatalogDays();
         var freed = long.MaxValue;
-        _ = await UnaskedPassAsync(limit, after: ObjectUsageDaySums.RewriteRetryWait, afterStep: step =>
+        _ = await UnaskedPassAsync(limit, after: TimeSpan.FromHours(1), afterStep: step =>
         {
             steps.Add(step);
             if (step == "rewrite")
