@@ -49,6 +49,26 @@ public sealed class ViewerFleetTotalsUnavailableTests
         Assert.DoesNotContain("unavailable", rollup.DeadlockCoverageText, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>#12948: a total of 0 is a number only when some card measured it, with and without a search.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("target")]
+    public void BuildRollup_ATotalOfZero_IsANumber_OnlyWhenACardMeasuredIt(string? search)
+    {
+        var one = Card(1);
+        var two = Card(2);
+        one.BlockingWatched = one.DeadlocksWatched = two.BlockingWatched = two.DeadlocksWatched = false;
+
+        var none = OverviewCardView.BuildRollup(new[] { one, two }, new FleetTotals(), registeredCount: 2, search);
+        Assert.Equal(("Blocking events: --", "Deadlocks: --"), (none.TotalBlockingText, none.TotalDeadlocksText));
+        Assert.Equal("No server's blocking was watched in this window.", none.TotalBlockingTooltip);
+
+        two.BlockingWatched = two.DeadlocksWatched = true;
+        var some = OverviewCardView.BuildRollup(new[] { one, two }, new FleetTotals(), registeredCount: 2, search);
+        Assert.Equal(("Blocking events: 0", "Deadlocks: 0"), (some.TotalBlockingText, some.TotalDeadlocksText));
+        Assert.Equal(some.TotalBlockingDetail, some.TotalBlockingTooltip);
+    }
+
     [Fact]
     public void BuildRollup_WithoutTotals_AndNoCards_StillSaysUnavailable()
     {

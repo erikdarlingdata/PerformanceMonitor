@@ -1133,7 +1133,7 @@ public sealed class ServerSummaryItem
        not have: a target with no capture in the window (#7654), and an offline server. */
     public string BlockingDisplay => IsOffline ? "--"
         : IsPostgres ? (PgBlockingMeasured ? PgBlockingCapturesWithBlocking + (PgBlockingCapturesWithBlocking == 1 ? " capture" : " captures") : "--")
-        : BlockingCount > 0 ? BlockingCount.ToString() : BlockingWatched ? "0" : "--";
+        : BlockingCountForBand?.ToString() ?? "--";
 
     /// <summary>#12948: whether a blocking collector watched the card's window to its end. A zero shows only then.</summary>
     public bool BlockingWatched { get; set; } = true;
@@ -1182,7 +1182,7 @@ public sealed class ServerSummaryItem
     /// <summary>The worst blocking wait in the window, in seconds.</summary>
     public double MaxBlockedSeconds => MaxBlockingWaitMs / 1000.0;
 
-    public string DeadlockDisplay => IsOffline ? "--" : DeadlockCount > 0 ? DeadlockCount.ToString() : DeadlocksWatched ? "0" : "--";
+    public string DeadlockDisplay => IsOffline ? "--" : DeadlockCountForBand?.ToString() ?? "--";
 
     /// <summary>
     /// The deadlock detail: the banded rate, then how long since the last deadlock ever ("Last: N ago"). The rate leads because it is what coloured the dot
@@ -1429,12 +1429,12 @@ public sealed class ServerSummaryItem
     /// <summary>The snapshot arm as a BANDABLE reading in seconds - null on a card that reads no blocking source.</summary>
     public double? PeakSnapshotWaitSecondsForBand => BlockingCountForBand.HasValue ? PeakSnapshotWaitMs / 1000.0 : null;
 
-    /// <summary>Deadlocks as a bandable reading (#3539). On a SQL Server card it is the count itself, and a zero is an observation only over a watched window (#12948). On a
+    /// <summary>Deadlocks as a bandable reading (#3539). On a SQL Server card it is the count itself, and on both engines a zero is an observation only over a watched window (#12948). On a
     /// PostgreSQL card it is the <c>pg_stat_database</c> counter differenced over the window, a measurement only when at least one difference was taken
     /// (<see cref="PgDeadlockIntervals"/>), so an empty set reads Unknown rather than a measured zero (#3539 A6). <see cref="DeadlockSource"/> names the
     /// instrument and whether its collector ran (#3017).</summary>
     public int? DeadlockCountForBand =>
-        (IsPostgres ? PgDeadlockIntervals > 0 : DeadlockCount > 0 || DeadlocksWatched) ? DeadlockCount : null;
+        DeadlockCount > 0 || (DeadlocksWatched && (!IsPostgres || PgDeadlockIntervals > 0)) ? DeadlockCount : null;
 
     /// <summary>Memory band — Critical on any resource-semaphore pressure, else Healthy; no source Unknown.</summary>
     public HealthSeverity MemorySeverity => ServerHealthClassifier.MemorySeverity(MemoryPressureForBand);
