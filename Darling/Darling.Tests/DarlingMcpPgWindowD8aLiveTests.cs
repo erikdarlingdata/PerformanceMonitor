@@ -262,6 +262,42 @@ public sealed class DarlingMcpPgWindowD8aLiveTests
         });
     }
 
+    /// <summary>
+    /// #12948: "no counter moved" and "genuine all-clear" need a range watched to its end. The database read answers empty only with two
+    /// snapshots in the range, so its failed and purged ranges are the unavailable answer other tests cover.
+    /// </summary>
+    [Theory]
+    [InlineData("get_pg_io_stats", "held", "empty")]
+    [InlineData("get_pg_io_stats", "stopped", "empty")]
+    [InlineData("get_pg_io_stats", "failed", "unavailable")]
+    [InlineData("get_pg_io_stats", "purged", "empty")]
+    [InlineData("get_pg_database_stats", "held", "empty")]
+    [InlineData("get_pg_database_stats", "stopped", "empty")]
+    public async Task AnEmptyAnswer_SaysWhatWasWatched_AgainstDevPostgres(string read, string state, string status)
+    {
+        var t = Of(read);
+        await RunAsync(t, "watch" + state, async (c, ds, end, name) =>
+        {
+            await WindowFloorLiveHarness.SeedWatchStateAsync(c, name, t.Collector, state, end, [t.Table], TestContext.Current.CancellationToken);
+            if (read == "get_pg_database_stats")
+            {
+                foreach (var snap in new[] { end.AddHours(-24).AddMinutes(10), end.AddHours(-13) })
+                {
+                    await Exec(c,
+                        "INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks) VALUES ($1, $2, $3, $4, 'app', 1000, 0, 0, 0, 0, 0, 0)",
+                        CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(snap), Id(name), name);
+                }
+            }
+
+            var root = WindowFloorLiveHarness.Parse(await t.Call(ds, name, 24, end));
+
+            Assert.Equal(status, root.GetProperty("status").GetString());
+            var io = read == "get_pg_io_stats";
+            WindowFloorLiveHarness.AssertWatchState(root, root.GetProperty(io ? "finding" : "message").GetString()!, state,
+                io ? " and no counter moved between them." : " - so this is a genuine all-clear rather than missing data.");
+        });
+    }
+
     [Theory]
     [InlineData("get_pg_io_stats")]
     [InlineData("get_pg_plans")]

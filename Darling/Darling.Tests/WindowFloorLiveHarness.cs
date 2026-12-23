@@ -62,6 +62,46 @@ FROM generate_series($4::timestamp, $5::timestamp, make_interval(mins => $6)) AS
 SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0 FROM collection_log",
             ServerIdHelper.GetDeterministicHashCode(name), name, collector, DarlingMcpTestData.Naive(at), status);
 
+    /// <summary>
+    /// #12948: a server whose <paramref name="collector"/> ran every 10 minutes over the 24 hours to <paramref name="end"/>, in one of the
+    /// watched-range states: <c>held</c>, <c>stopped</c> (no run in the last 12 hours), <c>failed</c> (every run an ERROR) or <c>purged</c>
+    /// (the runs logged rows the table no longer has). Another collector succeeds at the end, so the server is not offline.
+    /// </summary>
+    public static async Task SeedWatchStateAsync(
+        NpgsqlConnection connection, string name, string collector, string state, DateTime end, string[] tables, CancellationToken ct)
+    {
+        await SeedServerAsync(connection, name, end.AddDays(-30), collector, end.AddHours(-24), 10, state == "stopped" ? end.AddHours(-12) : end, tables, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE collection_log SET status = $3, rows_collected = $4 WHERE server_id = $1 AND collector_name = $2",
+            ServerIdHelper.GetDeterministicHashCode(name), collector, state == "failed" ? "ERROR" : "SUCCESS", state == "purged" ? 5 : 0);
+        await SeedRunAsync(connection, name, "pg_server_properties", "SUCCESS", end.AddMinutes(-1), ct);
+    }
+
+    /// <summary>
+    /// #12948: an empty answer claims quiet only over a held range. In every other state it says the state's own sentence and
+    /// <c>hints.window_state</c> names the state.
+    /// </summary>
+    public static void AssertWatchState(System.Text.Json.JsonElement root, string text, string state, string coveredClaim)
+    {
+        var (word, sentence) = state switch
+        {
+            "held" => ("all_clear", coveredClaim),
+            "stopped" => ("partly_watched", " was watched, and nothing was found in it."),
+            "failed" => ("every_run_failed", "and no run succeeded"),
+            _ => ("not_held", "rows are no longer stored"),
+        };
+        Assert.Equal(word, root.GetProperty("hints").GetProperty("window_state").GetString());
+        Assert.Contains(sentence, text, StringComparison.Ordinal);
+        if (state == "held")
+        {
+            Assert.DoesNotContain("was watched", text, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain(coveredClaim, text, StringComparison.Ordinal);
+        }
+    }
+
     /// <summary>The collectors whose reads call a row current only when it came from the collector's newest successful run (<see cref="PgCurrentCapture"/>).</summary>
     private static readonly string[] CurrentCaptureCollectors = ["pg_xmin_horizon", "pg_autovacuum_stats", "pg_replication_slots", "pg_wraparound_stats"];
 

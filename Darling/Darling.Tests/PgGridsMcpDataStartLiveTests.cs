@@ -274,6 +274,24 @@ VALUES ($1, $2, $3, $4, 'work_mem', $5, NULL, 'Resource Usage / Memory', 'user',
             Assert.DoesNotContain("nothing was watched", coveredMessage, StringComparison.Ordinal);
         });
 
+    /// <summary>#12948: the quiet claim stands only over a range watched to its end.</summary>
+    [Theory]
+    [InlineData("get_pg_lock_stats", "healthy state on a server without sustained contention")]
+    [InlineData("get_pg_wait_sampling", "this is the healthy state")]
+    [InlineData("get_pg_server_config_changes", "a real finding rather than missing data")]
+    public Task AnEmptyAnswer_SaysWhatWasWatched_AgainstDevPostgres(string tool, string coveredClaim) =>
+        Run(tool, "watch", async (c, ds, end, name) =>
+        {
+            foreach (var state in new[] { "held", "stopped", "failed", "purged" })
+            {
+                await WindowFloorLiveHarness.SeedWatchStateAsync(c, name, TableOf(tool), state, end, Tables, TestContext.Current.CancellationToken);
+                var root = WindowFloorLiveHarness.Parse(await Call(tool, ds, name, 24, end));
+
+                Assert.Equal("empty", root.GetProperty("status").GetString());
+                WindowFloorLiveHarness.AssertWatchState(root, root.GetProperty("message").GetString()!, state, coveredClaim);
+            }
+        });
+
     /* The notice is always coverage. The row cap is reported by truncated, never by the notice: a capped page beside an early coverage reads covered. */
     [Fact]
     public Task ACappedConfigChangesPage_BesideAnEarlyCoverage_ReadsCovered_WhileTruncatedIsTrue_AgainstDevPostgres() =>
