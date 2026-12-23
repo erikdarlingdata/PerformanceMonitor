@@ -131,7 +131,23 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     /// slack is far smaller than the wide gate's. After <see cref="HistoryTableSql"/>'s columns come the interval id,
     /// the outcome and the flag.
     /// </summary>
-    internal static readonly string HistoryTableAsOfSql = $$"""
+    internal static readonly string HistoryTableAsOfSql = HistoryTableAsOfSqlFor("""
+        plan_id, collection_time, execution_count,
+               CAST(avg_duration_us AS double precision) / 1000.0,
+               CAST(avg_cpu_time_us AS double precision) / 1000.0,
+               first_execution_time, last_execution_time, is_forced_plan, runtime_stats_interval_id, from_after_end
+        """);
+
+    /// <summary>
+    /// <see cref="HistoryTableAsOfSql"/> with the select list left to the caller (#13005), as <see cref="HistoryTableFromWhere"/> leaves it for
+    /// the plain table read. <paramref name="moreColumns"/> are the snapshot columns the list names beyond the history's own.
+    /// </summary>
+    internal static string HistoryTableAsOfSqlFor(string selectList, params string[] moreColumns)
+    {
+        var late = string.Concat(moreColumns.Select(c => $"\n                   CASE WHEN r.found THEN r.{c} ELSE w.{c} END AS {c},"));
+        var probe = string.Concat(moreColumns.Select(c => $", s.{c}"));
+        var more = string.Concat(moreColumns.Select(c => $", {c}"));
+        return $$"""
         WITH asof_late AS MATERIALIZED (
             SELECT w.plan_id,
                    CASE WHEN r.found THEN r.collection_time ELSE w.collection_time END AS collection_time,
@@ -140,7 +156,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                    CASE WHEN r.found THEN r.avg_cpu_time_us ELSE w.avg_cpu_time_us END AS avg_cpu_time_us,
                    w.first_execution_time,
                    CASE WHEN r.found THEN r.last_execution_time ELSE w.last_execution_time END AS last_execution_time,
-                   CASE WHEN r.found THEN r.is_forced_plan ELSE w.is_forced_plan END AS is_forced_plan,
+                   CASE WHEN r.found THEN r.is_forced_plan ELSE w.is_forced_plan END AS is_forced_plan,{{late}}
                    w.runtime_stats_interval_id, w.execution_type_desc, w.replica_role,
                    NOT COALESCE(r.found, FALSE) AS from_after_end
             FROM query_store_interval_wide AS w
@@ -154,7 +170,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 ) AS covers
             ) AS c
             LEFT JOIN LATERAL (
-                SELECT TRUE AS found, s.collection_time, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time, s.is_forced_plan
+                SELECT TRUE AS found, s.collection_time, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time, s.is_forced_plan{{probe}}
                 FROM query_store_stats AS s
                 WHERE s.server_id = w.server_id
                 AND   s.database_name = w.database_name
@@ -177,21 +193,19 @@ public sealed class DarlingMcpQueryStoreHistoryTools
             AND   w.first_execution_time <= $5 + {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
             AND   (r.found OR (NOT c.covers AND w.first_execution_time <= $5))
         )
-        SELECT plan_id, collection_time, execution_count,
-               CAST(avg_duration_us AS double precision) / 1000.0,
-               CAST(avg_cpu_time_us AS double precision) / 1000.0,
-               first_execution_time, last_execution_time, is_forced_plan, runtime_stats_interval_id, from_after_end
+        SELECT {{selectList}}
         FROM (
             SELECT plan_id, collection_time, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time,
-                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role, FALSE AS from_after_end
+                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role{{more}}, FALSE AS from_after_end
         """ + "\n" + HistoryTableFromWhere + $$"""
 
             UNION ALL
             SELECT plan_id, collection_time, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time,
-                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role, from_after_end
+                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role{{more}}, from_after_end
             FROM asof_late
         ) AS served
         """ + " " + HistoryOrder;
+    }
 
     internal readonly record struct HistoryRow(
         long PlanId, DateTime CollectionTime, long ExecutionCount, double? AvgDurationMs, double? AvgCpuMs,

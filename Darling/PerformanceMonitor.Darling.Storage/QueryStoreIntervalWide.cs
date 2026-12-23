@@ -1006,6 +1006,8 @@ FROM (
     /// <param name="SplitAtEnd">#11340: the table serves intervals collected at or before the literal end, raw the rest.</param>
     /// <param name="Source">#9287: the Viewer's note of which UTC days came from rollups and which from the table.</param>
     /// <param name="DecisionFault">#11559: the faulted decision's exception text. The Viewer passes no logger.</param>
+    /// <param name="AppliedThrough">#13005: the server's applied point, when the table serves. A window that ends before it can have intervals
+    /// whose row was collected after that end.</param>
     public readonly record struct WideReadPlan(
         bool UseTable,
         DateTime ClampedStart,
@@ -1015,7 +1017,8 @@ FROM (
         bool DecisionFailed = false,
         QueryStoreClosedDayRollup.ReadSource? Source = null,
         bool SplitAtEnd = false,
-        string? DecisionFault = null)
+        string? DecisionFault = null,
+        DateTime? AppliedThrough = null)
     {
         /// <summary>Where the table's proven-complete history starts for this read: <see cref="ReadStart"/>
         /// whenever the table serves. NULL when the table does not serve (the gate could not decide), because the
@@ -1696,7 +1699,7 @@ FROM (
                 "Query Store wide-table source for server {ServerId}: {Source} (coverage since {FilledSince:o}; applied through {AppliedThrough:o}; raw floor {RawFloor:o}; window {WindowStart:o}-{WindowEnd:o}; literal end {LiteralEnd:o}; table floor {TableFloor:o}; read start {ReadStart:o}; below-floor start {BelowFloorStart:o})",
                 serverId, useTable ? "interval table" : "raw", filledSince, appliedThrough, rawFloor, windowStart, windowEnd, literalWindowEnd, tableFloor, readStart, belowFloorStart);
             var splitAtEnd = useTable && splitAtLiteralEnd && literalWindowEnd is DateTime splitEnd && splitEnd < appliedThrough;
-            return new WideReadPlan(useTable, clampedStart, readStart, belowFloorStart, useTable ? startBound : WideStartBound.Window, SplitAtEnd: splitAtEnd);
+            return new WideReadPlan(useTable, clampedStart, readStart, belowFloorStart, useTable ? startBound : WideStartBound.Window, SplitAtEnd: splitAtEnd, AppliedThrough: useTable ? appliedThrough : null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

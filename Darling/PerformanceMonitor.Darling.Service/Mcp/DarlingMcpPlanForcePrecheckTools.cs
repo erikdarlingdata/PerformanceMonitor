@@ -82,6 +82,12 @@ public sealed class DarlingMcpPlanForcePrecheckTools
     internal static readonly string TablePlanRowsSql =
         "SELECT " + s_planColumns + "\n" + DarlingMcpQueryStoreHistoryTools.HistoryTableFromWhere + " " + DarlingMcpQueryStoreHistoryTools.HistoryOrder;
 
+    /// <summary>#13005: <see cref="TablePlanRowsSql"/> for an <c>as_of</c> before the table's applied point: the history tool's own as-of read, so an interval
+    /// collected again after <c>as_of</c> answers with its snapshot as of then, or is marked where raw no longer holds that.</summary>
+    internal static readonly string TablePlanRowsAsOfSql = DarlingMcpQueryStoreHistoryTools.HistoryTableAsOfSqlFor(
+        s_planColumns + ", runtime_stats_interval_id, from_after_end",
+        "avg_rowcount", "force_failure_count", "last_force_failure_reason", "plan_forcing_type", "query_plan_hash");
+
     /// <summary>$1 server, $2 database, $3 query, $4 window start, $5 window end. The statement text, the text dimension first and the newest inline text second, as the grid resolves it.</summary>
     internal const string QueryTextSql = """
         SELECT COALESCE(
@@ -121,7 +127,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
     internal sealed record PlanRow(
         long PlanId, DateTime CollectionTime, long Executions, double? DurationUs, double? CpuUs, double? Rows,
-        DateTime? LastExecution, bool IsForced, long? FailureCount, string? FailureReason, string? ForcingType, string? QueryPlanHash = null);
+        DateTime? LastExecution, bool IsForced, long? FailureCount, string? FailureReason, string? ForcingType, string? QueryPlanHash = null,
+        long? IntervalId = null, bool FromAfterEnd = false);
 
     internal sealed record PlanFold(
         long PlanId, long Executions, double? CpuPerExecMs, double? DurationPerExecMs, double? AvgRows, DateTime? LastExecution,
@@ -151,7 +158,9 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 reader.IsDBNull(5) ? null : reader.GetDouble(5), reader.IsDBNull(6) ? null : reader.GetDateTime(6),
                 !reader.IsDBNull(7) && reader.GetBoolean(7), reader.IsDBNull(8) ? null : reader.GetInt64(8),
                 reader.IsDBNull(9) ? null : reader.GetString(9), reader.IsDBNull(10) ? null : reader.GetString(10),
-                reader.IsDBNull(11) ? null : reader.GetString(11)));
+                reader.IsDBNull(11) ? null : reader.GetString(11),
+                reader.FieldCount > 13 && !reader.IsDBNull(12) ? reader.GetInt64(12) : null,
+                reader.FieldCount > 13 && !reader.IsDBNull(13) && reader.GetBoolean(13)));
         }
 
         return rows;
@@ -286,8 +295,10 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
         try
         {
+            /* #13005: raw may have dropped a window this old, so its end before the applied point does not send it to raw. */
             var table = await DarlingMcpQueryStoreHistoryTools.TryReadFromTableAsync(
-                postgres, resolved.ServerId, database_name, query_id, start, windowEnd, TablePlanRowsSql, ReadPlanRowsAsync, cancellationToken);
+                postgres, resolved.ServerId, database_name, query_id, start, windowEnd, TablePlanRowsSql, ReadPlanRowsAsync, cancellationToken,
+                QueryStoreIntervalWide.StartIsOlderThanRaw(start) ? TablePlanRowsAsOfSql : null);
             List<PlanRow> rows;
             DateTime effectiveStart;
             if (table is { } served)
@@ -320,6 +331,14 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 notice = new McpWindowNotice(
                     McpHelpers.FormatEffectiveStart(effectiveStart), tableTruncated,
                     tableTruncated ? DarlingMcpDataTools.QueryStoreTableNote(effectiveStart, tableServed.Plan.StartBound) : null);
+                var afterEnd = rows.Where(r => r.FromAfterEnd).Select(r => r.IntervalId).Distinct().Count();
+                if (afterEnd > 0)
+                {
+                    /* Fold takes a plan's forced state from its newest row, which is the later snapshot here. */
+                    var afterEndNote = DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(afterEnd)
+                        + " Whether a plan in " + (afterEnd == 1 ? "that interval" : "those intervals") + " is forced is also as of the later snapshot.";
+                    notice = notice with { TruncationNote = notice.TruncationNote is null ? afterEndNote : notice.TruncationNote + " " + afterEndNote };
+                }
             }
             else
             {
@@ -442,7 +461,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
             /* Shown. */
             shown["query_last_execution_time"] = FormatTime(queryLastExecution);
-            shown["minutes_since_query_last_execution"] = queryLastExecution is { } lastRun ? Math.Round((windowEnd - lastRun).TotalMinutes, 1) : null;
+            /* #13005: null when the last run is after as_of, which a snapshot collected after as_of can report. */
+            shown["minutes_since_query_last_execution"] = queryLastExecution is { } lastRun && lastRun <= windowEnd ? Math.Round((windowEnd - lastRun).TotalMinutes, 1) : null;
             shown["rows_per_call"] = rowsPerCall;
             var shownPlans = new List<object> { ShownPlan("candidate", candidate, candidateXml) };
             if (compare is not null) shownPlans.Add(ShownPlan("compare", compare, compareXml));

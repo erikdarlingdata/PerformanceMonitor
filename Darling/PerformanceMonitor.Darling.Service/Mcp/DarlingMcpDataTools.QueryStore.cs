@@ -338,8 +338,8 @@ public sealed partial class DarlingMcpDataTools
                     ? null
                     : tablePlan is null
                         ? "The window reaches further back than this server's raw query_store_stats retains, so the "
-                          + "older part of it was not read. This tool reads the raw tier only: the corrected rollups "
-                          + "carry no query_id or plan_id, and plan identity is what it exists to return."
+                          + "older part of it was not read. The raw rows answered this read, not the per-interval table, and the "
+                          + "corrected rollups cannot fill the gap: they carry no query_id or plan_id."
                         : QueryStoreTableNote(effectiveStart, tablePlan.Value.StartBound),
                 queries = result
             }, McpHelpers.JsonOptions)!.AsObject();

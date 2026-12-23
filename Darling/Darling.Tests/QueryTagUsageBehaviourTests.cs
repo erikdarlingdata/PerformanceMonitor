@@ -247,6 +247,17 @@ public sealed class QueryTagUsageBehaviourTests
         Assert.Empty(run.GetProperty("zeroBacklogNotes").EnumerateArray());
     }
 
+    /// <summary>#13005: the page prints the read's interval_note, also over a section with no rows.</summary>
+    [Fact]
+    public void TheQueryStoreCard_PrintsTheIntervalNote_WithAndWithoutRows()
+    {
+        var run = Run();
+        foreach (var name in new[] { "intervalNotes", "emptyIntervalNotes" })
+        {
+            Assert.Contains("the read's own sentence", run.GetProperty(name).EnumerateArray().Select(n => n.GetString()));
+        }
+    }
+
     [Fact]
     public void TheAvailabilityGroupCard_SaysAsReportedByTheDisplayName_AndFallsBackToTheKey()
     {
