@@ -1893,6 +1893,41 @@ public sealed class LegacyQueryStoreFreezeHealTests
         });
 
     /// <summary>
+    /// #12895: the budget runs out after the check has saved its first day. The days saved so far are progress, so the pass stops like
+    /// one whose cap is spent: no failed pass, a connection that still works, and a next pass that goes on from the second day.
+    /// </summary>
+    [Fact]
+    public Task AHealWhoseBudgetRunsOut_AfterASavedDay_KeepsTheDay_AndCountsNoFailedPass()
+        => RunLiveAsync("check stops on the budget", async (connection, ct) =>
+        {
+            await FreezeWithBoundaryDay15Async(connection, ct);
+            var first = D0.AddDays(-60);
+            await DropCorrectedDayAsync(connection, D0.AddDays(13), ct);
+            var below = await DailyHashAsync(connection, CorrectedDaily, first, D0.AddDays(15), ct);
+
+            /* The cap is asked once a day is saved, so this cancel lands between the first day and the second. */
+            using (var budget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                    connection, null, Reached.AddDays(1), budget.Token, passToken: ct, capSpent: () =>
+                    {
+                        budget.Cancel();
+                        return false;
+                    }));
+            }
+
+            Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            Assert.Equal(below, await DailyHashAsync(connection, CorrectedDaily, first, D0.AddDays(15), ct));
+            var saved = (await CheckProgressAsync(connection, ct))!;
+            Assert.Equal(WithField(saved, "next", $"{first.AddDays(1):yyyy-MM-dd}"), saved);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, null, Reached.AddDays(1), ct, capSpent: () => true));
+
+            Assert.Equal(WithField(saved, "next", $"{first.AddDays(2):yyyy-MM-dd}"), await CheckProgressAsync(connection, ct));
+        });
+
+    /// <summary>
     /// #12895: with two days missing and one day a batch, the pass after the first healed day goes on from the saved check. A check
     /// that started over would stop on the cap again and leave the second day missing.
     /// </summary>

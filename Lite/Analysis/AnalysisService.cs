@@ -216,6 +216,8 @@ public class AnalysisService
         int serverId, string serverName, int hoursBack = 4, CancellationToken cancellationToken = default,
         DateTime? asOfUtc = null, AnalysisPhaseSplit? phases = null, bool onDemand = false, bool scheduledPass = false)
     {
+        /* #12910: analyze_server and the Recommendations tab's run have someone waiting. */
+        using var person = scheduledPass ? null : PersonCallGate.For(_duckDb).Enter();
         var timeRangeEnd = asOfUtc ?? UtcNow;
         var timeRangeStart = timeRangeEnd.AddHours(-hoursBack);
 
@@ -685,6 +687,7 @@ public class AnalysisService
     public async Task<(List<Fact> Facts, WindowCoverage? Coverage, CollectionCaveatState Caveats)> CollectAndScoreFactsAsync(
         int serverId, string serverName, int hoursBack = 4, DateTime? asOfUtc = null, CancellationToken cancellationToken = default)
     {
+        using var person = PersonCallGate.For(_duckDb).Enter(); /* #12910 */
         var timeRangeEnd = asOfUtc ?? UtcNow;
         var timeRangeStart = timeRangeEnd.AddHours(-hoursBack);
 
@@ -787,6 +790,7 @@ public class AnalysisService
     /// </summary>
     public async Task<List<Fact>> CollectConfigAuditFactsAsync(int serverId, string serverName, DateTime? asOfUtc = null, CancellationToken cancellationToken = default)
     {
+        using var person = PersonCallGate.For(_duckDb).Enter(); /* #12910 */
         var timeRangeEnd = asOfUtc ?? DateTime.UtcNow;
         var context = new AnalysisContext
         {
@@ -830,6 +834,8 @@ public class AnalysisService
         DateTime comparisonStart, DateTime comparisonEnd,
         CancellationToken cancellationToken = default, bool interactive = false, bool windowsEndAtClock = false, bool overlapWindows = false)
     {
+        /* #12910: only compare_analysis is interactive here; the pass's config-change attribution is not. */
+        using var person = interactive ? PersonCallGate.For(_duckDb).Enter() : null;
         /* #9195: one allowance for the whole call, so the two windows together make at most 3 fetches in 3 s. */
         var allowance = interactive ? new InteractivePlanFetchAllowance(total: InteractivePlanFetchTime) : null;
         var readStarted = System.Diagnostics.Stopwatch.GetTimestamp();

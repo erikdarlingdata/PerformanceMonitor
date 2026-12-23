@@ -1310,7 +1310,7 @@ VALUES ($1::bigint, $2::timestamp, $3::int, $4::text, 'FreezeDb', 100, 1000,
 
     internal static async Task RefreshAsync(NpgsqlConnection connection, string view, DateTime from, DateTime to, CancellationToken ct)
     {
-        await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
+        await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp, options => '{{\"buckets_per_batch\":0}}'::jsonb)", connection);
         refresh.Parameters.AddWithValue(from);
         refresh.Parameters.AddWithValue(to);
         await refresh.ExecuteNonQueryAsync(ct);

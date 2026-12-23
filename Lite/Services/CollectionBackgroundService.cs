@@ -1441,6 +1441,12 @@ public class CollectionBackgroundService : BackgroundService
         }
     }
 
+    /// <summary>The clock the pass's waits for running calls are counted on (#12910).</summary>
+    internal TimeProvider AnalysisClock { get; set; } = TimeProvider.System;
+
+    /// <summary>Raised as the scheduled pass takes up a server.</summary>
+    internal Action<string>? AnalysisServerStartingForTests { get; set; }
+
     /// <summary>
     /// Runs the triage engine for each enabled server on the independent AnalysisIntervalMinutes cadence and persists findings to DuckDB.
     /// Gated by App.AnalysisEnabled (default ON, D0). Findings reach the notification channels only when the master alerts switch AND
@@ -1469,16 +1475,20 @@ public class CollectionBackgroundService : BackgroundService
 
         var timeout = TimeSpan.FromSeconds(App.AnalysisTimeoutSeconds);
         var planFetcher = new SqlPlanFetcher(_serverManager);
+        /* #12910: nobody waits on the pass, so before each server it lets a running call finish first. */
+        var stepAside = new AnalysisPassStepAside(PersonCallGate.For(_duckDb), AnalysisClock);
 
         foreach (var server in _serverManager.GetEnabledServers())
         {
+            var serverName = RemoteCollectorService.GetServerNameForStorage(server);
+            var serverId = RemoteCollectorService.GetDeterministicHashCode(serverName);
+
+            /* A server that is skipped below spends none of the pass's waiting. */
+            if (!_analysisInFlight.ContainsKey(serverId)) await stepAside.WaitAsync(stoppingToken);
             if (stoppingToken.IsCancellationRequested)
             {
                 break;
             }
-
-            var serverName = RemoteCollectorService.GetServerNameForStorage(server);
-            var serverId = RemoteCollectorService.GetDeterministicHashCode(serverName);
 
             /* Skip a server whose previous analysis is still running — a hung
                connection that outlived its timeout would otherwise pile up tasks. The skip is
@@ -1489,6 +1499,7 @@ public class CollectionBackgroundService : BackgroundService
                 continue;
             }
 
+            AnalysisServerStartingForTests?.Invoke(serverName);
             CancellationTokenSource? passCts = null;
             var passStarted = false;
 
@@ -1635,6 +1646,11 @@ public class CollectionBackgroundService : BackgroundService
                     passCts?.Dispose();
                 }
             }
+        }
+
+        if (stepAside.Waited > TimeSpan.Zero)
+        {
+            _logger?.LogInformation("The scheduled analysis pass waited {Seconds:F1} s for running analysis calls", stepAside.Waited.TotalSeconds);
         }
     }
 

@@ -230,11 +230,9 @@ internal static class McpQueryStoreLivePlans
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested)
         {
+            /* #12925: the reads catch their own cancel, so this one means the connection did not open in time. That says nothing about
+               the databases, and the open goes on into the pool, so no database is held and the next call asks again. */
             failure = "the " + BudgetWords(budget) + " budget ran out";
-
-            /* #12908: the reads catch their own cancel, so this one means the connection did not open in time. */
-            foreach (var database in planIds.Keys)
-                holdsStarted[database] = holdOff.Hold(serverKey, database);
         }
         catch (Exception ex)
         {

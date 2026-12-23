@@ -1675,22 +1675,58 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         (day, day.AddHours(1), day.AddHours(2), summed);
 
     [Fact]
-    public void AWindowWithMoreRawDaysThanTheLimit_ReadsEveryRow_AndOneAtTheLimitStillUsesSums()
+    public void AWindowWithMoreRawRangesThanTheLimit_ReadsEveryRow_AndOneAtTheLimitStillUsesSums()
     {
         var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
-        List<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)> Days(int rawDays)
+        List<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)> Days(int ranges)
         {
-            var days = new List<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)> { PlanDay(start, summed: true) };
-            for (var i = 1; i <= rawDays; i++)
+            var days = new List<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)>();
+            for (var i = 0; i < ranges; i++)
             {
-                days.Add(PlanDay(start.AddDays(i * 2), summed: false));
+                days.Add(PlanDay(start.AddDays(i * 2), summed: true));
+                days.Add(PlanDay(start.AddDays(i * 2 + 1), summed: false));
             }
 
             return days;
         }
 
-        Assert.True(ObjectUsageDaySums.BuildPlan(Days(ObjectUsageDaySums.MaxResidualDays)).UsesSums);
-        Assert.Same(ObjectUsageDayPlan.None, ObjectUsageDaySums.BuildPlan(Days(ObjectUsageDaySums.MaxResidualDays + 1)));
+        Assert.True(ObjectUsageDaySums.BuildPlan(Days(ObjectUsageDaySums.MaxRawRanges)).UsesSums);
+        Assert.Same(ObjectUsageDayPlan.None, ObjectUsageDaySums.BuildPlan(Days(ObjectUsageDaySums.MaxRawRanges + 1)));
+    }
+
+    [Fact]
+    public void ManyRawDaysBesideEachOther_AreOneRange_AndTheWindowUsesSums()
+    {
+        var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
+        var days = Enumerable.Range(0, 61).Select(i => PlanDay(start.AddDays(i), summed: i >= 44)).ToList();
+
+        var plan = ObjectUsageDaySums.BuildPlan(days);
+
+        Assert.Equal(17, plan.SummedDays.Count);
+        var range = Assert.Single(plan.RawRanges);
+        Assert.Equal((days[0].MinCt, days[43].MaxCt), range);
+    }
+
+    [Fact]
+    public async Task MoreOldRawDaysThanTheRangeLimit_BesideEachOther_LeaveTheNewerDaysOnTheSums()
+    {
+        var service = await OpenAsync();
+
+        /* Twenty older days written after the build, so they have rows and no sums. */
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            for (var d = 10; d <= 29; d++)
+            {
+                var at = _today.AddDays(-d).AddHours(4);
+                Snapshot(c, at, at, "Sales", 1, d * 100L + 4, 5, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+            }
+        }
+
+        var plan = await AssertSameReplyAsync(service, "Sales", _today.AddDays(-31).AddHours(12));
+
+        Assert.All(Enumerable.Range(1, 9), d => Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-d)), plan.SummedDays));
     }
 
     /// <summary>The rows the day key (interval start, else collection time) puts on <paramref name="day"/>, and what the catalog stored for it.</summary>
