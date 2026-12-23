@@ -9,7 +9,9 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -45,6 +47,42 @@ public sealed class LiveStoreRemovedRelationLiveTests
 
             var thrown = await Assert.ThrowsAsync<LiveStoreResidueException>(async () => await fixture.DisposeAsync());
             Assert.Contains("collect.overview_baseline_entries", thrown.Message, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task ARunThatCrossesUtcMidnight_KeepsTheNextDaysPlanPartition_AndPassesTheEndOfRunCheck()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            var fixture = new LivePostgresStoreFixture();
+            await fixture.EstablishAsync(scratch.ConnectionString);
+            await ExecuteAsync(scratch.ConnectionString, "SELECT _timescaledb_functions.stop_background_workers()", tolerateFailure: true, ct);
+
+            var tomorrow = DateTime.UtcNow.AddDays(1);
+            await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+            {
+                await connection.OpenAsync(ct);
+                var walk = await PlanContentPartitions.RunCreateAheadAsync(connection, tomorrow, NullLogger.Instance, ct);
+                Assert.Null(walk.Failure);
+            }
+
+            await fixture.CheckResidueAsync(tomorrow);
+
+            /* The same partition on a run that crossed no midnight is still residue. */
+            await Assert.ThrowsAsync<LiveStoreResidueException>(async () => await fixture.CheckResidueAsync(tomorrow.AddDays(-1)));
 
             bodySucceeded = true;
         }
