@@ -20,6 +20,7 @@ using Core = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpServerAdminTools;
 namespace Darling.Tests;
 
 /// <summary>#12824: a PostgreSQL entry's host takes one server, on every way in; SQL Server keeps <c>host,port</c>.</summary>
+/* #1776 own-store: the one live test mints its own database. */
 public sealed class PostgresOneHostTests
 {
     private static string? Cs => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
