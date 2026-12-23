@@ -71,18 +71,22 @@ public sealed class ViewerPgQueryDetailGateLiveTests
             Assert.Equal(PgQueryDetailStatus.Empty, ran.Kcache.Status);
             Assert.Contains("pg_kernel_stats ran 1 time", ran.Kcache.Message);
 
-            /* #12948: one run says nothing for the rest of the range. Runs across all of it bring back the all-clear words. */
-            Assert.Contains(" was watched, and nothing was found in it.", ran.Kcache.Message);
-            Assert.DoesNotContain("This is not a collection gap", ran.Kcache.Message);
-            for (var minutes = 115; minutes >= 0; minutes -= 5)
+            /* #12948: one run of an hourly collector covers 2 hours, not 12. Runs across all 12 bring back the all-clear words. */
+            Assert.Contains("This is not a collection gap", ran.Kcache.Message);
+            var wideStart = now.AddHours(-12);
+            var partly = await viewer.GetPgQueryDetailAsync(server, "3001", wideStart, now, ct);
+            Assert.Equal(PgQueryDetailStatus.Empty, partly.Kcache.Status);
+            Assert.Contains(" was watched, and nothing was found in it.", partly.Kcache.Message);
+            Assert.DoesNotContain("This is not a collection gap", partly.Kcache.Message);
+            for (var hours = 11; hours >= 0; hours--)
             {
                 await DarlingMcpTestData.ExecAsync(connection, ct,
                     "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms) "
                     + "VALUES ($1, $2, $3, 'pg_kernel_stats', $4, 100, 'SUCCESS', NULL, 0, 80, 20)",
-                    CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now.AddMinutes(-minutes)));
+                    CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now.AddHours(-hours)));
             }
 
-            var watched = await viewer.GetPgQueryDetailAsync(server, "3001", start, now, ct);
+            var watched = await viewer.GetPgQueryDetailAsync(server, "3001", wideStart, now, ct);
             Assert.Equal(PgQueryDetailStatus.Empty, watched.Kcache.Status);
             Assert.Contains("This is not a collection gap", watched.Kcache.Message);
             bodySucceeded = true;
