@@ -1383,7 +1383,7 @@ public partial class SettingsWindow : Window
         else
             errors.Add("Identity column warning percent must be a whole number from 1 to 100.", AlertIdentityCapacityWarningBox);
         if (int.TryParse(AlertIdentityCapacityCriticalBox.Text, out var identityCritical) && identityCritical <= 100
-            && identityCritical >= (warningOk ? identityWarning : 1))
+            && identityCritical >= (identityWarningOk ? identityWarning : 1))
             row.IdentityCapacityCriticalPercent = identityCritical;
         else
             errors.Add("Identity column critical percent must be a whole number up to 100 and not below the warning percent.", AlertIdentityCapacityCriticalBox);

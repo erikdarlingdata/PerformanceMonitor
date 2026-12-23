@@ -170,7 +170,7 @@ public partial class AgentChangesTab : UserControl
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
         System.Windows.Automation.AutomationProperties.SetName(text, "What you are approving");
-        var approve = new Button { Content = "OK", Width = 90, Height = 26, Margin = new Thickness(0, 0, 8, 0) };
+        var approve = new Button { Content = "Approve", Width = 90, Height = 26, Margin = new Thickness(0, 0, 8, 0) };
         approve.Click += (_, _) => dialog.DialogResult = true;
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
         buttons.Children.Add(approve);
