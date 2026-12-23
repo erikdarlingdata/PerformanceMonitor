@@ -824,6 +824,15 @@ internal static class McpHelpers
     }
 
     /// <summary>
+    /// Validates a page start against <see cref="MaxTop"/> together with the page's size, so every page a cut reply names is one the tool
+    /// accepts (#12909). Callers run <see cref="ValidateTop(int, string)"/> first.
+    /// </summary>
+    public static string? ValidateOffset(int offset, int top, string topName = "top") =>
+        offset < 0 || offset > MaxTop - top
+            ? Refusal("offset", $"offset must be 0 or more, and offset + {topName} at most {MaxTop} (got offset {offset}, {topName} {top}).")
+            : null;
+
+    /// <summary>
     /// Validates an optional Query Store <c>query_id</c> filter (#10845). Returns null when it is omitted or 1 or more, the
     /// <see cref="Refusal"/> envelope for a smaller one: Query Store numbers its queries from 1, so no row matches 0 or below.
     /// </summary>

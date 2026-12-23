@@ -299,7 +299,7 @@ public sealed class McpQueryTools
         return McpHelpers.Status(status, message);
     }
 
-    [McpServerTool(Name = "get_top_procedures_by_cpu"), Description("Gets the most expensive stored procedures ranked by total CPU time over a window ending at as_of. Delta-based: requires ~30 minutes after adding a new server before data appears. min/max_cpu_ms and min/max_elapsed_ms are LIFETIME extremes, not windowed (extremes_note flags a provably stale one); cpu_attribution's ratio is omitted, not invented, when its inputs are missing. window_truncated marks a window floor, not a page cut; effective_start / effective_hours_back give the reach actually served. <<GUIDE>> Shows execution counts, CPU/elapsed times, and I/O metrics. Delta-based: requires ~30 minutes after adding a new server before data appears. Reads the raw tier only, which can be shorter than hours_back when the store holds less history than the window (a young install, or a window older than the archive keeps). With no database_name, rows from a database the server no longer lists rank after the listed ones and carry database_dropped: true." + McpHelpers.WindowTruncatedDescription + " " + McpToolGuideTopics.CpuTimeExtremesAndAttribution)]
+    [McpServerTool(Name = "get_top_procedures_by_cpu"), Description("Gets the most expensive stored procedures ranked by total CPU time over a window ending at as_of. Delta-based: requires ~30 minutes after adding a new server before data appears. min/max_cpu_ms and min/max_elapsed_ms are LIFETIME extremes, not windowed (extremes_note flags a provably stale one); cpu_attribution's ratio is omitted, not invented, when its inputs are missing. window_truncated marks a window floor, not a page cut; effective_start / effective_hours_back give the reach actually served. <<GUIDE>> Shows execution counts, CPU/elapsed times, and I/O metrics. Delta-based: requires ~30 minutes after adding a new server before data appears. Reads the raw tier only, which can be shorter than hours_back when the store holds less history than the window (a young install, or a window older than the archive keeps). With no database_name, rows from a database the server no longer lists rank after the listed ones and carry database_dropped: true. The page is held to the 32,768-byte response budget, heaviest first, whole rows only: budget_truncated and budget_note appear only on a cut page, and budget_note names the offset that reads on." + McpHelpers.WindowTruncatedDescription + " " + McpToolGuideTopics.CpuTimeExtremesAndAttribution)]
     public static async Task<string> GetTopProceduresByCpu(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -308,7 +308,8 @@ public sealed class McpQueryTools
         [Description("Number of top procedures. Default 20.")] int top = 20,
         [Description("Filter to a specific database.")] string? database_name = null,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
-        [Description(QueryTagReadScope.ParameterDescription)] string? tag = null)
+        [Description(QueryTagReadScope.ParameterDescription)] string? tag = null,
+        [Description("Procedures to skip before the page, heaviest first (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0)
     {
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
@@ -327,6 +328,8 @@ public sealed class McpQueryTools
 
             var topError = McpHelpers.ValidateTop(top, "top");
             if (topError != null) return topError;
+            var offsetError = McpHelpers.ValidateOffset(offset, top);
+            if (offsetError != null) return offsetError;
 
             /* Same pre-read capture as the queries tool — the skew shrinks to call-entry overhead. */
             var nowUtc = windowEnd;
@@ -340,20 +343,26 @@ public sealed class McpQueryTools
             var droppedDatabases = string.IsNullOrEmpty(database_name)
                 ? await dataService.GetDroppedDatabasesAsync(resolved.ServerId, asOfUtc: string.IsNullOrWhiteSpace(as_of) ? null : nowUtc, windowStartUtc: requestedStart)
                 : null;
-            /* Read for top + 1 rows: the extra row is the observed signal that the window held more procedures than top, and the first top
-               rows are the same rows in the same order (Darling's twin reads the same way). */
-            var rows = await dataService.GetTopProceduresByCpuAsync(resolved.ServerId, hours_back, top + 1, serverClock: serverClock, databaseNames: string.IsNullOrEmpty(database_name) ? null : new[] { database_name }, asOfUtc: windowEnd, excludeDatabaseNames: droppedDatabases, tags: tagScope);
+            /* Read for offset + top + 1 rows: the extra row is the observed signal that the window held more procedures than the page reaches,
+               and the leading rows are the same rows in the same order (Darling's twin reads the same way). */
+            var fetch = offset + top + 1;
+            var rows = await dataService.GetTopProceduresByCpuAsync(resolved.ServerId, hours_back, fetch, serverClock: serverClock, databaseNames: string.IsNullOrEmpty(database_name) ? null : new[] { database_name }, asOfUtc: windowEnd, excludeDatabaseNames: droppedDatabases, tags: tagScope);
             /* #7725: the databases the server still lists rank first, as above. What the limit leaves is filled from the left-out databases,
                ranked the same way and marked database_dropped (Darling twin does the same), so a dropped database rows never push out a
-               listed row and the grid is not empty while the work is on record. databases_left_out then names only the databases with no row. */
-            if (droppedDatabases is { Count: > 0 } && rows.Count < top + 1)
+               listed row and the grid is not empty while the work is on record. databases_left_out then names only the databases with no row up to the page's end. */
+            if (droppedDatabases is { Count: > 0 } && rows.Count < fetch)
             {
-                var fill = await dataService.GetTopProceduresByCpuAsync(resolved.ServerId, hours_back, top + 1 - rows.Count, serverClock: serverClock, databaseNames: droppedDatabases, asOfUtc: windowEnd, tags: tagScope);
+                var fill = await dataService.GetTopProceduresByCpuAsync(resolved.ServerId, hours_back, fetch - rows.Count, serverClock: serverClock, databaseNames: droppedDatabases, asOfUtc: windowEnd, tags: tagScope);
                 rows = [.. rows, .. fill];
             }
 
-            var moreThanTop = rows.Count > top;
-            if (moreThanTop) rows = rows.GetRange(0, top);
+            var fetchedCount = rows.Count;
+            var moreThanTop = fetchedCount > offset + top;
+            /* The rows up to the page's end, so a later page does not name a database an earlier page showed (#12909). */
+            var shownDatabases = rows.Take(offset + top).Select(r => (string?)r.DatabaseName).ToList();
+            rows = rows.Skip(offset).Take(top).ToList();
+            if (rows.Count == 0 && offset > 0 && fetchedCount > 0)
+                return McpHelpers.Status("empty", $"No procedures past offset {offset}: the window holds {fetchedCount}.");
 
             /* #5633 review (finding D): the narrowing is disclosed, never silent (Darling's twin does the same, in the same words). The names
                it left out ride the envelope of an empty page and of a page with rows, and an empty page's sentence claims only the databases
@@ -428,8 +437,8 @@ public sealed class McpQueryTools
                 total_spills = r.TotalSpills
             });
 
-            var leftOutWithoutRows = DroppedDatabaseMark.WithoutRows(leftOut, rows.Select(r => (string?)r.DatabaseName));
-            return WithTagFilter(new
+            var leftOutWithoutRows = DroppedDatabaseMark.WithoutRows(leftOut, shownDatabases);
+            var reply = WithTagFilter(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -461,9 +470,11 @@ public sealed class McpQueryTools
                     DroppedDatabaseMark.Mark(procedureRows, rows.Select(r => (string?)r.DatabaseName).ToList(), droppedDatabases);
                 }
 
-                /* True when the window held more procedures than top; the page is the heaviest top of them. */
+                /* True when the window held more procedures than the page reaches. */
                 node["truncated"] = moreThanTop;
             });
+            /* #12909: the page ends at the last whole row that fits the response budget. */
+            return McpResponseBudget.CapProceduresReply(reply, offset, windowEnd, moreThanTop);
         }
         catch (Exception ex)
         {
@@ -754,7 +765,7 @@ public sealed class McpQueryTools
     /// <summary>#10848 review: the <c>compiled_parameters_note</c> of a call whose recent-plan read threw. No exception text: it goes to the log.</summary>
     internal const string RecentPlanReadFailedNote = "compiled_parameters is null on every row: the recent-plan read failed. See the application log.";
 
-    [McpServerTool(Name = "get_query_store_regressions"), Description("Finds queries whose Query Store performance got WORSE: recent window (hours_back) vs a fixed 7-day baseline before it. get_query_store_top ranks EXPENSIVE, this ranks CHANGED. Gated: average CPU regressed over 25%. Timeouts or errors that rose also qualify (regression_reason). duration_regression_percent and severity are null, not 0%, when their baseline is 0. additional_duration_ms is the ranking key. empty: no regression, or nothing yet in the baseline window. unavailable: no baseline exists yet. not_collected: this server's engine cannot run Query Store. <<GUIDE>> Finds queries whose Query Store performance got WORSE, by comparing each (database, query_id) group's per-execution cost inside a recent window against its baseline - a FIXED 7-day lookback ending at that window's start (before this it was every capture EVER collected before the window, so its cost tracked how much history the store still retained rather than the window asked for, and the comparison period silently grew on a server with more retention). baseline_start and baseline_end name the period the baseline asks for, and effective_start with truncation_note say where the store's data really starts, so read them to know what was compared. A store that starts inside the baseline holds only part of it, and one that starts at or after baseline_end has a baseline with no hours, so timeouts and errors are flagged on recent runs alone, and cost only against an interval that ran before baseline_end and was collected after it. A regression against something older than the baseline lookback is not caught. Returns baseline vs recent duration and CPU with the regression percent for each (logical reads are not reported), and beside them the Aborted (timeouts, cancels) and Exception (errors) runs of the same query: for each group the run count, the CPU and duration per execution, and the count per hour, for the baseline and the recent window (the two differ in length, so compare the per-hour figures), the execution-count-weighted extra duration (the ranking key: a 5 ms regression executed a million times outranks a 5-second one executed twice), the plan counts on both sides, and a duration-driven severity band. get_query_store_top answers what is EXPENSIVE; the most expensive query is usually the one that always was. This answers what CHANGED. Rows are kept where Regular average CPU regressed by more than 25% and the query added at least 1 s of CPU over the recent window (its recent runs times the rise in its CPU per run), so a few runs of a cheap query are not listed while one run of a job that got much more expensive is (regression_reason cost), or where the Aborted rate per hour (timeouts) or the Exception rate per hour (errors) in the recent window is at least twice the baseline's, or nonzero where the baseline had none, with at least 3 such runs in the recent window - so a query whose timeouts rose is listed even if its Regular CPU fell, and one 30 s timeout among a thousand fast runs, which barely moves an average, is not hidden. regression_reason is cost, timeouts, errors or a comma-separated combination. Failure-only rows are listed after the cost rows and take at most a third of the limit (more only if cost rows leave room), so a flood of errors cannot push the cost rows out; their severity is HIGH when the rate is at least five times the baseline's (or the baseline had none) and MEDIUM otherwise, never CRITICAL. Cost compares Regular runs only: blending Aborted runs in would hide them. A regression percent whose BASELINE side is 0 has no denominator and is returned as null, with the reason under undefined_percents - never as 0, which would read as no change when the truth is the largest possible one; compare the two absolute figures instead. The ranking key is the absolute, execution-weighted duration delta, which exists whether or not a ratio does, so a null percent never sorts as 0. severity is banded from the duration percent (CRITICAL over 100%, HIGH over 50%, MEDIUM over 25%, else LOW) and is null when that percent is. A cost row that added under 1 minute of duration over the window (additional_duration_ms) AND under 1 second per run (recent_duration_ms minus baseline_duration_ms) reads LOW whatever its percent, and stays listed. Both sides are WEIGHTED per execution (the summed cost divided by the summed executions, so a busy interval counts for what it ran, not an average of the interval averages), over Regular executions only. Each row carries compiled_parameters (parameter name to the plan's ParameterCompiledValue text exactly as SQL Server writes it, such as (42) or N'abc', never converted) and compiled_parameters_plan_id, taken from the plan that (database, query_id) group ran under last in the recent window (a tie goes to the higher plan_id), so the query can be run with those values. compiled_parameters is null when that plan has no parameter list, is not stored or is withheld, or gives one parameter two values, and compiled_parameters_plan_id still names the plan then. A null compiled_parameters_plan_id means no plan for the group was in reach of the window. It is also null on every row when the recent-plan read failed, and then compiled_parameters_note says the read failed. A local variable of a procedure is in the query text's list but not in the plan's ParameterList, so it has no entry and no value. mcp.dataDetail applies: maskLiterals replaces the values, metadataOnly withholds them, and the names stay. Lite keeps no plan text of its own, so the values come from that recent plan, fetched live from the monitored instance (one connection, one query per database, one 3 s budget for the whole call). compiled_parameters is null when the fetch is not possible: the budget ran out, the server is unreachable, Query Store is off in a database or the plan was purged, or mcp.dataDetail is metadataOnly, which withholds the values and so makes no fetch. Then compiled_parameters_plan_id still names the plan and compiled_parameters_note says why. The regression rows always return.")]
+    [McpServerTool(Name = "get_query_store_regressions"), Description("Finds queries whose Query Store performance got WORSE: recent window (hours_back) vs a fixed 7-day baseline before it. get_query_store_top ranks EXPENSIVE, this ranks CHANGED. Gated: average CPU regressed over 25%. Timeouts or errors that rose also qualify (regression_reason). duration_regression_percent and severity are null, not 0%, when their baseline is 0. additional_duration_ms is the ranking key. empty: no regression, or nothing yet in the baseline window. unavailable: no baseline exists yet. not_collected: this server's engine cannot run Query Store. <<GUIDE>> Finds queries whose Query Store performance got WORSE, by comparing each (database, query_id) group's per-execution cost inside a recent window against its baseline - a FIXED 7-day lookback ending at that window's start (before this it was every capture EVER collected before the window, so its cost tracked how much history the store still retained rather than the window asked for, and the comparison period silently grew on a server with more retention). baseline_start and baseline_end name the period the baseline asks for, and effective_start with truncation_note say where the store's data really starts, so read them to know what was compared. A store that starts inside the baseline holds only part of it, and one that starts at or after baseline_end has a baseline with no hours, so timeouts and errors are flagged on recent runs alone, and cost only against an interval that ran before baseline_end and was collected after it. A regression against something older than the baseline lookback is not caught. Returns baseline vs recent duration and CPU with the regression percent for each (logical reads are not reported), and beside them the Aborted (timeouts, cancels) and Exception (errors) runs of the same query: for each group the run count, the CPU and duration per execution, and the count per hour, for the baseline and the recent window (the two differ in length, so compare the per-hour figures), the execution-count-weighted extra duration (the ranking key: a 5 ms regression executed a million times outranks a 5-second one executed twice), the plan counts on both sides, and a duration-driven severity band. get_query_store_top answers what is EXPENSIVE; the most expensive query is usually the one that always was. This answers what CHANGED. Rows are kept where Regular average CPU regressed by more than 25% and the query added at least 1 s of CPU over the recent window (its recent runs times the rise in its CPU per run), so a few runs of a cheap query are not listed while one run of a job that got much more expensive is (regression_reason cost), or where the Aborted rate per hour (timeouts) or the Exception rate per hour (errors) in the recent window is at least twice the baseline's, or nonzero where the baseline had none, with at least 3 such runs in the recent window - so a query whose timeouts rose is listed even if its Regular CPU fell, and one 30 s timeout among a thousand fast runs, which barely moves an average, is not hidden. regression_reason is cost, timeouts, errors or a comma-separated combination. Failure-only rows are listed after the cost rows and take at most a third of the limit (more only if cost rows leave room), so a flood of errors cannot push the cost rows out; their severity is HIGH when the rate is at least five times the baseline's (or the baseline had none) and MEDIUM otherwise, never CRITICAL. Cost compares Regular runs only: blending Aborted runs in would hide them. A regression percent whose BASELINE side is 0 has no denominator and is returned as null, with the reason under undefined_percents - never as 0, which would read as no change when the truth is the largest possible one; compare the two absolute figures instead. The ranking key is the absolute, execution-weighted duration delta, which exists whether or not a ratio does, so a null percent never sorts as 0. severity is banded from the duration percent (CRITICAL over 100%, HIGH over 50%, MEDIUM over 25%, else LOW) and is null when that percent is. A cost row that added under 1 minute of duration over the window (additional_duration_ms) AND under 1 second per run (recent_duration_ms minus baseline_duration_ms) reads LOW whatever its percent, and stays listed. Both sides are WEIGHTED per execution (the summed cost divided by the summed executions, so a busy interval counts for what it ran, not an average of the interval averages), over Regular executions only. Each row carries compiled_parameters (parameter name to the plan's ParameterCompiledValue text exactly as SQL Server writes it, such as (42) or N'abc', never converted) and compiled_parameters_plan_id, taken from the plan that (database, query_id) group ran under last in the recent window (a tie goes to the higher plan_id), so the query can be run with those values. compiled_parameters is null when that plan has no parameter list, is not stored or is withheld, or gives one parameter two values, and compiled_parameters_plan_id still names the plan then. A null compiled_parameters_plan_id means no plan for the group was in reach of the window. It is also null on every row when the recent-plan read failed, and then compiled_parameters_note says the read failed. A local variable of a procedure is in the query text's list but not in the plan's ParameterList, so it has no entry and no value. mcp.dataDetail applies: maskLiterals replaces the values, metadataOnly withholds them, and the names stay. Lite keeps no plan text of its own, so the values come from that recent plan, fetched live from the monitored instance (one connection, one query per database, one 3 s budget for the whole call). compiled_parameters is null when the fetch is not possible: the budget ran out, the server is unreachable, Query Store is off in a database or the plan was purged, or mcp.dataDetail is metadataOnly, which withholds the values and so makes no fetch. Then compiled_parameters_plan_id still names the plan and compiled_parameters_note says why. A database that did not answer in time is not asked again for 10 minutes unless database_name names it, and the note says when it was last tried and when the next try is. The regression rows always return.")]
     public static Task<string> GetQueryStoreRegressions(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -764,22 +775,26 @@ public sealed class McpQueryTools
         [Description("Maximum rows to return, worst first. Default 30, sized to keep a default call under the shared response budget. Read truncated to know whether the window held more.")] int limit = 30,
         [Description("Return each row's full query text instead of a 240-character preview. Default false.")] bool full_text = false,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
-        McpDataDetailSetting? dataDetail = null) =>
+        McpDataDetailSetting? dataDetail = null,
+        [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0) =>
         GetQueryStoreRegressionsAsync(
             dataService, serverManager, server_name, hours_back, database_name, limit, full_text, as_of,
-            dataDetail?.Mode ?? McpDataDetail.Full, fetch: null, McpQueryStoreLivePlans.Budget);
+            dataDetail?.Mode ?? McpDataDetail.Full, fetch: null, McpQueryStoreLivePlans.Budget,
+            offset: offset, responseByteBudget: McpResponseBudget.DefaultBytes);
 
     /// <summary>
     /// The body of <c>get_query_store_regressions</c>. <paramref name="fetch"/> is the live Query Store plan fetch (null: the one for the
     /// resolved server) and <paramref name="liveBudget"/> its one budget for the whole call (#10842). <paramref name="livePlanCache"/>
     /// (#11245) is the process-wide cache when the call fetches from its own server, and a private empty one when a caller passes its
-    /// own <paramref name="fetch"/>, so a test's fetch never reads another test's values.
+    /// own <paramref name="fetch"/>, so a test's fetch never reads another test's values. <paramref name="livePlanHoldOff"/> (#12908)
+    /// follows the same rule. A null <paramref name="responseByteBudget"/> returns every row of the page (#12930).
     /// </summary>
     internal static async Task<string> GetQueryStoreRegressionsAsync(
         LocalDataService dataService, ServerManager serverManager, string? server_name, int hours_back, string? database_name, int limit,
         bool full_text, string? as_of, McpDataDetail dataDetail, LiveQueryStorePlanFetch? fetch, TimeSpan liveBudget,
         Func<Task<Dictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan>>>? readRecentPlans = null,
-        LivePlanValueCache? livePlanCache = null, Func<EarlyLivePlanFetch?>? startEarlyFetch = null)
+        LivePlanValueCache? livePlanCache = null, Func<EarlyLivePlanFetch?>? startEarlyFetch = null, LivePlanHoldOff? livePlanHoldOff = null,
+        int offset = 0, int? responseByteBudget = null)
     {
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
@@ -790,7 +805,8 @@ public sealed class McpQueryTools
         EarlyLivePlanFetch? earlyFetch = null;
         try
         {
-            var validation = McpHelpers.ValidateWindow(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit);
+            var validation = McpHelpers.ValidateWindow(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit)
+                ?? McpHelpers.ValidateOffset(offset, limit, "limit");
             if (validation != null) return validation;
 
             /* #11245: the live fetch's first connection opens now, beside the store reads below, so its cold login (an empty pool on the
@@ -821,7 +837,7 @@ public sealed class McpQueryTools
             /* #9362: the read also answers the coverage facts the empty answer needs (for database_name when one is named), so an
                empty answer makes no second pass over the archive for them. */
             var (rows, readHasBaseline, readHasRecent) = await phases.TimeAsync("regressions read", () => dataService.GetQueryStoreRegressionsWithCoverageAsync(
-                resolved.ServerId, hours_back, limit + 1, databases, asOfUtc: windowEnd, excludedDatabases: droppedDatabases?.ToList(),
+                resolved.ServerId, hours_back, offset + limit + 1, databases, asOfUtc: windowEnd, excludedDatabases: droppedDatabases?.ToList(),
                 dataStartUtc: EffectiveWindowStart(floor, baselineStart)));
 
             /* #4966: where this server's query_store_stats start, checked against the EARLIER of the two windows this
@@ -842,8 +858,68 @@ public sealed class McpQueryTools
                 return McpHelpers.WithDatabasesLeftOut(
                     await EmptyRegressionsAsync(dataService, resolved.ServerId, resolved.DisplayName, hours_back, windowEnd, notice, databases, floor, baselineStart, !string.IsNullOrWhiteSpace(as_of), readHasBaseline, readHasRecent), leftOut)!;
 
-            var truncated = rows.Count > limit;
-            var shownRows = rows.Take(limit).ToList();
+            if (offset > 0 && rows.Count <= offset)
+                return McpHelpers.Status("empty", $"No query regressions past offset {offset}: the window holds {rows.Count}.");
+
+            var fromOffset = rows.Skip(offset).ToList();
+            var truncated = fromOffset.Count > limit;
+            var shownRows = fromOffset.Take(limit).ToList();
+
+            string Reply(IEnumerable<Dictionary<string, object?>> regressionRows, string? note) => JsonSerializer.Serialize(new
+            {
+                server = resolved.DisplayName,
+                hours_back,
+                /* The window floor, always present (false and null when the store covered the baseline). No
+                   effective_hours_back: this payload carries a page `truncated`, and the census holds that key apart
+                   for the window floor (McpPayloadContractCensusTests), so the reach is the instant. */
+                effective_start = notice.EffectiveStart,
+                window_truncated = notice.WindowTruncated,
+                truncation_note = notice.TruncationNote,
+                database_name,
+                /* A fixed lookback ending at the recent window's start, not "every capture ever collected
+                   before it" - the baseline no longer grows with retention (Lite's twin of Darling's #4195). */
+                baseline_start = baselineStart.ToString("o"),
+                baseline_end = windowStart.ToString("o"),
+                baseline_is = $"Query Store captures from baseline_start to the recent window's start ({LocalDataService.BaselineLookbackDays} days)",
+                gate = "Regular average CPU regressed by more than 25% and the rise in CPU per run times the recent runs added at least 1 s of CPU over the window (cost), or the recent Aborted (timeouts) or Exception (errors) rate per hour is at least twice the baseline's (or nonzero where the baseline had none) with at least 3 such runs",
+                /* #6128: every regression that passed the gate, whatever limit asked for; returned_count is this page. */
+                regression_count = Math.Max(rows[0].TotalCount, rows.Count),
+                returned_count = shownRows.Count,
+                truncated,
+                regressions = regressionRows,
+                /* #10842: why a row's compiled_parameters is null when the live fetch could not give it; null when nothing needs saying. */
+                compiled_parameters_note = note,
+                /* #6654: the dropped databases this read left out, in the words get_top_procedures_by_cpu uses. */
+                databases_left_out = DatabasesLeftOut.Named(leftOut),
+                databases_left_out_count = DatabasesLeftOut.Count(leftOut),
+                databases_left_out_note = DatabasesLeftOut.Note(leftOut),
+            }, McpHelpers.JsonOptions);
+
+            string Cap(string reply, int budget, Func<int, string?>? noteForKept) => McpResponseBudget.CapOffsetReply(
+                reply, "regressions", "worst first", "regressions", "limit", offset, McpResponseBudget.AsOfArgument(windowEnd),
+                (payload, kept, inScope) =>
+                {
+                    payload["returned_count"] = kept;
+                    payload["truncated"] = truncated || kept < inScope;
+                    if (noteForKept is not null)
+                        payload["compiled_parameters_note"] = noteForKept(kept);
+                }, budget, "");
+
+            /* #12930: a row the budget cuts must not cost a live fetch, so the plans are read for the rows that can fit. Each measured
+               row carries the smallest values a row can have, so the finished page never keeps more rows than this. */
+            var planRows = shownRows;
+            if (responseByteBudget is int probeBudget)
+            {
+                var smallest = Reply(shownRows.Select(r =>
+                {
+                    var row = RegressionRowJson(r, full_text);
+                    row["compiled_parameters"] = new Dictionary<string, string?>();
+                    row["compiled_parameters_plan_id"] = 0;
+                    return row;
+                }), note: null);
+                var fit = System.Text.Json.Nodes.JsonNode.Parse(Cap(smallest, probeBudget, noteForKept: null))!["regressions"]!.AsArray().Count;
+                planRows = shownRows.Take(fit).ToList();
+            }
 
             /* #10842: each shown row's compiled parameters, from the plan its group ran under last in the recent window. One store read for
                the page. A failed read costs the field, never the rows: the field is null, and compiled_parameters_note says the read failed
@@ -853,7 +929,7 @@ public sealed class McpQueryTools
             try
             {
                 recentPlans = await phases.TimeAsync("recent plans", () => readRecentPlans?.Invoke() ?? dataService.GetQueryStoreRecentPlansAsync(
-                    resolved.ServerId, shownRows.Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList(), hours_back, windowEnd));
+                    resolved.ServerId, planRows.Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList(), hours_back, windowEnd));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -875,39 +951,16 @@ public sealed class McpQueryTools
                 {
                     compiledParametersNote = await phases.TimeAsync("live plan fetch", () => McpQueryStoreLivePlans.FillMissingAsync(
                         recentPlans, fetch ?? earlyFetch?.Fetch ?? McpQueryStoreLivePlans.ForServer(serverManager, resolved.ServerName), liveBudget,
-                        livePlanCache ?? (fetch is null ? LivePlanValueCache.Shared : new LivePlanValueCache(LivePlanValueCache.MaxBytes)), resolved.ServerName));
+                        livePlanCache ?? (fetch is null ? LivePlanValueCache.Shared : new LivePlanValueCache(LivePlanValueCache.MaxBytes)), resolved.ServerName,
+                        livePlanHoldOff ?? (fetch is null ? LivePlanHoldOff.Shared : new LivePlanHoldOff(TimeProvider.System)), database_name));
                 }
             }
 
-            return JsonSerializer.Serialize(new
-            {
-                server = resolved.DisplayName,
-                hours_back,
-                /* The window floor, always present (false and null when the store covered the baseline). No
-                   effective_hours_back: this payload carries a page `truncated`, and the census holds that key apart
-                   for the window floor (McpPayloadContractCensusTests), so the reach is the instant. */
-                effective_start = notice.EffectiveStart,
-                window_truncated = notice.WindowTruncated,
-                truncation_note = notice.TruncationNote,
-                database_name,
-                /* A fixed lookback ending at the recent window's start, not "every capture ever collected
-                   before it" - the baseline no longer grows with retention (Lite's twin of Darling's #4195). */
-                baseline_start = baselineStart.ToString("o"),
-                baseline_end = windowStart.ToString("o"),
-                baseline_is = $"Query Store captures from baseline_start to the recent window's start ({LocalDataService.BaselineLookbackDays} days)",
-                gate = "Regular average CPU regressed by more than 25% and the rise in CPU per run times the recent runs added at least 1 s of CPU over the window (cost), or the recent Aborted (timeouts) or Exception (errors) rate per hour is at least twice the baseline's (or nonzero where the baseline had none) with at least 3 such runs",
-                /* #6128: every regression that passed the gate, whatever limit asked for; returned_count is this page. */
-                regression_count = Math.Max(rows[0].TotalCount, rows.Count),
-                returned_count = Math.Min(rows.Count, limit),
-                truncated,
-                regressions = shownRows.Select(r => RegressionRowJson(r, full_text, recentPlans)),
-                /* #10842: why a row's compiled_parameters is null when the live fetch could not give it; null when nothing needs saying. */
-                compiled_parameters_note = compiledParametersNote,
-                /* #6654: the dropped databases this read left out, in the words get_top_procedures_by_cpu uses. */
-                databases_left_out = DatabasesLeftOut.Named(leftOut),
-                databases_left_out_count = DatabasesLeftOut.Count(leftOut),
-                databases_left_out_note = DatabasesLeftOut.Note(leftOut),
-            }, McpHelpers.JsonOptions);
+            var reply = Reply(shownRows.Select(r => RegressionRowJson(r, full_text, recentPlans)), compiledParametersNote);
+            /* #12930: the MCP page is held to the response budget, the last rows left off. */
+            return responseByteBudget is int budget
+                ? Cap(reply, budget, kept => McpQueryStoreLivePlans.NoteFor(compiledParametersNote, shownRows.Take(kept), recentPlans))
+                : reply;
         }
         catch (Exception ex)
         {

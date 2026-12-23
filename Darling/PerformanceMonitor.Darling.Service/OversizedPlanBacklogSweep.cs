@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
@@ -695,19 +696,16 @@ WHERE tqp.query_plan IS NOT NULL;";
                 connection,
                 FetchCommandTimeoutSeconds);
 
-            await using var reader = await command.ExecuteReaderAsync(budget.Token).ConfigureAwait(false);
-
-            if (!await reader.ReadAsync(budget.Token).ConfigureAwait(false) || await reader.IsDBNullAsync(0, budget.Token).ConfigureAwait(false))
-            {
-                return (PlanFetchVerdict.Expired, null, null);
-            }
-
             /* One managed string, up to a few megabytes, once per fetch. That allocation is the thing the
                capture cap exists to bound — and it is bounded here by the shape rather than by a size: one
                plan at a time, on a connection nothing else is using, off the collection path, at most
                MaxPlansPerServerPerTick per server per pass. The cap's problem was two hundred of these inside
-               a cycle's drain, not one of them. */
-            var planXml = reader.GetString(0);
+               a cycle's drain, not one of them. Read in chunks (#9195), so CPU follows the plan's size. */
+            var planXml = await LivePlanXmlRead.FirstValueAsync(command, budget.Token).ConfigureAwait(false);
+            if (planXml is null)
+            {
+                return (PlanFetchVerdict.Expired, null, null);
+            }
 
             return JudgeFetchedPlan(scrub, planXml, plan.AttemptCount);
         }

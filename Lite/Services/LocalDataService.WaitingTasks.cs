@@ -71,7 +71,7 @@ AND   collection_time > $2
 AND   collection_time <= $3{dbClause}
 {exclude}{MonitorSnapshotClause("program_name", includeMonitor)}
 GROUP BY collection_time, session_id, rtrim(wait_type), database_name
-ORDER BY collection_time DESC, MAX(wait_duration_ms) DESC{limitClause}";
+ORDER BY collection_time DESC, MAX(wait_duration_ms) DESC, session_id, rtrim(wait_type), database_name{limitClause}";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });

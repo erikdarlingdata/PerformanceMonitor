@@ -561,7 +561,7 @@ public sealed partial class DarlingMcpDataTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_top_procedures_by_cpu"), Description("Gets the most expensive stored procedures ranked by total CPU time over a window ending at as_of. Delta-based: requires ~30 minutes after adding a new server before data appears. min/max_cpu_ms and min/max_elapsed_ms are LIFETIME extremes, not windowed (extremes_note flags a provably stale one); cpu_attribution's ratio is omitted, not invented, when its inputs are missing. window_truncated marks a window floor, not a page cut; effective_start / effective_hours_back give the reach actually served. <<GUIDE>> On tier_used=hourly, min/max_cpu_ms and min/max_elapsed_ms are null, as are the columns the rollup does not carry (see precision_note). Shows execution counts, CPU/elapsed times, and I/O metrics. Delta-based: requires ~30 minutes after adding a new server before data appears. With no database_name, rows from a database the server no longer lists rank after the listed ones and carry database_dropped: true." + McpHelpers.WindowTruncatedDescription + " " + McpToolGuideTopics.CpuTimeExtremesAndAttribution)]
+    [McpServerTool(Name = "get_top_procedures_by_cpu"), Description("Gets the most expensive stored procedures ranked by total CPU time over a window ending at as_of. Delta-based: requires ~30 minutes after adding a new server before data appears. min/max_cpu_ms and min/max_elapsed_ms are LIFETIME extremes, not windowed (extremes_note flags a provably stale one); cpu_attribution's ratio is omitted, not invented, when its inputs are missing. window_truncated marks a window floor, not a page cut; effective_start / effective_hours_back give the reach actually served. <<GUIDE>> On tier_used=hourly, min/max_cpu_ms and min/max_elapsed_ms are null, as are the columns the rollup does not carry (see precision_note). Shows execution counts, CPU/elapsed times, and I/O metrics. Delta-based: requires ~30 minutes after adding a new server before data appears. With no database_name, rows from a database the server no longer lists rank after the listed ones and carry database_dropped: true. The page is held to the 32,768-byte response budget, heaviest first, whole rows only: budget_truncated and budget_note appear only on a cut page, and budget_note names the offset that reads on." + McpHelpers.WindowTruncatedDescription + " " + McpToolGuideTopics.CpuTimeExtremesAndAttribution)]
     public static Task<string> GetTopProceduresByCpu(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -572,8 +572,10 @@ public sealed partial class DarlingMcpDataTools
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("'summary' (default) or 'full': full adds the remaining desktop columns (times, read/write/spill extremes), omitting nulls.")] string detail = "summary",
         ILogger? logger = null,
+        [Description("Procedures to skip before the page, heaviest first (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0,
         CancellationToken cancellationToken = default)
-        => GetTopProceduresRanked(postgres, server_name, hours_back, top, database_name, as_of, detail, order_by: null, cancellationToken, logger, tag);
+        => GetTopProceduresRanked(postgres, server_name, hours_back, top, DatabaseFilter.One(database_name), as_of, detail, order_by: null,
+            cancellationToken, logger, tag, offset, McpResponseBudget.DefaultBytes);
 
     /// <summary>
     /// #5226: the body of <see cref="GetTopProceduresByCpu"/> with the ranking choice the web page offers; the MCP
@@ -591,7 +593,8 @@ public sealed partial class DarlingMcpDataTools
     /// </summary>
     internal static async Task<string> GetTopProceduresRanked(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int top, DatabaseFilter databases, string? as_of, string detail,
-        string? order_by, CancellationToken cancellationToken, ILogger? logger = null, string? tag = null)
+        string? order_by, CancellationToken cancellationToken, ILogger? logger = null, string? tag = null,
+        int offset = 0, int? responseByteBudget = null)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -611,6 +614,8 @@ public sealed partial class DarlingMcpDataTools
         var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd);
         if (validation != null) return validation;
         validation = McpHelpers.ValidateTop(top, "top");
+        if (validation != null) return validation;
+        validation = McpHelpers.ValidateOffset(offset, top);
         if (validation != null) return validation;
 
         try
@@ -636,18 +641,22 @@ public sealed partial class DarlingMcpDataTools
                and of a page with rows (databases_left_out + a note), and an empty page's sentence claims only the databases the server
                still has, so "the collector recorded nothing" is never said over a window where it recorded rows in a dropped database. */
             var leftOut = DatabasesLeftOut.Distinct(databases.ExcludedNames);
-            /* Read for top + 1 rows: the extra row is the observed signal that the window held more procedures than top, and the first top
-               rows are the same rows in the same order. */
-            var routed = await DarlingDataReader.GetTopProceduresByCpuRoutedAsync(postgres, resolved.ServerId, requestedStart, now, top + 1, databases, ranking, cancellationToken, tagFilter);
+            /* Read for offset + top + 1 rows: the extra row is the observed signal that the window held more procedures than the page reaches,
+               and the leading rows are the same rows in the same order. */
+            var fetch = offset + top + 1;
+            var routed = await DarlingDataReader.GetTopProceduresByCpuRoutedAsync(postgres, resolved.ServerId, requestedStart, now, fetch, databases, ranking, cancellationToken, tagFilter);
             /* #7725: the databases the server still lists rank first; what the limit leaves is filled from the left-out databases, ranked the same
                way and marked database_dropped, so a dropped database's rows never push out a listed row and the grid is not empty while the work is
-               on record. databases_left_out below then names only the databases with no row in the reply. */
-            var fetched = await DroppedDatabaseRows.FillAsync(routed.Rows, top + 1, leftOut,
+               on record. databases_left_out below then names only the databases with no row up to the page's end. */
+            var fetched = await DroppedDatabaseRows.FillAsync(routed.Rows, fetch, leftOut,
                 async (leftOutFilter, fillTop) => (await DarlingDataReader.GetTopProceduresByCpuRoutedAsync(
                     postgres, resolved.ServerId, requestedStart, now, fillTop, leftOutFilter, ranking, cancellationToken, tagFilter)).Rows);
-            var moreThanTop = fetched.Count > top;
-            var rows = moreThanTop ? fetched.Take(top).ToList() : fetched;
-            var leftOutWithoutRows = DroppedDatabaseMark.WithoutRows(leftOut, rows.Select(r => (string?)r.DatabaseName));
+            var moreThanTop = fetched.Count > offset + top;
+            var rows = fetched.Skip(offset).Take(top).ToList();
+            if (rows.Count == 0 && offset > 0 && fetched.Count > 0)
+                return McpHelpers.Status("empty", $"No procedures past offset {offset}: the window holds {fetched.Count}.");
+            /* The rows up to the page's end, so a later page does not name a database an earlier page showed (#12909). */
+            var leftOutWithoutRows = DroppedDatabaseMark.WithoutRows(leftOut, fetched.Take(offset + top).Select(r => (string?)r.DatabaseName));
             var tierUsed = routed.Tier == RetentionTier.Hourly ? "hourly" : "raw";
 
             /* #4231 stage 3b: hourly-routed rows have no object_type, sql_handle or plan_handle — stated once
@@ -822,9 +831,13 @@ public sealed partial class DarlingMcpDataTools
                 proceduresPayload["tag_filter"] = procedureTagName;
             }
 
-            /* True when the window held more procedures than top; the page is the heaviest top of them. */
+            /* True when the window held more procedures than the page reaches. */
             proceduresPayload["truncated"] = moreThanTop;
-            return proceduresPayload.ToJsonString(McpHelpers.JsonOptions);
+            var reply = proceduresPayload.ToJsonString(McpHelpers.JsonOptions);
+            /* #12909: the MCP page is held to the response budget. The web page passes none and keeps every row. */
+            return responseByteBudget is int budget
+                ? McpResponseBudget.CapProceduresReply(reply, offset, now, moreThanTop, budget)
+                : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

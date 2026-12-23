@@ -532,7 +532,7 @@ internal static class DarlingSessionReader
         /* #7573: the monitor's own waits, left out unless $6 asks. The rows stay stored; a row stored before program_name existed has NULL and is never hidden. */
         AND   ($6::boolean OR {{PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramPredicate("program_name")}})
         GROUP BY collection_time, session_id, rtrim(wait_type), database_name
-        ORDER BY collection_time DESC, MAX(wait_duration_ms) DESC
+        ORDER BY collection_time DESC, MAX(wait_duration_ms) DESC, session_id, rtrim(wait_type), database_name
         LIMIT $4
         """;
 
