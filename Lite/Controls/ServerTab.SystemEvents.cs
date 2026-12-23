@@ -164,7 +164,7 @@ public partial class ServerTab : UserControl
         var data = await Task.Run(() => _dataService.GetDefaultTraceEventsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
         _seDefaultTraceFilterMgr!.UpdateData(data);
         if (DefaultTraceGapNote(_server.DisplayName, _isAzureSqlDatabase) is { } gap)
-            DefaultTraceNoDataMessage.Text = gap;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(DefaultTraceNoDataMessage, gap);
         DefaultTraceNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         DefaultTraceCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
         await RefreshStoredWindowBannerAsync(QueryWindowRelation.DefaultTraceEvents, DefaultTraceWindowTruncatedBanner, hoursBack, fromDate, toDate);

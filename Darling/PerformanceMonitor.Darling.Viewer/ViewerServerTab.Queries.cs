@@ -507,8 +507,8 @@ public partial class ViewerServerTab
                 {
                     var showingSince = BannerTime(servedStart!.Value);
                     text = $"Showing since {showingSince}{startReason}"
-                        + (widePlan?.Source?.BannerNote() is { } rollupNote ? $" · {rollupNote}" : string.Empty)
-                        + (slicerSince is null || slicerSince == showingSince ? string.Empty : $" · slicer since {slicerSince}");
+                        + (widePlan?.Source?.BannerNote() is { } rollupNote ? $", {rollupNote}" : string.Empty)
+                        + (slicerSince is null || slicerSince == showingSince ? string.Empty : $", slicer since {slicerSince}");
                 }
                 else if (hourlyServed && hourly!.Value.FirstBucket is null)
                 {
@@ -517,7 +517,7 @@ public partial class ViewerServerTab
                 else if (hourlyServed)
                 {
                     text = $"Showing {BannerTime(requestedStartUtc)}"
-                        + (slicerSince is null ? string.Empty : $" · slicer since {slicerSince}");
+                        + (slicerSince is null ? string.Empty : $", slicer since {slicerSince}");
                 }
                 else
                 {
@@ -561,7 +561,7 @@ public partial class ViewerServerTab
         if (tableSlicerSince is not null)
         {
             banner.Text = (truncated
-                ? $"Showing since {gridSince} · slicer since {tableSlicerSince}"
+                ? $"Showing since {gridSince}, slicer since {tableSlicerSince}"
                 : $"Slicer since {tableSlicerSince} (the grid shows the full window)") + tierSuffix;
         }
         else
@@ -789,7 +789,7 @@ public partial class ViewerServerTab
 
     /// <summary>What the regressions banner adds when the store starts at or after the range's start (#6750).</summary>
     internal const string QueryStoreRegressionsEmptyBaselineSuffix =
-        " · the baseline holds no hours, so timeouts and errors are flagged on recent runs alone, and a cost flag can come only from a run before the window that was collected later";
+        ". The baseline holds no hours, so timeouts and errors are flagged on recent runs alone, and a cost flag can come only from a run before the window that was collected later";
 
     /// <summary>
     /// Loads the Plan Corrections grid (#1952), the engine's own automatic plan correction recommendations over the toolbar's

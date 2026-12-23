@@ -413,7 +413,7 @@ public partial class JobHistoryTab : UserControl
             {
                 var s = statuses[0];
                 AgentStatusIndicator.Text = s.IsAgentProblem || s.AgentRunning
-                    ? $"Agent: {s.StatusDisplay} · Next run: {s.NextScheduledRunLocal}"
+                    ? $"Agent: {s.StatusDisplay}, next run: {s.NextScheduledRunLocal}"
                     : $"Agent: {s.StatusDisplay}";
                 AgentStatusIndicator.Foreground = s.IsAgentProblem ? alertBrush : okBrush;
             }

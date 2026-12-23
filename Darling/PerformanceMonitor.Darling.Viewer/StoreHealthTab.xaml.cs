@@ -272,7 +272,7 @@ public partial class StoreHealthTab : UserControl
     private async Task LoadAutovacuumSettingsAsync(ViewerLoadTimer timer)
     {
         var (settingsText, _) = await AutovacuumSettingsOutcomeAsync(timer, fresh: false);
-        AutovacuumSettingsTextBlock.Text = settingsText;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(AutovacuumSettingsTextBlock, settingsText);
         AutovacuumSettingsTextBlock.Visibility = settingsText.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -593,8 +593,8 @@ public partial class StoreHealthTab : UserControl
                 /* #9374: rows that are the store's last measured sizes stay when the live read fails, and the strip keeps saying so. */
                 _tablesGoodAtUtc = null;
                 TablesDataGrid.ItemsSource = null;
-                HeaderText.Text = "The store tables failed to load.";
-                TablesMessage.Text = text;
+                PerformanceMonitor.Ui.EmptyState.SetMessage(HeaderText, "The store tables failed to load.");
+                PerformanceMonitor.Ui.EmptyState.SetMessage(TablesMessage, text);
                 TablesMessage.Visibility = Visibility.Visible;
             }
 
@@ -605,7 +605,7 @@ public partial class StoreHealthTab : UserControl
         var (settingsText, settingsReadAtUtc) = await settingsOutcome;
         if (_loads.Superseded(nameof(LoadTablesAsync), gen)) return;
 
-        AutovacuumSettingsTextBlock.Text = settingsText;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(AutovacuumSettingsTextBlock, settingsText);
         AutovacuumSettingsTextBlock.Visibility = settingsText.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (_tablesReadAtUtc is { } tablesAt && settingsReadAtUtc is { } settingsAt && settingsAt < tablesAt)
         {
@@ -621,9 +621,9 @@ public partial class StoreHealthTab : UserControl
     {
         if (TablesDataGrid.Items.Count == 0)
         {
-            TablesMessage.Text = "Loading store tables…";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(TablesMessage, "Loading store tables…");
             TablesMessage.Visibility = Visibility.Visible;
-            HeaderText.Text = "Loading store tables…";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(HeaderText, "Loading store tables…");
         }
     }
 
@@ -632,14 +632,14 @@ public partial class StoreHealthTab : UserControl
     {
         if (IndexesDataGrid.Items.Count == 0)
         {
-            IndexesMessage.Text = "Loading store indexes…";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(IndexesMessage, "Loading store indexes…");
             IndexesMessage.Visibility = Visibility.Visible;
-            IndexHeaderText.Text = "Loading store indexes…";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(IndexHeaderText, "Loading store indexes…");
         }
 
         if (CoverageDataGrid.Items.Count == 0)
         {
-            CoverageMessage.Text = "Loading partition index coverage…";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(CoverageMessage, "Loading partition index coverage…");
             CoverageMessage.Visibility = Visibility.Visible;
         }
     }
@@ -651,8 +651,8 @@ public partial class StoreHealthTab : UserControl
         var rows = StoreHealthRows.Tables(tableRows);
         DataGridSort.ReplaceItems(TablesDataGrid, rows);
         TablesDataGrid.SelectedItem = selected is null ? null : rows.Find(r => r.Table == selected);
-        HeaderText.Text = StoreHealthRows.HeaderText(tableRows);
-        TablesMessage.Text = "The store has no tables to show.";
+        PerformanceMonitor.Ui.EmptyState.SetMessage(HeaderText, StoreHealthRows.HeaderText(tableRows));
+        PerformanceMonitor.Ui.EmptyState.SetMessage(TablesMessage, "The store has no tables to show.");
         TablesMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -661,16 +661,16 @@ public partial class StoreHealthTab : UserControl
     {
         var indexRows = StoreHealthRows.Indexes(read.Indexes);
         DataGridSort.ReplaceItems(IndexesDataGrid, indexRows);
-        IndexHeaderText.Text = StoreHealthRows.IndexHeaderText(read.Indexes);
-        IndexesMessage.Text = "The store has no indexes to show.";
+        PerformanceMonitor.Ui.EmptyState.SetMessage(IndexHeaderText, StoreHealthRows.IndexHeaderText(read.Indexes));
+        PerformanceMonitor.Ui.EmptyState.SetMessage(IndexesMessage, "The store has no indexes to show.");
         IndexesMessage.Visibility = indexRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         var coverageRows = StoreHealthRows.CoverageRows(read.Coverage);
         DataGridSort.ReplaceItems(CoverageDataGrid, coverageRows);
         CoverageDataGrid.Visibility = coverageRows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        CoverageMessage.Text = read.CoverageLeftOutNote is null
+        PerformanceMonitor.Ui.EmptyState.SetMessage(CoverageMessage, read.CoverageLeftOutNote is null
             ? "No partitioned tables in the store have indexes to check."
-            : "The partition index coverage was left out. " + read.CoverageLeftOutNote;
+            : "The partition index coverage was left out. " + read.CoverageLeftOutNote);
         CoverageMessage.Visibility = coverageRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -720,10 +720,10 @@ public partial class StoreHealthTab : UserControl
                 IndexesDataGrid.ItemsSource = null;
                 CoverageDataGrid.ItemsSource = null;
                 CoverageDataGrid.Visibility = Visibility.Collapsed;
-                IndexHeaderText.Text = "The store indexes failed to load.";
-                IndexesMessage.Text = text;
+                PerformanceMonitor.Ui.EmptyState.SetMessage(IndexHeaderText, "The store indexes failed to load.");
+                PerformanceMonitor.Ui.EmptyState.SetMessage(IndexesMessage, text);
                 IndexesMessage.Visibility = Visibility.Visible;
-                CoverageMessage.Text = "Partition index coverage failed to load.";
+                PerformanceMonitor.Ui.EmptyState.SetMessage(CoverageMessage, "Partition index coverage failed to load.");
                 CoverageMessage.Visibility = Visibility.Visible;
             }
 

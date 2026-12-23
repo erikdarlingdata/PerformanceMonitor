@@ -121,8 +121,8 @@ public partial class IdentityCapacityTab : UserControl
         var scans = ViewerIdentityCapacityText.ScanRows(read);
         ColumnsDataGrid.ItemsSource = columns;
         ScanDataGrid.ItemsSource = scans;
-        ColumnsEmptyMessage.Text = ViewerIdentityCapacityText.ColumnsEmptyText(read);
-        ScanEmptyMessage.Text = ViewerIdentityCapacityText.ScanEmptyText(read);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(ColumnsEmptyMessage, ViewerIdentityCapacityText.ColumnsEmptyText(read));
+        PerformanceMonitor.Ui.EmptyState.SetMessage(ScanEmptyMessage, ViewerIdentityCapacityText.ScanEmptyText(read));
         ColumnsEmptyMessage.Visibility = columns.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ScanEmptyMessage.Visibility = scans.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }

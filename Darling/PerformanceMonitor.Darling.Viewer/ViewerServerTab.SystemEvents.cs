@@ -255,7 +255,7 @@ public partial class ViewerServerTab
         ClientStep(timer, "Default Trace grid build", () => _seDefaultTraceFilterMgr!.UpdateData(data));
         await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "Default Trace", startUtc, data.Select(r => r.EventTimeUtc));
         if (DefaultTraceGapNote(_server.DisplayName, _server.EngineEdition, _server.EngineKind) is { } gap)
-            DefaultTraceNoDataMessage.Text = gap;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(DefaultTraceNoDataMessage, gap);
         DefaultTraceNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         DefaultTraceCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "event") : "";
     }

@@ -421,7 +421,7 @@ public partial class RecommendationsTab : UserControl
                 SectionsScroll.Visibility = Visibility.Collapsed;
                 EmptyMessage.Visibility = Visibility.Collapsed;
                 WindowEmptyMessage.Visibility = Visibility.Collapsed;
-                InsufficientDataMessage.Text = vm.InsufficientDataMessage;
+                PerformanceMonitor.Ui.EmptyState.SetMessage(InsufficientDataMessage, vm.InsufficientDataMessage);
                 InsufficientDataMessage.Visibility = Visibility.Visible;
                 break;
 
@@ -430,7 +430,7 @@ public partial class RecommendationsTab : UserControl
                 SectionsScroll.Visibility = Visibility.Collapsed;
                 EmptyMessage.Visibility = Visibility.Collapsed;
                 InsufficientDataMessage.Visibility = Visibility.Collapsed;
-                WindowEmptyMessage.Text = vm.WindowEmptyMessage;
+                PerformanceMonitor.Ui.EmptyState.SetMessage(WindowEmptyMessage, vm.WindowEmptyMessage);
                 WindowEmptyMessage.Visibility = Visibility.Visible;
                 break;
 

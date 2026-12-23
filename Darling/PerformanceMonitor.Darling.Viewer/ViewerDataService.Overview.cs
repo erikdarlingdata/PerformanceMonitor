@@ -1203,7 +1203,7 @@ public sealed class ServerSummaryItem
                 parts.Add($"Last: {FormatMinutesAgo(LastDeadlockMinutesAgo.Value)}");
             }
 
-            return string.Join(" · ", parts);
+            return string.Join(", ", parts);
         }
     }
 
@@ -1255,7 +1255,7 @@ public sealed class ServerSummaryItem
                 parts.Add(DarlingPgInstanceReader.PendingRestartAdvisory(pg.PendingRestartCount, pg.PendingRestartSettings) ?? "");
             }
 
-            return string.Join(" · ", parts);
+            return string.Join(", ", parts);
         }
     }
 

@@ -78,7 +78,7 @@ public partial class ViewerServerTab
         ClientStep(timer, "CPU scheduler grid build", () => CpuSchedulerGrid.ItemsSource = CpuSchedulerGridRow.Build(snapshotTask.Result));
 
         var gap = CpuSchedulerGapNote(_server.DisplayName, _server.EngineEdition, _server.EngineKind);
-        CpuSchedulerNoDataMessage.Text = gap ?? "";
+        PerformanceMonitor.Ui.EmptyState.SetMessage(CpuSchedulerNoDataMessage, gap ?? "");
         CpuSchedulerNoDataMessage.Visibility = gap is null ? Visibility.Collapsed : Visibility.Visible;
     }
 

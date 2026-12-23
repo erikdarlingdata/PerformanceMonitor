@@ -949,7 +949,7 @@ public sealed class FleetRollup
 
         return headline.Equals(label, StringComparison.Ordinal)
             ? label + ": " + coverage
-            : headline + " · " + coverage;
+            : headline + ", " + coverage;
     }
 
     /// <summary>"N of M measured" when the card banded over unmeasured metrics, else "" — the web fleet

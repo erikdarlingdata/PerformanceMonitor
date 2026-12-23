@@ -9,10 +9,12 @@
 using System;
 using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Media;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Ui;
 
@@ -91,8 +93,44 @@ public static class EmptyState
             parent.Children.Add(existing);
         }
 
-        existing.Text = text ?? GetText(surface) ?? DefaultGridText;
+        SetMessage(existing, text ?? GetText(surface) ?? DefaultGridText);
+        existing.IsHitTestVisible = existing.ToolTip is not null; // a tooltip needs the mouse
         existing.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// #12805: sets a panel message. A long one shows its first sentence, with the whole text as the tooltip and as the
+    /// screen reader's help text.
+    /// </summary>
+    public static void SetMessage(TextBlock block, string? text) => SetShortened(block, text ?? "", null);
+
+    /// <summary><see cref="SetMessage(TextBlock, string?)"/> for a message with a further explanation for the tooltip.</summary>
+    public static void SetShortened(TextBlock block, string text, string? detail)
+    {
+        var shown = ShortText.FirstSentence(text);
+        var shortened = shown.Length < text.Length;
+        var full = shortened && detail is not null ? text + "\n\n" + detail : shortened ? text : detail;
+        block.Text = shown;
+
+        if (full is null)
+        {
+            /* Only what an earlier call here put on the block is taken off, so a XAML tooltip stays. */
+            if (AutomationProperties.GetHelpText(block).Length > 0)
+            {
+                block.ClearValue(FrameworkElement.ToolTipProperty);
+                block.ClearValue(FrameworkElement.CursorProperty);
+                block.ClearValue(AutomationProperties.HelpTextProperty);
+                block.ClearValue(UIElement.IsHitTestVisibleProperty);
+            }
+
+            return;
+        }
+
+        block.ToolTip = new TextBlock { Text = full, TextWrapping = TextWrapping.Wrap, MaxWidth = 520 };
+        ToolTipService.SetShowDuration(block, 120000);
+        AutomationProperties.SetHelpText(block, full);
+        block.Cursor = System.Windows.Input.Cursors.Help;
+        block.IsHitTestVisible = true;
     }
 
     /// <summary>What a surface says between the moment its tab is picked and the moment its first read returns (#8647).</summary>

@@ -260,7 +260,7 @@ public partial class ViewerServerTab
 
         if (!keepsOwnEmptyText)
         {
-            message.Text = text;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(message, text);
             message.Visibility = visibility;
             return;
         }
@@ -271,7 +271,7 @@ public partial class ViewerServerTab
         }
 
         var gapShows = visibility == Visibility.Visible;
-        message.Text = gapShows ? text : _ownNoDataText[message];
+        PerformanceMonitor.Ui.EmptyState.SetMessage(message, gapShows ? text : _ownNoDataText[message]);
         message.Visibility = gapShows || rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -290,6 +290,6 @@ public partial class ViewerServerTab
         }
 
         var (text, visibility) = await EngineGapStateAsync(collectorName, rowCount);
-        message.Text = visibility == Visibility.Visible ? text : _ownNoDataText[message];
+        PerformanceMonitor.Ui.EmptyState.SetMessage(message, visibility == Visibility.Visible ? text : _ownNoDataText[message]);
     }
 }

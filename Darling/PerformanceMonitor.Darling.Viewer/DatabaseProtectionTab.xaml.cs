@@ -127,7 +127,7 @@ public partial class DatabaseProtectionTab : UserControl
         DatabasesDataGrid.ItemsSource = rows;
         PlatformColumn.Visibility = ViewerDatabaseProtectionText.ShowsPlatformColumn(rows) ? Visibility.Visible : Visibility.Collapsed;
         CheckDbOptionsColumn.Visibility = rows.Any(r => r.CheckDbOptions.Length > 0) ? Visibility.Visible : Visibility.Collapsed;
-        EmptyMessage.Text = ViewerDatabaseProtectionText.EmptyText(read);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(EmptyMessage, ViewerDatabaseProtectionText.EmptyText(read));
         EmptyMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 

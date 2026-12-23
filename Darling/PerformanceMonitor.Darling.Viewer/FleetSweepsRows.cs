@@ -94,6 +94,10 @@ internal static class FleetSweepsRows
     /// <summary>An ISO instant (as the builders write them) as fleet-wide text, labelled with its zone; empty when it is not one.
     /// A sweep belongs to the whole fleet and no server, so it never takes the active server tab's clock: Local mode reads this
     /// machine's zone and every other mode reads UTC (<see cref="ViewerTimeHelper.FormatFleetWide(DateTime, string)"/>).</summary>
+    /// <summary>#12805: a stored reason carries round-trip UTC times. On screen they read like the tab's other times.</summary>
+    internal static string LocalTimes(string text) =>
+        System.Text.RegularExpressions.Regex.Replace(text, @"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)", m => Local(m.Value));
+
     internal static string Local(string iso) => Local(iso, ViewerTimeHelper.CurrentDisplayMode);
 
     /// <summary><see cref="Local(string)"/> for an explicit display mode.</summary>
@@ -146,7 +150,7 @@ internal static class FleetSweepsRows
                 Str(v, "server"),
                 Str(v, "previous_band") is { Length: > 0 } p ? p : "—",
                 Str(v, "band"),
-                Str(v, "reason") is { Length: > 0 } r ? r : "—"))
+                Str(v, "reason") is { Length: > 0 } r ? LocalTimes(r) : "—"))
             .ToList();
 
     /// <summary>The would-have-paged ledger rows; null when the sweep carries no ledger (an alerts-on sweep: no check was made).</summary>
@@ -164,7 +168,7 @@ internal static class FleetSweepsRows
     internal static List<FleetSweepTransitionRow> Transitions(JsonObject detail) =>
         Objects(Obj(Obj(detail["report"])["changes"])["band_transitions"])
             .Select(t => new FleetSweepTransitionRow(
-                Str(t, "server"), Str(t, "from"), Str(t, "to"), Str(t, "reason") is { Length: > 0 } r ? r : "—"))
+                Str(t, "server"), Str(t, "from"), Str(t, "to"), Str(t, "reason") is { Length: > 0 } r ? LocalTimes(r) : "—"))
             .ToList();
 
     /// <summary>The note under the changes grid: the web's three cases (first sweep, nothing changed) plus the new and departed server lines.</summary>

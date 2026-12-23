@@ -1375,7 +1375,7 @@ public partial class ServerTab : UserControl
                 {
                     if (RunningJobsGrid.Items.Count > 0) return; /* rows from an earlier load stay on screen */
                     RunningJobsNoDataMessage.Tag ??= RunningJobsNoDataMessage.Text;
-                    RunningJobsNoDataMessage.Text = "Waiting for a store write to finish. The running jobs show when it ends.";
+                    PerformanceMonitor.Ui.EmptyState.SetMessage(RunningJobsNoDataMessage, "Waiting for a store write to finish. The running jobs show when it ends.");
                     RunningJobsNoDataMessage.Visibility = System.Windows.Visibility.Visible;
                 })));
             }
@@ -1384,7 +1384,7 @@ public partial class ServerTab : UserControl
                 AppLogger.Info("ServerTab", $"[{_server.DisplayName}] Running jobs read failed: {ex.Message}");
                 _runningJobsFilterMgr!.UpdateData(new List<RunningJobRow>());
                 RunningJobsNoDataMessage.Tag ??= RunningJobsNoDataMessage.Text; /* the words kept for when the read works again */
-                RunningJobsNoDataMessage.Text = RunningJobsReadFailedText(ex);
+                PerformanceMonitor.Ui.EmptyState.SetMessage(RunningJobsNoDataMessage, RunningJobsReadFailedText(ex));
                 RunningJobsNoDataMessage.Visibility = System.Windows.Visibility.Visible;
                 return;
             }
@@ -1414,7 +1414,7 @@ public partial class ServerTab : UserControl
     /// </summary>
     internal void ShowRunningJobsNotCurrent(DateTime lastGoodCollectionUtc)
     {
-        RunningJobsNoDataMessage.Text = RunningJobsCurrency.NotCurrentNote(lastGoodCollectionUtc, utc => CollectionHealthTime.Format(utc, _serverClock));
+        PerformanceMonitor.Ui.EmptyState.SetMessage(RunningJobsNoDataMessage, RunningJobsCurrency.NotCurrentNote(lastGoodCollectionUtc, utc => CollectionHealthTime.Format(utc, _serverClock)));
         RunningJobsNoDataMessage.Visibility = System.Windows.Visibility.Visible;
     }
 

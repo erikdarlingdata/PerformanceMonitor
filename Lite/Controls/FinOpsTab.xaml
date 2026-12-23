@@ -1306,7 +1306,7 @@
                       <StackPanel x:Name="LockingDetailPanel" Margin="2,2,2,8" MaxWidth="720" HorizontalAlignment="Left">
                         <TextBlock Margin="0,0,0,8" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}">
                             <Run Text="{Binding SchemaName, Mode=OneWay}"/><Run Text="."/><Run Text="{Binding TableName, Mode=OneWay}"/>
-                            <Run Text="  ·  "/><Run Text="{Binding IndexName, Mode=OneWay}"/>
+                            <Run Text=", "/><Run Text="{Binding IndexName, Mode=OneWay}"/>
                         </TextBlock>
                         <Grid>
                             <Grid.ColumnDefinitions>

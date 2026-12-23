@@ -242,8 +242,8 @@ public sealed partial class ViewerDataService
             }
 
             return new ViewerPerfCastRead(ViewerPerfCastRead.Unavailable, read.CpuHours.Count == 0
-                ? string.Create(CultureInfo.InvariantCulture, $"No CPU sample in the {query.LookbackDays}-day window ending {end:o}, so there is nothing to project from. The cpu_utilization collector has not run in it.")
-                : string.Create(CultureInfo.InvariantCulture, $"No counted CPU hour in the {query.LookbackDays}-day window ending {end:o}: {CountText.Plural(read.CpuHours.Count, "hour")} {(read.CpuHours.Count == 1 ? "holds" : "hold")} CPU samples, but none has {CpuHeadroomEngine.MinimumSampledMinutes} sampled minutes, so there is nothing to project from."),
+                ? string.Create(CultureInfo.InvariantCulture, $"No CPU sample in the {query.LookbackDays}-day window ending {ViewerTimeHelper.FormatForDisplay(end, "yyyy-MM-dd HH:mm")}, so there is nothing to project from. The cpu_utilization collector has not run in it.")
+                : string.Create(CultureInfo.InvariantCulture, $"No counted CPU hour in the {query.LookbackDays}-day window ending {ViewerTimeHelper.FormatForDisplay(end, "yyyy-MM-dd HH:mm")}: {CountText.Plural(read.CpuHours.Count, "hour")} {(read.CpuHours.Count == 1 ? "holds" : "hold")} CPU samples, but none has {CpuHeadroomEngine.MinimumSampledMinutes} sampled minutes, so there is nothing to project from."),
                 null);
         }
 

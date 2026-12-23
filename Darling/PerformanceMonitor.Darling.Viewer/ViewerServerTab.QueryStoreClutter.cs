@@ -67,7 +67,7 @@ public partial class ViewerServerTab
             + ". The proxy is the non-sleep QDS_* waits plus the clerk, and it is a proxy, not the whole of Query Store's cost.";
 
         var serverNote = result.Overhead.ServerNote;
-        QueryStoreClutterServerNote.Text = serverNote ?? string.Empty;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(QueryStoreClutterServerNote, serverNote ?? string.Empty);
         QueryStoreClutterServerNote.Visibility = serverNote is null ? Visibility.Collapsed : Visibility.Visible;
 
         /* A reload keeps whichever row is still selected explained, and clears the pane when the selection

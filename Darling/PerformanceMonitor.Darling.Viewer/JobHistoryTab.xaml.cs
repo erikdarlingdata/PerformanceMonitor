@@ -354,7 +354,7 @@ public partial class JobHistoryTab : UserControl
             if (serverId.HasValue)
             {
                 var s = statuses[0];
-                AgentStatusIndicator.Text = $"Agent: {s.StatusDisplay} · Next run: {s.NextScheduledRunLocal}";
+                AgentStatusIndicator.Text = $"Agent: {s.StatusDisplay}, next run: {s.NextScheduledRunLocal}";
                 AgentStatusIndicator.Foreground = s.AgentRunning ? okBrush : alertBrush;
             }
             else

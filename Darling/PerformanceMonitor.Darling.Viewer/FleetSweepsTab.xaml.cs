@@ -112,7 +112,7 @@ public partial class FleetSweepsTab : UserControl
                 _binding = false;
             }
 
-            NoRunsMessage.Text = "No sweeps in this span. Widen it, or check that fleet_sweep.enabled is on. The service log says why a sweep was missed.";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(NoRunsMessage, "No sweeps in this span. Widen it, or check that fleet_sweep.enabled is on. The service log says why a sweep was missed.");
             NoRunsMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             LastRefreshedIndicator.Text = "Last refreshed " + ViewerTimeHelper.RefreshedStamp();
             _timelineLoaded = true;
@@ -156,8 +156,8 @@ public partial class FleetSweepsTab : UserControl
                 /* Absence is not a fault: no sweep yet (fresh install / engine off), or a selected sweep that retention has pruned. */
                 DetailHeaderPanel.Visibility = Visibility.Collapsed;
                 DetailTabs.Visibility = Visibility.Collapsed;
-                NoDetailMessage.Text = (id is null ? "No sweep has been recorded yet." : "Sweep not found.")
-                    + " Sweeps appear here once fleet_sweep.enabled is on and the cadence elapses.";
+                PerformanceMonitor.Ui.EmptyState.SetMessage(NoDetailMessage, (id is null ? "No sweep has been recorded yet." : "Sweep not found.")
+                    + " Sweeps appear here once fleet_sweep.enabled is on and the cadence elapses.");
                 NoDetailMessage.Visibility = Visibility.Visible;
                 _detailLoaded = true;
                 return;
@@ -191,7 +191,7 @@ public partial class FleetSweepsTab : UserControl
             ? Visibility.Visible : Visibility.Collapsed;
 
         TransitionsDataGrid.ItemsSource = FleetSweepsRows.Transitions(detail);
-        ChangesNote.Text = FleetSweepsRows.ChangesNote(detail);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(ChangesNote, FleetSweepsRows.ChangesNote(detail));
 
         /* The ledger tab shows whenever the sweep carries one (every master-off sweep), empty included: the operator sees what silence cost,
            or that it cost nothing. An alerts-on sweep carries none, because no such check was made. */
@@ -230,9 +230,9 @@ public partial class FleetSweepsTab : UserControl
             var rows = FleetSweepsRows.WatchItems(node);
             WatchItemsDataGrid.ItemsSource = rows;
             WatchLabel.Text = closed ? "Closed watch items" : "Open right now (open + carried)";
-            NoWatchMessage.Text = closed
+            PerformanceMonitor.Ui.EmptyState.SetMessage(NoWatchMessage, closed
                 ? "No closed watch items."
-                : "No watch items are open or carried.";
+                : "No watch items are open or carried.");
             NoWatchMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             _watchItemsLoaded = true;
         }

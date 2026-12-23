@@ -80,7 +80,7 @@ public sealed partial class ViewerDataService
         return new ViewerIdentityCapacityRead(
             ViewerIdentityCapacityRead.Unavailable,
             string.Create(CultureInfo.InvariantCulture,
-                $"No identity capacity scan in the {hoursBack}-hour window ending {DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Utc):o}. The identity_capacity collector has not run in it, or has not reached the database yet."),
+                $"No identity capacity scan in the {hoursBack}-hour window ending {ViewerTimeHelper.FormatForDisplay(windowEndUtc, "yyyy-MM-dd HH:mm")}. The identity_capacity collector has not run in it, or has not reached the database yet."),
             read);
     }
 }

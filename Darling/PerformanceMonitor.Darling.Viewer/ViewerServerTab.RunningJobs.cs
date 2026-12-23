@@ -43,7 +43,7 @@ public partial class ViewerServerTab
             /* A failed read is not "no jobs are running": the grid empties and says the read failed (the caller also reports it
                in the status bar). The grid used to keep whatever its last load said, "No SQL Agent jobs are running." included. */
             _runningJobsFilterMgr!.UpdateData(new System.Collections.Generic.List<RunningJobRow>());
-            RunningJobsNoDataMessage.Text = RunningJobsReadFailedText();
+            PerformanceMonitor.Ui.EmptyState.SetMessage(RunningJobsNoDataMessage, RunningJobsReadFailedText());
             RunningJobsNoDataMessage.Visibility = Visibility.Visible;
             throw;
         }
@@ -76,7 +76,7 @@ public partial class ViewerServerTab
     /// </summary>
     internal void ShowRunningJobsNotCurrent(DateTime lastGoodCollectionUtc)
     {
-        RunningJobsNoDataMessage.Text = PerformanceMonitor.Alerting.RunningJobsCurrency.NotCurrentNote(lastGoodCollectionUtc, utc => ViewerTimeHelper.FormatForDisplay(utc, "yyyy-MM-dd HH:mm:ss"));
+        PerformanceMonitor.Ui.EmptyState.SetMessage(RunningJobsNoDataMessage, PerformanceMonitor.Alerting.RunningJobsCurrency.NotCurrentNote(lastGoodCollectionUtc, utc => ViewerTimeHelper.FormatForDisplay(utc, "yyyy-MM-dd HH:mm:ss")));
         RunningJobsNoDataMessage.Visibility = Visibility.Visible;
     }
 

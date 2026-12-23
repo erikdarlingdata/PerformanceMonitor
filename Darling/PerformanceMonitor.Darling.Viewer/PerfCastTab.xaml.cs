@@ -838,7 +838,7 @@ public partial class PerfCastTab : UserControl
         if (projection is null)
         {
             ProjectionChart.Visibility = Visibility.Collapsed;
-            NoChartMessage.Text = message ?? "";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(NoChartMessage, message ?? "");
             NoChartMessage.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
             ProjectionChart.Refresh();
             return;

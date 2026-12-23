@@ -204,7 +204,7 @@ public partial class ServerTab : UserControl
             _awsRdsKind, _sqlMajorVersion, _engineEdition);
         var gapShows = gap.Visibility == Visibility.Visible;
 
-        message.Text = gapShows ? gap.Text : ownText;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(message, gapShows ? gap.Text : ownText);
         message.Visibility = gapShows || (keepsOwnEmptyText && rowCount == 0) ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -285,7 +285,7 @@ public partial class ServerTab : UserControl
         var (text, visibility) = CollectorOutcomeState(
             _server.DisplayName, _isAzureSqlDatabase, "tempdb_stats", rowCount, status, errorMessage, observedUtc,
             collectorLastRunUtc, serverLastCollectedUtc, serverFirstCollectedUtc);
-        TempDbNoDataMessage.Text = text;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(TempDbNoDataMessage, text);
         TempDbNoDataMessage.Visibility = visibility;
     }
 

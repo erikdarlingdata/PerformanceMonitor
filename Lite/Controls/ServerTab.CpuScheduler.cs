@@ -86,7 +86,7 @@ public partial class ServerTab : UserControl
             CpuSchedulerGrid.ItemsSource = CpuSchedulerGridRow.Build(snapshotTask.Result);
 
             var gap = CpuSchedulerGapNote(_server.DisplayName, _isAzureSqlDatabase);
-            CpuSchedulerNoDataMessage.Text = gap ?? "";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(CpuSchedulerNoDataMessage, gap ?? "");
             CpuSchedulerNoDataMessage.Visibility = gap is null ? Visibility.Collapsed : Visibility.Visible;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
