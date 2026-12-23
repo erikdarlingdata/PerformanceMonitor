@@ -228,7 +228,7 @@
 
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,4,0,0">
                 <!-- No IsDefault: a multi-field form, where Enter-to-submit is a surprise (#1828/#1859). -->
-                <Button Content="Save" Width="90" Height="28" Margin="0,0,8,0" Click="Save_Click"/>
+                <Button x:Name="SaveButton" Content="Save" Width="90" Height="28" Margin="0,0,8,0" Click="Save_Click"/>
                 <Button Content="Cancel" Width="90" Height="28" IsCancel="True" Click="Cancel_Click"/>
             </StackPanel>
         </StackPanel>

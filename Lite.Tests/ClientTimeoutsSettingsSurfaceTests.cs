@@ -100,8 +100,8 @@ public sealed class ClientTimeoutsSettingsSurfaceTests
     {
         /* The alert's top database and top client application (the pre-fill) are saved only when both fields show. */
         Assert.Equal(AttentionEvaluator.MetricName, PerformanceMonitor.Notifications.AlertFamily.ClientTimeoutsMetric);
-        Assert.True(PerformanceMonitorLite.Services.MuteRulePatternFields.AllowsDatabase(AttentionEvaluator.MetricName));
-        Assert.True(PerformanceMonitorLite.Services.MuteRulePatternFields.AllowsClientApp(AttentionEvaluator.MetricName));
+        Assert.True(PerformanceMonitor.Notifications.MuteRulePatternFields.AllowsDatabase(AttentionEvaluator.MetricName));
+        Assert.True(PerformanceMonitor.Notifications.MuteRulePatternFields.AllowsClientApp(AttentionEvaluator.MetricName));
     }
 
     /* ---------------- the engine's view of the statics ---------------- */

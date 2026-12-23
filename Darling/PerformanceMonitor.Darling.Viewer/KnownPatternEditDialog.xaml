@@ -29,6 +29,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <TextBlock Grid.Row="0" x:Name="HeaderText" Text="Add Known Pattern" FontSize="18" FontWeight="Bold"
@@ -82,9 +83,10 @@
         <TextBlock Grid.Row="6" Text="Expires (local time; blank = never)" HorizontalAlignment="Left" Margin="0,0,0,4"/>
         <TextBox Grid.Row="7" x:Name="ExpiresBox" Margin="0,0,0,8" ToolTip="yyyy-MM-dd or yyyy-MM-dd HH:mm, in the time zone the Viewer displays."/>
 
-        <StackPanel Grid.Row="8" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+        <TextBlock Grid.Row="8" x:Name="StatusText" Foreground="{DynamicResource WarningTextBrush}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
+        <StackPanel Grid.Row="9" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
             <!-- No IsDefault: a multi-line note makes Enter-to-submit a surprise, as in the mute rule dialog (#1828/#1859). -->
-            <Button Content="_Save" Width="80" Height="30" Margin="0,0,8,0" Click="Save_Click"/>
+            <Button x:Name="SaveButton" Content="_Save" Width="80" Height="30" Margin="0,0,8,0" Click="Save_Click"/>
             <Button Content="_Cancel" Width="80" Height="30" Click="Cancel_Click" IsCancel="True"/>
         </StackPanel>
     </Grid>

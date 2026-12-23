@@ -57,7 +57,12 @@ public partial class NotificationRouteEditDialog : Window
 
     private readonly bool _built;
 
-    /// <summary>The route as edited — the caller persists it.</summary>
+    /// <summary>The store write, run while the dialog is open (#12961): null when it saved, else the text to show. Unset, Save only closes.</summary>
+    internal Func<Task<string?>>? Save { get; set; }
+
+    private readonly DialogSave _saver;
+
+    /// <summary>The route as edited — <see cref="Save"/> persists it.</summary>
     public NotificationRouteRow Route { get; private set; }
 
     /// <summary>The route as stored, for the sealed values a blank box keeps (#5366).</summary>
@@ -106,6 +111,7 @@ public partial class NotificationRouteEditDialog : Window
         System.Collections.Generic.IEnumerable<NotificationRouteRow>? allRoutes = null)
     {
         InitializeComponent();
+        _saver = new DialogSave(this, SaveButton, ValidationText);
         /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
@@ -318,7 +324,7 @@ public partial class NotificationRouteEditDialog : Window
            "Analysis: *" to its canonical text (#7999), so the grid and the resolver agree about what kind of route this is. */
         Route.MetricMatch = NotificationRouteKinds.MatchToSave(SelectedMatch(), Route.MetricMatch);
 
-        DialogResult = true;
+        _saver.Run(Save);
     }
 
     // ── The route's own generic URL signing key (#5998) ──

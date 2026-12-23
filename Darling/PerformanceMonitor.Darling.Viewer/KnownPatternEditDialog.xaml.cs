@@ -9,8 +9,10 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Threading.Tasks;
 using System.Windows;
 using PerformanceMonitor.Common.KnownPatterns;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -25,12 +27,18 @@ public partial class KnownPatternEditDialog : Window
 
     private readonly List<ServerChoice> _servers;
 
-    /// <summary>The accepted input; set when the dialog closes with true.</summary>
+    /// <summary>The store write, run while the dialog is open (#12961): null when it saved, else the text to show. Unset, Save only closes.</summary>
+    internal Func<Task<string?>>? Save { get; set; }
+
+    private readonly DialogSave _saver;
+
+    /// <summary>The accepted input; set before <see cref="Save"/> runs.</summary>
     public KnownPatternInput? Input { get; private set; }
 
     public KnownPatternEditDialog(IReadOnlyList<(int ServerId, string Name)> servers, KnownPattern? existing = null)
     {
         InitializeComponent();
+        _saver = new DialogSave(this, SaveButton, StatusText);
 
         _servers = new List<ServerChoice> { new(null, "All servers") };
         foreach (var (serverId, name) in servers)
@@ -82,7 +90,7 @@ public partial class KnownPatternEditDialog : Window
         }
 
         Input = input;
-        DialogResult = true;
+        _saver.Run(Save);
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e) => DialogResult = false;

@@ -741,12 +741,7 @@ public partial class AlertsHistoryTab : UserControl
         };
         context.PopulateFromDetailText(item.DetailText);
 
-        var dialog = new Windows.MuteRuleDialog(context) { Owner = Window.GetWindow(this) };
-        if (dialog.ShowDialog() == true)
-        {
-            if (PendingRestoreNotice.Refuse("config_mute_rules", Window.GetWindow(this))) return;
-            await SaveMuteRuleAsync(dialog.Rule);
-        }
+        await CreateMuteRuleAsync(context);
     }
 
     private async void MuteSimilarAlerts_Click(object sender, RoutedEventArgs e)
@@ -761,32 +756,34 @@ public partial class AlertsHistoryTab : UserControl
             MetricName = item.MetricName
         };
 
-        var dialog = new Windows.MuteRuleDialog(context) { Owner = Window.GetWindow(this) };
-        if (dialog.ShowDialog() == true)
-        {
-            if (PendingRestoreNotice.Refuse("config_mute_rules", Window.GetWindow(this))) return;
-            await SaveMuteRuleAsync(dialog.Rule);
-        }
+        await CreateMuteRuleAsync(context);
     }
 
-    /// <summary>Saves a mute rule from either menu item. A refused save (false) gets the notice box. A save that throws (#10088)
-    /// gets the failure line and no reload, which would clear it. The list reloads after any save that returned.</summary>
-    internal async System.Threading.Tasks.Task SaveMuteRuleAsync(MuteRule rule)
+    private async System.Threading.Tasks.Task CreateMuteRuleAsync(AlertMuteContext context)
     {
-        if (MuteRuleService == null) return;
+        var dialog = new Windows.MuteRuleDialog(context) { Owner = Window.GetWindow(this) };
+        dialog.Save = () => SaveMuteRuleAsync(dialog.Rule);
+        if (dialog.ShowDialog() == true) await LoadAlertsAsync();
+    }
+
+    /// <summary>Saves a mute rule from either menu item and answers the text the open dialog shows, or null when it saved. A save
+    /// that throws (#10088) also gets the tab's failure line.</summary>
+    internal async System.Threading.Tasks.Task<string?> SaveMuteRuleAsync(MuteRule rule)
+    {
+        const string failed = "The mute rule could not be saved, so it was not applied. The log has the reason.";
+        if (MuteRuleService is not { } service) return failed;
         try
         {
-            var saved = await MuteRuleService.AddRuleAsync(rule);
-            if (!saved) PendingRestoreNotice.SaveFailed(Window.GetWindow(this));
-            else ClearFailure(fromAction: true);
+            var refusal = await PendingRestoreNotice.MuteAddRefusalAsync(service, rule);
+            if (refusal is null) ClearFailure(fromAction: true);
+            return refusal;
         }
         catch (Exception ex)
         {
             AppLogger.Error("AlertsHistory", $"Failed to save mute rule: {ex.Message}", ex);
-            SetActionFailure("The mute rule could not be saved, so it was not applied. The log has the reason.");
-            return;
+            SetActionFailure(failed);
+            return failed;
         }
-        await LoadAlertsAsync();
     }
 
     #endregion
