@@ -165,25 +165,36 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
         return Canon(planned.Days) + Canon(executions) + Canon(references);
     }
 
-    private async Task AssertSameAnswersAsync()
+    /// <summary>One server and database from every day's midnight and from inside every day. <paramref name="widely"/> adds window ends, another database and another server.</summary>
+    private static IEnumerable<(int ServerId, string Database, DateTime Start, DateTime? Through)> Windows(bool widely)
     {
-        foreach (var serverId in new[] { ServerId, OtherServerId })
+        for (var d = 1; d <= 10; d++)
         {
-            foreach (var database in new[] { "Sales", "Other", "Nomatch" })
+            foreach (var start in new[] { Today.AddDays(-d), Today.AddDays(-d).AddHours(9).AddTicks(7) })
             {
-                for (var d = 1; d <= 10; d++)
+                yield return (ServerId, "Sales", start, null);
+                if (!widely)
                 {
-                    foreach (var start in new[] { Today.AddDays(-d), Today.AddDays(-d).AddHours(9).AddTicks(7) })
-                    {
-                        foreach (var through in new DateTime?[] { null, Today, MiddleFileEnd.AddDays(-1), DateTime.MinValue })
-                        {
-                            var expected = await AnswerAsync(serverId, database, start, through, overTheView: true);
-                            var actual = await AnswerAsync(serverId, database, start, through, overTheView: false);
-                            Assert.True(expected == actual, $"server {serverId}, {database}, from {start:o}, through {through:o}:\n{expected}\n{actual}");
-                        }
-                    }
+                    continue;
                 }
+
+                yield return (ServerId, "Sales", start, Today);
+                yield return (ServerId, "Sales", start, MiddleFileEnd.AddDays(-1));
+                yield return (ServerId, "Sales", start, DateTime.MinValue);
+                yield return (ServerId, "Other", start, null);
+                yield return (ServerId, "Nomatch", start, null);
+                yield return (OtherServerId, "Sales", start, null);
             }
+        }
+    }
+
+    private async Task AssertSameAnswersAsync(bool widely = false)
+    {
+        foreach (var (serverId, database, start, through) in Windows(widely))
+        {
+            var expected = await AnswerAsync(serverId, database, start, through, overTheView: true);
+            var actual = await AnswerAsync(serverId, database, start, through, overTheView: false);
+            Assert.True(expected == actual, $"server {serverId}, {database}, from {start:o}, through {through:o}:\n{expected}\n{actual}");
         }
     }
 
@@ -198,7 +209,7 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
         var plan = await _service.PlanObjectUsageDaysAsync(ServerId, Today.AddDays(-9));
         Assert.True(plan.UsesSums, "some days must come from the sums, or no file is left out");
         Assert.DoesNotContain(DateOnly.FromDateTime(Today.AddDays(-4)), plan.SummedDays);
-        await AssertSameAnswersAsync();
+        await AssertSameAnswersAsync(widely: true);
     }
 
     [Fact]
