@@ -26,7 +26,7 @@ public static class CardWatchReader
 {
     private sealed record WatchLayer(int? ServerId, string CollectorName, int? FrequencyMinutes, int? RunAtMinute) : IScheduleFrequencyOverride;
 
-    private static readonly string[] s_cardCollectors = ["blocked_process_report", "dmv_blocking_snapshot", "deadlocks", "pg_database_stats"];
+    private static readonly string[] s_cardCollectors = ["blocked_process_report", "dmv_blocking_snapshot", "deadlocks", "pg_blocking", "pg_database_stats"];
 
     private const string CardSchedulesSql = """
         SELECT server_id, collector_name, frequency_minutes
@@ -65,9 +65,10 @@ public static class CardWatchReader
         WHERE NOT w.lost
         """;
 
-    /// <summary>The (server, collector) pairs that watched the range to its end. A failed read throws.</summary>
+    /// <summary>The (server, collector) pairs that watched the range to its end. <paramref name="postgresIds"/> names the PostgreSQL
+    /// servers among <paramref name="serverIds"/>: a server is asked only for its own engine's collectors. A failed read throws.</summary>
     public static async Task<IReadOnlySet<(int ServerId, string Collector)>> ReadAsync(
-        NpgsqlDataSource postgres, IReadOnlyList<int> serverIds, DateTime startUtc, DateTime endUtc, int commandTimeoutSeconds,
+        NpgsqlDataSource postgres, IReadOnlyList<int> serverIds, IReadOnlySet<int> postgresIds, DateTime startUtc, DateTime endUtc, int commandTimeoutSeconds,
         CancellationToken cancellationToken = default)
     {
         var watched = new HashSet<(int ServerId, string Collector)>();
@@ -111,7 +112,7 @@ public static class CardWatchReader
         var asked = new Dictionary<(int ServerId, string Collector), int>();
         foreach (var serverId in starts.Keys)
         {
-            foreach (var collector in s_cardCollectors)
+            foreach (var collector in s_cardCollectors.Where(c => c.StartsWith("pg_", StringComparison.Ordinal) == postgresIds.Contains(serverId)))
             {
                 if (CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes(collector, serverId, layers) is int interval)
                 {
@@ -167,9 +168,11 @@ public static class CardWatchReader
         return watched;
     }
 
-    /// <summary>Whether either blocking collector watched the range for the server.</summary>
-    public static bool BlockingWatched(IReadOnlySet<(int ServerId, string Collector)> watched, int serverId) =>
-        watched.Contains((serverId, "blocked_process_report")) || watched.Contains((serverId, "dmv_blocking_snapshot"));
+    /// <summary>Whether one of the engine's blocking collectors watched the range for the server.</summary>
+    public static bool BlockingWatched(IReadOnlySet<(int ServerId, string Collector)> watched, int serverId, bool isPostgres) =>
+        isPostgres
+            ? watched.Contains((serverId, "pg_blocking"))
+            : watched.Contains((serverId, "blocked_process_report")) || watched.Contains((serverId, "dmv_blocking_snapshot"));
 
     /// <summary>Whether the engine's deadlock collector watched the range for the server.</summary>
     public static bool DeadlocksWatched(IReadOnlySet<(int ServerId, string Collector)> watched, int serverId, bool isPostgres) =>

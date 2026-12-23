@@ -880,8 +880,8 @@ public sealed class ServerSummaryItem
 
     public long PgBlockingCapturesWithBlocking { get; set; }
 
-    /// <summary>Whether a PostgreSQL target's blocking was measured: at least one capture ran in the window.</summary>
-    public bool PgBlockingMeasured => PgBlockingCapturesTotal > 0;
+    /// <summary>Whether a PostgreSQL target's blocking was measured: a capture saw some, or captures ran and the window was watched to its end (#12948).</summary>
+    public bool PgBlockingMeasured => PgBlockingCapturesWithBlocking > 0 || (PgBlockingCapturesTotal > 0 && BlockingWatched);
 
     /// <summary>The worst blocking wait (ms) observed in the window — the "max: Ns" detail + Critical band input.</summary>
     public long MaxBlockingWaitMs { get; set; }
@@ -1154,7 +1154,7 @@ public sealed class ServerSummaryItem
             /* #7616: PostgreSQL has captures, not waits, so no longest wait and no "Last"; the rate it banded on, then the sample size. */
             if (IsPostgres)
             {
-                if (!PgBlockingMeasured) return "no capture in the hour";
+                if (!PgBlockingMeasured) return PgBlockingCapturesTotal > 0 ? "not watched in the past hour" : "no capture in the hour";
                 if (PgBlockingCapturesTotal < ServerHealthClassifier.PostgresBlockingMinimumCaptures)
                 {
                     return ServerHealthClassifier.PostgresBlockingTooFewCapturesDetail;
