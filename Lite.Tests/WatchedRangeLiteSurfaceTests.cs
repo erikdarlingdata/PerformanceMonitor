@@ -303,6 +303,33 @@ VALUES ($1, $2, $3, $4, $2, 'wait_info', '<event name=""wait_info""/>')",
         }
     }
 
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    public async Task WaitTrend_ForAWaitWithNoRows_SaysNothingWaitedOnlyWhereWatched(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 24, "wait_stats");
+        await SeedRunsAsync(Held, 1, "cpu_utilization"); /* the server itself is not offline */
+        await _seed.ExecuteAsync(@"
+INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_waiting_tasks, delta_wait_time_ms, delta_signal_wait_time_ms)
+VALUES ($1, $2, $3, $4, 'PAGEIOLATCH_SH', 10, 5000, 100)",
+            _nextId++, Naive(_end.AddHours(-20)), _serverId, ServerName);
+
+        var message = Root(await McpWaitTools.GetWaitTrend(Service(), _serverManager, "CXPACKET", ServerName, 24, as_of: _end.ToString("yyyy-MM-ddTHH:mm:ssZ")))
+            .GetProperty("message").GetString()!;
+
+        if (shape == Held)
+        {
+            Assert.Contains("so there was no waiting on it in this window", message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain("no waiting on it", message, StringComparison.Ordinal);
+            AssertSentence(shape, message);
+        }
+    }
+
     /// <summary>A reload with no stored card is "All clear" only when the hours the last pass covered were watched.</summary>
     [Theory]
     [InlineData(Held)]

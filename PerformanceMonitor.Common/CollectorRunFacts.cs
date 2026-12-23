@@ -115,8 +115,10 @@ public sealed record CollectorRunFacts(
         if (RowsCollectedInWindow is > 0)
         {
             var storedAll = scope is null ? "" : " across all databases";
+            /* #12948: the run log counts rows that retention has removed since, so only the rows still stored were searched. */
+            var searched = notWatched is null ? "none of them" : "none of those still stored";
             return string.Create(CultureInfo.InvariantCulture,
-                $"{collectorName} ran {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the last {CountText.Plural(hoursBack, "hour")} and stored {CountText.Plural(RowsCollectedInWindow ?? 0, "row")}{storedAll}, but none of them match this request. {storedRowsExplanation ?? "Check the filters, or try a wider window."}{(notWatched is null ? "" : " " + notWatched)}");
+                $"{collectorName} ran {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the last {CountText.Plural(hoursBack, "hour")} and stored {CountText.Plural(RowsCollectedInWindow ?? 0, "row")}{storedAll}, but {searched} match this request. {storedRowsExplanation ?? "Check the filters, or try a wider window."}{(notWatched is null ? "" : " " + notWatched)}");
         }
 
         var verdict = scope is null ? $"found no {found} to store" : $"stored no {found} for {scope}";

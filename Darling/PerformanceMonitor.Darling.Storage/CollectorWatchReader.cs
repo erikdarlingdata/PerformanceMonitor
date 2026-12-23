@@ -173,21 +173,36 @@ public static class CollectorWatchReader
         /* Runs that stored nothing have no rows to lose, so the floor is asked only when it can change the verdict. */
         if (range is not { RowsStored: 0 } && range.LastOkUtc is not null)
         {
-            range = range with { HeldFromUtc = await HeldFromAsync(postgres, name, collectorName, start, end, gap, cancellationToken) };
+            range = range with { HeldFromUtc = await HeldFromAsync(postgres, id, name, collectorName, start, end, gap, range.RowsStored > 0, cancellationToken) };
         }
 
         return range;
     }
 
     /// <summary>Where the collector's rows start, asked from one gap before the range so a daily collector's last rows count. A table
-    /// the floor cannot probe answers the start: nothing shows its rows are gone.</summary>
+    /// the floor cannot probe answers the start: nothing shows its rows are gone. A table with no purge schedule has only its oldest row
+    /// for an edge, so when <paramref name="runsStoredRows"/> and no row is left in the range, the rows are gone (null).</summary>
     private static async Task<DateTime?> HeldFromAsync(
-        NpgsqlDataSource postgres, string serverName, string collectorName, DateTime start, DateTime end, TimeSpan gap, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, DateTime start, DateTime end, TimeSpan gap, bool runsStoredRows,
+        CancellationToken cancellationToken)
     {
         if (CollectorCatalog.Find(collectorName) is not { } schema
             || !DataWindowFloor.Source.TryForCollectorTable(schema.TargetTable, out var source))
         {
             return start;
+        }
+
+        if (runsStoredRows && source.RetentionDefaultDays is null)
+        {
+            await using var command = Command(postgres,
+                $"SELECT EXISTS (SELECT 1 FROM {PgSchemaGenerator.CollectSchema}.{source.Relation} AS f WHERE f.server_id = $1 AND f.{source.TimeColumn} >= $2 AND f.{source.TimeColumn} <= $3)");
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            AddTimestamp(command, start - gap);
+            AddTimestamp(command, end);
+            if (await command.ExecuteScalarAsync(cancellationToken) is false)
+            {
+                return null;
+            }
         }
 
         var held = await DataWindowFloor.GetAsync(

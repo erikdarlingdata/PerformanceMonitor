@@ -314,12 +314,13 @@ public sealed partial class DarlingMcpDataTools
                     return precondition;
                 }
 
-                /* #6446: the collector skips the ignored (benign) waits, so only those are never collected; a wait type it would
-                   store that had no waiting in the window is empty, not not_collected. The hint stays for a typo. */
-                var miss = TrendPayloads.WaitTrendMiss(wait_type, hours_back, IgnoredWaitDefaults.All, collected);
                 /* #7010: an empty or unavailable miss over a window the store does not reach back to is not a true negative, so it carries
                    the window floor under hints (merged into the collected_wait_types hint); not_collected is permanent and carries none. */
                 var missNotice = await TableNoticeAsync(postgres, "wait_stats", resolved.ServerName, start, now, emptyAnswer: true, cancellationToken);
+                /* #6446: the collector skips the ignored (benign) waits, so only those are never collected; a wait type it would
+                   store that had no waiting in the window is empty, not not_collected. The hint stays for a typo. */
+                var miss = TrendPayloads.WaitTrendMiss(wait_type, hours_back, IgnoredWaitDefaults.All, collected,
+                    missNotice.WatchSentence, missNotice.WindowState == "not_held");
                 /* #7167: an empty miss from an offline server answers unavailable, as the get_pg_* reads do. */
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, WithWindowHints(miss, missNotice), cancellationToken, start);
             }

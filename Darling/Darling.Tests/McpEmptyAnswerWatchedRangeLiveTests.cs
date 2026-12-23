@@ -33,6 +33,7 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
     [InlineData("health_other_type", "system_health_events", "held", "Not a blind spot.")]
     [InlineData("health_nothing_stored", "system_health_events", "held", "true negative rather than missing data")]
     [InlineData("wait_types", "wait_stats", "held", "so this window was quiet")]
+    [InlineData("wait_trend", "wait_stats", "held", "so there was no waiting on it in this window")]
     [InlineData("heatmap", "query_stats", "held", "A server that is up and idle looks exactly like this")]
     [InlineData("heatmap_filtered", "query_stats", "held", "A server that is up and idle looks exactly like this")]
     [InlineData("regressions", "query_store", "held", "this is the all-clear")]
@@ -45,6 +46,7 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
     [InlineData("health_other_type", "system_health_events", "partway", "Not a blind spot.")]
     [InlineData("health_nothing_stored", "system_health_events", "partway", "true negative rather than missing data")]
     [InlineData("wait_types", "wait_stats", "partway", "so this window was quiet")]
+    [InlineData("wait_trend", "wait_stats", "partway", "so there was no waiting on it in this window")]
     [InlineData("heatmap", "query_stats", "partway", "A server that is up and idle looks exactly like this")]
     [InlineData("heatmap_filtered", "query_stats", "partway", null)]
     [InlineData("regressions", "query_store", "partway", "this is the all-clear")]
@@ -120,14 +122,42 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
         });
     }
 
+    /// <summary>
+    /// The run log outlives the rows. Runs that stored rows which are gone do not make an unread range "not collected yet", and the
+    /// rows counted in the log are not rows a filter was tried on.
+    /// </summary>
+    [Theory]
+    [InlineData("wait_trend", "wait_stats", "have been collected")]
+    [InlineData("queries", "query_stats", "none of them match")]
+    public async Task AMiss_OverRowsThatAreGone_DoesNotSpeakForThem_AgainstDevPostgres(string read, string collector, string falseClaim)
+    {
+        var name = $"darling-mcp-watched-{read}-gone";
+        await WindowFloorLiveHarness.RunAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG"), [collector], [name], Tables, async (connection, postgres, _) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var end = DateTime.UtcNow;
+            await WindowFloorLiveHarness.SeedServerAsync(connection, name, end.AddDays(-30), collector, null, 60, end, Tables, ct);
+            await SeedRunsAsync(connection, name, collector, end.AddHours(-26), end, "SUCCESS", null, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collection_log SET rows_collected = 5 WHERE server_id = $1 AND collector_name = $2",
+                ServerIdHelper.GetDeterministicHashCode(name), collector);
+
+            var message = JsonDocument.Parse(await CallAsync(postgres, name, read, ct)).RootElement.GetProperty("message").GetString()!;
+
+            Assert.DoesNotContain(falseClaim, message, StringComparison.Ordinal);
+            Assert.Contains("are no longer stored", message, StringComparison.Ordinal);
+        });
+    }
+
     private static Task<string> CallAsync(NpgsqlDataSource postgres, string name, string read, CancellationToken ct) => read switch
     {
         "health_other_type" or "health_nothing_stored" => DarlingMcpHealthParserTools.GetMemoryNodeOOM(postgres, name, 24, 50),
         "wait_types" => DarlingMcpDataTools.GetWaitTypes(postgres, name, 24),
+        "wait_trend" => DarlingMcpDataTools.GetWaitTrend(postgres, "PAGEIOLATCH_SH", name, 24, cancellationToken: ct),
         "heatmap" => DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, name, 24),
         "heatmap_filtered" => DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, name, 24, database_name: Db),
         "regressions" => DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, name, 24, cancellationToken: ct),
         "timeouts" => DarlingMcpClientTimeoutTools.GetClientTimeouts(postgres, name, 24, cancellationToken: ct),
+        "queries" => DarlingMcpDataTools.GetTopQueriesByCpu(postgres, name, 24, 10, database_name: Db, cancellationToken: ct),
         "queries_tag" => DarlingMcpDataTools.GetTopQueriesByCpu(postgres, name, 24, 10, tag: "untagged", cancellationToken: ct),
         "queries_parallel" => DarlingMcpDataTools.GetTopQueriesByCpu(postgres, name, 24, 10, parallel_only: true, cancellationToken: ct),
         "procedures_tag" => DarlingMcpDataTools.GetTopProceduresByCpu(postgres, name, 24, 10, tag: "untagged", cancellationToken: ct),
@@ -152,6 +182,12 @@ SELECT row_number() OVER () + (SELECT COALESCE(MAX(log_id), 0) FROM collection_l
                     @"INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
 VALUES ($1, $2, $3, $4, $2, 'error_reported', '<event/>')",
                     CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-48)), serverId, name);
+                break;
+            case "wait_trend":
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_waiting_tasks, delta_wait_time_ms, delta_signal_wait_time_ms)
+VALUES ($1, $2, $3, $4, 'CXPACKET', 10, 5000, 100)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-8)), serverId, name);
                 break;
             case "wait_types":
                 await DarlingMcpTestData.ExecAsync(connection, ct,
