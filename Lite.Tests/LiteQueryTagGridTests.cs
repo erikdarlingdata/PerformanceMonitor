@@ -130,7 +130,7 @@ public sealed class LiteQueryTagGridTests : IClassFixture<SharedDuckDbFixture>
         await _service.BuildQueryTagMapAsync();
 
         Assert.Equal("Reports", (await GridAsync(null)).Single().QueryTag);
-        Assert.Contains("next pass", QueryTagGrid.AssignedMessage(target, "Reports"), StringComparison.Ordinal);
+        Assert.Contains("next tag update", QueryTagGrid.AssignedMessage(target, "Reports"), StringComparison.Ordinal);
     }
 
     [Fact]

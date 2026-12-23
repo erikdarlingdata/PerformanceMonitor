@@ -86,7 +86,7 @@ public sealed class ManageQueryTagsModelTests : IClassFixture<SharedDuckDbFixtur
         var outcome = await _model.CreateTagAsync("Reports", null);
 
         Assert.True(outcome.Ok);
-        Assert.Contains("next pass", outcome.Message, StringComparison.Ordinal);
+        Assert.Contains("next tag update", outcome.Message, StringComparison.Ordinal);
     }
 
     [Fact]
