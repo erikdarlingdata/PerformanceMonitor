@@ -97,7 +97,7 @@ public sealed class ServerTabChartCardsTests
             Draw(false);
             Expect(found, "collected", block.Text, own);
 
-            typeof(ServerTab).GetField("_isAzureSqlDatabase", Instance)!.SetValue(tab, true);
+            typeof(ServerTab).GetField("_engineEdition", Instance)!.SetValue(tab, PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
             Draw(true);
             Expect(found, "engine gap", block.Text, ServerTab.SystemHealthGapNote("chart-cards-test", isAzureSqlDatabase: true)!);
             return found;
