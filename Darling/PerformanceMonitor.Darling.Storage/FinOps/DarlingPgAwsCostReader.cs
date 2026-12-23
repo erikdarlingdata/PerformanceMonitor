@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
@@ -91,6 +92,84 @@ GROUP BY source_id, metric_name
 
     /// <param name="aurora">True for Aurora. RDS has no billed I/O check, and only RDS counts low free memory.</param>
     /// <param name="cpuPrecondition">Why Performance Insights has no data for this server, or null.</param>
+    /// <summary>
+    /// The checks for an Aurora or RDS PostgreSQL target, or null for every other target. The service and the Viewer both decide here.
+    /// </summary>
+    public static async Task<(PgAwsCostAnswer Answer, decimal Monthly)?> ReadIfAwsAsync(
+        NpgsqlDataSource dataSource, int serverId, string serverName, string? engineKind, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        if (!MonitoredEngineKind.IsPostgres(engineKind) || MonitoredEngineKind.IsAzurePostgres(engineKind))
+        {
+            return null;
+        }
+
+        /* Whether a postgres target is on RDS is not stored, so a recent run of the RDS-only collector says so. */
+        var now = DateTime.UtcNow;
+        if (CollectorEngineCapability.RdsEndpointGapMessage(serverName, engineKind, RdsOnlyCollector,
+                await RanRecentlyAsync(dataSource, serverId, now, commandTimeoutSeconds, cancellationToken)) is not null)
+        {
+            return null;
+        }
+
+        var monthly = await FinOpsUtilizationFigures.GetMonthlyCostUsdAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+        var answer = await ReadAsync(
+            dataSource, serverId, MonitoredEngineKind.IsAurora(engineKind), monthly, now,
+            await CpuPreconditionAsync(dataSource, serverId, serverName, commandTimeoutSeconds, cancellationToken), commandTimeoutSeconds, cancellationToken);
+        return (answer, monthly);
+    }
+
+    private const string RdsOnlyCollector = "pg_instance_cluster";
+
+    /// <summary>A failed probe counts as a run, so it makes no claim.</summary>
+    private static async Task<bool> RanRecentlyAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime now, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var command = dataSource.CreateCommand(
+                "SELECT EXISTS (SELECT 1 FROM collection_log WHERE server_id = $1 AND collector_name = $4 AND collection_time >= $2 AND collection_time <= $3)");
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            command.Parameters.Add(new NpgsqlParameter { Value = DateTime.SpecifyKind(now - CollectorEngineCapability.RdsEndpointRunLookback, DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlDbType.Timestamp });
+            command.Parameters.Add(new NpgsqlParameter { Value = DateTime.SpecifyKind(now, DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlDbType.Timestamp });
+            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = RdsOnlyCollector });
+            return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>The message the CPU collector's last run stored (Performance Insights off, a refused call), or null.</summary>
+    private static async Task<string?> CpuPreconditionAsync(
+        NpgsqlDataSource dataSource, int serverId, string serverName, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        const string collector = "pg_cpu_utilization";
+        try
+        {
+            await using var command = dataSource.CreateCommand(CollectorOutcomeStatements.LatestCollectorOutcomeSql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collector });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return null;
+            }
+
+            return CollectorRuntimePrecondition.CollectionOutcomeMessage(
+                serverName, collector,
+                reader.IsDBNull(0) ? null : reader.GetString(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
     public static async Task<PgAwsCostAnswer> ReadAsync(
         NpgsqlDataSource dataSource, int serverId, bool aurora, decimal monthly, DateTime nowUtc, string? cpuPrecondition,
         int commandTimeoutSeconds, CancellationToken cancellationToken = default)

@@ -11,7 +11,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage.FinOps;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
@@ -24,36 +23,8 @@ internal static class DarlingMcpPgAwsCost
         NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
     {
         var (_, engineKind, _, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, cancellationToken);
-        if (!MonitoredEngineKind.IsPostgres(engineKind) || MonitoredEngineKind.IsAzurePostgres(engineKind))
-        {
-            return null;
-        }
-
-        /* Whether a postgres target is on RDS is not stored, so a recent run of the RDS-only collector says so. */
-        var now = DateTime.UtcNow;
-        if (await DarlingPgRdsOnlyStatus.GapMessageAsync(postgres, serverId, serverName, now, "pg_instance_cluster", cancellationToken) is not null)
-        {
-            return null;
-        }
-
-        var monthly = await FinOpsUtilizationFigures.GetMonthlyCostUsdAsync(postgres, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
-        var answer = await DarlingPgAwsCostReader.ReadAsync(
-            postgres, serverId, MonitoredEngineKind.IsAurora(engineKind), monthly, now,
-            await PreconditionAsync(postgres, serverId, serverName, cancellationToken), McpCommandDeadlines.ReadSeconds, cancellationToken);
-        return (answer, monthly);
-    }
-
-    /// <summary>The message the CPU collector's last run stored (Performance Insights off, a refused call), or null.</summary>
-    private static async Task<string?> PreconditionAsync(NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
-    {
-        var status = await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "pg_cpu_utilization", cancellationToken);
-        if (status is null)
-        {
-            return null;
-        }
-
-        using var document = System.Text.Json.JsonDocument.Parse(status);
-        return document.RootElement.TryGetProperty("message", out var message) ? message.GetString() : null;
+        return await DarlingPgAwsCostReader.ReadIfAwsAsync(
+            postgres, serverId, serverName, engineKind, McpCommandDeadlines.ReadSeconds, cancellationToken);
     }
 
     internal static object[] Checks(PgAwsCostAnswer answer) => answer.Checks.Select(c => (object)new

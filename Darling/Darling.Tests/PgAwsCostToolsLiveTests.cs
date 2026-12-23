@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
@@ -88,6 +89,37 @@ public sealed class PgAwsCostToolsLiveTests
             Assert.Equal(1, doc.RootElement.GetProperty("recommendations").GetArrayLength());
         }
     }
+
+    [Fact]
+    public async Task TheViewerLoad_ShowsTheCostChecksForAnAwsTarget_AndNotCollectedForAnotherPostgres()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to run the live cost tool tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var connection = await postgres.OpenConnectionAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+
+        var aws = await viewer.GetRecommendationsViewAsync(Server("aurora-postgres"), ct);
+        Assert.False(aws.NotCollected);
+        Assert.Null(aws.EmptyText);
+        Assert.Contains("I/O: ", aws.Note);
+        Assert.Contains("Instance size: ", aws.Note);
+
+        var other = await viewer.GetRecommendationsViewAsync(Server("postgres"), ct);
+        Assert.True(other.NotCollected);
+        Assert.Equal(FinOpsServerChoice.PostgresNotCollected, other.EmptyText);
+
+        /* The sub-tab is open to the target the read can answer. */
+        Assert.Null(FinOpsServerChoice.NotCollectedLine(Server("aurora-postgres"), crossServer: false, recommendations: true));
+        Assert.NotNull(FinOpsServerChoice.NotCollectedLine(Server("aurora-postgres"), crossServer: false));
+    }
+
+    private static DarlingServer Server(string engineKind) =>
+        new(ServerId, ServerName, ServerName, true, null, 0m, engineKind: engineKind);
 
     private static string[] Checks(JsonElement root) => root.GetProperty("checks").EnumerateArray()
         .Select(c => $"{c.GetProperty("check").GetString()}:{c.GetProperty("status").GetString()}").ToArray();

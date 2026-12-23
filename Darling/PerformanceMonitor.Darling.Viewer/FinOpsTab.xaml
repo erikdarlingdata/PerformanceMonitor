@@ -1340,12 +1340,12 @@
                                     </DataGridTextColumn>
                                     <!-- No savings estimate (no monthly cost set for the server) reads as a dash with a tooltip naming the setting. -->
                                     <DataGridTextColumn Binding="{Binding EstMonthlySavings, StringFormat='${0:N0}', TargetNullValue='-'}" Width="130" SortMemberPath="EstMonthlySavings">
-                                        <DataGridTextColumn.Header><StackPanel Orientation="Horizontal" Background="Transparent" ToolTip="Estimated monthly savings in dollars if the finding is acted on, from this server's Monthly Cost. A dash means no estimate: no monthly cost is set."><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="EstMonthlySavings" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Est. Savings ($/mo)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
+                                        <DataGridTextColumn.Header><StackPanel Orientation="Horizontal" Background="Transparent" ToolTip="Estimated monthly savings in dollars if the finding is acted on, from this server's Monthly Cost. A dash means no estimate. Point at it for the reason."><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="EstMonthlySavings" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Est. Savings ($/mo)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle>
                                             <Style TargetType="TextBlock" BasedOn="{StaticResource NumericCell}">
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding EstMonthlySavings}" Value="{x:Null}">
-                                                        <Setter Property="ToolTip" Value="No estimate: set this server's Monthly Cost ($) in its server settings to see estimated savings."/>
+                                                        <Setter Property="ToolTip" Value="{Binding NoEstimateText}"/>
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>

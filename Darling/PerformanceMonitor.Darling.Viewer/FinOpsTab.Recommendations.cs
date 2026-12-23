@@ -29,16 +29,17 @@ public partial class FinOpsTab
         FinOpsRecommendationsNoDataMessage.Visibility = Visibility.Collapsed;
         try
         {
-            var (data, skippedNote) = await ViewerServerTab.Timed(timer, "recommendations read", _dataService.GetRecommendationsWithNoteAsync(_server.ServerId, _server.MonthlyCostUsd));
+            var view = await ViewerServerTab.Timed(timer, "recommendations read", _dataService.GetRecommendationsViewAsync(_server));
 
             ViewerServerTab.ClientStep(timer, "recommendations bind", () =>
             {
                 /* #5558: databases this server holds only as an Availability Group secondary copy are left to the primary's findings. */
-                FinOpsRecommendationsSecondaryNote.Text = skippedNote ?? "";
-                FinOpsRecommendationsSecondaryNote.Visibility = skippedNote is null ? Visibility.Collapsed : Visibility.Visible;
-                _finopsRecommendationsFilterMgr!.UpdateData(data);
-                FinOpsRecommendationsNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.For(data.Count);
+                FinOpsRecommendationsSecondaryNote.Text = view.Note ?? "";
+                FinOpsRecommendationsSecondaryNote.Visibility = view.Note is null ? Visibility.Collapsed : Visibility.Visible;
+                _finopsRecommendationsFilterMgr!.UpdateData(view.Rows);
+                FinOpsRecommendationsNoDataMessage.Text = view.EmptyText ?? "";
+                FinOpsRecommendationsNoDataMessage.Visibility = view.Rows.Count == 0 && view.EmptyText is not null ? Visibility.Visible : Visibility.Collapsed;
+                FinOpsRecommendationsCountIndicator.Text = view.NotCollected ? "" : FinOpsRecommendationsCountText.For(view.Rows.Count);
             });
         }
         catch
