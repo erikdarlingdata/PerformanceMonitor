@@ -10,7 +10,7 @@
  * Custom Alert Rules (#3285, Component 7): the list page — the twin of pages/views.js's renderViewList, for
  * user-authored alert rules instead of custom views. A rule is stored JSON { metric, predicate, hysteresis, scope }
  * behind the /api/alerts CRUD; this page lists the summaries as cards (name, enabled/paused, when it last fired,
- * and — enriched per card from the rule's definition — its metric, condition, and scope), and offers New rule + a
+ * and — enriched per card from the rule's definition — its metric, condition, and scope), and offers New Rule + a
  * "start from a template" menu of the server-authored starter templates.
  *
  * Unlike a custom view, an alert rule has no read-only "rendered" surface — the card links straight to the editor
@@ -153,12 +153,12 @@ function listHead(canEdit, templates) {
     el("h2", { text: "Alert Rules" }),
     el("div", { class: "spacer" }),
     canEdit ? templateMenu(templates) : null,
-    canEdit ? el("a", { class: "btn primary", href: storeHash("#/alert-rule/new"), text: "New rule" }) : null,
+    canEdit ? el("a", { class: "btn primary", href: storeHash("#/alert-rule/new"), text: "New Rule" }) : null,
   ]);
 }
 
-/* First-run hero: a centered pitch + a prominent New rule + the template menu. A read-only seat can't author, so
-   it gets an explanatory variant (no New rule / templates). */
+/* First-run hero: a centered pitch + a prominent New Rule + the template menu. A read-only seat can't author, so
+   it gets an explanatory variant (no New Rule / templates). */
 function firstRunHero(canEdit, templates) {
   if (!canEdit) {
     return el("div", { class: "views-hero" }, [
@@ -178,7 +178,7 @@ function firstRunHero(canEdit, templates) {
         "A rule alerts when a metric crosses your threshold over a recent window. Start from a template or build your own.",
     }),
     el("div", { class: "hero-ctas" }, [
-      el("a", { class: "btn primary hero-cta", href: storeHash("#/alert-rule/new"), text: "New rule" }),
+      el("a", { class: "btn primary hero-cta", href: storeHash("#/alert-rule/new"), text: "New Rule" }),
       templateMenu(templates),
     ]),
   ]);

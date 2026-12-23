@@ -109,11 +109,11 @@ public sealed class AdminPageBehaviourTests
         var texts = Texts(Tab("tab:settings"));
 
         Assert.Contains("Alert Thresholds", texts);
-        Assert.Contains("Long Running Query Filters", texts);
-        Assert.Contains("Long-running query: exclude backups", texts);
+        Assert.Contains("Long-Running Query Filters", texts);
+        Assert.Contains("Exclude backups", texts);
         Assert.Contains("Long-running query: threshold (minutes)", texts);
-        Assert.True(Array.IndexOf(texts, "Long Running Query Filters") < Array.IndexOf(texts, "Long-running query: exclude backups"));
-        Assert.True(Array.IndexOf(texts, "Long-running query: threshold (minutes)") < Array.IndexOf(texts, "Long Running Query Filters"));
+        Assert.True(Array.IndexOf(texts, "Long-Running Query Filters") < Array.IndexOf(texts, "Exclude backups"));
+        Assert.True(Array.IndexOf(texts, "Long-running query: threshold (minutes)") < Array.IndexOf(texts, "Long-Running Query Filters"));
     }
 
     [Theory]

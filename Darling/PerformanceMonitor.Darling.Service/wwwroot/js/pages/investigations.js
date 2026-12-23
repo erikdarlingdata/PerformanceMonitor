@@ -396,14 +396,14 @@ export const REQUEST_CHANGE_COLUMNS = [
 
 /* The rows are GET /api/agent-changes?request=<id>: the service filters by request_id and lists up to 200 of that request's changes, newest first (AgentChangesLimit), and one request makes far fewer (#6979). */
 function changesSection(res) {
-  const link = el("a", { href: "#/admin/agent-changes", text: "Open the Agent changes tab" });
-  if (res.kind === "error") return section("Agent changes", [errorStrip("Could not read the agent changes: " + res.message), link]);
-  if (res.kind !== "data") return section("Agent changes", [replyStrip(res, "The agent changes are not available."), link]);
+  const link = el("a", { href: "#/admin/agent-changes", text: "Open the Agent Changes tab" });
+  if (res.kind === "error") return section("Agent Changes", [errorStrip("Could not read the agent changes: " + res.message), link]);
+  if (res.kind !== "data") return section("Agent Changes", [replyStrip(res, "The agent changes are not available."), link]);
   const changes = res.data && Array.isArray(res.data.changes) ? res.data.changes : [];
-  if (!changes.length) return section("Agent changes", [emptyStrip("No agent change on this request."), link]);
-  return section("Agent changes (" + changes.length + ")", [
+  if (!changes.length) return section("Agent Changes", [emptyStrip("No agent change on this request."), link]);
+  return section("Agent Changes (" + changes.length + ")", [
     VIZ.table({ changes }, { id: "request-agent-changes", rowsKey: "changes", columns: REQUEST_CHANGE_COLUMNS, emptyText: "No agent changes." }),
-    el("div", { class: "muted", text: "To undo, use the Agent changes tab." }),
+    el("div", { class: "muted", text: "To undo, use the Agent Changes tab." }),
     link,
   ]);
 }

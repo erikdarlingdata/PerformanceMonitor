@@ -16,8 +16,8 @@
      Practice Scores     GET /api/investigation-practice-scores (#5918: how each agent did on practice requests), and Start (#6265)
      Pending Notes       GET /api/investigation-notes/pending, with Approve and Reject (#5903), and Write a note (#6265)
      Threshold Overrides GET /api/threshold-overrides, with Save, Edit and Remove under an admin store login (#5916)
-     Agent changes       what agents changed and were refused, with Undo and the switch that turns agent changes off (#5917)
-     Server actions      GET /api/server-actions, with the per-server action switches an admin store login can change (#6269)
+     Agent Changes       what agents changed and were refused, with Undo and the switch that turns agent changes off (#5917)
+     Server Actions      GET /api/server-actions, with the per-server action switches an admin store login can change (#6269)
      Environment Profiles GET /api/environment-profiles, edited as in the Viewer (#6264)
      People              GET /api/people: people, their sign-ins and grants, kept by a signed-in admin, and the session's own sign-in key (#7107)
    Alert Settings changes nothing; Notification Routes edits the agent channel for a sign-in that can make changes (#6264). The Servers tab also lets a sign-in that can make changes edit one server in place
@@ -32,7 +32,7 @@ import { routeHash, el, mount, loadingStrip, errorStrip, emptyStrip, plainEmptyS
 import { getSession } from "../views-api.js";
 import { severityLabel } from "./analysis-findings.js";
 import { writeNote, startPractice, writeAccess, SIGN_IN_SENTENCE, NOTE_MAX_LENGTH, NOTE_MAX_DAYS, NOTE_DEFAULT_DAYS } from "../investigation-writes.js";
-import { dailyReportEditor, dailyReportPreviewOnly, clearDailyReportDraft } from "./admin-daily-report.js";
+import { dailyReportEditor, dailyReportPreviewOnly, clearDailyReportDraft, SERVICE_HOST_ZONE } from "./admin-daily-report.js";
 import { databaseProtectionEditor, clearDatabaseProtectionDraft } from "./admin-database-protection.js";
 import { sectionNodes, clearSectionDrafts } from "./admin-settings-edit.js";
 import { buildAgentChanges, resetAgentChangesStatus } from "./admin-agent-changes.js";
@@ -169,9 +169,31 @@ const KEY_UNITS = [
   ["_per_hour", "per hour"],
 ];
 
+/* The words for a key that does not read well with its underscores spaced out, after the desktop Settings windows' own labels. */
+const SETTING_WORDS = {
+  "long_running_query.exclude_wait_for": "Exclude WAITFOR",
+  "long_running_query.exclude_misc_waits": "Exclude miscellaneous waits",
+  "long_running_query.exclude_cdc": "Exclude change data capture (CDC)",
+  "long_running_query.excluded_program_name_prefixes": "Exclude program names that start with",
+  "long_running_query.excluded_logins": "Exclude logins",
+  "health_bands.deadlock_warn_per_hour": "Deadlocks warn at (per hour)",
+  "health_bands.deadlock_critical_per_hour": "Deadlocks critical at (per hour)",
+  "health_bands.blocking_warn_per_hour": "Blocking warn at (per hour)",
+  "health_bands.blocking_critical_per_hour": "Blocking critical at (per hour)",
+  "health_bands.blocking_warn_wait_seconds": "Longest block warns at (seconds)",
+  "health_bands.blocking_critical_wait_seconds": "Longest block critical at (seconds)",
+  "health_bands.blocking_warn_snapshot_wait_seconds": "Total wait in one snapshot warns at (seconds)",
+  "health_bands.blocking_critical_snapshot_wait_seconds": "Total wait in one snapshot critical at (seconds)",
+  "analysis.notify_severity": "Lowest severity to notify",
+  "analysis.notify_cooldown_minutes": "Notification cooldown (minutes)",
+  "analysis.uncorroborated_route": "Route a lone uncorroborated finding to",
+  "analysis.uncorroborated_route_source": "Source of that route",
+};
+
 /** The readable label of one setting: "cpu.threshold_percent" -> "CPU: threshold (%)"; "connection_refire_minutes" ->
-    "Connection refire (minutes)". A key it has no rule for is its words with the underscores spaced out. */
-export function settingLabel(prefix, key) {
+    "Connection refire (minutes)". A key it has no rule for is its words with the underscores spaced out.
+    `alone` leaves the group name out, for a section whose heading already says it. */
+export function settingLabel(prefix, key, alone) {
   if (prefix === "delivery" && key === "cooldown_minutes") return "Delivery: email alert cooldown (minutes)";
   let words = String(key);
   let unit = "";
@@ -185,7 +207,11 @@ export function settingLabel(prefix, key) {
   /* A procedure name inside a key keeps its underscores: exclude_sp_server_diagnostics names sp_server_diagnostics. */
   words = words.replace(/_/g, " ").replace(/\bpg\b/g, "PostgreSQL").replace(/\bsp server diagnostics\b/g, "sp_server_diagnostics");
   words = words.charAt(0).toUpperCase() + words.slice(1);
-  if (!prefix) return words + unit;
+  if (Object.hasOwn(SETTING_WORDS, prefix + "." + key)) {
+    words = SETTING_WORDS[prefix + "." + key];
+    unit = "";
+  }
+  if (!prefix || alone === true) return words + unit;
   const group = GROUP_LABELS[prefix] || prefix.replace(/_/g, " ");
   return group + ": " + (/^[A-Z][A-Z]/.test(words) || words.startsWith("PostgreSQL") ? words : words.charAt(0).toLowerCase() + words.slice(1)) + unit;
 }
@@ -202,7 +228,7 @@ export const SETTING_SECTIONS = [
     groupFields: { long_running_query: ["enabled", "threshold_minutes", "max_results"] },
   },
   {
-    title: "Long Running Query Filters",
+    title: "Long-Running Query Filters",
     groups: ["long_running_query"],
     top: [],
     groupFields: { long_running_query: ["exclude_sp_server_diagnostics", "exclude_wait_for", "exclude_backups",
@@ -291,14 +317,18 @@ export function notifySeverityText(v) {
 /* A listed field whose value is an object or a score, drawn by its own formatter (valueText draws any object as "—"). */
 const FIELD_TEXT = { "delivery.send_resolutions": sendResolutionsText, "analysis.notify_severity": notifySeverityText };
 
+/* A blank report zone or title has a meaning the service applies, so the row says that and not a dash. */
+const BLANK_TEXT = { "daily_report.time_zone": SERVICE_HOST_ZONE, "daily_report.title": "Daily Health Report" };
+
 /** Setting rows for one group: [{ setting, value }], only the fields the group allow-list names (or `fields`, when a
     section shows part of a group) that the group carries; a secret-shaped key is dropped even if it were listed. */
-export function groupRows(prefix, group, fields) {
+export function groupRows(prefix, group, fields, alone) {
   if (!group || typeof group !== "object" || Array.isArray(group)) return [];
   const allowed = fields || GROUP_FIELDS[prefix] || [];
   return allowed
     .filter((k) => k in group && !isSecretKey(k))
-    .map((k) => ({ setting: prefix + "." + k, label: settingLabel(prefix, k), value: (FIELD_TEXT[prefix + "." + k] || valueText)(group[k]) }));
+    .map((k) => ({ setting: prefix + "." + k, label: settingLabel(prefix, k, alone),
+      value: (group[k] == null && BLANK_TEXT[prefix + "." + k]) || (FIELD_TEXT[prefix + "." + k] || valueText)(group[k]) }));
 }
 
 /** The sections of the settings payload as [{ title, rows }]; a section with no rows is dropped. */
@@ -307,7 +337,7 @@ export function settingSections(data) {
   return SETTING_SECTIONS.map((s) => {
     const rows = [];
     for (const k of s.top) if (k in d && !isSecretKey(k)) rows.push({ setting: k, label: settingLabel("", k), value: valueText(d[k]) });
-    for (const g of s.groups) rows.push(...groupRows(g, d[g], s.groupFields && s.groupFields[g]));
+    for (const g of s.groups) rows.push(...groupRows(g, d[g], s.groupFields && s.groupFields[g], s.groups.length === 1));
     return { title: s.title, rows };
   }).filter((s) => s.rows.length);
 }
@@ -775,8 +805,8 @@ export const TABS = [
   { id: "practice", label: "Practice Scores" },
   { id: "pending", label: "Notes" },
   { id: "overrides", label: "Threshold Overrides" },
-  { id: "agent-changes", label: "Agent changes" },
-  { id: "server-actions", label: "Server actions" },
+  { id: "agent-changes", label: "Agent Changes" },
+  { id: "server-actions", label: "Server Actions" },
   { id: "profiles", label: "Environment Profiles" },
   { id: "people", label: "People" },
   { id: "states", label: "Database States" },
@@ -1356,6 +1386,7 @@ async function buildRoutes(body, generation) {
     ...(access.routes ? routeEditorNodes(options) : routeListOnlyNodes(access.message, access.managed, access.adminWritesOff)),
     /* #7656: the Slack bot's tokens, for the same seat that edits routes. */
     ...(access.routes ? slackBotTokenNodes(options) : []),
+    el("h3", { class: "section-title", text: "Routes" }),
     captionStrip(ROUTES_NOTE),
     ...signingNodes,
     ...nobodyCanApproveNodes(approvers),
@@ -1623,7 +1654,7 @@ function windowPicker(name, choices, days, pick) {
   const select = el("select", { class: "tag-input", "data-window": name }, choices.map((d) => el("option", { value: String(d), text: d + " days" })));
   select.value = String(days);
   select.addEventListener("change", () => pick(Number(select.value)));
-  return el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Window" }), select]);
+  return el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Range" }), select]);
 }
 
 async function buildFeedback(body, generation) {
@@ -1794,7 +1825,7 @@ export function pendingNoteRows(data) {
   const notes = data && Array.isArray(data.notes) ? data.notes : [];
   return notes.map((n) => ({
     note_id: n.note_id,
-    server_name: n.server_name || (Number.isInteger(n.server_id) ? "Server " + n.server_id : "Fleet"),
+    server_name: n.server_name || (Number.isInteger(n.server_id) ? "Server " + n.server_id : "All servers"),
     metric_name: n.metric_name || null,
     family: n.family || null,
     story: shortId(n.story_path_hash),
@@ -1920,7 +1951,7 @@ const noteDraft = { server_id: "", metric_name: "", note_text: "", days: String(
 function noteWriteForm(servers) {
   const field = (label, control) => el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: label }), control]);
   const server = el("select", { class: "tag-input", "data-note-field": "server_id", "aria-label": "Server the note is about" },
-    [el("option", { value: "", text: "Fleet (every server)" })].concat(
+    [el("option", { value: "", text: "All servers" })].concat(
       servers.filter((s) => Number.isInteger(s.server_id)).map((s) => el("option", { value: String(s.server_id), text: s.display_name || s.server_name || "server " + s.server_id }))));
   const metric = el("input", { type: "text", class: "tag-input", "data-note-field": "metric_name", placeholder: "optional, such as Blocking", "aria-label": "Metric the note is about" });
   const text = el("textarea", { class: "tag-input", "data-note-field": "note_text", rows: "3", maxlength: String(NOTE_MAX_LENGTH), "aria-label": "Note text" });

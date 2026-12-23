@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-/* Admin > Agent changes (#5917): what agents changed, what they were refused, and a one-click Undo, with the switch that turns
+/* Admin > Agent Changes (#5917): what agents changed, what they were refused, and a one-click Undo, with the switch that turns
    every agent change off.
      GET /api/agent-changes                       the calls, the refusals, the switch and can_decide
      PUT /api/agent-changes/{id}/undo             restore the before image, only when nobody changed it since. A plan force or unforce

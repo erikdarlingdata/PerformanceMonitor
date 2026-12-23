@@ -12,7 +12,7 @@
      PUT /api/slack-bot-tokens   {slack_bot_token?, slack_app_token?}; "-" removes; answers {status, secrets: {field: {before, after}}}
    Shown to the same seat that edits routes. Self-contained: admin.js mounts the nodes this file builds. */
 
-import { el, errorStrip, noticeStrip, captionStrip, apiWrite } from "../util.js";
+import { el, errorStrip, noticeStrip, noticeStripWithDetail, apiWrite } from "../util.js";
 
 /** The two tokens: the body field, the entry key, the Remove key, the label and the prefix Slack gives each. */
 export const SLACK_BOT_FIELDS = [
@@ -63,11 +63,9 @@ let busy = false;
 
 /** The nodes the Routes tab shows for an editing seat: the last write's outcome, the note and the form. */
 export function slackBotTokenNodes(options) {
-  const nodes = [];
+  const nodes = [el("h3", { class: "section-title", text: "Slack Bot Tokens" })];
   if (status) nodes.push(status.isError ? errorStrip(status.message) : noticeStrip(status.message));
-  const note = captionStrip(SLACK_BOT_NOTE);
-  note.title = SLACK_BOT_DETAIL;
-  nodes.push(note);
+  nodes.push(noticeStripWithDetail(SLACK_BOT_NOTE, SLACK_BOT_DETAIL, true));
   nodes.push(form(options));
   return nodes;
 }

@@ -211,7 +211,7 @@ public sealed class WebDetails7702BehaviourTests
     public void TheAlertSettingsHeadings_CapitalizeEachWord()
     {
         Assert.Equal(
-            new[] { "Alert Thresholds", "Long Running Query Filters", "Health Bands", "Global Alert Filters", "Automated Analysis", "Fleet Sweep Reports", "Daily Health Report" },
+            new[] { "Alert Thresholds", "Long-Running Query Filters", "Health Bands", "Global Alert Filters", "Automated Analysis", "Fleet Sweep Reports", "Daily Health Report" },
             Strings(Run().GetProperty("sectionTitles")));
     }
 
@@ -221,12 +221,25 @@ public sealed class WebDetails7702BehaviourTests
         Assert.Equal("Long-running query: exclude sp_server_diagnostics", Run().GetProperty("spServerDiagnosticsLabel").GetString());
     }
 
+    /// <summary>#12805: a row names its group only where the heading does not, and a blank report zone or title says what applies.</summary>
+    [Fact]
+    public void ASettingRow_NamesItsGroupOnlyWhereTheHeadingDoesNot()
+    {
+        Assert.Equal(
+            new[]
+            {
+                "Deadlocks: enabled = yes", "Exclude change data capture (CDC) = yes", "Deadlocks warn at (per hour) = 1",
+                "Enabled = no", "Time zone = Service host's time zone", "Title = Daily Health Report",
+            },
+            Strings(Run().GetProperty("settingRows")));
+    }
+
     [Fact]
     public void TheNotifySeverity_CarriesTheWordTheFindingsPageGivesTheScore()
     {
         var run = Run();
         Assert.Equal(new[] { "Critical (1.5)", "Warning (0.75)", "Info (0.2)", "Critical (1.5)", "—" }, Strings(run.GetProperty("notifySeverity")));
-        Assert.Equal(new[] { "Automated Analysis: notify severity = Critical (1.5)" }, Strings(run.GetProperty("notifySeverityRow")));
+        Assert.Equal(new[] { "Automated Analysis: lowest severity to notify = Critical (1.5)" }, Strings(run.GetProperty("notifySeverityRow")));
     }
 
     [Fact]

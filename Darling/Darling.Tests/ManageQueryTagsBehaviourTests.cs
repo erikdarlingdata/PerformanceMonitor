@@ -66,7 +66,7 @@ public sealed class ManageQueryTagsBehaviourTests
         if (!TryRun("render", out var r)) return;
 
         Assert.Equal(new[] { "Reports (2 hand, 1 rules)", "Batch<b> (0 hand, 0 rules)" }, Strings(r.GetProperty("tree")));
-        Assert.Equal(new[] { "hash 0xAB12 — every serverRemove", "object db<i>.dbo.proc1 — srv-gRemove" }, Strings(r.GetProperty("assignments")));
+        Assert.Equal(new[] { "hash 0xAB12 — all serversRemove", "object db<i>.dbo.proc1 — srv-gRemove" }, Strings(r.GetProperty("assignments")));
         Assert.Equal(new[] { "5", "6" }, Strings(r.GetProperty("rules")));
         Assert.Contains("The tag map is current.", r.GetProperty("text").GetString());
     }
@@ -169,7 +169,7 @@ public sealed class ManageQueryTagsBehaviourTests
         Assert.DoesNotContain("server 7", rules[1]);
         Assert.Contains("(server 99)", rules[2]);
         Assert.Contains("(srv-i)", rules[3]);
-        Assert.Equal(new[] { "Every server", "Server G", "Server H", "srv-i" }, Strings(r.GetProperty("options")));
+        Assert.Equal(new[] { "All servers", "Server G", "Server H", "srv-i" }, Strings(r.GetProperty("options")));
     }
 
     [Fact]
@@ -194,7 +194,7 @@ public sealed class ManageQueryTagsBehaviourTests
     {
         if (!TryRun("ruleServerPick", out var pick)) return;
         Assert.Equal("select", pick.GetProperty("tag").GetString());
-        Assert.Equal(new[] { "Every server", "Server G", "Server H", "srv-i" }, Strings(pick.GetProperty("options")));
+        Assert.Equal(new[] { "All servers", "Server G", "Server H", "srv-i" }, Strings(pick.GetProperty("options")));
         Assert.Equal(8, pick.GetProperty("calls")[0].GetProperty("body").GetProperty("server_id").GetInt32());
 
         if (!TryRun("fleetDown", out var down)) return;

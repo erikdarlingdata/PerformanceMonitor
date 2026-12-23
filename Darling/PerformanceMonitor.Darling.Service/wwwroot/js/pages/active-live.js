@@ -14,7 +14,7 @@
  * the note that says where to read it instead.
  */
 
-import { el, mount, apiGet, apiWrite, listOnlyNote, noticeStrip } from "../util.js";
+import { el, mount, apiGet, apiWrite, listOnlyNote, noticeStrip, noticeStripWithDetail } from "../util.js";
 import { getSession } from "../views-api.js";
 import { VIZ, getPanelSignal } from "../panels.js";
 
@@ -80,11 +80,13 @@ export async function runLiveActiveQueries(server) {
   return { ok: false, message: "The service did not return the live active queries in time. It may still be reading: try again." };
 }
 
+export const LIVE_UNAVAILABLE_SHORT = "Run live now is not available.";
+
 /** The note for a store login that cannot queue the read. A managed store always can; a store brought along may need its roles script run again. */
 export function liveUnavailableNote(managedStore) {
   return managedStore === true
     ? listOnlyNote(true, "the live read cannot be queued from this page", "To read the active queries live")
-    : "Run live now is not available. The store login in postgres.webConnectionString cannot queue a live read. " +
+    : LIVE_UNAVAILABLE_SHORT + " The store login in postgres.webConnectionString cannot queue a live read. " +
       "Run provision-roles.sql (from Darling/tools in the project's GitHub repository) against the store as its owner, then reload, or use the Viewer's Current Active Queries.";
 }
 
@@ -157,7 +159,7 @@ export function activeQueriesLiveBar(server, columns, includeMonitor = false) {
     const avail = await apiGet("/api/active-queries/live/available", signal);
     if (avail.kind !== "data" || !avail.data) return;
     if (avail.data.can_queue !== true) {
-      mount(slot, [noticeStrip(liveUnavailableNote(avail.data.managed_store === true))]);
+      mount(slot, [noticeStripWithDetail(LIVE_UNAVAILABLE_SHORT, liveUnavailableNote(avail.data.managed_store === true))]);
       slot.dataset.status = "unavailable";
       return;
     }
