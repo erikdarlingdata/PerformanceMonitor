@@ -668,8 +668,6 @@ public sealed class ViewerRecommendationCardTests
 /// </summary>
 public sealed class ViewerRecommendationGroupingTests
 {
-    private const string MidDot = "·";
-
     private static ViewerFindingRow Row(double severity, string title, string incidentId = "", string? database = null)
     {
         var finding = new AnalysisFinding
@@ -863,14 +861,14 @@ public sealed class ViewerRecommendationGroupingTests
         // inc-A: two cards, header names the primary + count + severity.
         var a = vm.Sections[0];
         Assert.Equal(2, a.Count);
-        Assert.Equal($"Blocking chain {MidDot} 2 findings {MidDot} CRITICAL", a.Header);
+        Assert.Equal("Blocking chain, 2 findings, critical", a.Header);
         Assert.Equal("Blocking chain", a.Cards[0].Title);
         Assert.Equal("RCSI is off", a.Cards[1].Title);
 
         // inc-B: single card, header has no count.
         var b = vm.Sections[1];
         Assert.Equal(1, b.Count);
-        Assert.Equal($"CPU is on fire {MidDot} CRITICAL", b.Header);
+        Assert.Equal("CPU is on fire, critical", b.Header);
 
         // #6159: a card does not repeat the title its section header carries; in a two-card incident the header names the primary, so only the other card keeps its title (#8226).
         Assert.False(b.Cards[0].ShowTitle);
@@ -890,8 +888,8 @@ public sealed class ViewerRecommendationGroupingTests
 
         Assert.Equal(2, vm.Sections.Count);
         Assert.All(vm.Sections, s => Assert.Equal(1, s.Count));
-        Assert.Equal($"Finding one {MidDot} CRITICAL", vm.Sections[0].Header);
-        Assert.Equal($"Finding two {MidDot} WARNING", vm.Sections[1].Header);
+        Assert.Equal("Finding one, critical", vm.Sections[0].Header);
+        Assert.Equal("Finding two, warning", vm.Sections[1].Header);
     }
 
     [Fact]

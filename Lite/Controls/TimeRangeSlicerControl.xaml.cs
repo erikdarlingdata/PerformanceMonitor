@@ -143,7 +143,7 @@ public partial class TimeRangeSlicerControl : UserControl
     /// The window came back empty (Lite click-through F15): drops the previous bars and selection and says so over the chart area
     /// only. The text is drawn on the canvas, so it hides with the canvas when the user collapses the slicer.
     /// </summary>
-    public void ShowEmpty(string text)
+    public void ShowEmpty(string text, string? detail = null)
     {
         _data = new List<TimeSliceBucket>();
         _runs = new List<(int Start, int Count)>();
@@ -156,7 +156,7 @@ public partial class TimeRangeSlicerControl : UserControl
         /* #8197: with a message host the sentence shows once in the grid area and the slicer band goes; without one the slicer still draws it itself. */
         if (EmptyMessage is { } host)
         {
-            PerformanceMonitor.Ui.EmptyState.SetMessage(host, text);
+            PerformanceMonitor.Ui.EmptyState.SetShortened(host, text, detail);
             host.Visibility = Visibility.Visible;
             Visibility = Visibility.Collapsed;
         }

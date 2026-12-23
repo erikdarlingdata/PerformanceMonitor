@@ -146,7 +146,8 @@ public sealed class QueryStoreEmptyReasonAndStaleNoteTests : IClassFixture<Share
             var slicer = new TimeRangeSlicerControl { EmptyMessage = host };
             slicer.ShowEmpty(ServerTab.QueryStoreEmptyWindowText);
             await ServerTab.ShowQueryStoreEmptyReasonAsync(slicer, _dataService, _serverId, ServerName, healthCollectorEnabled, healthIntervalMinutes);
-            shown = host.Visibility == Visibility.Visible ? host.Text : null;
+            var help = System.Windows.Automation.AutomationProperties.GetHelpText(host);
+            shown = host.Visibility != Visibility.Visible ? null : help.Length == 0 ? host.Text : host.Text + "\n" + help;
         });
         return shown;
     }
@@ -174,7 +175,8 @@ public sealed class QueryStoreEmptyReasonAndStaleNoteTests : IClassFixture<Share
 
         Assert.NotNull(shown);
         Assert.StartsWith(ServerTab.QueryStoreEmptyWindowText, shown, StringComparison.Ordinal);
-        Assert.Contains("the query_store_health collector is disabled for this server", shown, StringComparison.Ordinal);
+        Assert.Contains("The newest Query Store health capture is ", shown.Split('\n')[0], StringComparison.Ordinal);
+        Assert.Contains("The query_store_health collector is disabled for this server", shown, StringComparison.Ordinal);
         Assert.DoesNotContain("runs hourly", shown, StringComparison.Ordinal);
     }
 
@@ -187,7 +189,7 @@ public sealed class QueryStoreEmptyReasonAndStaleNoteTests : IClassFixture<Share
 
         Assert.NotNull(shown);
         Assert.StartsWith(ServerTab.QueryStoreEmptyWindowText, shown, StringComparison.Ordinal);
-        Assert.Contains("the query_store_health collector runs every 30 minutes", shown, StringComparison.Ordinal);
+        Assert.Contains("The query_store_health collector runs every 30 minutes", shown, StringComparison.Ordinal);
         Assert.DoesNotContain("runs hourly", shown, StringComparison.Ordinal);
     }
 

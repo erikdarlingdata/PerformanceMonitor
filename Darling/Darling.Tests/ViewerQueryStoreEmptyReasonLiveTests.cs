@@ -114,7 +114,8 @@ public sealed class ViewerQueryStoreEmptyReasonLiveTests
                     var slicer = new TimeRangeSlicerControl { EmptyMessage = host };
                     slicer.ShowEmpty(ViewerServerTab.QueryStoreEmptyWindowText);
                     await ViewerServerTab.ShowQueryStoreEmptyReasonAsync(slicer, viewer, server);
-                    shown = host.Visibility == Visibility.Visible ? host.Text : null;
+                    var help = System.Windows.Automation.AutomationProperties.GetHelpText(host);
+                    shown = host.Visibility != Visibility.Visible ? null : help.Length == 0 ? host.Text : host.Text + "\n" + help;
                 });
             }
 
@@ -159,8 +160,8 @@ public sealed class ViewerQueryStoreEmptyReasonLiveTests
 
         Assert.NotNull(shown);
         Assert.StartsWith(ViewerServerTab.QueryStoreEmptyWindowText, shown, StringComparison.Ordinal);
-        Assert.Contains("19 days", shown, StringComparison.Ordinal);
-        Assert.Contains("the query_store_health collector is disabled for this server", shown, StringComparison.Ordinal);
+        Assert.Contains("19 days", shown.Split('\n')[0], StringComparison.Ordinal);
+        Assert.Contains("The query_store_health collector is disabled for this server", shown, StringComparison.Ordinal);
         Assert.DoesNotContain("runs hourly", shown, StringComparison.Ordinal);
     }
 
@@ -177,7 +178,7 @@ public sealed class ViewerQueryStoreEmptyReasonLiveTests
 
         Assert.NotNull(shown);
         Assert.StartsWith(ViewerServerTab.QueryStoreEmptyWindowText, shown, StringComparison.Ordinal);
-        Assert.Contains("the query_store_health collector runs every 2 hours", shown, StringComparison.Ordinal);
+        Assert.Contains("The query_store_health collector runs every 2 hours", shown, StringComparison.Ordinal);
         Assert.DoesNotContain("runs hourly", shown, StringComparison.Ordinal);
     }
 

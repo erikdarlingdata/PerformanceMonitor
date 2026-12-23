@@ -989,10 +989,12 @@ public partial class ViewerServerTab
         }
 
         var (readableSecondary, staleCapture) = await dataService.GetQueryStoreEmptyReasonAsync(server.ServerId, server.DisplayName);
-        var text = readableSecondary ?? (staleCapture is null ? null : shown + " " + staleCapture);
+        /* #12805: the panel keeps the capture's age in view. The collector's schedule goes to the tooltip. */
+        var text = readableSecondary
+            ?? (staleCapture is null ? null : shown + " " + PerformanceMonitor.Common.ShortText.FirstSentence(staleCapture, max: 0));
         if (text is not null && ReferenceEquals(slicer.EmptyText, shown))
         {
-            slicer.ShowEmpty(text);
+            slicer.ShowEmpty(text, readableSecondary is null ? shown + " " + staleCapture : null);
         }
     }
 

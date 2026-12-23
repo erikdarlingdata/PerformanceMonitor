@@ -59,8 +59,8 @@ public static class QueryStoreSnapshotStaleness
         if (age < Threshold) return null;
         var ago = Ago(age);
         return collectorEnabled
-            ? $"The newest Query Store health capture is {ago} old: the {collectorName} collector runs {Cadence(intervalMinutes)}, so collection health shows why no newer capture exists."
-            : $"The newest Query Store health capture is {ago} old: the {collectorName} collector is disabled for this server, so no newer capture is taken.";
+            ? $"The newest Query Store health capture is {ago} old. The {collectorName} collector runs {Cadence(intervalMinutes)}, so collection health shows why no newer capture exists."
+            : $"The newest Query Store health capture is {ago} old. The {collectorName} collector is disabled for this server, so no newer capture is taken.";
     }
 
     /// <summary>

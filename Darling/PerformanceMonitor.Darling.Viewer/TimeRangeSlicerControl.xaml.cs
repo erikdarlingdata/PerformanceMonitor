@@ -162,7 +162,7 @@ public partial class TimeRangeSlicerControl : UserControl
     /// The window came back empty: clears the bars and selection and draws <paramref name="text"/> on the canvas only,
     /// so it never covers the Time Range toggle or the quick-range chips.
     /// </summary>
-    public void ShowEmpty(string text)
+    public void ShowEmpty(string text, string? detail = null)
     {
         _data = new List<TimeSliceBucket>();
         _runs = new List<(int Start, int Count)>();
@@ -175,7 +175,7 @@ public partial class TimeRangeSlicerControl : UserControl
         /* #8197: with a message host the sentence shows once in the grid area and the slicer band goes; without one the slicer still draws it itself. */
         if (EmptyMessage is { } host)
         {
-            PerformanceMonitor.Ui.EmptyState.SetMessage(host, text);
+            PerformanceMonitor.Ui.EmptyState.SetShortened(host, text, detail);
             host.Visibility = Visibility.Visible;
             Visibility = Visibility.Collapsed;
         }
