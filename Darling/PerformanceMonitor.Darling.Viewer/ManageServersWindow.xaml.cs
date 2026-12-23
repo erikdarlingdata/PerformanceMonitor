@@ -222,6 +222,8 @@ public partial class ManageServersWindow : Window
         if (row is null)
         {
             await RefreshGridAsync();
+            MessageBox.Show(this, "That server was removed since the list was drawn.", "Edit Server",
+                MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
