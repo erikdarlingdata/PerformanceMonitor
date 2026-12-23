@@ -72,7 +72,7 @@ const SNAPSHOTS = [
   { collection_time: "2026-10-21T12:01:00.0000000", row_count: 1 },
 ];
 const rowsAt = (time, n) =>
-  Array.from({ length: n }, (_, i) => ({ collection_time: time, session_id: 50 + i, database_name: "db1", status: "running", query_text: "select " + i }));
+  Array.from({ length: n }, (_, i) => ({ collection_time: time, session_id: 50 + i, database_name: "db1", status: "running", query_text: "select " + i, has_query_plan: true }));
 
 const asks = [];
 const answerFor = (name, q) => {
