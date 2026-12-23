@@ -502,7 +502,18 @@ public partial class ManageQueryTagsWindow : Window
     private async void AddRule_Click(object sender, RoutedEventArgs e)
     {
         /* The form now holds the added rule, so a rule that was open is closed: Save edit would write these values over it. */
-        if (ReadForm() is { } form && await WriteAsync(() => _model.AddRuleAsync(form)))
+        if (ReadForm() is not { } form)
+        {
+            return;
+        }
+
+        if (_serverChoices.All(c => c.Id != form.ServerId))
+        {
+            StatusText.Text = "That server was removed. Pick another server for the new rule.";
+            return;
+        }
+
+        if (await WriteAsync(() => _model.AddRuleAsync(form)))
         {
             RuleGrid.SelectedItem = null;
         }

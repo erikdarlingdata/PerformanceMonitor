@@ -50,6 +50,10 @@ public sealed class ManageQueryTagsWindowTests
             Assert.Equal(new[] { "All servers" }, window.RuleServerBox.Items.Cast<QueryTagServerChoice>().Select(c => c.Name));
 
             Select(window, "gone*");
+            Click(window, "_Add rule");
+            Assert.StartsWith("That server was removed.", window.StatusText.Text);
+            Assert.Equal((2, false), (window.RuleGrid.Items.Count, window.ChangedAny));
+
             window.PriorityBox.Text = "50";
             Click(window, "_Save edit");
             await UntilAsync(() => window.WorkArea.IsEnabled && window.ChangedAny, "the save to finish");
