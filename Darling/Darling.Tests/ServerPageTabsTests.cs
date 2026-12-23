@@ -124,6 +124,7 @@ public sealed class ServerPageTabsTests
         ["get_pg_checkpoint_trend"] = "pg_write_stats",
         ["get_pg_deadlock_detail"] = "pg_deadlocks",
         ["get_pg_log_events"] = "pg_log_events",
+        ["get_pg_log_summary"] = "pg_log_events",
         ["get_pg_instance_events"] = "pg_instance_events",
         ["get_pg_server_config_changes"] = "pg_server_config",
         ["get_pg_replication_stats"] = "pg_replication_stats",
@@ -700,7 +701,8 @@ public sealed class ServerPageTabsTests
         var onPg = ReadNamesIn(RegistryRegion(js, "POSTGRES_TABS"));
         /* The written-down decision this test asks for: a read that answers ONE queryid has no tab panel, because a tab holds no queryid to ask it
            with. get_pg_query_detail is reached from a query's own page, which takes the id from the grid that lists it (#12273 part 3). */
-        var needsAnId = new[] { "get_pg_query_detail" };
+        /* #12817: get_pg_log_summary is shown by the log page, which the Log Events panel links to. */
+        var needsAnId = new[] { "get_pg_query_detail", "get_pg_log_summary" };
         /* #12816: the Configuration tab's Security list is a later part of the same issue. */
         var drawnLater = new[] { "get_pg_security_checks" };
         /* #12276 part 4: the server-wide and checkpoint trends are strips on the Timeline tab, so no read is left without a panel. */

@@ -632,9 +632,17 @@ LIMIT 1";
     /// stated on the note beside the window's distinct count so a full grid is not read as the window.</summary>
     public Task<DarlingPgLogEventReader.PgLogEventsPage> GetPgLogEventsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = PgLogEventsRowCap,
+        string? family = null, PgLogFilters filters = default,
         CancellationToken cancellationToken = default) =>
         DarlingPgLogEventReader.GetEventsAsync(
-            _dataSource, serverId, startUtc, endUtc, family: null, minSeverityRank: 0, limit, cancellationToken);
+            _dataSource, serverId, startUtc, endUtc, family, minSeverityRank: 0, limit, filters, cancellationToken);
+
+    /// <summary>Activity tab: the Log Summary grid above the log events (#12817), the same top lists <c>get_pg_log_summary</c>
+    /// reads, unfiltered.</summary>
+    public Task<DarlingPgLogSummaryReader.Summary> GetPgLogSummaryAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgLogSummaryReader.GetSummaryAsync(
+            _dataSource, serverId, startUtc, endUtc, family: null, default, PgLogSummaryRows.GroupRows, cancellationToken);
 
     /// <summary>Overview tab - which extensions this target has, could have, or cannot have (#2545). Latest
     /// state per extension rather than the history: installing one is a rare deliberate act, so the window
