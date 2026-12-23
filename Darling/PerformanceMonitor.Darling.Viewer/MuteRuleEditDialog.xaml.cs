@@ -37,6 +37,9 @@ public partial class MuteRuleEditDialog : Window
 
     private readonly DialogSave _saver;
 
+    private readonly CustomTimeEntry _customExpiry;
+    private readonly CustomTimeEntry _customStart;
+
     /// <summary>The schedule fields, Monday first, one box per day. Each box's tag is its <see cref="DayOfWeek"/>.</summary>
     private readonly List<CheckBox> _dayBoxes = new();
 
@@ -50,6 +53,10 @@ public partial class MuteRuleEditDialog : Window
     {
         InitializeComponent();
         _saver = new DialogSave(this, SaveButton, StatusText);
+        _customExpiry = new CustomTimeEntry(ExpirationCombo, ExpirationCustom, ExpirationCustomPanel, ExpirationCustomHint, ExpirationCustomBox,
+            index => ExpiryFromSelection(index, _keptExpiry, DateTime.UtcNow) ?? _keptExpiry);
+        _customStart = new CustomTimeEntry(StartCombo, StartCustom, StartCustomPanel, StartCustomHint, StartCustomBox,
+            index => StartFromSelection(index, _keptStart, DateTime.UtcNow) ?? DateTime.UtcNow);
         /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
@@ -322,6 +329,7 @@ public partial class MuteRuleEditDialog : Window
 
     private void Save_Click(object sender, RoutedEventArgs e)
     {
+        _saver.ClearRefusal();
         Rule.Reason = string.IsNullOrWhiteSpace(ReasonBox.Text) ? null : ReasonBox.Text.Trim();
         Rule.Action = ActionBox.SelectedIndex == 1 ? MuteRuleActions.Digest : MuteRuleActions.Mute;
         Rule.ServerName = string.IsNullOrWhiteSpace(ServerNameBox.Text) ? null : ServerNameBox.Text.Trim();
@@ -357,12 +365,43 @@ public partial class MuteRuleEditDialog : Window
             return;
         }
 
-        Rule.ExpiresAtUtc = ExpiryFromSelection(ExpirationCombo.SelectedIndex, _keptExpiry, DateTime.UtcNow);
+        var nowUtc = DateTime.UtcNow;
+        if (_customExpiry.IsChosen)
+        {
+            var (expiry, problem) = _customExpiry.Resolve("Expires After");
+            problem ??= CustomTimeEntry.PastRefusal(expiry, "Expires After", nowUtc);
+            if (problem is not null)
+            {
+                _saver.Refuse(problem);
+                return;
+            }
 
-        Rule.StartsAtUtc = StartFromSelection(StartCombo.SelectedIndex, _keptStart, DateTime.UtcNow);
+            Rule.ExpiresAtUtc = expiry;
+        }
+        else
+        {
+            Rule.ExpiresAtUtc = ExpiryFromSelection(ExpirationCombo.SelectedIndex, _keptExpiry, nowUtc);
+        }
+
+        if (_customStart.IsChosen)
+        {
+            var (start, problem) = _customStart.Resolve("Starts");
+            if (problem is not null)
+            {
+                _saver.Refuse(problem);
+                return;
+            }
+
+            Rule.StartsAtUtc = start;
+        }
+        else
+        {
+            Rule.StartsAtUtc = StartFromSelection(StartCombo.SelectedIndex, _keptStart, nowUtc);
+        }
+
         if (WindowRefusal(Rule.StartsAtUtc, Rule.ExpiresAtUtc) is { } windowProblem)
         {
-            MessageBox.Show(windowProblem, "Mute Rule", MessageBoxButton.OK, MessageBoxImage.Warning);
+            _saver.Refuse(windowProblem);
             return;
         }
 
@@ -400,11 +439,12 @@ public partial class MuteRuleEditDialog : Window
             return keptStart;
         return offset switch
         {
+            0 => null,
             1 => nowUtc.AddHours(1),
             2 => nowUtc.AddHours(4),
             3 => nowUtc.AddHours(12),
             4 => nowUtc.AddHours(24),
-            _ => null
+            _ => throw new ArgumentOutOfRangeException(nameof(selectedIndex), "Only a preset has a fixed start.") /* "Custom" is not "Now" (#12805) */
         };
     }
 
@@ -431,7 +471,8 @@ public partial class MuteRuleEditDialog : Window
             0 => nowUtc.AddHours(1),
             1 => nowUtc.AddHours(24),
             2 => nowUtc.AddDays(7),
-            _ => null
+            3 => null,
+            _ => throw new ArgumentOutOfRangeException(nameof(selectedIndex), "Only a preset has a fixed expiry.") /* "Custom" is not "Never" (#12805) */
         };
     }
 

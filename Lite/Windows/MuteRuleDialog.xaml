@@ -43,12 +43,19 @@
         <!-- Expiration -->
         <TextBlock Grid.Row="4" Text="Expires After" FontWeight="Bold"
                    Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
-        <ComboBox Grid.Row="5" x:Name="ExpirationCombo" SelectedIndex="3" Margin="0,0,0,12">
-            <ComboBoxItem Content="1 hour"/>
-            <ComboBoxItem Content="24 hours"/>
-            <ComboBoxItem Content="7 days"/>
-            <ComboBoxItem Content="Never (permanent)"/>
-        </ComboBox>
+        <StackPanel Grid.Row="5" Margin="0,0,0,12">
+            <ComboBox x:Name="ExpirationCombo" SelectedIndex="3">
+                <ComboBoxItem Content="1 hour"/>
+                <ComboBoxItem Content="24 hours"/>
+                <ComboBoxItem Content="7 days"/>
+                <ComboBoxItem Content="Never (permanent)"/>
+                <ComboBoxItem x:Name="ExpirationCustom" Content="Custom"/>
+            </ComboBox>
+            <StackPanel x:Name="ExpirationCustomPanel" Visibility="Collapsed" Margin="0,4,0,0">
+                <TextBlock x:Name="ExpirationCustomHint" Foreground="{DynamicResource ForegroundDimBrush}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                <TextBox x:Name="ExpirationCustomBox" AutomationProperties.Name="Expires at, local time"/>
+            </StackPanel>
+        </StackPanel>
 
         <!-- Separator -->
         <Border Grid.Row="6" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource BorderBrush}" Margin="0,0,0,12"/>
