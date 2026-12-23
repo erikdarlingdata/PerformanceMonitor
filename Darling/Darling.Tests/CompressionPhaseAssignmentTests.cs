@@ -63,7 +63,7 @@ public sealed class CompressionPhaseAssignmentTests
 
         /* #12844: the band is 27 minutes (:32-:58), so indices 28/29/30 land on slots 1/2/3 -> :33, :34, :35. */
         Assert.Equal(new[] { 33, 34, 35 }, before);
-        Assert.Equal(new[] { minutes[2], minutes[3], minutes[4] }, before);
+        Assert.Equal(new[] { minutes[1], minutes[2], minutes[3] }, before);
         for (var index = 1; index < before.Length; index++)
         {
             Assert.Equal(before[index - 1] + 1, before[index]);

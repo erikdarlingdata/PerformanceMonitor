@@ -3173,7 +3173,7 @@ LIMIT 1", connection))
         /* #10226: the 1,260 s window leaves 1,260 - 896 = 364 s clear, 71.1% of the window. */
         /* #12769: the 1,200 s window leaves 1,200 - 896 = 304 s clear, 74.7% of the window. */
         Assert.Equal(244, atTheCeiling.ClearOfSlotSeconds);
-        Assert.Equal(74.7, atTheCeiling.PercentOfSlot, 1);
+        Assert.Equal(78.6, atTheCeiling.PercentOfSlot, 1); /* #12844: the 1,140 s window again */
 
         /* The lead-time line, five sixths of the window: 83.3% of it, 1,260 / 6 = 210 s clear (the percentage
            is the same five-sixths fraction at any window width). The run is past the watch line too, which is

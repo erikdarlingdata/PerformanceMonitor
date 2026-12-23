@@ -234,7 +234,7 @@ public sealed class TimescaleAggregateCompressionTests
         Assert.Equal(
             TimescaleSupport.HeaviestRefreshStartMinute + TimescaleSupport.HeaviestRefreshWindowMinutes - 1,
             minute);
-        Assert.Equal(32, minute); // #12769: the compression band is 26 minutes
+        Assert.Equal(31, minute); // #12844: the compression band is 27 minutes
 
         /* No hourly refresh starts on it, no raw compression policy starts on it, and it is the minute
            immediately before the raw compression band opens — the tiling identity from the daily band's side. */

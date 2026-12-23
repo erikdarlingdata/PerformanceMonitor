@@ -563,8 +563,8 @@ public class BaselineSupplyTests
         Assert.Equal(2, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.PerfmonIntervalBaselineView));
         Assert.Equal(4, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.WaitStatsCadenceBaselineView));
         Assert.Equal(13, TimescaleSupport.HeaviestRefreshStartMinute);
-        Assert.Equal(20, TimescaleSupport.HeaviestRefreshWindowMinutes);
-        Assert.Equal(1000, TimescaleSupport.RefreshSlotWarningSeconds);
+        Assert.Equal(19, TimescaleSupport.HeaviestRefreshWindowMinutes);
+        Assert.Equal(950, TimescaleSupport.RefreshSlotWarningSeconds);
     }
 
     /// <summary>
