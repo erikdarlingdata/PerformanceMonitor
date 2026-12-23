@@ -17,7 +17,7 @@ public partial class PersonIdentityDialog : Window
     public PersonIdentityDialog(string personName)
     {
         InitializeComponent();
-        HeaderText.Text = "Map an identity to " + personName;
+        HeaderText.Text = "Add sign-in for " + personName;
         WebHelp.Text = PeopleText.WebKeyHelp;
     }
 

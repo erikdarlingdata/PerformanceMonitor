@@ -12,6 +12,8 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
 
@@ -31,6 +33,52 @@ public sealed class PgTimelineView : UserControl
     private const double StripHeight = 110;
 
     private readonly StackPanel _panel = new() { Margin = new Thickness(8) };
+    private readonly TextBlock _rangeLine = new() { FontSize = 12, Margin = new Thickness(0, 2, 0, 0), Visibility = Visibility.Collapsed };
+    private readonly List<Action> _paintSelection = [];
+    private (DateTime From, DateTime To)? _selection;
+    private DateTime _startUtc;
+    private DateTime _endUtc;
+
+    /// <summary>Asks for the top queries of a dragged range (#12805), as naive-UTC bounds.</summary>
+    internal event Action<DateTime, DateTime>? TopQueriesRequested;
+
+    /// <summary>The words of the link under the hint, or empty while no range is selected.</summary>
+    internal string RangeText => _selection is { } s
+        ? $"Show top queries for {ViewerTimeHelper.FormatForDisplay(s.From, "MM-dd HH:mm")} to {ViewerTimeHelper.FormatForDisplay(s.To, "MM-dd HH:mm")}"
+        : "";
+
+    /// <summary>The time range between two horizontal positions on a strip of this width, or null for a click or a strip too narrow.</summary>
+    internal static (DateTime From, DateTime To)? RangeAt(double x1, double x2, double width, DateTime startUtc, DateTime endUtc)
+    {
+        var plot = width - LeftGutter - RightGutter;
+        if (plot <= 0 || Math.Abs(x2 - x1) < 4)
+        {
+            return null;
+        }
+
+        DateTime At(double x) => startUtc + TimeSpan.FromTicks((long)((endUtc - startUtc).Ticks * Math.Clamp((x - LeftGutter) / plot, 0, 1)));
+        var (from, to) = (At(Math.Min(x1, x2)), At(Math.Max(x1, x2)));
+        return to > from ? (from, to) : null;
+    }
+
+    /// <summary>Selects a range: the strips shade it and the line under the hint offers its top queries.</summary>
+    internal void SelectRange((DateTime From, DateTime To)? range)
+    {
+        _selection = range;
+        _rangeLine.Inlines.Clear();
+        if (range is { } chosen)
+        {
+            var link = new Hyperlink(new Run(RangeText));
+            link.Click += (_, _) => TopQueriesRequested?.Invoke(chosen.From, chosen.To);
+            _rangeLine.Inlines.Add(link);
+        }
+
+        _rangeLine.Visibility = range is null ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var paint in _paintSelection)
+        {
+            paint();
+        }
+    }
 
     public PgTimelineView()
     {
@@ -59,6 +107,11 @@ public sealed class PgTimelineView : UserControl
     /// <summary>Runs the reads a few at a time. A failed read says so in its own strip or row and costs no other.</summary>
     internal async Task LoadTimelineAsync(Source source, DateTime startUtc, DateTime endUtc)
     {
+        if (_panel.Children.Count == 0)
+        {
+            _panel.Children.Add(Muted("Loading..."));
+        }
+
         var sections = new List<ViewerServerTab.PgSection>();
         Func<PgTimelineModel.Read<T>> Slot<T>(string label, Func<Task<PgTimelineModel.Read<T>>> load)
         {
@@ -94,7 +147,10 @@ public sealed class PgTimelineView : UserControl
     internal void ShowTimeline(PgTimelineModel.Model model, DateTime startUtc, DateTime endUtc)
     {
         _panel.Children.Clear();
-        _panel.Children.Add(Muted("Hover a mark for its time and detail."));
+        _panel.Children.Add(Muted("Hover a mark for its time and detail. Drag across a strip to pick a range."));
+        _panel.Children.Add(_rangeLine);
+        _paintSelection.Clear();
+        (_startUtc, _endUtc) = (startUtc, endUtc);
 
         foreach (var strip in model.Strips)
         {
@@ -119,7 +175,7 @@ public sealed class PgTimelineView : UserControl
                 }
             }
 
-            _panel.Children.Add(BuildStripChart(strip, startUtc, endUtc));
+            _panel.Children.Add(Selectable(BuildStripChart(strip, startUtc, endUtc)));
         }
 
         foreach (var row in model.Rows)
@@ -127,6 +183,70 @@ public sealed class PgTimelineView : UserControl
             _panel.Children.Add(Title(row.Title + (row.CapNote is null ? "" : $" ({row.CapNote})")));
             _panel.Children.Add(row.Note is not null ? Muted(row.Note) : BuildMarkCanvas(row, startUtc, endUtc));
         }
+
+        /* A refresh keeps a selection the new window still holds. */
+        SelectRange(_selection is { } s && s.From >= startUtc && s.To <= endUtc ? s : null);
+    }
+
+    /// <summary>The chart under a clear layer that takes the drag and shades the selected range.</summary>
+    private Grid Selectable(UIElement chart)
+    {
+        var shade = new Border { Background = new SolidColorBrush(Color.FromArgb(50, 128, 160, 255)), Height = StripHeight, Visibility = Visibility.Collapsed };
+        var layer = new Canvas { Background = Brushes.Transparent, ClipToBounds = true };
+        layer.Children.Add(shade);
+        double? down = null;
+
+        void Shade(double x1, double x2)
+        {
+            Canvas.SetLeft(shade, Math.Min(x1, x2));
+            shade.Width = Math.Abs(x2 - x1);
+            shade.Visibility = Visibility.Visible;
+        }
+
+        void Paint()
+        {
+            var plot = layer.ActualWidth - LeftGutter - RightGutter;
+            var span = (_endUtc - _startUtc).TotalSeconds;
+            if (_selection is not { } s || plot <= 0 || span <= 0)
+            {
+                shade.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            double X(DateTime at) => LeftGutter + (at - _startUtc).TotalSeconds / span * plot;
+            Shade(X(s.From), X(s.To));
+        }
+
+        layer.MouseLeftButtonDown += (_, e) =>
+        {
+            down = e.GetPosition(layer).X;
+            layer.CaptureMouse();
+        };
+        layer.MouseMove += (_, e) =>
+        {
+            if (down is { } from && e.LeftButton == MouseButtonState.Pressed)
+            {
+                Shade(from, e.GetPosition(layer).X);
+            }
+        };
+        layer.MouseLeftButtonUp += (_, e) =>
+        {
+            if (down is not { } from)
+            {
+                return;
+            }
+
+            down = null;
+            layer.ReleaseMouseCapture();
+            SelectRange(RangeAt(from, e.GetPosition(layer).X, layer.ActualWidth, _startUtc, _endUtc));
+        };
+        layer.SizeChanged += (_, _) => Paint();
+        _paintSelection.Add(Paint);
+
+        var host = new Grid();
+        host.Children.Add(chart);
+        host.Children.Add(layer);
+        return host;
     }
 
     private static ScottPlot.WPF.WpfPlot BuildStripChart(PgTimelineModel.Strip strip, DateTime startUtc, DateTime endUtc)

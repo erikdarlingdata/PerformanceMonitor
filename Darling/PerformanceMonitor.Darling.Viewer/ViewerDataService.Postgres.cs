@@ -891,6 +891,11 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
         DarlingPgPlanCaptureReader.GetPgPlanCaptureAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
+    /// <summary>One statement's captured plans with their JSON (#12805), for the query detail window's Open plan and Compare plans.</summary>
+    public Task<List<DarlingPgPlanCaptureReader.PgPlanCaptureRow>> GetPgQueryPlanCapturesAsync(
+        int serverId, long queryId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
+        DarlingPgPlanCaptureReader.GetPgPlanCaptureAsync(_dataSource, serverId, startUtc, endUtc, limit, queryId, cancellationToken);
+
     /// <summary>Storage tab: per-column planner statistics (#2543), latest per column, ranked by suspicion: heavy skew first,
     /// then low correlation. Returns the ROWS only. Print the row count with <see cref="GetPgColumnStatsCoverageAsync"/>,
     /// or a privilege denial reads as healthy statistics.</summary>

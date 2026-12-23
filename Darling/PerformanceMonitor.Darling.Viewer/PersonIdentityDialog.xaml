@@ -1,7 +1,7 @@
 <Window x:Class="PerformanceMonitor.Darling.Viewer.PersonIdentityDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Map an identity"
+        Title="Add sign-in"
         SizeToContent="Height" Width="520"
         WindowStartupLocation="CenterOwner"
         Icon="EDD.ico"
@@ -18,8 +18,8 @@
         </ResourceDictionary>
     </Window.Resources>
     <StackPanel Margin="20">
-        <TextBlock x:Name="HeaderText" Text="Map an identity" FontSize="18" FontWeight="Bold" Margin="0,0,0,6"/>
-        <TextBlock Text="The Slack account or web sign-in this person uses." ToolTip="One identity belongs to one person."
+        <TextBlock x:Name="HeaderText" Text="Add sign-in" FontSize="18" FontWeight="Bold" Margin="0,0,0,6"/>
+        <TextBlock Text="The Slack account or web sign-in this person uses." ToolTip="One sign-in belongs to one person."
                    Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
         <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
             <RadioButton x:Name="WebRadio" Content="Web sign-in" IsChecked="True" Margin="0,0,16,0" Checked="Kind_Changed"/>
