@@ -139,9 +139,9 @@ public static class DarlingPgBouncerReader
             pgbouncer_address,
             database_name,
             (SUM(queries) FILTER (WHERE NOT restarted)
-                / NULLIF(SUM(secs) FILTER (WHERE NOT restarted AND queries IS NOT NULL), 0))::float8 AS qps,
+                / NULLIF(SUM(secs) FILTER (WHERE NOT restarted AND queries IS NOT NULL), 0))::float8 AS queries_per_second,
             (SUM(xacts) FILTER (WHERE NOT restarted)
-                / NULLIF(SUM(secs) FILTER (WHERE NOT restarted AND xacts IS NOT NULL), 0))::float8 AS tps,
+                / NULLIF(SUM(secs) FILTER (WHERE NOT restarted AND xacts IS NOT NULL), 0))::float8 AS transactions_per_second,
             (SUM(query_us) FILTER (WHERE NOT restarted AND queries IS NOT NULL)
                 / NULLIF(SUM(queries) FILTER (WHERE NOT restarted AND query_us IS NOT NULL), 0))::float8,
             (SUM(xact_us) FILTER (WHERE NOT restarted AND xacts IS NOT NULL)
@@ -153,7 +153,7 @@ public static class DarlingPgBouncerReader
             (SUM(logins) FILTER (WHERE NOT restarted))::bigint
         FROM pairs
         GROUP BY pgbouncer_address, database_name
-        ORDER BY qps DESC NULLS LAST, tps DESC NULLS LAST, pgbouncer_address, database_name
+        ORDER BY queries_per_second DESC NULLS LAST, transactions_per_second DESC NULLS LAST, pgbouncer_address, database_name
         LIMIT $4
         """;
 

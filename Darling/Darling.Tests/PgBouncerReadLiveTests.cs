@@ -15,7 +15,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
-namespace PerformanceMonitor.Darling.Tests;
+namespace Darling.Tests;
 
 /// <summary><c>get_pg_bouncer</c> over seeded PgBouncer rows (#12844).</summary>
 [Collection("live-postgres")]

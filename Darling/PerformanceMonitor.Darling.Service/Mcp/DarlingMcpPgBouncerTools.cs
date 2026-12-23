@@ -42,7 +42,7 @@ public sealed class DarlingMcpPgBouncerTools
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
-        var validation = DarlingReadWindow.Validate(hours_back, as_of, out var end);
+        var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd);
         if (validation != null) return validation;
         validation = McpHelpers.ValidateTop(limit, 200);
         if (validation != null) return validation;
@@ -57,6 +57,7 @@ public sealed class DarlingMcpPgBouncerTools
             }
 
             var id = resolved.ServerId;
+            var end = windowEnd;
             var start = end.AddHours(-hours_back);
             var newestTask = DarlingPgBouncerReader.GetNewestPoolsAsync(postgres, id, start, end, cancellationToken);
             var consolesTask = DarlingPgBouncerReader.GetConsolesAsync(postgres, id, start, end, cancellationToken);
@@ -103,7 +104,7 @@ public sealed class DarlingMcpPgBouncerTools
                 server = resolved.DisplayName,
                 hours_back,
                 collected_at = McpHelpers.FormatUtcInstant(collectedAt),
-                stale = as_of is null && DateTime.UtcNow - collectedAt > StaleAfter,
+                stale = as_of is null && end - collectedAt > StaleAfter,
                 last_error = lastError,
                 consoles = (await consolesTask).Select(c => new
                 {
