@@ -405,9 +405,9 @@ public sealed class PlanViewerBehaviourTests
         Assert.Equal(dash, Str(r, "unflagged"));
         Assert.Equal(8, r.GetProperty("looseFlags").GetArrayLength());
         Assert.All(Strs(r, "looseFlags"), cell => Assert.Equal(dash, cell));
-        Assert.EndsWith("&victim_process_id=process1a2b", Str(r, "firstSearch"));
+        Assert.EndsWith("&victim_process_id=process1a2b&view=tree", Str(r, "firstSearch"));
         Assert.True(r.GetProperty("secondClosed").GetBoolean());
-        Assert.EndsWith("&victim_process_id=process9z9z", Str(r, "secondSearch"));
+        Assert.EndsWith("&victim_process_id=process9z9z&view=tree", Str(r, "secondSearch"));
         Assert.True(r.GetProperty("bothShow").GetBoolean());
         Assert.Equal(2, r.GetProperty("panels").GetInt32());
     }
