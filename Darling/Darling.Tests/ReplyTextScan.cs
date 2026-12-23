@@ -80,7 +80,8 @@ internal static partial class ReplyTextScan
             case JsonValueKind.Object:
                 foreach (var property in element.EnumerateObject())
                 {
-                    if (DataProperties.Contains(property.Name))
+                    /* A log event's message is the monitored server's own line (get_pg_log_events). The reply's own message is still read. */
+                    if (DataProperties.Contains(property.Name) || (property.Name == "message" && path.Contains(".events[", StringComparison.Ordinal)))
                     {
                         continue;
                     }
