@@ -270,6 +270,7 @@ public sealed class PatroniClientTests
     [InlineData("slow", nameof(PatroniStatus.Unreachable), "timeout")]
     [InlineData("503", nameof(PatroniStatus.Unreachable), "HTTP 503")]
     [InlineData("closed", nameof(PatroniStatus.Unreachable), "refused")]
+    [InlineData("hangs up", nameof(PatroniStatus.Unreachable), "the connection failed")]
     [InlineData("cookie", nameof(PatroniStatus.Ok), null)]
     public async Task TheRealHandlerKeepsToItsLimits(string mode, string status, string? message)
     {
@@ -280,6 +281,7 @@ public sealed class PatroniClientTests
             "too large" => new Answer(200, PatroniBody() + new string(' ', 1024 * 1024)),
             "slow" => new Answer(200, path == "/patroni" ? PatroniBody() : ClusterBody(Leader)) { Delay = TimeSpan.FromSeconds(3) },
             "503" => new Answer(503, PatroniBody()),
+            "hangs up" => throw new IOException("no answer"),
             _ => new Answer(200, path == "/patroni" ? PatroniBody() : ClusterBody(Leader), "Set-Cookie: s=1; Path=/\r\n"),
         });
         var address = server.Address;

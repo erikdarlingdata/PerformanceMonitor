@@ -281,10 +281,15 @@ internal sealed class PatroniClient
             {
                 return "the host name did not resolve";
             }
+
+            if (ex is SocketException { SocketErrorCode: SocketError.ConnectionRefused })
+            {
+                return "refused";
+            }
         }
 
         return failure is HttpRequestException { HttpRequestError: HttpRequestError.ConfigurationLimitExceeded }
             ? "unreadable answer"
-            : "refused";
+            : "the connection failed";
     }
 }
