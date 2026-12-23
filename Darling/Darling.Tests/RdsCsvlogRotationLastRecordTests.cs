@@ -483,4 +483,47 @@ public sealed class RdsCsvlogRotationLastRecordTests
         Assert.Equal(new CsvDiscardCounts(RotationDrop: 1), fromTheFirstByte.CsvDiscards);
         Assert.Empty(client.Script);
     }
+
+    /// <summary>A read ends on a whole record and the next one holds only the first lines of a record. That record is unfinished, so it
+    /// counts as a rotation drop.</summary>
+    [Fact]
+    public async Task ARecordsFirstLinesHeldAfterAReadThatEndedOnARecord_CountAsARotationDrop()
+    {
+        var firstLines = DeadlockRecord()[..(DeadlockRecord().IndexOf('\n') + 1)];
+        var client = new ScriptedRds(
+            (Failed(1), false, "A-1"),
+            (firstLines, false, "A-2"),
+            (string.Empty, false, "A-2"),
+            (string.Empty, false, "B-1"));
+        await using var store = NpgsqlDataSource.Create(DeadStore);
+        var ingest = IngestorFor("log events", client, store);
+
+        await ingest();
+        await ingest();
+        client.Files = Listing(FileA, FileB);
+        var rotation = await ingest();
+
+        Assert.Equal(new CsvDiscardCounts(RotationDrop: 1), rotation.CsvDiscards);
+        Assert.Empty(client.Script);
+    }
+
+    /// <summary>The old file is no longer listed, so nothing read it to its end. The text held from it counts as a rotation drop, also
+    /// when it is a cut record's end.</summary>
+    [Fact]
+    public async Task ACutEndHeldFromAFileThatIsNoLongerListed_CountsAsARotationDrop()
+    {
+        var client = new ScriptedRds(
+            (RestOf(Failed(1)), false, "A-1"),
+            (string.Empty, false, "B-1"));
+        await using var store = NpgsqlDataSource.Create(DeadStore);
+        var ingest = IngestorFor("log events", client, store);
+
+        await ingest();
+        client.Files = Listing(FileB);
+        var next = await ingest();
+
+        Assert.True(next.ResumeFileMissing);
+        Assert.Equal(new CsvDiscardCounts(RotationDrop: 1), next.CsvDiscards);
+        Assert.Empty(client.Script);
+    }
 }

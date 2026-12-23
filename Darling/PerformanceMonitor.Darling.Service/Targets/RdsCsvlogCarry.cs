@@ -33,9 +33,8 @@ internal static class RdsCsvlogCarry
     internal const string RdsTruncationNotice = "[Your log message was truncated]";
 
     /// <summary>A carried partial csvlog record and what's known about resuming it (#4053 part c1, review round 1).
-    /// <see cref="StartKnown"/> is true ONLY for the portion of a read requested from offset 0 of a file — never
-    /// inferred from a file's end, which the multi-write race can lie about, and never for a marker read (#12335).
-    /// <see cref="BeginsAtCutStart"/>: held text with no record, begun where a read cut in. It only picks a rotation's cause (#12520).</summary>
+    /// <see cref="StartKnown"/> is true ONLY for a read from offset 0 of a file, never inferred from a file's end or a marker read (#12335).
+    /// <see cref="BeginsAtCutStart"/>: no record found since a read with an unknown start. It only picks a rotation's cause (#12520).</summary>
     internal readonly record struct CsvCarry(string Partial, bool StartKnown, string? FileName = null, bool BeginsAtCutStart = false)
     {
         public static CsvCarry Empty => new(string.Empty, false);
@@ -124,7 +123,7 @@ internal static class RdsCsvlogCarry
 
         var entries = PgServerLogCsvParser.ParseCounted(body, edges, out var discarded, out var consumedLength);
 
-        /* #12520: with no record found, the held text still begins where this read, or an earlier one it grew from, cut in. */
+        /* #12520: with no record found, the held text still begins where this read, or an earlier one it grew from, began. */
         var beginsAtCutStart = consumedLength == 0 && (string.IsNullOrEmpty(carry.Partial) || carry.BeginsAtCutStart);
 
         if (!additionalDataPending)
@@ -157,6 +156,19 @@ internal static class RdsCsvlogCarry
         }
 
         return new CsvPortion(entries, discarded, new CsvCarry(partial, false, BeginsAtCutStart: beginsAtCutStart));
+    }
+
+    /// <summary>Whether <paramref name="held"/> is the end of a record that a read began inside (#12520): it begins where a read
+    /// began, ends a line, and does not open with the <c>log_time</c> every record opens with.</summary>
+    internal static bool IsCutRecordEnd(CsvCarry held)
+    {
+        if (!held.BeginsAtCutStart || held.Partial.Length == 0 || held.Partial[^1] != '\n')
+        {
+            return false;
+        }
+
+        var comma = held.Partial.IndexOf(',');
+        return comma < 0 || !PgLogEntry.TryParseStampAndZone(held.Partial[..comma], out _, out _);
     }
 
     /// <summary>Whether <paramref name="text"/> ends with the RDS truncation notice (#4053 review round 2,
@@ -226,8 +238,9 @@ internal sealed class RdsCsvlogCarryBook
             else if (!string.IsNullOrEmpty(held.Partial))
             {
                 /* #4053 review round 2 (item 4): a rotation drops the old file's held text, one discard, counted only once
-                   the carry update commits. #12520: text begun at a read's cut start that ends a line is a cut record's end. */
-                droppedByRotation = held.BeginsAtCutStart && held.Partial[^1] == '\n'
+                   the carry update commits. #12520: the next file is read from its first byte only after the old file was
+                   read to its end, so only then is a held cut end known to be whole. */
+                droppedByRotation = startsAtFileStart && RdsCsvlogCarry.IsCutRecordEnd(held)
                     ? new CsvDiscardCounts(HeadFragment: 1)
                     : new CsvDiscardCounts(RotationDrop: 1);
             }
