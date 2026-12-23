@@ -178,6 +178,6 @@ public partial class AvailabilityGroupsTab : UserControl
 
         var (distinctAgs, servers, views) = AgTopology.Counts(cards);
 
-        return $"{distinctAgs} group{(distinctAgs == 1 ? "" : "s")} · {servers} reporting server{(servers == 1 ? "" : "s")} · {views} view{(views == 1 ? "" : "s")}";
+        return $"{distinctAgs} group{(distinctAgs == 1 ? "" : "s")}, {servers} reporting server{(servers == 1 ? "" : "s")}, {views} view{(views == 1 ? "" : "s")}";
     }
 }

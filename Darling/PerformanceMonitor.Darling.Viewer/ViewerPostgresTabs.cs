@@ -22,7 +22,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// engine).</param>
 /// <param name="Header">The tab strip label, which must match the XAML <c>&lt;TabItem Header=&gt;</c>.</param>
 /// <param name="Collectors">Every collector whose stored rows this tab renders, in panel order.</param>
-/// <param name="Note">Why these panels sit together, rendered above them. Null for a single-panel tab.</param>
+/// <param name="Note">A caveat rendered above the panels. Null when there is none.</param>
 internal sealed record ViewerPostgresTab(
     int InnerTabIndex,
     string Id,
@@ -58,10 +58,7 @@ internal static class ViewerPostgresTabs
                fake SUCCESS rows a day), so a grid built from the log alone would show a PostgreSQL
                operator one row short and never mention the missing collector. Derived from the catalog, it
                appears with the reason it is missing. */
-            "Every PostgreSQL collector for this server: when it last ran, what it returned, and, for a "
-            + "collector this engine cannot run at all, why it never will. The extension panel below is the "
-            + "third capability axis and the only one that is ACTIONABLE: engine kind and edition "
-            + "are walls, but an extension that is available and not installed is one command away."),
+            null),
 
         new ViewerPostgresTab(
             ViewerServerTab.PgActivityInnerTabIndex,
@@ -79,9 +76,7 @@ internal static class ViewerPostgresTabs
                answers the question the statement grid raises and cannot answer: a statement whose time
                makes no sense from its row count usually spilled, and pg_stat_database's temp counters are
                the only evidence of that we collect. */
-            "What ran, what waited on what, and what it cost. Blocking is a periodic SAMPLE rather than an "
-            + "event log, so the capture counts above the grid are its denominator: three chains means "
-            + "something different in 60 captures than in 4."),
+            "Blocking is sampled, so read chain counts against the number of samples."),
 
         new ViewerPostgresTab(
             ViewerServerTab.PgVacuumInnerTabIndex,
@@ -104,11 +99,7 @@ internal static class ViewerPostgresTabs
                rows, both sat idle in transaction indefinitely holding neither a snapshot nor a transaction
                id. Those sessions starve vacuum of nothing, and a tab that opened with a vacuum backlog
                would have an operator killing them. */
-            "One story in four panels: a session holds a transaction open, that transaction holds the xmin "
-            + "horizon, the horizon starves vacuum, and vacuum falling behind ends in wraparound. Read on "
-            + "their own each of these looks survivable. Only the first panel can name the session, and "
-            + "only it says whether that session pins anything at all: an open transaction that holds no "
-            + "snapshot and no transaction id costs vacuum nothing, however long it has been idle."),
+            null),
 
         new ViewerPostgresTab(
             ViewerServerTab.PgWaitsInnerTabIndex,
@@ -132,9 +123,7 @@ internal static class ViewerPostgresTabs
                each other on 17+, where buffers_backend left pg_stat_bgwriter and its successor information
                lives only in pg_stat_io - so on a modern target the two panels together are the answer that
                either alone stopped being. */
-            "Two ends of the same subject: what issued the I/O, and whether the server kept up with it. "
-            + "The write panel reports the CHANGE across the window rather than the counters' levels, "
-            + "because a cumulative total since the last stats reset answers nothing on its own."),
+            null),
 
         new ViewerPostgresTab(
             ViewerServerTab.PgReplicationInnerTabIndex,
@@ -146,10 +135,7 @@ internal static class ViewerPostgresTabs
             /* Slots and connections are different facts and the tab carries both because either alone
                misleads: a slot with no standby attached is the classic way to fill a disk, and a standby
                streaming without a slot can be cut off the moment the primary recycles WAL it still needed. */
-            "Two halves of one question. A SLOT is a promise to retain WAL and exists whether or not "
-            + "anybody is attached; a CONNECTION is a standby actually streaming. The connection panel "
-            + "reports the worst each standby reached across the window, not just where it is now - a "
-            + "replica that falls far behind and recovers looks perfect in any single sample."),
+            null),
 
         new ViewerPostgresTab(
             ViewerServerTab.PgStorageInnerTabIndex,
@@ -174,10 +160,7 @@ internal static class ViewerPostgresTabs
                Bloat sits above index usage because it is the more urgent of the two and the more
                dangerous to act on: a bloat percentage is an ESTIMATE and the panel has to say so before
                anyone reads a number off it. */
-            "Where the space went, and whether it is earning its keep. An index nothing scans is a candidate, "
-            + "never a conclusion: check the constraint and validity columns beside it first. The "
-            + "column-statistics panel holds the figures the bloat numbers are computed from, and it answers a "
-            + "different question of its own: why the planner chose what it chose."),
+            "An unused index is only a candidate to drop. Check its constraint and validity columns first."),
     };
 
     /// <summary>The first PostgreSQL tab's index — what a PostgreSQL server's tab strip selects, since

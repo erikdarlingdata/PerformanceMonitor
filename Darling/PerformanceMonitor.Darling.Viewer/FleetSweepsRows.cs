@@ -194,22 +194,21 @@ internal static class FleetSweepsRows
     private static string NameList(JsonNode? node) =>
         node is JsonArray array ? string.Join(", ", array.Select(n => n?.ToString() ?? "")) : "";
 
-    /// <summary>The header summary line: the span, the reported count, the band counts, watch opened/closed and the ledger count.</summary>
+    /// <summary>The header summary line: the span, the reported count, watch opened/closed and the ledger count. The grid shows the bands.</summary>
     internal static string DetailSummary(JsonObject detail)
     {
         var report = Obj(detail["report"]);
         var parts = new List<string>
         {
-            $"span {Local(Str(detail, "span_start"))} → {Local(Str(detail, "span_end"))}",
-            $"{Num(Int(detail, "servers_reported"))} / {Num(Int(detail, "servers_expected"))} servers reported",
+            $"{Local(Str(detail, "span_start"))} to {Local(Str(detail, "span_end"))}",
+            $"{Num(Int(detail, "servers_reported"))} of {Num(Int(detail, "servers_expected"))} servers reported",
         };
-        var bands = BandsText(report);
-        if (bands.Length > 0) parts.Add(bands);
         var watch = Obj(report["watch"]);
-        parts.Add($"watch opened / closed {Num(Count(watch["opened"]))} / {Num(Count(watch["closed"]))}");
+        parts.Add($"watches opened {Num(Count(watch["opened"]))}");
+        parts.Add($"closed {Num(Count(watch["closed"]))}");
         if (detail["would_have_paged"] is JsonArray ledger) parts.Add($"would have paged {Num(ledger.Count)}");
         if (detail["previous_sweep_id"] is null) parts.Add("no previous sweep");
-        return string.Join("   |   ", parts);
+        return string.Join(", ", parts);
     }
 
     /// <summary>The liveness block as text: the verdict, the counters and every note, as the web's liveness table words them.</summary>

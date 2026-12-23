@@ -4671,8 +4671,6 @@
                 </Grid.RowDefinitions>
                 <TextBlock Grid.Row="0" x:Name="PgEngineBanner" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4" TextWrapping="Wrap"/>
                 <StackPanel Grid.Row="1">
-                    <TextBlock x:Name="PgOverviewNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
-                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <!-- #3691 part a2: the same persisted analysis collection caveats, on the PostgreSQL tab set.
                          The Collection Health tab is SQL Server-only, and the PostgreSQL-target analysis engine
                          is what writes most of these rows, so without this the section would never show for
@@ -5523,8 +5521,6 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <TextBlock Grid.Row="0" x:Name="PgVacuumNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
-                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
 
                 <TextBlock Grid.Row="1" Text="1. Sessions holding a transaction open" ToolTip="Includes whether each one pins anything." FontWeight="SemiBold" Margin="0,0,0,2"/>
                 <StackPanel Grid.Row="2">

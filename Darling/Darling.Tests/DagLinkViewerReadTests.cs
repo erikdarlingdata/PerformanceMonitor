@@ -169,7 +169,7 @@ public sealed class DagLinkViewerReadTests
         Assert.Equal("DISCONNECTED", views[0].ConnectedDisplay);
         Assert.Contains("10060", views[0].ErrorDisplay, StringComparison.Ordinal);
         Assert.Equal("", views[1].ErrorDisplay);
-        Assert.Equal("2 links · 1 critical", DagLinkTopology.BuildSummary(views));
+        Assert.Equal("2 links, 1 critical", DagLinkTopology.BuildSummary(views));
     }
 
     [Fact]

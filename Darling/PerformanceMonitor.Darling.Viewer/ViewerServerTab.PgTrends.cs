@@ -133,7 +133,7 @@ public partial class ViewerServerTab
             ? PanelNote("pg_database_stats", 0,
                 "No differenced intervals for the busiest database in this window. A trend needs at least two snapshots, so a short window is legitimately empty here.")
             : $"Database Trend: {db.Subject}, {(d.Any(p => p.TempBytes > 0) ? "the biggest temp-file spiller in this window" : "the busiest by block access in this window (nothing spilled)")}, {BucketSentence(db.BucketMinutes)}. "
-              + "The hit ratio is each interval's own, not the lifetime average, and Worst Hit % is the worst single interval in the bucket.";
+              + "Hit % is per interval, and Worst Hit % is the worst interval in a bucket.";
         RenderPgTrendPanels(PgDatabaseTrendHost, new[]
         {
             new PgTrendPanel("PgDb_Percent", "Percent", "%", d.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
@@ -195,7 +195,7 @@ public partial class ViewerServerTab
                     "No samples for a wait event in this window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here even while the event is being sampled.")
             : new PanelNoteText(engineCounters
                 ? $"Wait Trend: {trend.Subject}, the event that dominates this window, over time. Measured wait time from the engine's cumulative counters, per second of each collection interval."
-                : $"Wait Trend: {trend.Subject}, the event that dominates this window, over time. Estimates from a sampling profiler, so the shape is the finding.", null));
+                : $"Wait Trend: {trend.Subject}, the event that dominates this window, over time. Estimated from samples, so read the shape.", null));
         RenderPgTrendPanels(PgWaitTrendHost, new[]
         {
             new PgTrendPanel("PgWait_Trend", "Est. wait ms/sec", "ms/sec", p.Count == 0 ? Array.Empty<PgTrendLine>() : new[]
@@ -218,7 +218,7 @@ public partial class ViewerServerTab
             ? PanelNote("pg_io_stats", 0,
                 "No I/O samples for the busiest backend and context in this window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here.")
             : $"I/O Trend: {trend.Subject}, the busiest backend and context in this window, per second, {BucketSentence(trend.BucketMinutes)}. "
-              + "Avg read ms is blank unless the server has track_io_timing on, which is off by default."
+              + "Avg read ms is blank unless track_io_timing is on."
               + (trend.WriteCountersTracked ? "" : " This server has no write counters (Amazon Aurora does not write data files), so writes are not plotted.");
         RenderPgTrendPanels(PgIoTrendHost, new[]
         {

@@ -27,7 +27,7 @@ public sealed class ViewerAvailabilityGroupDisplayNameTests
     {
         var card = CardFor(1, "host-a,1433");
         ViewerDataService.ApplyDisplayNames([card], [new DarlingServer(1, "host-a,1433", "Orders", true, 16)]);
-        Assert.StartsWith("As reported by Orders · ", card.SubtitleDisplay);
+        Assert.StartsWith("As reported by Orders, ", card.SubtitleDisplay);
     }
 
     [Fact]
@@ -36,7 +36,7 @@ public sealed class ViewerAvailabilityGroupDisplayNameTests
         var blank = CardFor(1, "host-a,1433");
         var unlisted = CardFor(2, "host-b,1433");
         ViewerDataService.ApplyDisplayNames([blank, unlisted], [new DarlingServer(1, "host-a,1433", "", true, 16)]);
-        Assert.StartsWith("As reported by host-a,1433 · ", blank.SubtitleDisplay);
-        Assert.StartsWith("As reported by host-b,1433 · ", unlisted.SubtitleDisplay);
+        Assert.StartsWith("As reported by host-a,1433, ", blank.SubtitleDisplay);
+        Assert.StartsWith("As reported by host-b,1433, ", unlisted.SubtitleDisplay);
     }
 }

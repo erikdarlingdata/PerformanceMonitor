@@ -773,12 +773,12 @@ public sealed class AgTopologyReplica : AgTopologyObservable
                 parts.Add("recovery " + RecoveryHealthDesc);
             }
 
-            return string.Join(" · ", parts);
+            return string.Join(", ", parts);
         }
     }
 
     public string ModeDisplay =>
-        string.Join(" · ", new[] { AvailabilityModeDesc, FailoverModeDesc }.Where(v => !string.IsNullOrWhiteSpace(v)));
+        string.Join(", ", new[] { AvailabilityModeDesc, FailoverModeDesc }.Where(v => !string.IsNullOrWhiteSpace(v)));
 
     /// <summary>Copies every field from a freshly read replica of the SAME identity, then raises one blanket
     /// change notification (#4238). The caller (<see cref="AgTopologyCard.UpdateFrom"/>, via
@@ -930,10 +930,10 @@ public sealed class AgTopologyCard : AgTopologyObservable
     {
         get
         {
-            var text = $"As reported by {ServerName} · collected {CollectionTime:yyyy-MM-dd HH:mm} UTC";
+            var text = $"As reported by {ServerName}, collected {CollectionTime:yyyy-MM-dd HH:mm} UTC";
             if (DatabaseCollectionTime.HasValue && DatabaseCollectionTime.Value != CollectionTime)
             {
-                text += $" · databases {DatabaseCollectionTime.Value:HH:mm} UTC";
+                text += $", databases {DatabaseCollectionTime.Value:HH:mm} UTC";
             }
 
             return text;

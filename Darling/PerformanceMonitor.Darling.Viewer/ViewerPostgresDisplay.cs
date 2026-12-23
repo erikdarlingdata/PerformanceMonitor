@@ -1835,6 +1835,24 @@ internal static class PgDisplay
               + "own write, sync and buffer work lands in the same counters, so the checkpoint Requested, Write "
               + "Time, Sync Time and buffer figures are left blank rather than read as the workload's.";
 
+    /// <summary>The write stats panel's visible line; <see cref="WriteStatsNote"/> is its tooltip.</summary>
+    internal static string WriteStatsShortNote(DarlingPgWriteStatsReader.PgWriteStatsRow row, string? engineKind)
+    {
+        if (row.ResetDuringWindow)
+        {
+            return "Counters were reset in this window, so the affected figures are blank.";
+        }
+
+        if (row.PostmasterRestartedDuringWindow)
+        {
+            return "PostgreSQL restarted in this window, so checkpoint details are blank.";
+        }
+
+        return MonitoredEngineKind.IsAurora(engineKind)
+            ? "Change across the window. On Aurora, checkpoint counts are not a write signal."
+            : "Change across the window. A blank value is not exposed by this server, so it is not zero.";
+    }
+
     /// <summary>
     /// The write stats panel's note for a row: the reset caption when a family was reset, else the stock or Aurora caption, which leaves out its
     /// full-page images sentence when the row's Full Page Images value is blank (#12469). A restart inside the window adds its own sentence (#3955).
@@ -1885,10 +1903,8 @@ internal static class PgDisplay
            #12169: an Aurora server's figures are no write signal, so its note gives the restart first and then the row's own note. */
         string Checkpoint(string note) => row.PostmasterRestartedDuringWindow
             ? (isAurora
-                ? "Blank: PostgreSQL restarted inside this window. This figure is not stated across a restart. " + note
-                : "Blank: PostgreSQL restarted inside this window. The shutdown checkpoint is counted as requested and "
-                  + "its own write, sync and buffer work lands in the same counters, so across a restart this figure "
-                  + "cannot be told from the workload's. Choose a window that starts after the restart to see it.")
+                ? "Blank: PostgreSQL restarted inside this window. " + note
+                : "Blank: PostgreSQL restarted inside this window. The shutdown checkpoint skews this figure.")
             : note;
 
         return new List<WriteStatRow>
@@ -1906,26 +1922,22 @@ internal static class PgDisplay
             /* Two reasons can blank this one, so the restart note names both rather than replacing the version note. */
             Metric("Checkpoints", "SLRU Written", row.SlruWritten,
                 row.PostmasterRestartedDuringWindow
-                    ? "PostgreSQL 18+, so blank on earlier majors; and blank on any major across a restart inside this "
-                      + "window, for the reason the Requested row gives."
+                    ? "PostgreSQL 18+. Blank on earlier majors, and across a restart inside this window."
                     : "PostgreSQL 18+. Blank on earlier majors."),
             Metric("Restartpoints", "Timed", row.RestartpointsTimed,
                 "A standby's equivalent of a checkpoint. PostgreSQL 17+, and zero on a primary."),
             Metric("Restartpoints", "Requested", row.RestartpointsRequested,
                 "PostgreSQL 17+, and zero on a primary."),
             Metric("Restartpoints", "Completed", row.RestartpointsDone,
-                "PostgreSQL 17+. A standby where requested climbs and completed does not is falling behind "
-                + "on replay."),
+                "PostgreSQL 17+. Requested rising without Completed means replay is falling behind."),
             Metric("Background Writer", "Buffers Cleaned", row.BuffersClean,
                 "Buffers the background writer wrote out ahead of demand."),
             Metric("Background Writer", "Hit Max Written", row.MaxwrittenClean,
-                "Cleaning rounds that stopped early because bgwriter_lru_maxpages was reached. Sustained "
-                + "non-zero means the background writer is CAPPED rather than idle."),
+                "Rounds stopped early at bgwriter_lru_maxpages. A steady non-zero means the writer is capped."),
             Metric("Background Writer", "Buffers Allocated", row.BuffersAlloc,
                 "Buffers handed out: the denominator for how hard the pool is being churned."),
             Metric("Background Writer", "Buffers Written By Backends", row.BuffersBackend,
-                "Queries writing their own buffers because nothing else kept up. Blank on PostgreSQL 17+, "
-                + "which moved this to pg_stat_io; see the grid above, not a zero here."),
+                "Queries writing their own buffers. Blank on PostgreSQL 17+, see the grid above."),
             Metric("Background Writer", "Backend fsyncs", row.BuffersBackendFsync,
                 "Blank on PostgreSQL 17+ for the same reason."),
             /* #12169: Aurora has no pg_stat_wal, so every WAL row is blank there and says why. The full-page images row also drops its checkpoint_timeout reading. */
@@ -1934,8 +1946,7 @@ internal static class PgDisplay
             Metric("WAL", "Full Page Images", row.WalFpi,
                 isAurora || row.WalFpi is null
                     ? WalNote("Full-page writes.")
-                    : "Full-page writes. Spiking right after each checkpoint is the checkpoint_timeout-too-low "
-                      + "shape, and it is only legible next to the checkpoint counts above."),
+                    : "Full-page writes. A spike after each checkpoint suggests checkpoint_timeout is too low."),
             MetricBytes("WAL", "Bytes", row.WalBytes, WalNote("WAL volume generated across the window.")),
             Metric("WAL", "Buffers Full", row.WalBuffersFull, WalNote("Times a backend had to flush WAL because wal_buffers was full.")),
             Metric("WAL", "Writes", row.WalWrite,
@@ -2211,10 +2222,8 @@ internal static class PgDisplay
                     ? "Instrument: pg_wait_sampling extension (10 ms in-engine profiler). "
                       + PgWaitInstrument.ExtensionBackendsMeaning + " "
                     : string.Empty)
-            + "Est. Wait is samples multiplied by the profile period, an estimate from a sampling "
-            + "profiler and not a measured duration, so treat it as a ranking rather than a stopwatch. "
-            + "A Query ID of 0 is a background process rather than an unknown query, and CPU/Running "
-            + "is the backend on processor rather than waiting."
+            + "Est. Wait is samples times the profile period, an estimate and not a measured duration. "
+            + "Query ID 0 is a background process, and CPU/Running is on processor."
             + (reset
                 ? " One or more counters RESET inside this window (a restart, or "
                   + "pg_wait_sampling_reset_profile), so those rows cover only the time since the reset."
@@ -3045,7 +3054,7 @@ internal static class PgDisplay
         }
 
         return (operations > shown ? $"{shown} of {operations} operations shown, running ones first. " : $"{CountText.Plural(shown, "operation")}, running ones first. ")
-            + "Percent is of the current phase only. Finished means only that the collector no longer sees the operation: it does not tell a finish from a failure or a cancel.";
+            + "Percent is of the current phase. Finished only means the operation is gone, so it may have failed or been cancelled.";
     }
 
     /// <summary>One recommendation of the vacuum advice (#12362 part C), the same item <c>get_pg_autovacuum_health</c> serves under <c>recommendations</c>. <see cref="Sql"/> is blank for advice a managed engine takes through its parameter group.</summary>

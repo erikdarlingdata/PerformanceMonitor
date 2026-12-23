@@ -98,11 +98,9 @@ public partial class ViewerServerTab
         PgEngineBanner.Text = $"{_server.DisplayName} runs {engine ?? "PostgreSQL"}.";
 
         /* Looked up by ID, never by position: the registry's order is the STRIP order and is free to change,
-           while these four assignments are about which tab gets which framing. Indexing All[0..2] would
-           have silently put the Vacuum note above the Activity grids the first time someone reordered. */
-        PgOverviewNote.Text = ViewerPostgresTabs.NoteFor("overview");
+           while these assignments are about which tab gets which framing. Indexing by position would
+           have put the Storage note above the Activity grids the first time someone reordered. */
         PgActivityNote.Text = ViewerPostgresTabs.NoteFor("activity");
-        PgVacuumNote.Text = ViewerPostgresTabs.NoteFor("vacuum");
         PgStorageNote.Text = ViewerPostgresTabs.NoteFor("storage");
     }
 
@@ -430,10 +428,8 @@ public partial class ViewerServerTab
         var rows = census.Where(r => r.ExtensionName is not null).Select(PgExtensionCensusGridRow.From).ToList();
         ClientStep(timer, "PostgreSQL extension census grid build", () => PgExtensionCensusGrid.ItemsSource = rows);
         PgExtensionCensusNote.Text = rows.Count == 0
-            ? "Extension Install Census: nothing is created on this server beyond what PostgreSQL installs itself, or the inventory has not been collected yet. "
-              + "This census counts only extensions somebody created; the available-but-absent ones are the actionable rows in the grid above."
-            : $"Extension Install Census: {CountText.Plural(rows.Count, "extension")} created on this server, one row each, counted across all {CountText.Plural(census[0].DatabasesTotal, "database")}. "
-              + "No row limit touches it.";
+            ? "Extensions: nothing is created on this server beyond what PostgreSQL installs itself, or the inventory has not been collected yet."
+            : $"Extensions: {CountText.Plural(rows.Count, "extension")} created on this server, counted across all {CountText.Plural(census[0].DatabasesTotal, "database")}.";
     }
 
     /// <summary>
@@ -473,8 +469,7 @@ public partial class ViewerServerTab
             + "unchanged server is legitimately empty here: it is a finding, not missing data."),
             rows.Count == 0
                 ? string.Empty
-                : $"Configuration changes, newest first. The collector runs {CollectorCadenceText.Every(configMinutes)}, so a change happened in the "
-                  + $"{CollectorCadenceText.Span(configMinutes)} before it was seen."
+                : $"Newest first. The collector runs {CollectorCadenceText.Every(configMinutes)}, so a change happened in the {CollectorCadenceText.Span(configMinutes)} before it was seen."
                   + (truncated
                       ? $"  Showing the newest {ViewerDataService.PgConfigChangesRowCap}; narrow the window to see the rest."
                       : string.Empty));
@@ -900,7 +895,7 @@ public partial class ViewerServerTab
             page.Rows.Count == 0
                 ? string.Empty
                 : $"  Showing {page.Rows.Count} of {page.WindowTotal} distinct entries in the window, newest "
-                  + "first, with their SQL normalized. Sightings counts repeat reads of the same line.");
+                  + "first. Sightings counts repeat reads of the same line.");
     }
 
     /// <summary>#12757: the Functions sub-tab, time per function ordered by self time.</summary>
@@ -1325,18 +1320,10 @@ public partial class ViewerServerTab
         PgSessionStatesNote.Text = PgCollectorIsGatedOff("pg_session_states")
             ? PanelNote("pg_session_states", 0, string.Empty)
             : sessionsTask.Result.Count == 0
-                ? "No session held a transaction open past the collector's floor in this window. Zero rows "
-                  + "is the HEALTHY answer here rather than a missing read: the collector stores nothing "
-                  + "when every transaction is short. It is also a SAMPLE taken once per collection cycle, "
-                  + "not an event log: PostgreSQL records nothing about session state unless something "
-                  + "asks, so a transaction that opened and closed between two captures is genuinely "
-                  + "invisible here."
-                : "Duration is NOT evidence that a session is starving vacuum. Read the Pinned Horizon "
-                  + "column, where \"" + PgDisplay.PinsNothingText + "\" means the session held neither a "
-                  + "snapshot nor a transaction id in any sample and terminating it would not reclaim one "
-                  + "dead row. This is a SAMPLE at the collection interval, so a transaction that opened "
-                  + "and closed between two captures never appears, and a grey row is one PostgreSQL "
-                  + "redacted because the monitoring login lacks pg_monitor.";
+                ? "No session held a transaction open past the collector's floor in this window. This is sampled, so a short transaction between two samples is not seen."
+                : "Duration alone does not show that a session starves vacuum. \"" + PgDisplay.PinsNothingText + "\" means it held no snapshot "
+                  + "or transaction id in any sample, so terminating it would not reclaim a dead row. Sampled, so short transactions are missed. "
+                  + "A grey row is redacted because the monitoring login lacks pg_monitor.";
 
         /* #7878, #7910: the reads return the rows that cleared too (includeCleared), and each grid shows only the current ones. */
         var (xminRows, xminCapturesInWindow) = xminTask.Result;
@@ -1644,8 +1631,7 @@ public partial class ViewerServerTab
         }
 
         PgBufferUsageNote.Text = rows.Count == 0
-            ? "Nothing recorded. This panel needs the pg_buffercache extension. The Extensions panel on the Overview tab "
-                + "says whether CREATE EXTENSION can add it here."
+            ? "Nothing recorded. This panel needs the pg_buffercache extension, see Extensions on the Overview tab."
             : (rows[0].RelationsInSnapshot > rows.Count
                   ? $"Showing the largest {rows.Count:N0} of {rows[0].RelationsInSnapshot:N0} relations in the snapshot. "
                   : string.Empty)
@@ -1677,10 +1663,9 @@ public partial class ViewerServerTab
         /* #4966: the row already holds the window's first sample (WindowStartUtc), so it is the coverage start and needs no probe. */
         UpdateTruncationBanner(PgWriteStatsDataStartBanner, row?.WindowStartUtc, startUtc);
         PgWriteStatsNote.Text = row is null
-            ? "Write-side counters need TWO collections before a change exists between them, so a server "
-              + "added in the last cycle has nothing here yet. This is not the same as a quiet server, "
-              + "which would show zeroes."
-            : PgDisplay.WriteStatsNote(row, _server.EngineKind);
+            ? "A change needs two collections, so a newly added server shows nothing here yet."
+            : PgDisplay.WriteStatsShortNote(row, _server.EngineKind);
+        PgWriteStatsNote.ToolTip = row is null ? null : PgDisplay.WriteStatsNote(row, _server.EngineKind);
     }
 
     /// <summary>Replication — slot WAL retention and the xmin each slot pins.</summary>
@@ -2197,31 +2182,19 @@ public partial class ViewerServerTab
                grant outright, which is a diagnosis the panel had no evidence for and is wrong wherever the
                collector simply has not run - measured on a live target, 3 of its 7 runs in a week errored,
                one on a 300-second command deadline that stored nothing. */
-            ? "Nothing recorded in this window. That is NOT the same as no bloat. Only B-TREE indexes are "
-              + "covered, and when this does record it records EVERY btree at any size, which is why its "
-              + "index count exceeds the usage panel's. " + coverage.Message
-            : $"ESTIMATED from catalog statistics - no index page is read. About "
-              + $"{PgDisplay.Bytes(page.ReclaimableBytesShown)} looks reclaimable across {CountText.Plural(rows.Count, "index", "indexes")}, "
-              + "and the answered rows are ranked by that figure: a percentage ranks the wrong thing, "
-              + "since a tiny index at 20% is worth kilobytes next to a large one at 70%. Measured against "
-              + "pgstatindex ground truth, median absolute error is 2.79 percentage points and p90 is 6.63 "
-              + "- close enough to choose WHICH index to act on, not close enough to justify a REINDEX on "
-              + "its own. The Exact Measurement column carries the pgstatindex call for that; it walks "
-              + "every page, so run it on the one index concerned rather than on a schedule."
+            ? "Nothing recorded in this window, so nothing is known about bloat. Only B-tree indexes are covered. " + coverage.Message
+            : $"Estimated from catalog statistics, no index page is read. About {PgDisplay.Bytes(page.ReclaimableBytesShown)} looks reclaimable across "
+              + $"{CountText.Plural(rows.Count, "index", "indexes")}. Confirm with pgstatindex (Exact Measurement) before a REINDEX. It reads every page, so run it on one index at a time."
               + (exactly > 0
-                  ? $"  {CountText.Plural(exactly, "row")} {(exactly == 1 ? "is an older EXACT measurement" : "are older EXACT measurements")} still inside retention rather "
-                    + "than estimates - the Kind column says which, and Leaf Density is populated only on "
-                    + "those. A blank density on an estimated row means the index was never walked, which "
-                    + "is not the same as a walk that found no leaf pages."
+                  ? $"  {CountText.Plural(exactly, "row")} {(exactly == 1 ? "is an older exact measurement" : "are older exact measurements")}, see Kind."
                   : string.Empty)
-              /* WHAT THIS GRID IS, in figures off the composed page (#3434) - how many of its rows have no
-                 answer, how many do, and what the reservation cost the lead. Ahead of the census so the
-                 reader meets the grid's own counts before the server's, and never instead of them. */
+              /* The grid's own counts before the server's (#3434), and coverage on the populated path too. */
               + "  " + page.Composition
-              /* On the POPULATED path too, and last. A grid ranking four answered indexes while six
-                 thousand are withheld reads as a ranking of the server, and the rows themselves show no
-                 difference - which is how three independent readers got this surface wrong in one night. */
               + "  " + coverage.Message;
+        PgIndexBloatNote.ToolTip = rows.Count == 0
+            ? null
+            : "Rows with an answer are ranked by reclaimable size. Against pgstatindex the median error is 2.79 points and p90 is 6.63. "
+              + "A blank leaf density on an estimated row means the index was not walked.";
     }
 
     /// <summary>
@@ -2250,19 +2223,14 @@ public partial class ViewerServerTab
             _server.ServerId, endUtc, rows.Count));
 
         PgColumnStatsNote.Text = rows.Count == 0
-            ? "No column statistics were collected. That is NOT the same as clean statistics. "
-              + coverage.Message
-            : $"Ranked by suspicion, not alphabetically. {CountText.Plural(skewed, "column")} {(skewed == 1 ? "has" : "have")} a single value covering "
-              + "a quarter or more of the table, which is the PostgreSQL analogue of parameter sniffing: a "
-              + "plan that suits most values is catastrophic for that one. Low correlation on a wide column "
-              + "is the other shape, and it is why an index scan was rejected on a column that obviously "
-              + "has an index. Distinct is NEGATIVE when it is a ratio of row count: -1 means nearly every "
-              + "row is unique, not minus one value. Most-common VALUES and histogram bounds are "
-              + "deliberately not collected: they hold raw column data. "
-              /* On the POPULATED path too. A grid that ranks the columns of four tables while sixteen more
-                 are withheld by the privilege filter reads as a ranking of the server, and the operator has
-                 no way to see the difference from the grid itself. */
+            ? "No column statistics collected, so nothing is known here. " + coverage.Message
+            : $"Ranked by suspicion. {CountText.Plural(skewed, "column")} {(skewed == 1 ? "has" : "have")} one value covering a quarter or more "
+              + "of the table, where one plan can suit most values and fail for that one. A negative Distinct is a ratio of the row count. "
+              /* Coverage on the populated path too: a grid missing withheld tables would read as the whole server. */
               + coverage.Message;
+        PgColumnStatsNote.ToolTip = rows.Count == 0
+            ? null
+            : "Low correlation on a wide column is why an index scan can be rejected. Most-common values and histogram bounds are not collected, because they hold column data.";
     }
 
     /// <summary>

@@ -167,7 +167,7 @@ public sealed class ViewerFleetSweepsReadTests
         Assert.Equal("+1 watch", runs[1].WatchText);
         Assert.Equal("−1 watch", runs[0].WatchText);
         Assert.Equal("1 Critical  1 Healthy", runs[1].BandsText);
-        Assert.Equal("2 / 2 servers reported", FleetSweepsRows.DetailSummary(muted!).Split("   |   ")[1]);
+        Assert.Equal("2 of 2 servers reported", FleetSweepsRows.DetailSummary(muted!).Split(", ")[1]);
 
         /* The cadence line (#6390 S2b-B): no settings row yet reads blank, as the web page leaves it; then the Viewer's line and the
            fleet_sweep group the web page reads (get_alert_settings) agree on the same stored knob, enabled and disabled. */

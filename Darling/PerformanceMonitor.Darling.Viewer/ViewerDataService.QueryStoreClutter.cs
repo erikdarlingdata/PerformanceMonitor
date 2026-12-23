@@ -264,13 +264,13 @@ public partial class ViewerDataService
             .ToList();
 
         var clerkLine = clerk.Captures == 0
-            ? "No memory_clerks capture in this window, so nothing is known about MEMORYCLERK_QUERYDISKSTORE."
+            ? "No memory_clerks sample in this window, so MEMORYCLERK_QUERYDISKSTORE is unknown."
             : clerk.ClerkSamples == 0
-                ? "MEMORYCLERK_QUERYDISKSTORE never appeared in this window. memory_clerks stores the top 25 clerks over 1 MB per capture, so that is a RANK, not a zero."
-                : string.Create(CultureInfo.CurrentCulture, $"MEMORYCLERK_QUERYDISKSTORE: {clerk.LatestMemoryMb:N1} MB latest, {clerk.MaxMemoryMb:N1} MB window max, on {clerk.ClerkSamples:N0} of {clerk.Captures:N0} captures.")
+                ? "MEMORYCLERK_QUERYDISKSTORE was never among the top 25 clerks over 1 MB in this window, which does not mean it used no memory."
+                : string.Create(CultureInfo.CurrentCulture, $"MEMORYCLERK_QUERYDISKSTORE: {clerk.LatestMemoryMb:N1} MB latest, {clerk.MaxMemoryMb:N1} MB window max, in {clerk.ClerkSamples:N0} of {clerk.Captures:N0} samples.")
                   + (clerk.LatestClerkCapture == clerk.LatestCapture
-                      ? " It is in the newest capture's top 25."
-                      : " It has since dropped out of the collector's top 25, so the latest figure is its last observed footprint, not its current one.");
+                      ? " It is in the newest sample's top 25."
+                      : " It has since left the top 25, so the latest figure is its last one seen and may be out of date.");
 
         return new QueryStoreOverheadSummary
         {
@@ -278,7 +278,7 @@ public partial class ViewerDataService
             ExcludedWaitTypes = string.Join(", ", QueryStoreClutter.ExcludedQdsWaitTypes),
             MemoryClerk = clerkLine,
             ServerNote = QueryStoreClutter.IsReplicaServer(config)
-                ? "Every Query-Store-bearing database on this server is a readable secondary (readonly_reason bit 8): its Query Store is its primary's, replicated, and no per-database verdict is issued here. The overhead below is real on a replica and is reported. Read the primary for the clutter."
+                ? "Every database with Query Store here is a readable secondary, so no per-database verdict is given. The overhead below is real. Check the primary for clutter."
                 : null,
         };
     }
