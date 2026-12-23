@@ -715,7 +715,8 @@ function floorSpanLead(source, desc) {
  * cut (the key is null) draws no strip, whatever the other arm's note says. The note is text, never markup (R4).
  */
 export function windowFloorStrip(data, desc) {
-  if (!desc || desc.windowNote === false) return null;
+  /* #12933: a tile that draws no note over its values still draws it over an all-clear, which is a claim about the window. */
+  if (!desc || (desc.windowNote === false && !(data && data.status === "empty"))) return null;
   const chart = desc.viz === "line";
   if (desc.viz !== "table" && desc.viz !== "stat" && !chart) return null;
   if (desc.noteKey === "truncation_note" || (desc.moreNoteKeys || []).includes("truncation_note")) return null;
@@ -957,6 +958,25 @@ export function rowsUnder(data, key) {
   if (Array.isArray(data)) return data;
   if (data && Array.isArray(data[key])) return data[key];
   return [];
+}
+
+/**
+ * #12933: true when an answer with nothing in it is for a window the store does not hold, so it is no all-clear. The server says so two
+ * ways under `hints`: a cut window (`window_truncated`) with no `effective_start`, or the web's own "no data for this window" answer,
+ * which names `effective_start` (where the data starts, after the window) and no `window_truncated`.
+ */
+function windowNotHeld(body) {
+  const hints = body && body.status === "empty" ? body.hints : null;
+  if (!hints) return false;
+  if (hints.window_truncated === true) return !hints.effective_start;
+  return hints.window_truncated === undefined && typeof hints.effective_start === "string";
+}
+
+/* #12933: `notHeld` stops a panel drawing its all-clear; the sentence on screen is the server's cut-window note when it wrote one (an
+   offline server keeps its collected-through sentence). */
+function notHeld(res, body) {
+  const note = !body.collected_through_note && body.hints.truncation_note;
+  return { ...res, notHeld: true, message: note ? plainText(note) : res.message };
 }
 
 /**
@@ -2277,7 +2297,14 @@ async function classifyResponse(resp) {
     }
     /* The message is the one the page shows: the service wrote it for an MCP client, so its internal names are put into
        words here (click-through 3 and 4). The envelope itself, in `data`, stays as the service sent it. */
-    return { kind: "empty", status: body.status, message: emptyMessageText(body), hints: body.hints || null, data: body };
+    const empty = { kind: "empty", status: body.status, message: emptyMessageText(body), hints: body.hints || null, data: body };
+    return windowNotHeld(body) ? notHeld(empty, body) : empty;
+  }
+
+  /* #12933: some reads answer "empty" with a finding and no message, which the pages read as data; over a window the store does not hold
+     that is an empty answer. */
+  if (resp.ok && windowNotHeld(body)) {
+    return notHeld({ kind: "empty", status: "empty", message: "", hints: body.hints, data: body }, body);
   }
 
   if (resp.ok && raw && body === null) {
