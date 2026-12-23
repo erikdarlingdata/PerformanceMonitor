@@ -606,6 +606,12 @@ LIMIT 1";
                 ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken)
             : Task.FromResult<DateTime?>(null);
 
+    /// <summary>#12948: whether <paramref name="collectorName"/> watched the range, so an empty panel can say what was watched.</summary>
+    internal Task<WatchVerdict> JudgePgWatchedAsync(string collectorName, int serverId, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
+        CollectorWatchReader.JudgeAsync(_dataSource, serverId, null, collectorName, startUtc, endUtc, formatTime,
+            onFailure: ex => ViewerLogger.Warn("Watched Range", $"{collectorName} runs read failed: {ex.Message}"),
+            cancellationToken: ViewerReadScope.Current);
+
     /// <summary>Activity tab: PostgreSQL deadlocks reported in the window (#2661), one row per distinct report. Windowed on when the
     /// deadlock HAPPENED, not on collection time: the <c>pg_read_file</c> route finds a report again for as long as it stays in the re-read tail.</summary>
     public Task<List<DarlingPgDeadlockReader.PgDeadlockRow>> GetPgDeadlocksAsync(

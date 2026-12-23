@@ -753,8 +753,8 @@ public partial class ViewerServerTab
         ViewerReadScope.Current.ThrowIfCancellationRequested();
 
         ClientStep(timer, "PostgreSQL database stats grid build", () => PgDatabaseStatsGrid.ItemsSource = databasesTask.Result.Select(PgDisplay.Database).ToList());
-        PgDatabasesNote.Text = PanelNote("pg_database_stats", databasesTask.Result.Count,
-            "No database counter moved in this window.");
+        PgDatabasesNote.Text = await WatchedPanelNoteAsync("pg_database_stats", databasesTask.Result.Count,
+            "No database counter moved in this window.", startUtc, endUtc, timer);
 
         UpdateTruncationBanner(PgDatabasesDataStartBanner, await DataStartOrNullAsync(databasesStartTask, "PostgreSQL Database Stats"), startUtc);
     }
@@ -797,9 +797,16 @@ public partial class ViewerServerTab
             return;
         }
 
+        var statementsNote = await WatchedPanelNoteAsync("pg_statement_stats", statementsTask.Result.Rows.Count,
+            "No statement accumulated execution time in this window.", startUtc, endUtc, timer);
+        /* #12948: the box can change during the judge's read too. */
+        if (byStatement != (PgTopByStatementCheckBox.IsChecked == true))
+        {
+            return;
+        }
+
         ClientStep(timer, "PostgreSQL top queries grid build", () => PgTopQueriesGrid.ItemsSource = statementsTask.Result.Rows.Select(PgDisplay.Statement).ToList());
-        PgStatementsNote.Text = PanelNote("pg_statement_stats", statementsTask.Result.Rows.Count,
-            "No statement accumulated execution time in this window.");
+        PgStatementsNote.Text = statementsNote;
         /* #12050: one of the two grids is drawn. The empty note of the grouped one says why when per-query rows exist and none has a fingerprint. */
         PgTopQueriesGrid.Visibility = byStatement ? Visibility.Collapsed : Visibility.Visible;
         PgTopFingerprintsGrid.Visibility = byStatement ? Visibility.Visible : Visibility.Collapsed;
@@ -1674,8 +1681,8 @@ public partial class ViewerServerTab
 
         UpdateTruncationBanner(PgWaitStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Wait Stats"), startUtc);
         ClientStep(timer, "PostgreSQL wait stats grid build", () => PgWaitStatsGrid.ItemsSource = rows.Select(PgDisplay.Wait).ToList());
-        PgWaitsNote.Text = PanelNote("pg_wait_stats", rows.Count,
-            "No wait time was recorded for this server in this window.");
+        PgWaitsNote.Text = await WatchedPanelNoteAsync("pg_wait_stats", rows.Count,
+            "No wait time was recorded for this server in this window.", startUtc, endUtc, timer);
     }
 
     /// <summary>I/O — <c>pg_stat_io</c>, differenced over the window.</summary>
@@ -1707,11 +1714,12 @@ public partial class ViewerServerTab
 
         ClientStep(timer, "PostgreSQL I/O stats grid build", () => PgIoStatsGrid.ItemsSource = PgDisplay.IoRows(rows));
         UpdateTruncationBanner(PgIoStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL I/O Stats"), startUtc);
-        ShowNote(PgIoNote, PanelNoteParts("pg_io_stats", rows.Count,
+        ShowNote(PgIoNote, await WatchedPanelNotePartsAsync("pg_io_stats", rows.Count,
             "No I/O was recorded in this window.",
             "No backend / object / context combination did any I/O in this window. This view needs "
             + "PostgreSQL 16 or newer, where pg_stat_io exists; below that the collector does not run and "
-            + "the Overview tab says so."));
+            + "the Overview tab says so.",
+            startUtc, endUtc, timer));
     }
 
     /// <summary>
@@ -1873,7 +1881,7 @@ public partial class ViewerServerTab
         var flapping = rows.Count(r => r.TotalSamples > 0 && r.Samples < r.TotalSamples);
 
         PgReplicationStatsNote.Text = rows.Count == 0
-            ? PgDisplay.ReplicationStatsEmptyNote(_server.EngineKind)
+            ? await ReplicationStatsEmptyNoteAsync(startUtc, endUtc, timer)
             : $"{CountText.Plural(rows.Count, "standby connection")}. The worst {(rows.Count == 1 ? "it" : "any of them")} fell behind in this window was "
               + $"{PgDisplay.Bytes(worst)} of unapplied WAL - that column, not the current one, is what catches a "
               + "replica that drifts far behind and recovers before anybody looks. Rank on BYTES rather than "
