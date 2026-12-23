@@ -73,9 +73,10 @@ public sealed class McpHotspotTools
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats");
                 if (emptyBase is not null) return emptyBase;
 
+                var notice = await McpQueryTools.EmptyWindowNoticeAsync(dataService, QueryWindowRelation.TempDbStats, resolved.ServerId, windowStartUtc, windowEndUtc, "tempdb_stats");
                 var emptyWithNotice = await McpQueryTools.WithEmptyWindowNoticeAsync(
-                    McpHelpers.Status("empty", $"No TempDB snapshots for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}."),
-                    dataService, QueryWindowRelation.TempDbStats, resolved.ServerId, windowStartUtc, windowEndUtc, "tempdb_stats");
+                    McpHelpers.Status("empty", McpQueryTools.MissUnlessNothingCollected(notice, $"No TempDB snapshots for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}", ".")),
+                    dataService, notice, resolved.ServerId, windowStartUtc, windowEndUtc);
 
                 return await McpRuntimePrecondition.NeverRanAsync(
                     dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats",
@@ -164,9 +165,10 @@ public sealed class McpHotspotTools
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats");
                 if (emptyBase is not null) return emptyBase;
 
+                var notice = await McpQueryTools.EmptyWindowNoticeAsync(dataService, QueryWindowRelation.TempDbStats, resolved.ServerId, startUtc, endUtc, "tempdb_stats");
                 var emptyWithNotice = await McpQueryTools.WithEmptyWindowNoticeAsync(
-                    McpHelpers.Status("empty", $"No TempDB, query snapshot, or default trace data for {resolved.DisplayName} between {HotspotPayloads.FormatUtc(startUtc)} and {HotspotPayloads.FormatUtc(endUtc)}."),
-                    dataService, QueryWindowRelation.TempDbStats, resolved.ServerId, startUtc, endUtc, "tempdb_stats");
+                    McpHelpers.Status("empty", McpQueryTools.MissUnlessNothingCollected(notice, $"No TempDB, query snapshot, or default trace data for {resolved.DisplayName} between {HotspotPayloads.FormatUtc(startUtc)} and {HotspotPayloads.FormatUtc(endUtc)}", ".")),
+                    dataService, notice, resolved.ServerId, startUtc, endUtc);
 
                 return await McpRuntimePrecondition.NeverRanAsync(
                     dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats",

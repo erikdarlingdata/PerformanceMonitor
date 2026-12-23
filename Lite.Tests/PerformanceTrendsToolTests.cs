@@ -85,6 +85,8 @@ public sealed class PerformanceTrendsToolTests : IClassFixture<SharedDuckDbFixtu
 
         /* Sampled, but outside the asked-for window: widening IS the move. */
         await SeedProcedureAsync(Truncate(DateTime.UtcNow.AddHours(-48)), executions: 5, elapsedUs: 1_000_000);
+        /* #12947: a run inside the window is what makes it quiet. */
+        await SeedProcedureRunsAsync(DateTime.UtcNow.AddMinutes(-20));
 
         var quiet = await McpQueryTools.GetProcedureDurationTrend(service, _serverManager, ServerName, 1);
         var quietRoot = JsonDocument.Parse(quiet).RootElement;

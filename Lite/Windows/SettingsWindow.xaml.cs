@@ -241,9 +241,13 @@ public partial class SettingsWindow : Window
 
         if (result != MessageBoxResult.Yes) return;
 
-        foreach (var server in servers)
+        try
         {
-            _scheduleManager.RemoveServerOverride(server.Id);
+            _scheduleManager.RemoveServerOverrides(servers.Select(s => s.Id));
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not save the collector schedules: {ex.Message}", "Apply Default to All", MessageBoxButton.OK, MessageBoxImage.Error);
         }
 
         LoadServerScheduleSummary();

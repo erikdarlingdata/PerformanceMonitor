@@ -7,6 +7,7 @@
         WindowStartupLocation="CenterOwner"
         Icon="EDD.ico"
         ResizeMode="CanResizeWithGrip"
+        Closing="Window_Closing"
         Background="{DynamicResource BackgroundLightBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- The Darling viewer's collector-schedule editor: a faithful port of Lite's CollectorScheduleEditorWindow,
@@ -105,7 +106,7 @@
                      default" (no value here, so the fleet's time applies, or none), and on a server row "None" (no fixed
                      time on this server, which stops a fleet-wide time). The line under the grid says what the selected
                      row's time means in server time and UTC. -->
-                <DataGridTextColumn Header="Run at" Binding="{Binding RunAtText}" Width="90"/>
+                <DataGridTextColumn x:Name="RunAtColumn" Header="Run at" Binding="{Binding RunAtText}" Width="90"/>
                 <!-- Retention is fleet-wide: the purge reads one value per collector for every server, so a server scope shows it read-only. -->
                 <DataGridTextColumn x:Name="KeepColumn" Header="Keep (days)" Binding="{Binding RetentionDays}" Width="90"/>
                 <!-- The #3477 per-collector database scope: comma-separated names (the excluded-databases
