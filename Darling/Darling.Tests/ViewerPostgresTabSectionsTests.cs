@@ -159,19 +159,19 @@ public sealed class ViewerPostgresTabSectionsTests
         {
             await using var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
-            await using var command = new NpgsqlCommand($"ALTER TABLE collect.{from} RENAME TO {to}", connection);
+            await using var command = new NpgsqlCommand($"ALTER VIEW {from} RENAME TO {to}", connection);
             await command.ExecuteNonQueryAsync(ct);
         }
 
         var own = ViewerPostgresTabs.NoteFor("overview");
         var afterFailure = "";
         var afterSuccess = "";
-        await Rename("collection_log", "collection_log_away");
+        await Rename("v_collection_log", "v_collection_log_away");
         WithTab(new ViewerDataService(scratch.ConnectionString), PostgresServer, async tab =>
         {
             await tab.LoadInnerTabAsync(ViewerServerTab.PgOverviewInnerTabIndex, new ViewerLoadTimer(0));
             afterFailure = tab.PgOverviewNote.Text;
-            await Rename("collection_log_away", "collection_log");
+            await Rename("v_collection_log_away", "v_collection_log");
             await tab.LoadInnerTabAsync(ViewerServerTab.PgOverviewInnerTabIndex, new ViewerLoadTimer(0));
             afterSuccess = tab.PgOverviewNote.Text;
         });
