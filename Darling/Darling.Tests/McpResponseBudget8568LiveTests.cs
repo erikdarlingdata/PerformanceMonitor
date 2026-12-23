@@ -744,6 +744,24 @@ VALUES ($1, $2, $3, $4, 91.5, 80, TRUE, 'email', NULL, FALSE, FALSE, $5, NULL)",
 
             Assert.Equal(expected, seen);
 
+            /* #12927: a page that starts past the top and is cut again names the offset of what is still left. */
+            var offsetMethod = typeof(DarlingMcpDataTools).GetMethod(nameof(DarlingMcpDataTools.GetTopProceduresByCpu))!;
+            var offsetSupplied = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["postgres"] = postgres,
+                ["server_name"] = ServerName,
+                ["cancellationToken"] = ct,
+                ["offset"] = 5,
+                ["top"] = procedures - 5,
+            };
+            var offsetArgs = offsetMethod.GetParameters()
+                .Select(p => offsetSupplied.TryGetValue(p.Name!, out var value) ? value : p.HasDefaultValue ? p.DefaultValue : null)
+                .ToArray();
+            var later = AssertWithinBudget("get_top_procedures_by_cpu offset=5", await McpReadToolBudgetLiveTests.InvokeAsync(offsetMethod, offsetArgs));
+            var kept = later.GetProperty("procedures").GetArrayLength();
+            Assert.Equal(expected.Skip(5).Take(kept), later.GetProperty("procedures").EnumerateArray().Select(r => r.GetProperty("full_name").GetString()!));
+            Assert.Contains($"offset {5 + kept}, top {procedures - 5 - kept},", later.GetProperty("budget_note").GetString()!, StringComparison.Ordinal);
+
             /* A page that fits carries no budget keys. */
             var small = AssertWithinBudget("get_top_procedures_by_cpu top=3", await DarlingMcpDataTools.GetTopProceduresByCpu(postgres, ServerName, top: 3, cancellationToken: ct));
             Assert.False(small.TryGetProperty("budget_truncated", out _));
