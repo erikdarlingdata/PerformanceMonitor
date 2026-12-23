@@ -606,6 +606,8 @@ export const SERVER_TABS = [
           bucketKey: "bucket_minutes",
           noteKind: QUERIES_TREND_NOTE,
           emptyText: "No query duration samples in this window.",
+          /* #11930: an empty trend keeps the chart's reserved height, so the panels below do not move up when one of these ends empty. */
+          holdHeight: true,
         },
         {
           title: "Executions per Second",
@@ -617,6 +619,7 @@ export const SERVER_TABS = [
           bucketKey: "bucket_minutes",
           noteKind: QUERIES_TREND_NOTE,
           emptyText: "No query executions recorded in this window.",
+          holdHeight: true,
         },
       ])),
       lazyPanel({ title: "Procedure Duration Trend", viz: "line", noteKind: QUERIES_TREND_NOTE }, () => linePanel(
@@ -633,6 +636,7 @@ export const SERVER_TABS = [
           noteKind: QUERIES_TREND_NOTE,
           emptyText:
             "No stored-procedure activity in this window. A server that runs no stored procedures shows nothing here.",
+          holdHeight: true,
         }
       )),
       lazyPanel({ title: "Query Store Duration Trend", viz: "line" }, () => linePanel(
@@ -649,6 +653,7 @@ export const SERVER_TABS = [
           seamCaption: queryStoreSeamCaption,
           emptyText:
             "No Query Store activity in this window.",
+          holdHeight: true,
         }
       )),
       /* #2520: the same table this tab always had, now with the drill-down attached. The CPU tab keeps the
