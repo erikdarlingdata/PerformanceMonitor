@@ -131,7 +131,7 @@ public sealed class AnalysisPassStepAsideTests : IDisposable
     {
         var step = await OpenPassAsync();
         using var held = PersonCallGate.For(_duckDb!).Enter();
-        using var stopping = new CancellationTokenSource();
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var pass = step.Run(stopping.Token);
 
         await stopping.CancelAsync();
