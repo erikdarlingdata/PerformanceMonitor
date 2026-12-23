@@ -54,6 +54,8 @@ export function pgSchemaObject(r) {
 
 const counted = (n, one, many) => n + " " + (n === 1 ? one : many);
 const orNone = (v) => (v == null ? "none" : v);
+/* Both sides null: the values are not stored (a generated expression), so only the fact of the change is written. */
+const change = (c) => (c.from == null && c.to == null ? "changed" : orNone(c.from) + " to " + orNone(c.to));
 
 /** One line for a change's `detail`, each part left out when the row does not hold it. */
 export function pgSchemaWhatChanged(r) {
@@ -66,10 +68,10 @@ export function pgSchemaWhatChanged(r) {
   for (const c of d.columns_changed || []) {
     parts.push(c.field === "name"
       ? "column " + orNone(c.from) + " renamed to " + orNone(c.to)
-      : c.name + " " + (SCHEMA_COLUMN_FIELDS[c.field] || c.field) + " " + orNone(c.from) + " to " + orNone(c.to));
+      : c.name + " " + (SCHEMA_COLUMN_FIELDS[c.field] || c.field) + " " + change(c));
   }
   for (const p of d.properties_changed || []) {
-    parts.push(String(p.name).replace(/_/g, " ") + " " + orNone(p.from) + " to " + orNone(p.to));
+    parts.push(String(p.name).replace(/_/g, " ") + " " + change(p));
   }
   if (d.body_changed) parts.push("body changed");
   if (d.indexes) parts.push(counted(d.indexes, "index", "indexes"));

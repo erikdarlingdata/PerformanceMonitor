@@ -68,10 +68,11 @@ public sealed class PgSchemaChangesPageTests
         Assert.Equal("added a, b, removed c", Line("columns"));
         Assert.Equal("amount type integer to bigint, note default none to 'x', column a renamed to b", Line("changed"));
         Assert.Equal("owner app to admin, row security false to none", Line("properties"));
+        Assert.Equal("g default changed, partition key changed", Line("unstored"));
         Assert.Equal("body changed", Line("body"));
         Assert.Equal("2 indexes, 1 constraint, 3 triggers", Line("counts"));
         Assert.Equal("3 partitions added (p1, p2, p3)", Line("partitionsNamed"));
-        Assert.Equal("22 partitions dropped (p1, p2 and 20 more)", Line("partitionsMore"));
+        Assert.Equal("25 partitions dropped (p1, p2 and 23 more)", Line("partitionsMore"));
         Assert.Equal("1 partition added (p1), 2 partitions dropped (p2, p3)", Line("partitionsBoth"));
         Assert.Equal("1.2 GB to 3.4 GB", Line("bytes"));
         Assert.Equal("120 more changes", Line("notListed"));
