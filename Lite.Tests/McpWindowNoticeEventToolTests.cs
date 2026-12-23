@@ -337,10 +337,11 @@ VALUES ($1, $2, $3, $4, $5, 'rpc_completed', 'Db', 'SELECT 1', 5000000)",
     {
         await _duckDb.InitializeFromTemplateAsync();
 
-        /* #12948: the one run sits an hour AFTER the window's end, so the collector has run and the server is not offline, but nobody watched
-           the window: the hints say so. ACollectorThatNeverRan_IsUnavailable_NotAnEmptyAnswer holds the bare answer. */
+        /* #12948: one run long BEFORE the window, so the run history covers it, and one an hour AFTER its end, so the server is not offline.
+           Nobody watched the window itself, and the hints say so. ACollectorThatNeverRan_IsUnavailable_NotAnEmptyAnswer holds the bare answer. */
         if (tool is EventTool.Deadlocks or EventTool.DeadlockDetail or EventTool.BlockedProcessXml)
         {
+            await SeedLogRunsAsync(CollectorOf(tool), WindowStart.AddDays(-30), WindowStart.AddDays(-30), everyMinutes: 30);
             await SeedLogRunsAsync(CollectorOf(tool), Anchor.AddHours(1), Anchor.AddHours(1), everyMinutes: 30);
         }
 

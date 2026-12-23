@@ -131,7 +131,8 @@ public sealed class QueryStoreWindowHasRowsLiteTests : IClassFixture<SharedDuckD
     [Fact]
     public async Task AFilteredMiss_OverARangeWithNoRun_IsUnavailable_AndNotWatched()
     {
-        /* Another collector ran a minute ago, which keeps the server from being offline. */
+        /* The store holds a row the filter leaves out. Another collector ran a minute ago, which keeps the server from being offline. */
+        await SeedStoreKeyAsync("TestDb", 1, 1000, "SELECT 1 FROM dbo.t1", Collected);
         await ExecAsync(@"
 INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 VALUES ($1, $2, $3, 'wait_stats', $4, 10, 'SUCCESS', 0)",
