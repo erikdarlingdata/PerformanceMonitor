@@ -767,6 +767,11 @@ public sealed partial class DarlingMcpServerAdminTools
             entry["azure_resource_id"] = row.AzureResourceId;
         }
 
+        if (row.PatroniUrls is not null)
+        {
+            entry["patroni_urls"] = row.PatroniUrls;
+        }
+
         /* #9635: the two per-server settings come back with the re-add. NULL (follow the service) is what an entry without them stores. */
         if (row.CapturePlans is not null)
         {
@@ -1097,6 +1102,18 @@ ORDER BY d.host, d.database";
             return (null, Invalid(azureListRefusal));
         }
 
+        /* #12875: the Patroni addresses. Blank is "not set"; the rules are PatroniUrlsSetting's own. */
+        if (obj["patroni_urls"] is not null && TryGetString(obj, "patroni_urls") is null)
+        {
+            return (null, Invalid("patroni_urls must be text."));
+        }
+
+        var patroniUrls = PatroniUrlsSetting.Normalize(TryGetString(obj, "patroni_urls"));
+        if (PatroniUrlsSetting.Validate(patroniUrls, engine != EngineSqlServer) is { } patroniError)
+        {
+            return (null, Invalid(patroniError));
+        }
+
         if (obj["query_store_replica"] is not null && TryGetString(obj, "query_store_replica") is null)
         {
             return (null, Invalid("query_store_replica must be text."));
@@ -1164,6 +1181,7 @@ ORDER BY d.host, d.database";
             AwsRoleArn = awsRole,
             AwsExternalId = awsExternalId,
             AzureResourceId = azureResourceId,
+            PatroniUrls = patroniUrls,
             Name = displayName,
             Host = host,
             Database = database,
@@ -1317,8 +1335,8 @@ INSERT INTO config_monitored_servers (
     server_id, name, host, database, auth, username, encrypted_password, encrypt_mode,
     trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
     monthly_cost_usd, capture_plans, alert_delivery_mode_override, engine, port, is_enabled, created_at, modified_at,
-    aws_role_arn, aws_external_id, query_store_replica, azure_resource_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $20, $21, $15, $16, $23, $14, $14, $17, $18, $19, $22)
+    aws_role_arn, aws_external_id, query_store_replica, azure_resource_id, patroni_urls)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $20, $21, $15, $16, $23, $14, $14, $17, $18, $19, $22, $24)
 ON CONFLICT (server_id) DO NOTHING";
 
     /// <summary>
@@ -1465,6 +1483,7 @@ ON CONFLICT (server_id) DO NOTHING";
         AddNullableText(command, config.AlertDeliveryModeOverride?.ToString());                                                       // $21 (#9635)
         AddNullableText(command, AzureResourceSettings.Normalize(config.AzureResourceId));                                            // $22 (#12299)
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = entry.IsEnabled });                                           // $23 (#12595)
+        AddNullableText(command, PatroniUrlsSetting.Normalize(config.PatroniUrls));                                                   // $24 (#12875)
         var written = await command.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return written;

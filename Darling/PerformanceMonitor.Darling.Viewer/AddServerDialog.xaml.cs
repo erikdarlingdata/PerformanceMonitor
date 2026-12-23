@@ -107,6 +107,7 @@ public partial class AddServerDialog : Window
 
             /* #12299: the stored Azure resource id. A blank box on save clears it. */
             AzureResourceIdBox.Text = existing.AzureResourceId ?? "";
+            PatroniUrlsBox.Text = existing.PatroniUrls ?? "";
         }
         SqlServerEngineRadio.IsEnabled = false;
         PostgresEngineRadio.IsEnabled = false;
@@ -614,6 +615,14 @@ public partial class AddServerDialog : Window
         return error is null ? (resourceId, null) : (null, error);
     }
 
+    /// <summary>The Patroni addresses box as the value to store, or a sentence for the status line (#12875): blank is "not set".</summary>
+    internal static (string? Urls, string? Error) ResolvePatroniUrls(string? text, bool isPostgres)
+    {
+        var urls = PatroniUrlsSetting.Normalize(text);
+        var error = PatroniUrlsSetting.Validate(urls, isPostgres);
+        return error is null ? (urls, null) : (null, error);
+    }
+
     /// <summary>
     /// The two AWS boxes as values to store, or a status-line sentence (#5452). Blank is "not set", and on edit a blank role clears it.
     /// The external ID is never read back, so it counts as sent only when typed or <paramref name="clearExternalId"/> is ticked, not
@@ -750,6 +759,20 @@ public partial class AddServerDialog : Window
             azureResourceId = resourceId;
         }
 
+        /* #12875: PostgreSQL only; a SQL Server row keeps whatever it already holds. */
+        var patroniUrls = _existing?.PatroniUrls;
+        if (isPostgres)
+        {
+            var (urls, patroniError) = ResolvePatroniUrls(PatroniUrlsBox.Text, isPostgres);
+            if (patroniError is not null)
+            {
+                error = patroniError;
+                return null;
+            }
+
+            patroniUrls = urls;
+        }
+
         var displayName = DisplayNameBox.Text.Trim();
         if (string.IsNullOrEmpty(displayName))
         {
@@ -794,6 +817,7 @@ public partial class AddServerDialog : Window
             AwsExternalId = awsExternalId,
             AwsExternalIdSent = awsExternalIdSent,
             AzureResourceId = azureResourceId,
+            PatroniUrls = patroniUrls,
             Auth = auth,
             Username = username,
             EncryptedPassword = encryptedPassword,

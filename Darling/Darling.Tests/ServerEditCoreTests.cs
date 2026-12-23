@@ -1006,6 +1006,20 @@ public sealed class ServerEditCoreTests : IDisposable
         Assert.NotEqual(ServerConnectionRule.ReferenceRefusedText, answer["message"]!.GetValue<string>());
     }
 
+    [Theory]
+    [InlineData("sqlserver", "{\"patroni_urls\":\"https://pg1:8008\"}", PatroniUrlsSetting.NeedsPostgresMessage)]
+    [InlineData("postgres", "{\"patroni_urls\":\"https://pg1:8008/patroni\"}", PatroniUrlsSetting.InvalidMessage)]
+    [InlineData("postgres", "{\"patroni_urls\":5}", "patroni_urls must be text, or null to remove it.")]
+    public async Task APatroniValueTheRulesRefuse_IsInvalid_AndNothingIsWritten(string engine, string changes, string message)
+    {
+        var store = new FakeStore { Row = SqlRow(engine: engine) };
+
+        var answer = JsonNode.Parse(await Run(store, changes))!;
+
+        Assert.Equal("invalid", answer["status"]!.GetValue<string>());
+        Assert.Equal(message, answer["message"]!.GetValue<string>());
+    }
+
     [Fact]
     public async Task AStoreThatRefusesAnAzureResourceId_GivesTheAppsOwnRefusalText()
     {

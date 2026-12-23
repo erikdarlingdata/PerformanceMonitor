@@ -427,6 +427,8 @@ export const EDIT_FIELDS = [
   /* #12299: PostgreSQL on Azure only. The ARM id of the flexible server, whose subscription the service's darling.json must list. A blank box
      with a stored id removes it (sent as null), because the box shows the stored id and a cleared box means "remove". */
   { key: "azure_resource_id", label: "Azure resource id" },
+  /* #12875: PostgreSQL only. A cleared box over stored addresses removes them (sent as null), as the Azure id does. */
+  { key: "patroni_urls", label: "Patroni addresses" },
 ];
 
 /* The service's own sentences for the AWS role (AwsRoleSettings in the Storage project), so the form refuses what the
@@ -493,6 +495,7 @@ export function editFormValues(row) {
     monthly_cost_usd: Number.isFinite(cost) ? String(cost) : "0",
     aws_role_arn: asText(r.aws_role_arn),
     azure_resource_id: asText(r.azure_resource_id),
+    patroni_urls: asText(r.patroni_urls),
     aws_external_id_set: r.aws_external_id_set === true,
     aws_remove_role: false,
     aws_clear_external_id: false,
@@ -529,6 +532,7 @@ export function normalizeEdit(values, engine) {
     /* A blank box is "no role typed" (null): it keeps the stored role, it never removes it. */
     aws_role_arn: postgres ? trim(v.aws_role_arn) || null : null,
     azure_resource_id: postgres ? trim(v.azure_resource_id) : "",
+    patroni_urls: postgres ? trim(v.patroni_urls) : "",
   };
 }
 
@@ -613,7 +617,7 @@ export function buildEditBody(original, values, token, password, externalId) {
   const body = {};
   for (const { key } of EDIT_FIELDS) {
     if (key === (postgres ? "auth" : "port")) continue;
-    if (key === "aws_role_arn" || key === "azure_resource_id") continue;
+    if (key === "aws_role_arn" || key === "azure_resource_id" || key === "patroni_urls") continue;
     const value = next[key];
     if (typeof value === "number" && !Number.isFinite(value)) continue;
     if (key === "username" && next.auth === "Windows") continue;
@@ -623,6 +627,9 @@ export function buildEditBody(original, values, token, password, externalId) {
   if (postgres && next.azure_resource_id !== asText(was.azure_resource_id)) {
     /* #12299: a typed id that differs is sent; a cleared box over a stored id sends null, which removes it. */
     body.azure_resource_id = next.azure_resource_id === "" ? null : next.azure_resource_id;
+  }
+  if (postgres && next.patroni_urls !== asText(was.patroni_urls).trim()) {
+    body.patroni_urls = next.patroni_urls === "" ? null : next.patroni_urls;
   }
   if (postgres) {
     /* #5452: a typed role that differs is sent; a blank box keeps the stored one; "Remove AWS role" sends null, which takes
@@ -1092,6 +1099,8 @@ function formNode(f) {
       /* #12299: the box buildEditBody already reads. A cleared box over a stored id sends null. */
       el("h4", { class: "section-title", text: "Azure Database for PostgreSQL (optional)" }),
       textRow(f, "azure_resource_id", "Azure resource id: blank removes the stored id", { autocomplete: "off", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
+      el("h4", { class: "section-title", text: "Patroni (optional)" }),
+      textRow(f, "patroni_urls", "Patroni addresses: blank removes them", { autocomplete: "off", placeholder: "https://pg1:8008, https://pg2:8008", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
     );
   }
   rows.push(
