@@ -145,7 +145,7 @@ jobs:
           EOF
           pgbouncer -d "${dir}/pgbouncer.ini"
           # Fails the step unless the stats login signs in to the console.
-          for attempt in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if PGPASSWORD=pgb-ci-password psql -h 127.0.0.1 -p 6543 -U pgb_stats -d pgbouncer -At -c 'SHOW VERSION'; then
               exit 0
             fi
