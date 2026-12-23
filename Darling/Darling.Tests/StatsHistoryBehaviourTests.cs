@@ -223,11 +223,11 @@ public sealed class StatsHistoryBehaviourTests
 
         foreach (var late in new[] { Note("lateProcedure"), Note("lateQuery") })
         {
-            Assert.Contains("starts 4.9 hours back, not the 24 the window asked for. The store holds nothing earlier in this window at this tier.", late);
+            Assert.Contains("starts 4.9 hours back, short of the 24 asked for. The store holds nothing earlier in this window at this tier.", late);
             Assert.DoesNotContain("aged out", late);
         }
 
-        Assert.Contains("History starts 90 hours back, not the 168 the window asked for. The earlier part has aged out of this tier, which keeps 4 days of data.", Note("oldProcedure"));
+        Assert.Contains("History starts 90 hours back, short of the 168 asked for. The earlier part has aged out of this tier, which keeps 4 days of data.", Note("oldProcedure"));
         Assert.Contains("The earlier part has aged out of this tier, which keeps 90 days of data.", Note("oldQuery"));
         Assert.EndsWith("The earlier part has aged out of this tier.", Note("oldQueryNoDays"));
     }

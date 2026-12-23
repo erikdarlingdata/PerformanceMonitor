@@ -307,7 +307,8 @@ if ((process.env.UI_SMOKE_LAYOUT || "on").toLowerCase() !== "off" && (!only.leng
         } else if (name === "long label on the other heading") {
           await page.evaluate((text) => {
             const panel = document.querySelector('#main [data-title="Deadlock trend"]');
-            const sub = panel.querySelector(".panel-sub");
+            let sub = panel.querySelector(".panel-sub");
+            if (!sub) { sub = document.createElement("span"); sub.className = "panel-sub"; panel.querySelector("h3").appendChild(sub); }
             sub.textContent = sub.textContent + text;
           }, LONG_OTHER);
         }

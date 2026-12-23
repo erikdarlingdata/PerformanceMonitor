@@ -183,7 +183,7 @@ function sweepDocument(d) {
   if (!d.alerts_enabled) {
     nodes.push(el("div", { class: "sweep-banner muted-sweep", role: "status" }, [
       el("span", { class: "glyph", text: "⊘" }),
-      el("span", { text: "Alert delivery was OFF for this sweep. Would have paged, below, lists what would have been sent." }),
+      el("span", { text: "Alert delivery was off for this sweep. Would have paged, below, lists what would have been sent." }),
     ]));
   }
 

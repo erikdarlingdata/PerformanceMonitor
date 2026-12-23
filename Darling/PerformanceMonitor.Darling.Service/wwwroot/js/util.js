@@ -430,7 +430,7 @@ const HOURLY_TRAIL_TEXT = "The newest two or three hours are not in this chart y
  * `subject` is the lead ("History", "History for this query").
  */
 export function trendHeadNote(d, subject) {
-  const head = subject + " starts " + d.effective_hours_back + " hours back, not the " + d.hours_back + " the window asked for. ";
+  const head = subject + " starts " + d.effective_hours_back + " hours back, short of the " + d.hours_back + " asked for. ";
   if (d.start_older_than_tier === true) {
     const days = Number(d.tier_keeps_days);
     return head + "The earlier part has aged out of this tier" + (days > 0 ? ", which keeps " + days + (days === 1 ? " day" : " days") + " of data." : ".");
@@ -687,7 +687,7 @@ export function effectiveSpanText(hours) {
 }
 
 /**
- * #9116: "The heat map covers the last 4 days, not the whole time range." for a window-floor read that carries `effective_start` and the window's
+ * #9116: "The heat map covers only the last 4 days of the time range." for a window-floor read that carries `effective_start` and the window's
  * end under `desc.floorSpan.endKey`, as the Query Store clutter strips say it from `effective_hours_back`. Null when the descriptor names no
  * subject, or either instant is missing or unreadable, or the data starts at or after the window's end.
  */
@@ -698,7 +698,7 @@ function floorSpanLead(source, desc) {
   const end = parseUtc(source[named.endKey]);
   if (!start || !end) return null;
   const span = effectiveSpanText((end.getTime() - start.getTime()) / 3600000);
-  return span ? named.subject + " covers " + span + ", not the whole time range." : null;
+  return span ? named.subject + " covers only " + span + " of the time range." : null;
 }
 
 /**
@@ -724,7 +724,7 @@ export function windowFloorStrip(data, desc) {
   const source = desc.floorKey ? getPath(data, desc.floorKey) : data;
   if (source && source.window_truncated === true && desc.armSpan && typeof desc.armSpan.key === "string" && typeof desc.armSpan.subject === "string") {
     const armSpan = effectiveSpanText(source[desc.armSpan.key]);
-    return armSpan ? noticeStrip(desc.armSpan.subject + " covers " + armSpan + ", not the whole time range.") : null;
+    return armSpan ? noticeStrip(desc.armSpan.subject + " covers only " + armSpan + " of the time range.") : null;
   }
   if (source && source.window_truncated === true) {
     const note = source.truncation_note;
@@ -732,7 +732,7 @@ export function windowFloorStrip(data, desc) {
     /* #8929: a note written for an MCP caller says "covers effective_hours_back"; this page says the span the reply states. */
     const span = effectiveSpanText(source.effective_hours_back);
     if (!chart) {
-      if (span) return noticeStrip(note.replace(/\beffective_hours_back, not hours_back\b/g, span + ", not the whole time range").replace(/\beffective_hours_back\b/g, span));
+      if (span) return noticeStrip(note.replace(/\beffective_hours_back, not hours_back\b/g, "only " + span + " of the time range").replace(/\beffective_hours_back\b/g, span));
       /* #9116: a read that sends no `effective_hours_back` (the heat map's reply carries `effective_start` and `window_end`) names where its data starts in
          the same form, from those two instants, when the panel's descriptor says what to call itself (`floorSpan`). */
       const lead = floorSpanLead(source, desc);

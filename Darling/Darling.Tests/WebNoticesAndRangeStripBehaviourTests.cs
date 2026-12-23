@@ -189,12 +189,12 @@ public sealed class WebNoticesAndRangeStripBehaviourTests
     {
         var notes = Result.Value.GetProperty("queryTrendNotes");
         var late = Assert.Single(notes.GetProperty("late").EnumerateArray()).GetString()!;
-        Assert.Contains("History for this query starts 4.9 hours back, not the 24 the window asked for.", late);
+        Assert.Contains("History for this query starts 4.9 hours back, short of the 24 asked for.", late);
         Assert.Contains("The store holds nothing earlier in this window at this tier.", late);
         Assert.DoesNotContain("aged out", late);
 
         var old = Assert.Single(notes.GetProperty("old").EnumerateArray()).GetString()!;
-        Assert.Contains("History for this query starts 90 hours back, not the 168 the window asked for.", old);
+        Assert.Contains("History for this query starts 90 hours back, short of the 168 asked for.", old);
         Assert.Contains("The earlier part has aged out of this tier, which keeps 4 days of data.", old);
         Assert.DoesNotContain("holds nothing earlier", old);
 

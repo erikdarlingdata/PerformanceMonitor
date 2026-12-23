@@ -81,7 +81,7 @@ public sealed class WebClutterWindowNoteBehaviourTests
     {
         var notice = Assert.Single(NoticesOf("72", "null", Clutter));
 
-        Assert.Equal("Plan churn covers the last 3 days, not the whole time range.", notice);
+        Assert.Equal("Plan churn covers only the last 3 days of the time range.", notice);
         AssertWholeSentenceWithNoFieldOrTable(notice);
         Assert.Empty(NoticesOf("72", "null", Overhead));
     }
@@ -91,7 +91,7 @@ public sealed class WebClutterWindowNoteBehaviourTests
     {
         var notice = Assert.Single(NoticesOf("null", "2", Overhead));
 
-        Assert.Equal("The QDS wait table covers the last 2 hours, not the whole time range.", notice);
+        Assert.Equal("The QDS wait table covers only the last 2 hours of the time range.", notice);
         AssertWholeSentenceWithNoFieldOrTable(notice);
         Assert.Empty(NoticesOf("null", "2", Clutter));
     }
@@ -102,8 +102,8 @@ public sealed class WebClutterWindowNoteBehaviourTests
         var clutter = Assert.Single(NoticesOf("72", "2", Clutter));
         var overhead = Assert.Single(NoticesOf("72", "2", Overhead));
 
-        Assert.Equal("Plan churn covers the last 3 days, not the whole time range.", clutter);
-        Assert.Equal("The QDS wait table covers the last 2 hours, not the whole time range.", overhead);
+        Assert.Equal("Plan churn covers only the last 3 days of the time range.", clutter);
+        Assert.Equal("The QDS wait table covers only the last 2 hours of the time range.", overhead);
         AssertWholeSentenceWithNoFieldOrTable(clutter);
         AssertWholeSentenceWithNoFieldOrTable(overhead);
     }
@@ -113,7 +113,7 @@ public sealed class WebClutterWindowNoteBehaviourTests
     {
         var notice = Assert.Single(NoticesOf("30", "null", Clutter));
 
-        Assert.Contains("covers the last 30 hours, not the whole time range", notice);
+        Assert.Contains("covers only the last 30 hours of the time range", notice);
     }
 
     [Theory]
@@ -126,7 +126,7 @@ public sealed class WebClutterWindowNoteBehaviourTests
     {
         var notice = Assert.Single(NoticesOf(effective, "null", Clutter));
 
-        Assert.Contains("covers " + span + ", not the whole time range", notice);
+        Assert.Contains("covers only " + span + " of the time range", notice);
         Assert.DoesNotContain("1 hours", notice);
         Assert.DoesNotContain("1 days", notice);
     }
