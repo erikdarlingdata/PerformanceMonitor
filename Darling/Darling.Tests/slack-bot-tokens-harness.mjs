@@ -2,7 +2,7 @@
    SlackBotTokenWebBehaviourTests starts it as
        node slack-bot-tokens-harness.mjs <path to wwwroot/js> <scenario>
    The module is imported from the shipped folder, so the real util.js runs; only the browser globals it expects at import are stand-ins.
-   Scenarios: payload (what each state of the two boxes sends) and outcome (what each answer of the service says). */
+   Scenarios: refusal (what the boxes cannot be sent with), payload (what each state of the two boxes sends) and outcome (what each answer of the service says). */
 process.env.TZ = "UTC";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -48,9 +48,33 @@ if (scenario === "payload") {
     typed: mod.slackBotPayload({ bot: "  " + TYPED_BOT + " ", app: TYPED_APP, clearBot: false, clearApp: false }),
     botOnly: mod.slackBotPayload({ bot: TYPED_BOT, app: "", clearBot: false, clearApp: false }),
     cleared: mod.slackBotPayload({ bot: "", app: "", clearBot: true, clearApp: true }),
-    typedWins: mod.slackBotPayload({ bot: TYPED_BOT, app: "", clearBot: true, clearApp: false }),
     blank: mod.slackBotPayload({ bot: "", app: "  ", clearBot: false, clearApp: false }),
   };
+} else if (scenario === "refusal") {
+  const boxes = (over) => mod.slackBotRefusal({ bot: "", app: "", clearBot: false, clearApp: false, ...over });
+  out = {
+    good: boxes({ bot: " " + TYPED_BOT + " ", app: TYPED_APP }),
+    marker: boxes({ bot: "-", clearApp: true }),
+    swapped: boxes({ bot: TYPED_APP, app: TYPED_BOT }),
+    wrongApp: boxes({ app: TYPED_BOT }),
+    both: boxes({ bot: TYPED_BOT, clearBot: true }),
+  };
+} else if (scenario === "save") {
+  /* The form itself, on nodes that keep their listeners: the app box holds the bot token and Save is pressed. */
+  const node = (tag) => ({ tag, attrs: {}, children: [], on: {}, style: {}, dataset: {}, value: "", checked: false, classList: { add: noop, remove: noop, contains: () => false },
+    setAttribute(k, v) { this.attrs[k] = String(v); }, appendChild(c) { this.children.push(c); return c; }, append(...c) { this.children.push(...c); },
+    addEventListener(t, f) { this.on[t] = f; } });
+  document.createElement = node;
+  let writes = 0;
+  globalThis.fetch = async () => { writes++; return { status: 200, ok: true, text: async () => JSON.stringify({ status: "unchanged" }) }; };
+  const all = (n, out = []) => { out.push(n); for (const c of n.children || []) all(c, out); return out; };
+  const find = (nodes, key, value) => nodes.flatMap((n) => all(n)).find((n) => n.attrs && (n.attrs[key] === value));
+  const nodes = mod.slackBotTokenNodes({ repaint: async () => {} });
+  find(nodes, "data-field", "appToken").value = TYPED_BOT;
+  find(nodes, "data-field", "appToken").on.input();
+  await find(nodes, "data-action", "save-slack-bot-tokens").on.click();
+  const redrawn = mod.slackBotTokenNodes({ repaint: async () => {} });
+  out = { writes, kept: find(redrawn, "data-field", "appToken").value === TYPED_BOT };
 } else if (scenario === "outcome") {
   out = {
     ok: mod.slackBotOutcome({ status: 200, body: { status: "updated", secrets: { slack_bot_token: { before: "not set", after: "set" }, slack_app_token: { before: "set", after: "not set" } } } }),
