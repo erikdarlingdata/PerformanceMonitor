@@ -101,6 +101,31 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
         Assert.Equal((1100L, 1, true), await ReadAsync());
     }
 
+    /// <summary>#13005: an answer with no regressed query has no row to carry the count, and the banner still says that a later snapshot answered.</summary>
+    [Fact]
+    public async Task Regressions_CountTheIntervalsCollectedAfterTheRange_WhenNoQueryRegressed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+        await SetCoverageSinceAsync(rig, S.AddDays(-20), ct);
+        await WriteAsync(rig, 6, S.AddDays(-2), ct, executions: 1000);
+        await WriteAsync(rig, 6, S.AddHours(5), ct, executions: 1000, intervalId: 601);
+        await WriteAsync(rig, 6, S.AddHours(5), ct, collectedAfterMinutes: 90, executions: 1100, intervalId: 601);
+
+        /* The range starts after query 2's failed run, which is a row of its own. */
+        var start = S.AddHours(4);
+        var held = await viewer.GetQueryStoreRegressionsWithScopeAsync(ServerId, start, End, literalEndUtc: End, cancellationToken: ct);
+        Assert.Empty(held.Rows);
+        Assert.Null(held.AfterEndNote);
+
+        await DropDaySFromRawAsync(rig, ct);
+        var later = await viewer.GetQueryStoreRegressionsWithScopeAsync(ServerId, start, End, literalEndUtc: End, cancellationToken: ct);
+        Assert.Empty(later.Rows);
+        Assert.Equal(1, later.AfterEndIntervals);
+        Assert.NotNull(later.AfterEndNote);
+    }
+
     /// <summary>#13005: resource use by tag prints the MCP section's sentence about the interval still being collected at a past window's end.</summary>
     [Fact]
     public async Task TagRollup_SaysHowAPastWindowCountsItsLastInterval()

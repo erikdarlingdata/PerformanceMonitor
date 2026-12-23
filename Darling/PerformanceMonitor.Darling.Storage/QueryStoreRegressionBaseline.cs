@@ -1390,6 +1390,38 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
     internal static readonly string AsOfAfterEndCountSql =
         "SELECT COUNT(DISTINCT (late.database_name, late.runtime_stats_interval_id)) FROM (" + AsOfLateSelectSql("$1", "$2", "$3") + ") AS late WHERE late.from_after_end";
 
+    /// <summary>#5882, #11340: <paramref name="sql"/> with the measured edge margin written in, when it is shorter than
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>. The read's statement and the as-of count both go through here, so the margin in
+    /// the read's <c>asof_late</c> (its coverage probe and its first_execution_time floor) is the margin in the count.</summary>
+    internal static string WithMeasuredMargin(string sql, TimeSpan edgeMargin) =>
+        edgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin
+            ? QueryStoreIntervalWide.WithEdgeMargin(sql, QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin))
+            : sql;
+
+    /// <summary>#11340: runs <see cref="AsOfAfterEndCountSql"/> in the read's own snapshot, for an as-of answer with no row to carry the count.
+    /// A fault in the count costs the count, never the answer.</summary>
+    internal static async Task<int> CountAsOfAfterEndAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime endUtc, NpgsqlParameter databaseFilter,
+        TimeSpan edgeMargin, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken)
+    {
+        const string savepoint = "qs_regression_asof_count";
+        await transaction.SaveAsync(savepoint, cancellationToken);
+        try
+        {
+            await using var command = new NpgsqlCommand(WithMeasuredMargin(AsOfAfterEndCountSql, edgeMargin), connection) { Transaction = transaction, CommandTimeout = commandTimeoutSeconds };
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(databaseFilter);
+            return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await transaction.RollbackAsync(savepoint, CancellationToken.None);
+            logger?.LogDebug(ex, "#11340 the count of as-of intervals served from a later snapshot failed");
+            return 0;
+        }
+    }
+
     private static string TableArms(bool regularFromLatest, bool recentFromDaily = false, bool splitAtEnd = false, bool recentBlocks = false, bool firstDayCut = false)
     {
         /* #11358: the first-day cut is the as-of recent-days form's alone (Statement's own guard). It sums the baseline's live ranges once, with the first day's share

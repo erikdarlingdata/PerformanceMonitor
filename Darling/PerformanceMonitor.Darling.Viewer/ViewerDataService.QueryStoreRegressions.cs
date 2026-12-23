@@ -375,10 +375,7 @@ public sealed partial class ViewerDataService
             /* #6750 part 3: as the MCP read, the key table once its backfill has run. */
             var wideSql = await WithSelfKeysWhenReadyAsync(connection, transaction, QueryStoreRegressionsTableSqlFor(baselinePlan, plan.SplitAtEnd), cancellationToken);
 
-            if (edgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin)
-            {
-                wideSql = QueryStoreIntervalWide.WithEdgeMargin(wideSql, QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin));
-            }
+            wideSql = QueryStoreRegressionBaseline.WithMeasuredMargin(wideSql, edgeMargin);
 
             /* #11220: the live arms' floor is the longest interval, as in the MCP read (QueryStoreRegressionBaseline.LiveFloorFor). */
             var liveFloor = QueryStoreRegressionBaseline.LiveFloorFor(longestSpan);
@@ -396,10 +393,22 @@ public sealed partial class ViewerDataService
                 await workMem.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            await using var command = new NpgsqlCommand(wideSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds };
-            AddQueryStoreRegressionsParameters(command, serverId, startUtc, endUtc, databaseNames, spans.RegularStart, baselinePlan, excludedDatabases, spans.FailureStart);
-            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-            var (rows, afterEnd) = await ReadQueryStoreRegressionRowsAsync(reader, plan.SplitAtEnd ? QueryStoreRegressionBaseline.AsOfAfterEndOrdinal : -1, cancellationToken);
+            List<ViewerQueryStoreRegressionRow> rows;
+            int afterEnd;
+            await using (var command = new NpgsqlCommand(wideSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
+            {
+                AddQueryStoreRegressionsParameters(command, serverId, startUtc, endUtc, databaseNames, spans.RegularStart, baselinePlan, excludedDatabases, spans.FailureStart);
+                await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+                (rows, afterEnd) = await ReadQueryStoreRegressionRowsAsync(reader, plan.SplitAtEnd ? QueryStoreRegressionBaseline.AsOfAfterEndOrdinal : -1, cancellationToken);
+            }
+
+            /* #13005: an empty answer has no row to carry the count, as in the MCP read. */
+            if (plan.SplitAtEnd && rows.Count == 0)
+            {
+                afterEnd = await QueryStoreRegressionBaseline.CountAsOfAfterEndAsync(
+                    connection, transaction, serverId, endUtc, DatabaseFilterParameter(databaseNames), edgeMargin, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, null, cancellationToken);
+            }
+
             var clamp = DateTime.SpecifyKind(plan.ClampedStart, DateTimeKind.Unspecified);
             return (rows, baselinePlan.HoursHeldStart ?? spans.RegularStart, baselinePlan.FailureHoursHeldStart ?? spans.FailureStart,
                 spans.RegularStart < clamp || spans.FailureStart < clamp, afterEnd);
