@@ -12,7 +12,6 @@ using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
-using PgDisplay = PerformanceMonitor.Darling.Viewer.ViewerPostgresDisplay;
 
 namespace PerformanceMonitor.Darling.Tests;
 
