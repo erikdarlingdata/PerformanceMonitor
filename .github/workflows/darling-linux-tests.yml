@@ -114,6 +114,47 @@ jobs:
           docker exec darling-test-store psql -h 127.0.0.1 -U darling -d darlingtest -At \
             -c "select 'time zone: ' || current_setting('timezone') || ', preload: ' || current_setting('shared_preload_libraries')"
 
+      # A real PgBouncer in front of the store, for PgBouncerConsoleLiveTests. From apt: the runner's own package, no second image to
+      # pull. SCRAM sign-in, a stats_users login that can run SHOW and nothing else, and a pooled database with one server
+      # connection. The package starts a service on 6432, so this one listens on 6543. Every shard starts it, because the
+      # duration-balanced pack decides which shard holds the class.
+      - name: Start PgBouncer in front of the store
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pgbouncer >/dev/null
+          pgbouncer --version | head -n 1
+          dir="${RUNNER_TEMP}/pgbouncer"
+          mkdir -p "${dir}"
+          printf '"pgb_stats" "pgb-ci-password"\n"pgb_app" "pgb-ci-password"\n' > "${dir}/userlist.txt"
+          cat > "${dir}/pgbouncer.ini" <<EOF
+          [databases]
+          darlingtest = host=127.0.0.1 port=5541 dbname=darlingtest user=darling pool_size=1
+          [pgbouncer]
+          listen_addr = 127.0.0.1
+          listen_port = 6543
+          unix_socket_dir =
+          auth_type = scram-sha-256
+          auth_file = ${dir}/userlist.txt
+          stats_users = pgb_stats
+          pool_mode = transaction
+          logfile = ${dir}/pgbouncer.log
+          pidfile = ${dir}/pgbouncer.pid
+          EOF
+          pgbouncer -d "${dir}/pgbouncer.ini"
+          # Fails the step unless the stats login signs in to the console.
+          for attempt in $(seq 1 30); do
+            if PGPASSWORD=pgb-ci-password psql -h 127.0.0.1 -p 6543 -U pgb_stats -d pgbouncer -At -c 'SHOW VERSION'; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::PgBouncer did not answer on its console in 30 seconds."
+          tail -n 40 "${dir}/pgbouncer.log" || true
+          exit 1
+
       # No --locked-mode: the lock file beside the project describes the Windows package graph (see the project file).
       - name: Build the suite without the Viewer
         timeout-minutes: 30
@@ -134,6 +175,7 @@ jobs:
         shell: bash
         env:
           DARLING_TEST_PG: Host=127.0.0.1;Port=5541;Username=darling;Database=darlingtest
+          DARLING_TEST_PGBOUNCER: Host=127.0.0.1;Port=6543;Username=pgb_stats;Password=pgb-ci-password;Database=darlingtest
           TEST_CLASSES: ${{ github.event.inputs.classes }}
         run: bash .github/scripts/run-darling-linux-shard.sh "${{ matrix.shard }}" "${{ strategy.job-total }}" "${RUNNER_TEMP}/darling-linux-suite" "${TEST_CLASSES}"
 
