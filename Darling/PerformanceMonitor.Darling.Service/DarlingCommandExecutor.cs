@@ -373,6 +373,10 @@ WHERE status = 'in_progress'
                     await Mcp.DarlingMcpStoreHostTools.GetStoreHost(_postgres, _postgresConfig, StoreHostProfileCache.Shared,
                         Mcp.StoreProcessOwnership.Shared, cancellationToken: cancellationToken));
 
+            case CommandKind.FetchDailyHealthReport:
+                return new CommandOutcome(true, "daily health report built",
+                    await Mcp.DarlingMcpDailyReportTools.GetDailyHealthReportWithin(_postgres, date: null, responseByteBudget: null, cancellationToken));
+
             case CommandKind.FetchActiveQueries:
                 /* Worker-delegated like fetch_plan (needs the target's LIVE connection to read the running-request
                    DMVs). Takes NO args — the target_server_id on the command row is the whole request; the host
@@ -659,6 +663,9 @@ WHERE status = 'in_progress'
 
             case "fetch_store_host":
                 return new CommandPlan(CommandKind.FetchStoreHost, null, null, "store host fetched", null);
+
+            case "fetch_daily_health_report":
+                return new CommandPlan(CommandKind.FetchDailyHealthReport, null, null, "daily health report built", null);
 
             default:
                 return Fail("unknown command_type");
@@ -1274,6 +1281,10 @@ public enum CommandKind
     /// <summary><c>fetch_store_host</c> (#12805): the monitoring store's host profile, as <c>get_store_host</c>
     /// gives it, in result_json. Read-only; takes no server.</summary>
     FetchStoreHost,
+
+    /// <summary><c>fetch_daily_health_report</c> (#12805): the Daily Health Report for the latest finished day, as
+    /// <c>get_daily_health_report</c> gives it, in result_json. Sends nothing.</summary>
+    FetchDailyHealthReport,
 
     /// <summary><c>test_hypothetical_index</c>: plan one stored statement twice on a PostgreSQL target — with and
     /// without a candidate index the planner can see but nothing builds — and report whether it would be used
