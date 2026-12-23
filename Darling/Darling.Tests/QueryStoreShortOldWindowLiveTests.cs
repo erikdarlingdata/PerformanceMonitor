@@ -266,6 +266,9 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", null, ct);
     internal static Task SetCoverageSinceAsync(Rig rig, DateTime since, CancellationToken ct) =>
         ExecAsync(rig, "UPDATE collect.query_store_interval_wide_coverage SET filled_since = @at WHERE server_id = @server_id", since, ct);
 
+    internal static Task SetAppliedThroughAsync(Rig rig, DateTime through, CancellationToken ct) =>
+        ExecAsync(rig, "UPDATE collect.query_store_interval_wide_coverage SET applied_through = @at WHERE server_id = @server_id", through, ct);
+
     internal static async Task ExecAsync(Rig rig, string sql, DateTime? at, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, rig.Connection);
@@ -285,7 +288,8 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", null, ct);
     /// <summary>One query's one interval at <paramref name="at"/>, collected <paramref name="collectedAfterMinutes"/> later and written to
     /// raw and the table by the collector's own path.</summary>
     internal static async Task WriteAsync(
-        Rig rig, long queryId, DateTime at, CancellationToken ct, string outcome = "Regular", int collectedAfterMinutes = 10, long executions = 3)
+        Rig rig, long queryId, DateTime at, CancellationToken ct, string outcome = "Regular", int collectedAfterMinutes = 10, long executions = 3,
+        long avgCpuUs = 400, long? intervalId = null, int lastRunAfterMinutes = 9, bool forced = false)
     {
         var runner = new DarlingCollectorRunner(rig.Postgres, new CollectorDeltaCalculator());
         var context = new CollectorContext { ServerId = ServerId, ServerName = ServerName, CollectionTime = DateTime.UtcNow, Deltas = new CollectorDeltaCalculator() };
@@ -305,15 +309,15 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", null, ct);
             PlanId = queryId * 10,
             ExecutionTypeDesc = outcome,
             FirstExecutionTime = at,
-            LastExecutionTime = at.AddMinutes(9),
+            LastExecutionTime = at.AddMinutes(lastRunAfterMinutes),
             QueryHash = "0x" + queryId.ToString("X8", CultureInfo.InvariantCulture),
             QueryPlanHash = "0x" + (queryId * 10).ToString("X8", CultureInfo.InvariantCulture),
             ExecutionCount = executions,
-            AvgCpuTimeUs = 400,
+            AvgCpuTimeUs = avgCpuUs,
             AvgDurationUs = 800,
-            IsForcedPlan = false,
+            IsForcedPlan = forced,
             ForceFailureCount = 0,
-            RuntimeStatsIntervalId = queryId * 100,
+            RuntimeStatsIntervalId = intervalId ?? queryId * 100,
             IntervalStartTimeUtc = at,
             IntervalEndTimeUtc = at.AddHours(1),
         };

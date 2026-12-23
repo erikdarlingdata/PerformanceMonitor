@@ -128,6 +128,12 @@ public sealed partial class ViewerDataService
                     served, qs.BacklogHoursLeftOut, qs.BacklogHoursWaiting, at, notes.GetValueOrDefault(QueryTagRollupSection.QueryStore.Name));
             }
 
+            if (qs.EndsBeforeApplied)
+            {
+                var name = QueryTagRollupSection.QueryStore.Name;
+                notes[name] = notes.TryGetValue(name, out var said) ? said + " " + DarlingQueryTagRollupReader.QueryStoreIntervalNote : DarlingQueryTagRollupReader.QueryStoreIntervalNote;
+            }
+
             if (qs.Allowed.Count == 0)
             {
                 unavailable[QueryTagRollupSection.QueryStore.Name] = QueryTagUsageNotes.QueryStoreNotReadable(qs.Refused.Values);

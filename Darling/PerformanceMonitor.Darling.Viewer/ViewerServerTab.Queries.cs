@@ -719,6 +719,7 @@ public partial class ViewerServerTab
         floorTask = ServedStartOr(read, floorTask);
         await ShowQueryStoreRegressionsDataStartAsync(QueryStoreRegressionsTruncationBanner, floorTask, startUtc);
         AddQueryStoreRegressionsEmptyBaselineNote(QueryStoreRegressionsTruncationBanner, floorTask, startUtc);
+        AddQueryStoreRegressionsAfterEndNote(QueryStoreRegressionsTruncationBanner, read);
         SetQueryStoreRegressionsDefaultSort();
     }
 
@@ -828,6 +829,18 @@ public partial class ViewerServerTab
         {
             banner.Text += QueryStoreRegressionsEmptyBaselineSuffix;
         }
+    }
+
+    /// <summary>#13005: adds <see cref="ViewerQueryStoreRegressionsRead.AfterEndNote"/> to the banner, and shows the banner when it has nothing else to say.</summary>
+    internal static void AddQueryStoreRegressionsAfterEndNote(TextBlock banner, ViewerQueryStoreRegressionsRead read)
+    {
+        if (read.AfterEndNote is not { } note)
+        {
+            return;
+        }
+
+        banner.Text = banner.Visibility == Visibility.Visible ? banner.Text + " · " + note : note;
+        banner.Visibility = Visibility.Visible;
     }
 
     /// <summary>What the regressions banner adds when the store starts at or after the range's start (#6750).</summary>
