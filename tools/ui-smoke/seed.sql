@@ -229,8 +229,8 @@ INSERT INTO collect.deadlocks (deadlock_id, collection_time, server_id, server_n
 SELECT 9100001, t - interval '3 hours', :sid, :'sname', t - interval '3 hours', 'process1a2b3c',
        'UPDATE dbo.Orders SET Status = @Status WHERE OrderId = @OrderId;', 'SalesDb',
        '<deadlock><victim-list><victimProcess id="process1a2b3c"/></victim-list><process-list>'
-       || '<process id="process1a2b3c" spid="61" currentdbname="SalesDb" lockMode="U" waitresource="KEY: 5:72 (a1b2)" waittime="4000" clientapp="SalesApp" hostname="APP01" loginname="sales_app" status="suspended"><inputbuf>UPDATE dbo.Orders SET Status = @Status WHERE OrderId = @OrderId;</inputbuf></process>'
-       || '<process id="process4d5e6f" spid="72" currentdbname="SalesDb" lockMode="X" waitresource="KEY: 5:73 (c3d4)" waittime="3500" clientapp="SalesApp" hostname="APP02" loginname="sales_batch" status="suspended"><inputbuf>UPDATE dbo.Orders SET Total = Total * 1.01 WHERE CustomerId = @CustomerId;</inputbuf></process>'
+       || '<process id="process1a2b3c" spid="61" currentdbname="SalesDb" lockMode="U" waitresource="KEY: 5:72 (a1b2)" waittime="900" clientapp="SalesApp" hostname="APP01" loginname="sales_app" status="suspended"><inputbuf>UPDATE dbo.Orders SET Status = @Status WHERE OrderId = @OrderId;</inputbuf></process>'
+       || '<process id="process4d5e6f" spid="72" currentdbname="SalesDb" lockMode="X" waitresource="KEY: 5:73 (c3d4)" waittime="800" clientapp="SalesApp" hostname="APP02" loginname="sales_batch" status="suspended"><inputbuf>UPDATE dbo.Orders SET Total = Total * 1.01 WHERE CustomerId = @CustomerId;</inputbuf></process>'
        || '</process-list><resource-list/></deadlock>'
 FROM ui_minutes WHERE m = 0;
 
