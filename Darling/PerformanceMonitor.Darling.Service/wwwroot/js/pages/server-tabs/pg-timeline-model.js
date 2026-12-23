@@ -13,6 +13,7 @@
  */
 import { pgSchemaChangeKind, pgSchemaObject } from "./pg-config.js";
 import { parseUtc, fmtBytes } from "../../util.js";
+import { plainText } from "../../plain-text.js";
 
 const CLASS_COLORS = ["#2eaef1", "#ffb74d", "#ef5350", "#81c784", "#ce93d8", "#4db6ac", "#9aa5b1"];
 
@@ -52,6 +53,27 @@ export function timelineStatusSentence(res, label) {
   return null;
 }
 
+/* #12898: on a marker row, status "empty" is a look that reported nothing, so the read's text moves to the hover. Strips and Restarts keep it:
+   a trend answers "empty" when nothing was measured. An offline server's collected-through sentence stays on screen. */
+const foundNothing = (res) => !!res && res.kind === "empty" && res.status === "empty" && !(res.data && res.data.collected_through_note);
+
+/* Blocking and autovacuum answer "empty" with their sentence in `finding` and no `message`, which the page's reader takes for data. */
+const withFindingAsMessage = (res) => {
+  const body = res && res.kind === "data" ? res.data : null;
+  return body && body.status === "empty" && typeof body.finding === "string"
+    ? { kind: "empty", status: "empty", message: plainText(body.finding), hints: body.hints || null, data: body }
+    : res;
+};
+
+/** The short line of a marker row that found nothing. It claims no more than the read looked at. */
+function quietLine(key, res) {
+  /* The autovacuum read asks for runs only when a table has pending work. */
+  if (key === "autovacuum") return "Runs were not read. No pending vacuum work was stored.";
+  return res.hints && res.hints.window_truncated === true
+    ? "None reported, but the store does not cover the whole window."
+    : "None reported in this window.";
+}
+
 const rowsOf = (res, key) => (res && res.kind === "data" && res.data && Array.isArray(res.data[key]) ? res.data[key] : []);
 
 /** A strip: its series and, when no series has a point, the sentence that replaces the chart. */
@@ -67,11 +89,12 @@ function strip(key, title, unit, res, label, series, extra) {
 }
 
 /** A marker row: its marks and, when there are none, the sentence that replaces them. */
-function markerRow(key, title, color, res, label, marks, limit) {
+function markerRow(key, title, color, answer, label, marks, limit) {
+  const res = withFindingAsMessage(answer);
   const status = timelineStatusSentence(res, label);
   return {
     key, title, color, markers: marks,
-    note: marks.length ? null : (status || "None in this window."),
+    note: marks.length ? null : key !== "restarts" && foundNothing(res) ? quietLine(key, res) : (status || "None in this window."),
     status: marks.length ? null : status,
     /* The read was capped: the newest rows came back, so older marks may be missing from the left of the axis. The note comes from the read's own
        `truncated` flag (#12339), never from the mark count: a page of exactly `limit` rows that held everything is not capped, and the alerts row

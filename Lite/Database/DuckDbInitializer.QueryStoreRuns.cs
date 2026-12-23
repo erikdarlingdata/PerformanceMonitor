@@ -18,8 +18,11 @@ public partial class DuckDbInitializer
     internal QueryStoreRunsInFlight QueryStoreRuns { get; } = new();
 }
 
-/// <summary>The write counter of one server's Query Store rows (#12715): its <paramref name="Count"/> and whether a write was under way.</summary>
-internal readonly record struct QueryStoreWriteMark(long Count, bool Writing);
+/// <summary>
+/// The write counter of one server's Query Store rows (#12715): its <paramref name="Count"/>, whether a write was under way, and how many runs
+/// have ended. A run writing at the mark moves no count when it ends, and from then on a reader's bound takes its rows (#12496).
+/// </summary>
+internal readonly record struct QueryStoreWriteMark(long Count, bool Writing, long RunsEnded);
 
 /// <summary>
 /// The Query Store runs writing to one store, per server (#12648). A run stamps every row with one <c>collection_time</c> and commits
@@ -32,6 +35,7 @@ internal sealed class QueryStoreRunsInFlight
     private readonly Dictionary<int, List<DateTime>> _stamps = [];
     private readonly Dictionary<int, long> _writes = [];
     private readonly Dictionary<int, int> _writing = [];
+    private readonly Dictionary<int, long> _runsEnded = [];
     private long _allServersWrites;
 
     /// <summary>
@@ -103,7 +107,8 @@ internal sealed class QueryStoreRunsInFlight
         {
             return new QueryStoreWriteMark(
                 _writes.GetValueOrDefault(serverId) + Interlocked.Read(ref _allServersWrites),
-                _writing.GetValueOrDefault(serverId) > 0);
+                _writing.GetValueOrDefault(serverId) > 0,
+                _runsEnded.GetValueOrDefault(serverId));
         }
     }
 
@@ -122,6 +127,7 @@ internal sealed class QueryStoreRunsInFlight
             }
 
             stamps.Remove(stamp);
+            _runsEnded[serverId] = _runsEnded.GetValueOrDefault(serverId) + 1;
             if (stamps.Count == 0)
             {
                 _stamps.Remove(serverId);

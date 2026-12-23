@@ -288,23 +288,33 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     internal static ObjectUsageDayPlan BuildPlan(IReadOnlyList<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)> days)
     {
         var summed = days.Where(d => d.Summed).Select(d => DateOnly.FromDateTime(d.Day)).ToList();
-        var raw = days.Where(d => !d.Summed).OrderBy(d => d.MinCt).ToList();
-        if (summed.Count == 0 || raw.Count > MaxResidualDays)
+        if (summed.Count == 0 || days.Count - summed.Count > MaxResidualDays)
         {
             return ObjectUsageDayPlan.None;
         }
 
         var ranges = new List<(DateTime From, DateTime To)>();
-        foreach (var d in raw)
+        /* Raw days with no summed day between them share one range, so the scan tests fewer of them (#12496). */
+        var joins = false;
+        foreach (var d in days.OrderBy(d => d.Day))
         {
-            if (ranges.Count > 0 && d.MinCt <= ranges[^1].To)
+            if (d.Summed)
             {
-                ranges[^1] = (ranges[^1].From, d.MaxCt > ranges[^1].To ? d.MaxCt : ranges[^1].To);
+                joins = false;
+                continue;
+            }
+
+            if (ranges.Count > 0 && (joins || d.MinCt <= ranges[^1].To))
+            {
+                var (from, to) = ranges[^1];
+                ranges[^1] = (d.MinCt < from ? d.MinCt : from, d.MaxCt > to ? d.MaxCt : to);
             }
             else
             {
                 ranges.Add((d.MinCt, d.MaxCt));
             }
+
+            joins = true;
         }
 
         return new ObjectUsageDayPlan(summed, ranges);

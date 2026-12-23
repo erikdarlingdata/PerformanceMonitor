@@ -279,7 +279,7 @@ const pgTabFloor = (tabId, read, body) => {
 const PG_WINDOW_BODIES = {
   get_pg_top_queries: { evictions: { eviction_passes_in_window: 0, max_entries: 5000 }, queries: [{ queryid: "1" }] },
   get_pg_blocking: { captures_total: 10, captures_with_blocking: 1, chains: [{ root_pid: 1 }], cycles: [{ pid: 2 }] },
-  get_pg_database_stats: { database_count: 1, databases: [{ database_name: "db1" }] },
+  get_pg_database_stats: { database_count: 1, databases: [{ database_name: "db1", sessions_killed: 0 }] },
   get_pg_session_states: { captures_in_window: 3, sessions: [{ pid: 1 }] },
   get_pg_io_stats: { combinations_returned: 1, combinations: [{ backend_type: "client backend" }] },
   get_pg_replication_stats: { replicas: [{ application_name: "r1" }] },
