@@ -457,8 +457,8 @@
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBlock x:Name="AlertLongRunningJobMaxMinutesLabel" TextWrapping="Wrap" Text="Also alert when a job runs longer than" VerticalAlignment="Center" Margin="12,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertLongRunningJobMaxMinutesLabel}" x:Name="AlertLongRunningJobMaxMinutesBox" Width="55" Text="0" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="Alerts when a running job reaches this many minutes. Only jobs with at least one successful run in the last 30 days count. 0 turns this off (range 0 to 10080)."
-                                             ToolTip="Only jobs with at least one successful run in the last 30 days count. A job with no successful run in that time never fires on this limit."/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertLongRunningJobMaxMinutesLabel}" x:Name="AlertLongRunningJobMaxMinutesBox" Width="55" Text="0" Margin="6,0,0,0" VerticalAlignment="Center"
+                                             ToolTip="Alerts when a running job reaches this many minutes. Only jobs with at least one successful run in the last 30 days count. A job with no successful run in that time never fires on this limit. 0 turns this off (range 0 to 10080)."/>
                                     <TextBlock TextWrapping="Wrap" Text="minutes (0 = off)" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
