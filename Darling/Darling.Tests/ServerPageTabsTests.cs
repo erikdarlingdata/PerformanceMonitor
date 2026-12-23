@@ -229,6 +229,8 @@ public sealed class ServerPageTabsTests
             .Where(n => n.StartsWith("get_pg", StringComparison.Ordinal))
             .SelectMany(n => (CollectorForRead.TryGetValue(n, out var c) ? new[] { c } : Array.Empty<string?>())
                 .Concat(AlsoReadBy.TryGetValue(n, out var extra) ? extra : []))
+            /* #12809: get_schema_changes serves the PostgreSQL change log, and is not a get_pg_* read. */
+            .Append("pg_schema_changes")
             .Where(c => c is not null)
             .ToHashSet(StringComparer.Ordinal)!;
 
@@ -714,21 +716,22 @@ public sealed class ServerPageTabsTests
             "these PostgreSQL reads are in the SQL Server registry, which is applied to every SQL Server in " +
             "the fleet — each would render permanently empty there: " + string.Join(", ", strays));
 
-        /* And the PostgreSQL registry borrows exactly five SQL-Server-named reads. Three read the
+        /* And the PostgreSQL registry borrows exactly six SQL-Server-named reads. Three read the
            collection log or the findings store rather than a SQL Server collector's output, audit_config
            (#7447) has a PostgreSQL arm that projects the CONFIG_PG_* facts, and get_alert_history (#12339, the
-           Timeline's alerts row) reads the central alert log, scoped to the server, so all five answer a
+           Timeline's alerts row) reads the central alert log, scoped to the server, and get_schema_changes (#12809) reads
+           the PostgreSQL change log on a PostgreSQL target, so all six answer a
            PostgreSQL target honestly; anything else added here would be a panel that cannot fill. Named
            explicitly, because the reads that LOOK engine-neutral and are not (get_server_summary,
            get_daily_summary) are the ones someone reaches for first. */
-        var neutral = new[] { "audit_config", "get_alert_history", "get_analysis_findings", "get_collection_health", "get_collection_log" };
+        var neutral = new[] { "audit_config", "get_alert_history", "get_analysis_findings", "get_collection_health", "get_collection_log", "get_schema_changes" };
         var unexpected = onPg
             .Where(n => !n.StartsWith("get_pg_", StringComparison.Ordinal) && !neutral.Contains(n, StringComparer.Ordinal))
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToArray();
         Assert.True(
             unexpected.Length == 0,
-            "the PostgreSQL registry names SQL Server reads beyond the five engine-neutral ones — each of " +
+            "the PostgreSQL registry names SQL Server reads beyond the six engine-neutral ones — each of " +
             "these answers a PostgreSQL target with a sentence about a collector that will never run: " +
             string.Join(", ", unexpected));
     }
