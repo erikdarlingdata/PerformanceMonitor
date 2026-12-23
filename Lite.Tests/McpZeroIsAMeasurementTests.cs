@@ -69,6 +69,21 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
     private static string LoadFixture(string name) =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "SystemHealth", name));
 
+    /// <summary>A successful system_health_events run every five minutes over the last 25 hours.</summary>
+    private async Task SeedSystemHealthRunsAsync()
+    {
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var readLock = _duckDb.AcquireReadLock();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT 900000 + g.m, server_id, server_name, 'system_health_events', $1::TIMESTAMP - to_minutes(g.m * 5), 12, 'SUCCESS', 0
+FROM range(0, 301) AS g(m), (SELECT DISTINCT server_id, server_name FROM system_health_events) AS s";
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
     [Fact]
     public async Task TheHealthParserLadder_FourRungs_OnlyTheDeadSessionIsUnavailable()
     {
@@ -88,6 +103,9 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
            healthy measurement. An OOM that never happened is not a blind spot. */
         var stored = Truncate(DateTime.UtcNow.AddMinutes(-30));
         await SeedEventAsync(SystemHealthParser.SpServerDiagnosticsEvent, LoadFixture("sp_server_diagnostics_system.xml"), Truncate(DateTime.UtcNow.AddMinutes(-31)), stored);
+
+        /* #12948: the collector ran through the whole window, which the measurement needs. */
+        await SeedSystemHealthRunsAsync();
 
         var never = JsonDocument.Parse(await McpHealthParserTools.GetMemoryNodeOOM(service, _serverManager, ServerName, 24, 50)).RootElement;
         Assert.Equal("empty", never.GetProperty("status").GetString());

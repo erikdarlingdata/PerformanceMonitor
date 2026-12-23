@@ -227,6 +227,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
     {
         await _duckDb.InitializeFromTemplateAsync();
         await SeedRunsAsync(shape, 24, "system_health_events");
+        await SeedRunsAsync(Held, 1, "wait_stats"); /* the server itself is not offline */
         await _seed.ExecuteAsync(@"
 INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
 VALUES ($1, $2, $3, $4, $2, 'wait_info', '<event name=""wait_info""/>')",
