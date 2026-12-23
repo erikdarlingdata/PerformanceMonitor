@@ -12,7 +12,7 @@
    zero line, because "the collector has nothing" and "the statement did nothing" are different findings. The charts and the plan cell
    come in through `deps` so this file draws without the chart module, and a part that is not ok never calls them. */
 
-import { el, disclosure, fmtInt, fmtMs, fmtNum, localTime, windowFloorStrip } from "../util.js";
+import { el, disclosure, fmtInt, fmtMs, fmtNum, localTime, emptyStrip, windowFloorStrip } from "../util.js";
 
 const STATUS_WORDS = {
   empty: "Nothing was recorded for this statement in this window.",
@@ -81,6 +81,8 @@ function header(d) {
   ];
   if (d.statement_fingerprint) kids.push(el("div", { class: "muted" }, ["Fingerprint ", el("span", { class: "mono", text: d.statement_fingerprint })]));
   if (d.service_statement) kids.push(el("div", { class: "strip notice", text: "This statement is Performance Monitor's own sampler, not the application's." }));
+  /* #12897: this card's figures are all statement statistics, and the note says when those start. The parts below have collectors of their own. */
+  kids.push(windowFloorStrip(d, { viz: "table" }));
   if (d.status !== "ok") kids.push(partStrip(d.status, d.message));
   else if (t.calls != null) {
     kids.push(
@@ -234,6 +236,10 @@ export function buildPgQueryBody(d, deps) {
       )
     ),
   ];
-  /* #12897: where the statement statistics start, when that is after the window's start. */
-  return el("div", { class: "pg-query-body" }, [header(d), windowFloorStrip(d, { viz: "table" }), ...sections]);
+  return el("div", { class: "pg-query-body" }, [header(d), ...sections]);
+}
+
+/** What the page draws when the read found no statement statistics in the window: where those start, if that is later than the window's start, then the message (#12897). */
+export function pgQueryNothingFound(res) {
+  return [windowFloorStrip(res.data, { viz: "table" }), emptyStrip(res.message || "No data for this statement.")];
 }
