@@ -245,6 +245,21 @@ VALUES ({_nextId++}, {ServerId}, 'TestSrv', 'plan_correction', {Ts(collected)}, 
     }
 
     [Fact]
+    public async Task TheFirstArchiveFile_CountsOnceTheViewReadsIt()
+    {
+        await RebuildViewsAsync();
+        Row(Start.AddDays(-2));
+        Archive("query_stats", "20260912_000000");
+        Row(Start.AddDays(2));
+
+        /* The view has no archive part until the rebuild, so the pages do not show the older row. */
+        Assert.Equal(Start.AddDays(2), await FloorAsync());
+
+        await RebuildViewsAsync();
+        Assert.Equal(Start, await FloorAsync());
+    }
+
+    [Fact]
     public async Task AWindowThatHoldsNothing_ReadsNoArchive()
     {
         /* The archive ends before the window. */
@@ -262,10 +277,10 @@ VALUES ({_nextId++}, {ServerId}, 'TestSrv', 'plan_correction', {Ts(collected)}, 
     }
 
     [Fact]
-    public async Task ACancelledScope_EndsTheProbe_WhenTheArchiveReadFails()
+    public async Task ACancelledScope_EndsTheProbe_AtTheArchiveRead()
     {
         Row(Start.AddDays(-2));
-        var archived = Archive("query_stats", "20260912_000000");
+        Archive("query_stats", "20260912_000000");
         Row(Start.AddDays(1));
         await RebuildViewsAsync();
 
@@ -274,19 +289,18 @@ VALUES ({_nextId++}, {ServerId}, 'TestSrv', 'plan_correction', {Ts(collected)}, 
         Assert.Equal(Start, await FloorAsync());
         var archiveRead = commands;
 
-        /* The last command of the probe is the archive read: its file is gone bad and the pass is superseded when it starts. */
+        /* The last command of the probe is the archive read. The pass is superseded as it starts, and the view is not read after it. */
         using var pass = new CancellationTokenSource();
         commands = 0;
         _service.CommandCreated = () =>
         {
             if (++commands == archiveRead)
             {
-                File.WriteAllText(archived, "not a parquet file");
                 pass.Cancel();
             }
         };
 
-        await Assert.ThrowsAnyAsync<Exception>(() => Task.Run(async () =>
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Run(async () =>
         {
             ReadScope.Enter(pass.Token);
             await FloorAsync();

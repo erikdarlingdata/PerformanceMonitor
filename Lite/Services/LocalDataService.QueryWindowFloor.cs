@@ -363,7 +363,7 @@ public partial class LocalDataService
             : await GetArchiveSpanAsync("collection_log", "collection_time", cancellationToken);
 
         /* #5371: a token (the Collection Health pass's) reaches the lock wait, the open and every statement of the generic
-           path below; a caller that passes none keeps the original uninterruptible read. */
+           path below; a caller that passes none reads in the refresh pass's scope (#11847). */
         using var connection = await OpenConnectionAsync(timer: null, cancellationToken);
 
         /* The span was taken before the lock wait. An archive-and-reset or an export that ran during the wait moved older rows to
@@ -447,8 +447,8 @@ public partial class LocalDataService
         {
             var globs = span is null ? [] : duckDb.ArchiveParquetGlobs(hot);
             var files = globs.Count == 0 ? null : $"read_parquet({DuckDbInitializer.ParquetSourceSql(globs)})";
-            /* Unknown too: a known span with no files to name (they left since), and a view that leaves some files out. */
-            if ((files is null && span is ArchiveSpan s && s.Newest is not null) || !duckDb.ArchiveViewReadsEveryFile(hot))
+            /* Unknown too: a known span with no files to name (they left since), and a view that does not read all of them. */
+            if ((files is null && span is ArchiveSpan s && s.Newest is not null) || (span is not null && !duckDb.ArchiveViewReads(hot, globs)))
             {
                 span = null;
             }
@@ -508,6 +508,8 @@ public partial class LocalDataService
                 command.Parameters.Add(new DuckDBParameter { Value = value });
             }
 
+            /* DuckDB loses an interrupt that comes before the statement starts. */
+            ReadScope.Effective(cancellationToken).ThrowIfCancellationRequested();
             var result = await command.ExecuteScalarAsync(cancellationToken);
             return result is DBNull ? null : result;
         }
