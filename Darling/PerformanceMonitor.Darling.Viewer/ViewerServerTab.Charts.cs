@@ -353,10 +353,7 @@ public partial class ViewerServerTab : IDisposable
 
         if (data.Count == 0)
         {
-            TempDbSizeChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
-            TempDbSizeChart.Plot.Axes.SetLimitsX(ChartXStart(TempDbSizeChart.Plot, rangeStart, rangeEnd), rangeEnd);
-            ReapplyAxisColors(TempDbSizeChart);
-            TempDbSizeChart.Refresh();
+            RefreshEmptyChart(TempDbSizeChart, "tempdb Allocated Size", "");
             return;
         }
 

@@ -865,11 +865,13 @@ public partial class ViewerServerTab
         }
 
         _queryStatsSlicerData = data;
-        _queryStatsSlicerMetric = "TotalCpu";
+        /* #12805: the grid under the strip opens sorted by total duration, so the strip does too. */
+        _queryStatsSlicerMetric = "TotalElapsed";
+        foreach (var bucket in data) bucket.Value = bucket.TotalElapsed;
         if (data.Count == 0)
-            QueryStatsSlicer.ShowEmpty("No query statistics in the selected time window.");
+            QueryStatsSlicer.ShowEmpty("No query statistics in this window.");
         else
-            QueryStatsSlicer.LoadData(data, "Total CPU (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
+            QueryStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
         UpdateQueryStatsEmptyMessage();
     }
 
@@ -915,7 +917,7 @@ public partial class ViewerServerTab
         _procStatsSlicerData = data;
         _procStatsSlicerMetric = "TotalCpu";
         if (data.Count == 0)
-            ProcStatsSlicer.ShowEmpty("No procedure statistics in the selected time window.");
+            ProcStatsSlicer.ShowEmpty("No procedure statistics in this window.");
         else
             ProcStatsSlicer.LoadData(data, "Total CPU (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
     }
@@ -964,7 +966,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>What the Query Store panel says over a window that holds no rows.</summary>
-    internal const string QueryStoreEmptyWindowText = "No Query Store data in the selected time window.";
+    internal const string QueryStoreEmptyWindowText = "No Query Store data in this window.";
 
     /// <summary>
     /// #8541: follows the Query Store panel saying its window is empty. It asks the store why

@@ -512,7 +512,7 @@ public partial class JobHistoryTab : UserControl
             : UsualEmptyNote;
     }
 
-    private const string UsualEmptyNote = "No job runs recorded in the selected time range";
+    private const string UsualEmptyNote = "No job runs recorded in this window";
 
     /// <summary>The web Job History's sentence for an Azure SQL Database (job-history.js AZURE_NO_AGENT_LINE).</summary>
     internal const string AzureNoAgentLine = "Azure SQL Database has no SQL Agent, so it has no job history.";

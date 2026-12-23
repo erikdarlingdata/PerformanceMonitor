@@ -280,7 +280,7 @@ public partial class FinOpsTab
             FinOpsCpuCountText.Text = "-";
             FinOpsCpuCountUnitText.Text = ServerHardwareScope.CpuCountUnit(null);
             FinOpsWorkerThreadsText.Text = "-";
-            FinOpsWorkerThreadsUnitText.Text = " workers,";
+            FinOpsWorkerThreadsUnitText.Text = " workers, ";
             FinOpsAvgCpuBar.Width = FinOpsP95CpuBar.Width = FinOpsMaxCpuBar.Width = 0;
             FinOpsMemoryUtilBar.Width = FinOpsMemoryRatioBar.Width = 0;
             FinOpsMemoryUtilText.Text = FinOpsMemoryRatioText.Text = "-";

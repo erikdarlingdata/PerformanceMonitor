@@ -68,10 +68,10 @@ public partial class ViewerServerTab : UserControl
         _deadlockFilterMgr = new DataGridFilterManager<DeadlockProcessDetail>(DeadlockGrid);
         /* Empty-state wording (F15): a grid that comes back with no rows says what is missing, in the words the System Events
            sub-tabs use, instead of showing a bare header row. Grids without wording here say EmptyState.DefaultGridText. */
-        EmptyState.SetText(QuerySnapshotsGrid, "No active queries in the selected time window.");
-        EmptyState.SetText(ProcedureStatsGrid, "No procedure executions in the selected time window.");
-        EmptyState.SetText(BlockedProcessReportGrid, "No blocked process reports in the selected time window.");
-        EmptyState.SetText(DeadlockGrid, "No deadlocks in the selected time window.");
+        EmptyState.SetText(QuerySnapshotsGrid, "No active queries in this window.");
+        EmptyState.SetText(ProcedureStatsGrid, "No procedure executions in this window.");
+        EmptyState.SetText(BlockedProcessReportGrid, "No blocked process reports in this window.");
+        EmptyState.SetText(DeadlockGrid, "No deadlocks in this window.");
         /* The two plan-correction grids are worded by the server's registered version. */
         ApplyPlanCorrectionEmptyTexts(PlanCorrectionTarget());
         EmptyState.SetText(QueryStoreRegressionsGrid, QueryStoreRegressionsEmptyText);

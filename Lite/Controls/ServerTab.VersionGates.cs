@@ -17,7 +17,7 @@ namespace PerformanceMonitorLite.Controls;
 public partial class ServerTab : UserControl
 {
     /// <summary>What the Plan Corrections grid says when its window holds no rows on a server whose version has automatic tuning.</summary>
-    internal const string PlanCorrectionsQuietWindowText = "No plan corrections in the selected time window.";
+    internal const string PlanCorrectionsQuietWindowText = "No plan corrections in this window.";
 
     /// <summary>
     /// The server's SQL Server major version (13 is SQL Server 2016), from the connection check (#9099) or else the newest stored

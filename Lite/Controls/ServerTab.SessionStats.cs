@@ -94,7 +94,7 @@ public partial class ServerTab : UserControl
         SessionStatsTopHostText.Text = topHost;
         SessionStatsDatabasesText.Text = databases;
         /* #4966: the newest collection in the last bucket (where Top Application and Top Host come from), not the bucket's grid time. */
-        SessionStatsCollectedText.Text = SnapshotCollectedText(data?.LatestCollectionTime, GetPickerZone(), "N/A");
+        SessionStatsCollectedText.Text = SnapshotCollectedText(data?.LatestCollectionTime, GetPickerZone(), "--");
     }
 
     /// <summary>Tears down the Session Stats hover helper (mirrors the other tabs' dispose) so its tooltip

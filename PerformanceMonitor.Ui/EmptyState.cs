@@ -28,7 +28,7 @@ namespace PerformanceMonitor.Ui;
 public static class EmptyState
 {
     /// <summary>What a grid says when its caller gave no wording of its own.</summary>
-    public const string DefaultGridText = "No data in the selected time window.";
+    public const string DefaultGridText = "No data in this window.";
 
     /// <summary>The name given to the element this class makes, so it is found again and never doubled.</summary>
     public const string ElementName = "EmptyStateText";

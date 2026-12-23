@@ -45,7 +45,7 @@ public sealed class ViewerEmptyAndCountTextTests
     private static int PaneWidth(int windowWidth) => windowWidth - 280;
 
     /* The longest sentence an empty System Events grid says: wider than the 900x600 pane and narrower than the 1280x800 one. */
-    private const string LongSentence = "No significant scheduler-monitor samples (SQL CPU, other-process CPU, or memory utilization outside the warning thresholds) in the selected time window.";
+    private const string LongSentence = "No significant scheduler-monitor samples (SQL CPU, other-process CPU, or memory utilization outside the warning thresholds) in this window.";
 
     private static readonly string[] ServerTabCounts =
     {
@@ -217,9 +217,9 @@ public sealed class ViewerEmptyAndCountTextTests
                 Settle(window);
                 var sentence = EmptyText(tab, grid);
                 found.AddRange(Muted(sentence, tab, muted, at, weight: false));
-                if (sentence.Text != "No plan corrections in the selected time window.")
+                if (sentence.Text != "No plan corrections in this window.")
                 {
-                    found.Add($"{at}: the sentence is \"{sentence.Text}\", not \"No plan corrections in the selected time window.\"");
+                    found.Add($"{at}: the sentence is \"{sentence.Text}\", not \"No plan corrections in this window.\"");
                 }
 
                 if (Lines(sentence) != 1)
@@ -373,7 +373,7 @@ public sealed class ViewerEmptyAndCountTextTests
                 var window = Open(host, PaneWidth(width), height);
                 try
                 {
-                    slicer.ShowEmpty("No active queries in the selected time window.");
+                    slicer.ShowEmpty("No active queries in this window.");
                     Settle(window);
                     var text = Find<Canvas>(slicer, "SlicerCanvas").Children.OfType<TextBlock>().FirstOrDefault(t => t.Text == slicer.EmptyText);
                     if (text is null)

@@ -365,8 +365,7 @@
                                     </Grid>
                                     <TextBlock Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11.5" Margin="0,2,0,0">
                                         <Run x:Name="FinOpsCpuCountText" Text="-"/><Run x:Name="FinOpsCpuCountUnitText" Text=" CPUs,"/>
-                                        <Run x:Name="FinOpsWorkerThreadsText" Text="-"/><Run x:Name="FinOpsWorkerThreadsUnitText" Text=" workers,"/>
-                                        <Run x:Name="FinOpsCpuSamplesText" Text="-"/><Run Text=" samples"/>
+                                        <Run x:Name="FinOpsWorkerThreadsText" Text="-"/><Run x:Name="FinOpsWorkerThreadsUnitText" Text=" workers, "/><Run x:Name="FinOpsCpuSamplesText" Text="-"/><Run Text=" samples"/>
                                     </TextBlock>
                                 </StackPanel>
                             </ui:ChartPanel>
@@ -1028,7 +1027,7 @@
                     <Grid>
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="10,8" Height="36">
-                            <TextBlock Text="Application Connections (24h)" VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="Bold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
+                            <TextBlock Text="Application Connections, last 24 hours" VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="Bold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
                             <Button Content="Refresh" Click="FinOpsRefreshApplicationConnections_Click" Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
                             <TextBlock x:Name="FinOpsAppConnectionsCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                         </StackPanel>

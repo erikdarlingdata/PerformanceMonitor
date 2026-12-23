@@ -412,7 +412,7 @@ public partial class ViewerServerTab
         _blockingSlicerData = data;
         _blockingSlicerMetric = "Events";
         if (data.Count == 0)
-            BlockingSlicer.ShowEmpty("No blocked process reports in the selected time window.");
+            BlockingSlicer.ShowEmpty("No blocked process reports in this window.");
         else
             BlockingSlicer.LoadData(data, "Blocking Events", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
     }
@@ -421,7 +421,7 @@ public partial class ViewerServerTab
     {
         var data = await Timed(timer, "Deadlock slicer read", _dataService.GetDeadlockSlicerDataAsync(_server.ServerId, startUtc, endUtc));
         if (data.Count == 0)
-            DeadlockSlicer.ShowEmpty("No deadlocks in the selected time window.");
+            DeadlockSlicer.ShowEmpty("No deadlocks in this window.");
         else
             DeadlockSlicer.LoadData(data, "Deadlocks", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
     }
@@ -687,7 +687,7 @@ public partial class ViewerServerTab
         var rangeEnd = winEndUtc;
 
         _deadlockTrendHover?.Clear();
-        EmptyState.Show(DeadlockTrendChart, data.Count == 0, "No deadlocks in the selected time window.", clearOfBaseline: true);
+        EmptyState.Show(DeadlockTrendChart, data.Count == 0, "No deadlocks in this window.", clearOfBaseline: true);
         if (data.Count == 0)
         {
             /* No deadlocks — show a flat line at zero so the chart looks active */

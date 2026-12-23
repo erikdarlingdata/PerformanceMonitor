@@ -545,6 +545,15 @@ public partial class PerfCastTab : UserControl
         MultiplierAppliedLine.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    /// <summary>#12805: a heading shows only over rows. With no projection the state line above says why.</summary>
+    private void ShowSectionsWithRows()
+    {
+        static Visibility For(ItemsControl list) => list.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AssumptionsPanel.Visibility = For(AssumptionsList);
+        LimitsHeading.Visibility = LimitsDataGrid.Visibility = For(LimitsDataGrid);
+        PlanRiskHeading.Visibility = PlanRiskDataGrid.Visibility = For(PlanRiskDataGrid);
+    }
+
     /// <summary>#10977: the plan risk area: one row per listed query (<see cref="PlanRiskRows"/>), the count left off the list
     /// (<see cref="PlanRiskLeftOffText"/>) and the section's sentence when its state is not plan_risk (<see cref="PlanRiskNote"/>).</summary>
     private void ShowPlanRisk(ViewerPerfCastPlanRisk? planRisk)
@@ -556,6 +565,7 @@ public partial class PerfCastTab : UserControl
         var note = PlanRiskNote(planRisk);
         PlanRiskNoteLine.Text = note ?? "";
         PlanRiskNoteLine.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
+        ShowSectionsWithRows();
     }
 
     /// <summary>One plan risk row per listed query, in the engine's order. The multiplier is the data multiplier the grant crosses the line

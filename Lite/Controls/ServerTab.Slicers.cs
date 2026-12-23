@@ -118,7 +118,7 @@ public partial class ServerTab : UserControl
             _activeQueriesSlicerMetric = "Sessions";
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, queryFrom, queryTo, DateTime.UtcNow);
             if (data.Count == 0)
-                ActiveQueriesSlicer.ShowEmpty(EmptyPanelText("query_snapshots", data.Count, "No active query samples in the selected time window."));
+                ActiveQueriesSlicer.ShowEmpty(EmptyPanelText("query_snapshots", data.Count, "No active query samples in this window."));
             else
                 ActiveQueriesSlicer.LoadData(data, "Sessions", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }
@@ -184,12 +184,14 @@ public partial class ServerTab : UserControl
         {
             var data = await Task.Run(() => _dataService.GetQueryStatsSlicerDataAsync(_serverId, 0, startUtc, endUtc, SelectedDatabaseFilter));
             _queryStatsSlicerData = data;
-            _queryStatsSlicerMetric = "TotalCpu";
+            /* #12805: the grid under the strip opens sorted by total duration, so the strip does too. */
+            _queryStatsSlicerMetric = "TotalElapsed";
+            foreach (var bucket in data) bucket.Value = bucket.TotalElapsed;
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(0, startUtc, endUtc, DateTime.UtcNow);
             if (data.Count == 0)
-                QueryStatsSlicer.ShowEmpty(EmptyPanelText("query_stats", data.Count, "No query statistics in the selected time window."));
+                QueryStatsSlicer.ShowEmpty(EmptyPanelText("query_stats", data.Count, "No query statistics in this window."));
             else
-                QueryStatsSlicer.LoadData(data, "Total CPU (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
+                QueryStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
             UpdateQueryStatsEmptyMessage();
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
@@ -277,7 +279,7 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>What the Query Store panel says over a window that holds no rows.</summary>
-    internal const string QueryStoreEmptyWindowText = "No Query Store data in the selected time window.";
+    internal const string QueryStoreEmptyWindowText = "No Query Store data in this window.";
 
     /// <summary>Asks the store why the Query Store panel's window is empty and shows it on the slicer (#8541). A readable
     /// secondary Lite does not collect from gets the <c>get_query_store_top</c> sentence. Otherwise a
@@ -363,7 +365,7 @@ public partial class ServerTab : UserControl
             _procStatsSlicerMetric = "TotalCpu";
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
-                ProcStatsSlicer.ShowEmpty(EmptyPanelText("procedure_stats", data.Count, "No procedure statistics in the selected time window."));
+                ProcStatsSlicer.ShowEmpty(EmptyPanelText("procedure_stats", data.Count, "No procedure statistics in this window."));
             else
                 ProcStatsSlicer.LoadData(data, "Total CPU (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }

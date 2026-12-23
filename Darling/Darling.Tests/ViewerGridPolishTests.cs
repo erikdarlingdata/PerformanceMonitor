@@ -61,7 +61,7 @@ public sealed class ViewerGridPolishTests
     [InlineData("DeadlockSlicer")]
     public void AnEmptyWindow_ShowsOneMutedSentenceInTheGridArea_AndTheSlicerBandCollapses(string slicerName)
     {
-        const string sentence = "Nothing was collected in the selected time window.";
+        const string sentence = "Nothing was collected in this window.";
         var problems = Run("DarkTheme", 1280, 800, (tab, window) =>
         {
             var slicer = (TimeRangeSlicerControl)tab.FindName(slicerName);

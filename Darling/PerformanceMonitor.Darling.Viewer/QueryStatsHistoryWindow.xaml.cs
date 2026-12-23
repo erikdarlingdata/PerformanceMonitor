@@ -89,7 +89,7 @@ public partial class QueryStatsHistoryWindow : Window
             }
             else
             {
-                SummaryText.Text = "No history data found for this query in the selected time range.";
+                SummaryText.Text = "No history data found for this query in this window.";
             }
 
             UpdateChart();

@@ -52,7 +52,7 @@ public sealed class QueryStoreRegressionAndSemaphoreGridTests
     public void RegressionsEmptyText_TellsNoBaselineFromNothingRegressed()
     {
         Assert.Equal("No Query Store data before the selected range to compare with.", ServerTab.RegressionsEmptyText(false, true));
-        Assert.Equal("No Query Store data in the selected time range.", ServerTab.RegressionsEmptyText(true, false));
+        Assert.Equal("No Query Store data in this window.", ServerTab.RegressionsEmptyText(true, false));
         Assert.Equal("No query regressed against the 7 days before.", ServerTab.RegressionsEmptyText(true, true));
     }
 }

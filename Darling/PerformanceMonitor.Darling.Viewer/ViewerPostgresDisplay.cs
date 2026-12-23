@@ -493,7 +493,7 @@ internal static class PgDisplay
         public string Reuses { get; init; } = "";
         public string Writes { get; init; } = "";
         public string WriteTimeMs { get; init; } = "";
-        /// <summary>The per-operation block size. PostgreSQL 18 removed it, so it reads "n/a" there rather
+        /// <summary>The per-operation block size. PostgreSQL 18 removed it, so it reads "N/A" there rather
         /// than 0 — on 18 a read is no longer one block and there is no single size to report.</summary>
         public string OpSize { get; init; } = "";
 
@@ -578,7 +578,7 @@ internal static class PgDisplay
         WriteTimeMs = row.WriteCountersTracked
             ? Math.Round(row.WriteTimeMs, 1).ToString("N1", CultureInfo.CurrentCulture)
             : "not tracked",
-        OpSize = row.ByteCountersTracked ? "n/a" : Bytes(row.OpBytes),
+        OpSize = row.ByteCountersTracked ? "N/A" : Bytes(row.OpBytes),
         /* Measured beats derived, and the estimate is labelled rather than silently equated with one.
            "not measured" is the third state: a server with neither op_bytes nor the 18 columns, which is
            not the same as having moved no bytes. */

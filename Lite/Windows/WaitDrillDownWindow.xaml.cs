@@ -130,7 +130,7 @@ public partial class WaitDrillDownWindow : Window
 
         if (data.Count == 0)
         {
-            SummaryText.Text = $"No query-level data found for {_waitType} in the selected time range.";
+            SummaryText.Text = $"No query-level data found for {_waitType} in this window.";
             return;
         }
 
@@ -155,7 +155,7 @@ public partial class WaitDrillDownWindow : Window
 
         if (data.Count == 0)
         {
-            SummaryText.Text = $"No query snapshots found in the selected time range.";
+            SummaryText.Text = $"No query snapshots found in this window.";
             return;
         }
 
@@ -177,7 +177,7 @@ public partial class WaitDrillDownWindow : Window
 
         if (waiters.Count == 0)
         {
-            SummaryText.Text = $"No query-level data found for {_waitType} in the selected time range.";
+            SummaryText.Text = $"No query-level data found for {_waitType} in this window.";
             return;
         }
 

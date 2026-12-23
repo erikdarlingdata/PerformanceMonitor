@@ -215,13 +215,15 @@ public partial class ViewerServerTab
     /// not a reading, so the state reads n/a there.
     /// </summary>
     internal static string SystemMemoryStateText(string storedState, int engineEdition) =>
-        engineEdition == ServerHardwareScope.AzureSqlDatabaseEngineEdition ? ServerHardwareScope.NotApplicable : storedState;
+        engineEdition == ServerHardwareScope.AzureSqlDatabaseEngineEdition ? ServerHardwareScope.NotApplicable
+            : string.IsNullOrWhiteSpace(storedState) ? "--" : storedState;
 
     /// <summary>
     /// The Memory Overview's memory model. On an Azure SQL Database the collector stores "N/A", which shows as n/a.
     /// </summary>
     internal static string? MemoryModelText(string? model) =>
-        string.Equals(model, "N/A", StringComparison.OrdinalIgnoreCase) ? ServerHardwareScope.NotApplicable : model;
+        string.IsNullOrWhiteSpace(model) ? "--"
+            : string.Equals(model, "N/A", StringComparison.OrdinalIgnoreCase) ? ServerHardwareScope.NotApplicable : model;
 
     /// <summary>
     /// The Overview memory trend (Lite's <c>UpdateMemoryChart</c>): Total Server Memory, Target Memory (dashed), Buffer Pool

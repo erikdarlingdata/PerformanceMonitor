@@ -1329,7 +1329,7 @@ public partial class ServerTab : UserControl
             _blockingSlicerMetric = "Events";
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
-                BlockingSlicer.ShowEmpty(NothingNote ?? "No blocked process reports in the selected time window.");
+                BlockingSlicer.ShowEmpty(NothingNote ?? "No blocked process reports in this window.");
             else
                 BlockingSlicer.LoadData(data, "Blocking Events", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }
@@ -1350,7 +1350,7 @@ public partial class ServerTab : UserControl
             var data = await Task.Run(() => _dataService.GetDeadlockSlicerDataAsync(_serverId, hoursBack, fromDate, toDate));
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
-                DeadlockSlicer.ShowEmpty(NothingNote ?? "No deadlocks in the selected time window.");
+                DeadlockSlicer.ShowEmpty(NothingNote ?? "No deadlocks in this window.");
             else
                 DeadlockSlicer.LoadData(data, "Deadlocks", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }

@@ -416,7 +416,7 @@
                                                   Checked="ActiveQueriesIncludeMonitorCheckBox_Changed" Unchecked="ActiveQueriesIncludeMonitorCheckBox_Changed"/>
                                     </WrapPanel>
                                 </StackPanel>
-                                <DataGrid Grid.Row="2" x:Name="QuerySnapshotsGrid" ui:EmptyState.Text="No rows in the selected time range."
+                                <DataGrid Grid.Row="2" x:Name="QuerySnapshotsGrid"
                                           AutoGenerateColumns="False" IsReadOnly="True"
                                           RowStyle="{StaticResource GridPlanRowStyle}"
                                           HeadersVisibility="Column" GridLinesVisibility="Horizontal"
@@ -548,7 +548,7 @@
                                         </ScrollViewer>
                                     </Expander>
                                 </StackPanel>
-                            <DataGrid Grid.Row="2" x:Name="QueryStatsGrid" ui:EmptyState.Text="No rows in the selected time range." AutomationProperties.AutomationId="QueryStatsGrid"
+                            <DataGrid Grid.Row="2" x:Name="QueryStatsGrid" ui:EmptyState.Text="No rows in this window." AutomationProperties.AutomationId="QueryStatsGrid"
                                       AutoGenerateColumns="False" IsReadOnly="True"
                                       RowStyle="{StaticResource GridPlanRowStyle}"
                                       HeadersVisibility="Column" GridLinesVisibility="Horizontal"
@@ -861,7 +861,7 @@
                                                Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                                Background="#2244AAFF"/>
                                 </StackPanel>
-                            <DataGrid Grid.Row="2" x:Name="ProcedureStatsGrid" ui:EmptyState.Text="No rows in the selected time range."
+                            <DataGrid Grid.Row="2" x:Name="ProcedureStatsGrid"
                                       AutoGenerateColumns="False" IsReadOnly="True"
                                       RowStyle="{StaticResource GridPlanRowStyle}"
                                       HeadersVisibility="Column" GridLinesVisibility="Horizontal"
@@ -1073,7 +1073,7 @@
                                                Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                                Background="#2244AAFF"/>
                                 </StackPanel>
-                            <DataGrid Grid.Row="2" x:Name="QueryStoreGrid" ui:EmptyState.Text="No rows in the selected time range."
+                            <DataGrid Grid.Row="2" x:Name="QueryStoreGrid" ui:EmptyState.Text="No rows in this window."
                                       AutoGenerateColumns="False" IsReadOnly="True"
                                       RowStyle="{StaticResource GridPlanRowStyle}"
                                       HeadersVisibility="Column" GridLinesVisibility="Horizontal"
@@ -2195,14 +2195,14 @@
                         </ui:ChartPanel>
                     </Border>
 
-                    <!-- Shown over the usage and size charts when tempdb_stats recorded a named skip such as PERMISSIONS and the window has no tempdb rows (#6861). -->
+                    <!-- Shown over the usage chart when tempdb_stats recorded a named skip such as PERMISSIONS and the window has no tempdb rows (#6861). -->
                     <!-- Shown over the file latency chart on an Azure SQL Database, whose file I/O view never returns tempdb's files (#6861). -->
                     <Border Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"
                             Background="{DynamicResource BackgroundDarkBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="4" Padding="16,12"
                             Visibility="{Binding Visibility, ElementName=TempDbFileIoNoDataMessage}">
                         <TextBlock Style="{DynamicResource EmptyHint}" x:Name="TempDbFileIoNoDataMessage" Visibility="Collapsed"/>
                     </Border>
-                    <Border Grid.Row="0" Grid.RowSpan="2" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"
+                    <Border Grid.Row="0" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"
                             Background="{DynamicResource BackgroundDarkBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="4" Padding="16,12"
                             Visibility="{Binding Visibility, ElementName=TempDbNoDataMessage}">
                         <TextBlock Style="{DynamicResource EmptyHint}" x:Name="TempDbNoDataMessage" Visibility="Collapsed"/>
@@ -2312,7 +2312,7 @@
                                     <TextBlock x:Name="BlockedProcessReportNoteText" Visibility="Collapsed" TextWrapping="Wrap" Margin="8,4,8,4"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 </StackPanel>
-                            <DataGrid x:Name="BlockedProcessReportGrid" ui:EmptyState.Text="No rows in the selected time range." Grid.Row="2"
+                            <DataGrid x:Name="BlockedProcessReportGrid" Grid.Row="2"
                                       AutoGenerateColumns="False" IsReadOnly="True"
                                       RowStyle="{StaticResource BlockingRowStyle}"
                                       HeadersVisibility="Column" GridLinesVisibility="Horizontal"
@@ -2449,7 +2449,7 @@
                                     <TextBlock x:Name="DeadlockNoteText" Visibility="Collapsed" TextWrapping="Wrap" Margin="8,4,8,4"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 </StackPanel>
-                            <DataGrid x:Name="DeadlockGrid" ui:EmptyState.Text="No rows in the selected time range." Grid.Row="2"
+                            <DataGrid x:Name="DeadlockGrid" Grid.Row="2"
                                       AutoGenerateColumns="False" IsReadOnly="True"
                                       RowStyle="{StaticResource DeadlockRowStyle}"
                                       MouseDoubleClick="DeadlockGrid_MouseDoubleClick"
@@ -3198,13 +3198,13 @@
                     <Border Grid.Row="1" Background="{DynamicResource BackgroundDarkBrush}" CornerRadius="4" Padding="12,8" Margin="0,4,0,0">
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                             <TextBlock Text="Top Application:" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundDimBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                            <TextBlock x:Name="SessionStatsTopAppText" Text="N/A" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Margin="0,0,20,0"/>
+                            <TextBlock x:Name="SessionStatsTopAppText" Text="--" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Margin="0,0,20,0"/>
                             <TextBlock Text="Top Host:" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundDimBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                            <TextBlock x:Name="SessionStatsTopHostText" Text="N/A" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Margin="0,0,20,0"/>
+                            <TextBlock x:Name="SessionStatsTopHostText" Text="--" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Margin="0,0,20,0"/>
                             <TextBlock Text="Databases:" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundDimBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                            <TextBlock x:Name="SessionStatsDatabasesText" Text="N/A" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Margin="0,0,20,0"/>
+                            <TextBlock x:Name="SessionStatsDatabasesText" Text="--" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Margin="0,0,20,0"/>
                             <TextBlock Text="Collected:" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundDimBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                            <TextBlock x:Name="SessionStatsCollectedText" Text="N/A" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="SessionStatsCollectedText" Text="--" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Border>
                 </Grid>

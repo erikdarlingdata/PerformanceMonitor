@@ -78,7 +78,7 @@ public partial class ViewerServerTab
 
     /// <summary>Writes the latest snapshot's attribution into the summary strip (Dashboard parity: the
     /// non-chartable Top Application / Top Host / Databases values), delegating the formatting to the shared
-    /// <see cref="SessionStatsSummary.Format"/> so the "name (count)" / N/A shaping is unit-tested.</summary>
+    /// <see cref="SessionStatsSummary.Format"/> so the "name (count)" / -- shaping is unit-tested.</summary>
     private void UpdateSessionStatsSummary(SessionStatsPoint? data)
     {
         var (topApp, topHost, databases) = SessionStatsSummary.Format(data);
@@ -86,7 +86,7 @@ public partial class ViewerServerTab
         SessionStatsTopHostText.Text = topHost;
         SessionStatsDatabasesText.Text = databases;
         /* #4966: the newest collection in the last bucket (where Top Application and Top Host come from), not the bucket's grid time. */
-        SessionStatsCollectedText.Text = HistoryTime.SnapshotCollected(data?.LatestCollectionTime, "N/A");
+        SessionStatsCollectedText.Text = HistoryTime.SnapshotCollected(data?.LatestCollectionTime, "--");
     }
 
     /// <summary>Tears down the Session Stats hover helper (mirrors the other tabs' dispose) so its tooltip

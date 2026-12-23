@@ -30,7 +30,7 @@ public partial class ServerTab : UserControl
 
     internal static string RegressionsEmptyText(bool hasBaseline, bool hasRecent) =>
         !hasBaseline ? "No Query Store data before the selected range to compare with."
-        : !hasRecent ? "No Query Store data in the selected time range."
+        : !hasRecent ? "No Query Store data in this window."
         : "No query regressed against the 7 days before.";
 
     /// <summary>What the rows alone do not say: the row cap, a baseline shorter than 7 days, and the dropped databases left out. Empty when none applies.</summary>

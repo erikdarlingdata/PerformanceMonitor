@@ -387,8 +387,7 @@
                             <!-- CPU Details -->
                             <TextBlock Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11.5" Margin="0,2,0,0">
                                 <Run x:Name="CpuCountText" Text="-"/><Run x:Name="CpuCountUnitText" Text=" CPUs,"/>
-                                <Run x:Name="WorkerThreadsText" Text="-"/><Run x:Name="WorkerThreadsUnitText" Text=" workers,"/>
-                                <Run x:Name="CpuSamplesText" Text="-"/><Run Text=" samples"/>
+                                <Run x:Name="WorkerThreadsText" Text="-"/><Run x:Name="WorkerThreadsUnitText" Text=" workers, "/><Run x:Name="CpuSamplesText" Text="-"/><Run Text=" samples"/>
                             </TextBlock>
                         </StackPanel>
                     </ui:ChartPanel>
@@ -2783,7 +2782,7 @@
 
                 <!-- Header Controls -->
                 <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="10,8" Height="36">
-                    <TextBlock Text="Application Connections (24h)" VerticalAlignment="Center" Margin="0,0,10,0"
+                    <TextBlock Text="Application Connections, last 24 hours" VerticalAlignment="Center" Margin="0,0,10,0"
                                FontWeight="Bold" FontSize="14"
                                Foreground="{DynamicResource ForegroundBrush}"/>
                     <Button Content="Refresh" Click="RefreshApplicationConnections_Click"

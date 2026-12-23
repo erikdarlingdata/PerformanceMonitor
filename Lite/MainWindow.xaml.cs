@@ -1283,14 +1283,14 @@ public partial class MainWindow : Window
             selectedServerId = serverTab.ServerId;
         }
 
-        PaintCollectorHealth(CollectorHealthText, _collectorService.GetHealthSummary(selectedServerId));
+        PaintCollectorHealth(CollectorHealthText, _collectorService.GetHealthSummary(selectedServerId), allServers: selectedServerId is null);
     }
 
     /// <summary>
     /// Paints the status bar's collector-health text (#4679). Use <c>SetResourceReference</c>: a copied brush keeps the
     /// old theme's colour after a theme switch. Every Lite and Viewer theme declares <c>CriticalTextBrush</c>.
     /// </summary>
-    internal static void PaintCollectorHealth(TextBlock text, CollectorHealthSummary health)
+    internal static void PaintCollectorHealth(TextBlock text, CollectorHealthSummary health, bool allServers = false)
     {
         if (health.TotalCollectors == 0)
         {
@@ -1298,6 +1298,8 @@ public partial class MainWindow : Window
             text.ClearValue(FrameworkElement.ToolTipProperty);
             return;
         }
+
+        var scope = allServers ? " (all servers)" : "";
 
         if (health.LoggingFailures > 0)
         {
@@ -1308,7 +1310,7 @@ public partial class MainWindow : Window
         else if (health.ErroringCollectors > 0)
         {
             var names = string.Join(", ", health.Errors.Select(e => e.CollectorName));
-            text.Text = $"Collectors: {health.ErroringCollectors} erroring";
+            text.Text = $"Collectors: {health.ErroringCollectors} erroring{scope}";
             text.SetResourceReference(TextBlock.ForegroundProperty, "CriticalTextBrush");
             text.ToolTip = $"Failing: {names}\n\n" +
                 string.Join("\n", health.Errors.Select(e =>
@@ -1327,7 +1329,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            text.Text = $"Collectors: {health.TotalCollectors} OK";
+            text.Text = $"Collectors: {health.TotalCollectors} OK{scope}";
             text.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundBrush");
             /* No tooltip of its own: the status bar part's style shows the whole text while the part is trimmed. */
             text.ClearValue(FrameworkElement.ToolTipProperty);

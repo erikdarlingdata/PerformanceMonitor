@@ -624,7 +624,7 @@ public partial class FinOpsTab : UserControl
             CpuCountText.Text = "-";
             CpuCountUnitText.Text = ServerHardwareScope.CpuCountUnit(null);
             WorkerThreadsText.Text = "-";
-            WorkerThreadsUnitText.Text = " workers,";
+            WorkerThreadsUnitText.Text = " workers, ";
             AvgCpuBar.Width = P95CpuBar.Width = MaxCpuBar.Width = 0;
             MemoryUtilBar.Width = MemoryRatioBar.Width = 0;
             MemoryUtilText.Text = MemoryRatioText.Text = "-";

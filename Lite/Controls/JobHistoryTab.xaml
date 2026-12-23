@@ -230,7 +230,7 @@
 
             <!-- Empty State -->
             <TextBlock x:Name="NoJobsMessage"
-                       Text="No job runs recorded in the selected time range"
+                       Text="No job runs recorded in this window"
                        FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
                        HorizontalAlignment="Center" VerticalAlignment="Center"
                        Visibility="Collapsed"/>

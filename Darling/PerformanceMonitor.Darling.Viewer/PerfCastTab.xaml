@@ -70,7 +70,7 @@
                            VerticalAlignment="Top" Foreground="{DynamicResource ForegroundMutedBrush}"/>
             </Grid>
             <!-- #10653: a projection gives 7 to 12 assumptions, so the list scrolls in the height the chart row leaves. -->
-            <Grid Grid.Column="1" Margin="10,0,0,0">
+            <Grid Grid.Column="1" x:Name="AssumptionsPanel" Margin="10,0,0,0" Visibility="Collapsed">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
@@ -96,8 +96,8 @@
         </Grid>
 
         <StackPanel Grid.Row="3" Margin="10,0,10,6">
-            <TextBlock Text="Limits (projection)" Margin="0,4,0,2" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}"/>
-            <DataGrid x:Name="LimitsDataGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserSortColumns="True"
+            <TextBlock x:Name="LimitsHeading" Visibility="Collapsed" Text="Limits (projection)" Margin="0,4,0,2" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}"/>
+            <DataGrid x:Name="LimitsDataGrid" Visibility="Collapsed" AutoGenerateColumns="False" IsReadOnly="True" CanUserSortColumns="True"
                       GridLinesVisibility="Horizontal" HeadersVisibility="Column" ColumnHeaderHeight="30" MaxHeight="180">
                 <!-- #10653: a limit reached today, a current problem, stands out from the rows that are only projected. -->
                 <DataGrid.RowStyle>
@@ -127,9 +127,9 @@
                 </DataGrid.Columns>
             </DataGrid>
             <!-- #10977: get_headroom_projection's plan_risk section: one row per listed query, the count left off, and the sentence when it lists none. -->
-            <TextBlock Text="Plan risk (a risk, not a forecast of the plan chosen)" Margin="0,8,0,2" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}"/>
+            <TextBlock x:Name="PlanRiskHeading" Visibility="Collapsed" Text="Plan risk (a risk, not a forecast of the plan chosen)" Margin="0,8,0,2" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}"/>
             <TextBlock x:Name="PlanRiskNoteLine" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,2" Foreground="{DynamicResource ForegroundMutedBrush}"/>
-            <DataGrid x:Name="PlanRiskDataGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserSortColumns="True"
+            <DataGrid x:Name="PlanRiskDataGrid" Visibility="Collapsed" AutoGenerateColumns="False" IsReadOnly="True" CanUserSortColumns="True"
                       GridLinesVisibility="Horizontal" HeadersVisibility="Column" ColumnHeaderHeight="30" MaxHeight="180">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Query hash" Binding="{Binding QueryHash}" Width="170"/>

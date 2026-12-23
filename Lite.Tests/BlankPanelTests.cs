@@ -27,11 +27,11 @@ public sealed class BlankPanelTests
             var message = new TextBlock { Name = "DeadlockEmptyMessage", Visibility = Visibility.Collapsed };
             cell.Children.Add(grid);
             cell.Children.Add(message);
-            EmptyState.SetText(grid, "No rows in the selected time range.");
+            EmptyState.SetText(grid, "No rows in this window.");
 
             EmptyState.Show(grid, true);
             var own = cell.Children.OfType<TextBlock>().Single(t => t.Name == EmptyState.ElementName + "_DeadlockGrid");
-            Assert.Equal("No rows in the selected time range.", own.Text);
+            Assert.Equal("No rows in this window.", own.Text);
             Assert.Equal(Visibility.Visible, own.Visibility);
 
             message.Text = "No deadlocks.";

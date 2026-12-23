@@ -23,7 +23,7 @@ public sealed class TopQueriesEmptyTextTests
         var text = TopQueriesEmptyText.Text(rowCount: 0, stripHasSamples: true);
 
         Assert.NotNull(text);
-        Assert.StartsWith("No query ran in the selected time window.", text, System.StringComparison.Ordinal);
+        Assert.StartsWith("No query ran in this window.", text, System.StringComparison.Ordinal);
         Assert.Contains("strip", text, System.StringComparison.Ordinal);
     }
 

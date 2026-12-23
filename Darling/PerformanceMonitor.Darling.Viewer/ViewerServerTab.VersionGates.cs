@@ -15,7 +15,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class ViewerServerTab : UserControl
 {
     /// <summary>What the Plan Corrections grid says when its window holds no rows on a server whose version has automatic tuning.</summary>
-    internal const string PlanCorrectionsQuietWindowText = "No plan corrections in the selected time window.";
+    internal const string PlanCorrectionsQuietWindowText = "No plan corrections in this window.";
 
     /// <summary>
     /// The engine facts the plan_correction collector's gate reads, from the server's registry entry (the same facts the FinOps PVS grid

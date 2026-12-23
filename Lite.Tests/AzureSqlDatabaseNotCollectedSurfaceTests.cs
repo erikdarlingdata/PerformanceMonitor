@@ -278,8 +278,8 @@ public sealed class AzureSqlDatabaseNotCollectedSurfaceTests
 
         Assert.Equal("CONVENTIONAL", ServerTab.MemoryModelText("CONVENTIONAL"));
         Assert.Equal("LOCK_PAGES", ServerTab.MemoryModelText("LOCK_PAGES"));
-        Assert.Equal("", ServerTab.MemoryModelText(""));
-        Assert.Null(ServerTab.MemoryModelText(null));
+        Assert.Equal("--", ServerTab.MemoryModelText(""));
+        Assert.Equal("--", ServerTab.MemoryModelText(null));
     }
 
     /// <summary>

@@ -133,7 +133,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>What a panel with no rows says when its collector had no successful run in the window (#12805).</summary>
-    internal const string NotCollectedInWindowText = "Not collected in this window. Check Collection Health.";
+    internal const string NotCollectedInWindowText = "Not collected in this window.";
+
+    /// <summary>The hover of <see cref="NotCollectedInWindowText"/>: where a PostgreSQL server's collector runs are listed.</summary>
+    internal const string NotCollectedInWindowDetail = "Collector health on the Overview tab lists each collector's runs.";
 
     /// <summary>The PostgreSQL collectors with no successful run in the window or in their last two intervals, read with each tab load. Null until read
     /// or when the read fails, which makes no claim.</summary>
@@ -159,7 +162,7 @@ public partial class ViewerServerTab
 
         if (PgDidNotRun(collectorName) && rowCount == 0 && cleared is not { Count: > 0 } && shortText.Length > 0)
         {
-            (shortText, fullText) = (NotCollectedInWindowText, string.Empty);
+            (shortText, fullText) = (NotCollectedInWindowText, NotCollectedInWindowDetail);
         }
 
         return EmptyNoteParts(gap, _pgOffline, rowCount, shortText, fullText, cleared);
@@ -2084,7 +2087,7 @@ public partial class ViewerServerTab
             ? PanelNoteParts("pg_index_gaps", 0,
                 "No duplicate index, overlapping index or foreign key without an index was stored in this window.",
                 "No finding was stored in this window. The collector runs once a day and stores a row only for a finding, so an empty list is either a schema with none or a collector "
-                + "that has not run yet: Collection Health shows its runs.")
+                + "that has not run yet. Collector health on the Overview tab lists its runs.")
             : new PanelNoteText($"{CountText.Plural(rows.Count - foreignKeys, "redundant index", "redundant indexes")} ({droppable} droppable), {CountText.Plural(foreignKeys, "foreign key")} without an index"
               + ". Scans count from the last statistics reset. Check an index's use before you drop it with DROP INDEX CONCURRENTLY.",
                 "A count of 0 right after a reset says little. A blank count means the usage collector has no row for the index."));

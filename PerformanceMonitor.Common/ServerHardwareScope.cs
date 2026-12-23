@@ -254,7 +254,7 @@ public static class ServerHardwareScope
         maxWorkers > 0 ? WorkerThreadsText(currentWorkers, maxWorkers) : "";
 
     /// <summary>The word after <see cref="WorkerThreadsPart"/>.</summary>
-    public static string WorkerThreadsUnit(int maxWorkers) => maxWorkers > 0 ? " workers," : "";
+    public static string WorkerThreadsUnit(int maxWorkers) => maxWorkers > 0 ? " workers, " : "";
 
     /// <summary>
     /// The tooltip on the FinOps health score when it has no CPU term: the 24-hour window held no CPU sample, so CPU is

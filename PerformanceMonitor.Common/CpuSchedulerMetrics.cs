@@ -60,7 +60,7 @@ public static class CpuSchedulerMetrics
             new("Runnable %", s.RunnablePercent.HasValue ? s.RunnablePercent.Value.ToString("F2") : "0.00", false, RunnablePercentHint),
             new("Total Physical Memory", FormatKbAsGb(s.TotalPhysicalMemoryKb), false),
             new("Available Physical Memory", FormatKbAsGb(s.AvailablePhysicalMemoryKb), s.PhysicalMemoryPressureWarning),
-            new("System Memory State", string.IsNullOrEmpty(s.SystemMemoryStateDesc) ? "N/A" : s.SystemMemoryStateDesc, s.PhysicalMemoryPressureWarning),
+            new("System Memory State", string.IsNullOrEmpty(s.SystemMemoryStateDesc) ? "--" : s.SystemMemoryStateDesc, s.PhysicalMemoryPressureWarning),
             new("Physical Memory Pressure", s.PhysicalMemoryPressureWarning ? "Yes" : "No", s.PhysicalMemoryPressureWarning),
         };
 
@@ -108,12 +108,12 @@ public static class CpuSchedulerMetrics
     public const string WorkQueueHint = "Tasks waiting for a worker. Anything above 0 means the server ran out of worker threads.";
 
     /// <summary>
-    /// #7578: the collector stores no Runnable % when no other request was running, so a missing share is 0.00 and not "N/A".
+    /// #7578: the collector stores no Runnable % when no other request was running, so a missing share is 0.00 and not "--".
     /// The words match the web UI's tooltip on the same tile.
     /// </summary>
     public const string RunnablePercentHint = "The share of the other requests running at that moment that were waiting for a CPU. 0.0 means no other request was running.";
 
-    private static string FormatNullableInt(int? value) => value.HasValue ? value.Value.ToString("N0") : "N/A";
+    private static string FormatNullableInt(int? value) => value.HasValue ? value.Value.ToString("N0") : "--";
 
     private static string FormatKbAsGb(long kb)
     {

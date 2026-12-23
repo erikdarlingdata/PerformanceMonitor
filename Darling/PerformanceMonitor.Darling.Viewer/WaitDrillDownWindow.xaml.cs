@@ -101,7 +101,7 @@ public partial class WaitDrillDownWindow : Window
         var data = await _dataService.GetQuerySnapshotsByWaitTypeAsync(_serverId, _waitType, _fromUtc, _toUtc);
         if (data.Count == 0)
         {
-            SummaryText.Text = $"No query-level data found for {_waitType} in the selected time range.";
+            SummaryText.Text = $"No query-level data found for {_waitType} in this window.";
             return;
         }
 
@@ -119,7 +119,7 @@ public partial class WaitDrillDownWindow : Window
         var (totalCount, data) = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, _fromUtc, _toUtc);
         if (data.Count == 0)
         {
-            SummaryText.Text = "No query snapshots found in the selected time range.";
+            SummaryText.Text = "No query snapshots found in this window.";
             return;
         }
 
@@ -135,7 +135,7 @@ public partial class WaitDrillDownWindow : Window
         var waiters = await _dataService.GetQuerySnapshotsByWaitTypeAsync(_serverId, _waitType, _fromUtc, _toUtc);
         if (waiters.Count == 0)
         {
-            SummaryText.Text = $"No query-level data found for {_waitType} in the selected time range.";
+            SummaryText.Text = $"No query-level data found for {_waitType} in this window.";
             return;
         }
 

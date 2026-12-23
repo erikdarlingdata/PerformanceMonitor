@@ -105,7 +105,7 @@ public partial class ViewerServerTab
         _activeQueriesSlicerData = data;
         _activeQueriesSlicerMetric = "Sessions";
         if (data.Count == 0)
-            ActiveQueriesSlicer.ShowEmpty("No active query samples in the selected time window.");
+            ActiveQueriesSlicer.ShowEmpty("No active query samples in this window.");
         else
             ActiveQueriesSlicer.LoadData(data, "Sessions", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
     }

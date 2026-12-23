@@ -89,7 +89,7 @@ public partial class ProcedureHistoryWindow : Window
             }
             else
             {
-                SummaryText.Text = "No history data found for this procedure in the selected time range.";
+                SummaryText.Text = "No history data found for this procedure in this window.";
             }
 
             /* #5449: the chart also plots a 0 for each collector run that stored nothing for this procedure, so a quiet

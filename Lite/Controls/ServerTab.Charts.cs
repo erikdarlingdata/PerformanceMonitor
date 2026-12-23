@@ -91,13 +91,15 @@ public partial class ServerTab : UserControl
     /// constant "Available", not a reading, so it reads n/a there.
     /// </summary>
     internal static string SystemMemoryStateText(string storedState, bool isAzureSqlDatabase) =>
-        isAzureSqlDatabase ? ServerHardwareScope.NotApplicable : storedState;
+        isAzureSqlDatabase ? ServerHardwareScope.NotApplicable
+            : string.IsNullOrWhiteSpace(storedState) ? "--" : storedState;
 
     /// <summary>
     /// The Memory Overview's SQL memory model. An Azure SQL Database stores "N/A", shown as n/a like the other figures it cannot read.
     /// </summary>
     internal static string? MemoryModelText(string? model) =>
-        string.Equals(model, "N/A", StringComparison.OrdinalIgnoreCase) ? ServerHardwareScope.NotApplicable : model;
+        string.IsNullOrWhiteSpace(model) ? "--"
+            : string.Equals(model, "N/A", StringComparison.OrdinalIgnoreCase) ? ServerHardwareScope.NotApplicable : model;
 
 
     /// <summary>
@@ -1006,7 +1008,7 @@ public partial class ServerTab : UserControl
         }
 
         _deadlockTrendHover?.Clear();
-        EmptyState.Show(DeadlockTrendChart, data.Count == 0, "No deadlocks in the selected time window.", clearOfBaseline: true);
+        EmptyState.Show(DeadlockTrendChart, data.Count == 0, "No deadlocks in this window.", clearOfBaseline: true);
         if (data.Count == 0)
         {
             /* No deadlocks — show a flat line at zero so the chart looks active */
@@ -1760,7 +1762,13 @@ public partial class ServerTab : UserControl
         double xMax = rangeEnd.ToOADate();
 
         /* #8644: a window with no rows is the one empty look, not an empty plot on the default -10 to 10 axes. */
-        if (data.Count == 0) { RefreshEmptyChart(CollectorDurationChart, "Collector Duration", ""); return; }
+        /* #12805: the chart keeps only successful runs, so the Collection Log beside it can list runs while this is empty. */
+        if (data.Count == 0)
+        {
+            _chartHelper.RefreshSentenceChart(CollectorDurationChart, "No successful run in this window.", "");
+            MarkAllZero(CollectorDurationChart);
+            return;
+        }
 
         /* One series per collector, each point a bucket's slowest successful run (the read keeps only the runs the chart
            has always drawn: SUCCESS with a duration). */
