@@ -36,13 +36,17 @@ public sealed class McpHealthParserTools
     /// #4966: the window notice of one of the nine reads, over the window the read took. A data answer over a window of
     /// 90 minutes or less starts no probe, an empty one always does.
     /// </summary>
-    private static Task<McpQueryTools.McpWindowNotice> WindowNoticeAsync(
+    private static async Task<McpQueryTools.McpWindowNotice> WindowNoticeAsync(
         LocalDataService dataService, int serverId, int hoursBack, DateTime windowEnd, bool emptyAnswer = false)
     {
         var requestedStart = windowEnd.AddHours(-hoursBack);
-        return McpQueryTools.WindowNoticeAsync(
+        var notice = await McpQueryTools.WindowNoticeAsync(
             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.SystemHealthEvents, serverId, requestedStart, windowEnd),
             requestedStart, windowEnd, SystemHealthTable, emptyAnswer: emptyAnswer);
+        /* #12948: an empty answer is an all-clear only where the collector watched the window to its end. */
+        return emptyAnswer
+            ? notice.Judged(await dataService.JudgeWatchedRangeAsync(serverId, SystemHealthCollectorName, requestedStart, windowEnd), windowEnd)
+            : notice;
     }
 
     [McpServerTool(Name = "get_health_parser_system_health"), Description("Gets parsed system_health health indicators (the sp_server_diagnostics component results) over an event_time window ending at as_of, newest first. Ungated: every parsed event is returned. An empty answer with status empty is a real result: nothing of this kind was recorded in this window. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets parsed system_health extended event data: overall health indicators (spinlock backoffs, sick spinlocks, latch warnings, dump requests, non-yielding tasks, SQL vs system CPU, bad pages) captured by sp_server_diagnostics. On SQL Server on Linux, system_cpu_utilization is null and system_cpu_note says why, because the host figure is not reported there. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
