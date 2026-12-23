@@ -136,5 +136,19 @@ public sealed class ServerManagerFailedSaveTests : IDisposable
         }));
     }
 
+    [Fact]
+    public void ADeleteTheFileRefuses_KeepsTheServer()
+    {
+        var manager = new ServerManager(_dir);
+        var server = Sql01();
+        manager.AddServer(server, "monitor", "made-up-1");
+        File.SetAttributes(ServersFile, FileAttributes.ReadOnly);
+
+        Assert.ThrowsAny<Exception>(() => manager.DeleteServer(server.Id));
+
+        Assert.Same(server, Assert.Single(manager.GetAllServers()));
+        Assert.Equal("made-up-1", manager.CredentialService.GetCredential(server.Id)?.Password);
+    }
+
     private static ServerConnection Sql01() => new() { ServerName = "sql01", DisplayName = "sql01", AuthenticationType = AuthenticationTypes.SqlServer };
 }

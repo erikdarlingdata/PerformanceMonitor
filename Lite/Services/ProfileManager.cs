@@ -196,8 +196,18 @@ public class ProfileManager : IProfileLookup
             profile = _profiles.FirstOrDefault(p => p.Id == id);
             if (profile != null)
             {
-                _profiles.Remove(profile);
-                SaveProfiles();
+                var index = _profiles.IndexOf(profile);
+                _profiles.RemoveAt(index);
+                try
+                {
+                    SaveProfiles();
+                }
+                catch
+                {
+                    /* Still in profiles.json, so still in the list (#12972). */
+                    _profiles.Insert(index, profile);
+                    throw;
+                }
             }
         }
 

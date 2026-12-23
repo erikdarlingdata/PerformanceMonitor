@@ -66,5 +66,19 @@ public sealed class ProfileManagerFailedSaveTests : IDisposable
         Assert.Equal(("monitor", "made-up-1"), profiles.CredentialService.GetCredential(ProfileManager.ProfileCredentialId(profile.Id)));
     }
 
+    [Fact]
+    public void ADeleteTheFileRefuses_KeepsTheProfile()
+    {
+        var profiles = new ProfileManager(new ServerManager(_dir));
+        var profile = Fleet();
+        profiles.AddProfile(profile, "monitor", "made-up-1");
+        File.SetAttributes(ProfilesFile, FileAttributes.ReadOnly);
+
+        Assert.ThrowsAny<Exception>(() => profiles.DeleteProfile(profile.Id));
+
+        Assert.Single(profiles.GetAll());
+        Assert.True(profiles.HasStoredSecret(profile));
+    }
+
     private static CredentialProfile Fleet() => new() { Name = "fleet", AuthType = AuthenticationTypes.SqlServer, Username = "monitor" };
 }

@@ -668,12 +668,23 @@ public class ServerManager
             server = _servers.FirstOrDefault(s => s.Id == id);
             if (server != null)
             {
-                _servers.Remove(server);
+                var index = _servers.IndexOf(server);
+                _servers.RemoveAt(index);
+                try
+                {
+                    SaveServers();
+                }
+                catch
+                {
+                    /* Still in servers.json, so still in the list (#12972). */
+                    _servers.Insert(index, server);
+                    throw;
+                }
+
                 _savedHosts.Remove(id);
                 _savedDisplayNames.Remove(id);
                 _savedDatabases.Remove(id);
                 _savedReplicas.Remove(id);
-                SaveServers();
                 NotificationRouteCache.Invalidate();
             }
         }
