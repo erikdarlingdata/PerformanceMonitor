@@ -83,7 +83,7 @@ public partial class ViewerServerTab
                 var lead = $"The store holds this window from {BannerTime(probe.Start!.Value)} only, and this speaks for that part. ";
                 return (lead + shortText, fullText.Length > 0 ? lead + fullText : fullText);
             case PgRangeCoverage.NotHeld:
-                const string notHeld = "The store holds no row and no logged collector run from this window, so an empty grid here is no all-clear.";
+                const string notHeld = "The store holds no row of this collector from this window (purged, or not collected), so an empty grid here is no all-clear.";
                 return (notHeld, notHeld);
             case PgRangeCoverage.Unknown:
                 const string unknown = "Whether the store holds this window could not be read, so this empty grid is no all-clear.";

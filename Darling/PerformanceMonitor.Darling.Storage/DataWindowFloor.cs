@@ -80,7 +80,8 @@ public static class DataWindowFloor
         /// </summary>
         public string? LogCollectorName { get; }
 
-        /// <summary>The fewest days the purge keeps, whatever the schedule says; set only by <see cref="ForSparseCollectorRuns"/>.</summary>
+        /// <summary>The fewest days the purge keeps, whatever the schedule says: set for a sparse collector
+        /// (<see cref="ForSparseCollectorRuns"/>) and for a dense one floored at the baseline window, null for every other source.</summary>
         public int? RetentionFloorDays { get; }
 
         /// <summary>The schedule's default retention days of a dense collector floored at the baseline window, whose purge cutoff
