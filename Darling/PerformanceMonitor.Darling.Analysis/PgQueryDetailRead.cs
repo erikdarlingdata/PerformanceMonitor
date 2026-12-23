@@ -278,7 +278,7 @@ public static class PgQueryDetailRead
             {
                 if (resources.Count > 0)
                 {
-                    message = TrackedWithoutStatisticsMessage(queryId, duration.Sum(p => p.Calls), database is not null);
+                    message = TrackedWithoutStatisticsMessage(queryId, duration.Sum(p => p.Calls), !string.IsNullOrEmpty(database));
                 }
                 else if (duration.Count == 0 && (text ?? fingerprint) is not null)
                 {
