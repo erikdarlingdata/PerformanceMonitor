@@ -175,7 +175,7 @@ public sealed class GatedCollectorRowsTests
 
         var gated = rows[1].EnumerateArray().ToArray();
         Assert.Equal("pg_wait_stats", gated[0].GetProperty("text").GetString());
-        Assert.Equal("not_collected", gated[1].GetProperty("text").GetString());
+        Assert.Equal("not collected", gated[1].GetProperty("text").GetString());
         Assert.Contains("sev-Unknown", gated[1].GetProperty("cls").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("sev-Critical", gated[1].GetProperty("cls").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("sev-Warning", gated[1].GetProperty("cls").GetString(), StringComparison.Ordinal);
