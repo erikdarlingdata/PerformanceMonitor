@@ -77,6 +77,7 @@ Copy the eviction fact: grep `ConfigStatStatementsEviction` and `EvictionFinding
 - First run: `PgConfigAuditTextTests`, `AnalysisTextPunctuationTests`, your finding class.
 
 ### 7. Web and Viewer panels (#12063)
+- The text and layout rules for every screen are in `CONTRIBUTING.md`, "Screen Text and Layout" (#12805).
 - `Darling.Service`: `DarlingWebEndpoints.WebReads.cs` (dispatch lambda), `DarlingWebEndpoints.ServerScope.cs` (the `/api/read/<tool>` route), `DarlingWebEndpoints.Views.cs` (Custom Views catalog), `WebReadReach.cs`.
 - Storage: `CustomViewValidation.cs` and `CustomViewValidation.ReadParams.cs` (`DarlingCustomViewsTests`, `ReadToolRegistrationTests`).
 - `wwwroot/js/pages`: the panel in `server-tabs.js`, its columns in `server-tabs/pg-activity.js`, the read name in `server-tab-reach.js`. `ServerPageTabsTests` checks each named read exists.

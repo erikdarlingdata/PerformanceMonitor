@@ -335,7 +335,8 @@ public partial class ServerTab : UserControl
 
         /* Fix DataGrid copy — StackPanel headers copy as type name without this */
         foreach (var grid in new DataGrid[] { QuerySnapshotsGrid, QueryStatsGrid, ProcedureStatsGrid,
-            QueryStoreGrid, PlanCorrectionGrid, BlockedProcessReportGrid, DeadlockGrid, RunningJobsGrid,
+            QueryStoreGrid, QueryStoreRegressionsGrid, ResourceSemaphorePressureGrid, ResourceSemaphoreGrid,
+            PlanCorrectionGrid, BlockedProcessReportGrid, DeadlockGrid, RunningJobsGrid,
             ServerConfigGrid, DatabaseConfigGrid, DatabaseScopedConfigGrid, AutomaticTuningGrid, TraceFlagsGrid, ConfigAuditGrid,
             CollectionHealthGrid, CollectionLogGrid, LatchStatsGrid, SpinlockStatsGrid,
             SchedulerIssuesGrid, SevereErrorsGrid, MemoryConditionsGrid,
