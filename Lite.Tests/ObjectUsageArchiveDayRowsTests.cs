@@ -253,6 +253,33 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
         Assert.Equal(0, await WarmAsync());
     }
 
+    /// <summary>#12993: a fill lists the files again once it has its slot. When that listing fails, the kept rows stay.</summary>
+    [Fact]
+    public async Task ASecondListingThatFails_KeepsTheRows_AndTheNextWarmReadsTheNewFileAlone()
+    {
+        await OpenAsync();
+        Assert.Equal(2, await WarmAsync());
+        Archive(NewFile, Today.AddDays(-2));
+        await _store.CreateArchiveViewsAsync();
+
+        var limiter = new ArchiveReadLimiter(1);
+        Task<int> fill;
+        using (await limiter.EnterAsync(TestContext.Current.CancellationToken))
+        {
+            /* The fill runs on this thread through its first listing, up to the wait for the held slot. */
+            fill = _store.WarmArchiveDayRowsAsync(TestContext.Current.CancellationToken, limiter);
+            Assert.False(fill.IsCompleted);
+            _store.ArchiveListingForTests = _ => throw new IOException("the folder cannot be listed");
+        }
+
+        Assert.Equal(0, await fill);
+        _store.ArchiveListingForTests = null;
+
+        Assert.Equal(1, await WarmAsync());
+        Assert.True(HasKeptRows());
+        await AssertSameAnswersAsync();
+    }
+
     [Fact]
     public async Task ARemovedFile_LeavesTheAnswers()
     {
