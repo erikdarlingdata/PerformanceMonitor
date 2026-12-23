@@ -201,7 +201,15 @@ public sealed class ViewerUnsavedEditsTests
             Assert.Equal("mine", window.ProfileTextBox.Text);
 
             await window.SaveProfileCommandAsync();
-            Assert.Equal("mine", Assert.Single(await viewer.GetInvestigationProfilesAsync()).ProfileText);
+            var mine = Assert.Single(await viewer.GetInvestigationProfilesAsync());
+            Assert.Equal("mine", mine.ProfileText);
+
+            /* The store holds the text this window saved under a version it has not read, as after a failed read: nobody's text is lost. */
+            await viewer.SaveInvestigationProfileAsync(null, null, "mine", "tester", mine.ModifiedAtUtc);
+            window.ProfileTextBox.Text = "mine too";
+            await window.SaveProfileCommandAsync();
+            Assert.Equal("mine too", Assert.Single(await viewer.GetInvestigationProfilesAsync()).ProfileText);
+            Assert.Equal(("Profile saved.", Visibility.Collapsed), (window.StatusText.Text, window.ProfileTheirsPanel.Visibility));
             window.Close();
         });
     }

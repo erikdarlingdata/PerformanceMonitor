@@ -822,7 +822,9 @@ public partial class InvestigationsWindow : Window
     }
 
     /// <summary>Save Profile: checks the scope and the text, then saves (or, blank, removes) the scope's profile.</summary>
-    internal async Task SaveProfileCommandAsync()
+    internal Task SaveProfileCommandAsync() => SaveProfileCommandAsync(again: false);
+
+    private async Task SaveProfileCommandAsync(bool again)
     {
         if (_savingProfile)
         {
@@ -835,6 +837,8 @@ public partial class InvestigationsWindow : Window
             ShowStatus(error);
             return;
         }
+
+        var sameTextRefused = false;
 
         /* Text typed or a scope chosen while the write runs would be replaced by its answer. */
         _savingProfile = true;
@@ -850,7 +854,7 @@ public partial class InvestigationsWindow : Window
         }
         catch (PerformanceMonitor.Darling.Storage.InvestigationProfileConflictException)
         {
-            await ShowProfileConflictAsync(scope!);
+            sameTextRefused = await ShowProfileConflictAsync(scope!, again);
         }
         catch (ArgumentException ex)
         {
@@ -867,11 +871,17 @@ public partial class InvestigationsWindow : Window
             ProfileTextBox.IsReadOnly = !IsEditable;
             ProfileScopeBox.IsEnabled = true;
         }
+
+        if (sameTextRefused)
+        {
+            await SaveProfileCommandAsync(again: true);
+        }
     }
 
     /// <summary>A refused save keeps the typed text, shows the saved text under it, and takes the saved version, so the next
-    /// save replaces that text on purpose (#12970).</summary>
-    private async Task ShowProfileConflictAsync(ScopeChoice scope)
+    /// save replaces that text on purpose (#12970). True, with nothing shown, when the saved text is the one this window last read
+    /// or saved: only the version is newer (the read after this window's own save failed), so the caller saves again, once.</summary>
+    private async Task<bool> ShowProfileConflictAsync(ScopeChoice scope, bool again)
     {
         try
         {
@@ -880,11 +890,16 @@ public partial class InvestigationsWindow : Window
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ShowStatus("Somebody else changed this profile first, so your text was not saved, and the saved text could not be read: " + ex.Message);
-            return;
+            return false;
         }
 
         var saved = ProfileOf(scope);
         _profileReadVersion = saved?.ModifiedAtUtc;
+        if (!again && string.Equals(saved?.ProfileText ?? "", _profileReadText.Trim(), StringComparison.Ordinal))
+        {
+            return true;
+        }
+
         _profileReadText = saved?.ProfileText ?? "";
         ProfileTheirsBox.Text = _profileReadText;
         ProfileTheirsPanel.Visibility = saved is null ? Visibility.Collapsed : Visibility.Visible;
@@ -892,6 +907,7 @@ public partial class InvestigationsWindow : Window
         ShowStatus(saved is null
             ? "Somebody else removed this profile first, so your text was not saved. Save Profile again to add it."
             : "Somebody else saved this profile first, so your text was not saved. Their text is under yours. Save Profile again to replace it.");
+        return false;
     }
 
     private void ShowStatus(string message) => StatusText.Text = message;
