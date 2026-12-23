@@ -881,7 +881,7 @@ public sealed class ServerPageTabsTests
         var js = ServerTabsJs;
 
         Assert.Contains("are in the desktop viewer.", js, StringComparison.Ordinal);
-        Assert.Contains("Plan analysis, cached-plan retrieval", js, StringComparison.Ordinal);
+        Assert.Contains("Fetching a plan from the server", js, StringComparison.Ordinal);
 
         /* The note renders — a `note` field with no renderer is the same silence in a different place. */
         Assert.Contains("const strip = captionStrip(note);", js, StringComparison.Ordinal);

@@ -30,6 +30,7 @@ using PerformanceMonitor.Darling.Service.Hosting;
 using PerformanceMonitor.Darling.Service.Investigations;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.PlanAnalysis;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -491,7 +492,7 @@ public static partial class DarlingWebEndpoints
 
             /* ── stored plan XML (READ; the analyze_*_plan compute family stays excluded) ── */
             ["get_plan_xml"] = (c, pg, an) => RequireText(c, "query_hash", out var queryHash)
-                ? WrapPlanXmlAsync(DarlingMcpPlanTools.GetPlanXml(pg, queryHash, Server(c), Str(c, "database_name"), c.RequestAborted), queryHash, Str(c, "database_name"))
+                ? PlanAnswerAsync(c, () => DarlingMcpPlanTools.GetPlanXml(pg, queryHash, Server(c), Str(c, "database_name"), c.RequestAborted), PlanIdentity(("query_hash", queryHash), ("database_name", Str(c, "database_name"))))
                 : MissingParam("query_hash"),
 
             /* #5228: the grid-row plan reads. A key that is present but unreadable is REFUSED, never defaulted — a
@@ -501,12 +502,12 @@ public static partial class DarlingWebEndpoints
                 : !OptionalLong(c, "query_id", out var qsQueryId) ? UnparseableParam("query_id")
                 : qsQueryId is null ? MissingParam("query_id")
                 : !OptionalLong(c, "plan_id", out var qsPlanId) ? UnparseableParam("plan_id")
-                : WrapPlanXmlAsync(DarlingMcpPlanTools.GetQueryStorePlanXml(pg, qsDatabase, qsQueryId.Value, Server(c), qsPlanId, c.RequestAborted),
+                : PlanAnswerAsync(c, () => DarlingMcpPlanTools.GetQueryStorePlanXml(pg, qsDatabase, qsQueryId.Value, Server(c), qsPlanId, c.RequestAborted),
                     PlanIdentity(("database_name", qsDatabase), ("query_id", qsQueryId), ("plan_id", qsPlanId))),
             ["get_procedure_plan_xml"] = (c, pg, an) => !RequireText(c, "sql_handle", out var procSqlHandle)
                 ? MissingParam("sql_handle")
                 : !DarlingMcpPlanTools.IsSqlHandle(procSqlHandle) ? UnparseableParam("sql_handle", "Expected a hex sql_handle such as 0x0300...")
-                : WrapPlanXmlAsync(DarlingMcpPlanTools.GetProcedurePlanXml(pg, procSqlHandle, Server(c), c.RequestAborted),
+                : PlanAnswerAsync(c, () => DarlingMcpPlanTools.GetProcedurePlanXml(pg, procSqlHandle, Server(c), c.RequestAborted),
                     PlanIdentity(("sql_handle", procSqlHandle))),
             ["get_active_query_plan_xml"] = (c, pg, an) => !RequireText(c, "collection_time", out var snapTime)
                 ? MissingParam("collection_time")
@@ -515,7 +516,7 @@ public static partial class DarlingWebEndpoints
                 : !OptionalInt(c, "request_id", out var snapRequest) ? UnparseableParam("request_id")
                 : !DarlingMcpPlanTools.TryParseCollectionTime(snapTime, out _) ? UnparseableParam("collection_time", "Expected the collection_time exactly as get_active_queries returned it (ISO 8601).")
                 : First(c, "live") is { } liveText && !bool.TryParse(liveText, out _) ? UnparseableParam("live", "Expected true or false.")
-                : WrapPlanXmlAsync(DarlingMcpPlanTools.GetActiveQueryPlanXml(pg, snapTime, snapSession.Value, Server(c), snapRequest ?? 0, QueryBool(c, "live", false), c.RequestAborted),
+                : PlanAnswerAsync(c, () => DarlingMcpPlanTools.GetActiveQueryPlanXml(pg, snapTime, snapSession.Value, Server(c), snapRequest ?? 0, QueryBool(c, "live", false), c.RequestAborted),
                     PlanIdentity(("collection_time", snapTime), ("session_id", snapSession), ("request_id", snapRequest ?? 0), ("live", QueryBool(c, "live", false)))),
             /* #5233: the repro script. A key that is present but unreadable is refused, never defaulted. The JSON passes
                through unwrapped. */
@@ -544,7 +545,7 @@ public static partial class DarlingWebEndpoints
                 : !OptionalInt(c, "blocked_ecid", out var blockedEcid) ? UnparseableParam("blocked_ecid")
                 : !OptionalInt(c, "blocking_ecid", out var blockingEcid) ? UnparseableParam("blocking_ecid")
                 : !DarlingMcpPlanTools.TryParseCollectionTime(blockEventTime, out _) ? UnparseableParam("event_time", "Expected the event_time exactly as get_blocking returned it (ISO 8601).")
-                : WrapPlanXmlAsync(DarlingMcpPlanTools.GetBlockingPlanXml(pg, blockEventTime, blockedSpid.Value, blockingSpid.Value, Server(c), blockedEcid ?? 0, blockingEcid ?? 0, Str(c, "side"), Str(c, "database_name"), c.RequestAborted),
+                : PlanAnswerAsync(c, () => DarlingMcpPlanTools.GetBlockingPlanXml(pg, blockEventTime, blockedSpid.Value, blockingSpid.Value, Server(c), blockedEcid ?? 0, blockingEcid ?? 0, Str(c, "side"), Str(c, "database_name"), c.RequestAborted),
                     PlanIdentity(("event_time", blockEventTime), ("blocked_spid", blockedSpid), ("blocked_ecid", blockedEcid ?? 0), ("blocking_spid", blockingSpid), ("blocking_ecid", blockingEcid ?? 0),
                         ("side", string.Equals(Str(c, "side"), "blocking", StringComparison.OrdinalIgnoreCase) ? "blocking" : "blocked"), ("database_name", Str(c, "database_name")))),
             ["get_deadlock_plan_xml"] = (c, pg, an) => !RequireText(c, "collection_time", out var deadlockCollection)
@@ -552,7 +553,7 @@ public static partial class DarlingWebEndpoints
                 : !RequireText(c, "deadlock_time", out var deadlockTime) ? MissingParam("deadlock_time")
                 : !DarlingMcpPlanTools.TryParseCollectionTime(deadlockCollection, out _) ? UnparseableParam("collection_time", "Expected the collection_time exactly as get_deadlocks returned it (ISO 8601).")
                 : !DarlingMcpPlanTools.TryParseCollectionTime(deadlockTime, out _) ? UnparseableParam("deadlock_time", "Expected the deadlock_time exactly as get_deadlocks returned it (ISO 8601).")
-                : WrapPlanXmlAsync(DarlingMcpPlanTools.GetDeadlockPlanXml(pg, deadlockCollection, deadlockTime, Server(c), Str(c, "victim_process_id"), Str(c, "database_name"), c.RequestAborted),
+                : PlanAnswerAsync(c, () => DarlingMcpPlanTools.GetDeadlockPlanXml(pg, deadlockCollection, deadlockTime, Server(c), Str(c, "victim_process_id"), Str(c, "database_name"), c.RequestAborted),
                     PlanIdentity(("collection_time", deadlockCollection), ("deadlock_time", deadlockTime), ("victim_process_id", Str(c, "victim_process_id")), ("database_name", Str(c, "database_name")))),
 
             /* ── default trace ── */
@@ -931,11 +932,35 @@ public static partial class DarlingWebEndpoints
     /// a missing <c>wait_type</c> answers with the same shape and the same 400 a tool's own refusal does.</summary>
     private const string PlanTruncatedMarker = "... (truncated)";
 
-    private static async Task<string> WrapPlanXmlAsync(Task<string> read, string queryHash, string? databaseName)
-        => WrapPlanXml(await read, queryHash, databaseName);
+    /// <summary>A plan route's answer. <c>view=tree</c> (web only, #12805) adds <c>tree</c>, built from the whole stored plan.</summary>
+    private static async Task<string> PlanAnswerAsync(HttpContext context, Func<Task<string>> read, IReadOnlyDictionary<string, object?> identity)
+    {
+        if (First(context, "view") != "tree") return WrapPlanXml(await read(), identity);
 
-    private static async Task<string> WrapPlanXmlAsync(Task<string> read, IReadOnlyDictionary<string, object?> identity)
-        => WrapPlanXml(await read, identity);
+        var whole = await DarlingMcpPlanTools.ReadWholePlanAsync(read);
+        var config = context.RequestServices?.GetService(typeof(AnalyzerConfig)) as AnalyzerConfig;
+        return WrapPlanTree(whole, identity, config, context.RequestAborted);
+    }
+
+    /// <summary><see cref="WrapPlanXml(string, IReadOnlyDictionary{string, object?})"/> with the XML cut as the tool cuts it, plus
+    /// <c>tree</c> (null when the parser cannot read the plan). An envelope or a withheld plan passes through without one.</summary>
+    internal static string WrapPlanTree(string whole, IReadOnlyDictionary<string, object?> identity, AnalyzerConfig? config = null, CancellationToken cancellationToken = default)
+    {
+        if (!whole.AsSpan().TrimStart().StartsWith("<", StringComparison.Ordinal)) return whole;
+
+        System.Text.Json.Nodes.JsonObject? tree = null;
+        try
+        {
+            tree = PlanTreeView.Build(whole, config, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* The XML still answers; the page says the plan could not be drawn. */
+        }
+
+        var withTree = new Dictionary<string, object?>(identity, StringComparer.Ordinal) { ["tree"] = tree };
+        return WrapPlanXml(McpHelpers.Truncate(whole, DarlingMcpPlanTools.PlanXmlOutputChars)!, withTree);
+    }
 
     /// <summary>The identity a plan answer echoes back: the key the caller read by, in the order given.</summary>
     private static Dictionary<string, object?> PlanIdentity(params (string Key, object? Value)[] pairs)

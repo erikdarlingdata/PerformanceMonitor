@@ -6,9 +6,9 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-/* Stored plan viewer (#4843): a "Plan" action on a grid row. It reads the row's stored showplan XML and shows it,
-   indented, in a panel under the button, with Copy and Download .sqlplan. The XML is only ever drawn as text
-   (textContent of a <pre>), never as markup.
+/* Stored plan viewer (#4843): a "Plan" action on a grid row. It reads the row's stored showplan XML and shows it in a
+   panel under the button, drawn (sql-plan-tree.js, #12805) or as indented XML, with Copy and Download .sqlplan. The XML
+   is only ever drawn as text (textContent of a <pre>), never as markup.
 
    A row names its plan with a SOURCE (#5228): { kind, ...the row's own key }. SOURCES says, per kind, which read
    answers it and how the key travels. The plan is fetched when the button is clicked and never carried in the
@@ -23,6 +23,7 @@ import { el, readTool } from "../util.js";
 import { copyText, downloadText } from "../grid-tools.js";
 import { dockPanelUnderRow, undockPanel } from "../plan-row.js";
 import { isWithheldMarker, WITHHELD_PLAN_WORDS } from "../mute-context.js";
+import { sqlPlanTreeView } from "./sql-plan-tree.js";
 
 const NO_PLAN = "No stored plan was found for this query.";
 const TRUNCATED_NOTE =
@@ -34,6 +35,9 @@ const openPlans = new Map();
 /* key -> { phase: "loading" | "done", result: { kind: "script" | "none" | "error", ... } } for the Repro script under
    an open plan panel (#5233). Same module-scope reason as openPlans: the 60 s rebuild draws it open again. */
 const openRepros = new Map();
+/* Keys whose panel shows the XML (the rest show the drawing), and the statement picked in a drawing. Kept like openPlans. */
+const xmlViews = new Set();
+const pickedStatements = new Map();
 /* key -> Set of redraw functions, one per cell currently showing the key. */
 const views = new Map();
 /* The grid build a cell belongs to. Each plan column factory below runs once per grid build, so each call starts a new
@@ -155,6 +159,8 @@ export function openPlanKeys() {
 export function resetPlanViewer() {
   openPlans.clear();
   openRepros.clear();
+  xmlViews.clear();
+  pickedStatements.clear();
   views.clear();
 }
 
@@ -267,7 +273,8 @@ export function classifyPlanRead(res) {
   if (res.kind === "data" && res.data && typeof res.data.plan_xml === "string") {
     /* #7548: a plan the statement filter withheld whole is stored as the marker, which is not a plan. The page says so in words. */
     if (isWithheldMarker(res.data.plan_xml)) return { kind: "none", message: WITHHELD_PLAN_WORDS };
-    return { kind: "plan", xml: res.data.plan_xml, truncated: res.data.truncated === true };
+    const tree = res.data.tree && Array.isArray(res.data.tree.statements) && res.data.tree.statements.length > 0 ? res.data.tree : null;
+    return { kind: "plan", xml: res.data.plan_xml, truncated: res.data.truncated === true, tree };
   }
   if (res.kind === "error") return { kind: "error", message: text || "The plan could not be read." };
   if (res.kind === "empty") return { kind: "none", message: text || NO_PLAN };
@@ -349,7 +356,7 @@ async function load(key, server, source) {
   const spec = SOURCES[source.kind];
   let res;
   try {
-    res = await readTool(spec.read, { server, ...spec.params(source) });
+    res = await readTool(spec.read, { server, ...spec.params(source), view: "tree" });
   } catch (e) {
     res = { kind: "error", message: e && e.message ? e.message : String(e) };
   }
@@ -366,6 +373,8 @@ export function openPlanSource(server, source) {
   if (openPlans.has(key)) {
     openPlans.delete(key);
     openRepros.delete(key);
+    xmlViews.delete(key);
+    pickedStatements.delete(key);
     redraw(key);
     return;
   }
@@ -428,14 +437,33 @@ function panelFor(key, stem, server, source) {
       }
     });
   }
-  const tools = [copy, download];
+  const tools = [];
+  const showXml = !r.tree || xmlViews.has(key);
+  if (r.tree) {
+    for (const [name, xml] of [["Plan", false], ["XML", true]]) {
+      const button = el("button", { type: "button", class: "btn grid-tool", text: name, "aria-pressed": showXml === xml ? "true" : "false" });
+      button.addEventListener("click", () => {
+        if (xml) xmlViews.add(key);
+        else xmlViews.delete(key);
+        redraw(key);
+      });
+      tools.push(button);
+    }
+  }
+  tools.push(copy, download);
   if (SOURCES[source.kind].repro) tools.push(reproButton(key, server, source));
   tools.push(status);
   return el("div", { class: "plan-panel" }, [
     el("div", { class: "grid-tools" }, tools),
     openRepros.has(key) ? reproPanel(key, stem) : null,
     r.truncated ? el("div", { class: "strip notice", text: TRUNCATED_NOTE }) : null,
-    el("pre", { class: "code plan-xml", text: pretty }),
+    r.tree ? null : el("div", { class: "muted plan-fallback", text: "This plan could not be drawn, so the XML is shown." }),
+    showXml
+      ? el("pre", { class: "code plan-xml", text: pretty })
+      : sqlPlanTreeView(r.tree, pickedStatements.get(key), (i) => {
+          pickedStatements.set(key, i);
+          redraw(key);
+        }),
   ]);
 }
 

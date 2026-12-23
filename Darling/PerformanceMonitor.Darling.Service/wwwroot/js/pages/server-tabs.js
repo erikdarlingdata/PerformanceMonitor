@@ -31,8 +31,8 @@
  *      instead; emptyText only covers the data-arrived-but-zero-rows case, which would otherwise read as a
  *      blank rectangle.
  *   2. A tab whose desktop twin does something the browser genuinely cannot do carries a `note` naming it and
- *      pointing at the desktop viewer. A reader told "open the desktop viewer for plan analysis" is better
- *      served than one given a web page that looks like plan analysis and is not.
+ *      pointing at the desktop viewer. A reader told "open the desktop viewer for that plan" is better
+ *      served than one given a web page that looks like it can fetch it and cannot.
  *
  * R4 (XSS): every value reaches the DOM through renderPanel/util.el's text path. The custom cell renderers here
  * (query text, XML) build a <pre> through el(), the sentinel renderers build a text node, and none of them
@@ -585,7 +585,7 @@ export const SERVER_TABS = [
   {
     id: "queries",
     label: "Queries",
-    note: "Plan analysis, cached-plan retrieval and actual-plan re-execution are in the desktop viewer.",
+    note: "Fetching a plan from the server's cache now and running a query again for its actual plan are in the desktop viewer.",
     noteInfo: "They need a plan renderer and a connection back to the monitored server. Apart from the Active Queries live read (Run live now, for accounts that can edit; otherwise use the viewer's Current Active Queries), this page only shows collected data.",
     build: (server, ctx) => [
       lazyPanel({ title: "Active Queries", viz: "table", pickerReserve: true }, () => activeQueriesPanel(server, ctx)),

@@ -772,6 +772,10 @@ table.data tbody tr:has(> td > .plan-cell.plan-open) > td { vertical-align: top;
 .plan-panel .plan-tree-hot-line { margin: 4px 0; font-weight: 600; }
 .plan-panel table.plan-tree-table tbody tr.plan-tree-hot { background: rgba(255, 213, 79, 0.16); }
 .plan-panel .plan-tree-badge { margin-left: 0.5rem; background: rgba(255, 213, 79, 0.16); color: var(--warn); }
+/* #12805: the SQL Server plan drawing. */
+.plan-panel .plan-drawing pre { max-height: 14rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plan-panel .plan-statements { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; max-height: 10rem; overflow: auto; }
+.plan-panel .plan-statements [aria-pressed="true"], .plan-panel .grid-tools [aria-pressed="true"] { font-weight: 600; text-decoration: underline; }
 /* #12275 part 3: the compare pane. Two trees side by side; each node carries its mark as a word (same, changed, added, removed), and the tint is a second cue. */
 .pg-plan-compare-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(26rem, 1fr)); gap: 0.75rem; align-items: start; }
 .pg-plan-compare .plan-tree-mark { margin-left: 0.5rem; }
