@@ -155,7 +155,7 @@ public class LiteRecommendationsViewModelTests
             Item(LiteRecommendationSeverity.Warning, 1.0, title: "Plan regression", incidentId: "inc1"),
         });
 
-        Assert.Equal("SQL CPU pegged · 2 findings · CRITICAL", vm.Sections.Single().Header);
+        Assert.Equal("SQL CPU pegged, 2 findings, critical", vm.Sections.Single().Header);
     }
 
     // ── card affordances (advise-only) ──────────────────────────────────────────

@@ -152,7 +152,15 @@ public static class EmptyState
         var shown = ShortText.FirstSentence(text);
         var shortened = shown.Length < text.Length;
         var full = shortened && detail is not null ? text + "\n\n" + detail : shortened ? text : detail;
-        block.Text = shown;
+
+        /* #12805: the screen says a collector's name as words. The tooltip and help text keep the original. */
+        var worded = CollectorWords.InWords(shown);
+        if (full is null && worded != shown)
+        {
+            full = text;
+        }
+
+        block.Text = worded;
 
         if (full is null)
         {

@@ -122,7 +122,7 @@ internal static class FleetSweepsRows
             var watch = Obj(report["watch"]);
             var flags = new List<string>();
             if (!Bool(s, "instruments_alive", true)) flags.Add("INSTRUMENTS DEAD");
-            if (!Bool(s, "alerts_enabled", true)) flags.Add("MUTED");
+            if (!Bool(s, "alerts_enabled", true)) flags.Add("Muted");
             var opened = Count(watch["opened"]);
             var closed = Count(watch["closed"]);
             var watchText = string.Join(" ", new[] { opened > 0 ? $"+{opened} watch" : "", closed > 0 ? $"−{closed} watch" : "" }.Where(t => t.Length > 0));

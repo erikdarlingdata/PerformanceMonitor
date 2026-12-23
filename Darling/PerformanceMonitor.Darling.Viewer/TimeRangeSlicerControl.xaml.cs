@@ -175,7 +175,7 @@ public partial class TimeRangeSlicerControl : UserControl
         /* #8197: with a message host the sentence shows once in the grid area and the slicer band goes; without one the slicer still draws it itself. */
         if (EmptyMessage is { } host)
         {
-            host.Text = text;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(host, text);
             host.Visibility = Visibility.Visible;
             Visibility = Visibility.Collapsed;
         }

@@ -55,7 +55,7 @@ public sealed class ServerTabChartCardsTests
             tab.UpdateBlockingTotalDurationChart(new List<BlockingDurationStatsPoint> { new(t0, 2, 500, 300, 250, "blocked-process-report") }, 24, null, null);
             tab.UpdateBlockingTrendChart(new List<TrendPoint> { new() { Time = t0, Count = 2, Source = "DMV snapshot" } }, 24, null, null);
             Expect(found, "duration subtitle", Subtitle(tab.BlockingDurationChart), "Source: DMV snapshot");
-            Expect(found, "total duration subtitle", Subtitle(tab.BlockingTotalDurationChart), "Source: blocked-process-report");
+            Expect(found, "total duration subtitle", Subtitle(tab.BlockingTotalDurationChart), "Source: blocked process report");
             Expect(found, "duration axis", AxisOf(tab.BlockingDurationChart), "ms");
             Expect(found, "snapshot trend axis", AxisOf(tab.BlockingTrendChart), "snapshots/min");
 
@@ -66,6 +66,29 @@ public sealed class ServerTabChartCardsTests
             tab.UpdateBlockingTotalDurationChart(new List<BlockingDurationStatsPoint>(), 24, null, null);
             Expect(found, "empty duration subtitle", Subtitle(tab.BlockingDurationChart), string.Empty);
             Expect(found, "empty total duration subtitle", Subtitle(tab.BlockingTotalDurationChart), string.Empty);
+            return found;
+        });
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    /// <summary>#12805: a panel with a fixed sentence says nothing was collected while that holds, and its own sentence after.</summary>
+    [Fact]
+    public void AFixedPanelSentence_IsReplacedWhileNothingWasEverCollected_AndComesBack()
+    {
+        var problems = WithTab(tab =>
+        {
+            var found = new List<string>();
+            var block = (TextBlock)tab.FindName("TraceFlagsNoDataMessage");
+            var apply = typeof(ServerTab).GetMethod("ApplyNothingCollectedNote", Instance)!;
+            var nothing = typeof(ServerTab).GetField("_nothingCollected", Instance)!;
+
+            nothing.SetValue(tab, true);
+            apply.Invoke(tab, null);
+            Expect(found, "nothing collected", block.Text, ServerTab.NothingCollectedNote("chart-cards-test", isEnabled: true));
+
+            nothing.SetValue(tab, false);
+            apply.Invoke(tab, null);
+            Expect(found, "collected", block.Text, "No trace flags are enabled on this server.");
             return found;
         });
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));

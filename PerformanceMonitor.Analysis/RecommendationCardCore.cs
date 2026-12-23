@@ -259,8 +259,8 @@ public sealed class RecommendationCardCore
     /// <summary>The incident section's header: the primary finding's title, the finding count when more than one, and the band.</summary>
     public static string IncidentHeader(string primaryTitle, int count, RecommendationSeverityBand band) =>
         count > 1
-            ? $"{primaryTitle} · {count} findings · {LabelFor(band)}"
-            : $"{primaryTitle} · {LabelFor(band)}";
+            ? $"{primaryTitle}, {count} findings, {LabelFor(band).ToLowerInvariant()}"
+            : $"{primaryTitle}, {LabelFor(band).ToLowerInvariant()}";
 
     /// <summary>The insufficient-data text: the engine's own message, or <see cref="DefaultInsufficientDataMessage"/> when it is blank.</summary>
     public static string InsufficientDataText(string? engineMessage) =>

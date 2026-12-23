@@ -2124,7 +2124,7 @@ public partial class MainWindow : Window
                 RecommendationsScroll.Visibility = Visibility.Collapsed;
                 RecommendationsEmptyText.Visibility = Visibility.Collapsed;
                 RecommendationsInsufficientText.Visibility = Visibility.Collapsed;
-                RecommendationsWindowEmptyText.Text = vm.WindowEmptyMessage;
+                PerformanceMonitor.Ui.EmptyState.SetMessage(RecommendationsWindowEmptyText, vm.WindowEmptyMessage);
                 RecommendationsWindowEmptyText.Visibility = Visibility.Visible;
                 break;
 

@@ -676,7 +676,7 @@ internal static class PgDisplay
         {
             SlotName = row.SlotName,
             SlotType = row.SlotType ?? "",
-            ActiveText = row.IsActive ? "active" : "INACTIVE",
+            ActiveText = row.IsActive ? "active" : "inactive",
             WalStatus = row.WalStatus ?? "",
             RetainedWal = Bytes(row.RetainedWalBytes),
             RetainedWalTrend = ByteDelta(row.FirstRetainedWalBytes, row.RetainedWalBytes),

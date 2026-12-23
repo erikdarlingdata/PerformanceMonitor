@@ -33,7 +33,7 @@ public sealed class ViewerBlockingSourceLabelTests
     [Fact]
     public void TrendChart_XeOnly_DmvOnly_AndEmpty()
     {
-        Assert.Equal("Blocking Incidents (blocked-process-report)", BlockingSourceLabel.For("Blocking Incidents", Trend("blocked-process-report").Select(d => d.Source)));
+        Assert.Equal("Blocking Incidents (blocked process report)", BlockingSourceLabel.For("Blocking Incidents", Trend("blocked-process-report").Select(d => d.Source)));
         Assert.Equal("Blocking Incidents (DMV snapshot)", BlockingSourceLabel.For("Blocking Incidents", Trend("DMV snapshot").Select(d => d.Source)));
         Assert.Equal("Blocking Incidents", BlockingSourceLabel.For("Blocking Incidents", new List<BlockingTrendPoint>().Select(d => d.Source)));
     }
@@ -41,7 +41,7 @@ public sealed class ViewerBlockingSourceLabelTests
     [Fact]
     public void StatsCharts_XeOnly_DmvOnly_AndEmpty()
     {
-        Assert.Equal("Block Duration (ms) (blocked-process-report)", BlockingSourceLabel.For("Block Duration (ms)", Stats("blocked-process-report").Select(d => d.Source)));
+        Assert.Equal("Block Duration (ms) (blocked process report)", BlockingSourceLabel.For("Block Duration (ms)", Stats("blocked-process-report").Select(d => d.Source)));
         Assert.Equal("Total Block Duration (ms) (DMV snapshot)", BlockingSourceLabel.For("Total Block Duration (ms)", Stats("DMV snapshot").Select(d => d.Source)));
         Assert.Equal("Total Block Duration (ms)", BlockingSourceLabel.For("Total Block Duration (ms)", new List<BlockingDurationStatsPoint>().Select(d => d.Source)));
     }

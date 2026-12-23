@@ -111,7 +111,8 @@ public sealed class LiteRecommendationCardViewModel
     public bool HasDatabase => Core.HasDatabase;
 
     /// <summary>The operator-facing advice prose.</summary>
-    public string? AdviceText => Core.AdviceText;
+    /// <summary>#12805: shown without the markdown backticks. The stored text keeps them.</summary>
+    public string? AdviceText => Core.AdviceText?.Replace("`", "", StringComparison.Ordinal);
 
     /// <summary>Whether there is advice prose to render.</summary>
     public bool HasAdvice => Core.HasAdvice;

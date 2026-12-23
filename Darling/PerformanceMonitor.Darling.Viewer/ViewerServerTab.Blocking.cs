@@ -41,7 +41,7 @@ public partial class ViewerServerTab
         foreach (var source in sources)
         {
             if (source is PerformanceMonitor.Ui.BlockingSourceLabel.BlockedProcessReport or PerformanceMonitor.Ui.BlockingSourceLabel.DmvSnapshot)
-                return "Source: " + source;
+                return "Source: " + PerformanceMonitor.Ui.BlockingSourceLabel.Words(source);
         }
 
         return string.Empty;
