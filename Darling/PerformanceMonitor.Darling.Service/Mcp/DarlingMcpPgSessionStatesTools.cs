@@ -516,24 +516,37 @@ public sealed class DarlingMcpPgSessionStatesTools
             last_capture_at = McpHelpers.FormatUtcInstant(kept.LastCaptureAt),
         };
 
+        if (DarlingMcpWindowNotice.HoldsNothing(notice))
+        {
+            return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, displayName, end, McpHelpers.Status(
+                "empty",
+                DarlingMcpWindowNotice.NotHeldFinding(
+                    "session", "no session can be shown", kept.CapturesTotal,
+                    $"{(kept.CapturesWithSessions == 0 ? "none" : kept.CapturesWithSessions.ToString(CultureInfo.InvariantCulture))} of them found one"),
+                new
+                {
+                    hints.server,
+                    hints.hours_back,
+                    effective_start = notice.EffectiveStart,
+                    window_truncated = notice.WindowTruncated,
+                    truncation_note = notice.TruncationNote,
+                }), cancellationToken, start);
+        }
+
         if (kept.CapturesTotal > 0)
         {
             return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, displayName, end, McpHelpers.Status(
                 "empty",
-                DarlingMcpWindowNotice.HoldsNothing(notice)
-                    ? DarlingMcpWindowNotice.NotHeldFinding(
-                        "session", "no session can be shown", kept.CapturesTotal,
-                        $"{(kept.CapturesWithSessions == 0 ? "none" : kept.CapturesWithSessions.ToString(CultureInfo.InvariantCulture))} of them found one")
-                    : McpHelpers.QuietUnlessCut(
-                        notice.WindowTruncated, notice.EffectiveStart,
-                        factual: $"No session held a transaction open past the collector's floor on {displayName} in the last "
-                            + $"{CountText.Plural(hoursBack, "hour")}, across {CountText.Plural(kept.CapturesTotal, "capture")}",
-                        coveredClaim: ". This is the healthy "
-                            + "state and a real all-clear rather than missing data - the collector stores nothing when "
-                            + "every transaction is short.",
-                        tail: " One caveat that is not a hedge: this samples at the "
-                            + "collection interval, so a transaction that opened and closed between two samples is "
-                            + "genuinely invisible here."),
+                McpHelpers.QuietUnlessCut(
+                    notice.WindowTruncated, notice.EffectiveStart,
+                    factual: $"No session held a transaction open past the collector's floor on {displayName} in the last "
+                        + $"{CountText.Plural(hoursBack, "hour")}, across {CountText.Plural(kept.CapturesTotal, "capture")}",
+                    coveredClaim: ". This is the healthy "
+                        + "state and a real all-clear rather than missing data - the collector stores nothing when "
+                        + "every transaction is short.",
+                    tail: " One caveat that is not a hedge: this samples at the "
+                        + "collection interval, so a transaction that opened and closed between two samples is "
+                        + "genuinely invisible here."),
                 notice.IsUnavailable ? hints : new
                 {
                     hints.server,

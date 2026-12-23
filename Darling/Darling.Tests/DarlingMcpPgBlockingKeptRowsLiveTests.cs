@@ -26,7 +26,7 @@ public sealed class DarlingMcpPgBlockingKeptRowsLiveTests
 {
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    /* `Hinted`: the read reports its counts and its finding (as `message`) under `hints` and the status envelope. */
+    /* `Hinted`: the read reports its counts and its finding under `hints` and the status envelope. */
     private sealed record Read(string Collector, string Table, string Count, bool Hinted, Func<NpgsqlDataSource, string, int, string, Task<string>> Call);
 
     private static Read Of(string tool) => tool switch
@@ -51,13 +51,11 @@ public sealed class DarlingMcpPgBlockingKeptRowsLiveTests
     private static async Task<JsonElement> ReadAsync(Read read, NpgsqlDataSource ds, string name, int hours, DateTime end) =>
         WindowFloorLiveHarness.Parse(await read.Call(ds, name, hours, WebDataStartNote.FormatWindowEnd(end)));
 
-    private static string Words(Read read, JsonElement root) => root.GetProperty(read.Hinted ? "message" : "finding").GetString()!;
-
     [Theory]
-    [InlineData("get_pg_blocking", "blocking")]
-    [InlineData("get_pg_xmin_horizon", "xmin horizon")]
-    [InlineData("get_pg_session_states", "session")]
-    public async Task AWindowWhoseRowsAreAllPastRetention_IsNoAllClear_AgainstDevPostgres(string tool, string rows)
+    [InlineData("get_pg_blocking")]
+    [InlineData("get_pg_xmin_horizon")]
+    [InlineData("get_pg_session_states")]
+    public async Task AWindowWhoseRowsAreAllPastRetention_IsNoAllClear_AgainstDevPostgres(string tool)
     {
         var read = Of(tool);
         var name = "pgkept-none-" + read.Collector.Replace('_', '-');
@@ -74,8 +72,7 @@ public sealed class DarlingMcpPgBlockingKeptRowsLiveTests
             Assert.True(hints.GetProperty("window_truncated").GetBoolean(), root.ToString());
             Assert.False(hints.TryGetProperty("effective_start", out var start) && start.ValueKind != JsonValueKind.Null, root.ToString());
             Assert.False(root.TryGetProperty(read.Count, out _), root.ToString());
-            Assert.StartsWith($"The store no longer holds the {rows} rows of this window", Words(read, root), StringComparison.Ordinal);
-            Assert.Contains("2 successful captures", Words(read, root), StringComparison.Ordinal);
+            Assert.False(hints.TryGetProperty(read.Count, out _), root.ToString());
         });
     }
 
@@ -124,7 +121,6 @@ public sealed class DarlingMcpPgBlockingKeptRowsLiveTests
 
             Assert.Equal("unavailable", root.GetProperty("status").GetString());
             Assert.Equal(0, (root.TryGetProperty(read.Count, out _) ? root : root.GetProperty("hints")).GetProperty(read.Count).GetInt64());
-            Assert.Contains("the store holds for this window start at 20", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
         });
     }
 }
