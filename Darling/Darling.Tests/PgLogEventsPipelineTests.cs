@@ -2192,7 +2192,7 @@ public sealed class PgLogEventsPipelineTests
             new[]
             {
                 "occurred_at", "family", "severity", "sqlstate", "database_name", "user_name", "application_name", "pid", "message", "detail", "context", "statement_fingerprint", "raw_line_hash",
-                "relation_name", "bytes", "duration_ms", "pages_removed", "pages_remaining", "tuples_removed", "tuples_remaining", "buffer_hits", "buffer_misses", "buffer_dirtied", "wal_records", "wal_bytes", "is_analyze",
+                "relation_name", "bytes", "duration_ms", "pages_removed", "pages_remaining", "tuples_removed", "tuples_remaining", "buffer_hits", "buffer_misses", "buffer_dirtied", "wal_records", "wal_bytes", "is_analyze", "client_address",
             },
             definition.PayloadColumns.Select(c => c.Name));
         Assert.All(definition.PayloadColumns.Skip(14).Take(11), c => Assert.Equal(CollectorColumnType.BigInt, c.Type));
@@ -2731,7 +2731,7 @@ public sealed class PgLogEventsRungTests
         var afterHash = sql[sql.IndexOf("raw_line_hash text,", StringComparison.Ordinal)..];
         Assert.Contains("relation_name text,", afterHash, StringComparison.Ordinal);
         Assert.Contains("wal_bytes bigint,", afterHash, StringComparison.Ordinal);
-        Assert.Contains("is_analyze boolean\n);", afterHash.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.Contains("is_analyze boolean,\n    client_address text\n);", afterHash.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
 
         Assert.Equal(30, CollectorScheduleDefaults.All["pg_log_events"].RetentionDays);
         Assert.Equal(TimescaleSupport.HypertableTables.Count + 1, TimescaleSupport.HypertableCount);
