@@ -124,13 +124,9 @@ internal static class DarlingMcpHeadroomPlanRisk
             var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException || ex is OperationCanceledException;
             return new(Status(StateFailed, timedOut
                 ? string.Create(Inv, $"The plan risk read timed out after {commandTimeoutSeconds} s, so no plan risks are given. The CPU answer is complete.")
-                : $"The plan risk read failed ({FailureName(ex)}), so no plan risks are given. The CPU answer is complete."), null);
+                : $"The plan risk read failed ({DarlingPlanRiskRead.FailureName(ex)}), so no plan risks are given. The CPU answer is complete."), null);
         }
     }
-
-    /* The SQLSTATE only: the server's message text can hold data (#12831). */
-    private static string FailureName(Exception ex) =>
-        ex is PostgresException postgresError ? $"{ex.GetType().Name} {postgresError.SqlState}" : ex.GetType().Name;
 
     /// <summary>The candidates in rank order (<see cref="DarlingPlanRiskRead.Ranked"/>).</summary>
     internal static List<PlanRiskCandidateCpu> Ranked(IReadOnlyList<PlanRiskCandidateCpu> ranked) => DarlingPlanRiskRead.Ranked(ranked);

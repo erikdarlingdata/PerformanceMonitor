@@ -243,8 +243,7 @@ WITH page AS MATERIALIZED
     AND   ($2::timestamp IS NULL OR a.alert_time > $2::timestamp)
     AND   a.context_json IS NOT NULL
     ORDER BY a.alert_time
-    /* #12831: a limit the planner knows is pushed into a compressed chunk's sort, which then fails on WITH TIES. */
-    FETCH FIRST (SELECT $3) ROWS WITH TIES
+    FETCH FIRST $3 ROWS WITH TIES
 ),
 keys AS
 (
@@ -1347,8 +1346,7 @@ WITH cand AS MATERIALIZED
     AND   a.alert_time >= '__SINCE__'::timestamp
     AND   ($3::timestamp IS NULL OR a.alert_time > $3::timestamp)
     ORDER BY a.alert_time
-    /* #12831: a limit the planner knows is pushed into a compressed chunk's sort, which then fails on WITH TIES. */
-    FETCH FIRST (SELECT $4) ROWS WITH TIES
+    FETCH FIRST $4 ROWS WITH TIES
 ),
 tested AS
 (
