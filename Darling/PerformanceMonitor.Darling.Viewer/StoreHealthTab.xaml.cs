@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -682,11 +683,14 @@ public partial class StoreHealthTab : UserControl
 
         var coverageRows = StoreHealthRows.CoverageRows(read.Coverage);
         DataGridSort.ReplaceItems(CoverageDataGrid, coverageRows);
-        CoverageDataGrid.Visibility = coverageRows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        PerformanceMonitor.Ui.EmptyState.SetMessage(CoverageMessage, read.CoverageLeftOutNote is null
-            ? "No partitioned tables in the store have indexes to check."
-            : "The partition index coverage was left out. " + read.CoverageLeftOutNote);
-        CoverageMessage.Visibility = coverageRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var complete = coverageRows.Count > 0 && !coverageRows.Any(r => r.IsFlagged);
+        var showGrid = coverageRows.Count > 0 && !complete;
+        CoverageDataGrid.Visibility = showGrid ? Visibility.Visible : Visibility.Collapsed;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(CoverageMessage, read.CoverageLeftOutNote is not null
+            ? "The partition index coverage was left out. " + read.CoverageLeftOutNote
+            : complete ? "All partitions have every index of their parent, and none is invalid."
+            : "No partitioned tables in the store have indexes to check.");
+        CoverageMessage.Visibility = showGrid ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private async Task LoadIndexesAsync(ViewerLoadTimer timer, bool fresh)
