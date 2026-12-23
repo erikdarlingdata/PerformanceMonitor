@@ -1,0 +1,333 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#12809 on a live PostgreSQL: the hourly schema change pass, with one server as both the store and the monitored target.</summary>
+/* #1776 own-store: each test mints its own scratch store and target databases and drops them. */
+public sealed class PgSchemaCaptureLiveTests
+{
+    private const int ServerId = 912810;
+
+    private sealed class Rig : IAsyncDisposable
+    {
+        private readonly List<string> _databases = [];
+        public required string Admin;
+        public required ScratchPostgres Scratch;
+        public required NpgsqlDataSource Store;
+        public required DarlingCollectorRunner Runner;
+        public required ServerRuntime Server;
+        public required CancellationToken Token;
+
+        public string First => _databases[0];
+        public string Second => _databases[1];
+
+        public static async Task<Rig> StartAsync(CancellationToken ct)
+        {
+            var admin = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+            Assert.SkipWhen(string.IsNullOrEmpty(admin), "Set DARLING_TEST_PG to run the schema pass tests.");
+            var target = new NpgsqlConnectionStringBuilder(admin) { Pooling = false };
+            var scratch = await ScratchPostgres.CreateAsync(admin!, ct);
+            await using (var migrate = new NpgsqlConnection(scratch.ConnectionString))
+            {
+                await migrate.OpenAsync(ct);
+                await PgMigrations.MigrateAsync(migrate, ct);
+            }
+
+            var suffix = Guid.NewGuid().ToString("N")[..10];
+            var databases = new[] { "schema_a_" + suffix, "schema_b_" + suffix };
+            var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+            int major;
+            await using (var connection = await PgSchemaReads.OpenAsync(target.ConnectionString, ct))
+            {
+                major = connection.PostgreSqlVersion.Major;
+                foreach (var database in databases)
+                {
+                    await PgSchemaReads.ExecuteAsync(connection, "CREATE DATABASE " + database, ct);
+                }
+            }
+
+            var rig = new Rig
+            {
+                Admin = target.ConnectionString,
+                Scratch = scratch,
+                Store = store,
+                Token = ct,
+                Runner = new DarlingCollectorRunner(store, new CollectorDeltaCalculator(), databaseScope: (_, _) => databases),
+                Server = new ServerRuntime
+                {
+                    Config = new MonitoredServer { Name = "schema-pass", Host = target.Host!, Port = target.Port, Database = target.Database!, Engine = "postgres", Auth = "sql", Username = target.Username!, EncryptMode = "Optional" },
+                    ConnectionString = target.ConnectionString,
+                    Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = major, PostgresVersionNum = major * 10000 },
+                    StorageName = "schema-pass",
+                    ServerId = ServerId,
+                },
+            };
+            rig._databases.AddRange(databases);
+            return rig;
+        }
+
+        public async Task TargetAsync(string database, string sql)
+        {
+            await using var connection = await OpenTargetAsync(database);
+            await PgSchemaReads.ExecuteAsync(connection, sql, Token);
+        }
+
+        public Task<NpgsqlConnection> OpenTargetAsync(string database) =>
+            PgSchemaReads.OpenAsync(new NpgsqlConnectionStringBuilder(Admin) { Database = database }.ConnectionString, Token);
+
+        public async Task StoreAsync(string sql)
+        {
+            await using var command = Store.CreateCommand(sql);
+            await command.ExecuteNonQueryAsync(Token);
+        }
+
+        public async Task<T> ScalarAsync<T>(string sql)
+        {
+            await using var command = Store.CreateCommand(sql);
+            return (T)(await command.ExecuteScalarAsync(Token))!;
+        }
+
+        public Task<CollectorRunResult> PassAsync() => DarlingPgSchemaCapture.RunAsync(Runner, Server, Token);
+
+        /* The change rows of one database, as "change_kind name detail". */
+        public async Task<List<string>> ChangesAsync(string database)
+        {
+            await using var command = Store.CreateCommand(
+                "SELECT change_kind || ' ' || object_name || ' ' || coalesce(detail, '') FROM collect.pg_schema_changes WHERE database_name = $1 ORDER BY change_kind, object_name");
+            command.Parameters.AddWithValue(database);
+            var rows = new List<string>();
+            await using var reader = await command.ExecuteReaderAsync(Token);
+            while (await reader.ReadAsync(Token))
+            {
+                rows.Add(reader.GetString(0).TrimEnd());
+            }
+
+            return rows;
+        }
+
+        public Task<long> StoredAsync(string database) =>
+            ScalarAsync<long>($"SELECT count(*) FROM collect.pg_schema_object_state WHERE database_name = '{database}'");
+
+        public async ValueTask DisposeAsync()
+        {
+            await using (var connection = await PgSchemaReads.OpenAsync(Admin, CancellationToken.None))
+            {
+                foreach (var database in _databases)
+                {
+                    await PgSchemaReads.ExecuteAsync(connection, $"DROP DATABASE IF EXISTS {database} WITH (FORCE)", CancellationToken.None);
+                }
+            }
+
+            await Store.DisposeAsync();
+            await Scratch.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ABaselineWritesNoRows_TheNextPassListsTheChanges_AndAQuietPassReadsNoDefinition()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.StartAsync(ct);
+        await rig.TargetAsync(rig.First, "CREATE TABLE public.kept (id integer); CREATE TABLE public.old_name (id integer); CREATE TABLE public.doomed (id integer); CREATE INDEX kept_ix ON public.kept (id)");
+
+        var baseline = await rig.PassAsync();
+        Assert.Null(baseline.Note);
+        Assert.Empty(await rig.ChangesAsync(rig.First));
+        Assert.Equal(4, await rig.StoredAsync(rig.First));
+
+        await rig.TargetAsync(rig.First, "CREATE TABLE public.added (id integer); ALTER TABLE public.kept ADD COLUMN extra text; ALTER TABLE public.old_name RENAME TO new_name; DROP TABLE public.doomed");
+        await rig.PassAsync();
+        var changes = await rig.ChangesAsync(rig.First);
+        Assert.Equal(
+            new[] { "altered kept {\"columns_added\":[\"extra\"]}", "created added", "dropped doomed", "renamed new_name" }, changes);
+
+        /* pg_get_indexdef waits for this lock, so a pass that succeeds under it read no definition. */
+        await using var holder = await rig.OpenTargetAsync(rig.First);
+        await PgSchemaReads.ExecuteAsync(holder, "BEGIN; LOCK TABLE public.kept IN ACCESS EXCLUSIVE MODE", ct);
+        var quiet = await rig.PassAsync();
+        Assert.Null(quiet.Note);
+        Assert.Equal(changes, await rig.ChangesAsync(rig.First));
+    }
+
+    [Fact]
+    public async Task ALockedTableFailsOnlyItsOwnDatabase_WithNoDropAndItsStateKept()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.StartAsync(ct);
+        foreach (var database in new[] { rig.First, rig.Second })
+        {
+            await rig.TargetAsync(database, "CREATE TABLE public.t (id integer); CREATE TABLE public.gone (id integer)");
+        }
+
+        await rig.PassAsync();
+        var readAt = $"SELECT last_complete_read_at FROM collect.pg_schema_capture_state WHERE database_name = '{rig.Second}'";
+        var before = await rig.ScalarAsync<DateTime>(readAt);
+        foreach (var database in new[] { rig.First, rig.Second })
+        {
+            await rig.TargetAsync(database, "DROP TABLE public.gone; ALTER TABLE public.t ADD COLUMN extra text");
+        }
+
+        await using (var holder = await rig.OpenTargetAsync(rig.Second))
+        {
+            await PgSchemaReads.ExecuteAsync(holder, "BEGIN; LOCK TABLE public.t IN ACCESS EXCLUSIVE MODE", ct);
+            var run = await rig.PassAsync();
+            Assert.Contains(rig.Second, run.Note, StringComparison.Ordinal);
+            Assert.DoesNotContain(rig.First, run.Note, StringComparison.Ordinal);
+            Assert.Equal(2, (await rig.ChangesAsync(rig.First)).Count);
+            Assert.Empty(await rig.ChangesAsync(rig.Second));
+            Assert.Equal(2, await rig.StoredAsync(rig.Second));
+            Assert.Equal(before, await rig.ScalarAsync<DateTime>(readAt));
+        }
+
+        Assert.Null((await rig.PassAsync()).Note);
+        Assert.Equal(2, (await rig.ChangesAsync(rig.Second)).Count);
+    }
+
+    [Fact]
+    public async Task ChangeRowsAndStateCommitTogether()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.StartAsync(ct);
+        await rig.PassAsync();
+        await rig.TargetAsync(rig.First, "CREATE TABLE public.t (id integer)");
+
+        await rig.StoreAsync("ALTER TABLE collect.pg_schema_changes ADD CONSTRAINT refuse_rows CHECK (false) NOT VALID");
+        var refused = await rig.PassAsync();
+        Assert.Contains(rig.First, refused.Note, StringComparison.Ordinal);
+        Assert.Equal(0, await rig.StoredAsync(rig.First));
+
+        await rig.StoreAsync("ALTER TABLE collect.pg_schema_changes DROP CONSTRAINT refuse_rows");
+        await rig.PassAsync();
+        Assert.Equal(new[] { "created t" }, await rig.ChangesAsync(rig.First));
+    }
+
+    [Fact]
+    public async Task ANewMajorVersionMakesANewBaseline_AndADroppedDatabaseLosesItsState()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.StartAsync(ct);
+        await rig.TargetAsync(rig.First, "CREATE TABLE public.t (id integer)");
+        await rig.TargetAsync(rig.Second, "CREATE TABLE public.u (id integer)");
+        await rig.PassAsync();
+
+        await rig.StoreAsync("UPDATE collect.pg_schema_capture_state SET server_major = server_major - 1");
+        await rig.TargetAsync(rig.First, "DROP TABLE public.t");
+        await rig.PassAsync();
+        Assert.Empty(await rig.ChangesAsync(rig.First));
+        Assert.Equal(0, await rig.StoredAsync(rig.First));
+
+        await rig.TargetAsync("postgres", $"DROP DATABASE {rig.Second} WITH (FORCE)");
+        await rig.PassAsync();
+        Assert.Contains(
+            await rig.ChangesAsync(string.Empty), c => c.StartsWith("dropped " + rig.Second, StringComparison.Ordinal));
+        Assert.Equal(0, await rig.StoredAsync(rig.Second));
+        Assert.Equal(0, await rig.ScalarAsync<long>($"SELECT count(*) FROM collect.pg_schema_capture_state WHERE database_name = '{rig.Second}'"));
+    }
+
+    [Fact]
+    public async Task ASizeJumpIsWrittenOnce_AndASmallGrowthOrAShrinkIsNot()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.StartAsync(ct);
+        const long gb = 1073741824;
+        var now = DateTime.UtcNow;
+        var id = 0;
+        foreach (var (table, before, after) in new[] { ("grew", 2 * gb, 4 * gb), ("small_share", 10 * gb, 12 * gb), ("small_bytes", gb / 4, gb), ("shrank", 4 * gb, gb) })
+        {
+            foreach (var (at, bytes) in new[] { (now.AddMinutes(-65), before), (now.AddMinutes(-5), after) })
+            {
+                await rig.StoreAsync($"""
+                    INSERT INTO collect.pg_autovacuum_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, total_bytes)
+                    VALUES ({++id}, '{at:yyyy-MM-dd HH:mm:ss}', {ServerId}, 'schema-pass', 'sizes', 'public', '{table}', {bytes})
+                    """);
+            }
+        }
+
+        await rig.PassAsync();
+        await rig.PassAsync();
+
+        Assert.Equal(
+            new[] { $"size_jump grew {{\"bytes_before\":{2 * gb},\"bytes_after\":{4 * gb}}}" }, await rig.ChangesAsync("sizes"));
+    }
+
+    [Fact]
+    public async Task PruneDropsARemovedServersState_AndKeepsADisabledOnes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.StartAsync(ct);
+        await using (var connection = await rig.Store.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, "schema-pass", ct);
+        }
+
+        await rig.StoreAsync("UPDATE collect.servers SET is_enabled = false");
+        foreach (var server in new[] { ServerId, ServerId + 1 })
+        {
+            await rig.StoreAsync($"INSERT INTO collect.pg_schema_capture_state (server_id, database_name) VALUES ({server}, 'd')");
+            await rig.StoreAsync($"INSERT INTO collect.pg_schema_object_state (server_id, database_name, object_kind, object_oid) VALUES ({server}, 'd', 'table', 1)");
+        }
+
+        await PgSchemaStateStore.PruneAsync(rig.Store, ct);
+
+        foreach (var table in new[] { "pg_schema_capture_state", "pg_schema_object_state" })
+        {
+            Assert.Equal(ServerId, await rig.ScalarAsync<int>($"SELECT min(server_id) FROM collect.{table}"));
+            Assert.Equal(1L, await rig.ScalarAsync<long>($"SELECT count(*) FROM collect.{table}"));
+        }
+    }
+
+    /* #12809 measurement, removed before the branch is pushed. */
+    [Fact]
+    public async Task Measure_FiveThousandTables()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.StartAsync(ct);
+        for (var from = 0; from < 5000; from += 500)
+        {
+            await rig.TargetAsync(rig.First, $"DO $$ BEGIN FOR i IN {from}..{from + 499} LOOP EXECUTE format('CREATE TABLE public.m%s (a integer, b text, c timestamp, d bigint)', i); EXECUTE format('CREATE INDEX ON public.m%s (a)', i); END LOOP; END $$");
+        }
+
+        var clock = Stopwatch.StartNew();
+        var first = await rig.PassAsync();
+        var firstMs = clock.ElapsedMilliseconds;
+        clock.Restart();
+        var second = await rig.PassAsync();
+        var secondMs = clock.ElapsedMilliseconds;
+
+        await using var connection = await rig.OpenTargetAsync(rig.First);
+        var major = rig.Server.Target.PostgresMajorVersion;
+        clock.Restart();
+        var hashes = await PgSchemaReads.ReadAsync(connection, PgSchemaCatalogSql.DatabaseHashes(major), null, ct);
+        var hashMs = clock.ElapsedMilliseconds;
+        var longest = 0L;
+        foreach (var kind in hashes.GroupBy(h => h.Kind))
+        {
+            foreach (var batch in kind.Select(h => h.Oid).Chunk(1000))
+            {
+                clock.Restart();
+                await PgSchemaReads.ReadAsync(connection, PgSchemaCatalogSql.DatabaseDefinitions(major, kind.Key), batch, ct);
+                longest = Math.Max(longest, clock.ElapsedMilliseconds);
+            }
+        }
+
+        Assert.Fail($"MEASURE stored={await rig.StoredAsync(rig.First)} first={firstMs}ms sql={first.SqlMs} store={first.StorageMs} note={first.Note}; second={secondMs}ms sql={second.SqlMs} store={second.StorageMs} note={second.Note}; hashes={hashMs}ms longestDefinitions={longest}ms");
+    }
+}
