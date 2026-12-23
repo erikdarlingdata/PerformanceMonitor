@@ -228,7 +228,8 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
     public async Task HealthParser_TypeNeverCaptured_IsAMeasurementOnlyWhereWatched(string shape)
     {
         await _duckDb.InitializeFromTemplateAsync();
-        await SeedRunsAsync(shape, 24, "system_health_events");
+        /* The failed runs start late, so the row floor calls the window cut as well. */
+        await SeedRunsAsync(shape, shape == Failed ? 5 : 24, "system_health_events");
         await SeedRunsAsync(Held, 1, "wait_stats"); /* the server itself is not offline */
         await _seed.ExecuteAsync(@"
 INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
