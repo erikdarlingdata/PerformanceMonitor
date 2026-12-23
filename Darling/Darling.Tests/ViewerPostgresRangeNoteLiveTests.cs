@@ -26,6 +26,7 @@ namespace Darling.Tests;
 /// #12943: the Vacuum tab's own load, for a range the store holds nothing of, gives no all-clear under any of the three
 /// grids that have one.
 /// </summary>
+/* #1776 own-store: ScratchPostgres mints its own database, so nothing is shared. The collection is for the theme it merges (#8395). */
 [Collection("viewer-time-statics")]
 public sealed class ViewerPostgresRangeNoteLiveTests
 {
