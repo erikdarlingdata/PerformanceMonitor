@@ -21,6 +21,10 @@ namespace PerformanceMonitor.Collectors;
 /// </summary>
 public static class PgLogClientAddress
 {
+    /// <summary>The prefix read twice: free text as short as possible, and, where the prefix has any, as long as possible.</summary>
+    public sealed record PrefixReader(Regex Shortest, Regex? Longest);
+
+
     public const string Local = "[local]";
 
     private const string HostCharacters = "0-9A-Za-z._:%-";
@@ -58,7 +62,7 @@ public static class PgLogClientAddress
     /// The pattern that reads <c>%h</c> or <c>%r</c> out of a line's prefix, built from <c>log_line_prefix</c>. Null when the setting
     /// is not known, holds neither, holds an escape this does not know, or puts nothing fixed after the address.
     /// </summary>
-    public static Regex? PrefixPattern(string? logLinePrefix)
+    public static PrefixReader? PrefixPattern(string? logLinePrefix)
     {
         if (string.IsNullOrEmpty(logLinePrefix))
         {
@@ -154,8 +158,15 @@ public static class PgLogClientAddress
             pattern.Append(")?");
         }
 
-        return new Regex(pattern + " *$", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        var shortest = pattern + " *$";
+
+        /* A literal "." or "*" is escaped, so ".*?" in the pattern is only ever a free-text escape. */
+        return new PrefixReader(
+            Build(shortest),
+            shortest.Contains(".*?", StringComparison.Ordinal) ? Build(shortest.Replace(".*?", ".*", StringComparison.Ordinal)) : null);
     }
+
+    private static Regex Build(string pattern) => new(pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
     private static string? Value(string escape) => escape switch
     {
@@ -174,8 +185,17 @@ public static class PgLogClientAddress
         _ => null,
     };
 
-    /// <summary>The address in one line's prefix (the text ahead of its label), or null.</summary>
-    public static string? FromPrefix(Regex pattern, string textBeforeLabel)
+    /// <summary>
+    /// The address in one line's prefix (the text ahead of its label), or null. A user or application name is the client's own text
+    /// and can spell out a second address, so the two readings must agree.
+    /// </summary>
+    public static string? FromPrefix(PrefixReader reader, string textBeforeLabel)
+    {
+        var address = Read(reader.Shortest, textBeforeLabel);
+        return reader.Longest is null || address == Read(reader.Longest, textBeforeLabel) ? address : null;
+    }
+
+    private static string? Read(Regex pattern, string textBeforeLabel)
     {
         try
         {

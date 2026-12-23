@@ -1,5 +1,9 @@
+using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Nodes;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
 using Xunit;
 
 namespace PerformanceMonitor.Darling.Tests;
@@ -36,6 +40,49 @@ public sealed class PgLogClientAddressTests
         var pattern = PgLogClientAddress.PrefixPattern(prefix);
         Assert.Equal(expected, pattern is null ? null : PgLogClientAddress.FromPrefix(pattern, text));
     }
+
+    [Theory]
+    [InlineData("user=a,db=b,client=9.9.9.9,app=z,db=real,client=10.0.0.5,app=psql ", null)]
+    [InlineData("user=bob,db=real,client=10.0.0.5,app=x,client=9.9.9.9,app=y ", null)]
+    [InlineData("user=bob,db=real,client=10.0.0.5,app=psql ", "10.0.0.5")]
+    public void AnAddressAClientCanSpellOut_IsNotBelieved(string text, string? expected)
+    {
+        var reader = PgLogClientAddress.PrefixPattern("user=%u,db=%d,client=%h,app=%a ");
+        Assert.Equal(expected, PgLogClientAddress.FromPrefix(reader!, text));
+    }
+
+    [Fact]
+    public void ACsvlogRecord_KeepsTheAddressWithoutThePort()
+    {
+        var record = "2026-09-24 01:54:43.008 UTC,\"app\",\"appdb\",83,\"10.0.0.5:35192\",6ab482e3.53,1,\"SELECT\","
+            + "2026-09-24 01:54:43 UTC,3/3,0,ERROR,XX001,\"invalid page in block 4 of relation base/1/2\",,,,,,,,,\"\",\"client backend\",,0\n";
+
+        Assert.Equal("10.0.0.5", Stored(PgServerLogCsvParser.Parse(record, out _)).ClientAddress);
+    }
+
+    [Fact]
+    public void AJsonlogRecord_KeepsTheAddressWithoutThePort()
+    {
+        var record = "{\"timestamp\":\"2026-09-24 01:54:43.008 UTC\",\"user\":\"app\",\"dbname\":\"appdb\",\"pid\":83,\"remote_host\":\"10.0.0.5\","
+            + "\"remote_port\":35192,\"error_severity\":\"ERROR\",\"state_code\":\"XX001\",\"message\":\"invalid page in block 4 of relation base/1/2\"}\n";
+
+        Assert.Equal("10.0.0.5", Stored(PgServerLogJsonParser.Parse(record, out _)).ClientAddress);
+    }
+
+    [Fact]
+    public void TheDiagnosticsBundle_AliasesAClientAddress_AndLeavesLocal()
+    {
+        var aliaser = new BundleAliaser();
+        aliaser.Harvest(JsonNode.Parse("[{\"client_address\":\"web-07.example.test\"},{\"client_address\":\"[local]\"}]"));
+
+        var text = aliaser.Alias("from web-07.example.test and [local], a local socket");
+
+        Assert.DoesNotContain("web-07", text, StringComparison.Ordinal);
+        Assert.Contains("and [local], a local socket", text, StringComparison.Ordinal);
+    }
+
+    private static PgLogEvent Stored(IReadOnlyList<PgLogEntry> entries)
+        => Assert.Single(new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(entries));
 
     [Fact]
     public void AStderrEntry_CarriesThePrefixAddress()
