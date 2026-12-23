@@ -6,7 +6,7 @@
    dropped. Everything else is views.js as shipped: the catalog check, the cell routing, the in-flight limiter. */
 import fs from "node:fs";
 import vm from "node:vm";
-import { isStateZero } from "../PerformanceMonitor.Darling.Service/wwwroot/js/util.js";
+import { alertValueText } from "../PerformanceMonitor.Darling.Service/wwwroot/js/util.js";
 
 const [viewsPath, scenario] = process.argv.slice(-2);
 
@@ -41,7 +41,7 @@ const context = vm.createContext({
   localTime: String,
   fmtNum: String,
   // The real shared predicate, so the header's dash rule is the product's and not a stand-in.
-  isStateZero,
+  alertValueText,
   renderPanel: (desc, onSettled) => { calls.reads.push({ read: desc.read, title: desc.title, rowsKey: desc.rowsKey || null, columns: Array.isArray(desc.columns) ? desc.columns.length : 0, stateZeroDash: Array.isArray(desc.columns) ? desc.columns.filter((c) => c.stateZeroDash === true).map((c) => c.key) : [], viz: desc.viz, series: Array.isArray(desc.series) ? desc.series.length : 0, stats: Array.isArray(desc.stats) ? desc.stats.length : 0, xKey: desc.xKey || null }); settleLater(onSettled); return card(desc.title, "read"); },
   setPanelSignal: () => {},
   VIZ: { table: () => null, line: () => null, stat: () => null, bandlist: () => null },

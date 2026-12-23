@@ -47,6 +47,7 @@ const SEVERITY_RANK = { critical: 0, warning: 1, info: 2, resolution: 3 };
    its stored 0 shows as a dash, as the Viewer's grid does, not as "0.0". A nonzero value on such a row is a real measurement and
    stays a number. The rule is util.js's isStateZero, shared with the triage card and the notebook. The CSV export and the copy
    commands carry the same dash (copyValue), and the raw number on every other row. */
+const bareNumber = (v) => applyFormat("num1", v);
 function stateOrRaw(a, key) {
   return isStateZero(a, key) ? "—" : a[key];
 }
@@ -56,8 +57,8 @@ const ALERT_COLUMNS = [
   { key: "server_name", label: "Server" },
   { key: "metric_name", label: "Alert Type" },
   { key: "severity", label: "Severity", sortValue: (a) => (a.severity == null ? null : (SEVERITY_RANK[a.severity] ?? 9)), render: (a) => severityCell(a) },
-  { key: "current_value", label: "Value", format: "num1", display: (a) => alertValueText(a, "current_value"), copyValue: (a) => stateOrRaw(a, "current_value") },
-  { key: "threshold_value", label: "Threshold", format: "num1", display: (a) => alertValueText(a, "threshold_value"), copyValue: (a) => stateOrRaw(a, "threshold_value") },
+  { key: "current_value", label: "Value", format: "num1", display: (a) => alertValueText(a, "current_value", bareNumber), copyValue: (a) => stateOrRaw(a, "current_value") },
+  { key: "threshold_value", label: "Threshold", format: "num1", display: (a) => alertValueText(a, "threshold_value", bareNumber), copyValue: (a) => stateOrRaw(a, "threshold_value") },
   { key: "status", label: "Channel", render: (a) => statusCell(a) },
   { key: "detail_text", label: "Detail", render: (a) => detailCell(a), copyValue: (a) => detailFullText(a) },
 ];

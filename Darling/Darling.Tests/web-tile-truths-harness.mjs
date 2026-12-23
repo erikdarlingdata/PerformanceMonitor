@@ -221,7 +221,7 @@ try {
   /* #7616 / #3631: the Blocking (recent) tile adds waits and captures into one number, so its hover names the units the service sent. */
   const blockingTileTitle = (detail) => {
     const tile = findAll(fleet.rollup({ total_servers: 2, total_blocking_events: 31, total_blocking_detail: detail, total_deadlocks: 0 }), (n) => hasClass(n, "tile"))
-      .find((n) => n.children[1] && n.children[1].textContent === "Blocking (recent)");
+      .find((n) => n.children[1] && n.children[1].textContent === "Blocking (past hour)");
     return tile ? tile.getAttribute("title") : "no tile";
   };
   const blockingTile = {

@@ -836,8 +836,8 @@ export const READ_FIELDS = {
         { key: "metric_name", label: "Alert Type" },
         /* stateZeroDash: a state-only row's stored 0 (the row's state_only: a resolution, Database State, Agent Not Running) is not a
            reading and shows as the dash Alert History shows, not 0.00; a measured row keeps its number. */
-        { key: "current_value", label: "Value", format: "num2", stateZeroDash: true, display: (r) => r.current_value_text ?? String(r.current_value ?? "—") },
-        { key: "threshold_value", label: "Threshold", format: "num2", stateZeroDash: true, display: (r) => r.threshold_value_text ?? String(r.threshold_value ?? "—") },
+        { key: "current_value", label: "Value", format: "num2", stateZeroDash: true },
+        { key: "threshold_value", label: "Threshold", format: "num2", stateZeroDash: true },
         { key: "notification_type", label: "Channel" },
         { key: "muted", label: "Muted", format: "bool" },
         { key: "detail_text", label: "Detail", wrap: true, localizeAlertDetail: true },

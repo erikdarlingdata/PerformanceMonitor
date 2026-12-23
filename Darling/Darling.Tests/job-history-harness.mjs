@@ -221,11 +221,11 @@ try {
   const realNow = Date.now;
   Date.now = () => Date.UTC(2026, 5, 15, 12, 0, 0);
   try {
-    out.range.items = pickerItems(main, "Window").filter((i) => i.disabled).map((i) => i.name);
+    out.range.items = pickerItems(main, "Time Range").filter((i) => i.disabled).map((i) => i.name);
   } finally {
     Date.now = realNow;
   }
-  out.range.shape = popupShape(main, "Window");
+  out.range.shape = popupShape(main, "Time Range");
   pickRange(main, "Time Range", "1d");
   await settle();
 
