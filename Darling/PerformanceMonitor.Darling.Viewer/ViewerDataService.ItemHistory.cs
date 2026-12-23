@@ -439,6 +439,7 @@ public sealed partial class ViewerDataService
         }
 
         await using var command = _dataSource.CreateCommand(QueryStoreHistorySql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         return await ReadQueryStoreHistoryAsync(command, serverId, databaseName, queryId, startUtc, endUtc, cancellationToken);
     }
 
@@ -491,6 +492,7 @@ public sealed partial class ViewerDataService
             }
 
             await using var command = new NpgsqlCommand(QueryStoreHistoryTableSql, connection, transaction);
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             return await ReadQueryStoreHistoryAsync(command, serverId, databaseName, queryId, plan.ReadStart, endUtc, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -504,7 +506,6 @@ public sealed partial class ViewerDataService
         NpgsqlCommand command, int serverId, string databaseName, long queryId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
         var rows = new List<ViewerQueryStoreHistoryRow>();
-        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName ?? "" });
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = queryId });
