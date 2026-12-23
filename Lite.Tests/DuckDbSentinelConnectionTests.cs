@@ -685,8 +685,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
     /// #4262 round 1 finding 3. <c>QueryStoreSliceRepairService.PromoteRewrittenFileAsync</c> calls
     /// <c>CreateArchiveViewsAsync</c> while its own caller already holds the write lock — contrary to the
     /// review's claim that call site held no lock. <c>s_dbLock</c> is <c>NoRecursion</c>, so this proves
-    /// the public method survives being called from a write-lock holder (backstopped by
-    /// <c>AcquireReadLock</c>'s recursion catch) rather than throwing <c>LockRecursionException</c>.
+    /// the public method survives being called from a write-lock holder (which skips the gate and the read
+    /// lock, #12954) rather than throwing <c>LockRecursionException</c>.
     /// </summary>
     [Fact]
     public async Task CreateArchiveViewsAsync_CalledWhileHoldingWriteLockOnSameThread_DoesNotThrow()

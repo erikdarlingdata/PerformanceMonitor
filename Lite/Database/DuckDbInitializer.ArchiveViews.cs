@@ -23,8 +23,8 @@ public partial class DuckDbInitializer
     /// archive cycle.
     /// <para>Takes the READ lock (#4262): callers holding no lock would otherwise let this connection outlive a
     /// concurrent <see cref="ResetDatabaseAsync"/> and attach the reopened sentinel to the OLD handle. A caller that
-    /// holds the write lock must call <see cref="CreateArchiveViewsCoreAsync"/>, because <see cref="s_dbLock"/> is
-    /// <see cref="LockRecursionPolicy.NoRecursion"/>.</para>
+    /// holds the write lock goes straight to <see cref="CreateArchiveViewsCoreAsync"/>. A caller must not hold the read lock:
+    /// waiting for the gate with it can deadlock behind a queued writer.</para>
     /// <para>Rebuilds run one after the other (#12954): the loser of a conflict between two would replace a good view with a
     /// table-only one.</para>
     /// </summary>
