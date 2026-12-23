@@ -305,7 +305,17 @@ internal static class DarlingMcpWindowNotice
     /// <see cref="ReadAsync"/> for one tool over [<paramref name="requestedStart"/>, <paramref name="windowEnd"/>], on
     /// <see cref="SourceFor"/>, naming <see cref="TableFor"/> in the notice.
     /// </summary>
-    internal static Task<McpWindowNotice> ReadForToolAsync(
+    internal static async Task<McpWindowNotice> ReadForToolAsync(
+        NpgsqlDataSource postgres, string tool, string serverName, DateTime requestedStart, DateTime windowEnd,
+        bool emptyAnswer, ILogger? logger, CancellationToken cancellationToken) =>
+        (await ReadForToolWithKeptStartAsync(postgres, tool, serverName, requestedStart, windowEnd, emptyAnswer, logger, cancellationToken)).Notice;
+
+    /// <summary>
+    /// #12933: <see cref="ReadForToolAsync"/> for a tool that also counts its collector's captures. The collection log outlives the rows,
+    /// so when the kept rows start inside the window, <c>CapturesAfter</c> is the exclusive start for a count over the kept part.
+    /// Null: count the whole window.
+    /// </summary>
+    internal static async Task<(McpWindowNotice Notice, DateTime? CapturesAfter)> ReadForToolWithKeptStartAsync(
         NpgsqlDataSource postgres, string tool, string serverName, DateTime requestedStart, DateTime windowEnd,
         bool emptyAnswer, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -318,13 +328,24 @@ internal static class DarlingMcpWindowNotice
         catch (KeyNotFoundException ex)
         {
             logger?.LogWarning(ex, "No window-notice table is listed for {Tool}; the answer goes without its window-floor notice.", tool);
-            return Task.FromResult(McpWindowNotice.Unavailable);
+            return (McpWindowNotice.Unavailable, null);
         }
 
-        return ReadAsync(
-            () => Probe(postgres, SourceFor(tool), serverName, requestedStart, windowEnd, cancellationToken),
+        DateTime? keptFrom = null;
+        var notice = await ReadAsync(
+            async () => keptFrom = await Probe(postgres, SourceFor(tool), serverName, requestedStart, windowEnd, cancellationToken),
             requestedStart, windowEnd, table, emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken);
+        /* One microsecond back keeps the capture at that instant in a count whose start is exclusive. */
+        return (notice, keptFrom > requestedStart ? keptFrom.Value.AddTicks(-TimeSpan.TicksPerMicrosecond) : null);
     }
+
+    /// <summary>#12933: true when no part of the window is kept, so nothing found in it is no all-clear.</summary>
+    internal static bool HoldsNothing(McpWindowNotice notice) => notice is { WindowTruncated: true, EffectiveStart: null };
+
+    /// <summary>#12933: the finding for a window whose rows are gone while its captures are still logged.</summary>
+    internal static string NotHeldFinding(string rowsName, string unknown, long captures, string? sawAny = null) =>
+        $"The store no longer holds the {rowsName} rows of this window, so {unknown}. The collection log counts "
+        + $"{CountText.Plural(captures, "successful capture")} in it{(sawAny == null ? "" : ", and " + sawAny)}.";
 
     /// <summary>
     /// #8074: <see cref="ReadForToolAsync"/> for a tool whose source depends on the target: it probes <paramref name="collectorTable"/>

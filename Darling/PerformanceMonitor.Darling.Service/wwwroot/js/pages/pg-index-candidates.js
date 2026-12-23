@@ -11,9 +11,10 @@
  * the statements it serves, where the suggestion came from and the figures the read returns. It is read-only. The hypothetical index check
  * runs SQL on the monitored server, so it stays in the Viewer: this page has no checkbox and no button, only a note that says where it is.
  *
- * Only util.js is imported, so the helpers run under Node with a small fake DOM. The table drawer is handed in (see indexCandidatesRender).
+ * Only util.js and plain-text.js are imported, so the helpers run under Node with a small fake DOM. The table drawer is handed in (see indexCandidatesRender).
  */
 import { el, captionStrip } from "../util.js";
+import { plainText, NOT_COLLECTED_LINE } from "../plain-text.js";
 
 /** The sentence under the grid. It names the Viewer panel and the button, and offers nothing to click here. It is a caption (what this page leaves to the Viewer), not a caveat about the data. */
 export const PG_INDEX_CANDIDATES_VIEWER_NOTE =
@@ -125,7 +126,9 @@ export function sourceNotesText(data) {
   for (const s of (data && Array.isArray(data.sources) ? data.sources : [])) {
     if (!s || s.state === "used") continue;
     const words = SOURCE_STATE_TEXT[s.state] || "answered " + String(s.state);
-    lines.push(sourceLabel(s.name) + " " + words + "." + (text(s.reason) ? " " + s.reason : ""));
+    /* #12934: each reason is put into words by itself, so an engine sentence in one cannot replace the whole note. The general line adds nothing to the words above. */
+    const reason = text(s.reason) ? plainText(s.reason) : null;
+    lines.push(sourceLabel(s.name) + " " + words + "." + (reason && reason !== NOT_COLLECTED_LINE ? " " + reason : ""));
   }
   for (const w of (data && Array.isArray(data.warnings) ? data.warnings : [])) {
     if (text(w)) lines.push(w);

@@ -320,4 +320,36 @@ VALUES ($1, $2, $3, $4, 5, 500, 'appdb', 'u', 'app', NULL,
             Assert.DoesNotContain("expected answer", cutMessage, StringComparison.Ordinal);
         });
     }
+
+    [Theory]
+    [InlineData("get_pg_session_states")]
+    [InlineData("get_pg_xmin_horizon")]
+    public async Task RowsInAPartlyKeptWindow_AreCountedAgainstTheCapturesFromWhereTheRowsStart_AgainstDevPostgres(string read)
+    {
+        var t = Of(read);
+        await RunAsync(t, "kept-part", async (c, ds, end, name) =>
+        {
+            /* #12933: a week that ends 25 days ago; the rows are kept 30 days, the runs longer. */
+            var until = end.AddDays(-25);
+            await SeedServerAsync(c, t, name, end.AddDays(-50), null, end);
+            foreach (var at in new[] { end.AddDays(-31.5), end.AddDays(-31), end.AddDays(-28) })
+            {
+                await WindowFloorLiveHarness.SeedRunAsync(c, name, t.Collector, "SUCCESS", at, TestContext.Current.CancellationToken);
+            }
+
+            await SeedRowAsync(t, c, name, until.AddMinutes(-5));
+            if (read == "get_pg_session_states")
+            {
+                await WindowFloorLiveHarness.SeedRunAsync(c, name, t.Collector, "SUCCESS", until.AddMinutes(-5), TestContext.Current.CancellationToken);
+            }
+
+            var root = WindowFloorLiveHarness.Parse(await t.Call(ds, name, 168, until));
+
+            Assert.Equal(2, root.GetProperty("captures_in_window").GetInt64());
+            if (read == "get_pg_xmin_horizon")
+            {
+                Assert.Equal(50, root.GetProperty("holders")[0].GetProperty("pct_of_window_winning").GetDouble());
+            }
+        });
+    }
 }

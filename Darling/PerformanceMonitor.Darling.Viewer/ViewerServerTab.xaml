@@ -4912,10 +4912,14 @@
                 <TabControl Grid.Row="1" x:Name="PgActivitySubTabs" Background="Transparent" BorderThickness="0"
                             ItemContainerStyle="{DynamicResource SubTabItemStyle}">
                     <TabItem Header="Blocking">
+                        <ScrollViewer x:Name="PgBlockingScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                      PreviewMouseWheel="PgBlockingScroll_PreviewMouseWheel">
                         <Grid Margin="0,8,0,0">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="*"/>
+                                <!-- #12939: a star row got nothing once the Auto grids below asked for more than the window. Every row is Auto, so the
+                                     page scrolls as Query Shapes does, and the chains grid keeps a MinHeight (a header and about six rows). -->
+                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
@@ -4937,6 +4941,7 @@
                                            Background="#22FFAA00"/>
                             </StackPanel>
                             <DataGrid Grid.Row="1" x:Name="PgBlockingChainsGrid" Style="{StaticResource DarkGrid}"
+                                      MinHeight="200" MaxHeight="360"
                                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True"
                                       EnableColumnVirtualization="True">
                                 <DataGrid.Columns>
@@ -5110,6 +5115,7 @@
                                 </DataGrid.Columns>
                             </DataGrid>
                         </Grid>
+                        </ScrollViewer>
                     </TabItem>
                     <!-- #2544 locks. A SIBLING of Blocking rather than part of it, because they answer
                          different questions from the same event: Blocking has the blocked/blocker PAIRS from
