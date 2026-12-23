@@ -924,6 +924,33 @@ public sealed class StoreServerPasswordRulesLiveTests
                 () => viewer.UpsertMonitoredServerAsync(Row(7801, "viewer-host", "a-new-protected-blob", "Mandatory", "renamed"), ct));
             Assert.Equal(PerformanceMonitor.Darling.Viewer.ViewerDataService.EditPasswordNeededText, refused.Message);
             Assert.Equal("Optional", await TextAsync(owner, "SELECT encrypt_mode FROM config_monitored_servers WHERE server_id = 7801", ct));
+
+            /* #12844: a PgBouncer password is kept with the TLS it was saved for. A rename saves; a weaker mode or trust does not. */
+            await InsertPgBouncerServerAsync(owner, 7803, "pooled", PgBouncerBlob, null, ct);
+            PerformanceMonitor.Darling.Viewer.MonitoredServerRow Pooled(string mode, bool trust) => new()
+            {
+                ServerId = 7803,
+                Name = "renamed pooled",
+                Host = "pooled",
+                Port = 5432,
+                Engine = "postgresql",
+                Database = "postgres",
+                Auth = "sql",
+                Username = "monitor",
+                EncryptedPassword = "a-new-protected-blob",
+                EncryptMode = mode,
+                TrustServerCertificate = trust,
+            };
+            await viewer.UpsertMonitoredServerAsync(Pooled("Mandatory", trust: false), ct);
+            foreach (var weaker in new[] { Pooled("Optional", trust: false), Pooled("Mandatory", trust: true) })
+            {
+                var kept = await Assert.ThrowsAsync<PerformanceMonitor.Darling.Viewer.MonitoredServerPasswordNeededException>(
+                    () => viewer.UpsertMonitoredServerAsync(weaker, ct));
+                Assert.Equal(RemediationSentence, kept.Message);
+            }
+
+            Assert.Equal("pooled|Mandatory|f", await TextAsync(owner, TlsColumnsSql + 7803, ct));
+            Assert.Equal("pooler:6432|stats|" + PgBouncerBlob, await TextAsync(owner, PgBouncerColumnsSql + 7803, ct));
         });
     }
 
