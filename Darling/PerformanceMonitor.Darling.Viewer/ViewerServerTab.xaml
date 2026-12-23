@@ -3644,6 +3644,43 @@
                             <TextBlock x:Name="TraceFlagsNoDataMessage" Style="{StaticResource EmptyHint}" Text="No trace flags are enabled on this server."/>
                         </Grid>
                     </TabItem>
+                    <TabItem Header="Configuration Audit">
+                        <Grid>
+                            <Grid.Resources>
+                                <local:SeverityBrushConverter x:Key="AuditSeverityBrush"/>
+                            </Grid.Resources>
+                            <DataGrid x:Name="ConfigAuditGrid" Style="{StaticResource DarkGrid}">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Binding="{Binding Setting}" Width="220">
+                                        <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Setting" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Setting" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
+                                    </DataGridTextColumn>
+                                    <DataGridTextColumn Binding="{Binding Status}" Width="90">
+                                        <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Status" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Status" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
+                                        <DataGridTextColumn.ElementStyle>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="{Binding Severity, Converter={StaticResource AuditSeverityBrush}}"/>
+                                            </Style>
+                                        </DataGridTextColumn.ElementStyle>
+                                    </DataGridTextColumn>
+                                    <DataGridTextColumn Binding="{Binding CurrentText}" Width="110" SortMemberPath="CurrentValue" ElementStyle="{StaticResource NumericCell}">
+                                        <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="CurrentText" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Current" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
+                                    </DataGridTextColumn>
+                                    <DataGridTextColumn Binding="{Binding SuggestedText}" Width="110" SortMemberPath="SuggestedValue" ElementStyle="{StaticResource NumericCell}">
+                                        <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="SuggestedText" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Suggested" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
+                                    </DataGridTextColumn>
+                                    <DataGridTextColumn Binding="{Binding Recommendation}" Width="*" MinWidth="300">
+                                        <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Recommendation" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Why" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
+                                        <DataGridTextColumn.ElementStyle>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="TextWrapping" Value="Wrap"/>
+                                            </Style>
+                                        </DataGridTextColumn.ElementStyle>
+                                    </DataGridTextColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <TextBlock x:Name="ConfigAuditNoDataMessage" Style="{StaticResource EmptyHint}" Visibility="Collapsed" Text="No configuration settings to audit."/>
+                        </Grid>
+                    </TabItem>
                 </TabControl>
             </Grid>
         </TabItem>
@@ -4846,8 +4883,39 @@
                      kind of fact one layer in: extensions say what this server CAN do, settings say what it
                      was told to do. Non-default first - several hundred parameters sorted alphabetically is
                      a dump, and the ones somebody chose are the answer. -->
-                <TextBlock Grid.Row="7" x:Name="PgServerConfigNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
-                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <StackPanel Grid.Row="7">
+                    <TextBlock Text="Configuration Audit" ToolTip="Which settings are worth changing?" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                    <TextBlock x:Name="PgConfigAuditNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                    <DataGrid x:Name="PgConfigAuditGrid" Style="{StaticResource DarkGrid}" MaxHeight="320"
+                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True"
+                              AutoGenerateColumns="False" IsReadOnly="True">
+                        <DataGrid.Resources>
+                            <local:SeverityBrushConverter x:Key="PgAuditSeverityBrush"/>
+                        </DataGrid.Resources>
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Setting" Binding="{Binding Setting}" Width="240"/>
+                            <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="110">
+                                <DataGridTextColumn.ElementStyle>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{Binding Severity, Converter={StaticResource PgAuditSeverityBrush}}"/>
+                                    </Style>
+                                </DataGridTextColumn.ElementStyle>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Header="Current" Binding="{Binding CurrentValue}" Width="140"/>
+                            <DataGridTextColumn Header="Table" Binding="{Binding ObjectName}" Width="180"/>
+                            <DataGridTextColumn Header="Why" Binding="{Binding Recommendation}" MinWidth="300" Width="*">
+                                <DataGridTextColumn.ElementStyle>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="TextWrapping" Value="Wrap"/>
+                                    </Style>
+                                </DataGridTextColumn.ElementStyle>
+                            </DataGridTextColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <TextBlock x:Name="PgServerConfigNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                </StackPanel>
                 <DataGrid Grid.Row="8" x:Name="PgServerConfigGrid" Style="{StaticResource DarkGrid}" MinHeight="110" MaxHeight="360"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
