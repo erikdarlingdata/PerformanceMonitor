@@ -100,7 +100,7 @@ public partial class CollectorScheduleEditorWindow : Window
     {
         ScheduleGrid.ItemsSource = null;
         ScheduleGrid.ItemsSource = _editingSchedules;
-        /*fault*/
+        ApplyFilter();
     }
 
     private void ApplyFilter() =>
