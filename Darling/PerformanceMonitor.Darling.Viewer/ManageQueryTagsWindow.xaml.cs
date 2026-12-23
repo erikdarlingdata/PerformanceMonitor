@@ -126,6 +126,7 @@ public partial class ManageQueryTagsWindow : Window
             _selected = selectedId is int selected ? Flatten(tree).FirstOrDefault(i => i.Tag.Id == selected) : null;
             NoQueryTagsMessage.Visibility = tree.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             MapText.Text = ManageQueryTagsModel.MapLine(snapshot.State);
+            MapText.ToolTip = ManageQueryTagsModel.MapDetail(snapshot.State);
             /* A chosen tag that is gone leaves the box empty, so the save refuses. */
             var ruleTag = (RuleTagBox.SelectedItem as QueryTagRow)?.Id;
             RuleTagBox.ItemsSource = _tags.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToList();

@@ -144,8 +144,8 @@ public partial class ViewerServerTab
                 new PgTrendLine("Cache Hit %", Times(d, p => p.CollectionTimeUtc), Values(d, p => p.CacheHitPct)),
                 new PgTrendLine("Worst Hit %", Times(d, p => p.CollectionTimeUtc), Values(d, p => p.WorstCacheHitPct)),
                 new PgTrendLine("Rollback %", Times(d, p => p.CollectionTimeUtc), Values(d, p => p.RollbackPct))).ToList()),
-            new PgTrendPanel("PgDb_Xact", "Transactions/sec", "xact/s", d.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
-                new PgTrendLine("Xact/sec", Times(d, p => p.CollectionTimeUtc), Values(d, p => p.TransactionsPerSecond))).ToList()),
+            new PgTrendPanel("PgDb_Xact", "Transactions/sec", "tx/sec", d.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
+                new PgTrendLine("Transactions/sec", Times(d, p => p.CollectionTimeUtc), Values(d, p => p.TransactionsPerSecond))).ToList()),
             new PgTrendPanel("PgDb_Temp", "Temp Bytes", "bytes", d.Count == 0 ? Array.Empty<PgTrendLine>() : new[]
             {
                 new PgTrendLine("Temp Bytes", Times(d, p => p.CollectionTimeUtc), Values(d, p => p.TempBytes)),
@@ -166,8 +166,8 @@ public partial class ViewerServerTab
               + "A step that persists is a plan or index change.");
         RenderPgTrendPanels(PgQueryDurationTrendHost, new[]
         {
-            new PgTrendPanel("PgQuery_Duration", "Mean ms/exec", "ms", qp.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
-                new PgTrendLine("Mean ms/exec", Times(qp, p => p.CollectionTimeUtc), Values(qp, p => p.Calls > 0 ? p.MeanExecMs : null)),
+            new PgTrendPanel("PgQuery_Duration", "Avg ms/exec", "ms", qp.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
+                new PgTrendLine("Avg ms/exec", Times(qp, p => p.CollectionTimeUtc), Values(qp, p => p.Calls > 0 ? p.MeanExecMs : null)),
                 new PgTrendLine("Peak ms/exec", Times(qp, p => p.CollectionTimeUtc), Values(qp, p => p.PeakMeanExecMs))).ToList()),
             new PgTrendPanel("PgQuery_Calls", "Calls/sec", "calls/s", qp.Count == 0 ? Array.Empty<PgTrendLine>() : new[]
             {

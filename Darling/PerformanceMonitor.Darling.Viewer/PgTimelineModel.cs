@@ -82,10 +82,10 @@ internal static class PgTimelineModel
         var checkpoints = reads.Checkpoints.Rows;
         var strips = new List<Strip>
         {
-            MakeStrip("waits", "Sampled wait load by class", "ms/s", reads.Waits.Status, "wait load", waits),
+            MakeStrip("waits", "Sampled wait load by class", "ms/sec", reads.Waits.Status, "wait load", waits),
             MakeStrip("cpu", "CPU", "%", reads.Cpu.Status, "instance CPU",
                 [new("CPU", "#2eaef1", Timed(reads.Cpu.Rows, r => r.SampleTimeUtc, r => r.CpuPercent))], max: 100),
-            MakeStrip("tps", "Transactions per second", "tx/s", reads.Server.Status, "server transactions",
+            MakeStrip("tps", "Transactions per second", "tx/sec", reads.Server.Status, "server transactions",
                 [new("Transactions", "#81c784", Timed(server, p => p.CollectionTimeUtc, p => p.TransactionsPerSecond))]),
             MakeStrip("temp", "Temp spill", "per second", reads.Server.Status, "temp-file spill",
                 [new("Temp bytes", "#ffb74d", Timed(server, p => p.CollectionTimeUtc, p => p.TempBytesPerSecond))], bytes: true),

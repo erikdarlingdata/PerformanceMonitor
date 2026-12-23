@@ -82,8 +82,12 @@ public sealed class ManageQueryTagsModel
 
     public static string MapLine(QueryTagState state) =>
         state.BuiltVersion >= state.RulesVersion
-            ? "The tag map is current."
-            : string.Create(CultureInfo.InvariantCulture, $"The tag map is behind (rules_version {state.RulesVersion}, built_version {state.BuiltVersion}): it catches up on the collector's next pass.");
+            ? "Query tags are up to date."
+            : "Query tags are catching up with your latest rule changes.";
+
+    /// <summary>The two versions behind <see cref="MapLine"/>, for its tooltip.</summary>
+    public static string MapDetail(QueryTagState state) =>
+        string.Create(CultureInfo.InvariantCulture, $"Rules version {state.RulesVersion}, built version {state.BuiltVersion}");
 
     public static string KeyText(QueryTagAssignmentRow a) =>
         a.Kind == "hash" ? a.QueryHash ?? string.Empty : $"{a.DatabaseName}.{a.SchemaName}.{a.ObjectName}";
