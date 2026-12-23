@@ -100,7 +100,7 @@ out.deltaMeasured = describe(panelEmptyStrip({}, { kind: "empty", status: "empty
 out.deltaMessage = deltaMessage;
 
 /* #7410: the Query Heatmap's "nothing collected IN the window" reply says a collector that stopped looks exactly like this. The real card must show that, not a sentence that says the server was idle. */
-const heatmapStopped = "example-pg-01 has query stats from outside this window but nothing collected IN the last 6 hour(s), so the grid has no columns rather than no hot cells. Widen hours_back, or check get_collection_health - a collector that stopped looks exactly like this.";
+const heatmapStopped = "example-pg-01 has query stats from outside this window but nothing collected in the last 6 hour(s), so the grid has no columns rather than no hot cells. Widen hours_back, or check get_collection_health - a collector that stopped looks exactly like this.";
 {
   const { queryHeatmapCard } = await import(pathToFileURL(root + "/pages/query-heatmap.js").href);
   globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ status: "empty", message: heatmapStopped, hints: null }) });
