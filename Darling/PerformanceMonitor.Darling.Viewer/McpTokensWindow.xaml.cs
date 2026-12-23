@@ -51,7 +51,7 @@ public partial class McpTokensWindow : Window
     private void SetButtons()
     {
         RefreshButton.Visibility = _readOnly ? Visibility.Collapsed : Visibility.Visible;
-        RevokeButton.Visibility = RefreshButton.Visibility;
+        RevokeButton.Visibility = Visibility.Visible;
         RefreshButton.IsEnabled = !_busy;
         RevokeButton.IsEnabled = !_busy && !_readOnly && Selected?.IsLive == true;
     }
