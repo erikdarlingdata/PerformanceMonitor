@@ -77,6 +77,7 @@ public partial class ServerTab : UserControl
             QueryStoreRegressionsCapNote.Text = RegressionsNote(
                 rows.Count, rows.Count > 0 ? rows[0].TotalCount : 0, shortBaseline ? ServerTimeHelper.FormatServerTime(dataStart) : null, leftOut);
             QueryStoreRegressionsCapNote.Visibility = QueryStoreRegressionsCapNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            await ShowGridNoteAsync(QueryStoreRegressionsGrid, "query_store", rows.Count, RegressionsEmptyText(hasBaseline, hasRecent));
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)
         {

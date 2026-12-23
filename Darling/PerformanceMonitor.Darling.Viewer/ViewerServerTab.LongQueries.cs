@@ -143,5 +143,10 @@ public partial class ViewerServerTab
         await ShowEventDataStartAsync(LongQueriesTruncationBanner, dataStartTask, "Long Queries", startUtc, rows.Select(r => r.EventTime), ViewerDataService.LongQueriesRowCap);
 
         SetDefaultSortIfNone(LongQueryCompletionsGrid, "DurationMicroseconds", ListSortDirection.Descending);
+        /* With the trace off the banner speaks and the grid stays silent. */
+        if (LongQueriesDisabledWarning.Visibility != Visibility.Visible)
+        {
+            await ShowGridNoteAsync(LongQueryCompletionsGrid, "long_query_completions", rows.Count, PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true));
+        }
     }
 }

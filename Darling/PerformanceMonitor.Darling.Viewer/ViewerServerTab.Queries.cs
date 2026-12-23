@@ -364,6 +364,7 @@ public partial class ViewerServerTab
             var served = ProcStatsHourlyServedOnLoad(read, startUtc, endUtc, out _procStatsSlicerReadsRollup);
             UpdateTruncationBanner(ProcStatsTruncationBanner, await DataStartOrNullAsync(floorTask, "Procedure Stats"), startUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote), served);
             await UpdateProcStatsLeftOutBannerAsync(read, startUtc, endUtc, timer);
+            await ShowGridNoteAsync(ProcedureStatsGrid, "procedure_stats", rows.Count, "No procedure executions in this window.");
             await LoadProcStatsSlicerAsync(startUtc, endUtc, slicerTask,
                 () => Timed(timer, "slicer read (retry)", _dataService.GetProcStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)));
         }
@@ -671,6 +672,7 @@ public partial class ViewerServerTab
         await AwaitReadWatchingProbeAsync(floorReadTask, floorTask, "Query Store Regressions");
         var read = floorReadTask.Result;
         ShowQueryStoreRegressionsRows(read);
+        await ShowGridNoteAsync(QueryStoreRegressionsGrid, "query_store", read.Rows.Count, QueryStoreRegressionsEmptyText);
         /* #6750: when the interval tables served below raw's floor, the banner names where the cost baseline started, not raw's floor.
            The read has awaited the probe already, so swapping the task here loses nothing. */
         floorTask = ServedStartOr(read, floorTask);
@@ -811,6 +813,11 @@ public partial class ViewerServerTab
            earliest row shown. The rows window on collection_time, the column they show, so there is no earlier event time to name. */
         await ShowEventDataStartAsync(PlanCorrectionsTruncationBanner, dataStartTask, "Plan Corrections", startUtc, rows.Select(r => (DateTime?)r.CollectionTime), ViewerDataService.PlanCorrectionsRowCap);
         SetDefaultSortIfNone(PlanCorrectionGrid, "Score", ListSortDirection.Descending);
+        /* Where the version has no automatic tuning, the grid already says so. */
+        if (_planCorrectionOwnText == PlanCorrectionsQuietWindowText)
+        {
+            await ShowGridNoteAsync(PlanCorrectionGrid, "plan_correction", rows.Count, _planCorrectionOwnText);
+        }
     }
 
     // ── Slicers (Lite's ServerTab.Slicers.cs; the slicer sends UTC bounds, the viewer reads take naive UTC) ──

@@ -279,8 +279,12 @@ public partial class ViewerServerTab
         ClientStep(timer, "Blocked Process Reports grid build", () => _blockedProcessFilterMgr!.UpdateData(rows));
         await ShowEventDataStartAsync(BlockedProcessReportsTruncationBanner, dataStartTask, "Blocked Process Reports", startUtc, rows.Select(r => r.EventTime), ViewerDataService.BlockedProcessReportsRowCap, read.CappedSourceStartUtc);
         await ShowSeparatelyMonitoredNotesAsync(timer);
+        await ShowBlockedProcessGridNoteAsync(rows.Count);
         await LoadBlockingSlicerAsync(startUtc, endUtc, timer);
     }
+
+    private Task ShowBlockedProcessGridNoteAsync(int rowCount) =>
+        ShowGridNoteAsync(BlockedProcessReportGrid, "blocked_process_report", rowCount, "No blocked process reports in this window.");
 
     /// <summary>
     /// A master target's Blocking and Deadlocks lists keep its server-wide rows while its counts skip the databases
@@ -308,9 +312,12 @@ public partial class ViewerServerTab
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Deadlocks");
         var rows = dataReadTask.Result;
         var details = await ParseDeadlocksOffUiThreadAsync(rows);
+        /* The parse just worded the grid's own text for this window. */
+        var ownText = PerformanceMonitor.Ui.EmptyState.GetText(DeadlockGrid) ?? PerformanceMonitor.Common.DeadlockGridEmptyText.NoDeadlocks;
         ClientStep(timer, "Deadlocks grid build", () => _deadlockFilterMgr!.UpdateData(details));
         await ShowEventDataStartAsync(DeadlocksTruncationBanner, dataStartTask, "Deadlocks", startUtc, rows.Select(r => r.DeadlockTime), ViewerDataService.DeadlocksRowCap);
         await ShowSeparatelyMonitoredNotesAsync(timer);
+        await ShowGridNoteAsync(DeadlockGrid, "deadlocks", rows.Count, ownText);
         await LoadDeadlockSlicerAsync(startUtc, endUtc, timer);
     }
 

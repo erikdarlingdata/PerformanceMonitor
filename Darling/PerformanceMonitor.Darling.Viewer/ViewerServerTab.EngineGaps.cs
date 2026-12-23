@@ -263,6 +263,34 @@ public partial class ViewerServerTab
             () => _dataService.GetServiceStartedAsync(), _server.SqlMajorVersion ?? 0);
 
     /// <summary>
+    /// For a grid whose only message is its empty text (#12805): with no rows it says the gap note in place of
+    /// <paramref name="ownText"/>. A grid with rows reads nothing.
+    /// </summary>
+    private Task ShowGridNoteAsync(DataGrid grid, string collectorName, int rowCount, string ownText) =>
+        ShowGridNoteAsync(grid, rowCount, ownText, () => EngineGapStateAsync(collectorName, 0));
+
+    internal static async Task ShowGridNoteAsync(
+        DataGrid grid, int rowCount, string ownText, Func<Task<(string Text, Visibility Visibility)>> readGap)
+    {
+        if (rowCount > 0)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetText(grid, ownText);
+            return;
+        }
+
+        var (text, visibility) = await readGap();
+
+        /* A newer read may have filled the grid meanwhile. */
+        if (grid.Items.Count > 0)
+        {
+            return;
+        }
+
+        PerformanceMonitor.Ui.EmptyState.SetText(grid, visibility == Visibility.Visible ? text : ownText);
+        PerformanceMonitor.Ui.EmptyState.Show(grid, true);
+    }
+
+    /// <summary>
     /// Fills a surface's message element once its data is bound, with what <see cref="EngineGapStateFromRuns"/> says.
     /// </summary>
     /// <param name="keepsOwnEmptyText">Whether the element has its own words for an empty surface with no note

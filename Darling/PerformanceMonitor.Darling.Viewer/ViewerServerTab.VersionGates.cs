@@ -17,6 +17,8 @@ public partial class ViewerServerTab : UserControl
     /// <summary>What the Plan Corrections grid says when its window holds no rows on a server whose version has automatic tuning.</summary>
     internal const string PlanCorrectionsQuietWindowText = "No plan corrections in this window.";
 
+    private string _planCorrectionOwnText = PlanCorrectionsQuietWindowText;
+
     /// <summary>
     /// The engine facts the plan_correction collector's gate reads, from the server's registry entry (the same facts the FinOps PVS grid
     /// and get_plan_corrections read). A registry entry with no version is unknown, which is assumed newest.
@@ -38,6 +40,7 @@ public partial class ViewerServerTab : UserControl
     {
         var collectorSentence = PlanCorrectionCollector.NoRowsMessage(target);
         EmptyState.SetText(AutomaticTuningGrid, collectorSentence);
-        EmptyState.SetText(PlanCorrectionGrid, PlanCorrectionCollector.Instance.AppliesTo(target) ? PlanCorrectionsQuietWindowText : collectorSentence);
+        _planCorrectionOwnText = PlanCorrectionCollector.Instance.AppliesTo(target) ? PlanCorrectionsQuietWindowText : collectorSentence;
+        EmptyState.SetText(PlanCorrectionGrid, _planCorrectionOwnText);
     }
 }

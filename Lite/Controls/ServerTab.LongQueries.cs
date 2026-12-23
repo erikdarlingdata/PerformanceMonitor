@@ -94,6 +94,9 @@ public partial class ServerTab
             SetDefaultSortIfNone(LongQueryCompletionsGrid, "DurationMicroseconds", ListSortDirection.Descending);
             var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
             await RefreshCappedGridBannerAsync(QueryWindowRelation.LongQueryCompletions, LongQueriesWindowTruncatedBanner, windowStart, windowEnd, task.Result, LocalDataService.LongQueryGridCap, LongQueryRowTimeUtc);
+            /* With the trace off the banner speaks and the grid stays silent. */
+            if (traceEnabled)
+                await ShowGridNoteAsync(LongQueryCompletionsGrid, "long_query_completions", task.Result.Count, LongQueriesEmptyText.Text(traceEnabled: true));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
