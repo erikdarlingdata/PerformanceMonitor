@@ -30,6 +30,9 @@ public partial class ViewerServerTab
     private string _activeQueriesSlicerMetric = "Sessions";
     private List<TimeSliceBucket>? _activeQueriesSlicerData;
 
+    /// <summary>The newest load or drag of the snapshot grid: an older drag that finishes late writes nothing (#12948).</summary>
+    private int _snapshotGridLoad;
+
     /* Set around a programmatic drill-down navigation (heatmap / per-chart "Show Active Queries at This
        Time" / Overview lane) so the inner-tab AND sub-tab SelectionChanged auto-refreshes don't clobber the
        drill-down's own filtered read via an async race — Lite's _suppressActiveQueriesAutoRefresh. Gated in
@@ -61,6 +64,7 @@ public partial class ViewerServerTab
     private async Task LoadActiveQueriesAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         timer?.Surface = "Queries > Active Queries";
+        _snapshotGridLoad++;
         /* Deep-link shield (aggregate-tab "Open in Active Queries"): opening this server tab triggers the
            tab-activation refresh, which lands here over the toolbar window and would clobber the targeted
            read. Honor a pending deep-link window instead so a concurrent activation load uses the SAME
@@ -124,11 +128,24 @@ public partial class ViewerServerTab
         var timer = new ViewerLoadTimer();
         try
         {
+            var load = ++_snapshotGridLoad;
             var dataStartTask = _dataService.GetQuerySnapshotsDataStartAsync(_server.ServerId, e.StartUtc, e.EndUtc);
             var dataReadTask = Timed(timer, "grid read", _dataService.GetLatestQuerySnapshotsAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
             await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Active Queries");
             var (totalCount, snapshots) = dataReadTask.Result;
-            await SetGridEmptyTextAsync(QuerySnapshotsGrid, snapshots.Count, ActiveQueriesNote(e.StartUtc, e.EndUtc, timer), NoActiveQueriesText);
+            var note = ActiveQueriesNote(e.StartUtc, e.EndUtc, timer);
+            if (snapshots.Count == 0)
+            {
+                await note.Value;
+            }
+
+            /* #12948: a newer drag or load owns the grid, so this one's rows and words are dropped. */
+            if (load != _snapshotGridLoad)
+            {
+                return;
+            }
+
+            await SetGridEmptyTextAsync(QuerySnapshotsGrid, snapshots.Count, note, NoActiveQueriesText);
             _querySnapshotsFilterMgr!.UpdateData(snapshots);
             LatestSnapshotIndicator.Text = snapshots.Count < totalCount ? $"Showing the newest 1,000 of {totalCount:N0}" : "";
             UpdateTruncationBanner(QuerySnapshotsTruncationBanner, await DataStartOrNullAsync(dataStartTask, "Active Queries"), e.StartUtc);
@@ -375,6 +392,7 @@ public partial class ViewerServerTab
            or miss one it does: ask the probe about the window drawn here (fromUtc, not the toolbar's start), beside the
            rows read, and set the banner once they are bound, as the deep-link branch of LoadActiveQueriesAsync does for
            the same window (a deep link reaches both, and the two writes agree). */
+        _snapshotGridLoad++;
         var dataStartTask = Timed(timer, "data start", _dataService.GetQuerySnapshotsDataStartAsync(_server.ServerId, fromUtc, toUtc));
         var dataReadTask = Timed(timer, "grid read", _dataService.GetLatestQuerySnapshotsAsync(_server.ServerId, fromUtc, toUtc, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Active Queries");

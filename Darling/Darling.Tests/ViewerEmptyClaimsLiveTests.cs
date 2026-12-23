@@ -121,6 +121,29 @@ public sealed class ViewerEmptyClaimsLiveTests
                 }
             }
 
+            /* Blocking Stats, Current Waits and Resource use by tag over the hour the blocking collectors run in. */
+            foreach (var (id, count, starts) in new (int, string, string?)[]
+            {
+                (Watched, "0", null), (Stopped, "--", "Only "), (Failed, "--", "The deadlocks collector ran"),
+            })
+            {
+                static string At(DateTime at) => at.ToString("s");
+                var hour = end.AddHours(-1);
+                var stats = await viewer.BlockingStatsUnwatchedAsync(id, hasBlocking: false, hasDeadlocks: false, hour, end, At);
+                Assert.Equal((count, count), (ViewerServerTab.CountOrUnwatched(0, stats.Blocking), ViewerServerTab.CountOrUnwatched(0, stats.Deadlocks)));
+                Assert.Equal("1", ViewerServerTab.CountOrUnwatched(1, stats.Deadlocks));
+                Assert.Equal((null, null), await viewer.BlockingStatsUnwatchedAsync(id, hasBlocking: true, hasDeadlocks: true, hour, end, At));
+
+                var waits = await viewer.CurrentWaitsUnwatchedAsync(id, hasDuration: false, hasBlocked: false, start, end, At);
+                Assert.Equal((starts is null, starts is null), (waits.Duration is null, waits.Blocked is null));
+                var withRows = await viewer.CurrentWaitsUnwatchedAsync(id, hasDuration: true, hasBlocked: false, start, end, At);
+                Assert.Equal((null, waits.Blocked), withRows);
+
+                var byTag = await viewer.GetQueryTagRollupDataAsync([id], hour, end, ct);
+                var deadlocks = QueryTagUsageView.Build(byTag, [(id, "s" + id)], allServers: false, tagFilter: null).Tables.Single(t => t.Section == "deadlocks");
+                Assert.StartsWith(starts ?? "No deadlock graphs in the window.", deadlocks.Message, StringComparison.Ordinal);
+            }
+
             /* All Servers: the first server that was not watched to the end is named. */
             var servers = new ViewerDataService.JobHistoryServers([new(Watched, "s-watched"), new(Failed, "s-failed")], new HashSet<int>());
             Assert.StartsWith("s-failed: The job_history collector ran", await viewer.JobHistoryEmptyClaimAsync(null, servers, start, end, ct), StringComparison.Ordinal);
@@ -200,7 +223,7 @@ public sealed class ViewerEmptyClaimsLiveTests
                 RETURNING server_id
             ), runs AS (
                 SELECT c AS collector, $1 - make_interval(hours => h) AS at, h >= 12 AS early
-                FROM unnest(ARRAY['job_history', 'procedure_stats', 'query_stats', 'query_store', 'trace_flags']) AS c, generate_series(0, 24) AS h
+                FROM unnest(ARRAY['job_history', 'procedure_stats', 'query_stats', 'query_store', 'trace_flags', 'waiting_tasks']) AS c, generate_series(0, 24) AS h
                 UNION ALL
                 SELECT c, $1 - make_interval(mins => m), m >= 30
                 FROM unnest(ARRAY['blocked_process_report', 'dmv_blocking_snapshot', 'deadlocks', 'pg_database_stats']) AS c, generate_series(0, 60, 5) AS m
