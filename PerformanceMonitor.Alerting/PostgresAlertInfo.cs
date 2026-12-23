@@ -370,6 +370,17 @@ public sealed record PostgresReplicationLagRead(
     DateTime? NewestSampleUtc,
     IReadOnlyList<PostgresReplicationLagStandby> Standbys);
 
+/// <summary>#12875: one Patroni member. <paramref name="Gone"/> marks a member listed in the last 24 hours and not in the newest snapshot.</summary>
+public sealed record PostgresPatroniMember(string Name, string? Role, string? State, bool Gone = false);
+
+/// <summary>#12875: the newest Patroni snapshot of a server. <see cref="PostgresReadStatus.NoSample"/> when there is none, it is stale, or another server raises this cluster's alerts.</summary>
+public sealed record PostgresPatroniRead(
+    PostgresReadStatus Status,
+    DateTime? NewestSampleUtc,
+    string Scope,
+    bool Paused,
+    IReadOnlyList<PostgresPatroniMember> Members);
+
 /// <summary>One volume of the storage alert. Total and percent are null when no honest percent exists: RDS
 /// autoscaling or no allocated size, and Aurora local storage (#12274).</summary>
 /// <param name="Volume">Mount point, <c>RDS storage</c> or <c>Aurora local storage</c>.</param>
