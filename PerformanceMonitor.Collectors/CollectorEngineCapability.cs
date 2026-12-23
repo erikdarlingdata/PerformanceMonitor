@@ -301,8 +301,8 @@ public static class CollectorEngineCapability
                                        Azure kind and stays unset on every other kind. */
                                     foreach (var azureResourceId in isAzurePostgres ? new string?[] { null, "set" } : new string?[] { null })
                                     {
-                                        /* #12875: an operator sets the Patroni addresses, so they vary on the self-hosted kind only. */
-                                        foreach (var patroniUrls in isAurora || isAzurePostgres || isAwsRds ? new string?[] { null } : new string?[] { null, "set" })
+                                        /* #12875: an operator sets the Patroni addresses, so they vary. The collectors' own gate shuts the managed kinds out. */
+                                        foreach (var patroniUrls in new string?[] { null, "set" })
                                         yield return new CollectorTargetInfo
                                         {
                                             PatroniUrls = patroniUrls,

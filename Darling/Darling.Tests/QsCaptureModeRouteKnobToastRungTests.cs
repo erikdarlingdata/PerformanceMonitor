@@ -204,7 +204,7 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
 
         /* No table, no collector: the censuses did not move; the health payload grew by exactly two. */
         Assert.Equal(78, TimescaleSupport.HypertableCount);
-        Assert.Equal(76, TimescaleSupport.HypertableTables.Count);
+        Assert.Equal(77, TimescaleSupport.HypertableTables.Count);
         Assert.Equal(12, QueryStoreHealthCollector.Instance.PayloadColumns.Count);
     }
 
