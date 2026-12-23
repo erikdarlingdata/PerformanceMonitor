@@ -11,7 +11,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>#12970, run under Node through the admin harness: typed profile and note text is neither lost nor saved for another scope.</summary>
+/// <summary>#12970, run under Node through the admin harness: typed profile text is neither lost nor saved for another scope.</summary>
 [Trait("Cost", "Slow")]
 public sealed class AdminUnsavedTextBehaviourTests
 {
@@ -27,12 +27,20 @@ public sealed class AdminUnsavedTextBehaviourTests
         Assert.Equal(["2026-01-01T00:00:00Z", "2026-02-02T00:00:00Z"], page.GetProperty("versions").EnumerateArray().Select(v => v.GetString()!));
     }
 
+    // #12974: pasted profile text over the limit is kept whole, counted beside the box and refused; text at the limit is saved.
     [Fact]
-    public void ANoteForAServerThatIsGone_IsNotWrittenForTheFleet()
+    public void AProfileOverTheLimit_IsNotCut_ShowsTheCount_AndIsRefused()
     {
-        var page = AdminServerEditBehaviourTests.Run("noteServerGone");
+        var page = AdminServerEditBehaviourTests.Run("profileOverLimit");
+        var refused = page.GetProperty("refused");
 
-        Assert.Equal("The note was not written. Choose the fleet or a server in About.", page.GetProperty("status").GetString());
-        Assert.Equal(0, page.GetProperty("writes").GetInt32());
+        Assert.Equal("4001 of 4000 characters", Assert.Single(page.GetProperty("typed").EnumerateArray()).GetString());
+        Assert.False(refused.GetProperty("cut").GetBoolean());
+        Assert.Equal(4001, refused.GetProperty("length").GetInt32());
+        Assert.Equal("4001 of 4000 characters", Assert.Single(refused.GetProperty("count").EnumerateArray()).GetString());
+        Assert.Contains("The profile was not saved. Profile has 4001 characters and the limit is 4000.", refused.GetProperty("text").GetString());
+        Assert.Equal(0, refused.GetProperty("writes").GetInt32());
+        Assert.Empty(page.GetProperty("atLimit").EnumerateArray());
+        Assert.Equal(1, page.GetProperty("writes").GetInt32());
     }
 }

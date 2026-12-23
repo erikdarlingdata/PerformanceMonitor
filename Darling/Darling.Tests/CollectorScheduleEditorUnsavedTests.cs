@@ -231,4 +231,29 @@ public sealed class CollectorScheduleEditorUnsavedTests
             Assert.Contains(Assert.Single(harness.Written).Rows, r => r.CollectorName == "server_config" && r.FrequencyMinutes == 45);
         });
     }
+
+    [Fact]
+    public void Closing_WhileASavedScheduleIsReadAgain_ClosesOnceItIsRead()
+    {
+        OnShownWindow(async (window, harness) =>
+        {
+            var read = window.ReadSchedules;
+            var release = new TaskCompletionSource();
+            window.ReadSchedules = async () =>
+            {
+                await release.Task;
+                return await read();
+            };
+            harness.Answer = MessageBoxResult.Yes;
+            Type(window, "server_config", "Every (min)", "45");
+            window.ScopeCombo.SelectedIndex = 1;
+            await Until(() => harness.Written.Count == 1);
+
+            window.Close();
+            Assert.False(harness.Closed);
+            release.SetResult();
+            await Until(() => harness.Closed);
+            Assert.Equal(1, harness.Asked);
+        });
+    }
 }

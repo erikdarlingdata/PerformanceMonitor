@@ -31,7 +31,7 @@ public partial class AlertRuleEditDialog : Window
     private readonly IReadOnlyList<DarlingTag> _tags;
     private bool _loading = true;
     private readonly Func<AlertRuleEditDialog, Task<string?>>? _save;
-    private bool _saving;
+    private readonly DialogSave _saver;
 
     public string RuleName { get; private set; } = "";
 
@@ -55,8 +55,7 @@ public partial class AlertRuleEditDialog : Window
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
         _save = save;
-        /* A save in flight keeps the window open, so its answer has somewhere to show. */
-        Closing += (_, e) => e.Cancel = _saving;
+        _saver = new DialogSave(this, SaveButton, StatusText);
         _existing = existing;
         _tags = tags;
         _baseJson = existing?.DefinitionJson ?? template?.DefinitionJson;
@@ -254,7 +253,7 @@ public partial class AlertRuleEditDialog : Window
         StatusText.Foreground = (System.Windows.Media.Brush)FindResource(refusal is null ? "ForegroundMutedBrush" : "WarningTextBrush");
     }
 
-    private async void Save_Click(object sender, RoutedEventArgs e)
+    private void Save_Click(object sender, RoutedEventArgs e)
     {
         var refusal = Check(out var definitionJson, out var expiry);
         if (refusal is not null)
@@ -268,31 +267,7 @@ public partial class AlertRuleEditDialog : Window
         RuleEnabled = EnabledCheck.IsChecked == true;
         DefinitionJson = definitionJson;
         ExpiresAtUtc = expiry;
-        if (_save is not null)
-        {
-            SaveButton.IsEnabled = false;
-            _saving = true;
-            string? storeRefusal;
-            try
-            {
-                storeRefusal = await _save(this);
-            }
-            catch (Exception ex)
-            {
-                storeRefusal = ex.Message;
-            }
-
-            _saving = false;
-            SaveButton.IsEnabled = true;
-            if (storeRefusal is not null)
-            {
-                StatusText.Text = storeRefusal;
-                StatusText.Foreground = (System.Windows.Media.Brush)FindResource("WarningTextBrush");
-                return;
-            }
-        }
-
-        DialogResult = true;
+        _saver.Run(_save is null ? null : () => _save(this));
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e) => DialogResult = false;

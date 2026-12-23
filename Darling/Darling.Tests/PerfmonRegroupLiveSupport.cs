@@ -147,6 +147,11 @@ internal static class PerfmonRegroupLiveSupport
     /// loses on a slow one. 120 s is far above every cap and cancel in the re-group live tests, so the cap is the ONLY timeout that can end the wait.</summary>
     internal const string LockTimeoutFarAboveTheCap = "120s";
 
+    /// <summary>A 2 s statement cap for <paramref name="held"/> alone (#12997). Every other chunk has the product's cap, so a slow runner cannot
+    /// make a chunk nobody holds time out.</summary>
+    internal static Func<string, int> TwoSecondCapOn(string held)
+        => chunk => chunk == held ? 2 : TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds;
+
     /// <summary>Another session holds ROW EXCLUSIVE on the chunk inside an open transaction, which conflicts with the
     /// EXCLUSIVE lock both halves of the re-group ask for.</summary>
     internal static async Task<HeldLock> HoldLockAsync(string connectionString, string chunk, CancellationToken ct)

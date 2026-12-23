@@ -30,7 +30,7 @@ public sealed class ViewerPgIndexCandidateNoteTests
     [Theory]
     [InlineData("not_collected", "is not collected on this server")]
     [InlineData("precondition", "is waiting on a setup step on the monitored server")]
-    [InlineData("unavailable", "could not be read, so this is not an all-clear")]
+    [InlineData("unavailable", "gave no answer for this range, so this is not an all-clear")]
     public void AnEmptyList_WhenASourceDidNotReadClean_GivesThatStatesWords_NotTheAllClear(string state, string words)
     {
         var note = PgIndexCandidateNote.Compose(

@@ -80,6 +80,40 @@ public sealed class ManageQueryTagsModelTests : IClassFixture<SharedDuckDbFixtur
         Assert.Empty(await _data.GetQueryTagRulesAsync());
     }
 
+    /// <summary>#12968: a save sends only what the form changed, so a change made over MCP since the window read the rule stays.</summary>
+    [Fact]
+    public async Task SavingARule_KeepsAnotherWritersChange_ToAFieldTheFormDidNotChange()
+    {
+        var tag = await _data.CreateQueryTagAsync("Reports", null);
+        var other = await _data.CreateQueryTagAsync("Etl", null);
+        var id = await _data.AddQueryTagRuleAsync(new QueryTagRuleInput(QueryTagRuleField.Login, "svc*", tag));
+        var opened = Assert.Single(await _data.GetQueryTagRulesAsync());
+        await _data.UpdateQueryTagRuleAsync(id, new QueryTagRuleInput(QueryTagRuleField.Login, "etl*", other, 100, false, 7));
+
+        var outcome = await _model.UpdateRuleAsync(opened, new QueryTagRuleForm(QueryTagRuleField.Login, "svc*", tag, Priority: 5));
+
+        Assert.True(outcome.Ok, outcome.Message);
+        var saved = Assert.Single(await _data.GetQueryTagRulesAsync());
+        Assert.Equal(("etl*", (int?)other, 5, false, (int?)7), (saved.Pattern, saved.TagId, saved.Priority, saved.Enabled, saved.ServerId));
+    }
+
+    /// <summary>#12968: a deleted rule's id goes to the next rule, which an edit of the old one must not change.</summary>
+    [Fact]
+    public async Task SavingARule_WhoseIdNowBelongsToAnotherRule_IsRefused()
+    {
+        var tag = await _data.CreateQueryTagAsync("Reports", null);
+        var id = await _data.AddQueryTagRuleAsync(new QueryTagRuleInput(QueryTagRuleField.Login, "svc*", tag));
+        var opened = Assert.Single(await _data.GetQueryTagRulesAsync());
+        await _data.DeleteQueryTagRuleAsync(id);
+        Assert.Equal(id, await _data.AddQueryTagRuleAsync(new QueryTagRuleInput(QueryTagRuleField.Login, "new*", tag)));
+
+        var outcome = await _model.UpdateRuleAsync(opened, new QueryTagRuleForm(QueryTagRuleField.Login, "svc*", tag, Priority: 5));
+
+        Assert.False(outcome.Ok);
+        Assert.Equal("This rule changed since you opened it.", outcome.Message);
+        Assert.Equal(100, Assert.Single(await _data.GetQueryTagRulesAsync()).Priority);
+    }
+
     [Fact]
     public async Task ASuccessfulWrite_SaysTheMapAppliesItOnItsNextPass()
     {

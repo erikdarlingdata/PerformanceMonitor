@@ -65,6 +65,11 @@ public partial class InvestigationsWindow : Window
         ServerActionsView.Initialize(_dataService, readOnly, login);
         ServerActionsView.Status += ShowStatus;
         FeedbackReportsGrid.ItemsSource = _feedbackReports;
+        ShowCountOverLimit(CloseReasonBox, CloseReasonLimitText, ViewerDataService.InvestigationCloseReasonMaxLength);
+        ShowCountOverLimit(FeedbackMissedBox, FeedbackMissedLimitText, InvestigationFeedbackRules.MaxTextChars);
+        ShowCountOverLimit(FeedbackCommentBox, FeedbackCommentLimitText, InvestigationFeedbackRules.MaxTextChars);
+        ShowCountOverLimit(NoteTextBox, NoteLimitText, ViewerDataService.InvestigationNoteMaxLength);
+        ShowCountOverLimit(ProfileTextBox, ProfileLimitText, ViewerDataService.InvestigationProfileMaxLength);
         PracticePanel.Initialize(_dataService, login, readOnly);
         SetScopes(null);
 
@@ -87,6 +92,18 @@ public partial class InvestigationsWindow : Window
     internal string? SelectedStateFilter =>
         RequestStateFilter.SelectedItem is ComboBoxItem { Content: string text } && text != "All" ? text : null;
 
+    /// <summary>The sentence that refuses text over its limit, naming the box, or null (#12974).</summary>
+    private static string? OverLimit(string label, string? text, int max) =>
+        text is { } t && t.Length > max
+            ? string.Create(CultureInfo.InvariantCulture, $"{label} has {t.Length} characters and the limit is {max}.")
+            : null;
+
+    /// <summary>Shows the count beside a box while its text is over the limit. A MaxLength would cut pasted text silently (#12974).</summary>
+    private static void ShowCountOverLimit(TextBox box, TextBlock count, int max) =>
+        box.TextChanged += (_, _) => count.Text = box.Text.Length > max
+            ? string.Create(CultureInfo.InvariantCulture, $"{box.Text.Length} of {max} characters")
+            : "";
+
     /// <summary>Why Close cannot run, or null when it can.</summary>
     internal static string? CloseError(InvestigationRequestViewRow? selected, string? reason)
     {
@@ -100,7 +117,8 @@ public partial class InvestigationsWindow : Window
             return "This request is " + selected.State + " already; only an open, claimed or reported request can be closed.";
         }
 
-        return ViewerDataService.ValidateInvestigationCloseReason(reason);
+        return OverLimit("Reason", reason, ViewerDataService.InvestigationCloseReasonMaxLength)
+            ?? ViewerDataService.ValidateInvestigationCloseReason(reason);
     }
 
     /// <summary>Why Approve or Reject cannot run, or null when it can.</summary>
@@ -119,7 +137,8 @@ public partial class InvestigationsWindow : Window
                 $"Keep for days must be a whole number from 1 to {ViewerDataService.InvestigationNoteMaxDays}.");
         }
 
-        return ViewerDataService.ValidateInvestigationNote(noteText, days);
+        return OverLimit("Note", noteText, ViewerDataService.InvestigationNoteMaxLength)
+            ?? ViewerDataService.ValidateInvestigationNote(noteText, days);
     }
 
     /// <summary>One reported request in the feedback tab's list.</summary>
@@ -152,6 +171,8 @@ public partial class InvestigationsWindow : Window
     /// <summary>Why Save Feedback cannot run, or null when it can; the rules' sentences come from the store's rule set.</summary>
     internal static string? FeedbackError(FeedbackReportItem? selected, string? verdict, string? corrected, string? missedStep, string? comment) =>
         selected is null ? "Select a report to give feedback on."
+        : (OverLimit("Step the agent missed", missedStep, InvestigationFeedbackRules.MaxTextChars)
+            ?? OverLimit("Comment", comment, InvestigationFeedbackRules.MaxTextChars)) is { } tooLong ? tooLong
         : InvestigationFeedbackRules.Validate(new InvestigationFeedbackSubmission(
             selected.Row.RequestId, verdict ?? "", CorrectedVerdictOf(corrected),
             string.IsNullOrWhiteSpace(missedStep) ? null : missedStep, string.IsNullOrWhiteSpace(comment) ? null : comment,
@@ -161,7 +182,8 @@ public partial class InvestigationsWindow : Window
     /// <summary>Why Save Profile cannot run, or null when it can.</summary>
     internal static string? SaveProfileError(ScopeChoice? scope, string? profileText) =>
         scope is null ? "Choose the fleet, a server or a tag."
-        : ViewerDataService.ValidateInvestigationProfile(scope.ServerId, scope.TagId, profileText);
+        : OverLimit("Profile", profileText, ViewerDataService.InvestigationProfileMaxLength)
+            ?? ViewerDataService.ValidateInvestigationProfile(scope.ServerId, scope.TagId, profileText);
 
     private async Task LoadAllAsync()
     {
@@ -219,32 +241,66 @@ public partial class InvestigationsWindow : Window
         }
     }
 
-    private sealed record FeedbackInput(int Verdict, int Corrected, string Missed, string Comment);
+    internal sealed record FeedbackInput(int Verdict, int Corrected, string Missed, string Comment);
 
     private static readonly FeedbackInput NoFeedbackInput = new(0, 0, "", "");
 
-    /// <summary>What was typed for each report until it is saved, so it is never saved on another report (#12970).</summary>
+    /// <summary>What was changed for each report until it is saved, so it is never saved on another report (#12970).</summary>
     private readonly Dictionary<Guid, FeedbackInput> _feedbackInputs = new();
     private Guid? _feedbackInputFor;
 
-    private void KeepFeedbackInputPerReport(Guid? next)
+    /// <summary>What the form opens on for the shown report. Boxes that still equal it hold nothing the person typed.</summary>
+    private FeedbackInput _feedbackStart = NoFeedbackInput;
+
+    /// <summary>The form's start: this login's own earlier answer, because saving replaces it (#12974), else empty boxes.</summary>
+    private FeedbackInput FeedbackStartOf(FeedbackReportItem? item)
     {
-        if (next == _feedbackInputFor)
+        var author = InvestigationFeedbackRules.AuthorFromIdentity(_login);
+        return item?.Row.Feedback.FirstOrDefault(f => string.Equals(f.Author, author, StringComparison.OrdinalIgnoreCase)) is { } own
+            ? new FeedbackInput(IndexOfChoice(FeedbackVerdictBox, own.Verdict), IndexOfChoice(FeedbackCorrectedBox, own.CorrectedVerdict), own.MissedStep ?? "", own.Comment ?? "")
+            : NoFeedbackInput;
+    }
+
+    private static int IndexOfChoice(ComboBox box, string? choice) =>
+        Math.Max(0, box.Items.OfType<ComboBoxItem>().ToList().FindIndex(i => i.Content as string == choice));
+
+    private void KeepFeedbackInputPerReport(FeedbackReportItem? next)
+    {
+        var input = ReadFeedbackInput();
+        var changed = input != _feedbackStart;
+        var nextId = next?.Row.RequestId;
+        _feedbackStart = FeedbackStartOf(next);
+        if (nextId == _feedbackInputFor)
         {
+            if (!changed)
+            {
+                ShowFeedbackInput(_feedbackStart);
+            }
+
             return;
         }
 
-        var input = new FeedbackInput(FeedbackVerdictBox.SelectedIndex, FeedbackCorrectedBox.SelectedIndex, FeedbackMissedBox.Text, FeedbackCommentBox.Text);
         if (_feedbackInputFor is { } left)
         {
-            _feedbackInputs[left] = input;
-            input = NoFeedbackInput;
+            if (changed)
+            {
+                _feedbackInputs[left] = input;
+            }
+            else
+            {
+                _feedbackInputs.Remove(left);
+            }
+
+            changed = false;
         }
 
         /* Feedback typed with no report selected goes to the report chosen next. */
-        _feedbackInputFor = next;
-        ShowFeedbackInput(next is { } id && _feedbackInputs.TryGetValue(id, out var kept) ? kept : input);
+        _feedbackInputFor = nextId;
+        ShowFeedbackInput(nextId is { } id && _feedbackInputs.TryGetValue(id, out var kept) ? kept : changed ? input : _feedbackStart);
     }
+
+    internal FeedbackInput ReadFeedbackInput() =>
+        new(FeedbackVerdictBox.SelectedIndex, FeedbackCorrectedBox.SelectedIndex, FeedbackMissedBox.Text, FeedbackCommentBox.Text);
 
     private void ShowFeedbackInput(FeedbackInput input)
     {
@@ -254,19 +310,23 @@ public partial class InvestigationsWindow : Window
         FeedbackCommentBox.Text = input.Comment;
     }
 
-    /// <summary>After a good save: that report's typed feedback is dropped, and the boxes are emptied when they show it.</summary>
-    internal void ClearFeedbackInput(Guid requestId)
+    /// <summary>After a good save: what was sent is no longer an unsaved change, so the form follows the stored answer. Text typed
+    /// while the save was out stays.</summary>
+    internal void ClearFeedbackInput(Guid requestId, FeedbackInput sent)
     {
-        _feedbackInputs.Remove(requestId);
         if (_feedbackInputFor == requestId)
         {
-            ShowFeedbackInput(NoFeedbackInput);
+            _feedbackStart = sent;
+        }
+        else if (_feedbackInputs.TryGetValue(requestId, out var kept) && kept == sent)
+        {
+            _feedbackInputs.Remove(requestId);
         }
     }
 
     private void ShowFeedbackOf(FeedbackReportItem? item)
     {
-        KeepFeedbackInputPerReport(item?.Row.RequestId);
+        KeepFeedbackInputPerReport(item);
         if (item is null)
         {
             FeedbackReportHeader.Text = "Select a report to see it and the feedback it has.";
@@ -690,6 +750,7 @@ public partial class InvestigationsWindow : Window
 
         try
         {
+            var sent = ReadFeedbackInput();
             var result = await _dataService.RecordInvestigationFeedbackAsync(
                 selected!.Row.RequestId, verdict!, CorrectedVerdictOf(corrected), FeedbackMissedBox.Text, FeedbackCommentBox.Text, _login);
             ShowStatus(result.Outcome switch
@@ -700,7 +761,7 @@ public partial class InvestigationsWindow : Window
             });
             if (result.Outcome is InvestigationFeedbackOutcome.Recorded or InvestigationFeedbackOutcome.Replaced)
             {
-                ClearFeedbackInput(selected.Row.RequestId);
+                ClearFeedbackInput(selected.Row.RequestId, sent);
                 await LoadFeedbackAsync();
             }
         }
@@ -761,7 +822,9 @@ public partial class InvestigationsWindow : Window
     }
 
     /// <summary>Save Profile: checks the scope and the text, then saves (or, blank, removes) the scope's profile.</summary>
-    internal async Task SaveProfileCommandAsync()
+    internal Task SaveProfileCommandAsync() => SaveProfileCommandAsync(again: false);
+
+    private async Task SaveProfileCommandAsync(bool again)
     {
         if (_savingProfile)
         {
@@ -774,6 +837,8 @@ public partial class InvestigationsWindow : Window
             ShowStatus(error);
             return;
         }
+
+        var sameTextRefused = false;
 
         /* Text typed or a scope chosen while the write runs would be replaced by its answer. */
         _savingProfile = true;
@@ -789,7 +854,7 @@ public partial class InvestigationsWindow : Window
         }
         catch (PerformanceMonitor.Darling.Storage.InvestigationProfileConflictException)
         {
-            await ShowProfileConflictAsync(scope!);
+            sameTextRefused = await ShowProfileConflictAsync(scope!, again);
         }
         catch (ArgumentException ex)
         {
@@ -806,11 +871,17 @@ public partial class InvestigationsWindow : Window
             ProfileTextBox.IsReadOnly = !IsEditable;
             ProfileScopeBox.IsEnabled = true;
         }
+
+        if (sameTextRefused)
+        {
+            await SaveProfileCommandAsync(again: true);
+        }
     }
 
     /// <summary>A refused save keeps the typed text, shows the saved text under it, and takes the saved version, so the next
-    /// save replaces that text on purpose (#12970).</summary>
-    private async Task ShowProfileConflictAsync(ScopeChoice scope)
+    /// save replaces that text on purpose (#12970). True, with nothing shown, when the saved text is the one this window last read
+    /// or saved: only the version is newer (the read after this window's own save failed), so the caller saves again, once.</summary>
+    private async Task<bool> ShowProfileConflictAsync(ScopeChoice scope, bool again)
     {
         try
         {
@@ -819,11 +890,16 @@ public partial class InvestigationsWindow : Window
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ShowStatus("Somebody else changed this profile first, so your text was not saved, and the saved text could not be read: " + ex.Message);
-            return;
+            return false;
         }
 
         var saved = ProfileOf(scope);
         _profileReadVersion = saved?.ModifiedAtUtc;
+        if (!again && string.Equals(saved?.ProfileText ?? "", _profileReadText.Trim(), StringComparison.Ordinal))
+        {
+            return true;
+        }
+
         _profileReadText = saved?.ProfileText ?? "";
         ProfileTheirsBox.Text = _profileReadText;
         ProfileTheirsPanel.Visibility = saved is null ? Visibility.Collapsed : Visibility.Visible;
@@ -831,6 +907,7 @@ public partial class InvestigationsWindow : Window
         ShowStatus(saved is null
             ? "Somebody else removed this profile first, so your text was not saved. Save Profile again to add it."
             : "Somebody else saved this profile first, so your text was not saved. Their text is under yours. Save Profile again to replace it.");
+        return false;
     }
 
     private void ShowStatus(string message) => StatusText.Text = message;

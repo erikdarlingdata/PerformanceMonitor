@@ -197,4 +197,13 @@ public sealed class CustomViewPanelLimitBehaviourTests
         var lines = Strings(Result.Value.GetProperty("alertHistoryViewCsv"));
         Assert.Equal(new[] { "Metric,Value,Threshold", "Client Timeouts Cleared,\u2014,\u2014", "High CPU,90,80" }, lines);
     }
+
+    /// <summary>#12989: a saved view's index candidates cell gives each source's reason, as the Storage tab does, and points at no field the page lacks.</summary>
+    [Fact]
+    public void AnIndexCandidatesCellWithNoCandidate_GivesTheSourcesReason()
+    {
+        var text = Result.Value.GetProperty("noCandidateCell").GetString()!;
+        Assert.Contains("Reason A.", text);
+        Assert.DoesNotContain("see sources", text);
+    }
 }

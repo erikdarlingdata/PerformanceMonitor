@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -40,6 +41,55 @@ public partial class LocalDataService
     private static readonly string PlanWithFingerprintsSql = ObjectUsageDaySums.PlanSql.Replace(
         "c.null_starts", "c.null_starts, c.row_count, c.max_collection_id, c.exec_sum", StringComparison.Ordinal);
 
+    /// <summary>The columns of <see cref="ObjectUsageDaySums.FingerprintSql"/> from the groups of <see cref="ArchiveDayRows.SourceSql"/> (#12953).</summary>
+    private const string KeptFingerprintSql = @"
+SELECT
+    day,
+    CAST(sum(row_count) AS BIGINT) AS row_count,
+    max(max_collection_id) AS max_collection_id,
+    sum(exec_sum) AS exec_sum,
+    min(min_ct) AS min_ct,
+    max(max_ct) AS max_ct,
+    CAST(sum(null_starts) AS BIGINT) AS null_starts
+FROM ";
+
+    /// <summary>
+    /// Runs <paramref name="keptSql"/>, which opens only the archive files it names (#12953), or <paramref name="viewSql"/> when it is null
+    /// or fails: a listed file can be gone by the time the statement opens it. DuckDB has the whole result when the reader is returned.
+    /// </summary>
+    private static async Task<DbDataReader> ExecuteOverKeptFilesAsync(DuckDBCommand command, string? keptSql, string viewSql, string? profileName = null)
+    {
+        if (keptSql is not null)
+        {
+            try
+            {
+                command.CommandText = keptSql;
+                return await RunAsync();
+            }
+            catch (DuckDBException ex) when (!ReadScope.IsCancelled)
+            {
+                AppLogger.Warn("ObjectUsage", $"Could not read the listed Query Store archive files ({ex.Message}); reading the archive view instead");
+            }
+        }
+
+        command.CommandText = viewSql;
+        return await RunAsync();
+
+        async Task<DbDataReader> RunAsync() =>
+            profileName is null ? await command.ExecuteReaderAsync() : await command.ExecuteProfiledReaderAsync(profileName);
+    }
+
+    /// <summary><paramref name="sql"/> over the hot table and only the archive files that hold the days <paramref name="plan"/> reads raw (#12953),
+    /// those of one <paramref name="database"/> when it is given. Null with no kept rows.</summary>
+    private static string? OverKeptFiles(
+        string sql, ArchiveDayRows? kept, int serverId, DateTime windowStartUtc, ObjectUsageDayPlan plan, DateTime? throughUtc, string? database = null) =>
+        kept is null
+            ? null
+            : sql.Replace(
+                "v_query_store_stats",
+                DuckDbInitializer.HotWithArchiveFilesSql("query_store_stats", kept.FilesHolding(serverId, windowStartUtc, throughUtc, plan.SummedDays, database)),
+                StringComparison.Ordinal);
+
     /// <summary>The plan of <see cref="PlanObjectUsageDaysAsync"/> and the fingerprint of each day it was built from (none when it read no day).</summary>
     internal async Task<ObjectUsagePlanRead> PlanObjectUsageDaysWithFingerprintsAsync(int serverId, DateTime windowStartUtc, LockedConnection? open = null)
     {
@@ -71,10 +121,17 @@ public partial class LocalDataService
         var anyNoStart = false;
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = PlanWithFingerprintsSql;
+            /* #12953: the caller's transaction keeps the statement over the view. */
+            var kept = open is null ? _duckDb.ArchiveDayRowsNow() : null;
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = start });
-            using var reader = await command.ExecuteReaderAsync();
+            using var reader = await ExecuteOverKeptFilesAsync(
+                command,
+                kept is null
+                    ? null
+                    : PlanWithFingerprintsSql.Replace(
+                        ObjectUsageDaySums.FingerprintSql, KeptFingerprintSql + kept.SourceSql(serverId, start, "$2") + " GROUP BY 1", StringComparison.Ordinal),
+                PlanWithFingerprintsSql);
             while (await reader.ReadAsync())
             {
                 days.Add((reader.GetDateTime(0), reader.GetDateTime(1), reader.GetDateTime(2), reader.GetBoolean(3)));

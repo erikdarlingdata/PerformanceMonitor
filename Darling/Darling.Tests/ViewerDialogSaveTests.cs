@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -17,6 +18,7 @@ using System.Windows.Controls.Primitives;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Notifications;
 using Xunit;
 
 namespace Darling.Tests;
@@ -32,7 +34,7 @@ public sealed class ViewerDialogSaveTests
     private static AlertRuleEditDialog NewRuleDialog(Func<AlertRuleEditDialog, Task<string?>> save) =>
         new(Array.Empty<string>(), Array.Empty<DarlingTag>(), template: CustomAlertTemplates.All[0], save: save);
 
-    private static void ClickSave(AlertRuleEditDialog dialog) =>
+    private static void ClickSave(Window dialog) =>
         ((Button)dialog.FindName("SaveButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 
     [Theory]
@@ -84,6 +86,118 @@ public sealed class ViewerDialogSaveTests
             Assert.True(openAfterClose);
             Assert.True(saved);
         });
+    }
+
+    /// <summary>#12961: each dialog takes a refusal, an exception and a good save in turn, and only the good one closes it.</summary>
+    [Theory]
+    [InlineData("known pattern")]
+    [InlineData("route")]
+    [InlineData("mute rule")]
+    [InlineData("identity")]
+    [InlineData("grant")]
+    [InlineData("name")]
+    public void AnEditDialog_StaysOpenWithTheReason_UntilTheSaveWorks(string which)
+    {
+        StaTestThread.Run(() =>
+        {
+            using var theme = new Theme();
+            var pending = new TaskCompletionSource<string?>();
+            var saves = 0;
+            Task<string?> Save() => ++saves switch
+            {
+                1 => Task.FromResult<string?>("the store said no"),
+                2 => throw new InvalidOperationException("the save broke"),
+                _ => pending.Task,
+            };
+            var (dialog, status) = Filled(which, Save);
+            var seen = new List<string>();
+            string Now() => $"{dialog.IsVisible} {((TextBlock)dialog.FindName(status)).Visibility} {((TextBlock)dialog.FindName(status)).Text}";
+            dialog.ContentRendered += (_, _) =>
+            {
+                ClickSave(dialog);
+                seen.Add(Now());
+                ClickSave(dialog);
+                seen.Add(Now());
+                ClickSave(dialog);
+                dialog.Close();
+                seen.Add($"{dialog.IsVisible} {((Button)dialog.FindName("SaveButton")).IsEnabled}");
+                pending.SetResult(null);
+            };
+            StaTestThread.PlaceOffScreen(dialog);
+
+            var saved = dialog.ShowDialog();
+
+            Assert.Equal(new[] { "True Visible the store said no", "True Visible the save broke", "True False" }, seen);
+            Assert.True(saved);
+            Assert.Equal(3, saves);
+        });
+    }
+
+    /// <summary>A dialog whose own checks pass, with the name of its status line.</summary>
+    private static (Window Dialog, string Status) Filled(string which, Func<Task<string?>> save)
+    {
+        switch (which)
+        {
+            case "known pattern":
+                var pattern = new KnownPatternEditDialog(Array.Empty<(int, string)>()) { Save = save };
+                ((ComboBox)pattern.FindName("MetricCombo")).Text = "High CPU";
+                ((TextBox)pattern.FindName("NoteBox")).Text = "typed note";
+                return (pattern, "StatusText");
+            case "route":
+                var route = new NotificationRouteEditDialog(null) { Save = save };
+                ((TextBox)route.FindName("SmtpRecipientsBox")).Text = "a@example.invalid";
+                return (route, "ValidationText");
+            case "mute rule":
+                var mute = new MuteRuleEditDialog(scheduleSupported: false) { Save = save };
+                ((TextBox)mute.FindName("ServerNameBox")).Text = "sql01";
+                return (mute, "StatusText");
+            case "name":
+                var prompt = new TagNameDialog("Add person", "Display name:") { Save = _ => save() };
+                ((TextBox)prompt.FindName("NameBox")).Text = "Example Person";
+                return (prompt, "StatusText");
+            case "identity":
+                var identity = new PersonIdentityDialog("Example Person") { Save = save };
+                ((RadioButton)identity.FindName("SlackRadio")).IsChecked = true;
+                ((TextBox)identity.FindName("SlackTeamBox")).Text = "T0123ABCD";
+                ((TextBox)identity.FindName("SlackUserBox")).Text = "U0123ABCD";
+                return (identity, "ErrorText");
+            default:
+                var grant = new PersonGrantDialog("Example Person", null) { Save = save };
+                ((StackPanel)grant.FindName("KindsList")).Children.OfType<CheckBox>().First().IsChecked = true;
+                return (grant, "ErrorText");
+        }
+    }
+
+    /// <summary>#12968: OK on a blank name says what is missing.</summary>
+    [Fact]
+    public void ABlankName_IsRefusedInTheNamePrompt()
+    {
+        StaTestThread.Run(() =>
+        {
+            using var theme = new Theme();
+            var saves = 0;
+            var prompt = new TagNameDialog("Rename Tag", "New name:", "Reports") { Save = _ => { saves++; return Task.FromResult<string?>(null); } };
+            ((TextBox)prompt.FindName("NameBox")).Text = "  ";
+
+            ClickSave(prompt);
+
+            var status = (TextBlock)prompt.FindName("StatusText");
+            Assert.Equal(("A name is required.", Visibility.Visible, 0), (status.Text, status.Visibility, saves));
+            prompt.Close();
+        });
+    }
+
+    [Fact]
+    public void AMuteSavedAgainUnderAnEditedServerName_DropsTheAlertsServerId()
+    {
+        var context = new AlertMuteContext { ServerId = 7, ServerName = "sql01", MetricName = "High CPU" };
+        var rule = new MuteRule { ServerName = "sql01", MetricName = "High CPU" };
+        AlertsHistoryTab.ScopeToRowServer(rule, context);
+        Assert.Equal(7, rule.ServerId);
+
+        rule.ServerName = "sql02";
+        AlertsHistoryTab.ScopeToRowServer(rule, context);
+        Assert.Null(rule.ServerId);
     }
 
     [Fact]
