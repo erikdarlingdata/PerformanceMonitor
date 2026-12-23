@@ -1886,7 +1886,36 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
 
             Assert.Equal(legacy13, await DailyHashAsync(connection, CorrectedDaily, day13, day13.AddDays(1), ct));
+
+            /* No day is missing the day after, so nothing is left to keep the progress for. */
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct);
             Assert.Null(await CheckProgressAsync(connection, ct));
+        });
+
+    /// <summary>
+    /// #12895: with two days missing and one day a batch, the pass after the first healed day goes on from the saved check. A check
+    /// that started over would stop on the cap again and leave the second day missing.
+    /// </summary>
+    [Fact]
+    public Task ThePassAfterAHealedBatch_DoesNotStartTheCheckOver()
+        => RunLiveAsync("check kept after a heal", async (connection, ct) =>
+        {
+            await FreezeWithBoundaryDay15Async(connection, ct);
+            var day13 = D0.AddDays(13);
+            var legacy = await DailyHashAsync(connection, LegacyDaily, day13, day13.AddDays(2), ct);
+            await DropCorrectedDayAsync(connection, day13, ct);
+            await DropCorrectedDayAsync(connection, day13.AddDays(1), ct);
+            await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BatchDays = 1 }, ct);
+
+            var committed = false;
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, null, Reached.AddDays(1), ct, capSpent: () => committed, beforeCommit: _ => committed = true));
+            Assert.NotEqual(legacy, await DailyHashAsync(connection, CorrectedDaily, day13, day13.AddDays(2), ct));
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, null, Reached.AddDays(1), ct, capSpent: () => true));
+
+            Assert.Equal(legacy, await DailyHashAsync(connection, CorrectedDaily, day13, day13.AddDays(2), ct));
         });
 
     /// <summary>#12895: a day found by a pass that stopped is kept by the cut a later pass runs.</summary>

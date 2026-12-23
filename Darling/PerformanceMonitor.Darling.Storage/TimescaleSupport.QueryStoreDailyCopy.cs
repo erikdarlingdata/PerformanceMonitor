@@ -1536,11 +1536,9 @@ LIMIT 1";
                 await RefreshCorrectedDailyRangeAsync(connection, cutFrom, healUpper, cancellationToken);
             }
 
+            /* #12895: the check's saved answers stay for the next pass. A cut only takes rows from those days, and a heal writes the
+               legacy daily's keys, so neither adds a key the legacy daily lacks. */
             cutRan = !draining;
-            if (cutRan)
-            {
-                await DeleteQueryStoreDailyCopyCheckAsync(connection, null, cancellationToken);
-            }
 
             var settled = marker;
             if (beforeCut is not null
@@ -2375,11 +2373,8 @@ WHERE i.hi >= (extract(epoch FROM $1::timestamp) * 1000000)::bigint
 
     /// <summary>
     /// The heal's check for corrected-only days over [<paramref name="healFirst"/>, <paramref name="healUpper"/>), resumed across passes
-    /// (#12895). <c>Complete</c> is false when <paramref name="capSpent"/>, or the budget after at least one saved day, stopped it.
-    /// <para>Only days below <paramref name="keepBelow"/>, which the corrected daily's source and raw hold nothing of, are saved: no
-    /// refresh can add a key there. A new materialization on either side, an earlier first day, a cut, an undo and a slice refresh that
-    /// reaches a saved day drop what is saved.</para>
-    /// </summary>
+    /// (#12895). <c>Complete</c> is false when <paramref name="capSpent"/>, or the budget after a saved day, stopped it. Only days below
+    /// <paramref name="keepBelow"/> are saved: the source and raw hold nothing of them, so no refresh can add a key there.</summary>
     private static async Task<(List<DateTime> Days, bool Complete)> CheckQueryStoreDailyCopyCorrectedOnlyDaysAsync(
         NpgsqlConnection connection, ILogger? logger, string materialization, string identity, DateTime healFirst, DateTime healUpper,
         DateTime keepBelow, Func<bool>? capSpent, CancellationToken cancellationToken, CancellationToken pass)
@@ -2408,14 +2403,15 @@ WHERE i.hi >= (extract(epoch FROM $1::timestamp) * 1000000)::bigint
                 connection, materialization, from, healUpper, cancellationToken, found,
                 async day =>
                 {
-                    reached = day.AddDays(1);
-                    if (reached > keepBelow)
+                    var next = day.AddDays(1);
+                    if (next > keepBelow)
                     {
                         return;
                     }
 
-                    var progress = new QueryStoreDailyCopyCheckProgress(identity, legacy, healFirst, reached, found);
+                    var progress = new QueryStoreDailyCopyCheckProgress(identity, legacy, healFirst, next, found);
                     await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyCheckKey, progress.Serialize(), cancellationToken);
+                    reached = next;
                     savedDays++;
                 },
                 () => stopped = capSpent?.Invoke() == true);
