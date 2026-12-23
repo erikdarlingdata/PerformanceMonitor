@@ -181,7 +181,7 @@ export function pgConnectionColumns(groupBy) {
     { key: "connections", label: "Connections", format: "int" },
     { key: "new_connections", label: "New", format: "int" },
     { key: "long_idle_connections", label: "Idle 10 min+", format: "int" },
-    { key: "max_state_seconds", label: "Longest in State", display: (row) => (row.max_state_seconds == null ? "—" : fmtMs(row.max_state_seconds * 1000)), sortValue: (row) => row.max_state_seconds },
+    { key: "max_state_seconds", label: "Longest in State", align: "right", hint: "A filter on this column compares seconds.", display: (row) => (row.max_state_seconds == null ? "—" : fmtMs(row.max_state_seconds * 1000)), sortValue: (row) => row.max_state_seconds },
     { key: "peak_connections", label: "Peak", format: "int" },
     { key: "peak_time", label: "Peak Time", format: "time" },
   ];

@@ -148,7 +148,7 @@ public sealed class PgVacuumRecommendationsTests
         }
     }
 
-    /// <summary>#12504: a log read the store did not answer leaves the tables without runs, and the basis says the read failed. A read that answered with no runs keeps the no-runs reason.</summary>
+    /// <summary>#12504: a log read the store did not answer leaves the tables without runs, and the limits say the read failed. A read that answered with no runs keeps the no-runs reason.</summary>
     [Fact]
     public void AFailedLogRead_GivesTheReadFailedSentence_AndAnEmptyAnsweredReadKeepsTheNoRunsOne()
     {
@@ -181,7 +181,7 @@ public sealed class PgVacuumRecommendationsTests
 
     /// <summary>#12485: a table behind its trigger with no vacuum run in the log keeps the reason the log may be unread or under its threshold.</summary>
     [Fact]
-    public void WithATableBehindAndNoLogRun_TheBasisKeepsTheLogReason()
+    public void WithATableBehindAndNoLogRun_TheLimitsKeepTheLogReason()
     {
         foreach (var result in new[] { Build([Table()]), Build([Table(), Table(table: "lines", behind: 1)]) })
         {

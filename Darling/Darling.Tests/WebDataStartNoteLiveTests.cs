@@ -395,6 +395,45 @@ public sealed class WebDataStartNoteLiveTests
         Assert.Equal(notedWhenPartlyCovered, JsonNode.Parse(partly)!["window_truncated"]?.GetValue<bool>() == true);
     }
 
+    /// <summary>#12836: data on both sides of the window is a gap in the collector's history, so the read's own sentence stands.</summary>
+    [Theory]
+    [InlineData("get_pg_connection_trend", "pg_connection_stats")]
+    [InlineData("get_pg_connections", "pg_connection_stats")]
+    [InlineData("get_pg_progress", "pg_progress")]
+    public async Task AWindowInAGapOfTheCollector_KeepsTheReadsOwnSentence_AgainstDevPostgres(string read, string table)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string unavailable = "{\"status\":\"unavailable\",\"message\":\"x\"}";
+        var name = "web-data-start-gap-" + read.Replace('_', '-');
+        var added = store.End.AddDays(-20);
+        await store.SeedTableAsync(table, -496710, name, added, added, ct, runsCollector: table);
+        await store.AgeServerAsync(-496710, name, added, added, ct);
+        await store.CutAsync(table, -496710, store.End.AddDays(-10), store.End.AddDays(-5), ct);
+
+        var inside = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-7));
+        Assert.Same(unavailable, await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, inside, unavailable, null, ct));
+    }
+
+    /// <summary>#12836: Operation Progress keeps its rows for days and the log keeps the runs for weeks, so "nothing was running" over purged rows says where the data starts.</summary>
+    [Fact]
+    public async Task AnEmptyProgressWindow_BeforeTheRowsTheStoreKeeps_SaysWhereTheDataStarts_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string empty = "{\"status\":\"empty\",\"message\":\"x\"}";
+        const string name = "web-data-start-progress-purged";
+        await store.SeedTableAsync("pg_progress", -496711, name, store.End.AddDays(-30), store.End.AddDays(-6), ct, runsCollector: "pg_progress");
+
+        var purged = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-10));
+        var answer = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, "get_pg_progress", name, 24, purged, empty, null, ct)));
+        Assert.NotEqual("x", answer["message"]!.GetValue<string>());
+        Assert.InRange(ParseUtc(answer["hints"]!["effective_start"]), store.End.AddDays(-9), store.End.AddDays(-5));
+
+        var kept = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-1));
+        Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, "get_pg_progress", name, 24, kept, empty, null, ct));
+    }
+
     /// <summary>Each event read: table, the column that holds the event's own time, and the tool's rows key.</summary>
     private static readonly (string Read, string Table, string EventColumn)[] EventReads =
     [
@@ -647,6 +686,25 @@ FROM generate_series($3::timestamp, $4::timestamp, interval '30 minutes') AS t",
             log.Parameters.AddWithValue(DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
             log.Parameters.AddWithValue(DateTime.SpecifyKind(End, DateTimeKind.Unspecified));
             await log.ExecuteNonQueryAsync(ct);
+        }
+
+        /// <summary>Takes a collector's rows and logged runs away between two instants, as if it was switched off.</summary>
+        public async Task CutAsync(string table, int serverId, DateTime from, DateTime to, CancellationToken ct)
+        {
+            var schema = CollectorCatalog.All.First(c => c.TargetTable == table);
+            await using var connection = await DataSource.OpenConnectionAsync(ct);
+            foreach (var sql in new[]
+            {
+                $"DELETE FROM collect.{table} WHERE server_id = $1 AND {schema.PrefixTimeColumnName} BETWEEN $2 AND $3",
+                $"DELETE FROM collect.collection_log WHERE server_id = $1 AND collector_name = '{schema.Name}' AND collection_time BETWEEN $2 AND $3",
+            })
+            {
+                await using var delete = new NpgsqlCommand(sql, connection);
+                delete.Parameters.AddWithValue(serverId);
+                delete.Parameters.AddWithValue(DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
+                delete.Parameters.AddWithValue(DateTime.SpecifyKind(to, DateTimeKind.Unspecified));
+                await delete.ExecuteNonQueryAsync(ct);
+            }
         }
 
         /// <summary>A server first collected at <paramref name="added"/> with one row an hour in <paramref name="table"/>

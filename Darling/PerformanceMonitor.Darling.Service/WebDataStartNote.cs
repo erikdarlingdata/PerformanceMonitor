@@ -34,7 +34,8 @@ namespace PerformanceMonitor.Darling.Service;
 /// <see cref="WindowStartField"/>, <see cref="WindowEndField"/>) so the page can compose the note in browser time.</para>
 /// <para>Says nothing when the window is covered, nothing in scope holds a row or logged a run, the answer is an error or
 /// a status other than the read's nothing-found word (<see cref="NothingFoundStatusByRead"/>, #6130), the window is at
-/// most the 90-minute slack, or the probe fails. A failed probe costs the notice, never the rows.</para>
+/// most the 90-minute slack, or the probe fails. A failed probe costs the notice, never the rows. The
+/// <see cref="NotStartedReads"/> are the exception for a window that ends before their data starts.</para>
 /// </summary>
 internal static class WebDataStartNote
 {
@@ -621,12 +622,14 @@ internal static class WebDataStartNote
             return result;
         }
 
-        /* #12836: a window that ends before the data starts says so, in place of the sentence that points at the collector. Any
-           other unavailable answer goes on, so a partly covered window keeps the note its read admits (NothingFoundStatusByRead). */
+        /* #12836: a window that ends before the data starts says so, in place of the read's own sentence. Any other answer goes on,
+           so a partly covered window keeps the note its read admits (NothingFoundStatusByRead). "empty" is Operation Progress over
+           logged runs whose rows are purged, which only a window with its own end can reach. */
         if (payload is not null && NotStartedReads.Contains(tool)
-            && payload["status"] is JsonValue word && word.TryGetValue<string>(out var said) && said == "unavailable")
+            && payload["status"] is JsonValue word && word.TryGetValue<string>(out var said)
+            && (said == "unavailable" || (said == "empty" && asOf is not null)))
         {
-            var answered = await AddNotStartedAsync(postgres, tool, server, hours, asOf, sources, payload, result, logger, cancellationToken);
+            var answered = await AddNotStartedAsync(postgres, tool, server, hours, asOf, sources[0], said, payload, result, logger, cancellationToken);
             if (!ReferenceEquals(answered, result))
             {
                 return answered;
@@ -640,8 +643,8 @@ internal static class WebDataStartNote
         /* Rows, or the answer that says the read looked and found nothing (#4966, NothingFoundStatusByRead): an empty span
            over a short history reads as "nothing happened" when it is only short, so that answer gets the note too. The
            probe counts a server only when it holds a row or logged a run in the window, so a server that did neither is
-           left without one, as before. Any other envelope (unavailable, not_collected, invalid), an error, or a tool that
-           already reports its own window floor is left as it is. */
+           left without one, as before. Any other envelope (unavailable, not_collected, invalid; NotStartedReads are handled
+           above), an error, or a tool that already reports its own window floor is left as it is. */
         if (payload is null
             || (payload.ContainsKey("status") && !IsRowStatus(tool, payload) && !IsNothingFoundStatus(tool, payload))
             || payload.ContainsKey("error")
@@ -730,12 +733,12 @@ internal static class WebDataStartNote
         }
     }
 
-    /// <summary>The reads whose unavailable answer says where the store's data starts, if that is after the window (#12836).</summary>
+    /// <summary>The reads whose answer for a window with nothing in it says where the store's data starts, if that is after the window (#12836).</summary>
     internal static readonly string[] NotStartedReads = ["get_pg_connection_trend", "get_pg_connections", "get_pg_progress"];
 
     /* Probes from the window's start to now, so it runs only for an answer that holds nothing. */
     private static async Task<string> AddNotStartedAsync(
-        NpgsqlDataSource postgres, string tool, string server, int hours, string? asOf, IReadOnlyList<DataWindowFloor.Source> sources,
+        NpgsqlDataSource postgres, string tool, string server, int hours, string? asOf, DataWindowFloor.Source source, string said,
         JsonObject payload, string result, ILogger? logger, CancellationToken cancellationToken)
     {
         try
@@ -746,9 +749,19 @@ internal static class WebDataStartNote
                 return result;
             }
 
+            /* The table's own edge, not the logged runs': pg_progress keeps its rows for less time than the log keeps its runs. */
+            var windowStart = windowEnd.AddHours(-hours);
             var first = await DataWindowFloor.GetAsync(
-                postgres, sources, [resolved.ServerName], windowEnd.AddHours(-hours), DateTime.UtcNow, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+                postgres, [DataWindowFloor.Source.ForCollectorTable(TableByRead[tool])], [resolved.ServerName], windowStart, DateTime.UtcNow,
+                StorageCommandDeadlines.McpReadSeconds, cancellationToken);
             if (first is not { } start || start <= windowEnd)
+            {
+                return result;
+            }
+
+            /* Data on both sides of the window is a gap in the collector's history, so the read's own sentence stands. */
+            if (said == "unavailable"
+                && await DataWindowFloor.HoldsRowAtOrBeforeAsync(postgres, source, resolved.ServerId, windowStart, StorageCommandDeadlines.McpReadSeconds, cancellationToken))
             {
                 return result;
             }
