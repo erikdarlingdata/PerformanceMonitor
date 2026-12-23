@@ -540,7 +540,7 @@ public sealed class WebPlainTextTests
         Assert.Equal("The Trace Flags collector has never run against this server, while the server itself is up.", o[2]);
         Assert.Equal("No rows. Check the Trace Flags collector's latest successful run.", o[3]);
         Assert.Equal("3 point-in-time fact(s) could still be read here.", o[4]);
-        Assert.Equal("Could not find dbo.get_orders; ask for the Vacuum tab again.", o[5]);
+        Assert.Equal("Could not find dbo.get_orders; ask for the Horizon Holders section of the Vacuum tab again.", o[5]);
         Assert.Equal("Nothing to report.", o[6]);
         foreach (var line in o)
         {

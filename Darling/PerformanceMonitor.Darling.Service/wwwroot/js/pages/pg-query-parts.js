@@ -12,7 +12,8 @@
    zero line, because "the collector has nothing" and "the statement did nothing" are different findings. The charts and the plan cell
    come in through `deps` so this file draws without the chart module, and a part that is not ok never calls them. */
 
-import { el, disclosure, fmtInt, fmtMs, fmtNum, localTime } from "../util.js";
+import { el, disclosure, fmtInt, fmtMs, fmtNum, localTime, windowFloorStrip } from "../util.js";
+import { plainText } from "../plain-text.js";
 
 const STATUS_WORDS = {
   empty: "Nothing was recorded for this statement in this window.",
@@ -24,7 +25,7 @@ const STATUS_WORDS = {
 
 /** The strip a part shows in place of its content: its own message, else the words for its status. */
 export function partStrip(status, message) {
-  const text = message || STATUS_WORDS[status] || "This part has no data.";
+  const text = message ? plainText(message) : STATUS_WORDS[status] || "This part has no data.";
   const cls = status === "unreadable" ? "strip error" : status === "precondition" || status === "unavailable" ? "strip notice" : "strip empty";
   return el("div", { class: cls, "data-part-status": String(status) }, [text]);
 }
@@ -81,6 +82,9 @@ function header(d) {
   ];
   if (d.statement_fingerprint) kids.push(el("div", { class: "muted" }, ["Fingerprint ", el("span", { class: "mono", text: d.statement_fingerprint })]));
   if (d.service_statement) kids.push(el("div", { class: "strip notice", text: "This statement is Performance Monitor's own sampler, not the application's." }));
+  /* #12897: this card's figures are all statement statistics, and the note says when those start. Most parts below come from other collectors.
+     A collector with no successful run in the window has no data to start, and `series_status` is where the answer says so. */
+  if (!["precondition", "unavailable"].includes(d.series_status)) kids.push(windowFloorStrip(d, { viz: "table" }));
   if (d.status !== "ok") kids.push(partStrip(d.status, d.message));
   else if (t.calls != null) {
     kids.push(
@@ -235,4 +239,11 @@ export function buildPgQueryBody(d, deps) {
     ),
   ];
   return el("div", { class: "pg-query-body" }, [header(d), ...sections]);
+}
+
+/** The answer the page draws parts from, or null when only its message is left to show. An answer without statement statistics has a top-level
+    message, so the reader calls it empty, but its waits, plans and findings still have rows (#12903). `not_collected` says one thing in every part. */
+export function pgQueryDetailOf(res) {
+  if (res.kind === "data") return res.data || null;
+  return res.kind === "empty" && res.status !== "not_collected" && res.data && res.data.waits ? { ...res.data, message: res.message } : null;
 }

@@ -1,7 +1,7 @@
 /* #12273: runs the shipped per-query page pieces (wwwroot/js/pages/pg-query-link.js and pg-query-parts.js, with util.js) on a small fake DOM and
    prints what a scenario did as one line of JSON. PgQueryPageBehaviourTests starts it as
        node web-pg-query-harness.mjs <path to the js folder> <scenario>
-   Only the DOM is a stand-in. The chart and the plan cell are spies, so a part that must draw nothing is shown to call neither. */
+   Only the DOM is a stand-in, and in `noStatistics`, which runs the whole page (pages/pg-query.js), the service's answers. The chart and the plan cell are spies, so a part that must draw nothing is shown to call neither. */
 import { pathToFileURL } from "node:url";
 
 class FakeNode {
@@ -146,6 +146,50 @@ const scenarios = {
     const waits = sectionsOf(body).find((s) => s.attrs["data-part"] === "Waits");
     out.rows = waits.all((n) => n.tag === "tr").map((r) => r.all((c) => c.tag === "td").map((c) => c.textContent)).filter((cells) => cells.length > 0);
   },
+  /* #12903: the whole page on an answer with no statement statistics. What the parts hold is shown, and `not_collected` shows its one message. */
+  async noStatistics() {
+    globalThis.window = globalThis;
+    globalThis.addEventListener = () => {};
+    Object.assign(globalThis.document, { addEventListener() {}, documentElement: new FakeNode("html"), getElementById: () => null, querySelector: () => null, createElementNS: (_, t) => new FakeNode(t) });
+    globalThis.location = { hash: "#/pg-query", search: "", pathname: "/" };
+    const page = await import(pathToFileURL(root + "/pages/pg-query.js").href);
+    const note = { window_truncated: true, truncation_note: "Statistics start late." };
+    const answer = (status, more) => ({ ...ok, status, message: "No statistics.", databases: [], totals: null, series_status: status, series_message: "No samples.", series: [], ...more });
+    const draw = async (reply) => {
+      const asked = [];
+      globalThis.fetch = async (url) => {
+        const read = String(url).split("?")[0].split("/").pop();
+        asked.push(read);
+        const body = read === "get_pg_query_detail" ? reply : read === "get_pg_plans" ? { status: "ok", plans: [] } : { tools: [] };
+        return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(body) };
+      };
+      const main = new FakeNode("main");
+      page.renderPgQuery(main, { server: "pg one", queryid: BIG_ID, database: null });
+      for (let i = 0; i < 500 && main.textContent.includes("Reading this statement"); i++) await new Promise((done) => setTimeout(done, 10));
+      const body = main.children[0].children[1];
+      const head = body.all((n) => String(n.className).includes("pg-query-head"))[0];
+      return {
+        head: head ? head.textContent : null,
+        parts: Object.fromEntries(sectionsOf(body).map((s) => [s.attrs["data-part"], s.all((n) => n.tag === "table").length])),
+        text: body.textContent,
+        readPlans: asked.includes("get_pg_plans"),
+      };
+    };
+    out.empty = await draw(answer("empty", note));
+    out.unreadable = await draw(answer("unreadable"));
+    out.neverCollected = await draw(answer("empty", { ...note, series_status: "unavailable" }));
+    out.notCollected = await draw({ ...notOk("not_collected"), status: "not_collected", message: "This engine has no such statistics." });
+  },
+  /* #12897: an answer whose statement statistics start inside the window says so in the header card only. */
+  lateStart() {
+    const note = { window_truncated: true, truncation_note: "Statistics start late.", data_start_utc: "2026-12-19T12:00:00Z" };
+    const has = (n) => n.textContent.includes("Statistics start late.");
+    const page = (d) => parts.buildPgQueryBody(d, spies().deps).children;
+    const late = page({ ...ok, ...note });
+    out.withNote = late.filter(has).map((n) => n.className);
+    out.children = late.length;
+    out.coveredWithNote = page(ok).filter(has).length;
+  },
   /* The same page with every part ok draws them, so the check above is not vacuous. */
   allOk() {
     const { calls, deps } = spies();
@@ -158,5 +202,5 @@ const scenarios = {
   },
 };
 
-scenarios[process.argv[3]]();
-console.log(JSON.stringify(out));
+await scenarios[process.argv[3]]();
+process.stdout.write(JSON.stringify(out) + "\n", () => process.exit(0));

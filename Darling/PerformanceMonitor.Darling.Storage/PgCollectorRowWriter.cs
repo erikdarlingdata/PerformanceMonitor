@@ -219,11 +219,45 @@ public sealed class PgCollectorRowWriter : ICollectorRowWriter
     private static DateTime Naive(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// Postgres `text` cannot hold NUL (0x00), which SQL Server NVARCHAR allows: one NUL in a query text fails the whole COPY batch with 22021
-    /// (#1614). Every collector string funnels through <see cref="Value(string?)"/>, so stripping here covers all of them. String.Replace
-    /// returns the original instance when nothing matches, so clean strings do not allocate.
+    /// Captured text made storable. Postgres `text` cannot hold NUL (0x00), which SQL Server NVARCHAR allows: one NUL fails the whole
+    /// COPY batch with 22021 (#1614). A lone UTF-16 surrogate (half a pair, for example left by a cut in SQL) has no UTF-8 form, so
+    /// Npgsql throws while it binds the value and the batch is lost the same way (#12893). NULs are removed and each lone surrogate
+    /// becomes U+FFFD. Every collector string funnels through <see cref="Value(string?)"/>. Text with neither is returned as the same
+    /// instance, after vectorised scans only (plans are megabytes long).
     /// </summary>
-    public static string StripEmbeddedNuls(string value) => value.Replace("\0", string.Empty);
+    public static string StorableText(string value)
+    {
+        var surrogate = value.AsSpan().IndexOfAnyInRange('\uD800', '\uDFFF');
+        if (surrogate >= 0)
+        {
+            value = ReplaceLoneSurrogates(value, surrogate);
+        }
+
+        return value.Replace("\0", string.Empty);
+    }
+
+    private static string ReplaceLoneSurrogates(string value, int start)
+    {
+        char[]? chars = null;
+        for (var i = start; i < value.Length; i++)
+        {
+            if (!char.IsSurrogate(value[i]))
+            {
+                continue;
+            }
+
+            if (char.IsHighSurrogate(value[i]) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+            {
+                i++;
+                continue;
+            }
+
+            chars ??= value.ToCharArray();
+            chars[i] = '\uFFFD';
+        }
+
+        return chars is null ? value : new string(chars);
+    }
 
     /// <summary>
     /// Consumes one payload position. Every value-writing entry point calls this exactly once, so the ordinal stays aligned with the declared
@@ -233,7 +267,7 @@ public sealed class PgCollectorRowWriter : ICollectorRowWriter
 
     /// <summary>
     /// Writes a text payload, diverting it into its dimension table when this position declares one: the row stores the content digest and
-    /// the text is accumulated for the batch's dim upsert (#1767). NULs are stripped before hashing so the digest keys the bytes the dim
+    /// the text is accumulated for the batch's dim upsert (#1767). The text is made storable before hashing so the digest keys the bytes the dim
     /// holds. A NULL payload stays NULL.
     /// </summary>
     public ICollectorRowWriter Value(string? value)
@@ -248,7 +282,7 @@ public sealed class PgCollectorRowWriter : ICollectorRowWriter
                 return this;
             }
 
-            var payload = StripEmbeddedNuls(value);
+            var payload = StorableText(value);
             var digest = PayloadDimensions.Digest(payload);
 
             var dimensions = _dimensions ?? throw new InvalidOperationException(
@@ -259,7 +293,7 @@ public sealed class PgCollectorRowWriter : ICollectorRowWriter
             return this;
         }
 
-        if (value is null) { Target.WriteNull(); } else { Target.Write(StripEmbeddedNuls(value), _jsonPayloadIndexes.Contains(index) ? NpgsqlDbType.Jsonb : NpgsqlDbType.Text); }
+        if (value is null) { Target.WriteNull(); } else { Target.Write(StorableText(value), _jsonPayloadIndexes.Contains(index) ? NpgsqlDbType.Jsonb : NpgsqlDbType.Text); }
         return this;
     }
 
