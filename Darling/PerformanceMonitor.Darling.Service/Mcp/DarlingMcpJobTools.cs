@@ -129,7 +129,7 @@ public sealed class DarlingMcpJobTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_job_history"), Description("Gets retained SQL Agent job runs ending at as_of, newest first, for a server or fleet. Filters apply before limit. Times UTC. Empty: none matched; not_collected: this engine has no Agent. window_truncated: floor, not limit; effective_start: reach; truncated: limit cut. Agent: agent_running, agent_status_desc, next_run, captured_at (empty: hints); fleet: agents_total/_running (servers with a snapshot), agents_not_running (stopped or unknown).")]
-    public static async Task<string> GetJobHistory(
+    public static Task<string> GetJobHistory(
         NpgsqlDataSource postgres,
         [Description("Server name or display name. Omit for every server.")] string? server_name = null,
         [Description("Hours of history to retrieve. Default 24.")] int hours_back = 24,
@@ -139,10 +139,22 @@ public sealed class DarlingMcpJobTools
         [Description("Maximum number of runs to return. Default 100.")] int limit = 100,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Only runs of at least this many seconds. Omit for all runs.")] int? min_duration_seconds = null,
+        [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0,
         CancellationToken cancellationToken = default)
+        => GetJobHistoryPage(postgres, server_name, hours_back, job_name, status, category, limit, as_of, min_duration_seconds,
+            cancellationToken, offset, McpResponseBudget.DefaultBytes);
+
+    /// <summary>#12927: the read behind the tool. The web page passes no budget and keeps every row.</summary>
+    #pragma warning disable CA1068 // the page arguments trail the token, as on the tool
+    internal static async Task<string> GetJobHistoryPage(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? job_name, string? status, string? category, int limit,
+        string? as_of, int? min_duration_seconds = null, CancellationToken cancellationToken = default,
+        int offset = 0, int? responseByteBudget = null)
     {
+    #pragma warning restore CA1068
         var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd)
             ?? McpHelpers.ValidateTop(limit)
+            ?? McpHelpers.ValidateOffset(offset, limit, "limit")
             ?? McpHelpers.ValidateChoice(status, HistoryStatuses, "status")
             ?? (min_duration_seconds < 0 ? McpHelpers.Refusal("min_duration_seconds", $"Invalid min_duration_seconds value '{min_duration_seconds}'. Must be zero or a positive number of seconds.") : null);
         if (validation != null) return validation;
@@ -172,15 +184,18 @@ public sealed class DarlingMcpJobTools
 
             var requestedStart = windowEnd.AddHours(-hours_back);
             var fetched = await DarlingJobHistoryReader.GetAsync(
-                postgres, requestedStart, scope?.ServerId, limit + 1, McpCommandDeadlines.ReadSeconds, filter, cancellationToken);
-            var truncated = fetched.Count > limit;
+                postgres, requestedStart, scope?.ServerId, offset + limit + 1, McpCommandDeadlines.ReadSeconds, filter, cancellationToken);
+            var fromOffset = fetched.Skip(offset).ToList();
+            var truncated = fromOffset.Count > limit;
+            if (offset > 0 && fetched.Count > 0 && fetched.Count <= offset)
+                return McpHelpers.Status("empty", $"No job runs past offset {offset}: the window holds {fetched.Count}.");
             /* The reader's SQL label is the Viewer's column: COALESCE(display_name, collected name) over every registered server, enabled
                or not. The answer must not take it. A row of an enabled server answers AnswerNameOf (the clash check is over the enabled
                registry). Every other row (a disabled server, a removed one, or one with no servers row) answers its connection key,
                servers.server_name when a servers row exists, else the collected name, and never a display name: a disabled server that
                still carries a display name an enabled server also carries would otherwise show two servers under one name. */
             var answerNames = servers.ToDictionary(x => x.ServerId, x => DarlingServerResolver.AnswerNameOf(servers, x));
-            var shown = fetched.Take(limit).ToList();
+            var shown = fromOffset.Take(limit).ToList();
             var otherIds = shown.Select(r => r.ServerId).Where(id => !answerNames.ContainsKey(id)).Distinct().ToArray();
             var keys = new Dictionary<int, string>();
             if (otherIds.Length > 0)
@@ -269,7 +284,16 @@ public sealed class DarlingMcpJobTools
             envelope["truncated"] = truncated;
             await AddAgentStateAsync(postgres, envelope, scope, answerNames, windowEnd, cancellationToken);
             envelope["runs"] = runs;
-            return JsonSerializer.Serialize(envelope, McpHelpers.JsonOptions);
+            var reply = JsonSerializer.Serialize(envelope, McpHelpers.JsonOptions);
+            /* #12927: the MCP page is held to the response budget, oldest runs left off. */
+            return responseByteBudget is int budget
+                ? McpResponseBudget.CapOffsetReply(reply, "runs", "newest first", "job runs", "limit", offset, McpResponseBudget.AsOfArgument(windowEnd),
+                    (payload, kept, inScope) =>
+                    {
+                        payload["shown"] = kept;
+                        payload["truncated"] = truncated || kept < inScope;
+                    }, budget)
+                : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

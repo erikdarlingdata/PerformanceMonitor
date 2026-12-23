@@ -235,6 +235,7 @@ public sealed class McpWaitTools
         [Description("Maximum rows to return, newest capture first. Default 30. This is what bounds the page: read truncated to know whether the window held more.")] int limit = 30,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description(McpLongQueryTools.IncludeMonitorDescription)] bool include_monitor = false,
+        [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null)
     {
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
@@ -245,7 +246,7 @@ public sealed class McpWaitTools
             var hoursError = McpHelpers.ValidateWindow(hours_back, as_of, out var windowEnd);
             if (hoursError != null) return hoursError;
 
-            var limitError = McpHelpers.ValidateTop(limit);
+            var limitError = McpHelpers.ValidateTop(limit) ?? McpHelpers.ValidateOffset(offset, limit, "limit");
             if (limitError != null) return limitError;
 
             /* #5244: database_name appended LAST (H1). The reader already takes a database list, so the one name rides it
@@ -255,7 +256,7 @@ public sealed class McpWaitTools
 
             /* #3541 A3: the caller's limit + 1 as the fetch, the extra row as the observed truncation
                signal. The read was UNBOUNDED with a Take(limit) on top, and the envelope stated no bound. */
-            var rows = await dataService.GetWaitingTasksAsync(resolved.ServerId, hours_back, databaseNames: database == null ? null : new[] { database }, asOfUtc: windowEnd, limit: limit + 1, includeMonitor: include_monitor);
+            var rows = await dataService.GetWaitingTasksAsync(resolved.ServerId, hours_back, databaseNames: database == null ? null : new[] { database }, asOfUtc: windowEnd, limit: offset + limit + 1, includeMonitor: include_monitor);
 
             /* #4966: where this server's waiting_tasks start for the window, beside the page cut below — truncated
                says the window held more than limit, this says the store did not hold the window's head. The page's
@@ -288,8 +289,11 @@ public sealed class McpWaitTools
                             notice.AsHints()), requestedStart, "waiting_tasks"));
             }
 
-            var truncated = rows.Count > limit;
-            var page = truncated ? rows.Take(limit).ToList() : rows;
+            if (rows.Count <= offset)
+                return McpHelpers.Status("empty", $"No waiting tasks past offset {offset}: the window holds {rows.Count}.");
+            var fromOffset = rows.Skip(offset).ToList();
+            var truncated = fromOffset.Count > limit;
+            var page = fromOffset.Take(limit).ToList();
 
             var result = page.Select(r => new
             {
@@ -309,7 +313,7 @@ public sealed class McpWaitTools
                 collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime)
             });
 
-            return JsonSerializer.Serialize(new
+            var reply = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 /* #3541 A3: the envelope was bare — server and rows, no window, no count, no bound. Now the
@@ -334,6 +338,8 @@ public sealed class McpWaitTools
                 order = "collection_time_desc",
                 tasks = result
             }, McpHelpers.JsonOptions);
+            return McpResponseBudget.CapWaitingTasksReply(reply, offset, windowEnd, truncated,
+                page.Select(r => McpHelpers.FormatEffectiveStart(r.CollectionTime)).ToList());
         }
         catch (Exception ex)
         {

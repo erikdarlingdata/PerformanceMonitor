@@ -52,7 +52,7 @@ public sealed class DarlingMcpPgStatementTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pg_top_queries"), Description("Gets top PostgreSQL query shapes by total execution time over the window ending at as_of (default 24h), from pg_stat_statements. Aurora adds an I/O source split and peak memory; elsewhere null, not zero. WAL can be null. query_text is null until hourly capture reaches that queryid (also true right after a major upgrade). queryid is a STRING: JSON doubles silently round a 64-bit value; compare and join as text. database_name is 'database <id>' if uncollected. limit bounds the page only: pct_of_total_time divides by the WHOLE window's total_exec_time_ms, so shares never sum to 100%. <<GUIDE>> Gets the top PostgreSQL query shapes by total execution time over a time period, wherever pg_stat_statements is installed: on Amazon Aurora the collector reads aurora_stat_statements(), and on any other PostgreSQL the vanilla view, with the Aurora-only columns null rather than zero. On Aurora that includes the I/O source breakdown, which stock PostgreSQL cannot provide: a block 'read' may have come from the distributed storage volume or from the local NVMe Optimized Reads cache, and the two have very different costs. Also reports peak memory per statement (Aurora only), the closest PostgreSQL equivalent of a memory grant, and WAL bytes generated, which has no SQL Server DMV counterpart. wal_bytes is null on every row, with wal_note saying so, when no statement of the window carries a WAL figure above zero, which is also how a server that does not account WAL per statement (Aurora) reads: a zero there would claim that no statement wrote. Returns query_text for each statement, captured hourly and keyed on queryid, or null when none has been captured yet (a statement first seen minutes ago, or a queryid minted by a major-version upgrade). queryid itself is stable within a major version but changes across a major upgrade, which is exactly why the text is STORED rather than fetched live: after an upgrade the live view no longer holds the old ids, so their text would otherwise be unrecoverable and the history would read as a list of integers. queryid is returned as a STRING, not a number: it is a signed 64-bit value spread over the whole int8 range, so most ids exceed what a JSON number survives and a numeric wire form would be silently rounded by any parser that decodes numbers as IEEE-754 doubles, after which it matches nothing. Compare it and join on it as text. This is a separate tool from get_top_queries_by_cpu, which covers SQL Server. EXACT RANGE: window_start and window_end (both, ISO-8601 UTC) answer for exactly (window_start, window_end], the form a brushed chart range takes: a statement whose samples straddle the start counts only the samples after it. hours_back and as_of are refused beside them, the range is at most 168 hours, and a start older than the store keeps for these samples is refused. The answer then also carries window_start and window_end. THE PAGE IS BOUNDED BY limit: queries_returned is how many shapes you got, truncated says the window held more, and the rows are the heaviest so the ones past the cap are lighter. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_time's denominator is total_exec_time_ms, the WHOLE window's execution time across every query shape, computed in the same statement as the rows - so a three-row page does not sum to 100%, and the gap between returned_exec_time_ms (what the page adds up to) and total_exec_time_ms is the work the cap left out; returned_pct_of_total is that ratio stated once. query_text is a 400-character preview by default (query_text_truncated marks a cut row); full_text=true returns each statement whole. SERVICE STATEMENTS: service_statement is true for a statement the monitoring service itself ran (its collectors' reads). Such rows stay in the list, since a heavy collector is worth seeing, and their time is counted in the total_exec_time_ms denominator behind pct_of_total_time, so shares read lower than the application's own. Filter on the flag to read the application alone. The wait sampler's own sleep between snapshots is idle time, not load, and is left out of the list and out of total_exec_time_ms. JIT AND SPREAD: jit_time_ms is the window's JIT compile time (generation, inlining, optimization and emission, never deform, which PostgreSQL 17 already counts inside generation) and jit_pct_of_exec_time is jit_time_ms over total_exec_time_ms plus jit_time_ms: a lower bound on the share of the statement's time spent compiling, because generation is not part of total_exec_time_ms, and it never passes 100. Both are null where pg_stat_statements has no JIT columns (before version 1.10, PostgreSQL 15), and 0 means JIT was measured and idle. A large share on a short statement means jit_above_cost is too low for it: raise jit_above_cost, or turn jit off for the role or database. stddev_exec_time_ms and mean_exec_time_ms are the window's own, the standard deviation of execution time over the window's calls (pooled over every user and top-level entry of the statement) and their mean, and exec_time_spread is their ratio: a spread above about 1 says one query shape has two very different costs, which is what parameter sensitivity looks like when no plans are captured. STATEMENT FINGERPRINT: statement_fingerprint is a UUID, the first 16 bytes of the sha256 of the statement text with comments removed and whitespace collapsed, the same on every database and server where queryid is not (through PostgreSQL 17 queryid is built from object ids). It is not stable across PostgreSQL major versions (16 normalizes utility statements, 18 shortens IN lists) or over a reset or eviction that gives a queryid a new first text, so one statement can carry two fingerprints. It is null when the text is withheld or not stored yet. group_by=fingerprint sums one fingerprint across the databases of the server: each row adds database_count, the fastest and slowest database mean over databases with at least 50 calls and their ratio, and carries calls, execution time and rows only (no block or WAL figures). Statements with no fingerprint are in no row: without_fingerprint_exec_time_ms totals them. get_query_fleet_summary takes a fingerprint across servers. WAITS PER STATEMENT: each query_id row carries waits, the three wait events the statement was sampled in most (event_type, event, samples, pct_of_statement_samples), with waits_samples the statement's samples of every event and waits_status saying what an empty answer means. The source is the session wait sampler, which get_pg_wait_sampling reads as well unless Performance Insights has rows in the window (the pg_wait_sampling extension where installed, the service's own one-second snapshots elsewhere, Aurora included), so it is SAMPLED: a floor that misses waits shorter than a sample, read it as a ranking, not a duration. A share is of the statement's own samples, and CPU / Running is a sample where the backend was not waiting. waits_status ok: waits is the list. no_samples: the sampler ran and saw this statement in no sample in the window, so waits is null: a short or rare statement, a window of one collection, or a target that does not report a query id (PostgreSQL 13 and older); null is not 'no waits'. sampler_off: no wait sampler has recorded on this server. unreadable: the sampler store could not be read this time. The sampler keeps no database, so a queryid that two databases share shows the same waits on both rows. waits_source names the instrument, and its source is always sampler here. waits_source.performance_insights is null when it claims nothing. not_joined: Performance Insights has rows in this window, and get_pg_wait_sampling answers from them by its own statement id, which is not joined to queryid, so the waits on these rows are the sampler's alone and never added to Performance Insights'. permissions or off: the newest Performance Insights run found the monitoring role lacks a grant or Performance Insights off on the instance. group_by=fingerprint rows carry no waits.")]
-    public static async Task<string> GetPgTopQueries(
+    public static Task<string> GetPgTopQueries(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history to analyze. Default 24. Not with window_start and window_end.")] int? hours_back = null,
@@ -63,8 +63,19 @@ public sealed class DarlingMcpPgStatementTools
         [Description("Optional ISO-8601 UTC start of an exact range, with window_end (a brushed range). The range is (window_start, window_end]. Refused beside hours_back or as_of.")] string? window_start = null,
         [Description("Optional ISO-8601 UTC end of an exact range, with window_start. At most 168 hours after it, and not before the store's retention.")] string? window_end = null,
         ILogger? logger = null,
+        [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0,
         CancellationToken cancellationToken = default)
+        => GetPgTopQueriesPage(postgres, server_name, hours_back, limit, full_text, as_of, group_by, window_start, window_end,
+            logger, cancellationToken, offset, McpResponseBudget.DefaultBytes);
+
+    /// <summary>#12927: the read behind the tool. The web page passes no budget and keeps every row.</summary>
+    #pragma warning disable CA1068 // the page arguments trail the token, as on the tool
+    internal static async Task<string> GetPgTopQueriesPage(
+        NpgsqlDataSource postgres, string? server_name, int? hours_back, int limit, bool full_text, string? as_of, string group_by,
+        string? window_start, string? window_end, ILogger? logger = null, CancellationToken cancellationToken = default,
+        int offset = 0, int? responseByteBudget = null)
     {
+    #pragma warning restore CA1068
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
@@ -101,8 +112,16 @@ public sealed class DarlingMcpPgStatementTools
            and the retention gates below read. */
         var windowStart = isRange ? rangeStart : windowEnd.AddHours(-(hours_back ?? 24));
         var hoursBack = isRange ? (int)Math.Ceiling((windowEnd - windowStart).TotalHours) : hours_back ?? 24;
-        validation = McpHelpers.ValidateTop(limit);
+        validation = McpHelpers.ValidateTop(limit) ?? McpHelpers.ValidateOffset(offset, limit, "limit");
         if (validation != null) return validation;
+
+        /* #12927: what the cut note names, so the next page reads the same window. */
+        var windowArgument = isRange
+            ? string.Create(CultureInfo.InvariantCulture, $"window_start {windowStart:yyyy-MM-ddTHH:mm:ss.FFFFFFF'Z'}, window_end {windowEnd:yyyy-MM-ddTHH:mm:ss.FFFFFFF'Z'}")
+            : McpResponseBudget.AsOfArgument(windowEnd);
+        string Capped(string reply, bool moreThanPage) => responseByteBudget is int budget
+            ? CapTopQueries(reply, offset, windowArgument, moreThanPage, budget)
+            : reply;
 
         try
         {
@@ -116,19 +135,23 @@ public sealed class DarlingMcpPgStatementTools
                 /* #12050: no fingerprinted statement in the window falls through to the default read below, which tells an empty store from
                    a window whose statements all have no fingerprint. */
                 var grouped = await DarlingPgStatementReader.GetPgTopFingerprintsPageAsync(
-                    postgres, resolved.ServerId, windowStart, now, limit + 1, cancellationToken);
+                    postgres, resolved.ServerId, windowStart, now, offset + limit + 1, cancellationToken);
                 if (grouped.Rows.Count > 0)
                 {
                     var groupedEvictions = await DarlingPgStatementReader.GetEvictionInfoAsync(
                         postgres, resolved.ServerId, windowStart, now, cancellationToken);
                     var groupedNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
                         postgres, "get_pg_top_queries", resolved.ServerName, windowStart, now, emptyAnswer: false, logger, cancellationToken);
-                    return WithRange(BuildTopFingerprintsJson(resolved.DisplayName, hoursBack, grouped, limit, groupedEvictions, groupedNotice, full_text), isRange, windowStart, windowEnd);
+                    if (grouped.Rows.Count <= offset) return PastOffset(offset, grouped.Rows.Count);
+                    var groupedPage = grouped with { Rows = grouped.Rows.Skip(offset).ToList() };
+                    return Capped(
+                        WithRange(BuildTopFingerprintsJson(resolved.DisplayName, hoursBack, groupedPage, limit, groupedEvictions, groupedNotice, full_text), isRange, windowStart, windowEnd),
+                        grouped.Rows.Count > offset + limit);
                 }
             }
 
             var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(
-                postgres, resolved.ServerId, windowStart, now, limit + 1, cancellationToken);
+                postgres, resolved.ServerId, windowStart, now, offset + limit + 1, cancellationToken);
 
             if (groupByFingerprint && page.Rows.Count > 0)
             {
@@ -177,6 +200,10 @@ public sealed class DarlingMcpPgStatementTools
                         + "that it is a PostgreSQL server: check list_servers.", cancellationToken);
             }
 
+            if (page.Rows.Count <= offset) return PastOffset(offset, page.Rows.Count);
+            var moreThanPage = page.Rows.Count > offset + limit;
+            page = page with { Rows = page.Rows.Skip(offset).ToList() };
+
             var evictions = await DarlingPgStatementReader.GetEvictionInfoAsync(
                 postgres, resolved.ServerId, windowStart, now, cancellationToken);
             /* #4966: where the store's coverage of the window starts, probed on the source the web's note probes. Decided after the
@@ -189,7 +216,9 @@ public sealed class DarlingMcpPgStatementTools
             var insightsStatus = statementWaits.InsightsRows == true
                 ? null
                 : await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, "pg_wait_insights", cancellationToken);
-            return WithRange(BuildTopQueriesJson(resolved.DisplayName, hoursBack, page, limit, evictions, notice, full_text, statementWaits, insightsStatus), isRange, windowStart, windowEnd);
+            return Capped(
+                WithRange(BuildTopQueriesJson(resolved.DisplayName, hoursBack, page, limit, evictions, notice, full_text, statementWaits, insightsStatus), isRange, windowStart, windowEnd),
+                moreThanPage);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -222,6 +251,25 @@ public sealed class DarlingMcpPgStatementTools
             return McpHelpers.FormatError("get_pg_top_queries", ex);
         }
     }
+
+    private static string PastOffset(int offset, int held) =>
+        McpHelpers.Status("empty", $"No query shapes past offset {offset}: the window holds {held}.");
+
+    /// <summary>
+    /// #12927: the reply held to the budget, lightest rows left off. The page's counts and time follow the rows kept; every share
+    /// stays a share of the whole window.
+    /// </summary>
+    private static string CapTopQueries(string reply, int offset, string windowArgument, bool moreThanPage, int budgetBytes) =>
+        McpResponseBudget.CapOffsetReply(reply, "queries", "heaviest first", "query shapes", "limit", offset, windowArgument,
+            (payload, kept, inScope) =>
+            {
+                payload["queries_returned"] = kept;
+                payload["truncated"] = moreThanPage || kept < inScope;
+                var returnedMs = payload["queries"]!.AsArray().Sum(q => q!["total_exec_time_ms"]!.GetValue<long>());
+                var windowMs = payload["total_exec_time_ms"]!.GetValue<long>();
+                payload["returned_exec_time_ms"] = returnedMs;
+                payload["returned_pct_of_total"] = windowMs > 0 ? Math.Round((double)returnedMs / windowMs * 100, 1) : 0;
+            }, budgetBytes);
 
     /// <summary>
     /// #12276: a range answer names the range it answered, beside the whole-hours <c>hours_back</c> its window covers, so a page that brushed it

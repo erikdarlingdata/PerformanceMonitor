@@ -827,9 +827,9 @@ internal static class McpHelpers
     /// Validates a page start against <see cref="MaxTop"/> together with the page's size, so every page a cut reply names is one the tool
     /// accepts (#12909). Callers run <see cref="ValidateTop(int, string)"/> first.
     /// </summary>
-    public static string? ValidateOffset(int offset, int top) =>
+    public static string? ValidateOffset(int offset, int top, string topName = "top") =>
         offset < 0 || offset > MaxTop - top
-            ? Refusal("offset", $"offset must be 0 or more, and offset + top at most {MaxTop} (got offset {offset}, top {top}).")
+            ? Refusal("offset", $"offset must be 0 or more, and offset + {topName} at most {MaxTop} (got offset {offset}, {topName} {top}).")
             : null;
 
     /// <summary>

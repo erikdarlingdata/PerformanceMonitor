@@ -232,16 +232,24 @@ public static class DarlingJobHistoryReader
             pairProbes: UsesPairProbes(sinceUtc));
         var clocks = await DarlingServerClocksReader.GetAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
 
-        var rows = new List<DarlingJobHistoryRow>();
-
-        await using var command = CreateReadCommand(dataSource, sql, sinceUtc, serverId, limit, commandTimeoutSeconds, filter);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        /* #12927: the SQL bounds the end an hour wide, so runs after it take places under the SQL cap. A full SQL page that the
+           exact cut leaves short is read again with a larger cap, so a paged read at a fixed end does not lose its oldest runs. */
+        for (var sqlLimit = limit; ; sqlLimit *= 2)
         {
-            rows.Add(ReadRow(reader, clocks));
-        }
+            var rows = new List<DarlingJobHistoryRow>();
+            await using var command = CreateReadCommand(dataSource, sql, sinceUtc, serverId, sqlLimit, commandTimeoutSeconds, filter);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                rows.Add(ReadRow(reader, clocks));
+            }
 
-        return ApplyWindow(rows, sinceUtc, limit, filter?.UntilUtc);
+            var kept = ApplyWindow(rows, sinceUtc, limit, filter?.UntilUtc);
+            if (kept.Count >= limit || rows.Count < sqlLimit || filter?.UntilUtc is null || sqlLimit > int.MaxValue / 2)
+            {
+                return kept;
+            }
+        }
     }
 
     private static NpgsqlCommand CreateReadCommand(
