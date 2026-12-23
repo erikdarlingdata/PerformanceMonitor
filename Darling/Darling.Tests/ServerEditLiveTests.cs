@@ -151,7 +151,7 @@ public sealed partial class ServerEditLiveTests : IDisposable
         try
         {
             var added = Parse(await Edit.AddServersAsync(rig.Mcp,
-                "[{\"host\":\"patroni-node.example.test\",\"engine\":\"postgres\",\"username\":\"pgmon\",\"password\":\"pw\",\"patroni_urls\":\" https://pg1:8008,https://pg2:8008 \"}]",
+                "[{\"host\":\"patroni-node.example.test\",\"engine\":\"postgres\",\"auth\":\"SQL\",\"username\":\"pgmon\",\"password\":\"pw\",\"patroni_urls\":\" https://pg1:8008,https://pg2:8008 \"}]",
                 Reachable, ct, ring: TestKeyRings.Healthy, policy: DarlingMcpAddServersPolicy.Default));
             Assert.True(added["added"]!.GetValue<int>() == 1, added.ToJsonString());
             await ExecAsync(rig.Owner, "UPDATE config_monitored_servers SET pgbouncer_addresses = 'pgb.example.test:6432', pgbouncer_username = 'bouncer'", ct);
