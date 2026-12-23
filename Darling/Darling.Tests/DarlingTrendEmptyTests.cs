@@ -174,7 +174,7 @@ public sealed class DarlingTrendEmptyTests
     private static void AssertNothingReadWindow(string payload)
     {
         var root = JsonDocument.Parse(payload).RootElement;
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
         var text = root.GetProperty("message").GetString()!;
         Assert.Contains("so nothing was watched.", text, StringComparison.Ordinal);

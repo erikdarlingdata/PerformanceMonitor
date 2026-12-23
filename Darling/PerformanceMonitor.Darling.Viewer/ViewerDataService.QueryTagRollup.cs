@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Common.QueryTags;
 using PerformanceMonitor.Darling.Storage;
 
@@ -20,7 +21,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>
 /// #5988 part B: what the "Resource use by tag" view reads, from the shared <see cref="DarlingQueryTagRollupReader"/> (the code <c>get_resource_use_by_tag</c> runs).
 /// <see cref="Unavailable"/> names each section that could not be served and why, <see cref="Refused"/> the servers the Query Store gate refused,
-/// and <see cref="Notes"/> a section's reach disclosure (a window the raw tier does not hold in full).
+/// <see cref="Notes"/> a section's reach disclosure (a window the raw tier does not hold in full), and <see cref="Unwatched"/> why a
+/// server's empty section is no all-clear (#12948).
 /// </summary>
 public sealed record QueryTagRollupData(
     IReadOnlyList<QueryTagNode> Tags,
@@ -30,7 +32,8 @@ public sealed record QueryTagRollupData(
     IReadOnlyDictionary<string, string> Unavailable,
     IReadOnlyDictionary<int, string> Refused,
     IReadOnlyDictionary<string, string> Notes,
-    IReadOnlyCollection<int>? PgServerIds = null);
+    IReadOnlyCollection<int>? PgServerIds = null,
+    IReadOnlyDictionary<(string Section, int ServerId), WatchVerdict>? Unwatched = null);
 
 public sealed partial class ViewerDataService
 {
@@ -52,6 +55,8 @@ public sealed partial class ViewerDataService
         var unavailable = new Dictionary<string, string>();
         var notes = new Dictionary<string, string>();
         var at = QueryTagUsageNotes.Stamper(ids.Length);
+        /* #12948: the collectors whose section a rollup or the interval table serves. Those keep their rows longer than the raw tables. */
+        var heldElsewhere = new HashSet<string> { "query_store" };
 
         async Task StatsAsync(
             QueryTagRollupSection section, string hourlySql, string rawSql, string midSql, string ioView,
@@ -73,6 +78,7 @@ public sealed partial class ViewerDataService
                         _dataSource, coverage, ioView, rawSql, midSql, section, ids, startUtc, endUtc, cancellationToken, seconds);
                 if (hourly)
                 {
+                    heldElsewhere.Add(section == QueryTagRollupSection.PlanCache ? "query_stats" : "procedure_stats");
                     notes[section.Name] = QueryTagUsageNotes.Hourly(HourlyWindowEdges.Describe(startUtc, null, endUtc, ceiling), at);
                 }
                 else
@@ -178,7 +184,36 @@ public sealed partial class ViewerDataService
             }
         }
 
-        return new QueryTagRollupData(tags, sections, deadlocks, scanTruncated, unavailable, qs.Refused, notes, pgIds);
+        /* #12948: a fleet read's times take the clock its notes take. With no tag defined the window shows no section, so nothing is judged. */
+        IEnumerable<int>? Quiet(string name)
+        {
+            if (tags.Count == 0 || unavailable.ContainsKey(name))
+            {
+                return null;
+            }
+
+            if (name == QueryTagRollupSection.Deadlocks.Name)
+            {
+                return ids.Except(pgIds).Except(deadlocks.Select(d => d.ServerId));
+            }
+
+            if (!sections.TryGetValue(name, out var facts))
+            {
+                return null;
+            }
+
+            var asked = name == QueryTagRollupSection.PgActiveSessions.Name ? pgIds : ids.Except(pgIds);
+            return (name == QueryTagRollupSection.QueryStore.Name ? asked.Except(qs.Refused.Keys) : asked).Except(facts.Select(f => f.ServerId));
+        }
+
+        var unwatched = await QueryTagSectionWatch.JudgeAsync(
+            Quiet,
+            pairs => CardWatchReader.JudgePairsAsync(
+                _dataSource, pairs, (_, collector) => heldElsewhere.Contains(collector), startUtc, endUtc, seconds,
+                t => ids.Length == 1 ? ViewerTimeHelper.FormatForDisplay(t, EmptyClaimTimeFormat) : ViewerTimeHelper.FormatFleetWide(t, EmptyClaimTimeFormat),
+                onFailure: ex => ViewerLogger.Warn("Viewer", $"Query tag watched range read failed: {ex.Message}"), cancellationToken: cancellationToken));
+
+        return new QueryTagRollupData(tags, sections, deadlocks, scanTruncated, unavailable, qs.Refused, notes, pgIds, unwatched);
     }
 
     /// <summary>#12363: the servers among <paramref name="serverIds"/> whose registry row names a PostgreSQL engine (the question the MCP tool asks).</summary>

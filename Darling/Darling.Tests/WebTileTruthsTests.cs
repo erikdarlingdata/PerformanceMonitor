@@ -520,11 +520,12 @@ public sealed class WebTileTruthsTests
 
         /* #12948: a 0 that nothing watched is a dash and says so. A reply without the fields (above) keeps its count. */
         var sqlUnwatched = engines.GetProperty("sqlNotWatched");
-        Assert.Equal("Blocking--not watched in the past hour", sqlUnwatched.GetProperty("Blocking").GetString());
-        Assert.Equal("Deadlocks--not watched in the past hour", sqlUnwatched.GetProperty("Deadlocks").GetString());
+        Assert.Equal("Blocking--not measured in the past hour", sqlUnwatched.GetProperty("Blocking").GetString());
+        Assert.Equal("Deadlocks--not measured in the past hour", sqlUnwatched.GetProperty("Deadlocks").GetString());
+        Assert.Equal("Blocking--not measured in the past hour", engines.GetProperty("postgresStopped").GetProperty("Blocking").GetString());
         var pgUnwatched = engines.GetProperty("postgresNotWatched");
         Assert.Contains("not checked in the past hour", pgUnwatched.GetProperty("Blocking").GetString(), StringComparison.Ordinal);
-        Assert.Equal("Deadlocks--not watched in the past hour", pgUnwatched.GetProperty("Deadlocks").GetString());
+        Assert.Equal("Deadlocks--not measured in the past hour", pgUnwatched.GetProperty("Deadlocks").GetString());
     }
 
     // #7616 / #7654: a PostgreSQL card prints the blocking captures it measured. A measured 0 reads 0, and n/a is only for no capture in the window.
@@ -553,6 +554,12 @@ public sealed class WebTileTruthsTests
         Assert.Contains("SQL Server blocked waits", both, StringComparison.Ordinal);
         Assert.Contains("PostgreSQL blocking captures", both, StringComparison.Ordinal);
         Assert.Equal(JsonValueKind.Null, tile.GetProperty("none").ValueKind);
+
+        /* #12948: a total no card measured is a dash with no colour. A measured 0 stays 0. */
+        string?[] Totals(string key) => tile.GetProperty("totals").GetProperty(key).EnumerateArray().Select(t => t.GetString()).ToArray();
+        Assert.Equal(["0||", "0|warning|NOTE"], Totals("measured"));
+        Assert.Equal(["--||No server has a measured blocking count for this window.", "--||No server has a measured deadlock count for this window. NOTE"], Totals("unmeasured"));
+        Assert.Equal(["0||1 of 2 servers measured.", "0|warning|1 of 2 servers measured. NOTE"], Totals("partly"));
     }
 
     [Fact]

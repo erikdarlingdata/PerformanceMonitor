@@ -63,16 +63,19 @@ public partial class ServerTab : UserControl
         _serverConfigChangesFilterMgr!.UpdateData(data);
         ShowEngineGap(ServerConfigChangesNoDataMessage, "server_config", data.Count, keepsOwnEmptyText: true);
         ServerConfigChangesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "change") : "";
-        await RefreshStoredWindowBannerAsync(QueryWindowRelation.ServerConfig, ServerConfigChangesWindowTruncatedBanner, hoursBack, fromDate, toDate);
+        await ShowEmptyPanelWatchedAsync(ServerConfigChangesNoDataMessage, ServerConfigChangesWindowTruncatedBanner,
+            () => RefreshStoredWindowBannerAsync(QueryWindowRelation.ServerConfig, ServerConfigChangesWindowTruncatedBanner, hoursBack, fromDate, toDate, data.Count));
     }
 
     private async System.Threading.Tasks.Task LoadDatabaseConfigChangesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var data = await Task.Run(() => _dataService.GetDatabaseConfigChangesAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
         _databaseConfigChangesFilterMgr!.UpdateData(data);
+        SetSkipNote(DatabaseConfigChangesNoDataMessage, skip: null);
         DatabaseConfigChangesNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         DatabaseConfigChangesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "change") : "";
-        await RefreshStoredWindowBannerAsync(QueryWindowRelation.DatabaseConfig, DatabaseConfigChangesWindowTruncatedBanner, hoursBack, fromDate, toDate);
+        await ShowEmptyPanelWatchedAsync(DatabaseConfigChangesNoDataMessage, DatabaseConfigChangesWindowTruncatedBanner,
+            () => RefreshStoredWindowBannerAsync(QueryWindowRelation.DatabaseConfig, DatabaseConfigChangesWindowTruncatedBanner, hoursBack, fromDate, toDate, data.Count));
     }
 
     private async System.Threading.Tasks.Task LoadTraceFlagChangesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
@@ -81,7 +84,8 @@ public partial class ServerTab : UserControl
         _traceFlagChangesFilterMgr!.UpdateData(data);
         ShowEngineGap(TraceFlagChangesNoDataMessage, "trace_flags", data.Count, keepsOwnEmptyText: true);
         TraceFlagChangesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "change") : "";
-        await RefreshStoredWindowBannerAsync(QueryWindowRelation.TraceFlags, TraceFlagChangesWindowTruncatedBanner, hoursBack, fromDate, toDate);
+        await ShowEmptyPanelWatchedAsync(TraceFlagChangesNoDataMessage, TraceFlagChangesWindowTruncatedBanner,
+            () => RefreshStoredWindowBannerAsync(QueryWindowRelation.TraceFlags, TraceFlagChangesWindowTruncatedBanner, hoursBack, fromDate, toDate, data.Count));
     }
 
     /// <summary>The per-sub-tab Refresh button reloads the active Configuration Changes sub-tab over the

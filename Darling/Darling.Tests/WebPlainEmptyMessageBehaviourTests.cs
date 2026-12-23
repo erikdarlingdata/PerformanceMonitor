@@ -252,9 +252,9 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     public void TheQueryHeatmap_StoppedCollectorReply_IsShownAsTheToolSaidIt_NotAsAnIdleServer()
     {
         var shown = Run().GetProperty("heatmapStopped").GetString()!;
-        Assert.Contains("nothing collected IN the last 6 hours", shown, StringComparison.Ordinal);
+        Assert.Contains("nothing collected in the last 6 hours", shown, StringComparison.Ordinal);
         /* #12805: the first sentence is shown (never the panel's "no activity"), and the whole reply is behind "More detail". */
-        Assert.StartsWith("example-pg-01 has query stats from outside this window but nothing collected IN", shown, StringComparison.Ordinal);
+        Assert.StartsWith("example-pg-01 has query stats from outside this window but nothing collected in", shown, StringComparison.Ordinal);
         Assert.Contains("More detail", shown, StringComparison.Ordinal);
         Assert.Contains("a collector that stopped looks exactly like this", shown, StringComparison.Ordinal);
         Assert.DoesNotContain("idle", shown, StringComparison.OrdinalIgnoreCase);

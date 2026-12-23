@@ -562,7 +562,7 @@ public sealed class DarlingMcpSchemaToolsLiveTests
             await Baseline(s, ct, Table(10, "Orders", new[] { "Id" }));
 
             using var none = JsonDocument.Parse(await Changes(s, ct));
-            Assert.Equal("empty", none.RootElement.GetProperty("status").GetString());
+            Assert.Equal("unavailable", none.RootElement.GetProperty("status").GetString());
             Assert.Contains("include_baseline", none.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
 
             var withBaseline = await Parse(Changes(s, ct, baseline: true));
@@ -592,7 +592,7 @@ public sealed class DarlingMcpSchemaToolsLiveTests
             }
 
             using var answer = JsonDocument.Parse(await Changes(s, ct));
-            Assert.Equal("empty", answer.RootElement.GetProperty("status").GetString());
+            Assert.Equal(status == "ERROR" ? "unavailable" : "empty", answer.RootElement.GetProperty("status").GetString());
             var message = answer.RootElement.GetProperty("message").GetString()!;
             if (says is null)
             {
@@ -636,7 +636,7 @@ public sealed class DarlingMcpSchemaToolsLiveTests
             Assert.Equal(Iso(s_t0.AddHours(2)), Iso(DateTime.Parse(anchored.GetProperty("window_end").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal)));
 
             using var before = JsonDocument.Parse(await Changes(s, ct, hoursBack: 1, asOf: Iso(s_t0.AddMinutes(30))));
-            Assert.Equal("empty", before.RootElement.GetProperty("status").GetString());
+            Assert.Equal("unavailable", before.RootElement.GetProperty("status").GetString());
         });
     }
 
@@ -952,7 +952,7 @@ public sealed class DarlingMcpSchemaToolsLiveTests
                 s.Connection, new SchemaCaptureStateRow { ServerId = s_serverId, LastSeenInScopeAt = DateTime.UtcNow, SessionCreateTime = s_t0 }, ct);
             using (var doc = JsonDocument.Parse(await Changes(s, ct)))
             {
-                Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+                Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
             }
         });
     }

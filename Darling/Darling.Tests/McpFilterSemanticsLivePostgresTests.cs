@@ -160,7 +160,8 @@ public sealed class McpFilterSemanticsLivePostgresTests
             Assert.Equal(5, target.GetProperty("execution_count").GetInt64());
             Assert.Equal("dbo.usp_Target", target.GetProperty("module_name").GetString());
 
-            /* A miss over a window that holds rows: a true negative, carrying the window actually read. */
+            /* A miss over a watched window that holds rows: a true negative, carrying the window actually read. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", now.AddHours(-2), DateTime.UtcNow, ct);
             var miss = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(postgres, ServerName, 1, 1, module_name: "dbo.usp_target")).RootElement;
             Assert.Equal("empty", miss.GetProperty("status").GetString());
             Assert.Contains("case-sensitive", miss.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -205,6 +206,7 @@ public sealed class McpFilterSemanticsLivePostgresTests
         try
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_snapshots", DateTime.UtcNow.AddHours(-3), DateTime.UtcNow, ct);
             var t = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-2);
 
             /* One capture:
@@ -366,6 +368,7 @@ public sealed class McpFilterSemanticsLivePostgresTests
         try
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_snapshots", DateTime.UtcNow.AddHours(-3), DateTime.UtcNow, ct);
             var t = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-2);
 
             await PlantSnapshotAsync(connection, ct, t, 55, Db, "UPDATE Posts SET Score = 1", blockingSessionId: 60, cpuMs: 500);
@@ -462,8 +465,9 @@ public sealed class McpFilterSemanticsLivePostgresTests
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             /* One reading of the clock (#5496), through LiveClock so a run can be placed at a day's last second: every
                seed, the expected horizon and today's row come from this instant. The reader's own horizon and default-date
-               clock is pinned to the same instant, since a midnight between the two readings moves both by a day. */
-            var now = LiveClock.Now();
+               clock is pinned to the same instant, since a midnight between the two readings moves both by a day. The
+               range tool ends at the real clock, so a test clock on a later day would put today's row outside it. */
+            var now = LiveClock.NowNotAfterReal();
             DarlingHealthReader.ClockForTests = () => now;
             var today = now.Date;
             /* Inside the collection log's 60-day horizon, outside the signals' 30 — the ghost stretch. */

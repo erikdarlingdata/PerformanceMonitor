@@ -250,11 +250,12 @@ VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10)",
 
             var root = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "empty", 1, end));
 
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var hints = root.GetProperty("hints");
+            Assert.Equal("not_watched", hints.GetProperty("window_state").GetString());
             Assert.True(hints.GetProperty("window_truncated").GetBoolean());
             Assert.Equal(System.Text.Json.JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
-            Assert.Contains("no collection of plan_correction", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+            Assert.Contains("The plan_correction collector did not run in this range, so nothing was watched.", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
         });
 
     [Fact]
@@ -329,7 +330,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10)",
             /* The enablement snapshot answers whatever the window, so the empty answer needs a server with no plan rows at all. */
             await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken, "DELETE FROM plan_correction WHERE server_id = $1", ServerIdHelper.GetDeterministicHashCode(WindowName("probefail")));
             var empty = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "probefail", 1, end.AddDays(-9)));
-            Assert.Equal("empty", empty.GetProperty("status").GetString());
-            Assert.False(empty.TryGetProperty("hints", out _));
+            /* #12948: the range is before the server was added. The judge says so without the failed probe. */
+            Assert.Equal("unavailable", empty.GetProperty("status").GetString());
+            Assert.Equal("not_watched", empty.GetProperty("hints").GetProperty("window_state").GetString());
         });
 }

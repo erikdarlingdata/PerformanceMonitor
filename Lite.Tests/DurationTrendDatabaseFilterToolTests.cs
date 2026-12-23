@@ -126,6 +126,7 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
     public async Task QueryDurationTrend_FilteredEmpty_NamesTheDatabase_AndStaysEmpty()
     {
         await SeedThreeDatabaseQueryStatsAsync();
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_stats", 5);
 
         var root = Parse(await McpQueryTools.GetQueryDurationTrend(
             _service, _serverManager, ServerName, 4, database_name: "NoSuchDb"));
@@ -200,6 +201,7 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
     public async Task ProcedureDurationTrend_FilteredEmpty_NamesTheDatabase_AndStaysEmpty()
     {
         await SeedThreeDatabaseProcedureStatsAsync();
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "procedure_stats", 5);
 
         var root = Parse(await McpQueryTools.GetProcedureDurationTrend(
             _service, _serverManager, ServerName, 4, database_name: "NoSuchDb"));
@@ -264,6 +266,7 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
     public async Task QueryStoreDurationTrend_FilteredEmpty_NamesTheDatabase_AndStaysEmpty()
     {
         await SeedThreeDatabaseQueryStoreAsync();
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_store", 7);
 
         var root = Parse(await McpQueryTools.GetQueryStoreDurationTrend(
             _service, _serverManager, ServerName, 6, database_name: "NoSuchDb"));

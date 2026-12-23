@@ -157,7 +157,8 @@ public sealed class WaitsDatabaseFilterLiveTests
             var farBack = JsonDocument.Parse(await DarlingMcpSessionTools.GetWaitingTasks(
                 postgres, ServerName, 1, 30, DatabaseFilter.All, seed.End.AddDays(-30).ToString("o"), null, ct)).RootElement;
             /* #7573: the unfiltered sentence now also says the monitor's own statements are left out. */
-            Assert.Equal("No waiting tasks captured in the specified time range. The monitor's own statements are left out. Pass include_monitor=true to include them.", farBack.GetProperty("message").GetString());
+            /* #12948: the range is before the server was added, which a sentence after this one says. */
+            Assert.StartsWith("No waiting tasks captured in the specified time range. The monitor's own statements are left out. Pass include_monitor=true to include them.", farBack.GetProperty("message").GetString());
 
             bodySucceeded = true;
         }
@@ -341,6 +342,14 @@ public sealed class WaitsDatabaseFilterLiveTests
             var plain = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(postgres, ServerName, 1, asOf, null, logger: null, cancellationToken: ct)).RootElement;
             Assert.Equal(JsonValueKind.Null, plain.GetProperty("database_name").ValueKind);
             Assert.Equal(2, plain.GetProperty("blocking_duration").GetArrayLength());
+
+            await using (var runs = await postgres.OpenConnectionAsync(ct))
+            {
+                foreach (var collector in new[] { "blocked_process_report", "dmv_blocking_snapshot", "deadlocks" })
+                {
+                    await WindowFloorLiveHarness.SeedWatchedAsync(runs, ServerName, collector, seed.End.AddHours(-2), seed.End, ct);
+                }
+            }
 
             /* [M4] A filtered blocking series with no deadlocks anywhere: the blocking collectors HAVE run, so the answer is empty, and the
                sentence says exactly which half was limited to the databases instead of "no blocking or deadlocks". */

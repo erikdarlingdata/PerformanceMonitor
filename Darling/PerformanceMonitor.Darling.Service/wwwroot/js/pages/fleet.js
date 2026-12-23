@@ -903,7 +903,7 @@ export function rollup(d) {
     const lblId = rollupTextId(lbl, "lbl", usedIds);
     const subId = sub ? rollupTextId(lbl, "sub", usedIds) : null;
     return el("div", { class: "tile " + (cls || ""), title: title || null }, [
-      el("div", { class: "num", text: fmtInt(num), "aria-describedby": subId ? lblId + " " + subId : lblId }),
+      el("div", { class: "num", text: num === "--" ? num : fmtInt(num), "aria-describedby": subId ? lblId + " " + subId : lblId }),
       el("div", { class: "lbl", id: lblId, text: lbl }),
       /* The sub-line's colour tracks COVERAGE, not the tile's number severity: "read all 12 servers" under a
          red count is good news about a bad number and must not be painted as part of the alarm. */
@@ -920,7 +920,19 @@ export function rollup(d) {
      incomplete denominator, and the sub-line under it already says the count may be short. */
   /* #6927: banded by the service through the same classifier and the store's tiers as the cards, not on any non-zero count. */
   const totalClass = (sev) => (sev === "Critical" ? "critical" : sev === "Warning" ? "warning" : "");
-  const deadlockClass = totalClass(d.total_deadlock_severity) || (deadlockSub && deadlockSub.partial ? "warning" : "");
+  /* #12948: a total of 0 that no card measured is "--", with no severity colour. */
+  const blockingUnwatched = d.total_blocking_measured === false;
+  const deadlocksUnwatched = d.total_deadlocks_measured === false;
+  /* A total some servers did not measure says how many did. `note` keeps its own words after it. */
+  const reachNote = (kind, unmeasured, servers, note) => {
+    const reach = unmeasured
+      ? "No server has a measured " + kind + " count for this window."
+      : servers > 0 && servers < d.total_servers
+      ? fmtInt(servers) + " of " + fmtInt(d.total_servers) + " servers measured."
+      : null;
+    return [reach, note ? plainText(note) : null].filter(Boolean).join(" ") || null;
+  };
+  const deadlockClass = deadlocksUnwatched ? "" : totalClass(d.total_deadlock_severity) || (deadlockSub && deadlockSub.partial ? "warning" : "");
 
   const failingServers = (d.servers || []).filter((s) => s.failed_collector_count > 0).length;
 
@@ -937,16 +949,22 @@ export function rollup(d) {
     el("div", { class: "rollup-divider" }),
     el("div", { class: "rollup-group" }, [
       /* #7616 / #3631: the total adds SQL Server blocked waits and PostgreSQL blocking captures, so the hover names the unit(s) the fleet has. */
-      tile(d.total_blocking_events, "Blocking (past hour)", totalClass(d.total_blocking_severity), null, d.total_blocking_detail ? plainText(d.total_blocking_detail) : null),
+      tile(
+        blockingUnwatched ? "--" : d.total_blocking_events,
+        "Blocking (past hour)",
+        blockingUnwatched ? "" : totalClass(d.total_blocking_severity),
+        null,
+        reachNote("blocking", blockingUnwatched, d.blocking_servers_measured, blockingUnwatched ? null : d.total_blocking_detail),
+      ),
       /* The API's own note rides along as the tile's title — the causes and the two windows, in the words the
          service already renders for get_fleet_overview, so the hover is DETAIL on a signal that is already
          visible rather than the only place the signal exists. */
       tile(
-        d.total_deadlocks,
+        deadlocksUnwatched ? "--" : d.total_deadlocks,
         "Deadlocks (past hour)",
         deadlockClass,
         deadlockSub,
-        coverage ? plainText(coverage.note) : null,
+        reachNote("deadlock", deadlocksUnwatched, d.deadlock_servers_measured, coverage ? coverage.note : null),
       ),
       /* #12805: the Viewer's "Collection failures" figure, servers with at least one failing collector. */
       tile(failingServers, "Collection failures", failingServers > 0 ? "warning" : "", { text: failingServers === 1 ? "server" : "servers" }),
@@ -1103,7 +1121,7 @@ export function metricBands(c, store) {
   const blockingWait = c.blocking_count > 0 && c.max_blocking_wait_ms > 0 ? "max wait " + fmtMs(c.max_blocking_wait_ms) : null;
   const blockingDetail = [windowWords, blockingWait].filter(Boolean).join(", ") || null;
   /* #12948: a 0 that no collector watched to the window's end is "--". A SQL Server reply without the field shows its count. */
-  const notWatched = "not watched" + (windowWords ? " in the " + windowWords : "");
+  const notMeasured = "not measured" + (windowWords ? " in the " + windowWords : "");
   const blockingUnmeasured = c.is_postgres === true ? c.blocking_measured !== true : c.blocking_measured === false;
   const deadlocksUnmeasured = c.deadlock_measured === false;
   const blockingValue = blockingUnmeasured
@@ -1111,8 +1129,8 @@ export function metricBands(c, store) {
     : c.is_postgres === true
     ? fmtInt(c.blocking_count) + (c.blocking_count === 1 ? " capture" : " captures")
     : fmtInt(c.blocking_count);
-  const blockingChipDetail = blockingUnmeasured && c.is_postgres !== true
-    ? notWatched
+  const blockingChipDetail = blockingUnmeasured && (c.is_postgres !== true || c.blocking_captures > 0)
+    ? notMeasured
     : blockingUnmeasured
     ? "not checked" + (windowWords ? " in the " + windowWords : "")
     : c.is_postgres === true && c.blocking_detail
@@ -1197,7 +1215,7 @@ export function metricBands(c, store) {
     /* #7616 / #7654: a PostgreSQL target's Blocking is how many of its per-minute blocking captures saw any blocking, so the value names that unit.
        A measured 0 prints "0 captures". "--" is only for a target with no capture in the window, and the detail says so in words. */
     chip("Blocking", blockingValue, sevOf(c.blocking_severity), known(blockingChipDetail)),
-    chip("Deadlocks", deadlocksUnmeasured ? "--" : fmtInt(c.deadlock_count), sevOf(c.deadlock_severity), known(deadlocksUnmeasured ? notWatched : deadlockDetail)),
+    chip("Deadlocks", deadlocksUnmeasured ? "--" : fmtInt(c.deadlock_count), sevOf(c.deadlock_severity), known(deadlocksUnmeasured ? notMeasured : deadlockDetail)),
     chip("Collectors", collectorsValue, collectorsSeverity, collectorsDetail, true),
     /* #6875: a chip only when a column is at the warning bar or past it. It is not a band: nothing above reads it, and a server without one shows no extra chip. */
     ...identityCapacityChip(c, store),

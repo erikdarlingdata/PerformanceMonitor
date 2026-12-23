@@ -43,7 +43,7 @@ public partial class ServerTab
     /// <see cref="LocalDataService.GetPlanCorrectionsAsync"/> reads. The grid is capped at
     /// <see cref="LocalDataService.PlanCorrectionGridCap"/> rows, so a read that hit the cap is worded from its oldest row.
     /// </summary>
-    private System.Threading.Tasks.Task RefreshPlanCorrectionsBannerAsync(IReadOnlyCollection<PlanCorrectionRow> planCorrections, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshPlanCorrectionsBannerAsync(IReadOnlyCollection<PlanCorrectionRow> planCorrections, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         return RefreshCappedGridBannerAsync(QueryWindowRelation.PlanCorrection, PlanCorrectionsWindowTruncatedBanner, windowStart, windowEnd, planCorrections, LocalDataService.PlanCorrectionGridCap, row => row.CollectionTime);
@@ -69,9 +69,9 @@ public partial class ServerTab
     /// looks like a span with no pressure. The banner takes the same pair as the Queries grids, since
     /// <see cref="LocalDataService.GetMemoryPressureEventsAsync"/> uses the same <c>GetTimeRange</c> call.
     /// </summary>
-    private System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshMemoryPressureEventsBannerAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshMemoryPressureEventsBannerAsync(int rows, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-        return RefreshWindowTruncatedBannerAsync(QueryWindowRelation.MemoryPressureEvents, MemoryPressureEventsWindowTruncatedBanner, windowStart, windowEnd);
+        return RefreshWindowTruncatedBannerAsync(QueryWindowRelation.MemoryPressureEvents, MemoryPressureEventsWindowTruncatedBanner, windowStart, windowEnd, overRows: rows > 0);
     }
 }

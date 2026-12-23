@@ -68,6 +68,8 @@ VALUES ($1, $2, $2, TRUE, $3, $4, $5, $5)",
             using var named = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgIoTrend(dataSource, "io-gap-15", "client backend", "normal", 24, null, null, null, ct));
             Assert.Equal("not_collected", named.RootElement.GetProperty("status").GetString());
 
+            /* #12948: the collector ran all day, so no I/O row is an idle server and not a gap. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(store, "io-gap-16", "pg_io_stats", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow.AddMinutes(-1), ct);
             using var current = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgIoTrend(dataSource, "io-gap-16", null, null, 24, null, null, null, ct));
             Assert.Equal("empty", current.RootElement.GetProperty("status").GetString());
             Assert.Contains("genuinely idle", current.RootElement.GetRawText(), StringComparison.Ordinal);
@@ -84,6 +86,50 @@ VALUES ($1, $2, $2, TRUE, $3, $4, $5, $5)",
                 new DarlingServer(Pg16, "io-gap-16", "io-gap-16", true, null, engineKind: MonitoredEngineKind.Postgres, postgresMajorVersion: 16), collectors, facts).Single();
             Assert.False(row16.IsPermanentGap);
             Assert.True(row16.IsFault);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>#12948: only a range watched to its end is called idle. Naming a backend type gets the same watched-range sentence.</summary>
+    [Theory]
+    [InlineData("held")]
+    [InlineData("stopped")]
+    [InlineData("failed")]
+    public async Task NoIo_IsIdleOnlyOverAWatchedRange(string state)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var storeConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(storeConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live test.");
+
+        await using var scratch = await ScratchPostgres.CreateAsync(storeConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var store = new NpgsqlConnection(scratch.ConnectionString);
+            await store.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(store, ct);
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            const string name = "io-watch";
+            await WindowFloorLiveHarness.SeedWatchStateAsync(store, name, "pg_io_stats", state, DateTime.UtcNow, ["pg_io_stats"], ct);
+            await DarlingMcpTestData.ExecAsync(store, ct,
+                "UPDATE servers SET engine_kind = $2, postgres_major_version = 16 WHERE server_name = $1", name, MonitoredEngineKind.Postgres);
+
+            using var any = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgIoTrend(dataSource, name, null, null, 24, null, null, null, ct));
+            var message = any.RootElement.GetProperty("message").GetString()!;
+            Assert.Equal(state == "failed" ? "unavailable" : "empty", any.RootElement.GetProperty("status").GetString());
+            WindowFloorLiveHarness.AssertWatchState(any.RootElement, message, state, "genuinely idle window");
+            Assert.EndsWith("which get_collection_health reports.", message, StringComparison.Ordinal);
+
+            using var named = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgIoTrend(dataSource, name, "client backend", null, 24, null, null, null, ct));
+            var namedMessage = named.RootElement.GetProperty("message").GetString()!;
+            Assert.Contains("Nothing matching backend type 'client backend'", namedMessage, StringComparison.Ordinal);
+            Assert.Equal(state == "stopped", namedMessage.Contains(" was watched, and nothing was found in it.", StringComparison.Ordinal));
+            Assert.Equal(state == "failed", namedMessage.Contains("and no run succeeded", StringComparison.Ordinal));
 
             bodySucceeded = true;
         }

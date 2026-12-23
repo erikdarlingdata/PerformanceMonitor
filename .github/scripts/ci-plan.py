@@ -969,7 +969,7 @@ def fetch_nightly_map(dest: str) -> "tuple[str, str]":
 
     try:
         listing = gh("run", "list", "--repo", repo, "--workflow", "nightly.yml", "--branch", "dev", "--status", "success",
-                     "--limit", "5", "--json", "databaseId", "--jq", ".[].databaseId")
+                     "--limit", "30", "--json", "databaseId", "--jq", ".[].databaseId")
         ids = listing.stdout.split()
         if not ids:
             return "", f"the nightly run list could not be read: {listing.stderr[:200].strip()}"

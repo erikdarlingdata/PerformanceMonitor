@@ -385,7 +385,7 @@ VALUES ($1, $2, $3, $4, 'db_a', 4, $5, 'Regular', 2000, 90000, 90000, 100, 777, 
 
         var onlyBaseline = await AskAsync(service, 24, "db_b", null);
         Assert.Equal("empty", onlyBaseline.Status);
-        Assert.Contains("nothing of it collected IN the last", onlyBaseline.Message, StringComparison.Ordinal);
+        Assert.Contains("nothing of it collected in the last", onlyBaseline.Message, StringComparison.Ordinal);
 
         var onlyRecent = await AskAsync(service, 24, "db_r", null);
         Assert.Equal("unavailable", onlyRecent.Status);

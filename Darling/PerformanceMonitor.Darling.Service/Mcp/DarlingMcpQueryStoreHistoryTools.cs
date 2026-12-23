@@ -517,21 +517,21 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                probe is not asked: raw's floor describes a tier that did not answer (the grid does the same). */
             DateTime effectiveStart;
             bool truncated;
-            object? emptyHints;
+            McpWindowNotice emptyNotice;
             if (table is { } tableServed)
             {
                 effectiveStart = tableServed.Plan.ReadStart;
                 truncated = RawWindowFloor.IsTruncated(effectiveStart, start);
-                emptyHints = new McpWindowNotice(
+                emptyNotice = new McpWindowNotice(
                     McpHelpers.FormatEffectiveStart(effectiveStart), truncated,
-                    truncated ? DarlingMcpDataTools.QueryStoreTableNote(effectiveStart, tableServed.Plan.StartBound) : null).AsHints();
+                    truncated ? DarlingMcpDataTools.QueryStoreTableNote(effectiveStart, tableServed.Plan.StartBound) : null);
             }
             else
             {
                 var floor = await DarlingDataReader.GetQueryStoreWindowFloorAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
                 effectiveStart = RawWindowFloor.EffectiveStart(floor, start);
                 truncated = RawWindowFloor.IsTruncated(floor, start);
-                emptyHints = DarlingMcpWindowNotice.Build(floor, start, "query_store_stats", emptyAnswer: true).AsHints();
+                emptyNotice = DarlingMcpWindowNotice.Build(floor, start, "query_store_stats", emptyAnswer: true);
             }
 
             /* #5632: the forced plans of this query, read apart from the history rows (HistorySql and HistoryTableSql are unchanged), so a forced
@@ -539,12 +539,20 @@ public sealed class DarlingMcpQueryStoreHistoryTools
             var forced = await TryReadForcedPlansAsync(postgres, resolved.ServerId, database_name, query_id, start, windowEnd, cancellationToken);
 
             if (rows.Count == 0 && forced.Facts.Count == 0)
+            {
+                /* #12948: "no history" is a claim about the whole range, so the collector's runs over it are asked. */
+                var watched = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(
+                    postgres, resolved.ServerId, start, windowEnd, heldElsewhere: table is not null, cancellationToken, table?.Plan.ReadStart);
+                /* An all-clear covers what the store holds too, also when the runs stored nothing and left no row to start from. */
+                emptyNotice = (watched.IsAllClear ? DarlingMcpWindowNotice.Build(start, start, "query_store_stats", emptyAnswer: true) : emptyNotice).Judged(watched, windowEnd);
                 /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
                     await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
                     ?? McpHelpers.Status("empty",
-                        $"No Query Store history for query_id {query_id} in database '{database_name}' in the {hours_back}-hour window searched.",
-                        emptyHints), cancellationToken, start);
+                        $"No Query Store history for query_id {query_id} in database '{database_name}' in the {hours_back}-hour window searched."
+                        + (emptyNotice.WatchSentence is { } unwatched ? " " + unwatched : ""),
+                        emptyNotice.AsHints()), cancellationToken, start);
+            }
 
             var allPlans = FoldPlans(rows);
             var plansTruncated = allPlans.Count > MaxPlans;

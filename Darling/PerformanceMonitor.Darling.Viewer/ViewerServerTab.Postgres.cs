@@ -877,17 +877,10 @@ public partial class ViewerServerTab
         }
         else
         {
-            using var readFanOut = ViewerReadFanOut.Of(2);
-            var eventsStartTask = Timed(timer, "PostgreSQL instance events data start read", StartPgDataStartProbe("pg_instance_events", startUtc, endUtc));
-            var eventsRead = Timed(timer, "PostgreSQL instance events read", _dataService.GetPgInstanceEventsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
-            await AwaitReadWatchingProbeAsync(eventsRead, eventsStartTask, "PostgreSQL Instance Events");
-            var page = await eventsRead;
-            readFanOut.Release();
+            var page = await Timed(timer, "PostgreSQL instance events read", _dataService.GetPgInstanceEventsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
             ClientStep(timer, "PostgreSQL instance events grid build", () => PgInstanceEventsGrid.ItemsSource = PgDisplay.InstanceEventRows(page.Rows));
 
-            var eventsStart = await PgRangeAnswerAsync(await DataStartAnswerAsync(eventsStartTask, "PostgreSQL Instance Events"),
-                "pg_instance_events", "PostgreSQL Instance Events", startUtc, endUtc, page.Rows.Count, timer);
-            var (eventsShort, eventsFull) = PgRangeNote(eventsStart, startUtc,
+            var (eventsShort, eventsFull) = PgRangeNote(await PgWatchedAsync("pg_instance_events", page.Rows.Count, startUtc, endUtc, timer),
                 "No control-plane event was stored in this window.",
                 "No control-plane event was stored in this window. AWS recorded none, which is the healthy answer, or the collector has not "
                 + "read the window yet. A role without rds:DescribeEvents shows as a refused read on the Overview tab, not as an empty list.");
@@ -1007,7 +1000,11 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL top functions grid build", () => PgFunctionStatsGrid.ItemsSource = PgDisplay.FunctionRows(page));
         UpdateTruncationBanner(PgFunctionStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Functions"), startUtc);
 
-        var note = PanelNote("pg_function_stats", page.Rows.Count, PgDisplay.FunctionsEmptyNote(settingTask.Result));
+        /* With track_functions off nothing is recorded however well the range was watched, so that reason goes first (#12948). */
+        var emptyNote = PgDisplay.FunctionsEmptyNote(settingTask.Result);
+        var note = settingTask.Result == "none"
+            ? PanelNote("pg_function_stats", page.Rows.Count, emptyNote)
+            : await WatchedPanelNoteAsync("pg_function_stats", page.Rows.Count, emptyNote, startUtc, endUtc, timer);
         if (page.Rows.Count > 0 && page.Rows.Count < page.ActiveFunctions)
         {
             note = $"Showing the top {page.Rows.Count} of {page.ActiveFunctions} functions by self time.";
@@ -1136,8 +1133,7 @@ public partial class ViewerServerTab
                       + "grid means the server waited on nothing worth sampling, which is the healthy answer.";
         if (rows.Count == 0)
         {
-            dataStart = await PgRangeAnswerAsync(dataStart, "pg_wait_sampling", "PostgreSQL Wait Sampling", startUtc, endUtc, 0, timer);
-            var (waitShort, waitFull) = PgRangeNote(dataStart, startUtc, waitSamplingEmptyShort, waitSamplingEmptyFull);
+            var (waitShort, waitFull) = PgRangeNote(await PgWatchedAsync("pg_wait_sampling", 0, startUtc, endUtc, timer), waitSamplingEmptyShort, waitSamplingEmptyFull);
             ShowNote(PgWaitSamplingNote, PanelNoteParts("pg_wait_sampling", 0, waitShort, waitFull));
         }
         else
@@ -1547,8 +1543,7 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL progress grid build", () => PgProgressGrid.ItemsSource = rows);
 
         var note = PgDisplay.ProgressNote(rows.Count, operations.Count == 0 ? 0 : operations[0].Operations, runs.Runs);
-        dataStart = await PgRangeAnswerAsync(dataStart, "pg_progress", "PostgreSQL Operation Progress", startUtc, endUtc, rows.Count, timer);
-        var (progressShort, progressFull) = PgRangeNote(dataStart, startUtc, note, note);
+        var (progressShort, progressFull) = PgRangeNote(await PgWatchedAsync("pg_progress", rows.Count, startUtc, endUtc, timer), note, note);
         ShowNote(PgProgressNote, rows.Count == 0
             ? PanelNoteParts("pg_progress", 0, progressShort, progressFull)
             : new PanelNoteText(note, null));

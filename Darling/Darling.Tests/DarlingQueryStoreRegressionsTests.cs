@@ -596,7 +596,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
     /// <summary>
     /// #5015: a filter whose database has captures in the baseline and none in the window is a missing recent side FOR THAT
     /// DATABASE, not the all-clear: the server-wide probe saw both sides (another database wrote the window), and no query of
-    /// the filtered database was compared. It words the server-wide "nothing collected IN the last N hour(s)" answer,
+    /// the filtered database was compared. It words the server-wide "nothing collected in the last N hour(s)" answer,
     /// naming the database.
     /// </summary>
     [Fact]
@@ -626,7 +626,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             Assert.Equal("empty", noRecent.GetProperty("status").GetString());
             var noRecentText = noRecent.GetProperty("message").GetString()!;
             Assert.Contains("database_name 'AppDb'", noRecentText, StringComparison.Ordinal);
-            Assert.Contains("nothing of it collected IN the last 24 hours", noRecentText, StringComparison.Ordinal);
+            Assert.Contains("nothing of it collected in the last 24 hours", noRecentText, StringComparison.Ordinal);
             Assert.Contains("NOT the all-clear", noRecentText, StringComparison.Ordinal);
             Assert.DoesNotContain("this is the all-clear", noRecentText, StringComparison.Ordinal);
 

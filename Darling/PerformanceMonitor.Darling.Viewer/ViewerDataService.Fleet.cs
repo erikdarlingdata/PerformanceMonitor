@@ -379,15 +379,45 @@ public sealed class FleetRollup
     /// <see cref="TotalDeadlocks"/> are then 0 by default, not by measurement, and the tiles say so instead of showing them.</summary>
     public bool TotalsUnavailable { get; init; }
 
-    /// <summary>The blocking tile's text: the count, or "unavailable" when the totals read failed.</summary>
+    /// <summary>#12948: whether the blocking total is above 0 or any card has a measured blocking count. If not, its 0 shows as "--".</summary>
+    public bool TotalBlockingMeasured { get; init; }
+
+    /// <summary>#12948: <see cref="TotalBlockingMeasured"/> for the deadlock total.</summary>
+    public bool TotalDeadlocksMeasured { get; init; }
+
+    /// <summary>#12948: how many of <see cref="TotalServers"/> have a measured blocking count.</summary>
+    public int BlockingServersMeasured { get; init; }
+
+    /// <summary>#12948: how many of <see cref="TotalServers"/> have a measured deadlock count.</summary>
+    public int DeadlockServersMeasured { get; init; }
+
+    /// <summary>The blocking tile's tooltip: how many servers were measured when not all were, then the unit(s) of the total.</summary>
+    public string? TotalBlockingTooltip =>
+        ReachNote("blocking", TotalBlockingMeasured, BlockingServersMeasured, TotalsUnavailable || TotalBlockingMeasured ? TotalBlockingDetail : null);
+
+    /// <summary>The deadlock tile's tooltip: how many servers were measured when not all were, then the coverage note.</summary>
+    public string? TotalDeadlocksTooltip =>
+        ReachNote("deadlock", TotalDeadlocksMeasured, DeadlockServersMeasured, DeadlockCoverageTooltip);
+
+    /// <summary>#12948: the sentence is true for a stopped collector and for a failed read. The web tile says the same words.</summary>
+    private string? ReachNote(string kind, bool measured, int servers, string? note)
+    {
+        var reach = TotalsUnavailable ? null
+            : !measured ? $"No server has a measured {kind} count for this window."
+            : servers > 0 && servers < TotalServers ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{servers} of {TotalServers} servers measured.")
+            : null;
+        return reach is null ? note : note is null ? reach : reach + " " + note;
+    }
+
+    /// <summary>The blocking tile's text: the count, "--" when no server's was measured, or "unavailable" when the totals read failed.</summary>
     public string TotalBlockingText => TotalsUnavailable
         ? "Blocking events: unavailable"
-        : "Blocking events: " + TotalBlockingEvents.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        : "Blocking events: " + (TotalBlockingMeasured ? TotalBlockingEvents.ToString(System.Globalization.CultureInfo.InvariantCulture) : "--");
 
-    /// <summary>The deadlock tile's text: the count, or "unavailable" when the totals read failed.</summary>
+    /// <summary>The deadlock tile's text: the count, "--" when no server's was measured, or "unavailable" when the totals read failed.</summary>
     public string TotalDeadlocksText => TotalsUnavailable
         ? "Deadlocks: unavailable"
-        : "Deadlocks: " + TotalDeadlocks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        : "Deadlocks: " + (TotalDeadlocksMeasured ? TotalDeadlocks.ToString(System.Globalization.CultureInfo.InvariantCulture) : "--");
 
     /// <summary>
     /// How many servers <see cref="TotalDeadlocks"/> read a deadlock source for, with causes (#3029), shared with
@@ -610,6 +640,8 @@ public sealed class FleetRollup
                 TotalBlockingEvents = totals?.TotalBlockingEvents ?? 0,
                 TotalBlockingDetail = ServerHealthClassifier.BlockingTotalUnitsDetail(summaries.Any(s => !s.IsPostgres), summaries.Any(s => s.IsPostgres)),
                 TotalDeadlocks = totals?.TotalDeadlocks ?? 0,
+                TotalBlockingMeasured = totals?.TotalBlockingEvents > 0,
+                TotalDeadlocksMeasured = totals?.TotalDeadlocks > 0,
                 TotalsUnavailable = totals is null,
                 DeadlockCoverage = deadlockCoverage,
             };
@@ -673,6 +705,10 @@ public sealed class FleetRollup
             TotalBlockingEvents = totals?.TotalBlockingEvents ?? 0,
             TotalBlockingDetail = ServerHealthClassifier.BlockingTotalUnitsDetail(summaries.Any(s => !s.IsPostgres), summaries.Any(s => s.IsPostgres)),
             TotalDeadlocks = totals?.TotalDeadlocks ?? 0,
+            TotalBlockingMeasured = totals?.TotalBlockingEvents > 0 || summaries.Any(s => s.BlockingCountForBand.HasValue),
+            BlockingServersMeasured = summaries.Count(s => s.BlockingCountForBand.HasValue),
+            TotalDeadlocksMeasured = totals?.TotalDeadlocks > 0 || summaries.Any(s => s.DeadlockCountForBand.HasValue),
+            DeadlockServersMeasured = summaries.Count(s => s.DeadlockCountForBand.HasValue),
             TotalsUnavailable = totals is null,
             DeadlockCoverage = deadlockCoverage,
             WorstServers = worst,

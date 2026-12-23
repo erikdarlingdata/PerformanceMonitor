@@ -300,7 +300,8 @@ public sealed class DarlingMcpQueryHeatmapTools
                 /* #7167: an offline server's empty grid answers unavailable, as Lite's twin does. */
                 return await DarlingServerOfflineNote.EmptyAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, end,
-                    await EmptyAsync(postgres, resolved.DisplayName, resolved.ServerId, start, end, hours_back, notice, databaseFilter, cancellationToken: cancellationToken),
+                    await EmptyAsync(postgres, resolved.DisplayName, resolved.ServerId, start, end, hours_back, notice, databaseFilter,
+                        heldInRollup: plan is not null && plan.FromUtc <= start.AddHours(1), cancellationToken: cancellationToken),
                     cancellationToken, start);
             }
 
@@ -323,7 +324,7 @@ public sealed class DarlingMcpQueryHeatmapTools
     /// </summary>
     private static async Task<string> EmptyAsync(
         NpgsqlDataSource postgres, string serverName, int serverId, DateTime start, DateTime end, int hours_back,
-        McpWindowNotice notice, DatabaseFilter databaseFilter, CancellationToken cancellationToken)
+        McpWindowNotice notice, DatabaseFilter databaseFilter, bool heldInRollup, CancellationToken cancellationToken)
     {
         /* #10212: the engine gate first (permanent outranks fixable). Lite's twin does the same. */
         if (await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken) is { } engineGap)
@@ -341,15 +342,25 @@ public sealed class DarlingMcpQueryHeatmapTools
             return precondition;
         }
 
+        /* #12963: the collector stored rows in the window and none is left, so the window was purged. Asked before the two sentences below,
+           which would say nothing was collected. */
+        if (!hasInWindow && await DarlingMcpWindowNotice.NotHeldAsync(
+            postgres, serverId, "query_stats", start, end, () => Task.FromResult(notice), "query stats", "the grid cannot be drawn", cancellationToken) is { } notHeld)
+        {
+            /* The offline sentence goes in front: the finding holds for an offline server too, and the caller learns that nothing new arrives. */
+            return await DarlingServerOfflineNote.WithLeadAsync(
+                McpHelpers.Status("unavailable", notHeld.Finding, notHeld.Notice.AsHints()), postgres, serverId, serverName, cancellationToken, end);
+        }
+
         if (!hasAny)
         {
             /* #6453: nothing ever stored, but the query_stats collector's newest run completed clean: the plan cache had
                nothing to read, which collection health calls HEALTHY, so this is a true negative and not "unavailable". */
-            var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
+            var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyAsync(
                 postgres, serverId, serverName, "query_stats", "query stats", (start, end), cancellationToken);
             if (healthyEmpty != null)
             {
-                return McpHelpers.Status("empty", healthyEmpty);
+                return healthyEmpty.Envelope();
             }
 
             return McpHelpers.Status(
@@ -362,13 +373,13 @@ public sealed class DarlingMcpQueryHeatmapTools
             /* #7459: this answer says unavailable now, which the caller's EmptyAsync leaves as it is, so the offline check is asked here. */
             return await DarlingServerOfflineNote.UnavailableOrEmptyAsync(postgres, serverId, serverName, end, McpHelpers.Status(
                 "unavailable",
-                $"{serverName} has query stats from outside this window but nothing collected IN the last {CountText.Plural(hours_back, "hour")}, so the grid has no columns rather than no hot cells. Widen hours_back, or check get_collection_health: a collector that stopped looks exactly like this.",
+                $"{serverName} has query stats from outside this window but nothing collected {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, so the grid has no columns rather than no hot cells. Widen hours_back, or check get_collection_health: a collector that stopped looks exactly like this.",
                 notice.AsHints()), cancellationToken);
         }
 
         if (!notice.IsUnavailable)
         {
-            notice = notice.Judged(await CollectorWatchReader.JudgeAsync(postgres, serverId, null, "query_stats", start, end, cancellationToken: cancellationToken), end);
+            notice = notice.Judged(await DarlingMcpWindowNotice.JudgeHeldAsync(postgres, serverId, "query_stats", start, end, heldInRollup, cancellationToken), end);
         }
 
         /* #12948: a filtered answer keeps its own sentence, and the part of the range nobody watched is said after it. */

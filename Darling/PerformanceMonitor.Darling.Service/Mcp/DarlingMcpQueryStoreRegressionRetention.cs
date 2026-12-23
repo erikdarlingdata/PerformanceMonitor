@@ -53,7 +53,7 @@ internal static class RetentionCause
         CancellationToken cancellationToken)
     {
         /* On the raw path the window-floor probe is no help for a window that ends before the data starts: with no row at or before
-           the window's end it falls back to the server's registration date, which is older than the data. So the server's oldest
+           the window's end it answers the server's registration date, which is older than the data, or nothing (#12963). So the server's oldest
            stored row is read here and stands for where the data starts. The table path's floor is the arms' own start, a real row. */
         if (!fromTables)
         {

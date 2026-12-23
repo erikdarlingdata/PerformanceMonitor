@@ -97,6 +97,8 @@ public sealed class QueryStoreHistoryLivePostgresTests
             Assert.True(root.GetProperty("window_truncated").GetBoolean());
             Assert.Equal(Anchor.AddMinutes(1).ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture), root.GetProperty("effective_start").GetString()![..16]);
 
+            /* #12948: the collector ran over the part that holds rows. Without a run nothing was watched, and the miss is unavailable. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", Anchor, End, ct);
             Assert.Equal("empty", StatusOf(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(
                 postgres, Db, 9999, ServerName, hours_back: 24, as_of: End.ToString("o", CultureInfo.InvariantCulture), cancellationToken: ct)));
 
@@ -187,6 +189,8 @@ public sealed class QueryStoreHistoryLivePostgresTests
             await RegisterServerAsync(connection, ct);
             await InsertAsync(connection, Anchor.AddMinutes(1), 4242, 7, 1, Anchor, 5, 20_000, 10_000, ct);
 
+            /* #12948: the collector ran over the part that holds rows. Without a run nothing was watched, and the miss is unavailable. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", Anchor, End, ct);
             using var doc = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(
                 postgres, Db, 9999, ServerName, hours_back: 24, as_of: End.ToString("o", CultureInfo.InvariantCulture), cancellationToken: ct));
             Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
@@ -267,7 +271,7 @@ public sealed class QueryStoreHistoryLivePostgresTests
     /// <summary>
     /// #5300: Query Store keeps a plan's Regular and Aborted runs, and an availability group's replicas, in separate rows
     /// that share a collection time. The series draws ONE value per plan and instant, execution-weighted, and the plan table
-    /// folds the same rows the same way. A window under 24 hours never consults the interval table, so this reads raw.
+    /// folds the same rows the same way. The interval table does not answer a window under 24 hours that raw still holds, so this reads raw.
     /// </summary>
     [Fact]
     public async Task OutcomesAndReplicas_AtOneInstant_GiveOnePointPerPlan_ExecutionWeighted()
@@ -364,7 +368,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12, FALSE, $13, $14)"
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
     {
         await using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM query_store_stats WHERE server_id = {ServerId}; " +
+            $"DELETE FROM query_store_stats WHERE server_id = {ServerId}; DELETE FROM collection_log WHERE server_id = {ServerId}; " +
             $"DELETE FROM servers WHERE server_id = {ServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }

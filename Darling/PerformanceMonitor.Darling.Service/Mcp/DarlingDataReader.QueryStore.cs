@@ -523,10 +523,11 @@ internal static partial class DarlingDataReader
     private const int QueryStoreTopTableMinSchemaVersion = 145;
 
     /// <summary>First half of the grid's tier choice (#3953), shared with Query Store History (#5234): schema 145 or later
-    /// and a window of at least <see cref="QueryStoreTopMinWindow"/>. The second half is
+    /// and a window of at least <see cref="QueryStoreTopMinWindow"/>, or a shorter one that starts before raw's retention (#12998,
+    /// <see cref="QueryStoreIntervalWide.MayReadTable"/>). The second half is
     /// <see cref="QueryStoreIntervalWide.ResolveReadAsync"/>.</summary>
     internal static bool QueryStoreTopMayReadTable(DateTime startUtc, DateTime endUtc) =>
-        StorageVersion.SchemaVersion >= QueryStoreTopTableMinSchemaVersion && endUtc - startUtc >= QueryStoreTopMinWindow;
+        StorageVersion.SchemaVersion >= QueryStoreTopTableMinSchemaVersion && QueryStoreIntervalWide.MayReadTable(startUtc, endUtc, QueryStoreTopMinWindow);
 
     /// <summary>
     /// First half of the tier choice of <c>get_query_store_top</c> and its window probe (#8570): every database needs
@@ -538,7 +539,7 @@ internal static partial class DarlingDataReader
         databases.IsAll ? QueryStoreTopMayReadTable(startUtc, endUtc) : StorageVersion.SchemaVersion >= QueryStoreTopTableMinSchemaVersion;
 
     /// <summary>The shortest window the gate lets <see cref="QueryStoreTopMayReadTableFor"/>'s reads take from the interval
-    /// table: <see cref="QueryStoreTopMinWindow"/> for every database, none for a read that names its databases.</summary>
+    /// table while raw still holds its start: <see cref="QueryStoreTopMinWindow"/> for every database, none for a read that names its databases.</summary>
     internal static TimeSpan QueryStoreTopTableMinWindow(DatabaseFilter databases) =>
         databases.IsAll ? QueryStoreTopMinWindow : TimeSpan.Zero;
 
@@ -602,8 +603,8 @@ internal static partial class DarlingDataReader
     {
     #pragma warning restore CA1068
         /* Review D4R H1: the window check first, before the gate's own round trips even open: a read over every database
-           under QueryStoreTopMinWindow can only land on raw (UseTable's clause 5), so it skips the second connection, the
-           transaction, ReadSourceInputsSql and PlainTableFloorSql. A read that names its databases has no minimum window
+           under QueryStoreTopMinWindow that raw still holds can only land on raw (UseTable's clause 5), so it skips the second
+           connection, the transaction, ReadSourceInputsSql and PlainTableFloorSql. A read that names its databases has no minimum window
            (QueryStoreTopMayReadTableFor), so it always asks the gate. */
         if (QueryStoreTopMayReadTableFor(startUtc, endUtc, databases))
         {

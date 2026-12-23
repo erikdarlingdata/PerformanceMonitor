@@ -170,6 +170,7 @@ public sealed class McpTopReadsCollectorRanEmptyTests : IClassFixture<SharedDuck
             new LocalDataService(_duckDb), _serverManager, "TestServer", hours_back: 3, as_of: asOf.ToString("o"))).RootElement;
 
         AssertWindowStartsAtFirstRun(root, firstRun);
+        AssertNamesTheWindowsEnd(root, asOf);
     }
 
     /// <summary>#7442: the same as_of window on get_query_store_top, which reads the query_store collector's runs.</summary>
@@ -187,6 +188,7 @@ public sealed class McpTopReadsCollectorRanEmptyTests : IClassFixture<SharedDuck
             new LocalDataService(_duckDb), _serverManager, "TestServer", hours_back: 3, as_of: asOf.ToString("o"))).RootElement;
 
         AssertWindowStartsAtFirstRun(root, firstRun);
+        AssertNamesTheWindowsEnd(root, asOf);
     }
 
     /// <summary>#12948: runs that stop partway through the window are named, and the answer drops its "not a collection gap" claim.</summary>
@@ -254,12 +256,16 @@ public sealed class McpTopReadsCollectorRanEmptyTests : IClassFixture<SharedDuck
         var root = JsonDocument.Parse(await McpQueryTools.GetQueryDurationTrend(
             new LocalDataService(_duckDb), _serverManager, "TestServer", 1)).RootElement;
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal(state is "all_clear" or "partly_watched" ? "empty" : "unavailable", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
         Assert.Contains(expected, message, StringComparison.Ordinal);
         Assert.Equal(state == "all_clear", message.Contains("genuinely quiet", StringComparison.Ordinal));
         Assert.Equal(state, root.GetProperty("window_state").GetString());
     }
+
+    /// <summary>#12963: the sentence names the past window it is about.</summary>
+    private static void AssertNamesTheWindowsEnd(JsonElement root, DateTime asOf) =>
+        Assert.Contains(asOf.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture), root.GetProperty("message").GetString(), StringComparison.Ordinal);
 
     private static DateTime RoundedUtcNow()
     {

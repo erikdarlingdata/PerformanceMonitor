@@ -54,12 +54,12 @@ public static class QueryTagUsageView
             anyData |= facts.Any(f => QueryTagRollup.IsUnderTag(f.TagId, data.Tags, tagFilter));
             data.Unavailable.TryGetValue(section.Name, out var why);
             if (why is not null) notServed.Add($"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(section.Name)} is unavailable: {why}");
-            Add(tables, QueryTagRollup.Section(section, facts, scope, allServers, data.Tags, tagFilter, limit, why), section);
+            Add(tables, PerformanceMonitor.Common.QueryTagSectionWatch.Apply(QueryTagRollup.Section(section, facts, scope, allServers, data.Tags, tagFilter, limit, why), scope, allServers, data.Unwatched), section);
         }
 
         data.Unavailable.TryGetValue(QueryTagRollupSection.Deadlocks.Name, out var deadlockWhy);
         if (deadlockWhy is not null) notServed.Add($"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(QueryTagRollupSection.Deadlocks.Name)} is unavailable: {deadlockWhy}");
-        Add(tables, QueryTagRollup.DeadlockSection(data.Deadlocks, scope, allServers, data.Tags, tagFilter, limit, data.ScanTruncated, deadlockWhy), QueryTagRollupSection.Deadlocks);
+        Add(tables, PerformanceMonitor.Common.QueryTagSectionWatch.Apply(QueryTagRollup.DeadlockSection(data.Deadlocks, scope, allServers, data.Tags, tagFilter, limit, data.ScanTruncated, deadlockWhy), scope, allServers, data.Unwatched), QueryTagRollupSection.Deadlocks);
 
         string? message = null;
         if (tagFilter is int id && !anyData && anyUnfiltered)
@@ -93,7 +93,7 @@ public static class QueryTagUsageView
                 var columns = Columns(section);
                 tables.Add(new QueryTagUsageTable(section.Name, $"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(section.Name)} - all servers",
                     block["status"]?.ToString() ?? "ok", block.GetValueOrDefault("message") as string, Note(block), columns,
-                    [new QueryTagUsageRow("total", "Total (all servers)", Cells(figures, section))]));
+                    [new QueryTagUsageRow("total", "Total (all servers)" + (block.GetValueOrDefault("fleet_total_note") is string measured ? $", {measured}" : ""), Cells(figures, section))]));
             }
 
             return;

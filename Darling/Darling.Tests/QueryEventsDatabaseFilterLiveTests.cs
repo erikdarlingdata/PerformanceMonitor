@@ -93,7 +93,7 @@ public sealed class QueryEventsDatabaseFilterLiveTests
 
             var miss = JsonDocument.Parse(await DarlingMcpLongQueryTools.GetLongQueryCompletions(
                 postgres, ServerName, 1, 100, asOf, DatabaseFilter.Of(["NoSuchDb", "NorThisOne"]), null, ct)).RootElement;
-            Assert.Equal("empty", miss.GetProperty("status").GetString());
+            Assert.Equal("unavailable", miss.GetProperty("status").GetString());   /* no run is logged, so nothing was watched (#12948) */
             Assert.Contains("for the chosen databases", miss.GetProperty("message").GetString(), StringComparison.Ordinal);
             var publicMiss = JsonDocument.Parse(await DarlingMcpLongQueryTools.GetLongQueryCompletions(
                 postgres, ServerName, 1, 100, DateTime.UtcNow.AddDays(-30).ToString("o"), null, false, null, null, ct)).RootElement;
@@ -143,7 +143,7 @@ public sealed class QueryEventsDatabaseFilterLiveTests
 
             var miss = JsonDocument.Parse(await DarlingMcpPlanCorrectionTools.GetPlanCorrections(
                 postgres, ServerName, 1, 100, asOf, false, DatabaseFilter.Of(["NoSuchDb", "NorThisOne"]), null, ct)).RootElement;
-            Assert.Equal("empty", miss.GetProperty("status").GetString());
+            Assert.Equal("unavailable", miss.GetProperty("status").GetString());   /* no run is logged, so nothing was watched (#12948) */
             var message = miss.GetProperty("message").GetString()!;
             Assert.Contains("for the chosen databases", message, StringComparison.Ordinal);
             Assert.DoesNotContain("for this server", message, StringComparison.Ordinal);
