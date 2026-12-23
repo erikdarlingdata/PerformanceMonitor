@@ -112,8 +112,8 @@ public sealed class CollectorScheduleEditorUnsavedTests
         h.Window.SaveButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 
     [Theory]
-    [InlineData("Frequency (min)", "abc", false, "Frequency (min) for server_config must be a whole number of 0 or more.")]
-    [InlineData("Frequency (min)", "abc", true, "Frequency (min) for server_config must be a whole number of 0 or more.")]
+    [InlineData("Every (min)", "abc", false, "Every (min) for server_config must be a whole number of 0 or more.")]
+    [InlineData("Every (min)", "abc", true, "Every (min) for server_config must be a whole number of 0 or more.")]
     [InlineData("Look back (days)", "", false, "Look back (days) for server_config must be a whole number of 1 or more.")]
     [InlineData("Run at (HH:MM)", "abc", false, "'server_config': Run at must be a 24-hour time from 00:00 to 23:59, such as 02:00.")]
     public void Save_WithACellThatHoldsNoValidValue_NamesIt_AndStaysOpenInThatCell(string header, string text, bool leaveTheRow, string refusal)
@@ -142,7 +142,7 @@ public sealed class CollectorScheduleEditorUnsavedTests
     {
         OnShownWindow(forServer: true, h =>
         {
-            Type(h, "wait_stats", "Frequency (min)", "9");
+            Type(h, "wait_stats", "Every (min)", "9");
             h.Window.UseDefaultCheckBox.IsChecked = true;
             Assert.Equal(1, h.Asked);
             Assert.False(h.Window.UseDefaultCheckBox.IsChecked);
@@ -160,7 +160,7 @@ public sealed class CollectorScheduleEditorUnsavedTests
     {
         OnShownWindow(forServer: false, h =>
         {
-            Type(h, "server_config", "Frequency (min)", "45");
+            Type(h, "server_config", "Every (min)", "45");
             h.Window.Close();
             Assert.Equal(1, h.Asked);
             Assert.False(h.Closed);

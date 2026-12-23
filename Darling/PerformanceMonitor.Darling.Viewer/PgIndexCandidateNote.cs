@@ -22,7 +22,7 @@ public static class PgIndexCandidateNote
     private static string? StateText(string state) => state switch
     {
         "empty" => "was read clean and found nothing",
-        "unavailable" => "gave no answer for this range, so this is not an all-clear",
+        "unavailable" => "gave no answer for this range",
         "not_collected" => "is not collected on this server",
         "precondition" => "is waiting on a setup step on the monitored server",
         _ => null,
