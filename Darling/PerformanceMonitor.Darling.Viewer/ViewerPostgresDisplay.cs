@@ -2673,9 +2673,9 @@ internal static class PgDisplay
 
         if (IsTrue(detail, "body_changed")) parts.Add("body changed");
 
-        if (Number(detail, "indexes") is > 0 and var indexes) parts.Add(CountText.Plural(indexes.Value, "index", "indexes"));
-        if (Number(detail, "constraints") is > 0 and var constraints) parts.Add(CountText.Plural(constraints.Value, "constraint"));
-        if (Number(detail, "triggers") is > 0 and var triggers) parts.Add(CountText.Plural(triggers.Value, "trigger"));
+        if (Number(detail, "indexes") is > 0 and var indexes) parts.Add(CountText.Plural(indexes, "index", "indexes"));
+        if (Number(detail, "constraints") is > 0 and var constraints) parts.Add(CountText.Plural(constraints, "constraint"));
+        if (Number(detail, "triggers") is > 0 and var triggers) parts.Add(CountText.Plural(triggers, "trigger"));
 
         var partitionsAdded = Number(detail, "partitions_added") ?? 0;
         var partitionsDropped = Number(detail, "partitions_dropped") ?? 0;
@@ -2689,7 +2689,7 @@ internal static class PgDisplay
             parts.Add($"{Bytes(before)} to {Bytes(after)}");
         }
 
-        if (Number(detail, "not_listed") is > 0 and var notListed) parts.Add(CountText.Plural(notListed.Value, "more change"));
+        if (Number(detail, "not_listed") is > 0 and var notListed) parts.Add(CountText.Plural(notListed, "more change"));
     }
 
     private static string Partitions(long count, string verb, List<string> names)
