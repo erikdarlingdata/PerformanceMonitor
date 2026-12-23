@@ -70,12 +70,13 @@ public sealed record SweepPressureReport(SweepPressure Pressure, IReadOnlyList<H
         effectiveIntervalMinutes >= DailyCollectorIntervalMinutes;
 
     /// <summary>#4999: whether a collector runs detached from its server's sequential pass BY NAME: query_store (#2700),
-    /// plan_correction (#2717), pg_wait_sampling, schema_objects (#7643) and column_stats (#8798).</summary>
+    /// plan_correction (#2717), pg_wait_sampling, schema_objects (#7643), pg_schema_changes (#12809) and column_stats (#8798).</summary>
     public static bool IsDetachedByName(string name) =>
         string.Equals(name, QueryStoreCollector.Instance.Name, StringComparison.OrdinalIgnoreCase)
         || string.Equals(name, PlanCorrectionCollector.Instance.Name, StringComparison.OrdinalIgnoreCase)
         || string.Equals(name, PgWaitSamplingCollector.Instance.Name, StringComparison.OrdinalIgnoreCase)
         || string.Equals(name, SchemaObjectsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, PgSchemaChangesCollector.Instance.Name, StringComparison.OrdinalIgnoreCase)
         || string.Equals(name, ColumnStatsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>#4999: THE test for whether a collector's scheduled run leaves its server's sequential pass: the three

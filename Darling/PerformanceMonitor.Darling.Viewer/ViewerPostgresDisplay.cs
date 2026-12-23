@@ -2576,6 +2576,117 @@ internal static class PgDisplay
         return parts.Count == 0 ? "Server" : string.Join(", ", parts);
     }
 
+    /// <summary>One row of the Security grid (#12816). The words are the web page's.</summary>
+    internal sealed class SecurityCheckRow
+    {
+        public string Check { get; init; } = "";
+        public string State { get; init; } = "";
+        public string Database { get; init; } = "";
+        /// <summary>Null (an empty cell) when the check could not be read or does not apply.</summary>
+        public long? Found { get; init; }
+        public string Details { get; init; } = "";
+        public string? Fix { get; init; }
+        public HealthSeverity Severity { get; init; }
+        public string Collected { get; init; } = "";
+        public DateTime CollectedUtc { get; init; }
+    }
+
+    internal static SecurityCheckRow SecurityCheck(DarlingPgSecurityChecksReader.PgSecurityCheckRow row)
+    {
+        var read = row.State is not ("not_visible" or "not_applicable");
+        var captured = DateTime.SpecifyKind(row.CapturedAt, DateTimeKind.Unspecified);
+        return new SecurityCheckRow
+        {
+            Check = SecurityCheckName(row.CheckName),
+            State = row.State switch
+            {
+                "ok" => "OK",
+                "review" => "Review",
+                "warning" => "Warning",
+                "not_visible" => "Not visible",
+                "not_applicable" => "Does not apply",
+                _ => row.State,
+            },
+            Database = row.DatabaseName ?? "",
+            Found = read ? row.ItemCount : null,
+            Details = SecurityDetails(row),
+            Fix = row.State is "warning" or "review" ? PgSecurityCheckText.HowToFix(row.CheckName) : null,
+            Severity = row.State switch
+            {
+                "warning" or "review" => HealthSeverity.Warning,
+                "ok" => HealthSeverity.Healthy,
+                _ => HealthSeverity.Unknown,
+            },
+            Collected = SnapshotTime(captured),
+            CollectedUtc = captured,
+        };
+    }
+
+    private static string SecurityCheckName(string checkName) => checkName switch
+    {
+        "hba_no_password" => "No password rules",
+        "hba_clear_password" => "Clear text password rules",
+        "hba_md5" => "MD5 password rules",
+        "hba_errors" => "pg_hba.conf errors",
+        "password_encryption" => "Password storage",
+        "unencrypted_sessions" => "Unencrypted sessions",
+        "superuser_logins" => "Superuser logins",
+        "server_access_logins" => "Server file access logins",
+        "public_schema_create" => "Public schema CREATE",
+        _ => checkName,
+    };
+
+    /// <summary>Warning and review: the first 3 items and how many more; a check with no items says what it means. Else the stored reason, and nothing for ok.</summary>
+    internal static string SecurityDetails(DarlingPgSecurityChecksReader.PgSecurityCheckRow row)
+    {
+        if (row.State is "not_visible" or "not_applicable") return row.Reason ?? "";
+        if (row.State is not ("warning" or "review")) return "";
+
+        var shown = new List<string>();
+        if (!string.IsNullOrEmpty(row.Items))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(row.Items);
+                foreach (var item in document.RootElement.EnumerateArray().Take(3))
+                {
+                    shown.Add(SecurityItem(row.CheckName, item));
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+            {
+                return "";
+            }
+        }
+
+        if (shown.Count == 0) return PgSecurityCheckText.WhatItMeans(row.CheckName);
+
+        var more = (row.ItemCount ?? 0) - shown.Count;
+        return string.Join(", ", shown) + (more > 0 ? " and " + more.ToString(CultureInfo.InvariantCulture) + " more" : "");
+    }
+
+    private static string SecurityItem(string checkName, JsonElement item)
+    {
+        string Text(string name) =>
+            !item.TryGetProperty(name, out var v) || v.ValueKind == JsonValueKind.Null ? ""
+            : v.ValueKind == JsonValueKind.Array ? string.Join(",", v.EnumerateArray().Select(e => e.ToString()))
+            : v.ToString();
+
+        switch (checkName)
+        {
+            case "hba_errors": return "line " + Text("line");
+            case "unencrypted_sessions": return Text("user") + " from " + Text("client_address") + " (" + Text("sessions") + ")";
+            case "superuser_logins": return Text("role");
+            case "server_access_logins": return Text("role") + " has " + Text("granted");
+            default:
+                var database = Text("database");
+                var user = Text("user");
+                var address = Text("address");
+                return "line " + Text("line") + " " + Text("type") + " " + (database == user ? database : database + " " + user)
+                    + (address.Length == 0 ? "" : " from " + address);
+        }
+    }
+
     /// <summary>One change of the Schema Changes grid (#12809).</summary>
     internal sealed class SchemaChangeRow
     {

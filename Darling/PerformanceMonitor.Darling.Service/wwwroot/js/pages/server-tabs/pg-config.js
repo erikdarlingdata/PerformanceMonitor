@@ -7,7 +7,7 @@
  */
 
 import { configValueCell } from "./config-values.js";
-import { fmtBytes } from "../../util.js";
+import { el, fmtBytes } from "../../util.js";
 
 
 export const PG_SERVER_CONFIG_COLUMNS = [
@@ -97,6 +97,59 @@ export const PG_SCHEMA_CHANGE_COLUMNS = [
   { key: "object_name", label: "Object", wrap: true, display: pgSchemaObject },
   { key: "database_name", label: "Database", small: true },
   { key: "detail", label: "What changed", wrap: true, display: pgSchemaWhatChanged },
+];
+
+/* #12816: get_pg_security_checks, the words of the Security list. The Viewer writes the same ones. */
+const SECURITY_CHECKS = {
+  hba_no_password: "No password rules", hba_clear_password: "Clear text password rules", hba_md5: "MD5 password rules",
+  hba_errors: "pg_hba.conf errors", password_encryption: "Password storage", unencrypted_sessions: "Unencrypted sessions",
+  superuser_logins: "Superuser logins", server_access_logins: "Server file access logins", public_schema_create: "Public schema CREATE",
+};
+const SECURITY_STATES = { ok: "OK", review: "Review", warning: "Warning", not_visible: "Not visible", not_applicable: "Does not apply" };
+
+export function pgSecurityCheck(r) {
+  return SECURITY_CHECKS[r.check_name] || r.check_name || "";
+}
+
+export function pgSecurityState(r) {
+  return SECURITY_STATES[r.state] || r.state || "";
+}
+
+/** The count of everything found; a check that could not be read or does not apply has none. */
+export function pgSecurityFound(r) {
+  return r.state === "not_visible" || r.state === "not_applicable" || r.item_count == null ? "" : String(r.item_count);
+}
+
+/* A database or user of a rule is a list. */
+const named = (v) => (Array.isArray(v) ? v.join(",") : v || "");
+
+function securityItem(check, i) {
+  if (check === "hba_errors") return "line " + i.line;
+  if (check === "unencrypted_sessions") return i.user + " from " + i.client_address + " (" + i.sessions + ")";
+  if (check === "superuser_logins") return i.role;
+  if (check === "server_access_logins") return i.role + " has " + i.granted;
+  const database = named(i.database);
+  const user = named(i.user);
+  const who = database === user ? database : database + " " + user;
+  return "line " + i.line + " " + i.type + " " + who + (i.address ? " from " + i.address : "");
+}
+
+/** Warning and review: the first 3 items and how many more; a check with no items says what it means. Else the stored reason, and nothing for ok. */
+export function pgSecurityDetails(r) {
+  if (r.state === "not_visible" || r.state === "not_applicable") return r.reason || "";
+  if (r.state !== "warning" && r.state !== "review") return "";
+  const shown = (r.items || []).slice(0, 3);
+  if (!shown.length) return r.what_it_means || "";
+  const more = (r.item_count || 0) - shown.length;
+  return shown.map((i) => securityItem(r.check_name, i)).join(", ") + (more > 0 ? " and " + more + " more" : "");
+}
+
+export const PG_SECURITY_COLUMNS = [
+  { key: "check_name", label: "Check", display: pgSecurityCheck },
+  { key: "state", label: "State", statusSev: true, display: pgSecurityState },
+  { key: "database", label: "Database", small: true },
+  { key: "item_count", label: "Found", align: "right", display: pgSecurityFound },
+  { key: "details", label: "Details", wrap: true, render: (r) => el("span", { title: r.how_to_fix || null, text: pgSecurityDetails(r) }), copyValue: pgSecurityDetails },
 ];
 
 /* #7447: audit_config's PostgreSQL rows. The SQL Server grid (AUDIT_COLUMNS) carries a Suggested column, but a PostgreSQL row

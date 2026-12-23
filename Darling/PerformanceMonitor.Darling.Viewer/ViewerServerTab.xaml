@@ -24,6 +24,7 @@
         </ResourceDictionary.MergedDictionaries>
         <BooleanToVisibilityConverter x:Key="BoolToVis"/>
         <ui:OneLineTextConverter x:Key="OneLine"/>
+        <local:SeverityBrushConverter x:Key="PgSecuritySeverityBrush"/>
         <!-- #8223: a text cell narrower than its text ends in an ellipsis and shows the whole text in a tooltip. -->
         <Style x:Key="TrimmedCell" TargetType="TextBlock" BasedOn="{StaticResource DataGridCellText}">
             <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
@@ -4672,6 +4673,8 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <TextBlock Grid.Row="0" x:Name="PgEngineBanner" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4" TextWrapping="Wrap"/>
                 <StackPanel Grid.Row="1">
@@ -4825,14 +4828,42 @@
                         <DataGridTextColumn Header="What changed" Binding="{Binding WhatChanged}" Width="*" MinWidth="240"/>
                     </DataGrid.Columns>
                 </DataGrid>
+                <StackPanel Grid.Row="9">
+                    <TextBlock Text="Security" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                    <TextBlock x:Name="PgSecurityChecksNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                </StackPanel>
+                <DataGrid Grid.Row="10" x:Name="PgSecurityChecksGrid" Style="{StaticResource DarkGrid}" MinHeight="110" MaxHeight="360"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Check" Binding="{Binding Check}" Width="200"/>
+                        <DataGridTextColumn Header="State" Binding="{Binding State}" Width="120">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource DataGridCellText}">
+                                    <Setter Property="Foreground" Value="{Binding Severity, Converter={StaticResource PgSecuritySeverityBrush}}"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                        <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="140"/>
+                        <DataGridTextColumn Header="Found" Binding="{Binding Found}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                        <DataGridTextColumn Header="Details" Binding="{Binding Details}" Width="*" MinWidth="320">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource FreeTextCell}">
+                                    <Setter Property="ToolTip" Value="{Binding Fix}"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                        <DataGridTextColumn Header="Collected" Binding="{Binding Collected}" Width="150" SortMemberPath="CollectedUtc"/>
+                    </DataGrid.Columns>
+                </DataGrid>
 
                 <!-- #2658 the server's own configuration, beneath the extension axis because it is the same
                      kind of fact one layer in: extensions say what this server CAN do, settings say what it
                      was told to do. Non-default first - several hundred parameters sorted alphabetically is
                      a dump, and the ones somebody chose are the answer. -->
-                <TextBlock Grid.Row="9" x:Name="PgServerConfigNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                <TextBlock Grid.Row="11" x:Name="PgServerConfigNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <DataGrid Grid.Row="10" x:Name="PgServerConfigGrid" Style="{StaticResource DarkGrid}" MinHeight="110" MaxHeight="360"
+                <DataGrid Grid.Row="12" x:Name="PgServerConfigGrid" Style="{StaticResource DarkGrid}" MinHeight="110" MaxHeight="360"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Setting" Binding="{Binding Name}" Width="240"/>
@@ -4855,12 +4886,12 @@
                 <!-- #6387 the logging audit, beneath the settings grid because it is judged from the same stored configuration
                      snapshot (pg_server_config), so it takes no window. It answers one question the plan-capture readiness
                      panel on the Vacuum tab leaves open: is this target writing every log line it could. -->
-                <StackPanel Grid.Row="11">
+                <StackPanel Grid.Row="13">
                     <TextBlock Text="Is this server writing every log line it could - the logging settings" FontWeight="SemiBold" Margin="0,10,0,2"/>
                     <TextBlock x:Name="PgLoggingAuditNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 </StackPanel>
-                <DataGrid Grid.Row="12" x:Name="PgLoggingAuditGrid" Style="{StaticResource DarkGrid}"
+                <DataGrid Grid.Row="14" x:Name="PgLoggingAuditGrid" Style="{StaticResource DarkGrid}"
                           MinHeight="110" MaxHeight="300"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True"
                           AutoGenerateColumns="False" IsReadOnly="True">
@@ -4883,7 +4914,7 @@
                      layer further in: extensions say what this server CAN do, settings say what it was told
                      to do, this says what it is doing right now. Sourced from AWS Performance Insights
                      rather than a database connection. -->
-                <StackPanel Grid.Row="13">
+                <StackPanel Grid.Row="15">
                     <TextBlock x:Name="PgCpuNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <TextBlock x:Name="PgCpuDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
@@ -4891,7 +4922,7 @@
                                Foreground="{DynamicResource ForegroundBrush}"
                                Background="#22FFAA00"/>
                 </StackPanel>
-                <DataGrid Grid.Row="14" x:Name="PgCpuGrid" Style="{StaticResource DarkGrid}" MinHeight="110" MaxHeight="300"
+                <DataGrid Grid.Row="16" x:Name="PgCpuGrid" Style="{StaticResource DarkGrid}" MinHeight="110" MaxHeight="300"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Time" Binding="{Binding Time}" Width="160" SortMemberPath="SampleTimeUtc"/>
@@ -4900,9 +4931,9 @@
                 </DataGrid>
 
                 <!-- #12100 the host of a self-hosted server through the optional system_stats extension: CPU, memory, load and the data directory's free space. -->
-                <TextBlock Grid.Row="15" x:Name="PgHostStatsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                <TextBlock Grid.Row="17" x:Name="PgHostStatsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <DataGrid Grid.Row="16" x:Name="PgHostStatsGrid" Style="{StaticResource DarkGrid}" MinHeight="110" MaxHeight="300"
+                <DataGrid Grid.Row="18" x:Name="PgHostStatsGrid" Style="{StaticResource DarkGrid}" MinHeight="110" MaxHeight="300"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Time" Binding="{Binding Time}" Width="160" SortMemberPath="CollectionTimeUtc"/>
