@@ -889,6 +889,9 @@ public partial class ServerTab : UserControl
                     /* #4966: where the stored plan corrections start, over the SAME UTC window the grid read. */
                     await RefreshPlanCorrectionsBannerAsync(planCorrections, hoursBack, fromDate, toDate);
                     break;
+                case QueryStoreRegressionsSubTabIndex:
+                    await LoadQueryStoreRegressionsAsync(hoursBack, fromDate, toDate);
+                    break;
                 case 6: // Query Heatmap
                     var hmMetric = (HeatmapMetric)HeatmapMetricCombo.SelectedIndex;
                     var hmData = await Task.Run(() => _dataService.GetQueryHeatmapAsync(_serverId, hmMetric, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
@@ -1159,6 +1162,9 @@ public partial class ServerTab : UserControl
                     break;
                 case 4: // Plan Cache (#8169: under Memory, as in the Viewer)
                     await RefreshPlanCacheAsync(hoursBack, fromDate, toDate);
+                    break;
+                case 5: // Resource Semaphore
+                    await LoadResourceSemaphoreAsync(hoursBack, fromDate, toDate);
                     break;
             }
         }
