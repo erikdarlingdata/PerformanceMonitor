@@ -22,6 +22,7 @@ internal enum FakeAuth
     Cleartext,
     UnknownMechanism,
     ScramWithoutProof,
+    ScramContinuedTwice,
 }
 
 internal enum FakeTls
@@ -250,7 +251,7 @@ internal sealed class FakePgBouncer : IDisposable
                 await ReadAsync(stream, ct);
                 return false;
 
-            case FakeAuth.Scram or FakeAuth.ScramWithoutProof:
+            case FakeAuth.Scram or FakeAuth.ScramWithoutProof or FakeAuth.ScramContinuedTwice:
                 await ScramAsync(stream, ct);
                 return true;
         }
@@ -269,6 +270,13 @@ internal sealed class FakePgBouncer : IDisposable
         var serverFirst = $"r={firstBare[(firstBare.IndexOf("r=", StringComparison.Ordinal) + 2)..]}serverpart,s={Convert.ToBase64String(salt)},i=4096";
         await stream.WriteAsync(Message('R', Int32(11), Encoding.UTF8.GetBytes(serverFirst)), ct);
         var clientFinal = Encoding.UTF8.GetString((await ReadAsync(stream, ct)).Body);
+        if (Auth == FakeAuth.ScramContinuedTwice)
+        {
+            await stream.WriteAsync(Message('R', Int32(11), Encoding.UTF8.GetBytes(serverFirst)), ct);
+            await ReadAsync(stream, ct);
+            return;
+        }
+
         var withoutProof = clientFinal[..clientFinal.LastIndexOf(",p=", StringComparison.Ordinal)];
         var authMessage = Encoding.UTF8.GetBytes($"{firstBare},{serverFirst},{withoutProof}");
 

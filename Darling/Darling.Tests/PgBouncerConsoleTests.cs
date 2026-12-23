@@ -99,10 +99,83 @@ public class PgBouncerConsoleTests
         Assert.Null(plain.PasswordMessage);
         Assert.DoesNotContain("s3cret", refused.Message, StringComparison.Ordinal);
 
-        using var tls = new FakePgBouncer { Auth = FakeAuth.Cleartext, Tls = FakeTls.Yes }.Start();
-        var accepted = await PgBouncerConsole.ReadAsync(Options(tls, PgBouncerTlsMode.Require), [], Ct);
-        Assert.Equal((PgBouncerStatus.Ok, ""), (accepted.Status, accepted.Message));
-        Assert.Equal("s3cret-Pa55", tls.PasswordMessage);
+        /* Encrypted but unverified is not enough: whoever answers would get the password. */
+        using var unverified = new FakePgBouncer { Auth = FakeAuth.Cleartext, Tls = FakeTls.Yes }.Start();
+        var stillRefused = await PgBouncerConsole.ReadAsync(Options(unverified, PgBouncerTlsMode.Require), [], Ct);
+        Assert.Equal(PgBouncerStatus.RefusedLogin, stillRefused.Status);
+        Assert.Null(unverified.PasswordMessage);
+
+        using var verified = new FakePgBouncer { Auth = FakeAuth.Cleartext, Tls = FakeTls.Yes }.Start();
+        var rootFile = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllTextAsync(rootFile, verified.CertificatePem, Ct);
+            var accepted = await PgBouncerConsole.ReadAsync(
+                Options(verified, PgBouncerTlsMode.VerifyFull) with { RootCertificate = rootFile }, [], Ct);
+            Assert.Equal((PgBouncerStatus.Ok, ""), (accepted.Status, accepted.Message));
+            Assert.Equal("s3cret-Pa55", verified.PasswordMessage);
+        }
+        finally
+        {
+            File.Delete(rootFile);
+        }
+    }
+
+    [Fact]
+    public async Task ASecondRowDescription_IsAProtocolError()
+    {
+        using var server = new FakePgBouncer().Start();
+        server.Replies["SHOW POOLS"] = Fake.Join(Fake.Description("a"), Fake.Description("a"), Fake.Ready());
+
+        var reading = await ReadAsync(server, PgBouncerCommand.Pools);
+
+        Assert.Equal(PgBouncerStatus.Unreachable, reading.Status);
+    }
+
+    [Fact]
+    public async Task ASecondScramContinue_IsRefused()
+    {
+        using var server = new FakePgBouncer { Auth = FakeAuth.ScramContinuedTwice }.Start();
+
+        var reading = await ReadAsync(server);
+
+        Assert.Equal(PgBouncerStatus.RefusedLogin, reading.Status);
+    }
+
+    [Fact]
+    public async Task TheByteCap_IsSharedByAllCommandsOfACall()
+    {
+        using var server = new FakePgBouncer().Start();
+        byte[] ten = Fake.Join([Fake.Description("a"), .. Enumerable.Repeat(Fake.Row(new string('v', 1_000_000)), 10), Fake.Ready()]);
+        server.Replies["SHOW CLIENTS"] = ten;
+        server.Replies["SHOW POOLS"] = ten;
+
+        var reading = await ReadAsync(server, PgBouncerCommand.Clients, PgBouncerCommand.Pools);
+
+        Assert.Equal(10, reading.Results[PgBouncerCommand.Clients].Rows.Count);
+        Assert.Equal(6, reading.Results[PgBouncerCommand.Pools].Rows.Count);
+        Assert.True(reading.Results[PgBouncerCommand.Pools].Truncated);
+    }
+
+    [Fact]
+    public async Task ARootCertificatePathThatCannotBeRead_IsUnreachable_NotAThrow()
+    {
+        using var server = new FakePgBouncer { Tls = FakeTls.Yes }.Start();
+
+        var reading = await PgBouncerConsole.ReadAsync(
+            Options(server, PgBouncerTlsMode.VerifyFull) with { RootCertificate = Path.GetTempPath() }, [], Ct);
+
+        Assert.Equal(PgBouncerStatus.Unreachable, reading.Status);
+    }
+
+    [Theory]
+    [InlineData((int)PgBouncerTlsMode.Require, true)]
+    [InlineData((int)PgBouncerTlsMode.VerifyFull, false)]
+    public void CertificateDownloads_AreOffOnlyWhereTheCertificateIsNotJudged(int mode, bool off)
+    {
+        var tls = PgBouncerConsole.TlsOptions(new PgBouncerConsoleOptions("h", 6432, "u", "p", (PgBouncerTlsMode)mode));
+
+        Assert.Equal(off, tls.CertificateChainPolicy?.DisableCertificateDownloads ?? false);
     }
 
     [Fact]

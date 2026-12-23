@@ -120,6 +120,7 @@ jobs:
       # duration-balanced pack decides which shard holds the class.
       - name: Start PgBouncer in front of the store
         timeout-minutes: 5
+        continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
@@ -147,6 +148,8 @@ jobs:
           # Fails the step unless the stats login signs in to the console.
           for attempt in $(seq 1 30); do
             if PGPASSWORD=pgb-ci-password psql -h 127.0.0.1 -p 6543 -U pgb_stats -d pgbouncer -At -c 'SHOW VERSION'; then
+              # Set only once the console answers, so a failed install leaves the live test skipped.
+              echo 'DARLING_TEST_PGBOUNCER=Host=127.0.0.1;Port=6543;Username=pgb_stats;Password=pgb-ci-password;Database=darlingtest' >> "${GITHUB_ENV}"
               exit 0
             fi
             sleep 1
@@ -175,7 +178,6 @@ jobs:
         shell: bash
         env:
           DARLING_TEST_PG: Host=127.0.0.1;Port=5541;Username=darling;Database=darlingtest
-          DARLING_TEST_PGBOUNCER: Host=127.0.0.1;Port=6543;Username=pgb_stats;Password=pgb-ci-password;Database=darlingtest
           TEST_CLASSES: ${{ github.event.inputs.classes }}
         run: bash .github/scripts/run-darling-linux-shard.sh "${{ matrix.shard }}" "${{ strategy.job-total }}" "${RUNNER_TEMP}/darling-linux-suite" "${TEST_CLASSES}"
 

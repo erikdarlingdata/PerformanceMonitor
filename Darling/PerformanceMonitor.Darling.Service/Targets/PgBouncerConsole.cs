@@ -52,6 +52,7 @@ internal static partial class PgBouncerConsole
 
         var results = new Dictionary<PgBouncerCommand, PgBouncerResult>();
         string? version = null;
+        var budget = new ByteBudget();
 
         PgBouncerReading End(PgBouncerStatus status, string message) =>
             new(status, Clean(message), version, results);
@@ -73,7 +74,7 @@ internal static partial class PgBouncerConsole
 
             await using (stream)
             {
-                var (versionResult, _) = await RunAsync(stream, PgBouncerCommand.Version, limits, total.Token);
+                var (versionResult, _) = await RunAsync(stream, PgBouncerCommand.Version, limits, budget, total.Token);
                 version = versionResult.Rows.Count > 0 ? versionResult.Rows[0].GetText("version") : null;
                 version = version is null ? null : Clean(version);
                 if (version is null || !version.StartsWith("PgBouncer", StringComparison.Ordinal))
@@ -86,7 +87,7 @@ internal static partial class PgBouncerConsole
                 {
                     var (result, problem) = command == PgBouncerCommand.Version
                         ? (versionResult, null)
-                        : await RunAsync(stream, command, limits, total.Token);
+                        : await RunAsync(stream, command, limits, budget, total.Token);
                     results[command] = result;
                     note = problem ?? note;
                 }
@@ -107,7 +108,8 @@ internal static partial class PgBouncerConsole
         {
             return End(PgBouncerStatus.Unreachable, "The server did not answer within the time limit.");
         }
-        catch (Exception ex) when (ex is SocketException or IOException or AuthenticationException or CryptographicException or ArgumentException)
+        catch (Exception ex) when (ex is SocketException or IOException or AuthenticationException or CryptographicException or ArgumentException
+                                   or UnauthorizedAccessException)
         {
             return End(PgBouncerStatus.Unreachable, ex.InnerException is { } inner ? $"{ex.Message} {inner.Message}" : ex.Message);
         }
@@ -165,22 +167,19 @@ internal static partial class PgBouncerConsole
         }
     }
 
-    private static SslClientAuthenticationOptions TlsOptions(PgBouncerConsoleOptions options)
+    internal static SslClientAuthenticationOptions TlsOptions(PgBouncerConsoleOptions options)
     {
-        var policy = new X509ChainPolicy
-        {
-            DisableCertificateDownloads = true,
-            RevocationMode = X509RevocationMode.NoCheck,
-        };
-        var tls = new SslClientAuthenticationOptions
-        {
-            TargetHost = options.Host,
-            CertificateChainPolicy = policy,
-        };
+        var tls = new SslClientAuthenticationOptions { TargetHost = options.Host };
 
+        /* The chain policy follows a PostgreSQL target's (PostgresTlsChainPolicy): downloads off only where the certificate is not judged. */
         if (options.TlsMode != PgBouncerTlsMode.VerifyFull)
         {
             /* Optional and Require encrypt without judging the certificate, as a PostgreSQL target's Prefer and Require do. */
+            tls.CertificateChainPolicy = new X509ChainPolicy
+            {
+                DisableCertificateDownloads = true,
+                RevocationMode = X509RevocationMode.NoCheck,
+            };
 #pragma warning disable CA5359
             tls.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
 #pragma warning restore CA5359
@@ -189,8 +188,13 @@ internal static partial class PgBouncerConsole
         {
             var roots = new X509Certificate2Collection();
             roots.ImportFromPemFile(options.RootCertificate);
-            policy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+            var policy = new X509ChainPolicy
+            {
+                TrustMode = X509ChainTrustMode.CustomRootTrust,
+                RevocationMode = X509RevocationMode.NoCheck,
+            };
             policy.CustomTrustStore.AddRange(roots);
+            tls.CertificateChainPolicy = policy;
         }
 
         return tls;
@@ -214,6 +218,7 @@ internal static partial class PgBouncerConsole
 
         ScramSha256? scram = null;
         var scramVerified = false;
+        var scramContinued = false;
         var signedIn = false;
         while (true)
         {
@@ -243,9 +248,9 @@ internal static partial class PgBouncerConsole
                             break;
 
                         case 3:
-                            if (stream is not SslStream)
+                            if (stream is not SslStream || options.TlsMode != PgBouncerTlsMode.VerifyFull)
                             {
-                                throw Refused("The server asked for the password in clear text without TLS, which is refused.");
+                                throw Refused("The server asked for the password in clear text, which is sent only over TLS with VerifyFull. Use VerifyFull or SCRAM.");
                             }
 
                             await SendAsync(stream, 'p', NullTerminated(options.Password), ct);
@@ -277,7 +282,8 @@ internal static partial class PgBouncerConsole
                             await SendAsync(stream, 'p', initial.ToArray(), ct);
                             break;
 
-                        case 11 when scram is not null:
+                        case 11 when scram is not null && !scramContinued:
+                            scramContinued = true;
                             string final;
                             try
                             {
