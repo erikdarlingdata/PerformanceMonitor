@@ -123,7 +123,7 @@ public sealed class ViewerDataStartBannerTests : IDisposable
                     true, RangeStart.AddDays(4), wideStart, wideStart, QueryStoreIntervalWide.WideStartBound.FilledSince);
                 ViewerServerTab.UpdateTruncationBanner(banner, RangeStart.AddDays(4), RangeStart, widePlan: plan);
                 Assert.StartsWith("Showing since 2026-09-02 00:00:00", banner.Text, StringComparison.Ordinal);
-                Assert.Contains(" · slicer since 2026-09-05 00:00:00", banner.Text, StringComparison.Ordinal);
+                Assert.Contains(", slicer since 2026-09-05 00:00:00", banner.Text, StringComparison.Ordinal);
             });
         }
         finally

@@ -65,11 +65,11 @@ public sealed class ViewerQueryStoreSlicerBannerTests
 
             /* A slicer plan that starts later than the grid's is named, at its own start. */
             ViewerServerTab.UpdateTruncationBanner(banner, rawFloor, RangeStart, widePlan: TablePlan(TableStart), slicerPlan: TablePlan(TableStart.AddDays(1)));
-            Assert.Equal("Showing since 2026-11-02 21:00:00 (interval table keeps 10 days) · slicer since 2026-11-03 21:00:00", banner.Text);
+            Assert.Equal("Showing since 2026-11-02 21:00:00 (interval table keeps 10 days), slicer since 2026-11-03 21:00:00", banner.Text);
 
             /* Raw served the slicer (no slicer plan): its cut floor is the slicer's start, as before. */
             ViewerServerTab.UpdateTruncationBanner(banner, rawFloor, RangeStart, widePlan: TablePlan(TableStart));
-            Assert.Equal("Showing since 2026-11-02 21:00:00 (interval table keeps 10 days) · slicer since 2026-11-08 01:00:00", banner.Text);
+            Assert.Equal("Showing since 2026-11-02 21:00:00 (interval table keeps 10 days), slicer since 2026-11-08 01:00:00", banner.Text);
         });
     }
 
@@ -84,7 +84,7 @@ public sealed class ViewerQueryStoreSlicerBannerTests
             var banner = new TextBlock();
 
             ViewerServerTab.UpdateTruncationBanner(banner, rawFloor, RangeStart, slicerPlan: TablePlan(TableStart));
-            Assert.Equal("Showing since 2026-11-08 01:00:00 · slicer since 2026-11-02 21:00:00", banner.Text);
+            Assert.Equal("Showing since 2026-11-08 01:00:00, slicer since 2026-11-02 21:00:00", banner.Text);
 
             /* The table reaches the window's start: the slicer is not cut, so only the grid's start is named. */
             var whole = TablePlan(TableStart) with { ReadStart = RangeStart, StartBound = QueryStoreIntervalWide.WideStartBound.Window };
@@ -119,7 +119,7 @@ public sealed class ViewerQueryStoreSlicerBannerTests
 
             /* Raw served the last load's slicer (a window under seven days): its floor is the slicer's, beside the grid's own start. */
             ViewerServerTab.UpdateTruncationBanner(banner, rawFloor, dragStart, widePlan: TablePlan(TableStart), slicerPlan: null);
-            Assert.Equal("Showing since 2026-11-02 21:00:00 (interval table keeps 10 days) · slicer since 2026-11-08 01:00:00", banner.Text);
+            Assert.Equal("Showing since 2026-11-02 21:00:00 (interval table keeps 10 days), slicer since 2026-11-08 01:00:00", banner.Text);
 
             /* A drag that starts after the table's start is whole: nothing to say. */
             var whole = TablePlan(TableStart) with { ReadStart = TableStart.AddDays(2), StartBound = QueryStoreIntervalWide.WideStartBound.Window };
