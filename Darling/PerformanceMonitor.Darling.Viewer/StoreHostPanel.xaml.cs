@@ -8,6 +8,7 @@
 
 using System.Windows;
 using System.Windows.Controls;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -15,6 +16,11 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class StoreHostPanel : UserControl
 {
     public StoreHostPanel() => InitializeComponent();
+
+    private void CopyCell_Click(object sender, RoutedEventArgs e) => DataGridExport.CopyCell(sender);
+    private void CopyRow_Click(object sender, RoutedEventArgs e) => DataGridExport.CopyRow(sender);
+    private void CopyAllRows_Click(object sender, RoutedEventArgs e) => DataGridExport.CopyAllRows(sender);
+    private void ExportToCsv_Click(object sender, RoutedEventArgs e) => DataGridExport.ExportToCsv(sender, "store_host", ViewerExportSettings.CsvSeparator);
 
     /// <summary>One sentence in place of the card: waiting, a failed read, or nothing to show.</summary>
     internal void ShowMessage(string message)

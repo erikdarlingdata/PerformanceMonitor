@@ -442,7 +442,20 @@
                                 </ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <controls:ServerOverviewCard MouseLeftButtonDown="OverviewCard_MouseLeftButtonDown"/>
+                                        <controls:ServerOverviewCard MouseLeftButtonDown="OverviewCard_MouseLeftButtonDown"
+                                                                     ContextMenuOpening="OverviewCard_ContextMenuOpening">
+                                            <!-- #12805: the web card's Silence button, as the sidebar badge's menu does it. -->
+                                            <controls:ServerOverviewCard.ContextMenu>
+                                                <ContextMenu>
+                                                    <MenuItem Header="_Silence This Server" Click="SilenceServer_Click">
+                                                        <MenuItem.Icon><TextBlock Text="&#x1F507;"/></MenuItem.Icon>
+                                                    </MenuItem>
+                                                    <MenuItem Header="_Unsilence" Click="UnsilenceServer_Click">
+                                                        <MenuItem.Icon><TextBlock Text="&#x1F514;"/></MenuItem.Icon>
+                                                    </MenuItem>
+                                                </ContextMenu>
+                                            </controls:ServerOverviewCard.ContextMenu>
+                                        </controls:ServerOverviewCard>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ui:InvokableItemsControl>

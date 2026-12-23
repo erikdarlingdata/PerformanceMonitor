@@ -774,6 +774,19 @@ public class ServerSummaryItem
     public bool IsEnabled { get; set; } = true;
 
     public string StatusDisplay => CardStatus.Word();
+
+    /// <summary>#12805: the card's status line, the word plus how many of its own metric rows have a reading when some do not,
+    /// as the Viewer's and the web card's say it. The rows are CPU, Memory, Blocking and Deadlocks, so the total is this card's.</summary>
+    public string StatusLine
+    {
+        get
+        {
+            string[] rows = [CpuDisplay, MemoryDisplay, BlockingDisplay, DeadlockDisplay];
+            var measured = rows.Count(r => !r.StartsWith("--", StringComparison.Ordinal));
+            return measured < rows.Length ? $"{StatusDisplay}, {measured} of {rows.Length} measured" : StatusDisplay;
+        }
+    }
+
     public SolidColorBrush StatusBrush => MakeBrush(CardStatus switch
     {
         ServerCardStatus.CollectorErrors => "#FFD54F",  // amber — connected but collectors failing

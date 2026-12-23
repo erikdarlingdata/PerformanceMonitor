@@ -230,6 +230,7 @@ public sealed class ViewerAlertRulesTests
         Assert.Equal("Firing on 2", AlertRuleRow.From(Rule(true, null), "All servers", 2, now).StateText);
         Assert.Equal("Quiet", AlertRuleRow.From(Rule(true, now.AddDays(1)), "All servers", 0, now).StateText);
         Assert.Equal("Never", AlertRuleRow.From(Rule(true, null), "All servers", 0, now).ExpiryText);
+        Assert.Equal("first second", AlertRuleRow.From(Rule(true, null) with { Description = "first\nsecond" }, "All servers", 0, now).DescriptionLine);
     }
 }
 

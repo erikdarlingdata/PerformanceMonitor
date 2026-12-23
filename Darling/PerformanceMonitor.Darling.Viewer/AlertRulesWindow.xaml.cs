@@ -23,9 +23,14 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>One line of the rule list: the store's summary joined with the rule's scope and how many servers it is firing on.</summary>
 public sealed record AlertRuleRow(
     long Id, int Version, string Name, bool Enabled, string Status, string ScopeText, string ExpiryText, string StateText,
-    string LastFiredText, string UpdatedBy, DateTime? ExpiresAtUtc = null, string MetricText = "", string ConditionText = "")
+    string LastFiredText, string UpdatedBy, DateTime? ExpiresAtUtc = null, string MetricText = "", string ConditionText = "", string Description = "")
 {
     public string Summary => $"{Name} ({Status})";
+
+    /// <summary>#12805: the description on one line for its cell, null when the rule has none (no empty tooltip).</summary>
+    public string? DescriptionLine => Description.Length == 0 ? null : Description.ReplaceLineEndings(" ");
+
+    public string? DescriptionTip => Description.Length == 0 ? null : Description;
 
     /// <summary>Builds the row text from the store's summary and the scope text; pure, so a test can check what the list says.</summary>
     public static AlertRuleRow From(CustomAlertRuleSummary rule, string scopeText, int firingServers, DateTime nowUtc, string metricText = "", string conditionText = "")
@@ -38,7 +43,7 @@ public sealed record AlertRuleRow(
             rule.ExpiresAtUtc is { } at ? at.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "Never",
             state,
             rule.LastFired is { } fired ? fired.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "Never",
-            rule.UpdatedBy ?? "", rule.ExpiresAtUtc, metricText, conditionText);
+            rule.UpdatedBy ?? "", rule.ExpiresAtUtc, metricText, conditionText, rule.Description ?? "");
     }
 }
 

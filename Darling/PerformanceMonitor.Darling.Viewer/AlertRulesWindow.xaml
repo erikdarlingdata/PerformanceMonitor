@@ -38,6 +38,14 @@
                       MouseDoubleClick="RulesGrid_MouseDoubleClick">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="200"/>
+                    <DataGridTextColumn Header="Description" Binding="{Binding DescriptionLine}" SortMemberPath="Description" Width="200">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                <Setter Property="ToolTip" Value="{Binding DescriptionTip}"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
                     <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="70" SortMemberPath="Status"/>
                     <DataGridTextColumn Header="Metric" Binding="{Binding MetricText}" Width="170"/>
                     <DataGridTextColumn Header="Condition" Binding="{Binding ConditionText}" Width="150"/>

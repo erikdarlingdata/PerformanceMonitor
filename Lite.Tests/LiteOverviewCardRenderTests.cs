@@ -49,6 +49,17 @@ public sealed class LiteOverviewCardRenderTests
         CollectionFreshness = ServerFreshness.Fresh,
     };
 
+    [Fact]
+    public void TheStatusLine_SaysHowManyRowsHaveAReading_WhenSomeDoNot()
+    {
+        var all = Server("db", blocking: 0, deadlocks: 0);
+        var noCpu = Server("db", blocking: 0, deadlocks: 0);
+        noCpu.CpuPercent = null;
+
+        Assert.Equal("Online", all.StatusLine);
+        Assert.Equal("Online, 3 of 4 measured", Shown(noCpu, card => Descendants<TextBlock>(card).Select(t => t.Text).First(t => t.StartsWith("Online", StringComparison.Ordinal))));
+    }
+
     private static T Shown<T>(ServerSummaryItem item, Func<FrameworkElement, T> body) =>
         StaTestThread.Run(() =>
         {

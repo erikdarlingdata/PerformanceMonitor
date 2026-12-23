@@ -127,9 +127,30 @@
             <DataGrid x:Name="TestGrid" Style="{StaticResource DarkGrid}" AutoGenerateColumns="False" CanUserAddRows="False"
                       CanUserDeleteRows="False" IsReadOnly="True" MaxHeight="140" Visibility="Collapsed">
                 <DataGrid.Columns>
-                    <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="*"/>
-                    <DataGridTextColumn Header="Current value" Binding="{Binding ValueText}" SortMemberPath="Value" Width="140"/>
-                    <DataGridTextColumn Header="Would fire now" Binding="{Binding Verdict}" Width="140"/>
+                    <DataGridTextColumn Binding="{Binding Server}" SortMemberPath="Server" Width="*">
+                        <DataGridTextColumn.Header>
+                            <StackPanel Orientation="Horizontal">
+                                <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Server" Click="TestFilter_Click" Margin="0,0,4,0"/>
+                                <TextBlock Text="Server" FontWeight="Bold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </DataGridTextColumn.Header>
+                    </DataGridTextColumn>
+                    <DataGridTextColumn Binding="{Binding ValueText}" SortMemberPath="Value" Width="140">
+                        <DataGridTextColumn.Header>
+                            <StackPanel Orientation="Horizontal">
+                                <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="ValueText" Click="TestFilter_Click" Margin="0,0,4,0"/>
+                                <TextBlock Text="Current value" FontWeight="Bold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </DataGridTextColumn.Header>
+                    </DataGridTextColumn>
+                    <DataGridTextColumn Binding="{Binding Verdict}" SortMemberPath="Verdict" Width="140">
+                        <DataGridTextColumn.Header>
+                            <StackPanel Orientation="Horizontal">
+                                <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Verdict" Click="TestFilter_Click" Margin="0,0,4,0"/>
+                                <TextBlock Text="Would fire now" FontWeight="Bold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </DataGridTextColumn.Header>
+                    </DataGridTextColumn>
                 </DataGrid.Columns>
             </DataGrid>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
