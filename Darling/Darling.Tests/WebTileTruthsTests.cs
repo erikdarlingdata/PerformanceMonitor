@@ -513,11 +513,11 @@ public sealed class WebTileTruthsTests
 
         /* #12948: a 0 that nothing watched is n/a and says so. A reply without the fields (above) keeps its count. */
         var sqlUnwatched = engines.GetProperty("sqlNotWatched");
-        Assert.Equal("Blockingn/anot watched in the last hour", sqlUnwatched.GetProperty("Blocking").GetString());
-        Assert.Equal("Deadlocksn/anot watched in the last hour", sqlUnwatched.GetProperty("Deadlocks").GetString());
+        Assert.Equal("Blockingn/anot watched in the past hour", sqlUnwatched.GetProperty("Blocking").GetString());
+        Assert.Equal("Deadlocksn/anot watched in the past hour", sqlUnwatched.GetProperty("Deadlocks").GetString());
         var pgUnwatched = engines.GetProperty("postgresNotWatched");
         Assert.Contains("no blocking capture ran", pgUnwatched.GetProperty("Blocking").GetString(), StringComparison.Ordinal);
-        Assert.Equal("Deadlocksn/anot watched in the last hour", pgUnwatched.GetProperty("Deadlocks").GetString());
+        Assert.Equal("Deadlocksn/anot watched in the past hour", pgUnwatched.GetProperty("Deadlocks").GetString());
     }
 
     // #7616 / #7654: a PostgreSQL card prints the blocking captures it measured. A measured 0 reads 0, and n/a is only for no capture in the window.

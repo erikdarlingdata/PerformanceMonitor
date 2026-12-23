@@ -1098,7 +1098,7 @@ export function metricBands(c, store) {
   const blockingWait = c.blocking_count > 0 && c.max_blocking_wait_ms > 0 ? "max wait " + fmtMs(c.max_blocking_wait_ms) : null;
   const blockingDetail = [windowWords, blockingWait].filter(Boolean).join(" · ") || null;
   /* #12948: a 0 that no collector watched to the window's end is "n/a". A SQL Server reply without the field shows its count. */
-  const notWatched = "not watched" + (windowWords ? " " + windowWords : "");
+  const notWatched = "not watched" + (windowWords ? " in the " + windowWords : "");
   const blockingUnmeasured = c.is_postgres === true ? c.blocking_measured !== true : c.blocking_measured === false;
   const deadlocksUnmeasured = c.deadlock_measured === false;
   const blockingValue = blockingUnmeasured

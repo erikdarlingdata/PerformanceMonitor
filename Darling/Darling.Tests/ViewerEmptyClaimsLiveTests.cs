@@ -148,7 +148,7 @@ public sealed class ViewerEmptyClaimsLiveTests
             {
                 Assert.Equal(measured, card.GetProperty(metric + "_measured").GetBoolean());
                 Assert.Equal(0, card.GetProperty(metric + "_count").GetInt32());
-                Assert.Equal(measured ? "Healthy" : "Unknown", card.GetProperty(metric + "_severity").GetString());
+                Assert.Equal((int)(measured ? HealthSeverity.Healthy : HealthSeverity.Unknown), card.GetProperty(metric + "_severity").GetInt32());
                 Assert.Equal(measured, card.TryGetProperty(metric + "_rate_per_hour", out var rate) && rate.ValueKind == JsonValueKind.Number);
             }
 
