@@ -1050,6 +1050,7 @@ public partial class ViewerServerTab
             PgWaitSamplingGrid.ItemsSource = null;
             PgWaitInsightsGrid.ItemsSource = null;
             ShowWaitSamplingSource(fromInsights: false);
+            PgWaitSamplingGridHost.Visibility = Visibility.Collapsed;
             ShowNote(PgWaitSamplingNote, PanelNoteParts("pg_wait_sampling", 0, string.Empty, string.Empty));
             PgWaitSamplingDataStartBanner.Visibility = Visibility.Collapsed;
             return;
@@ -1096,6 +1097,7 @@ public partial class ViewerServerTab
                       + "pg_wait_sampling is not in shared_preload_libraries. Check the Extensions panel, "
                       + "which says whether it is installed, available or absent. If it IS loaded, an empty "
                       + "grid means the server waited on nothing worth sampling, which is the healthy answer.";
+        PgWaitSamplingGridHost.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (rows.Count == 0)
         {
             ShowNote(PgWaitSamplingNote, PanelNoteParts("pg_wait_sampling", 0, waitSamplingEmptyShort, waitSamplingEmptyFull));
@@ -1643,6 +1645,8 @@ public partial class ViewerServerTab
 
         UpdateTruncationBanner(PgWaitStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Wait Stats"), startUtc);
         ClientStep(timer, "PostgreSQL wait stats grid build", () => PgWaitStatsGrid.ItemsSource = rows.Select(PgDisplay.Wait).ToList());
+        /* The note above says why there are no rows, so an empty grid is not drawn (#12805). */
+        PgWaitStatsGridHost.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgWaitsNote, PanelNote("pg_wait_stats", rows.Count,
             "No wait time was recorded for this server in this window."));
     }

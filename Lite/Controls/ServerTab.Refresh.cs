@@ -1462,6 +1462,9 @@ public partial class ServerTab : UserControl
             }
 
             _queryStoreHealthFilterMgr!.UpdateData(queryStoreHealthTask.Result);
+            ShowEngineGap(DatabaseConfigNoDataMessage, "database_config", databaseConfigTask.Result.Count);
+            ShowEngineGap(DatabaseScopedConfigNoDataMessage, "database_scoped_config", databaseScopedConfigTask.Result.Count);
+            ShowEngineGap(QueryStoreHealthNoDataMessage, "query_store_health", queryStoreHealthTask.Result.Count);
             _automaticTuningFilterMgr!.UpdateData(automaticTuningTask.Result);
             _traceFlagsFilterMgr!.UpdateData(traceFlagsTask.Result);
             ShowConfigAudit(configAuditTask.Result);

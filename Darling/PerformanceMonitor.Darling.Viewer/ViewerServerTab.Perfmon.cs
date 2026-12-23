@@ -208,7 +208,7 @@ public partial class ViewerServerTab
             _perfmonHover?.Clear();
             ApplyTheme(PerfmonChart);
 
-            if (selected.Count == 0) { PerfmonChart.Refresh(); return; }
+            if (selected.Count == 0) { RefreshEmptyChart(PerfmonChart, "Perfmon", ""); return; }
 
             /* The per-server toolbar's settable window (preset or custom From/To). The store is naive-UTC and the chart
                plots it as is; the labels are drawn in ViewerTimeHelper.CurrentDisplayZone. */
@@ -246,6 +246,8 @@ public partial class ViewerServerTab
 
                 globalMax = Math.Max(globalMax, DeltaSeriesShaping.MaxFinite(values, 0));
             }
+
+            if (plottedBases.Count == 0) { RefreshEmptyChart(PerfmonChart, "Perfmon", ""); return; }
 
             PerfmonChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
             var rangeStart = startUtc;

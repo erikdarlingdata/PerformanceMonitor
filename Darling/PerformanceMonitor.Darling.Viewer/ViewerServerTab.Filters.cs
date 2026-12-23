@@ -159,6 +159,9 @@ public partial class ViewerServerTab : UserControl
         /* Where the collector cannot run (Azure SQL Database) or has never run for this server, an empty grid says so. Keyed on the
            unfiltered row count. */
         await Timed(timer, "Server Configuration engine gap read", ShowEngineGapAsync(ServerConfigNoDataMessage, "server_config", serverConfigTask.Result.Count));
+        await Timed(timer, "Database Configuration engine gap read", ShowEngineGapAsync(DatabaseConfigNoDataMessage, "database_config", databaseConfigTask.Result.Count));
+        await Timed(timer, "Scoped Configuration engine gap read", ShowEngineGapAsync(DatabaseScopedConfigNoDataMessage, "database_scoped_config", databaseScopedConfigTask.Result.Count));
+        await Timed(timer, "Query Store health engine gap read", ShowEngineGapAsync(QueryStoreHealthNoDataMessage, "query_store_health", queryStoreHealthTask.Result.Count));
         await Timed(timer, "Trace Flags engine gap read", ShowEngineGapAsync(TraceFlagsNoDataMessage, "trace_flags", traceFlagsTask.Result.Count, keepsOwnEmptyText: true));
     }
 

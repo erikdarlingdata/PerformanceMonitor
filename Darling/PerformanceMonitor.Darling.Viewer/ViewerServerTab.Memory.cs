@@ -336,13 +336,8 @@ public partial class ViewerServerTab
 
         if (data.Count == 0)
         {
-            foreach (var c in new[] { MemoryGrantSizingChart, MemoryGrantActivityChart })
-            {
-                c.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
-                c.Plot.Axes.SetLimitsX(ChartXStart(c.Plot, rangeStart, rangeEnd), rangeEnd);
-                ReapplyAxisColors(c);
-                c.Refresh();
-            }
+            RefreshEmptyChart(MemoryGrantSizingChart, "Memory Grant Sizing", "");
+            RefreshEmptyChart(MemoryGrantActivityChart, "Memory Grant Activity", "");
             return;
         }
 
@@ -684,10 +679,7 @@ public partial class ViewerServerTab
             {
                 MemoryClerksTotalText.Text = "--";
                 MemoryClerksTopText.Text = "--";
-                MemoryClerksChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
-                MemoryClerksChart.Plot.Axes.SetLimitsX(ChartXStart(MemoryClerksChart.Plot, xMin, xMax), xMax);
-                ReapplyAxisColors(MemoryClerksChart);
-                MemoryClerksChart.Refresh();
+                RefreshEmptyChart(MemoryClerksChart, "Memory Clerks", "MB");
                 return;
             }
 
@@ -700,6 +692,14 @@ public partial class ViewerServerTab
             var trendsByType = await Timed(timer, "Memory clerk trend read",
                 MemoryReads.ClerkTrends(selected.Select(s => s.DisplayName).ToList(), startUtc, endUtc));
             if (gen != _memoryClerksPickerGen) return;
+
+            if (!selected.Any(s => trendsByType.TryGetValue(s.DisplayName, out var points) && points.Count > 0))
+            {
+                MemoryClerksTotalText.Text = "--";
+                MemoryClerksTopText.Text = "--";
+                RefreshEmptyChart(MemoryClerksChart, "Memory Clerks", "MB");
+                return;
+            }
 
             ClientStep(timer, "Memory clerks chart draw", () =>
             {
