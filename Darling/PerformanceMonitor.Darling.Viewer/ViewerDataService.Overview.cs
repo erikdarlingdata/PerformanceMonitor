@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows.Media;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using PerformanceMonitor.Darling.Storage;
@@ -755,10 +756,10 @@ public sealed class ServerSummaryItem
     public bool ShowsDatabaseState => HasDatabaseStateDeviations || DatabaseStates is { Collected: false };
 
     /// <summary>Database state value, "1 database" or "N databases" (the web chip's words).</summary>
-    public string DatabaseStateDisplay => DatabaseStates is { Collected: false } ? "n/a" : DatabaseStates is { Collected: true, Deviations.Count: > 0 } ? (DatabaseStates.Deviations.Count == 1 ? "1 database" : $"{DatabaseStates.Deviations.Count} databases") : "";
+    public string DatabaseStateDisplay => DatabaseStates is { Collected: false } ? "n/a" : DatabaseStates is { Collected: true, Deviations.Count: > 0 } ? DatabaseStateCardRules.CountText(DatabaseStates.Deviations.Count) : "";
 
     /// <summary>Database state detail: the databases named, Critical first, at most <see cref="DarlingDatabaseStateDeviations.NamesShown"/> then "and N more".</summary>
-    public string DatabaseStateDetail => DatabaseStates is { Collected: false } ? "Database state is not collected on this server." : DatabaseStateReason;
+    public string DatabaseStateDetail => DatabaseStates is { Collected: false } ? DatabaseStateCardRules.NotCollected : DatabaseStateReason;
 
     /// <summary>The row's dot and value brush: the card's critical red when a Critical state bands the card, else its warning amber.</summary>
     public SolidColorBrush DatabaseStateBrush => DatabaseStates is { Collected: false } ? s_unknownBrush : DatabaseStateCriticalCount > 0 ? s_criticalBrush : s_warningBrush;

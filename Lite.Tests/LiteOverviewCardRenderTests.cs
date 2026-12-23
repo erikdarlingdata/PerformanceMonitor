@@ -13,6 +13,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Services;
@@ -56,8 +57,39 @@ public sealed class LiteOverviewCardRenderTests
         var noCpu = Server("db", blocking: 0, deadlocks: 0);
         noCpu.CpuPercent = null;
 
+        var neverCollected = Server("db", blocking: 0, deadlocks: 0);
+        neverCollected.CpuPercent = null;
+        neverCollected.CollectionFreshness = ServerFreshness.NeverCollected;
+
         Assert.Equal("Online", all.StatusLine);
+        Assert.Equal("Online", neverCollected.StatusLine);
         Assert.Equal("Online, 3 of 4 measured", Shown(noCpu, card => Descendants<TextBlock>(card).Select(t => t.Text).First(t => t.StartsWith("Online", StringComparison.Ordinal))));
+    }
+
+    [Fact]
+    public void TheDatabaseStateRow_ShowsADeviation_BandsACriticalOne_AndHidesWhenThereIsNone()
+    {
+        var healthy = Server("db", blocking: 0, deadlocks: 0);
+        healthy.DatabaseStates = new DatabaseStateCardRead(true, []);
+        var suspect = Server("db", blocking: 0, deadlocks: 0);
+        suspect.DatabaseStates = new DatabaseStateCardRead(true, [new DatabaseStateInfo { DatabaseName = "Sales", StateDesc = "SUSPECT" }]);
+        var failed = Server("db", blocking: 0, deadlocks: 0);
+        failed.DatabaseStates = new DatabaseStateCardRead(false, [], "boom");
+
+        static string[] Texts(ServerSummaryItem item) => Shown(item, card => Descendants<TextBlock>(card).Where(t => t.IsVisible).Select(t => t.Text).ToArray());
+
+        Assert.DoesNotContain("Database state:", Texts(healthy));
+        var shown = Texts(suspect);
+        Assert.Contains("Database state:", shown);
+        Assert.Contains("1 database", shown);
+        Assert.Contains("--", Texts(failed));
+        Assert.Equal(1, suspect.SeverityRank);
+        Assert.Equal("#E57373", Hex(suspect.CardBorderBrush));
+        Assert.Contains("Database state critical (Sales SUSPECT)", suspect.StatusReason);
+        Assert.Equal(3, healthy.SeverityRank);
+
+        suspect.IsOnline = false;
+        Assert.False(suspect.ShowsDatabaseState);
     }
 
     private static T Shown<T>(ServerSummaryItem item, Func<FrameworkElement, T> body) =>
