@@ -1,0 +1,214 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service.Mcp;
+using Xunit;
+
+namespace PerformanceMonitor.Darling.Tests;
+
+/// <summary><c>get_pg_bouncer</c> over seeded PgBouncer rows (#12844).</summary>
+[Collection("live-postgres")]
+public sealed class DarlingMcpPgBouncerToolsLiveTests
+{
+    private const int ServerId = -128441;
+    private const string ServerName = "pgbouncer-read";
+    private const string A = "a:6432";
+    private const string B = "b:6432";
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private static async Task WithStoreAsync(string? addresses, Func<NpgsqlDataSource, NpgsqlConnection, Task> body)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "DARLING_TEST_PG is not set");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var connection = await postgres.OpenConnectionAsync(ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(
+            connection, ct, "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1')", ServerId, ServerName);
+        if (addresses is not null)
+        {
+            await DarlingMcpTestData.ExecAsync(
+                connection, ct, "UPDATE config.config_monitored_servers SET pgbouncer_addresses = $2 WHERE server_id = $1", ServerId, addresses);
+        }
+
+        await body(postgres, connection);
+    }
+
+    private static Task TotalAsync(NpgsqlConnection c, DateTime at, string address, string status = "ok", string? message = null) =>
+        DarlingMcpTestData.ExecAsync(
+            c, TestContext.Current.CancellationToken,
+            @"INSERT INTO collect.pg_pgbouncer_pools (collection_id, collection_time, server_id, server_name, pgbouncer_address, is_total, console_status, console_message)
+              VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, address, status, (object?)message ?? DBNull.Value);
+
+    private static Task PoolAsync(NpgsqlConnection c, DateTime at, string address, string database, long active, long waiting) =>
+        DarlingMcpTestData.ExecAsync(
+            c, TestContext.Current.CancellationToken,
+            @"INSERT INTO collect.pg_pgbouncer_pools (collection_id, collection_time, server_id, server_name, pgbouncer_address, is_total, database_name, username, clients_active, clients_waiting, max_wait_us, backend_host, backend_port)
+              VALUES ($1, $2, $3, $4, $5, FALSE, $6, 'app', $7, $8, $8 * 1500, 'db', 5432)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, address, database, active, waiting);
+
+    /* Queries are the number given; the other totals follow from it, so a rate or an average is easy to check. */
+    private static Task StatsAsync(NpgsqlConnection c, DateTime at, string address, string database, long queries) =>
+        DarlingMcpTestData.ExecAsync(
+            c, TestContext.Current.CancellationToken,
+            @"INSERT INTO collect.pg_pgbouncer_stats (collection_id, collection_time, server_id, server_name, pgbouncer_address, database_name, transactions, queries, server_assignments, received_bytes, sent_bytes, transaction_time_us, query_time_us, wait_time_us, client_logins)
+              VALUES ($1, $2, $3, $4, $5, $6, $7 / 10, $7, 0, $7 * 2, $7 * 3, $7 * 1000, $7 * 2000, $7 * 100, $7 / 100)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, address, database, queries);
+
+    private static Task ClientAsync(NpgsqlConnection c, DateTime at, string application, long clients) =>
+        DarlingMcpTestData.ExecAsync(
+            c, TestContext.Current.CancellationToken,
+            @"INSERT INTO collect.pg_pgbouncer_clients (collection_id, collection_time, server_id, server_name, pgbouncer_address, is_other, application_name, clients, groups_total)
+              VALUES ($1, $2, $3, $4, $5, FALSE, $6, $7, 3)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, A, application, clients);
+
+    private static async Task<JsonElement> ReadAsync(NpgsqlDataSource postgres, int limit = 25, string? asOf = null)
+    {
+        var json = await DarlingMcpPgBouncerTools.GetPgBouncer(
+            postgres, ServerName, hours_back: 1, limit: limit, as_of: asOf, cancellationToken: TestContext.Current.CancellationToken);
+        return JsonDocument.Parse(json).RootElement.Clone();
+    }
+
+    private static string[] Each(JsonElement answer, string list, string field) =>
+        answer.GetProperty(list).EnumerateArray().Select(e => e.GetProperty(field).ToString()).ToArray();
+
+    [Fact]
+    public Task TheAnswerHoldsConsolesWaitingPoolsTrafficAndClientsInOrderAndCut() => WithStoreAsync(A, async (postgres, c) =>
+    {
+        var second = DateTime.UtcNow.AddMinutes(-2);
+        var first = second.AddMinutes(-1);
+        foreach (var at in new[] { first, second })
+        {
+            await TotalAsync(c, at, A);
+            await TotalAsync(c, at, B);
+        }
+
+        await PoolAsync(c, first, A, "one", 1, 7);
+        await PoolAsync(c, second, A, "three", 1, 0);
+        await PoolAsync(c, second, A, "two", 5, 0);
+        await PoolAsync(c, second, A, "one", 1, 2);
+        await PoolAsync(c, second, B, "one", 0, 1);
+        await StatsAsync(c, first, A, "one", 100);
+        await StatsAsync(c, second, A, "one", 700);
+        await StatsAsync(c, first, A, "two", 0);
+        await StatsAsync(c, second, A, "two", 60);
+        await StatsAsync(c, first, B, "one", 0);
+        await StatsAsync(c, second, B, "one", 300);
+        await ClientAsync(c, first, "old", 99);
+        await ClientAsync(c, second, "small", 1);
+        await ClientAsync(c, second, "big", 9);
+        await ClientAsync(c, second, "mid", 4);
+
+        var answer = await ReadAsync(postgres, limit: 2);
+
+        Assert.False(answer.GetProperty("stale").GetBoolean());
+        Assert.Equal(new[] { "9", "1" }, Each(answer, "consoles", "clients"));
+        Assert.Equal(new[] { "7", "3" }, Each(answer, "waiting", "clients_waiting"));
+        Assert.Equal(new[] { A, B }, Each(answer, "pools", "address"));
+        Assert.Equal(new[] { "2", "1" }, Each(answer, "pools", "clients_waiting"));
+        Assert.Equal(4, answer.GetProperty("pools_total").GetInt32());
+        Assert.Equal("db:5432", answer.GetProperty("pools")[0].GetProperty("backend").GetString());
+        Assert.Equal(3.0, answer.GetProperty("pools")[0].GetProperty("max_wait_ms").GetDouble());
+
+        var traffic = answer.GetProperty("traffic");
+        Assert.Equal(2, traffic.GetArrayLength());
+        Assert.Equal(new[] { A, B }, Each(answer, "traffic", "address"));
+        var busiest = traffic[0];
+        Assert.Equal(10.0, busiest.GetProperty("queries_per_second").GetDouble());
+        Assert.Equal(1.0, busiest.GetProperty("transactions_per_second").GetDouble());
+        Assert.Equal(2.0, busiest.GetProperty("avg_query_ms").GetDouble());
+        Assert.Equal(10.0, busiest.GetProperty("avg_transaction_ms").GetDouble());
+        Assert.Equal(1.0, busiest.GetProperty("avg_wait_ms").GetDouble());
+        Assert.Equal(1200, busiest.GetProperty("received_bytes").GetInt64());
+
+        Assert.Equal(3, answer.GetProperty("groups_total").GetInt64());
+        Assert.Equal(new[] { "big", "mid" }, Each(answer, "clients", "application"));
+    });
+
+    [Fact]
+    public Task ATotalThatWentDownIsARestartAndCountsAsNothing() => WithStoreAsync(A, async (postgres, c) =>
+    {
+        var last = DateTime.UtcNow.AddMinutes(-1);
+        await TotalAsync(c, last, A);
+        await StatsAsync(c, last.AddMinutes(-2), A, "one", 1000);
+        await StatsAsync(c, last.AddMinutes(-1), A, "one", 1600);
+        await StatsAsync(c, last, A, "one", 50);
+        await StatsAsync(c, last, A, "single", 500);
+
+        var traffic = (await ReadAsync(postgres)).GetProperty("traffic");
+
+        Assert.Equal(10.0, traffic[0].GetProperty("queries_per_second").GetDouble());
+        Assert.Equal(1200, traffic[0].GetProperty("received_bytes").GetInt64());
+        Assert.Equal("single", traffic[1].GetProperty("database").GetString());
+        Assert.Equal(JsonValueKind.Null, traffic[1].GetProperty("queries_per_second").ValueKind);
+    });
+
+    [Fact]
+    public Task AWindowThatEndsInThePastAnswersFromThatWindow() => WithStoreAsync(A, async (postgres, c) =>
+    {
+        var now = DateTime.UtcNow;
+        var then = now.AddHours(-3).AddMinutes(-1);
+        await TotalAsync(c, then, A);
+        await PoolAsync(c, then, A, "one", 0, 1);
+        await TotalAsync(c, now.AddMinutes(-1), A);
+        await PoolAsync(c, now.AddMinutes(-1), A, "one", 0, 9);
+
+        var answer = await ReadAsync(postgres, asOf: now.AddHours(-3).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture));
+
+        Assert.False(answer.GetProperty("stale").GetBoolean());
+        Assert.Equal(new[] { "1" }, Each(answer, "pools", "clients_waiting"));
+        Assert.Equal(new[] { "1" }, Each(answer, "waiting", "clients_waiting"));
+    });
+
+    [Theory]
+    [InlineData(null, null, null, "not_collected", "Set pgbouncer_addresses")]
+    [InlineData(A, null, null, "unavailable", "address 1: said so")]
+    [InlineData(A, "refused_login", "refused_login", "precondition", "stats_users")]
+    [InlineData(A, "no_console", "no_console", "precondition", "not PgBouncer's admin console")]
+    [InlineData(A, "unreachable", "unreachable", "unavailable", "did not answer")]
+    [InlineData(A, "ok", "refused_login", null, null)]
+    public Task TheStatusWordSaysWhyThereIsNoData(string? addresses, string? first, string? second, string? status, string? text) =>
+        WithStoreAsync(addresses, async (postgres, c) =>
+        {
+            var at = DateTime.UtcNow.AddMinutes(-1);
+            if (first is not null)
+            {
+                await TotalAsync(c, at, A, first);
+                await TotalAsync(c, at, B, second!);
+            }
+            else if (addresses is not null)
+            {
+                await DarlingMcpTestData.ExecAsync(
+                    c, TestContext.Current.CancellationToken,
+                    @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, error_message)
+                      VALUES ($1, $2, $3, 'pg_pgbouncer_pools', $4, 'ERROR', 'address 1: said so')",
+                    CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(at));
+            }
+
+            var answer = await ReadAsync(postgres);
+
+            if (status is null)
+            {
+                Assert.Equal(2, answer.GetProperty("consoles").GetArrayLength());
+                return;
+            }
+
+            Assert.Equal(status, answer.GetProperty("status").GetString());
+            Assert.Contains(text!, answer.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        });
+}
