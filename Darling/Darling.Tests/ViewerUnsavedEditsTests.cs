@@ -236,7 +236,7 @@ public sealed class ViewerUnsavedEditsTests
     });
 
     [Fact]
-    public void TypedFeedback_StaysWithItsReport_AndIsClearedAfterTheSave() => OnInvestigations(window =>
+    public void TypedFeedback_StaysWithItsReport() => OnInvestigations(window =>
     {
         InvestigationsWindow.FeedbackReportItem Report() => new(new InvestigationFeedbackListRow(
             Guid.NewGuid(), "srv", "blocking", "Blocking", DateTime.UtcNow, DateTime.UtcNow, "agent-a", "real", "root", null,
@@ -253,10 +253,89 @@ public sealed class ViewerUnsavedEditsTests
         Assert.Equal((0, ""), Boxes());
         window.FeedbackReportsGrid.SelectedItem = reports[0];
         Assert.Equal((2, "wrong server"), Boxes());
-
-        window.ClearFeedbackInput(reports[0].Row.RequestId);
-        Assert.Equal((0, ""), Boxes());
         return Task.CompletedTask;
+    });
+
+    // #12974: a save replaces the person's own earlier answer, so the form opens on it.
+    [Fact]
+    public void Feedback_OpensOnYourOwnAnswer_FollowsTheStoredOne_AndKeepsAChange() => OnInvestigations(window =>
+    {
+        var id = Guid.NewGuid();
+        InvestigationFeedbackRow Answer(string author, string verdict, string? corrected, string comment) =>
+            new(id, verdict, corrected, "the plan", comment, author, DateTime.UtcNow);
+        var reports = (ObservableCollection<InvestigationsWindow.FeedbackReportItem>)window.FeedbackReportsGrid.ItemsSource;
+        void Refresh(params InvestigationFeedbackRow[] answers)
+        {
+            reports.Clear();
+            reports.Add(new(new InvestigationFeedbackListRow(id, "srv", "blocking", "Blocking", DateTime.UtcNow, DateTime.UtcNow, "agent-a", "real", "root", null, answers)));
+            window.FeedbackReportsGrid.SelectedItem = reports[0];
+        }
+
+        var other = Answer("someone", "right", null, "not mine");
+        Refresh(other);
+        Assert.Equal(new InvestigationsWindow.FeedbackInput(0, 0, "", ""), window.ReadFeedbackInput());
+
+        Refresh(other, Answer("Tester", "wrong", "false_positive", "first"));
+        Assert.Equal(new InvestigationsWindow.FeedbackInput(2, 2, "the plan", "first"), window.ReadFeedbackInput());
+
+        Refresh(other, Answer("tester", "partly", null, "newer"));
+        Assert.Equal(new InvestigationsWindow.FeedbackInput(1, 0, "the plan", "newer"), window.ReadFeedbackInput());
+
+        window.FeedbackCommentBox.Text = "typed";
+        Refresh(other, Answer("tester", "wrong", null, "newest"));
+        Assert.Equal(new InvestigationsWindow.FeedbackInput(1, 0, "the plan", "typed"), window.ReadFeedbackInput());
+
+        window.ClearFeedbackInput(id, window.ReadFeedbackInput());
+        Refresh(other, Answer("tester", "partly", null, "as stored"));
+        Assert.Equal(new InvestigationsWindow.FeedbackInput(1, 0, "the plan", "as stored"), window.ReadFeedbackInput());
+        return Task.CompletedTask;
+    });
+
+    // #12974: pasted text over a limit is kept whole, counted beside the box and refused by the save.
+    [Theory]
+    [InlineData("reason", 500, "Reason")]
+    [InlineData("missed", 4000, "Step the agent missed")]
+    [InlineData("comment", 4000, "Comment")]
+    [InlineData("note", 2000, "Note")]
+    public void TextOverTheLimit_IsNotCut_ShowsTheCount_AndIsRefused(string kind, int max, string label) => OnInvestigations(async window =>
+    {
+        var (box, count) = kind switch
+        {
+            "reason" => (window.CloseReasonBox, window.CloseReasonLimitText),
+            "missed" => (window.FeedbackMissedBox, window.FeedbackMissedLimitText),
+            "comment" => (window.FeedbackCommentBox, window.FeedbackCommentLimitText),
+            _ => (window.NoteTextBox, window.NoteLimitText),
+        };
+
+        /* MaxLength cuts typed and pasted text only, never text set in code. */
+        Assert.Equal(0, box.MaxLength);
+        box.Text = new string('x', max);
+        Assert.Equal("", count.Text);
+        box.Text += "x";
+        Assert.Equal($"{max + 1} of {max} characters", count.Text);
+
+        var refusal = $"{label} has {max + 1} characters and the limit is {max}.";
+        if (kind == "reason")
+        {
+            var request = new InvestigationRequestViewRow { State = "open" };
+            Assert.Equal(refusal, InvestigationsWindow.CloseError(request, box.Text));
+            return;
+        }
+
+        if (kind == "note")
+        {
+            await window.WriteNoteCommandAsync();
+        }
+        else
+        {
+            var reports = (ObservableCollection<InvestigationsWindow.FeedbackReportItem>)window.FeedbackReportsGrid.ItemsSource;
+            reports.Add(new(new InvestigationFeedbackListRow(Guid.NewGuid(), "srv", "blocking", "Blocking", DateTime.UtcNow, DateTime.UtcNow,
+                "agent-a", "real", "root", null, Array.Empty<InvestigationFeedbackRow>())));
+            window.FeedbackReportsGrid.SelectedItem = reports[0];
+            await window.SaveFeedbackCommandAsync();
+        }
+
+        Assert.Equal(refusal, window.StatusText.Text);
     });
 
     /// <summary>The app's Dark theme, merged as App.xaml supplies it and taken out again.</summary>

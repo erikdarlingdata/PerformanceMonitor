@@ -245,7 +245,7 @@ public sealed class InvestigationsWindowStaTests
                 Array.Empty<PerformanceMonitor.Common.InvestigationFeedbackRow>()));
             Assert.Null(InvestigationsWindow.FeedbackError(item, "wrong", "false_positive", "", ""));
             Assert.StartsWith("The feedback was not recorded. verdict:", InvestigationsWindow.FeedbackError(item, "", null, null, null), StringComparison.Ordinal);
-            Assert.Contains("comment: 4001 characters", InvestigationsWindow.FeedbackError(item, "wrong", null, null, new string('c', 4001)), StringComparison.Ordinal);
+            Assert.Equal("Comment has 4001 characters and the limit is 4000.", InvestigationsWindow.FeedbackError(item, "wrong", null, null, new string('c', 4001)));
             Assert.Equal("none", item.FeedbackSummary);
 
             /* The tab says what its counts are taken over, and the rule that settles a request's verdict (#5913). */
