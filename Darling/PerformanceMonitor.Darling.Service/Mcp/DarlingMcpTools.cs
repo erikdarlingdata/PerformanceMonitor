@@ -1981,9 +1981,10 @@ internal static class ToolRecommendations
         ["DEADLOCKS"] =
         [
             new("get_deadlocks", "Get recent deadlock events with victim info"),
-            new("get_deadlock_detail", "Get full deadlock graph XML for deep analysis"),
-            new("get_deadlock_trend", "Track deadlock frequency over time")
+            new("get_deadlock_detail", "Get full deadlock graph XML for deep analysis")
         ],
+        /* #12816: get_deadlock_trend left the row above. /core's tool set sits at the ruled 90 and the PostgreSQL security checks read
+           took its place there. The trend is a count per minute of the events get_deadlocks lists. */
         ["SCH_M"] =
         [
             new("get_waiting_tasks", "See what's waiting on schema locks"),
