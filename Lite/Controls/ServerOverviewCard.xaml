@@ -54,7 +54,7 @@
                      null Background hit-tests on its rendered glyphs alone, so
                      the tooltip would appear over the letters of "Warning" and
                      nowhere in the space around them. -->
-                <TextBlock Text="{Binding StatusDisplay}" Foreground="{Binding StatusBrush}"
+                <TextBlock Text="{Binding StatusLine}" Foreground="{Binding StatusBrush}"
                            Background="Transparent" ToolTip="{Binding StatusTooltip}"
                            FontSize="11" Margin="0,0,0,10"/>
                 <!-- Tag pills (#2020 2b-i): the server's tags as coloured chips,
