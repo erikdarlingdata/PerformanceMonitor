@@ -283,7 +283,7 @@ export function statsHistoryColumn(kind, server, w, pickRow = null) {
         host.appendChild(button);
         if (state) {
           state.redraw = draw;
-          dockPanelUnderRow(host, panelFor(kind, key, state, hours, (metric) => { state.metric = metric; draw(); }));
+          dockPanelUnderRow(host, panelFor(kind, key, state, hours, () => { draw(); }));
         } else undockPanel(host);
       };
       /* A rebuild under another window (a new preset or range) reads the open panel again. */
