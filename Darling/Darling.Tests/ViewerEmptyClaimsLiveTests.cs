@@ -136,10 +136,17 @@ public sealed class ViewerEmptyClaimsLiveTests
     private static async Task AssertServiceCardsAsync(NpgsqlConnection connection, string connectionString, DateTime end, CancellationToken ct)
     {
         await using var postgres = NpgsqlDataSource.Create(connectionString);
-        async Task<FleetOverviewResult> FleetAsync() =>
-            await DarlingFleetReader.GetFleetOverviewAsync(postgres, end.AddHours(-1), end, nowUtc: end, cancellationToken: ct);
+        /* get_server_summary answers "unavailable" for a server with no reading at all, so the failed one has a CPU row. */
+        await using (var cpu = new NpgsqlCommand("""
+            INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+            VALUES (1, $1, 9303, 's9303', $1, 10, 5)
+            """, connection))
+        {
+            cpu.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
+            await cpu.ExecuteNonQueryAsync(ct);
+        }
 
-        var fleet = await FleetAsync();
+        var fleet = await DarlingFleetReader.GetFleetOverviewAsync(postgres, end.AddHours(-1), end, nowUtc: end, cancellationToken: ct);
         Assert.Equal((0L, 0L), ((long)fleet.TotalBlockingEvents, (long)fleet.TotalDeadlocks));
         foreach (var (id, measured) in new[] { (Watched, true), (Stopped, false), (Failed, false) })
         {
