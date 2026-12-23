@@ -488,6 +488,7 @@ public sealed class NotificationRoutingTests
             PostgresAlertEvaluator.WalArchivingMetric, PostgresAlertEvaluator.CronJobFailedMetric,
             /* #12274: both fire through the evaluator's finding, which the literal scan below cannot see. */
             PostgresAlertEvaluator.ConnectionSaturationMetric, PostgresAlertEvaluator.IdleInTransactionMetric, PostgresAlertEvaluator.ReplicationLagMetric, PostgresAlertEvaluator.StorageLowMetric,
+            PostgresAlertEvaluator.PatroniNoLeaderMetric, PostgresAlertEvaluator.PatroniMemberDownMetric,
             ForcePlanTokens.MetricName, DatabaseStateTokens.MetricName,
             AlertEngine.InstanceRestartedMetric, AlertEngine.MemoryDumpsMetric,
             /* #8890: fired through the constant too. */

@@ -122,6 +122,9 @@ public static class AlertFamily
         ["PostgreSQL Idle In Transaction"] = Performance,
         /* #12274: a standby that is behind or gone is the replication slot alert's neighbour, the same room. */
         ["PostgreSQL Replication Lag"] = Performance,
+        /* #12875: a Patroni cluster's leader and members, the replication lag alert's room. */
+        ["PostgreSQL Cluster No Leader"] = Performance,
+        ["PostgreSQL Cluster Member Down"] = Performance,
         /* #12274: a PostgreSQL volume low on free space is the PostgreSQL twin of "Volume Free Space", the same room. */
         ["PostgreSQL Low Storage"] = Performance,
 

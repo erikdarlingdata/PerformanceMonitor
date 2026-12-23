@@ -669,6 +669,8 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         PerformanceMonitor.Alerting.PostgresAlertEvaluator.IdleInTransactionMetric,
         PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagMetric,
         PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniNoLeaderMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniMemberDownMetric,
         PerformanceMonitor.Alerting.PostgresAlertEvaluator.PoisonWaitMetric,
         PerformanceMonitor.Alerting.AlertEngine.InstanceRestartedMetric,
         PerformanceMonitor.Alerting.AlertEngine.CpuPersistenceMetric,

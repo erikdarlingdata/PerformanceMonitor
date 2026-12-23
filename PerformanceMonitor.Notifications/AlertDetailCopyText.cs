@@ -196,6 +196,7 @@ public static class AlertChainLink
                 "Poison Wait" => AlertServerTab.PgWaits,
                 "PostgreSQL Wraparound Risk" or "PostgreSQL Vacuum Horizon Blocked" => AlertServerTab.PgVacuum,
                 "PostgreSQL Replication Slot Retention" => AlertServerTab.PgReplication,
+                "PostgreSQL Cluster No Leader" or "PostgreSQL Cluster Member Down" => AlertServerTab.PgReplication,
                 _ => AlertServerTab.None
             };
         }
