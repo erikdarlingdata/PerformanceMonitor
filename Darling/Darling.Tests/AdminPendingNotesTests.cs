@@ -380,7 +380,7 @@ public sealed class AdminPendingNotesTests
     public void ACutList_TellsTheOperatorThatDecidingTheOldestRevealsMore_Pure()
     {
         var cut = Pure("pendingNotesTruncatedNotice", JsonNode.Parse("""{"notes_returned":200,"truncated":true,"notes":[]}"""));
-        Assert.Equal("This list shows the oldest 200 pending notes and more are waiting. Approve or reject some and the next ones appear.", cut.GetString());
+        Assert.Equal("This list shows 200 notes, pending first, and there are more.", cut.GetString());
         Assert.Equal(JsonValueKind.Null, Pure("pendingNotesTruncatedNotice", JsonNode.Parse("""{"notes_returned":200,"truncated":false,"notes":[]}""")).ValueKind);
         Assert.Equal(JsonValueKind.Null, Pure("pendingNotesTruncatedNotice", (object?)null).ValueKind);
     }

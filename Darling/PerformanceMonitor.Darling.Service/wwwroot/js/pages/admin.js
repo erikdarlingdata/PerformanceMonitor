@@ -106,6 +106,7 @@ export const ROUTE_COLUMNS = [
   { key: "channels", label: "Channels set", wrap: true },
   { key: "agent", label: "Agent" },
   { key: "resolutions", label: "Send resolutions" },
+  { key: "fallback", label: "Fallback" },
   { key: "smtp_recipients", label: "Email to", wrap: true },
   { key: "modified_at_utc", label: "Modified", format: "time" },
 ];
@@ -383,6 +384,7 @@ export function routeRows(data) {
     channels: Array.isArray(r.configured_channels) ? r.configured_channels.filter((c) => !isSecretKey(c)).join(", ") : null,
     agent: routeAgentText(r),
     resolutions: routeResolutionsText(r),
+    fallback: r.fallback_route_name || (r.fallback_route_id == null ? "" : "#" + r.fallback_route_id),
     smtp_recipients: Array.isArray(r.smtp_recipients) ? r.smtp_recipients.join(", ") : r.smtp_recipients ?? null,
     modified_at_utc: r.modified_at_utc,
   }));
@@ -768,7 +770,7 @@ export const TABS = [
   { id: "settings", label: "Alert Settings" },
   { id: "feedback", label: "Report Feedback" },
   { id: "practice", label: "Practice Scores" },
-  { id: "pending", label: "Pending Notes" },
+  { id: "pending", label: "Notes" },
   { id: "overrides", label: "Threshold Overrides" },
   { id: "agent-changes", label: "Agent changes" },
   { id: "server-actions", label: "Server actions" },
@@ -1300,7 +1302,7 @@ async function submitEdit() {
   if (out.reread || (late && out.kind === "unchanged")) await reloadServers();
 }
 
-const ROUTES_NOTE = "Webhook URLs and keys are not shown. Test destinations in the desktop Settings window.";
+const ROUTES_NOTE = "Send alert families to their own channels. Webhook URLs and keys are not shown. Test destinations in the desktop Settings window.";
 
 /* #5998: the signing status of the generic webhook, in sentences. GET /api/webhook-signing answers presence and dates only (never a
    key): whether a key is set, whether a rotation is in its window and when it ends, and when the last rotation began. The store
@@ -1355,7 +1357,7 @@ async function buildRoutes(body, generation) {
     VIZ.table({ routes: rows }, {
       rowsKey: "routes",
       columns: routeColumns(ROUTE_COLUMNS, options),
-      emptyText: "No routes. Every alert goes to every channel configured in Settings.",
+      emptyText: "No routes yet. Every alert goes to every channel in Settings.",
     }),
   ]);
 }
@@ -1715,19 +1717,19 @@ export const NOTE_COLUMNS = [
   { key: "metric_name", label: "Metric" },
   { key: "family", label: "Family" },
   { key: "story", label: "Story" },
-  { key: "note_text", label: "Proposed note", wrap: true },
+  { key: "state", label: "State" },
+  { key: "note_text", label: "Note", wrap: true },
   { key: "author", label: "Proposed by" },
   { key: "request", label: "Request" },
   { key: "proposed_at_utc", label: "Proposed", format: "time" },
   { key: "expires_at_utc", label: "Expires", format: "time" },
+  { key: "decided_by", label: "Decided by" },
 ];
 
-const NOTES_NOTE_EDITING =
-  "Proposed notes awaiting a decision. Approved notes are sent to agents. Rejected notes never are.";
-const NOTES_NOTE_LISTED = "Proposed notes awaiting a decision.";
-const NOTES_NOTE_READ_ONLY = "Proposed notes awaiting a decision. This sign-in is read-only.";
-const NOTES_NOTE_UNCONFIRMED = "Proposed notes awaiting a decision. Could not check whether this sign-in can decide them. Reload the page.";
-const NOTES_NOTE_EXPIRY = " Expired notes are not listed.";
+const NOTES_NOTE_EDITING = "Only approved notes that have not expired are sent to agents.";
+const NOTES_NOTE_LISTED = NOTES_NOTE_EDITING;
+const NOTES_NOTE_READ_ONLY = NOTES_NOTE_EDITING + " This sign-in is read-only.";
+const NOTES_NOTE_UNCONFIRMED = NOTES_NOTE_EDITING + " Could not check whether this sign-in can decide them. Reload the page.";
 const NOTE_NOT_PENDING = "That note is not pending: it was already decided, or it is gone.";
 const NOTE_PAST = { approve: "approved", reject: "rejected" };
 
@@ -1747,6 +1749,8 @@ export function pendingNoteRows(data) {
     request: shortId(n.source_request_id),
     proposed_at_utc: n.proposed_at_utc,
     expires_at_utc: n.expires_at_utc,
+    state: n.state || "pending",
+    decided_by: n.decided_by || null,
   }));
 }
 
@@ -1755,7 +1759,7 @@ export function pendingNoteRows(data) {
 export function pendingNotesTruncatedNotice(data) {
   if (!data || data.truncated !== true) return null;
   const shown = Number.isInteger(data.notes_returned) ? data.notes_returned : Array.isArray(data.notes) ? data.notes.length : 0;
-  return "This list shows the oldest " + shown + " pending notes and more are waiting. Approve or reject some and the next ones appear.";
+  return "This list shows " + shown + " notes, pending first, and there are more.";
 }
 
 /** The service's own sentence for a refused change, or null. A refusal the service made is a 403 whose body carries a `reason`
@@ -1790,7 +1794,7 @@ let notesStatus = null;
 let notesBusy = false;
 
 function noteButtons(row) {
-  if (!row || !Number.isInteger(row.note_id)) return null;
+  if (!row || !Number.isInteger(row.note_id) || (row.state && row.state !== "pending")) return null;
   const make = (verb, label) => {
     const button = el("button", {
       class: "btn" + (verb === "approve" ? " primary" : ""),
@@ -1905,7 +1909,7 @@ function noteWriteForm(servers) {
 let noteWriteMessage = "";
 
 async function buildPending(body, generation) {
-  const [session, res] = await Promise.all([getSession(), apiGet("/api/investigation-notes/pending")]);
+  const [session, res] = await Promise.all([getSession(), apiGet("/api/investigation-notes/pending?all=true")]);
   if (generation !== renderGeneration) return;
   const nodes = [];
   const status = noteStatusNode();
@@ -1920,7 +1924,7 @@ async function buildPending(body, generation) {
      not signed in sees the list and the sentence that says what to do. */
   const access = writeAccess(session);
   const canEdit = access === "yes";
-  nodes.push(captionStrip((canEdit ? NOTES_NOTE_EDITING : session.probe_failed === true ? NOTES_NOTE_UNCONFIRMED : access === "off" ? NOTES_NOTE_LISTED : NOTES_NOTE_READ_ONLY) + NOTES_NOTE_EXPIRY));
+  nodes.push(captionStrip((canEdit ? NOTES_NOTE_EDITING : session.probe_failed === true ? NOTES_NOTE_UNCONFIRMED : access === "off" ? NOTES_NOTE_LISTED : NOTES_NOTE_READ_ONLY)));
   if (access === "sign-in") nodes.push(captionStrip(SIGN_IN_SENTENCE));
   if (access === "off") nodes.push(captionStrip(adminListOnlyNote(session.managed_store === true, "this page lists the notes only", "To approve, reject or write a note", true)));
   if (canEdit) {
@@ -1955,9 +1959,7 @@ export const OVERRIDE_COLUMNS = [
   { key: "updated_at", label: "Updated", format: "time" },
 ];
 
-const OVERRIDES_NOTE_EDITING =
-  "Thresholds that differ from the global value. Database beats server, server beats tag, deepest tag first. " +
-  "To silence an alert, mute it.";
+const OVERRIDES_NOTE_EDITING = "Thresholds for a server, database or tag. To silence an alert, mute it.";
 const overridesNoteReadOnly = (managed, adminWritesOff) =>
   "Thresholds that differ from the global value. " +
   adminListOnlyNote(managed, "this page lists them only", "To change an override", adminWritesOff);
@@ -2137,7 +2139,7 @@ async function buildOverrides(body, generation) {
   nodes.push(VIZ.table({ overrides: overrideRows(res.data) }, {
     rowsKey: "overrides",
     columns: overrideColumns(canEdit),
-    emptyText: "No server or tag holds an override: every server uses the global values.",
+    emptyText: "No overrides. Every server uses the global values.",
   }));
   mount(body, nodes);
 }

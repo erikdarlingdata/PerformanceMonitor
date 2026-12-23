@@ -20,8 +20,9 @@ export const SLACK_BOT_FIELDS = [
   { field: "slack_app_token", key: "app", clearKey: "clearApp", label: "Slack app-level token", prefix: "xapp-" },
 ];
 
-export const SLACK_BOT_NOTE =
-  "The Slack bot posts each investigation request into one thread. The bot token starts with xoxb- and the app-level token with xapp-; " +
+export const SLACK_BOT_NOTE = "The bot posts each investigation request into one Slack thread.";
+export const SLACK_BOT_DETAIL =
+  "The bot token starts with xoxb- and the app-level token with xapp-; " +
   "both are stored sealed and never shown again. A box left blank keeps the saved token, and Remove deletes it. The route form's " +
   "Slack bot channel field lists the scopes the app needs.";
 
@@ -64,7 +65,9 @@ let busy = false;
 export function slackBotTokenNodes(options) {
   const nodes = [];
   if (status) nodes.push(status.isError ? errorStrip(status.message) : noticeStrip(status.message));
-  nodes.push(captionStrip(SLACK_BOT_NOTE));
+  const note = captionStrip(SLACK_BOT_NOTE);
+  note.title = SLACK_BOT_DETAIL;
+  nodes.push(note);
   nodes.push(form(options));
   return nodes;
 }

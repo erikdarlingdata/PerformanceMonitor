@@ -126,12 +126,13 @@ export async function buildList(body, isCurrent = () => true) {
   const nodes = [];
   if (!data.can_press && data.press_note) nodes.push(captionStrip(data.press_note));
   if (!rows.length) return mount(body, nodes.concat([emptyStrip("No proposals.")]));
-  const head = el("tr", {}, ["Kind", "Server", "Target", "State", "Proposed", "Expires", "First press"].map((t) => el("th", { text: t })));
+  const head = el("tr", {}, ["Kind", "Server", "Target", "State", "Agent's reason", "Proposed", "Expires", "Approval"].map((t) => el("th", { text: t })));
   const lines = rows.map((p) => el("tr", { "data-role": "proposal-row" }, [
     el("td", {}, [el("a", { href: "#/proposals?proposal=" + encodeURIComponent(p.proposal_id), text: KIND_LABELS[p.kind] || p.kind })]),
     el("td", { text: p.server_name || "Server " + p.server_id }),
     el("td", { text: targetLine(p) }),
     el("td", { text: STATE_LABELS[p.state] || p.state }),
+    el("td", { text: p.agent_reason || "—" }),
     el("td", { text: localTime(p.proposed_at_utc) }),
     el("td", { text: localTime(p.expires_at_utc) }),
     el("td", { text: pressedByText(p) }),
@@ -178,7 +179,7 @@ export async function buildProposal(body, id, isCurrent = () => true) {
     ]),
     field("Proposed", localTime(p.proposed_at_utc), "proposed"),
     field("Expires", localTime(p.expires_at_utc), "expires"),
-    field("First press", pressedByText(p), "first-press"),
+    field("Approval", pressedByText(p), "first-press"),
     el("div", { class: "kv" }, [el("strong", { text: "The facts the agent saw (the binding):" })]),
     factList(p.binding, "binding"),
   ];

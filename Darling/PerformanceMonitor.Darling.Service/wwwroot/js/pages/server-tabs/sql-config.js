@@ -185,6 +185,17 @@ const IDENTITY_SCAN_COLUMNS = [
   /* A database not yet scanned has no scan in the window: its last scan before the window (if any) is shown instead. */
   { key: "scanned_at", label: "Last scanned", format: "time", small: true, render: (r) => el("span", { text: identityLastScanned(r) }), sortValue: (r) => r.scanned_at || r.last_scanned_at || "" },
 ];
+/* #12805: the Viewer's status line and band rule (ViewerIdentityCapacityText). */
+const IDENTITY_BANDS_NOTE = "Bands: warning from 70% used or under 30 days left, critical from 90% used or under 7 days left, the worse of the two (the shipped bars, the alert's own percent bars may differ)";
+export function identitySummary(data) {
+  if (!data || !Array.isArray(data.columns) || data.databases_scanned == null) return [];
+  const count = (band) => data.columns.filter((c) => c.excluded !== true && c.band === band).length;
+  const excluded = data.columns.filter((c) => c.excluded === true).length;
+  const line = ["Critical: " + count("critical"), "Warning: " + count("warning"), excluded ? "Excluded: " + excluded : null,
+    "Columns above 10 percent: " + data.columns.length, "Databases scanned: " + data.databases_scanned,
+    "Not yet scanned: " + (data.databases_not_yet_scanned || 0), "Skipped: " + (data.databases_skipped || 0)].filter(Boolean).join("   ");
+  return [el("div", { class: "muted", text: line }), el("div", { class: "muted", text: IDENTITY_BANDS_NOTE })];
+}
 export function identityCapacityPanels(server) {
   const columnsShell = panelShell("Identity Capacity", "Identity columns, every 6 hours", 2, "get_identity_capacity");
   const scanShell = panelShell("Identity Scan State", "per database, newest scan", 2, "get_identity_capacity");
@@ -209,6 +220,7 @@ export function identityCapacityPanels(server) {
       const spec = { read: "get_identity_capacity" };
       const truncated = data && data.truncated === true ? noticeStrip("Showing the " + data.columns_returned + " fullest columns. Pick a database to narrow the list.") : null;
       mount(columnsShell.body, [
+        ...identitySummary(data),
         truncated,
         res.kind === "empty"
           ? plainEmptyStrip(res)
@@ -367,8 +379,8 @@ const overdueFirst = (rows) => [...rows].map((r) => ({ ...r, platform_label: pla
 });
 export const DATABASE_PROTECTION_SPECS = [
   {
-    title: "Health Checks",
-    subtitle: "full backup 7 days, log backup 60 minutes, CHECKDB 14 days, collected hourly",
+    title: "Database Protection",
+    subtitle: "collected hourly",
     span: 2,
     viz: "stat",
     stats: DATABASE_PROTECTION_STATS,

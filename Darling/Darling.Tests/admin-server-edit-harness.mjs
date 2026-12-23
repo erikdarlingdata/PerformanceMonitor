@@ -1291,12 +1291,12 @@ try {
         broken: () => ({ status: 500, body: { error: "The store did not answer." } }),
       };
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-notes/pending") return { status: 200, body: { notes_returned: pending.length, truncated: false, notes: pending } };
+        if (method === "GET" && url === "/api/investigation-notes/pending?all=true") return { status: 200, body: { notes_returned: pending.length, truncated: false, notes: pending } };
         if (method === "PUT" && url === "/api/investigation-notes/7/approve") return answers[kind]();
         return { status: 404, body: { error: "no such request " + url } };
       };
       await mountPage("pending");
-      const listReads = () => requests.filter((r) => r.method === "GET" && r.url === "/api/investigation-notes/pending").length;
+      const listReads = () => requests.filter((r) => r.method === "GET" && r.url === "/api/investigation-notes/pending?all=true").length;
       const approveIds = () => byAttr(main, "data-note-id").filter((b) => b.textContent === "Approve").map((b) => b.attrs["data-note-id"]);
       const before = listReads();
       const rowsBefore = approveIds();
@@ -1387,7 +1387,7 @@ try {
       const note = { note_id: 7, server_id: 1, server_name: "alpha", metric_name: "Blocking", family: "blocking", story_path_hash: "ABCDEF0123456789",
         note_text: "note 7", author: "agent:a", source_request_id: null, proposed_at_utc: "2026-10-01T00:00:00Z", expires_at_utc: "2026-12-30T00:00:00Z" };
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-notes/pending") return { status: 200, body: { notes_returned: 1, truncated: false, notes: [note] } };
+        if (method === "GET" && url === "/api/investigation-notes/pending?all=true") return { status: 200, body: { notes_returned: 1, truncated: false, notes: [note] } };
         if (method === "GET" && url === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
         return { status: 404, body: { error: "no such request " + url } };
       };
@@ -1752,7 +1752,7 @@ try {
       };
       state.responder = (method, url) => {
         if (method === "GET" && url === "/api/read/get_alert_settings") return { status: 200, body: settings };
-        if (method === "GET" && url === "/api/investigation-notes/pending") return { status: 200, body: { notes_returned: 1, truncated: false, notes: [note] } };
+        if (method === "GET" && url === "/api/investigation-notes/pending?all=true") return { status: 200, body: { notes_returned: 1, truncated: false, notes: [note] } };
         if (method === "GET" && url === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
         return { status: 404, body: { error: "no such request " + url } };
       };

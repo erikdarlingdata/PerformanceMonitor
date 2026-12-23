@@ -205,6 +205,14 @@ function templateMenu(templates) {
   return menu;
 }
 
+/* #12805: the Viewer's State column. A list answer without the count says nothing. */
+export function firingState(r) {
+  if (r.expired) return "Not evaluated";
+  if (r.enabled === false) return "Paused";
+  if (typeof r.firing_servers !== "number") return "";
+  return r.firing_servers > 0 ? "Firing on " + r.firing_servers : "Quiet";
+}
+
 /* One rule -> a card linking to its editor. The summary carries name + enabled + last_fired synchronously; the
    metric / condition / scope chips are filled in progressively from the rule's own definition (enrichCard), so the
    card renders immediately and never blocks on that fetch. */
@@ -223,6 +231,7 @@ function ruleCard(r) {
       el("span", { class: "vc-name-text", text: r.name, title: r.name }),
       r.enabled === false ? el("span", { class: "paused-badge", text: "Paused" }) : null,
       r.expired ? el("span", { class: "paused-badge", text: "Expired" }) : null,
+      el("span", { class: "vc-meta", text: firingState(r) }),
     ]),
     r.description ? el("div", { class: "vc-desc", text: r.description }) : null,
     chips,

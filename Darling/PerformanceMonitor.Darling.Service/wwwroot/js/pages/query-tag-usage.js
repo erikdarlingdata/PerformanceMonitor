@@ -448,7 +448,7 @@ export function renderQueryTagUsage(main) {
     const cards = sectionCards(sections, openTag, range, knownServers);
     mount(body, [
       kept,
-      noticeStrip("Sections count from different sources and overlap, so don't add them together."),
+      noticeStrip("Each table is its own source and is never added to another: the plan cache and Query Store count the same executions."),
       ...cards,
     ]);
   }

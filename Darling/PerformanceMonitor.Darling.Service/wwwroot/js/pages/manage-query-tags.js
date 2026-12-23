@@ -180,11 +180,11 @@ export async function renderManageQueryTags(main) {
   }
   const session = await getSession();
   const canEdit = !!session.can_edit;
-  const newRoot = canEdit ? lockButton({ class: "btn primary", type: "button", text: "New root tag", onClick: () => openForm(tagFormFor("create", null, "")) }) : null;
+  const newRoot = canEdit ? lockButton({ class: "btn primary", type: "button", text: "New tag", onClick: () => openForm(tagFormFor("create", null, "")) }) : null;
   const newRule = canEdit ? lockButton({ class: "btn", type: "button", text: "New rule", onClick: () => openForm(ruleFormFor(null)) }) : null;
   const headEl = el("div", { class: "page-head" }, [
     el("h2", { text: "Manage Query Tags" }),
-    el("div", { class: "meta", text: canEdit ? "a hand assignment beats any rule" : session.probe_failed === true ? "could not check this sign-in: query tags can be viewed, not changed until you reload" : "read-only sign-in: query tags can be viewed, not changed" }),
+    el("div", { class: "meta", text: canEdit ? "Tag queries by hand or by rule. Changes show after the next tag update." : session.probe_failed === true ? "could not check this sign-in: query tags can be viewed, not changed until you reload" : "read-only sign-in: query tags can be viewed, not changed" }),
     el("div", { class: "spacer" }),
     newRoot,
     newRule,
@@ -268,7 +268,7 @@ function draw(state) {
     : null;
   const tagsPart = state.tags.length
     ? el("div", { class: "tags-layout" }, [treeNode(state), el("div", { class: "tags-detail" }, [detailNode(state)])])
-    : emptyStrip("No query tags are defined." + (state.canEdit ? " Use New root tag to create one." : ""));
+    : emptyStrip("No query tags yet." + (state.canEdit ? " Use New tag to add one." : ""));
   mount(state.body, [mapLine, tagsPart, rulesNode(state)]);
 }
 
