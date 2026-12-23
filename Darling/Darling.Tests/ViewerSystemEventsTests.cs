@@ -206,6 +206,23 @@ public sealed class ViewerSystemEventsTests
     }
 
     [Fact]
+    public void SignificantWait_WorkerThreadWait_NeedsNoSessionOrStatement_OnlyTheDuration()
+    {
+        Assert.True(SystemEventSignificance.IsSignificant(Wait(waitType: "SOS_WORKER", session: 0, sql: null)));
+        Assert.False(SystemEventSignificance.IsSignificant(Wait(waitType: "SOS_WORKER", duration: 499, session: 0, sql: null)));
+    }
+
+    [Fact]
+    public void MemoryBrokerRow_ShowsEightKbPagesAsMegabytes()
+    {
+        var row = new MemoryBrokerRow(new MemoryBrokerRecord { NewTarget = 245879, CurrentlyAllocated = 2786 });
+
+        Assert.Equal(1920.9m, row.NewTarget);
+        Assert.Equal(21.8m, row.CurrentlyAllocated);
+        Assert.Null(row.Overall);
+    }
+
+    [Fact]
     public void SignificantWait_SystemSession0_IsDropped() =>
         Assert.False(SystemEventSignificance.IsSignificant(Wait(session: 0)));
 

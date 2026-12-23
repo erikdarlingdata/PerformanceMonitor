@@ -94,6 +94,22 @@ public sealed class VacuumAdviceWebHarnessTests
         Assert.Contains("advice only", shown.GetProperty("subtitle").GetString(), StringComparison.Ordinal);
     }
 
+    /// <summary>#12836: no worker samples and a failed log read limit the advice, so both are notices. How it is built is a quiet line.</summary>
+    [Fact]
+    public void TheLimitsOfTheAdvice_AreNotices_AndWhatItIsBuiltFromIsNot()
+    {
+        var tables = new[] { new PgVacuumRecommendations.TableBasis("appdb", "public", "orders", 1_000_000, 300_000, 200_050, 0, 200_000, 5, 4) };
+        var result = PgVacuumRecommendations.Build(tables, [], null, null, managedEngine: false, Qualify, logReadFailed: true);
+        var shown = Run(Payload(DarlingMcpPgAutovacuumTools.RecommendationsShape(new DarlingPgVacuumAdvice.Section(result, false))));
+
+        var all = shown.GetProperty("notices").EnumerateArray().Select(n => n.GetString() ?? "").ToArray();
+        var yellow = shown.GetProperty("yellow").EnumerateArray().Select(n => n.GetString() ?? "").ToArray();
+        Assert.Contains(yellow, n => n.Contains("progress samples are not stored", StringComparison.Ordinal));
+        Assert.Contains(yellow, n => n.Contains(PgVacuumRecommendations.LogReadFailedReason, StringComparison.Ordinal));
+        Assert.Contains(all, n => n.Contains("statistics views only", StringComparison.Ordinal));
+        Assert.DoesNotContain(yellow, n => n.Contains("statistics views only", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void AnUntruncatedSection_SaysNothingAboutMoreTables_AndAFailedOneSaysWhy()
     {
