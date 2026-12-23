@@ -33,6 +33,8 @@ public sealed class QueryStoreOldWindowReadersLiveTests
     private const string Server = "qs-short-old-window";
     private const int SlowServerId = ServerId - 1;
     private const string SlowServer = "qs-slow-old-window";
+    private const int HeldServerId = ServerId - 2;
+    private const string HeldServer = "qs-held-old-window";
 
     private static string Utc(DateTime at) => DateTime.SpecifyKind(at, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
 
@@ -44,6 +46,9 @@ public sealed class QueryStoreOldWindowReadersLiveTests
 
     private static long Executions(JsonElement answer) =>
         answer.GetProperty("shown").GetProperty("plans")[0].GetProperty("executions").GetInt64();
+
+    private static bool Forced(JsonElement answer) =>
+        answer.GetProperty("shown").GetProperty("plans")[0].GetProperty("is_forced_plan").GetBoolean();
 
     [Theory]
     [InlineData(true)]
@@ -77,6 +82,33 @@ public sealed class QueryStoreOldWindowReadersLiveTests
         Assert.Equal(9, Executions(await PrecheckAsync(rig, 3, 24, asOf.AddMinutes(30), ct)));
     }
 
+    /// <summary>Raw dropped the snapshot as of the end, so the later one answers. Its last run is after as_of, and its forced state is the later one.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_MarksARowCollectedAfterTheEnd()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 4, S.AddHours(5), ct);
+        await WriteAsync(rig, 4, S.AddHours(5), ct, collectedAfterMinutes: 90, executions: 9, lastRunAfterMinutes: 80, forced: true);
+        var asOf = S.AddHours(5).AddMinutes(15);
+
+        var before = await PrecheckAsync(rig, 4, 6, asOf, ct);
+        Assert.Equal(3, Executions(before));
+        Assert.Equal(6, before.GetProperty("shown").GetProperty("minutes_since_query_last_execution").GetDouble());
+        Assert.False(Forced(before));
+        await DropDaySFromRawAsync(rig, ct);
+
+        var after = await PrecheckAsync(rig, 4, 6, asOf, ct);
+        Assert.Equal(9, Executions(after));
+        Assert.Equal(JsonValueKind.Null, after.GetProperty("shown").GetProperty("minutes_since_query_last_execution").ValueKind);
+        Assert.True(Forced(after));
+
+        /* The note says more than the figures' sentence: the plan's forced state is the later one too. */
+        var note = after.GetProperty("truncation_note").GetString()!;
+        Assert.StartsWith(DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(1), note, StringComparison.Ordinal);
+        Assert.NotEqual(DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(1), note);
+    }
+
     [Fact]
     public async Task PlanForcePrecheck_ReadsRaw_ForARecentAsOf()
     {
@@ -93,7 +125,10 @@ public sealed class QueryStoreOldWindowReadersLiveTests
     private const string ByServer = """{"source":"query_store_stats","measure":"qs_executions","aggregate":"sum","topN":10,"groupBy":["server"],"viz":"table"}""";
     private const string PerMinute = """{"source":"query_store_stats","ratio":"qs_total_cpu_us","timeBucket":"minute","viz":"line"}""";
 
-    private static async Task<JsonArray> PanelAsync(Rig rig, string panel, DateTime start, DateTime end, CancellationToken ct, string? server = Server)
+    private static async Task<JsonArray> PanelAsync(Rig rig, string panel, DateTime start, DateTime end, CancellationToken ct, string? server = Server) =>
+        (await PayloadAsync(rig, panel, start, end, ct, server))["rows"]!.AsArray();
+
+    private static async Task<JsonObject> PayloadAsync(Rig rig, string panel, DateTime start, DateTime end, CancellationToken ct, JsonNode? server)
     {
         var body = new JsonObject { ["panel"] = JsonNode.Parse(panel), ["windowStart"] = Utc(start), ["windowEnd"] = Utc(end) };
         if (server is not null)
@@ -103,7 +138,7 @@ public sealed class QueryStoreOldWindowReadersLiveTests
 
         var outcome = await DarlingWebEndpoints.RunComposedPanelAsync(rig.Postgres, body, ct);
         Assert.True(outcome.Payload is not null, outcome.Error);
-        return outcome.Payload!["rows"]!.AsArray();
+        return outcome.Payload!;
     }
 
     [Theory]
@@ -122,6 +157,72 @@ public sealed class QueryStoreOldWindowReadersLiveTests
 
         var after = await PanelAsync(rig, panel, S, S.AddHours(hours), ct);
         Assert.Equal(before.ToJsonString(), after.ToJsonString());
+    }
+
+    /// <summary>The table keeps an interval's newest snapshot, so one collected again after the range's end has no row in the range. The answer says so.</summary>
+    [Fact]
+    public async Task ComposedPanel_SaysTheLastIntervalCanBeMissing_WhereTheTableHasPassedTheEnd()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 4, S.AddHours(5), ct);
+        await WriteAsync(rig, 4, S.AddHours(5), ct, collectedAfterMinutes: 90, executions: 9);
+
+        var before = await PayloadAsync(rig, ByQuery, S, S.AddHours(6), ct, Server);
+        Assert.Equal(3, before["rows"]!.AsArray().Count);
+        Assert.Null(before["query_store_last_interval_may_be_missing"]);
+        await DropDaySFromRawAsync(rig, ct);
+
+        var after = await PayloadAsync(rig, ByQuery, S, S.AddHours(6), ct, Server);
+        Assert.Equal(2, after["rows"]!.AsArray().Count);
+        Assert.True(after["query_store_last_interval_may_be_missing"]?.GetValue<bool>());
+        Assert.NotNull(after["notice"]);
+    }
+
+    /// <summary>The average of a peak has no rollup form, so the panel reads the table on a store that has rollups. Nothing is missing from it: the
+    /// table holds the range, and it was applied through the range's end only.</summary>
+    [Fact]
+    public async Task ComposedPanel_HasNoNotice_WhereTheTableHoldsTheWholeRange_OnAStoreWithRollups()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await DropDaySFromRawAsync(rig, ct);
+        await SetAppliedThroughAsync(rig, S.AddHours(6), ct);
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(rig.Connection, null, ct);
+        var (rollups, _) = await ComposeStoreAvailability.GetRollupsAsync(rig.Postgres, ct);
+        Assert.NotEqual(RollupAvailability.None, rollups);
+
+        const string peak = """{"source":"query_store_stats","measure":"qs_max_duration_us","aggregate":"avg","topN":10,"groupBy":["server"],"viz":"table"}""";
+        var answer = await PayloadAsync(rig, peak, S, S.AddHours(6), ct, Server);
+        Assert.Single(answer["rows"]!.AsArray());
+        Assert.Null(answer["query_store_last_interval_may_be_missing"]);
+        Assert.Null(answer["notice"]);
+    }
+
+    /// <summary>Two servers are read raw. Raw holds the range for one and has dropped it for the other, and the answer counts only the second as short.</summary>
+    [Fact]
+    public async Task ComposedPanel_CountsOnlyTheRawServersRawDoesNotReach()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, timescale: false);
+        await AddServerAsync(rig, SlowServerId, SlowServer, ct);
+        await AddServerAsync(rig, HeldServerId, HeldServer, ct);
+        await ExecAsync(rig, $"DELETE FROM collect.query_store_stats WHERE collection_time < @at AND server_id <> {HeldServerId}", S.AddDays(1), ct);
+        await ExecAsync(rig,
+            $"INSERT INTO collect.query_store_interval_wide_pending (server_id, collection_time, database_name, recorded_at) VALUES ({SlowServerId}, @at, 'qsA', @at)", S, ct);
+
+        var held = await PayloadAsync(rig, ByServer, S, S.AddHours(6), ct, new JsonArray(Server, HeldServer));
+        Assert.Equal(2, held["rows"]!.AsArray().Count);
+        Assert.Null(held["query_store_servers_missing_start"]);
+
+        var all = await PayloadAsync(rig, ByServer, S, S.AddHours(6), ct, server: null);
+        Assert.Equal(2, all["rows"]!.AsArray().Count);
+        Assert.Equal(1, all["query_store_servers_missing_start"]?.GetValue<int>());
+
+        /* The sentence about the server raw covers is the one it gets alone, so the short server is not in its count. */
+        var note = all["query_store_raw_servers_note"]!.GetValue<string>();
+        Assert.StartsWith(held["query_store_raw_servers_note"]!.GetValue<string>(), note, StringComparison.Ordinal);
+        Assert.NotEqual(held["query_store_raw_servers_note"]!.GetValue<string>(), note);
     }
 
     [Theory]
@@ -163,7 +264,12 @@ public sealed class QueryStoreOldWindowReadersLiveTests
 
         var alone = await PanelAsync(rig, ByServer, S, S.AddHours(6), ct);
         Assert.Single(alone);
-        Assert.Equal(alone.ToJsonString(), (await PanelAsync(rig, ByServer, S, S.AddHours(6), ct, server: null)).ToJsonString());
+        var fleet = await PayloadAsync(rig, ByServer, S, S.AddHours(6), ct, server: null);
+        Assert.Equal(alone.ToJsonString(), fleet["rows"]!.ToJsonString());
+
+        /* Raw holds nothing of the range for the slow server, and the answer says so. The page and the Viewer show the notice. */
+        Assert.Equal(1, fleet["query_store_servers_missing_start"]?.GetValue<int>());
+        Assert.NotNull(fleet["notice"]);
 
         var tags = await DarlingQueryTagRollupReader.ReadQueryStoreAsync(rig.Postgres, [ServerId, SlowServerId], S, S.AddHours(6), null, ct);
         Assert.Equal([ServerId], tags.Allowed.Keys);
@@ -186,13 +292,14 @@ public sealed class QueryStoreOldWindowReadersLiveTests
             INSERT INTO config.query_tag_map (server_id, key_kind, key, tag_id, source)
             SELECT @server_id, 'hash', '0x00000001', id, 'hand_hash' FROM tag
             """, null, ct);
-        async Task<string> ReadAsync()
+        async Task<string> ReadAsync(bool endsBeforeApplied = true)
         {
             var answer = JsonDocument.Parse(await DarlingMcpQueryTagRollupTools.GetResourceUseByTag(
                 rig.Postgres, server_name: Server, hours_back: hours, as_of: Utc(S.AddHours(hours)), cancellationToken: ct)).RootElement;
             var section = answer.GetProperty("sections").EnumerateArray().Single(s => s.GetProperty("section").GetString() == "query_store");
             Assert.Equal("ok", section.GetProperty("status").GetString());
             Assert.Contains("old-window", section.GetRawText(), StringComparison.Ordinal);
+            Assert.Equal(endsBeforeApplied, section.TryGetProperty("interval_note", out _));
             return section.GetRawText();
         }
 
@@ -200,6 +307,10 @@ public sealed class QueryStoreOldWindowReadersLiveTests
         await DropDaySFromRawAsync(rig, ct);
 
         Assert.Equal(before, await ReadAsync());
+
+        /* A table applied through the window's end and no further has no interval that moved past it. */
+        await SetAppliedThroughAsync(rig, S.AddHours(hours), ct);
+        await ReadAsync(endsBeforeApplied: false);
     }
 
     [Fact]
@@ -230,19 +341,25 @@ public sealed class QueryStoreOldWindowReadersLiveTests
     /// <summary>A second server with the first one's rows, collected every 61 minutes, so its table is proven only from raw's floor on.</summary>
     private static async Task AddSlowServerAsync(Rig rig, CancellationToken ct)
     {
+        await AddServerAsync(rig, SlowServerId, SlowServer, ct);
+        await ExecAsync(rig, $"INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes) VALUES ({SlowServerId}, 'query_store', 61)", null, ct);
+    }
+
+    /// <summary>A server with the first one's rows, coverage and collection log.</summary>
+    private static async Task AddServerAsync(Rig rig, int serverId, string name, CancellationToken ct)
+    {
         foreach (var table in new[] { "collect.query_store_stats", "collect.query_store_interval_wide", "collect.query_store_interval_wide_coverage", "collect.collection_log" })
         {
             await ExecAsync(rig, $$"""
                 INSERT INTO {{table}}
-                SELECT (jsonb_populate_record(t, '{"server_id": {{SlowServerId}}, "server_name": "{{SlowServer}}"}')).*
+                SELECT (jsonb_populate_record(t, '{"server_id": {{serverId}}, "server_name": "{{name}}"}')).*
                 FROM {{table}} AS t WHERE t.server_id = @server_id
                 """, null, ct);
         }
 
         await ExecAsync(rig, $"""
             INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
-            VALUES ({SlowServerId}, '{SlowServer}', '{SlowServer}', TRUE, 16, now(), now())
+            VALUES ({serverId}, '{name}', '{name}', TRUE, 16, now(), now())
             """, null, ct);
-        await ExecAsync(rig, $"INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes) VALUES ({SlowServerId}, 'query_store', 61)", null, ct);
     }
 }

@@ -65,10 +65,17 @@ public static class DarlingQueryTagRollupReader
     /// <paramref name="BacklogHoursWaiting"/> (#6865) counts backlog hours left out while awaiting the hourly builder.
     /// <paramref name="BacklogHoursLeftOut"/> is the whole hours left out from the window's first whole hour to the
     /// read start. When only backlog hours let the route answer, <paramref name="UsedHashHourly"/> is false: the wide
-    /// table's tail served it alone.</summary>
+    /// table's tail served it alone.
+    /// <paramref name="EndsBeforeApplied"/> (#13005): the window ends before the applied point of a server it read, so
+    /// <see cref="QueryStoreIntervalNote"/> belongs beside the figures.</summary>
     public readonly record struct QueryStoreRead(
         Dictionary<int, DateTime> Allowed, Dictionary<int, string> Refused, List<QueryTagRollupFact> Facts, bool TableMissing, bool UsedHashHourly = false,
-        Dictionary<int, DateTime>? RoutedStarts = null, string? WindowEdgesNote = null, bool UsedHashDaily = false, DateTime? StartDroppedFrom = null, int BacklogHoursWaiting = 0, int BacklogHoursLeftOut = 0);
+        Dictionary<int, DateTime>? RoutedStarts = null, string? WindowEdgesNote = null, bool UsedHashDaily = false, DateTime? StartDroppedFrom = null, int BacklogHoursWaiting = 0, int BacklogHoursLeftOut = 0,
+        bool EndsBeforeApplied = false);
+
+    /// <summary>#13005: how a past window places an interval, said by the MCP tool, the web page and the Viewer.</summary>
+    public const string QueryStoreIntervalNote =
+        "Each Query Store interval is counted in the window that holds its last collection, so one still being collected when this window ended is not in these figures.";
 
     /// <summary>
     /// The Query Store gate and the read it authorizes, per server: the interval table is read only where the gate
@@ -114,6 +121,7 @@ public static class DarlingQueryTagRollupReader
         /* #13005: no literal end and no minimum window. Both only choose raw over the table, and no raw read stands behind this one: they
            would refuse a window nothing else answers. The window's length was judged above. An interval is counted in the window that holds
            its last collection, so one still open at a past window's end belongs to the next window. */
+        var endsBeforeApplied = false;
         foreach (var serverId in serverIds)
         {
             var plan = await QueryStoreIntervalWide.ResolveReadAsync(
@@ -135,6 +143,7 @@ public static class DarlingQueryTagRollupReader
             }
 
             allowed[serverId] = plan.ReadStart;
+            endsBeforeApplied |= windowEnd < plan.AppliedThrough;
         }
 
         if (allowed.Count == 0)
@@ -142,7 +151,7 @@ public static class DarlingQueryTagRollupReader
             return new QueryStoreRead(allowed, refused, facts, false);
         }
 
-        return await ReadAllowedAsync(connection, allowed, refused, windowStart, windowEnd, readSeconds, cancellationToken);
+        return (await ReadAllowedAsync(connection, allowed, refused, windowStart, windowEnd, readSeconds, cancellationToken)) with { EndsBeforeApplied = endsBeforeApplied };
     }
 
     /// <summary>

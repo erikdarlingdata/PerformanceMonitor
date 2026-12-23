@@ -1007,6 +1007,13 @@ CROSS JOIN LATERAL
             + "\n" + AggregatesSql(useDailyTotals, runBlocks) + "\n" + suffix;
     }
 
+    /// <summary>#11340, #13005: the sentence for the intervals an as-of read counted from a snapshot collected after its end.
+    /// <paramref name="end"/> names that end in the surface's words. The field timer reads the MCP text word for word, so the singular and the
+    /// plural are fixed forms, not one with "(s)".</summary>
+    internal static string AsOfAfterEndNote(int count, string end) => count == 1
+        ? $"1 interval is counted from a snapshot collected after {end}, because the snapshot as of that time is no longer kept, so its figures can include runs after {end}."
+        : $"{count.ToString(System.Globalization.CultureInfo.InvariantCulture)} intervals are counted from a snapshot collected after {end}, because the snapshot as of that time is no longer kept, so their figures can include runs after {end}.";
+
     /// <summary>The ordinal of <see cref="AsOfAfterEndColumn"/> in an as-of statement's projection: the column after <c>total_count</c>.</summary>
     internal const int AsOfAfterEndOrdinal = 36;
 

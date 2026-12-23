@@ -76,6 +76,44 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
         Assert.Equal("interval_table", after.Source);
     }
 
+    /// <summary>#13005: once raw has dropped the snapshot as of the range's end, the later one answers and the read counts it for the banner.</summary>
+    [Fact]
+    public async Task Regressions_CountTheIntervalsCollectedAfterTheRange()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+        await SetCoverageSinceAsync(rig, S.AddDays(-20), ct);
+        await WriteAsync(rig, 6, S.AddDays(-2), ct, executions: 1000);
+        await WriteAsync(rig, 6, S.AddHours(5), ct, executions: 1000, avgCpuUs: 4000, intervalId: 601);
+        await WriteAsync(rig, 6, S.AddHours(5), ct, collectedAfterMinutes: 90, executions: 1100, avgCpuUs: 4000, intervalId: 601);
+        async Task<(long Executions, int AfterEnd, bool HasNote)> ReadAsync()
+        {
+            var read = await viewer.GetQueryStoreRegressionsWithScopeAsync(ServerId, S, End, literalEndUtc: End, cancellationToken: ct);
+            var json = JsonSerializer.SerializeToElement(read);
+            return (read.Rows.Single(r => r.QueryId == 6).RecentExecCount,
+                json.TryGetProperty("AfterEndIntervals", out var count) ? count.GetInt32() : 0,
+                json.TryGetProperty("AfterEndNote", out var note) && note.ValueKind == JsonValueKind.String);
+        }
+
+        Assert.Equal((1000L, 0, false), await ReadAsync());
+        await DropDaySFromRawAsync(rig, ct);
+        Assert.Equal((1100L, 1, true), await ReadAsync());
+    }
+
+    /// <summary>#13005: resource use by tag prints the MCP section's sentence about the interval still being collected at a past window's end.</summary>
+    [Fact]
+    public async Task TagRollup_SaysHowAPastWindowCountsItsLastInterval()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+
+        Assert.True((await viewer.GetQueryTagRollupDataAsync([ServerId], S, End, ct)).Notes.ContainsKey("query_store"));
+        await SetAppliedThroughAsync(rig, End, ct);
+        Assert.False((await viewer.GetQueryTagRollupDataAsync([ServerId], S, End, ct)).Notes.ContainsKey("query_store"));
+    }
+
     /// <summary>#13005: the age is the range's own start's, so a recent range stays on raw though its baseline starts over 4 days back.</summary>
     [Fact]
     public async Task Regressions_ReadRaw_ForARecentCustomRange()

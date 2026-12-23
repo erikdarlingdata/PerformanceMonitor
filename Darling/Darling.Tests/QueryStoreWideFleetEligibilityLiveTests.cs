@@ -211,9 +211,12 @@ public sealed class QueryStoreWideFleetEligibilityLiveTests
         Assert.False(got.Eligible);
         Assert.Equal(0, floorReads.Count);
 
-        /* #13005: raw has dropped day S, so an old range with a literal end reads the table, on one floor read for the fleet. */
-        var old = await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(postgres, null, S, end, S.AddHours(13), ct);
+        /* #13005: raw has dropped day S, so an old range with a literal end reads the table, on one floor read for the fleet. The tables of the
+           first two servers are proven only from S + 14 h and S + 13 h, which is not before the end, so those two go to the raw half. */
+        var old = await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(postgres, null, S, S.AddHours(13), S.AddHours(13), ct);
         Assert.True(old.Eligible);
+        Assert.Equal(S.AddHours(12), old.WideStart);
+        Assert.Equal(new[] { ids[0], ids[1] }.Order(), old.RawServerIds!.Order());
         Assert.Equal(1, floorReads.Count);
     }
 

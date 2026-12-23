@@ -252,6 +252,11 @@ public sealed class DarlingMcpQueryTagRollupTools
                         reach["backlog_note"] = QueryTagRollupHashRoute.BacklogNote($"{reach["effective_start"]}", read.BacklogHoursLeftOut, read.BacklogHoursWaiting);
                     }
 
+                    if (read.EndsBeforeApplied)
+                    {
+                        reach["interval_note"] = DarlingQueryTagRollupReader.QueryStoreIntervalNote;
+                    }
+
                     if (read.UsedHashHourly)
                     {
                         reach["tier"] = read.UsedHashDaily ? "daily+hourly+tail" : "hourly+tail";

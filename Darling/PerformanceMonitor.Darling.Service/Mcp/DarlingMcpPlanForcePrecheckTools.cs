@@ -334,7 +334,9 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 var afterEnd = rows.Where(r => r.FromAfterEnd).Select(r => r.IntervalId).Distinct().Count();
                 if (afterEnd > 0)
                 {
-                    var afterEndNote = DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(afterEnd);
+                    /* Fold takes a plan's forced state from its newest row, which is the later snapshot here. */
+                    var afterEndNote = DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(afterEnd)
+                        + " Whether a plan in " + (afterEnd == 1 ? "that interval" : "those intervals") + " is forced is also as of the later snapshot.";
                     notice = notice with { TruncationNote = notice.TruncationNote is null ? afterEndNote : notice.TruncationNote + " " + afterEndNote };
                 }
             }
@@ -459,7 +461,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
             /* Shown. */
             shown["query_last_execution_time"] = FormatTime(queryLastExecution);
-            shown["minutes_since_query_last_execution"] = queryLastExecution is { } lastRun ? Math.Round((windowEnd - lastRun).TotalMinutes, 1) : null;
+            /* #13005: null when the last run is after as_of, which a snapshot collected after as_of can report. */
+            shown["minutes_since_query_last_execution"] = queryLastExecution is { } lastRun && lastRun <= windowEnd ? Math.Round((windowEnd - lastRun).TotalMinutes, 1) : null;
             shown["rows_per_call"] = rowsPerCall;
             var shownPlans = new List<object> { ShownPlan("candidate", candidate, candidateXml) };
             if (compare is not null) shownPlans.Add(ShownPlan("compare", compare, compareXml));

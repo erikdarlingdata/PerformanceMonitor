@@ -632,12 +632,16 @@ internal static class ComposePanelRunner
                ends — retention loses the oldest points, the row cap now drops them too by keeping the
                newest buckets — and a panel can genuinely hit both at once. Showing one and swallowing
                the other would under-report exactly the panel that is worst off. */
-            var retentionNotice = ComposeStoreAvailability.BuildRetentionNotice(plan!.Measure.SourceTable, compiled.Route, start, now, rollups, coverage);
+            /* #13005: a panel the interval table served compiles with the raw route, so the tier notice would describe a tier that did not answer
+               it. Its own sentences say what is missing. */
+            var retentionNotice = queryStoreWideEligible
+                ? QueryStoreWideNotice(start, wideResolution.WideStart, wideResolution.RawServersShortOfStart, wideResolution.LastIntervalMayBeMissing)
+                : ComposeStoreAvailability.BuildRetentionNotice(plan!.Measure.SourceTable, compiled.Route, start, now, rollups, coverage);
 
             /* The tier notice judges a tier by the store-wide floors, so it is silent for a source with no rollups,
                a store with no TimescaleDB, and one server whose rows start later than the rest. When it is silent,
-               ask where this panel's own rows start. The Query Store wide table reports its own start in the
-               history note below, so a panel it served is not asked twice. */
+               ask where this panel's own rows start. A panel the Query Store wide table served has its own sentences above
+               and is not asked. */
             ComposeStoreAvailability.DataStartNotice? dataStartNotice = null;
             if (retentionNotice is null && !queryStoreWideEligible)
             {
@@ -673,7 +677,7 @@ internal static class ComposePanelRunner
                 payload["query_store_history_starts"] = McpHelpers.FormatEffectiveStart(historyStart);
                 payload["query_store_history_note"] = QueryStoreHistoryNote(historyStart, wideResolution.Bound, wideResolution.SettingServer)
                     + (rawServerIds is { Count: > 0 }
-                        ? " Servers whose interval table could not serve the window were read from the raw tables, from the window's own start (#6115)."
+                        ? " " + QueryStoreRawServersNote(rawServerIds.Count, wideResolution.RawServersShortOfStart)
                         : string.Empty);
                 if (wideResolution.SettingServer is not null)
                 {
@@ -685,9 +689,17 @@ internal static class ComposePanelRunner
                own how many servers were read raw. */
             if (queryStoreWideEligible && rawServerIds is { Count: > 0 })
             {
-                payload["query_store_raw_servers_note"] = rawServerIds.Count == 1
-                    ? "1 server whose interval table could not serve the window was read from the raw tables, from the window's own start (#6115)."
-                    : $"{rawServerIds.Count} servers whose interval table could not serve the window were read from the raw tables, from the window's own start (#6115).";
+                payload["query_store_raw_servers_note"] = QueryStoreRawServersNote(rawServerIds.Count, wideResolution.RawServersShortOfStart);
+                if (wideResolution.RawServersShortOfStart > 0)
+                {
+                    payload["query_store_servers_missing_start"] = wideResolution.RawServersShortOfStart;
+                }
+            }
+
+            /* #13005: the notice says it in words. */
+            if (wideResolution.LastIntervalMayBeMissing)
+            {
+                payload["query_store_last_interval_may_be_missing"] = true;
             }
 
             /* #7668: the validator's warnings for this panel ride the run's answer, so a panel saved before #7565 (a perfmon counter ending in /sec
@@ -879,8 +891,10 @@ internal static class ComposePanelRunner
     /// #4605: whether a composed Query Store panel may read <c>collect.query_store_interval_wide</c> (V145) instead of
     /// deduping raw. Every server in scope must pass (null or empty <paramref name="serverScope"/>: every server with rows).
     /// A fault, a schema below V145 or one refusal makes the whole panel raw (#3953).
+    /// <para>#13005: <c>RawServersShortOfStart</c> counts the <c>RawServerIds</c> whose raw rows do not reach <paramref name="start"/>.
+    /// <c>LastIntervalMayBeMissing</c>: the table serves a server past its literal end, and that end is before the server's applied point.</para>
     /// </summary>
-    internal static async Task<(bool Eligible, DateTime? WideStart, QueryStoreIntervalWide.WideStartBound Bound, string? SettingServer, long? GroupMembers, DateTime? StampThrough, IReadOnlyList<int>? RawServerIds, bool FleetReady)> ResolveQueryStoreWideEligibleAsync(
+    internal static async Task<(bool Eligible, DateTime? WideStart, QueryStoreIntervalWide.WideStartBound Bound, string? SettingServer, long? GroupMembers, DateTime? StampThrough, IReadOnlyList<int>? RawServerIds, bool FleetReady, int RawServersShortOfStart, bool LastIntervalMayBeMissing)> ResolveQueryStoreWideEligibleAsync(
         NpgsqlDataSource postgres, IReadOnlyList<string>? serverScope, DateTime start, DateTime end,
         DateTime? literalWindowEnd, System.Threading.CancellationToken cancellationToken, PanelPlan? groupMembersFor = null)
     {
@@ -960,6 +974,7 @@ internal static class ComposePanelRunner
                 : null;
             var rawServers = new List<int>();
             var passed = 0;
+            var lastIntervalMayBeMissing = false;
             foreach (var (serverId, serverName) in wideServers)
             {
                 if (!covered.Contains(serverId) && !await QueryStoreServerHasRowsAsync(connection, serverId, start, end, cancellationToken))
@@ -967,8 +982,9 @@ internal static class ComposePanelRunner
                     continue;
                 }
 
+                var gateEnd = rawReachesStart is null || rawReachesStart.Contains(serverId) ? literalWindowEnd : null;
                 var plan = await QueryStoreIntervalWide.ResolveReadAsync(
-                    connection, serverId, start, end, rawReachesStart is null || rawReachesStart.Contains(serverId) ? literalWindowEnd : null, ComposeQueryStoreWideMinWindow,
+                    connection, serverId, start, end, gateEnd, ComposeQueryStoreWideMinWindow,
                     StorageCommandDeadlines.ComposedReadSeconds, ComposeReadNotes.CurrentLogger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, storeWide: storeWide);
                 if (!plan.UseTable)
                 {
@@ -991,6 +1007,9 @@ internal static class ComposePanelRunner
                 }
 
                 passed++;
+
+                /* #13005: the table keeps an interval's newest snapshot only. One collected again after the end has no row at or before it. */
+                lastIntervalMayBeMissing |= gateEnd is null && literalWindowEnd < plan.AppliedThrough;
                 if (plan.ReadStart > wideStart)
                 {
                     wideStart = plan.ReadStart;
@@ -1009,6 +1028,14 @@ internal static class ComposePanelRunner
                interval table unchecked. The split keeps that: it is on the wide side, and costs the raw half nothing. */
             IReadOnlyList<int>? rawServerIds = rawServers.Count > 0 ? rawServers : null;
 
+            /* #13005: raw answers from the window's start only for the servers it still reaches there. */
+            var rawServersShortOfStart = 0;
+            if (rawServerIds is not null && QueryStoreIntervalWide.StartIsOlderThanRaw(start))
+            {
+                rawReachesStart ??= await ReadServersRawReachesAsync(connection, storeWide, [.. rawServers], start, cancellationToken);
+                rawServersShortOfStart = rawServers.Count(id => !rawReachesStart.Contains(id));
+            }
+
             /* #5582: for a Query Store RankedTimeSeries panel, the members of its group dimension, on this same connection, so the
                compiler can bound the single-scan base CTE (buckets x members). Null for any other panel, and when unknown. */
             long? groupMembers = groupMembersFor is null
@@ -1018,7 +1045,7 @@ internal static class ComposePanelRunner
             /* #5582 part 3: where the compose rollup stops answering, on this same connection. Null (today's route) on any fault. */
             var stampThrough = await ResolveQueryStoreStampThroughAsync(connection, wideStart, end, schemaVersion, cancellationToken);
 
-            return (true, wideStart, bound, settingServer, groupMembers, stampThrough, rawServerIds, schemaVersion >= QueryStoreComposeStamp.FleetRungVersion);
+            return (true, wideStart, bound, settingServer, groupMembers, stampThrough, rawServerIds, schemaVersion >= QueryStoreComposeStamp.FleetRungVersion, rawServersShortOfStart, lastIntervalMayBeMissing);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1055,6 +1082,11 @@ internal static class ComposePanelRunner
     private static async Task<HashSet<int>> ReadServersRawReachesAsync(
         NpgsqlConnection connection, QueryStoreIntervalWide.StoreWideInputsCache storeWide, int[] serverIds, DateTime start, System.Threading.CancellationToken cancellationToken)
     {
+        if (storeWide.Value?.RawFloor is DateTime known)
+        {
+            return known <= start ? [.. serverIds] : [];
+        }
+
         await using (var chunks = new NpgsqlCommand(HasTimescaleChunksSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds })
         {
             if (await chunks.ExecuteScalarAsync(cancellationToken) is true)
@@ -1150,6 +1182,38 @@ internal static class ComposePanelRunner
     /// the start: the one <c>query_store_history_starts</c> prints beside it, UTC with the Z.</summary>
     internal static string QueryStoreHistoryNote(DateTime historyStart, QueryStoreIntervalWide.WideStartBound bound, string? settingServer = null) =>
         QueryStoreIntervalWide.HistoryNote(McpHelpers.FormatEffectiveStart(historyStart), bound, manyServers: true, settingServer);
+
+    /// <summary>#13005: what a split panel says about the servers it read raw: how many raw answered from the window's start, and how many it
+    /// could not, because raw no longer reaches that start for them.</summary>
+    internal static string QueryStoreRawServersNote(int rawServers, int shortOfStart)
+    {
+        var covered = rawServers - shortOfStart;
+        var read = covered == 0
+            ? null
+            : covered == 1
+                ? "1 server whose interval table could not serve the window was read from the raw tables, from the window's own start (#6115)."
+                : $"{covered} servers whose interval table could not serve the window were read from the raw tables, from the window's own start (#6115).";
+        return ComposeStoreAvailability.CombineNotices(read, QueryStoreMissingStartNote(shortOfStart)) ?? string.Empty;
+    }
+
+    private static string? QueryStoreMissingStartNote(int servers) => servers switch
+    {
+        0 => null,
+        1 => "For 1 server the interval table could not serve this window and the raw tables do not reach back to its start, so that server's figures can be missing or incomplete.",
+        _ => $"For {servers} servers the interval table could not serve this window and the raw tables do not reach back to its start, so those servers' figures can be missing or incomplete.",
+    };
+
+    /// <summary>#13005: the notice of a panel the interval table served, or null when nothing of the window is missing. The page and the Viewer
+    /// show the notice, not the <c>query_store_*</c> fields. It names no instant, because the page prints times in the browser's zone.</summary>
+    private static string? QueryStoreWideNotice(DateTime start, DateTime? wideStart, int rawServersShortOfStart, bool lastIntervalMayBeMissing) =>
+        ComposeStoreAvailability.CombineNotices(
+            RawWindowFloor.IsTruncated(wideStart, start)
+                ? "partial window: the Query Store history this panel reads starts after the window does, so older points are not included."
+                : null,
+            QueryStoreMissingStartNote(rawServersShortOfStart),
+            lastIntervalMayBeMissing
+                ? "A Query Store interval that was still being collected at the end of this window is not counted, so the last interval can be missing."
+                : null);
 
     /// <summary>Default compose-run window (hours) when the request omits one.</summary>
     internal const int DefaultComposeHours = 24;
