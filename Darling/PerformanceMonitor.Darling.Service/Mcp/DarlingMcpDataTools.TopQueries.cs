@@ -259,6 +259,7 @@ public sealed partial class DarlingMcpDataTools
 
             /* #7010: an empty page carries the window floor under hints (the floor the data answer's keys are built from). */
             CollectorRunFacts? ranFacts = null;
+            WatchVerdict? watched = null;
             async Task<string> EmptyPageAsync()
             {
                 /* #5984: a tag that matched nothing is an answer, not a collection miss. */
@@ -334,13 +335,14 @@ public sealed partial class DarlingMcpDataTools
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
                     ?? (hourly ? null : EmptyCollectorRan(
                         ranFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_stats", requestedStart, now, cancellationToken),
-                        "query_stats", hours_back, "executed statements", databases))
+                        "query_stats", hours_back, "executed statements", databases,
+                        watched: watched = await CollectorWatchReader.JudgeAsync(postgres, resolved.ServerId, null, "query_stats", requestedStart, now, cancellationToken: cancellationToken)))
                     ?? McpHelpers.Status("unavailable", "No query stats available for the specified time range.");
             }
 
             if (rows.Count == 0)
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now,
-                    WithWindowHints(await EmptyPageAsync(), DarlingMcpWindowNotice.Build(floor, requestedStart, "query_stats", emptyAnswer: true), ranFacts, requestedStart, "query_stats"), cancellationToken, requestedStart);
+                    WithWindowHints(await EmptyPageAsync(), DarlingMcpWindowNotice.Build(floor, requestedStart, "query_stats", emptyAnswer: true), ranFacts, requestedStart, "query_stats", watched, now), cancellationToken, requestedStart);
 
             /* #2320: what fraction of the box's measured CPU the RETURNED rows explain — numerator is
                the caller-visible ranking (post top-N, post filters), denominator is measured, and the
@@ -702,6 +704,7 @@ public sealed partial class DarlingMcpDataTools
                         WithWindowHints(miss, DarlingMcpWindowNotice.Build(emptyFloor, requestedStart, "procedure_stats", emptyAnswer: true)), leftOut)!, cancellationToken, requestedStart);
                 }
 
+                WatchVerdict? watched = null;
                 var emptyPage = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
@@ -717,13 +720,15 @@ public sealed partial class DarlingMcpDataTools
                            empty page means the collector looked and no procedure ran, so say that (shared words, Lite says the same). */
                         : EmptyProcedureStatsStatus(
                             await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "procedure_stats", requestedStart, now, cancellationToken),
-                            hours_back, leftOut?.Count ?? 0));
+                            hours_back, leftOut?.Count ?? 0,
+                            watched = await CollectorWatchReader.JudgeAsync(postgres, resolved.ServerId, null, "procedure_stats", requestedStart, now, cancellationToken: cancellationToken)));
                 /* #7724: the collector's no-run answers (no baseline yet, or no successful run inside the window) are unavailable, which EmptyAsync
                    below leaves alone. For a server that is offline by the SUCCESS-run rule the lead goes in front of them, so "check collection health"
                    is not the first thing an 8-day-offline server's caller reads. An empty or not_collected page is not touched here. */
                 emptyPage = await DarlingServerOfflineNote.WithLeadAsync(emptyPage!, postgres, resolved.ServerId, resolved.DisplayName, cancellationToken, now);
+                var emptyNotice = DarlingMcpWindowNotice.Build(emptyFloor, requestedStart, "procedure_stats", emptyAnswer: true);
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.WithDatabasesLeftOut(
-                    WithWindowHints(emptyPage!, DarlingMcpWindowNotice.Build(emptyFloor, requestedStart, "procedure_stats", emptyAnswer: true)), leftOut)!, cancellationToken, requestedStart);
+                    WithWindowHints(emptyPage!, watched is null ? emptyNotice : emptyNotice.Judged(watched, now)), leftOut)!, cancellationToken, requestedStart);
             }
 
             /* #4231: what the raw tier actually held, beside what was asked for — same probe and disclosure as

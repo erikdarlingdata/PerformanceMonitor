@@ -172,6 +172,7 @@ public sealed partial class DarlingMcpDataTools
                read-only Query Store looks like a tool error or a quiet database. The ladder is unchanged; its answer gets one
                more sentence when it is an empty or unavailable status. */
             CollectorRunFacts? ranFacts = null;
+            WatchVerdict? watched = null;
             async Task<string> EmptyAnswerAsync()
             {
                 /* #5984: a tag that matched nothing is an answer, not a missing collection. */
@@ -249,7 +250,8 @@ public sealed partial class DarlingMcpDataTools
                     ?? (read.DailyDaysUsed == 0 && (tablePlan is not null || now - requestedStart <= TimescaleSupport.RawRetentionSpan)
                         ? EmptyCollectorRan(
                             ranFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_store", tablePlan is null || effectiveStart <= requestedStart ? requestedStart : effectiveStart, now, cancellationToken),
-                            "query_store", hours_back, "Query Store intervals", databases, storedRowsExplanation: McpHelpers.QueryStoreNoIntervalInWindow)
+                            "query_store", hours_back, "Query Store intervals", databases, storedRowsExplanation: McpHelpers.QueryStoreNoIntervalInWindow,
+                            watched: watched = await CollectorWatchReader.JudgeAsync(postgres, resolved.ServerId, null, "query_store", tablePlan is null || effectiveStart <= requestedStart ? requestedStart : effectiveStart, now, cancellationToken: cancellationToken))
                         : null)
                     ?? McpHelpers.Status(
                         "unavailable",
@@ -265,7 +267,7 @@ public sealed partial class DarlingMcpDataTools
                    dropped the rows that clock puts later than their collection, so a caller reading "nothing" sees why that may be wrong. */
                 return WithClockAheadNote(await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, await DarlingRuntimePrecondition.WithQueryStoreNotWritingHintAsync(
                     /* #7010: the empty answer carries the window floor under hints (a null floor: the store holds no row in the window). */
-                    WithWindowHints(await EmptyAnswerAsync(), DarlingMcpWindowNotice.Build(coverageFloor, requestedStart, "query_store_stats", emptyAnswer: true), ranFacts, requestedStart, "query_store_stats"), postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken: cancellationToken), cancellationToken, requestedStart), read.ClockAhead, resolved.DisplayName);
+                    WithWindowHints(await EmptyAnswerAsync(), DarlingMcpWindowNotice.Build(coverageFloor, requestedStart, "query_store_stats", emptyAnswer: true), ranFacts, requestedStart, "query_store_stats", watched, now), postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken: cancellationToken), cancellationToken, requestedStart), read.ClockAhead, resolved.DisplayName);
 
             var approximate = read.DailyDaysUsed > 0 && read.DailySpan is not null;
             double Average(double value) => roundAverages ? Math.Round(value, 2) : value;

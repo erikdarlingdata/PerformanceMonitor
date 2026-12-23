@@ -140,7 +140,12 @@ public sealed class TrendEmptyParityToolTests : IClassFixture<SharedDuckDbFixtur
         AssertNeverCollected(never);
 
         await SeedQueryAsync(DateTime.UtcNow.AddHours(-48));
-        await SeedRunAsync("query_stats", DateTime.UtcNow.AddMinutes(-20));
+        /* #12948: a quiet window is one the collector ran through to its end. */
+        for (var minutes = 60; minutes >= 0; minutes -= 5)
+        {
+            await SeedRunAsync("query_stats", DateTime.UtcNow.AddMinutes(-minutes));
+        }
+
         var quiet = await McpQueryTools.GetQueryDurationTrend(service, _serverManager, ServerName, 1);
         AssertQuietWindow(quiet);
 

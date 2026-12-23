@@ -587,7 +587,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
 
         var root = Root(await McpSessionTools.GetActiveQueries(Service(), _serverManager, ServerName, hours_back: 168));
 
-        AssertTruncatedAt(EmptyHints(root), now.AddDays(-2), "query_snapshots");
+        AssertWatchedFrom(EmptyHints(root), now.AddDays(-2));
     }
 
     [Fact]
@@ -598,12 +598,13 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         var floor = now.AddDays(-2);
         await SeedSnapshotAsync(floor);
         await SeedSnapshotAsync(now.AddDays(-1));
+        await SeedLogRunsAsync("query_snapshots", floor, now, everyMinutes: 30);
 
         var root = Root(await McpSessionTools.GetActiveQueries(Service(), _serverManager, ServerName, hours_back: 168, database_name: "NoSuchDb"));
 
         Assert.Contains("matched database_name 'NoSuchDb'", root.GetProperty("message").GetString(), StringComparison.Ordinal);
         /* The probe is deliberately unfiltered: the floor is a property of the table, not of the filter that missed. */
-        AssertTruncatedAt(EmptyHints(root), floor, "query_snapshots");
+        AssertWatchedFrom(EmptyHints(root), floor);
     }
 
     [Fact]
@@ -613,6 +614,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         var now = DateTime.UtcNow;
         await SeedSnapshotAsync(now.AddDays(-8));
         await SeedSnapshotAsync(now.AddDays(-2));
+        await SeedLogRunsAsync("query_snapshots", now.AddHours(-168 - 1), now, everyMinutes: 30);
 
         var root = Root(await McpSessionTools.GetActiveQueries(Service(), _serverManager, ServerName, hours_back: 168, database_name: "NoSuchDb"));
 
@@ -621,27 +623,27 @@ public sealed class McpWindowNoticeToolTests : IDisposable
 
     /// <summary>
     /// #5015: an EMPTY answer is probed whatever the window's length, because nothing was read and the skip would answer
-    /// "covered" for it. A run 35 minutes into the hour is the floor, inside the slack: covered, and effective_start is
-    /// the run.
+    /// "covered" for it. Runs that start ten minutes into the hour and go on to its end cover it, and effective_start is
+    /// the first run.
     /// </summary>
     [Fact]
     public async Task GetActiveQueries_AnEmptyOneHourWindow_IsProbed_AndNamesTheFirstRunInIt()
     {
         await _duckDb.InitializeFromTemplateAsync();
         var now = DateTime.UtcNow;
-        await SeedLogRunsAsync("query_snapshots", now.AddMinutes(-35), now.AddMinutes(-35), everyMinutes: 30);
+        await SeedLogRunsAsync("query_snapshots", now.AddMinutes(-50), now, everyMinutes: 5);
         /* #7167: the server is being collected now (another collector ran a minute ago), so the empty window is this collector's
            alone and stays empty. A server with no successful run of any collector up to the window's end answers unavailable instead. */
         await SeedLogRunsAsync("wait_stats", now.AddMinutes(-1), now.AddMinutes(-1), everyMinutes: 1);
 
         var root = Root(await McpSessionTools.GetActiveQueries(Service(), _serverManager, ServerName, hours_back: 1));
 
-        AssertCoveredFrom(EmptyHints(root), now.AddMinutes(-35));
+        AssertCoveredFrom(EmptyHints(root), now.AddMinutes(-50));
     }
 
     /// <summary>
     /// #5015, the ruling's RED: an empty answer over a 60-minute window with no run in it never says "covered". Nothing was
-    /// read, so the answer is NOT covered: no effective_start, and a note that the store holds no collection in the window.
+    /// read, so the answer is NOT covered: no effective_start, and a note that the collector did not run in the window.
     /// </summary>
     [Fact]
     public async Task GetActiveQueries_AnEmptyOneHourWindow_WithNoRunInIt_IsNotCovered()
@@ -655,7 +657,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
 
         var root = Root(await McpSessionTools.GetActiveQueries(Service(), _serverManager, ServerName, hours_back: 1));
 
-        AssertNothingHeld(EmptyHints(root), "query_snapshots");
+        AssertNotWatched(EmptyHints(root), "query_snapshots");
     }
 
     /// <summary>#5015, RED: a server that was never collected has no row and no run in any window, so an empty answer is NOT covered.</summary>
@@ -678,7 +680,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         var ran = Root(await McpSessionTools.GetActiveQueries(Service(), _serverManager, ServerName, hours_back: 168));
 
         Assert.Equal("empty", ran.GetProperty("status").GetString());
-        AssertNothingHeld(EmptyHints(ran), "query_snapshots");
+        AssertNotWatched(EmptyHints(ran), "query_snapshots");
     }
 
     /// <summary>#5015, RED: runs 9 and 10 days old are not in a 168-hour window, so nothing waiting there is not a verdict on it.</summary>
@@ -694,7 +696,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
 
         var root = Root(await McpWaitTools.GetWaitingTasks(Service(), _serverManager, ServerName, hours_back: 168));
 
-        AssertNothingHeld(EmptyHints(root), "waiting_tasks");
+        AssertNotWatched(EmptyHints(root), "waiting_tasks");
     }
 
     [Fact]
@@ -710,7 +712,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         var root = Root(await McpWaitTools.GetWaitingTasks(Service(), _serverManager, ServerName, hours_back: 1));
 
         Assert.Equal("empty", root.GetProperty("status").GetString());
-        AssertNothingHeld(EmptyHints(root), "waiting_tasks");
+        AssertNotWatched(EmptyHints(root), "waiting_tasks");
     }
 
     /// <summary>#10250: a waiting_tasks collector with no logged run at all has collected nothing, so the empty window is unavailable, with no window notice.</summary>
@@ -759,7 +761,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
 
         var root = Root(await McpWaitTools.GetWaitingTasks(Service(), _serverManager, ServerName, hours_back: 168));
 
-        AssertTruncatedAt(EmptyHints(root), now.AddDays(-2), "waiting_tasks");
+        AssertWatchedFrom(EmptyHints(root), now.AddDays(-2));
     }
 
     [Fact]
@@ -779,14 +781,14 @@ public sealed class McpWindowNoticeToolTests : IDisposable
     {
         await _duckDb.InitializeFromTemplateAsync();
         var now = DateTime.UtcNow;
-        await SeedLogRunsAsync("waiting_tasks", now.AddMinutes(-35), now.AddMinutes(-35), everyMinutes: 30);
+        await SeedLogRunsAsync("waiting_tasks", now.AddMinutes(-50), now, everyMinutes: 5);
         /* #7167: the server is being collected now (another collector ran a minute ago), so the empty window is this collector's
            alone and stays empty. A server with no successful run of any collector up to the window's end answers unavailable instead. */
         await SeedLogRunsAsync("wait_stats", now.AddMinutes(-1), now.AddMinutes(-1), everyMinutes: 1);
 
         var root = Root(await McpWaitTools.GetWaitingTasks(Service(), _serverManager, ServerName, hours_back: 1));
 
-        AssertCoveredFrom(EmptyHints(root), now.AddMinutes(-35));
+        AssertCoveredFrom(EmptyHints(root), now.AddMinutes(-50));
     }
 
     [Fact]
@@ -1074,6 +1076,30 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         var note = root.GetProperty("truncation_note").GetString();
         Assert.NotNull(note);
         Assert.Contains($"holds no collection of {table}", note, StringComparison.Ordinal);
+        AssertNoReachKey(root);
+    }
+
+    /// <summary>#12948: the collector's runs start at <paramref name="firstRun"/>, later than the window asked for, and go on to its end.</summary>
+    private static void AssertWatchedFrom(JsonElement root, DateTime firstRun)
+    {
+        Assert.True(root.GetProperty("window_truncated").GetBoolean());
+        Assert.Equal("partly_watched", root.GetProperty("window_state").GetString());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("effective_end").ValueKind);
+        var text = root.GetProperty("effective_start").GetString()!;
+        Assert.EndsWith("Z", text, StringComparison.Ordinal);
+        Assert.True(Math.Abs((ParseUtc(text) - firstRun).TotalSeconds) < 5,
+            $"effective_start {text} should be the first run {firstRun:o}");
+        Assert.Contains("was watched, and nothing was found in it", root.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+        AssertNoReachKey(root);
+    }
+
+    /// <summary>#12948: no run of <paramref name="collector"/> is in the window, so there is no start to name.</summary>
+    private static void AssertNotWatched(JsonElement root, string collector)
+    {
+        Assert.True(root.GetProperty("window_truncated").GetBoolean());
+        Assert.Equal("not_watched", root.GetProperty("window_state").GetString());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("effective_start").ValueKind);
+        Assert.Contains($"The {collector} collector did not run in this range", root.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
         AssertNoReachKey(root);
     }
 
