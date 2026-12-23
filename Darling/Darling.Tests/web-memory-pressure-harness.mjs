@@ -197,7 +197,7 @@ console.log(JSON.stringify({
   notices: all(root, "div").filter((n) => n.className === "strip notice").map((n) => n.textContent),
   /* #7558: the chart's note on what a 0 hour means only explains the chart, so it is the quiet caption, not the yellow notice. */
   captions: all(root, "div").filter((n) => n.className === "strip source").map((n) => n.textContent),
-  empties: all(root, "div").filter((n) => n.className === "strip empty").map((n) => n.textContent),
+  empties: all(root, "div").filter((n) => /^strip empty( |$)/.test(n.className || "")).map((n) => n.textContent),
   errors: all(root, "div").filter((n) => n.className === "strip error").map((n) => n.textContent),
   fetches,
   rejections,

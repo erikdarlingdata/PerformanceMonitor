@@ -879,7 +879,7 @@ public sealed class WebDataStartNoteTests
         foreach (var scenario in new[] { "queryStoreLocal", "topQueriesLocal" })
         {
             if (!WebRangeKeptHistoryBehaviourTests.TryRun(scenario + ":" + NewYork, out var r, answer.ToJsonString())) return;
-            Assert.Equal(Note, Assert.Single(Strings(r, "notices")));
+            Assert.Equal("Older data in this range was not read.More detail" + Note, Assert.Single(Strings(r, "notices")));
         }
     }
 }

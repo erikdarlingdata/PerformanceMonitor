@@ -196,7 +196,7 @@ const trendNotes = async (server) => {
   const slot = new FakeNode("div");
   await M.queries.drawQueryTrend(slot, server, { hours: 24 }, { query_hash: "0xABC", database_name: "Orders" }, undefined);
   await flush();
-  return all(slot).filter((n) => /(^|\s)notice(\s|$)/.test(cls(n))).map((n) => n.textContent);
+  return all(slot).filter((n) => /(^|\s)notice(\s|$)/.test(cls(n))).map((n) => n.textContent + (n.getAttribute("title") ? " | " + n.getAttribute("title") : ""));
 };
 /* #12805: a long window or restart note is one short sentence, with the whole note behind "More detail". */
 const windowNote = M.util.noticeStrip("The window reaches further back than this server's raw query statistics retains, so the older part of it was not read.");

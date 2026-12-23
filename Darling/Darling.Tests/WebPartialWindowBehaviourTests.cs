@@ -77,10 +77,10 @@ public sealed class WebPartialWindowBehaviourTests
     {
         var r = Run();
         const string Tail = "The window reaches further back than this server's raw query statistics retains (or this server has been monitored for less time than that), so the older part of it was not read.";
-        Assert.Equal("The heat map covers only the last 4 days of the time range. " + Tail, S(r, "heatmapFloor"));
-        Assert.Equal("The heat map covers only the last 6 hours of the time range. " + Tail, S(r, "heatmapFloorShortSpan"));
-        Assert.Equal(Tail, S(r, "heatmapNoSubject"));
-        Assert.Equal(Tail, S(r, "heatmapNoEnd"));
+        Assert.Equal("The heat map covers only the last 4 days of the time range. Older data in this range was not read.More detailThe heat map covers only the last 4 days of the time range. " + Tail, S(r, "heatmapFloor"));
+        Assert.Equal("The heat map covers only the last 6 hours of the time range. Older data in this range was not read.More detailThe heat map covers only the last 6 hours of the time range. " + Tail, S(r, "heatmapFloorShortSpan"));
+        Assert.Equal("Older data in this range was not read.More detail" + Tail, S(r, "heatmapNoSubject"));
+        Assert.Equal("Older data in this range was not read.More detail" + Tail, S(r, "heatmapNoEnd"));
         Assert.Null(S(r, "heatmapNotCut"));
     }
 

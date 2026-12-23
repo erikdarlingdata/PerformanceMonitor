@@ -103,8 +103,8 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         var lossy = m.GetProperty("lossy").GetString()!;
         const string First = "No deadlock was recorded for example-sql-01 in the last 4 hours.";
 
-        AssertShort(r, "longLossy", First + " Events were lost before collection, so this is incomplete.", lossy);
-        AssertShort(r, "longLossyWins", First + " Events were lost before collection, so this is incomplete.", lossy);
+        AssertShort(r, "longLossy", First.TrimEnd('.') + ", and events were lost before collection, so this is incomplete.", lossy);
+        AssertShort(r, "longLossyWins", First.TrimEnd('.') + ", and events were lost before collection, so this is incomplete.", lossy);
         AssertShort(r, "longCut", First.TrimEnd('.') + ", and the collected data does not cover the whole range.", m.GetProperty("quiet").GetString()!);
     }
 

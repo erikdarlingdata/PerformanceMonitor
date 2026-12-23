@@ -321,7 +321,7 @@ public sealed class WebRangeKeptHistoryBehaviourTests
             return r.GetProperty("found").GetProperty("order").EnumerateArray().Select(e => e.GetString()!).ToArray();
         }
 
-        Assert.Equal(new[] { "notice: " + WindowNote, "notice: " + LeftOut, "table" }, Order(true, true));
+        Assert.Equal(new[] { "notice: Older data in this range was not read.More detail" + WindowNote, "notice: " + LeftOut, "table" }, Order(true, true));
         Assert.Equal(new[] { "notice: " + LeftOut, "table" }, Order(false, true));
         Assert.Equal(new[] { "notice: " + WindowNote, "table" }, Order(true, false));
     }
