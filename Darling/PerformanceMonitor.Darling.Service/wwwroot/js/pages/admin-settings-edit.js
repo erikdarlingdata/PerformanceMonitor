@@ -56,7 +56,7 @@ export function settingsChanges(base, typed) {
 
 function input(row, raw, draft) {
   const setting = row.setting;
-  const current = Object.hasOwn(draft.typed, setting) ? draft.typed[setting] : boxValue(draft.base[setting]);
+  const current = boxValue(draft.base[setting]);
   const attrs = { class: "tag-input", "data-setting": setting };
   const box = Array.isArray(raw)
     ? el("textarea", { ...attrs, rows: "3" })
