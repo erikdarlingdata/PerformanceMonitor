@@ -157,25 +157,30 @@ public sealed class QueryStoreRegressionLivePlanHoldOffTests : IClassFixture<Sha
     }
 
     [Fact]
-    public async Task AConnectionThatNeverOpens_HoldsEveryDatabaseAskedFor()
+    public async Task AConnectionThatDidNotOpenInTime_HoldsNoDatabase()
     {
         await SeedRegressedAsync(SlowDb, 1, 51);
         await SeedRegressedAsync(FastDb, 2, 52);
         var fetches = 0;
-        LiveQueryStorePlanFetch neverOpens = async (_, _, ct) =>
+        LiveQueryStorePlanFetch opensAtTheSecondTry = async (planIds, _, ct) =>
         {
             fetches++;
-            await Task.Delay(Timeout.Infinite, ct);
-            return null!;
+            if (fetches == 1)
+                await Task.Delay(Timeout.Infinite, ct);
+            return new LiveQueryStorePlans(
+                planIds.SelectMany(kv => kv.Value.Select(id => (kv.Key, id))).ToDictionary(k => k, k => Plan(k.id)),
+                new Dictionary<string, string>());
         };
 
-        var first = await ReadAsync(fetch: neverOpens);
-        var second = await ReadAsync(fetch: neverOpens);
+        var first = await ReadAsync(fetch: opensAtTheSecondTry);
+        var second = await ReadAsync(fetch: opensAtTheSecondTry);
 
-        Assert.Equal(1, fetches);
-        Assert.Contains("2030-01-01T00:10:00Z", Note(first), StringComparison.Ordinal);
-        Assert.Contains(SlowDb, Note(second), StringComparison.Ordinal);
-        Assert.Contains(FastDb, Note(second), StringComparison.Ordinal);
+        Assert.Contains(SlowDb, Note(first), StringComparison.Ordinal);
+        Assert.Contains(FastDb, Note(first), StringComparison.Ordinal);
+        Assert.DoesNotContain("next try", Note(first), StringComparison.Ordinal);
+        Assert.Equal(2, fetches);
+        Assert.Equal("(51)", Value(second, 1));
+        Assert.Equal("(52)", Value(second, 2));
     }
 
     [Fact]
