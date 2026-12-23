@@ -12,15 +12,17 @@ using System.Globalization;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Shared gate for <c>blocked_process_report</c> and <c>deadlocks</c> (#4200), which each shred an XE ring buffer every cycle.
+/// Shared gate for <c>blocked_process_report</c>, <c>deadlocks</c> (#4200) and <c>long_query_completions</c> (#12802), which
+/// each shred an XE ring buffer.
 ///
 /// <para><c>sys.dm_xe_session_targets.execution_count</c> (Azure SQL DB: <c>sys.dm_xe_database_session_targets</c>) counts events
-/// delivered, and each session carries one event type, so an unchanged count means nothing arrived. The read finds the session by
+/// delivered, so an unchanged count means nothing arrived. The read finds the session by
 /// name then the target by address (#9517), casts no XML, and runs in <c>BuildQuery</c> before the cast in the same batch.</para>
 ///
 /// <para>Four cases always shred, as <see cref="QueryStoreOpenIntervalState"/> does for a stale or absent stamp: a NULL counter
 /// (session, target or DMV row missing), a 0 counter (#6868: an Azure SQL Managed Instance never moves it off 0), no stored prior,
-/// or a counter different from the prior (grew, or fell after a restart). Only a non-zero exact match skips.</para>
+/// or a counter different from the prior (grew, or fell after a restart). Only a non-zero exact match skips.
+/// <c>long_query_completions</c> also needs the same session create time and a stored position that was not truncated.</para>
 /// </summary>
 public static class XeShredGate
 {
@@ -57,7 +59,8 @@ public static class XeShredGate
     /// <summary>
     /// The pure decision: shred unless the current and prior execution_count are both known, equal and non-zero.
     /// The real gate is an IF in the collector's own T-SQL on the same values, so the shred is skipped without a round
-    /// trip. This mirrors that IF for a test that needs no SQL Server.
+    /// trip. This mirrors that IF for a test that needs no SQL Server. The <c>long_query_completions</c> IF also compares
+    /// the session's create time (#12802), which this does not take.
     /// </summary>
     public static bool ShouldShred(long? currentExecutionCount, long? lastExecutionCount) =>
         currentExecutionCount is null
