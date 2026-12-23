@@ -93,6 +93,8 @@ const sandbox = {
   navigateServer() {},
   renderFleet: renderPage,
   renderAg: renderPage,
+  renderPerfcast: renderPage,
+  perfcastPicks: () => ({ server: "" }),
   renderSweeps: renderPage,
   renderServer: renderPage,
   renderAlerts: renderPage,

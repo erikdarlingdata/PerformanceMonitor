@@ -170,8 +170,6 @@ public static partial class DarlingWebEndpoints
         "get_identity_capacity_exclusions",
         "set_identity_capacity_exclusion",
         "remove_identity_capacity_exclusion",
-        /* #10524: the headroom projection is read over MCP only; the web has no page for it. */
-        "get_headroom_projection",
         /* #10527: the PerfCast maintenance job tags are set and listed over MCP only. */
         "get_maintenance_jobs",
         "set_maintenance_job",

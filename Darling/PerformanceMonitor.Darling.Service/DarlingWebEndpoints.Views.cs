@@ -1103,6 +1103,8 @@ public static partial class DarlingWebEndpoints
             ["get_memory_pressure_events"] = R(CatMemoryGrants, "Memory-pressure events in the window.", PServer(), PHours(24), PAsOf()),
             ["get_resource_semaphore"] = R(CatMemoryGrants, "Resource-semaphore state over time.", PServer(), PHours(24), PAsOf()),
 
+            ["get_headroom_projection"] = R(CatMemoryGrants, "PerfCast's CPU headroom projection, limits and plan risk for one server.", PServer(), PInt("lookback_days", 28), PInt("lookahead_days", 28), PDouble("queries_multiplier", 1), PText("level_shift"), PBool("include_hours", false), PAsOf(), PInt("offset", 0)),
+
             /* ── object / index stats (DarlingMcpObjectStatsTools) ── */
             ["get_database_sizes"] = R(CatObjects, "Per-database size breakdown.", PServer(), PDatabases()),
             ["get_pvs_stats"] = R(CatObjects, "ADR persistent version store state per database, with an optional top-5 size trend.", PServer(), PInt("trend_hours_back", 0), PDatabases()),

@@ -183,6 +183,7 @@ public static partial class DarlingWebEndpoints
         "/api/read/get_change_watches",
         "/api/read/get_finops_recommendations",
         "/api/read/get_finops",
+        "/api/read/get_headroom_projection",
         "/api/read/get_alert_details",
         "/api/server-databases",
         "/api/server-data-start",

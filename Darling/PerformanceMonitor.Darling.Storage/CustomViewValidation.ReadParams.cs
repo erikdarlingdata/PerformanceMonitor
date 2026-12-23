@@ -184,6 +184,7 @@ public static partial class CustomViewValidation
             ["get_memory_grants"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false), new("chart", false), new("bucket_minutes", false) },
             ["get_memory_pressure_events"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
             ["get_resource_semaphore"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
+            ["get_headroom_projection"] = new ReadPanelParam[] { new("server", false), new("lookback_days", false), new("lookahead_days", false), new("queries_multiplier", false), new("level_shift", false), new("include_hours", false), new("as_of", false), new("offset", false) },
             ["get_database_sizes"] = new ReadPanelParam[] { new("server", false), new("database_name", false) },
             ["get_database_protection"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false), new("overdue_only", false) },
             ["get_pvs_stats"] = new ReadPanelParam[] { new("server", false), new("trend_hours_back", false), new("database_name", false) },

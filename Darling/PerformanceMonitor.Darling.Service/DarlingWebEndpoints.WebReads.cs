@@ -448,6 +448,13 @@ public static partial class DarlingWebEndpoints
             ["get_memory_pressure_events"] = (c, pg, an) => DarlingMcpMemoryGrantTools.GetMemoryPressureEventsUncapped(pg, Server(c), Hours(c, 24), AsOf(c), logger: null, cancellationToken: c.RequestAborted),
             ["get_resource_semaphore"] = (c, pg, an) => DarlingMcpMemoryGrantTools.GetResourceSemaphore(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
 
+            /* #12805: PerfCast's projection, every number computed by the tool. */
+            ["get_headroom_projection"] = (c, pg, an) => !OptionalDouble(c, "queries_multiplier", out var queries) ? UnparseableParam("queries_multiplier")
+                : DarlingMcpHeadroomTools.GetHeadroomProjection(pg, Server(c), lookback_days: QueryInt(c, "lookback_days", null, DarlingMcpHeadroomTools.MaxLookbackDays),
+                    lookahead_days: QueryInt(c, "lookahead_days", null, DarlingMcpHeadroomTools.MaxLookaheadDays), queries_multiplier: queries ?? 1.0,
+                    level_shift: Str(c, "level_shift"), include_hours: QueryBool(c, "include_hours", false), as_of: AsOf(c), offset: QueryInt(c, "offset", null, 0),
+                    guardrailSetting: c.RequestServices?.GetService(typeof(PerfCastGuardrailSetting)) as PerfCastGuardrailSetting, cancellationToken: c.RequestAborted),
+
             /* ── object / index stats ── */
             ["get_database_sizes"] = (c, pg, an) => DatabaseNames(c) is { } databases
                 ? DarlingMcpObjectStatsTools.GetDatabaseSizes(pg, Server(c), databases, c.RequestAborted)
@@ -1065,7 +1072,7 @@ public static partial class DarlingWebEndpoints
     [
         "hours", "hours_back", "days_back", "trend_hours_back", "baseline_hours_back", "limit", "top",
         "bucket_minutes", "min_dop", "worst_count", "statements", "min_sessions", "offset", "wal_hours_back",
-        "session_id", "pad_minutes", "data_pressure_free_pct", "log_pressure_free_pct", "applied_offset"
+        "session_id", "pad_minutes", "lookback_days", "lookahead_days", "data_pressure_free_pct", "log_pressure_free_pct", "applied_offset"
     ];
 
     /// <summary>
