@@ -251,7 +251,8 @@ ORDER BY lower(database_name), database_name";
         string serverName,
         string collectorName,
         string what,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        (DateTime StartUtc, DateTime EndUtc)? range = null)
     {
         string? status;
         string? errorMessage;
@@ -267,7 +268,16 @@ ORDER BY lower(database_name), database_name";
             return null;
         }
 
-        return CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc);
+        var message = CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc);
+        if (message is null || range is not { } asked)
+        {
+            return message;
+        }
+
+        /* #12948: one clean run says nothing for the part of the range nobody watched. */
+        var watched = await CollectorWatchReader.JudgeAsync(
+            postgres, serverId, null, collectorName, asked.StartUtc, asked.EndUtc, cancellationToken: cancellationToken);
+        return CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc, watched);
     }
 
     /// <summary>

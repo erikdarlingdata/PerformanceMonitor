@@ -1275,8 +1275,7 @@ public sealed class McpHealthTools
 
                 return McpHelpers.Status(
                     "empty",
-                    McpHelpers.QuietUnlessCut(
-                        emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                    emptyNotice.QuietUnlessCut(
                         factual: $"No collector runs recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
                         coveredClaim: ". This server HAS collected before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent runs."),
                     emptyNotice.AsHints());
@@ -1584,7 +1583,7 @@ public sealed class McpHealthTools
                 var healthyEmpty = everCollected
                     ? null
                     : await McpRuntimePrecondition.HealthyEmptyMessageAsync(
-                        dataService, resolved.ServerId, resolved.DisplayName, "waiting_tasks", "waiting-task samples");
+                        dataService, resolved.ServerId, resolved.DisplayName, "waiting_tasks", "waiting-task samples", (windowEnd.AddHours(-hours), windowEnd));
                 if (healthyEmpty != null)
                 {
                     /* #7005: the window notice rides every empty answer of this tool. */
@@ -1713,8 +1712,7 @@ public sealed class McpHealthTools
                 return RingBufferLossAnswer.AttachToHints(everRan
                     ? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: database == null
                                 ? $"No blocking or deadlocks recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}"
                                 : $"No blocking{McpDatabaseSelection.ForChosen(new[] { database })} (and no deadlocks, which are not limited by database) recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",

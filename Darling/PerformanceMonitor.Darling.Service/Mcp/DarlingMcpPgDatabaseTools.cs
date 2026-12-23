@@ -460,8 +460,7 @@ public sealed class DarlingMcpPgDatabaseTools
                 postgres, "get_pg_database_stats", serverName, start, end, emptyAnswer: true, logger, cancellationToken);
             return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, displayName, end, McpHelpers.Status(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice.WindowTruncated, notice.EffectiveStart,
+                notice.QuietUnlessCut(
                     factual: $"No database recorded transactions, block accesses, temp files or deadlocks for {displayName} "
                         + $"{McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, and no statistics reset either. Collection DID run over "
                         + "this window - at least two snapshots exist to difference",

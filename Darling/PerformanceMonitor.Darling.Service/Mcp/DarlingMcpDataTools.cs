@@ -51,7 +51,8 @@ public sealed partial class DarlingMcpDataTools
         CancellationToken cancellationToken) =>
         DarlingMcpWindowNotice.ReadAsync(
             () => DarlingMcpWindowNotice.Probe(postgres, table, serverName, start, end, cancellationToken),
-            start, end, table, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken);
+            start, end, table, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken,
+            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, table, serverName, start, end, null, cancellationToken));
 
     /// <summary>
     /// #7010: a serialized data answer with the three window-floor keys right behind <c>hours_back</c> (first when it has none), for the

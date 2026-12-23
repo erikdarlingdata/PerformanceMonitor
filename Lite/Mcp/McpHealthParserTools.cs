@@ -707,8 +707,7 @@ public sealed class McpHealthParserTools
             var notice = await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true);
             return WitnessStatus(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice.WindowTruncated, notice.EffectiveStart,
+                notice.QuietUnlessCut(
                     factual: $"{CountText.Plural(captured, $"{eventType} event")} {(captured == 1 ? "was" : "were")} captured for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and {noneQualifiedBecause}",
                     coveredClaim: ". Events ARE being captured, so this is the healthy answer for this read rather than missing data."),
                 sourceObserved: true, lastCapturedAt, lastCapturedOfTypeAt: lastOfType, eventsInWindow: captured,
@@ -727,8 +726,7 @@ public sealed class McpHealthParserTools
             var notice = await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true);
             return WitnessStatus(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice.WindowTruncated, notice.EffectiveStart,
+                notice.QuietUnlessCut(
                     factual: $"No {eventType} events were captured for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. This server has captured them before (the newest was stored at {Stamp(seen)})",
                     coveredClaim: ", so nothing happened in this window: widen hours_back to reach the most recent events."),
                 sourceObserved: true, lastCapturedAt, lastCapturedOfTypeAt: seen, eventsInWindow: 0,
@@ -763,7 +761,7 @@ public sealed class McpHealthParserTools
            notes) is not taken for one above, because the ring buffer path also records SUCCESS for a dead session. Darling's twin. */
         if (healthyWhenNoNote
             && string.IsNullOrWhiteSpace(runNote)
-            && await McpRuntimePrecondition.HealthyEmptyMessageAsync(dataService, serverId, serverName, SystemHealthCollectorName, "system_health events") is { } healthyEmpty)
+            && await McpRuntimePrecondition.HealthyEmptyMessageAsync(dataService, serverId, serverName, SystemHealthCollectorName, "system_health events", (windowEnd.AddHours(-hoursBack), windowEnd)) is { } healthyEmpty)
         {
             return WitnessStatus(
                 "empty",

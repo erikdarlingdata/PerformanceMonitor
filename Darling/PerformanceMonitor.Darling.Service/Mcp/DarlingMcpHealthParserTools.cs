@@ -951,8 +951,7 @@ public sealed class DarlingMcpHealthParserTools
             var notice = await NoticeAsync(postgres, c, hoursBack, null, emptyAnswer: true, logger, cancellationToken);
             return WitnessStatus(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice.WindowTruncated, notice.EffectiveStart,
+                notice.QuietUnlessCut(
                     factual: $"{CountText.Plural(c.RawEventCount, $"{eventType} event")} {(c.RawEventCount == 1 ? "was" : "were")} captured for {c.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and {noneQualifiedBecause}",
                     coveredClaim: ". Events ARE being captured, so this is the healthy answer for this read rather than missing data."),
                 sourceObserved: true, c.LastCapturedAt, lastCapturedOfTypeAt: lastOfType, eventsInWindow: c.RawEventCount, hints: notice.AsHints(), notificationCounts: c.NotificationCounts);
@@ -971,8 +970,7 @@ public sealed class DarlingMcpHealthParserTools
             /* #7167: from here on an empty ladder answer from an offline server is unavailable, as the get_pg_* reads do. */
             return await DarlingServerOfflineNote.EmptyAsync(postgres, c.ServerId, c.DisplayName, c.WindowEnd, WitnessStatus(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice.WindowTruncated, notice.EffectiveStart,
+                notice.QuietUnlessCut(
                     factual: $"No {eventType} events were captured for {c.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. This server has captured them before (the newest was stored at {Stamp(seen)})",
                     coveredClaim: ", so nothing happened in this window: widen hours_back to reach the most recent events."),
                 sourceObserved: true, c.LastCapturedAt, lastCapturedOfTypeAt: seen, eventsInWindow: 0,
@@ -1008,7 +1006,7 @@ public sealed class DarlingMcpHealthParserTools
            notes) is not taken for one above, because the ring buffer path also records SUCCESS for a dead session. Lite's twin. */
         if (healthyWhenNoNote
             && string.IsNullOrWhiteSpace(runNote)
-            && await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, "system_health events", cancellationToken) is { } healthyEmpty)
+            && await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, "system_health events", cancellationToken, (c.WindowEnd.AddHours(-hoursBack), c.WindowEnd)) is { } healthyEmpty)
         {
             return await DarlingServerOfflineNote.EmptyAsync(postgres, c.ServerId, c.DisplayName, c.WindowEnd, WitnessStatus(
                 "empty",

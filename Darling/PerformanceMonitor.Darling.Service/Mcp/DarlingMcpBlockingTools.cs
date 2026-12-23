@@ -999,7 +999,8 @@ public sealed class DarlingMcpBlockingTools
                 /* #7010: the trend is fed by the same two collectors as get_blocking's page, so the probe is both. */
                 var emptyNotice = await DarlingMcpWindowNotice.ReadAsync(
                     () => DarlingMcpWindowNotice.Probe(postgres, BlockingPageSources, resolved.ServerName, start, now, cancellationToken),
-                    start, now, BlockingPageTables, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken);
+                    start, now, BlockingPageTables, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+                    watched: DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, start, now, logger, cancellationToken, "blocked_process_report", "dmv_blocking_snapshot"));
                 /* #7724: an offline server's trend goes through the same offline check as the reads beside it, so a window that ends after the
                    outage began is not called a genuine all-clear. An online server's answer is unchanged. */
                 return WithNullSource(await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now,
@@ -1103,7 +1104,8 @@ public sealed class DarlingMcpBlockingTools
                 /* #7010: the window keys ride on the empty answer under hints. */
                 var emptyNotice = await DarlingMcpWindowNotice.ReadAsync(
                     () => DarlingMcpWindowNotice.Probe(postgres, "deadlocks", resolved.ServerName, start, now, cancellationToken),
-                    start, now, "deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken);
+                    start, now, "deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+                    watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "deadlocks", resolved.ServerName, start, now, logger, cancellationToken));
                 /* #7724: through the offline check, as the blocking trend above. */
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now,
                     await EmptyTrend(
@@ -1226,8 +1228,7 @@ public sealed class DarlingMcpBlockingTools
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, end, await DarlingDataReader.HasAnyWaitStatAsync(postgres, resolved.ServerId, cancellationToken)
                     ? McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: $"No lock waits recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: ". This server has collected wait stats before, so this window was quiet: widen hours_back to find the most recent samples."),
                         emptyHints)
@@ -1317,6 +1318,11 @@ public sealed class DarlingMcpBlockingTools
             hints["effective_start"] = notice.EffectiveStart;
             hints["window_truncated"] = notice.WindowTruncated;
             hints["truncation_note"] = notice.TruncationNote;
+            if (notice.WindowState is { } state)
+            {
+                hints["effective_end"] = notice.EffectiveEnd;
+                hints["window_state"] = state;
+            }
         }
 
         /* #8146: events the ring buffer lost over the window, so an empty trend is not read as an all-clear. */
@@ -1332,7 +1338,7 @@ public sealed class DarlingMcpBlockingTools
             return McpHelpers.Status(
                 "empty",
                 McpHelpers.QuietUnlessCut(
-                    window?.WindowTruncated == true, window?.EffectiveStart,
+                    window?.WindowTruncated == true, window?.EffectiveStart, note: window?.WatchSentence,
                     factual: $"No {subject} was recorded for {serverName}{ForChosenDatabases(databases)} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. {CountText.Plural(captureCount, "collector run")} did execute over this window",
                     coveredClaim: (loss is null ? ", so this is a genuine all-clear rather than missing data" : ", but " + RingBufferLossAnswer.LostEventsClaim)
                         + ": see hints.captures for which collectors ran and when.",

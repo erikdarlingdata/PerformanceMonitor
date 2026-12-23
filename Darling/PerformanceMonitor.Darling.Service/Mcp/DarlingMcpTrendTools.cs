@@ -118,8 +118,7 @@ public sealed class DarlingMcpTrendTools
                 var memoryAnswer = await DarlingTrendReader.HasAnyMemoryStatAsync(postgres, resolved.ServerId, cancellationToken)
                     ? McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: $"No memory samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: ". This server HAS collected memory stats before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples."),
                         emptyNotice.AsHints())
@@ -371,8 +370,7 @@ public sealed class DarlingMcpTrendTools
                 var fileIoAnswer = everCollected
                     ? McpHelpers.StatusForDatabase(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: $"No file I/O samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: ". This server HAS collected file I/O stats before, so this window is genuinely quiet rather than broken: widen hours_back, or read it as no measurable read or write activity on any file in this window."),
                         echo, emptyNotice.AsHints())
@@ -1024,7 +1022,7 @@ public sealed class DarlingMcpTrendTools
                     /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and no sample ever stored is a true
                        negative: empty, as get_query_store_top answers it. Lite's twin. */
                     var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", cancellationToken);
+                        postgres, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", cancellationToken, (startUtc, now));
                     if (healthyEmpty != null)
                     {
                         return EmptyStatus("empty", healthyEmpty, disclosure, databases);
@@ -1128,7 +1126,8 @@ public sealed class DarlingMcpTrendTools
         CancellationToken cancellationToken) =>
         DarlingMcpWindowNotice.ReadAsync(
             () => DarlingMcpWindowNotice.Probe(postgres, table, serverName, startUtc, windowEndUtc, cancellationToken),
-            startUtc, windowEndUtc, table, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken);
+            startUtc, windowEndUtc, table, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken,
+            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, table, serverName, startUtc, windowEndUtc, null, cancellationToken));
 
     /// <summary>
     /// <paramref name="disclosure"/> of an EMPTY answer, made to agree with the shared window-floor probe (#7010): when the store does not
@@ -1491,7 +1490,7 @@ public sealed class DarlingMcpTrendTools
             /* #6453: no row EVER stored is a true negative, not "unavailable", when the collector's newest run completed
                clean: it looked and the server had nothing to report, which collection health calls HEALTHY. */
             var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                postgres, serverId, serverName, collectorName, $"{what} samples", cancellationToken);
+                postgres, serverId, serverName, collectorName, $"{what} samples", cancellationToken, (startUtc, windowEndUtc));
             if (healthyEmpty != null)
             {
                 return EmptyStatus("empty", healthyEmpty, disclosure, databases);

@@ -411,8 +411,7 @@ public sealed class DarlingMcpServerTrendTools
         var answer = everCollected
             ? DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice.WindowTruncated, notice.EffectiveStart,
+                notice.QuietUnlessCut(
                     factual: $"No {what} recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}",
                     coveredClaim: ". This server HAS collected them before, so this window is genuinely quiet rather than broken - widen hours_back to find the most recent samples."),
                 notice.AsHints()), notice)

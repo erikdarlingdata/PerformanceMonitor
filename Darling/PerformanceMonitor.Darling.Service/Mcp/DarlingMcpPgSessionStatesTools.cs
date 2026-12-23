@@ -537,8 +537,7 @@ public sealed class DarlingMcpPgSessionStatesTools
         {
             return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, displayName, end, McpHelpers.Status(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice.WindowTruncated, notice.EffectiveStart,
+                notice.QuietUnlessCut(
                     factual: $"No session held a transaction open past the collector's floor on {displayName} in the last "
                         + $"{CountText.Plural(hoursBack, "hour")}, across {CountText.Plural(kept.CapturesTotal, "capture")}",
                     coveredClaim: ". This is the healthy "

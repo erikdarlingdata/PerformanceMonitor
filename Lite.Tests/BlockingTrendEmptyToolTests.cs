@@ -290,6 +290,28 @@ VALUES ($1, $2, $3, $4, 55, 'LCK_M_X', 1000)";
 
     /// <summary>A collector run that SUCCEEDED and stored nothing — the row that makes an empty trend
     /// interpretable, and the one the edge tables can never produce.</summary>
+    /// <summary>#12948: runs that stop two hours into the range are no all-clear for the rest of it.</summary>
+    [Fact]
+    public async Task RunsThatStopPartway_ClaimOnlyWhatWasWatched()
+    {
+        var service = new LocalDataService(_duckDb);
+        foreach (var hour in new[] { 24, 23, 22 })
+        {
+            await SeedRunAsync("deadlocks", DateTime.UtcNow.AddHours(-hour).AddMinutes(1));
+        }
+
+        /* Another collector keeps the server online. */
+        await SeedRunAsync("wait_stats", DateTime.UtcNow.AddMinutes(-1));
+
+        var root = JsonDocument.Parse(
+            await McpBlockingTools.GetDeadlockTrend(service, _serverManager, ServerName, 24)).RootElement;
+
+        var text = root.GetProperty("message").GetString()!;
+        Assert.DoesNotContain("genuine all-clear", text, StringComparison.Ordinal);
+        Assert.Contains(" was watched, and nothing was found in it.", text, StringComparison.Ordinal);
+        Assert.Equal("partly_watched", root.GetProperty("hints").GetProperty("window_state").GetString());
+    }
+
     private async Task SeedRunAsync(string collector, DateTime collectionTimeUtc, string status = "SUCCESS")
     {
         using var readLock = _duckDb.AcquireReadLock();

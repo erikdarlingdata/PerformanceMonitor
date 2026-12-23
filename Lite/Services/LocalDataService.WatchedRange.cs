@@ -1,0 +1,154 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Threading.Tasks;
+using DuckDB.NET.Data;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+
+namespace PerformanceMonitorLite.Services;
+
+public partial class LocalDataService
+{
+    /// <summary>
+    /// How much of a range one collector watched (#12948). $1 server_id, $2 collector, $3 start, $4 end, $5 gap in minutes. A hole is
+    /// cut to the part inside the range. Twin of <c>CollectorWatchReader.WatchSql</c>.
+    /// </summary>
+    internal const string CollectorWatchSql = @"
+WITH runs AS (
+    SELECT collection_time AS t, status AS s, rows_collected AS n, " + CollectorWatchRules.GoodRunPredicateSql + @" AS good,
+           collection_time > $3 AND collection_time <= $4 AS i
+    FROM v_collection_log
+    WHERE server_id = $1
+    AND   collector_name = $2
+    AND   collection_time > $3 - to_minutes(CAST($5 AS BIGINT))
+    AND   collection_time <= $4 + to_minutes(CAST($5 AS BIGINT))
+), r AS (
+    SELECT runs.*, MAX(CASE WHEN good THEN t END) OVER (ORDER BY t ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS p
+    FROM runs
+), g AS (
+    SELECT r.*, CASE WHEN p IS NOT NULL THEN date_diff('microsecond', GREATEST(p, $3), t) END AS hole,
+           date_diff('microsecond', p, t) AS pace
+    FROM r
+)
+SELECT COUNT(*) FILTER (WHERE good AND i),
+       COUNT(*) FILTER (WHERE NOT good AND i),
+       COUNT(*) FILTER (WHERE s = 'SESSION_MISSING' AND i),
+       MIN(t) FILTER (WHERE good AND t <= $4),
+       MAX(t) FILTER (WHERE good AND t <= $4),
+       MIN(t) FILTER (WHERE good AND t > $4),
+       CAST(SUM(n) FILTER (WHERE good AND i) AS BIGINT),
+       COUNT(*) FILTER (WHERE good AND i AND hole > CAST($5 AS BIGINT) * 60000000),
+       CAST(MAX(hole) FILTER (WHERE good AND i) AS BIGINT),
+       MIN(t) FILTER (WHERE good AND i AND hole = (SELECT MAX(hole) FROM g WHERE good AND i)),
+       CAST(quantile_disc(pace, 0.5) FILTER (WHERE good AND p IS NOT NULL) AS BIGINT),
+       arg_max(s, t) FILTER (WHERE NOT good AND i),
+       MAX(t) FILTER (WHERE NOT good AND i),
+       (SELECT MIN(collection_time) FROM v_collection_log)
+FROM g";
+
+    /// <summary>
+    /// The verdict for one collector, or a failed read's <see cref="WatchVerdict.Unknown"/>. For two collectors combine two calls with
+    /// <see cref="WatchVerdict.Either"/> or <see cref="WatchVerdict.Both"/>. <paramref name="formatTime"/> writes a UTC instant in the
+    /// screen's display time zone (null: UTC, as the MCP texts do). <paramref name="overRows"/> is for a banner above rows.
+    /// Twin of <c>CollectorWatchReader.JudgeAsync</c>.
+    /// </summary>
+    internal async Task<WatchVerdict> JudgeWatchedRangeAsync(
+        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, Func<DateTime, string>? formatTime = null, bool overRows = false)
+    {
+        try
+        {
+            var range = await GetWatchedRangeAsync(serverId, collectorName, startUtc, endUtc);
+            return range?.Judge(formatTime, overRows) ?? WatchVerdict.Unknown;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("LocalDataService", $"The watched range of {collectorName} could not be read: {ex.Message}");
+            return WatchVerdict.Unknown;
+        }
+    }
+
+    /// <summary>The facts behind <see cref="JudgeWatchedRangeAsync"/>. Null for a collector nobody knows.</summary>
+    internal async Task<WatchedRange?> GetWatchedRangeAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc)
+    {
+        if (!CollectorScheduleDefaults.All.ContainsKey(collectorName))
+        {
+            return null;
+        }
+
+        var interval = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+            CollectorScheduleDefaults.ResolveFrequencyMinutes(collectorName, CollectorFrequencyMinutes?.Invoke(serverId, collectorName), fleetOverride: null));
+        var start = DateTime.SpecifyKind(startUtc, DateTimeKind.Utc);
+        var end = WatchedRange.ClipEnd(DateTime.SpecifyKind(endUtc, DateTimeKind.Utc), DateTime.UtcNow);
+        var gap = WatchedRange.Gap(start, end, interval);
+        var range = new WatchedRange(
+            collectorName, start, end, interval, CollectorWatchRules.CatchesUp(collectorName),
+            ServerAddedUtc: RegisteredAtUtcLookup?.Invoke(serverId));
+
+        using (var connection = await OpenConnectionAsync())
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = CollectorWatchSql;
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = collectorName });
+            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new DuckDBParameter { Value = (long)gap.TotalMinutes });
+            using var reader = await command.ExecuteReaderAsync();
+            await reader.ReadAsync();
+
+            DateTime? Time(int ordinal) => reader.IsDBNull(ordinal) ? null : DateTime.SpecifyKind(reader.GetDateTime(ordinal), DateTimeKind.Utc);
+            long? Number(int ordinal) => reader.IsDBNull(ordinal) ? null : Convert.ToInt64(reader.GetValue(ordinal));
+
+            var holeTo = Time(9);
+            range = range with
+            {
+                OkRuns = Number(0) ?? 0,
+                OtherRuns = Number(1) ?? 0,
+                LostRuns = Number(2) ?? 0,
+                FirstOkUtc = Time(3),
+                LastOkUtc = Time(4),
+                NextOkUtc = Time(5),
+                RowsStored = Number(6),
+                HoleCount = Number(7) ?? 0,
+                HoleFromUtc = holeTo is { } to && Number(8) is { } longest ? to.AddTicks(-longest * TimeSpan.TicksPerMicrosecond) : null,
+                HoleToUtc = holeTo,
+                TypicalMinutes = Number(10) / 60_000_000.0,
+                LastOtherStatus = reader.IsDBNull(11) ? null : reader.GetString(11),
+                LastOtherUtc = Time(12),
+                LogFromUtc = Time(13),
+            };
+        }
+
+        /* Runs that stored nothing have no rows to lose, so the floor is asked only when it can change the verdict. */
+        if (range is not { RowsStored: 0 } && range.LastOkUtc is not null)
+        {
+            var held = QueryWindowRelationOfCollector(collectorName) is { } relation
+                ? await GetQueryWindowFloorAsync(relation, serverId, start - gap, end, includeAlsoCovered: false)
+                : start;
+            range = range with { HeldFromUtc = held is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null };
+        }
+
+        return range;
+    }
+
+    /// <summary>The window relation whose rows <paramref name="collectorName"/> stores, or null when no probe covers it.</summary>
+    private static QueryWindowRelation? QueryWindowRelationOfCollector(string collectorName)
+    {
+        foreach (var relation in Enum.GetValues<QueryWindowRelation>())
+        {
+            if (string.Equals(QueryWindowRelationCollector(relation), collectorName, StringComparison.OrdinalIgnoreCase))
+            {
+                return relation;
+            }
+        }
+
+        return null;
+    }
+}
