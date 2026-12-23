@@ -30,7 +30,12 @@ const answers = {
   deadlocks: data({ deadlocks: [] }),
   config: { kind: "error", message: "boom" },
   logs: data({ events: [{ occurred_at: T(3), severity: "FATAL", family: "error" }] }),
-  vacuum: data({ tables: [{ database_name: "app", table_name: "orders", recent_runs: [{ occurred_at: T(1) }] }] }),
+  /* #12904: get_pg_log_events, newest first. The middle one is an autovacuum message that names no run. */
+  vacuum: data({ truncated: true, events: [
+    { occurred_at: T(4), family: "autovacuum", database_name: "app", autovacuum: { relation_name: "public.items", kind: "analyze" } },
+    { occurred_at: T(2), family: "autovacuum", database_name: "app", autovacuum: null },
+    { occurred_at: T(1), family: "autovacuum", database_name: "app", autovacuum: { relation_name: "public.orders", kind: "vacuum" } },
+  ] }),
   events: envelope("unavailable", ""),
   /* #12339: get_alert_history is newest first. The window is (T(0), T(60)]: T(0) itself and T(-5) and T(61) fall outside it. */
   alerts: data({ alerts: [
@@ -81,6 +86,7 @@ console.log(JSON.stringify({
   config: { n: row("config").markers.length, note: row("config").note },
   logs: { n: row("logs").markers.length, capNote: row("logs").capNote },
   autovacuum: row("autovacuum").markers.map((m) => m.text),
+  autovacuumCapNote: row("autovacuum").capNote,
   events: { n: row("events").markers.length, note: row("events").note },
   alerts: row("alerts").markers.map((m) => m.text),
   alertsCap: {
