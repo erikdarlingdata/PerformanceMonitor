@@ -1398,6 +1398,13 @@ LIMIT 1";
             return (null, hostRefusal);
         }
 
+        /* #12824: the same for a changed PostgreSQL host. A stored comma host that is not changed stays editable. */
+        if (isPostgres && c.Host is not null && !string.Equals(c.Host, row.Host, StringComparison.Ordinal)
+            && PostgresHostSetting.Refusal(c.Host) is { } postgresHostRefusal)
+        {
+            return (null, postgresHostRefusal);
+        }
+
         if (isPostgres && !string.Equals(auth, ServerStoreAuth.Sql, StringComparison.OrdinalIgnoreCase))
         {
             return (null, "a PostgreSQL target requires auth \"SQL\" with a username and password " +
