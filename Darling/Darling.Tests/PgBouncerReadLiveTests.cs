@@ -88,6 +88,21 @@ public sealed class DarlingMcpPgBouncerToolsLiveTests
         answer.GetProperty(list).EnumerateArray().Select(e => e.GetProperty(field).ToString()).ToArray();
 
     [Fact]
+    public Task TheWebReadAnswersTheStoredPools() => WithStoreAsync(A, async (postgres, c) =>
+    {
+        var at = DateTime.UtcNow.AddMinutes(-2);
+        await TotalAsync(c, at, A);
+        await PoolAsync(c, at, A, "one", 1, 2);
+        await PoolAsync(c, at, A, "two", 5, 0);
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext { RequestAborted = TestContext.Current.CancellationToken };
+        context.Request.QueryString = Microsoft.AspNetCore.Http.QueryString.Create("server_name", ServerName);
+
+        var json = await PerformanceMonitor.Darling.Service.DarlingWebEndpoints.BuildReadDispatch()["get_pg_bouncer"](context, postgres, null!);
+
+        Assert.Equal(new[] { "one", "two" }, Each(JsonDocument.Parse(json).RootElement, "pools", "database"));
+    });
+
+    [Fact]
     public Task TheAnswerHoldsConsolesWaitingPoolsTrafficAndClientsInOrderAndCut() => WithStoreAsync(A, async (postgres, c) =>
     {
         var second = DateTime.UtcNow.AddMinutes(-2);

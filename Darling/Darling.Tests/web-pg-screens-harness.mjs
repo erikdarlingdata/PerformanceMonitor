@@ -12,7 +12,10 @@ class FakeNode {
     this.className = "";
     this.dataset = {};
     this.style = {};
+    const set = new Set();
+    this.classList = { add: (c) => set.add(c), remove: (c) => set.delete(c), toggle: (c, on) => (on ? set.add(c) : set.delete(c)), contains: (c) => set.has(c) };
   }
+  removeChild(c) { this.children = this.children.filter((x) => x !== c); return c; }
   get firstChild() { return this.children[0] || null; }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { this._text = String(v); this.children = []; }
@@ -51,7 +54,24 @@ const [states, sessions] = pgConnectionTrendSpecs({ label: "last 7 days" });
 const note = { window_truncated: true, data_start_utc: T(0), truncation_note: "Partial window: this panel's data starts at X." };
 const longest = pgConnectionColumns("user").find((c) => c.key === "max_state_seconds");
 
+/* #12844: the PgBouncer panels. Only fetch is a stand-in for the not-collected reply. */
+const { pgBouncerSpecs } = await load("pages", "server-tabs", "pg-bouncer.js");
+const { fanout } = await load("pages", "server-tabs", "shared.js");
+globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ status: "not_collected", message: "No PgBouncer address is set.", hints: null }) });
+const specs = pgBouncerSpecs({ label: "last 24 hours", hours: 24 });
+const hiddenPanels = fanout("get_pg_bouncer", { server: "a", hours: 24 }, specs);
+await new Promise((resolve) => setTimeout(resolve, 50));
+const [, , pools, traffic, clients] = specs;
+const col = (spec, key) => spec.columns.find((c) => c.key === key);
+const waitClass = (clients_waiting, max_wait_ms) => col(pools, "max_wait_ms").cellClass({ clients_waiting, max_wait_ms });
+const headings = (spec, addresses) => (spec.columnsFrom({ consoles: addresses.map((address) => ({ address })) })).map((c) => c.label)[0];
+
 console.log(JSON.stringify({
+  bouncerShown: hiddenPanels.map((p) => p.style.display),
+  bouncerModes: [col(pools, "pool_mode").display({ pool_mode: "session", paused: true }), col(pools, "pool_mode").display({ pool_mode: "transaction", paused: false })],
+  bouncerWaits: [waitClass(1, 10000), waitClass(1, 9999), waitClass(0, 20000)],
+  bouncerStates: [col(clients, "state").display({ is_other: true, state: null }), col(clients, "state").display({ is_other: false, state: "active" })],
+  bouncerFirst: [pools, traffic, clients].map((s) => [headings(s, ["x:6432"]), headings(s, ["x:6432", "y:6432"])]),
   tempAxis,
   ceilingFar: ceilingOf([point(5, 10), point(8, 9)]),
   ceilingNear: ceilingOf([point(5, 10), point(100, 400)]),

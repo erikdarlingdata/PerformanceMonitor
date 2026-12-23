@@ -668,6 +668,41 @@ SELECT 44000000 + h.timeline, :'anchor'::timestamp, :pgid, :'pgname', '730000000
        'no recovery target specified', :'anchor'::timestamp - make_interval(days => 4 - h.timeline), h.leader
 FROM (VALUES (1, 'pg-node-2'), (2, ''), (3, 'pg-node-1')) AS h(timeline, leader);
 
+-- PgBouncer (#12844): one address with a console and three pools (one with clients waiting, one paused) every 5 minutes for 6 hours,
+-- two databases with rising counters, and one snapshot of five client groups.
+INSERT INTO collect.pg_pgbouncer_pools (collection_id, collection_time, server_id, server_name, pgbouncer_address, is_total, console_status,
+    version, default_pool_size, max_client_conn, database_name, username, pool_mode, clients_active, clients_waiting, max_wait_us,
+    servers_active, servers_idle, servers_used, servers_tested, servers_login, backend_host, backend_port, pool_size, paused)
+SELECT 45000000 + k * 10 + p.n, :'anchor'::timestamp - make_interval(mins => k * 5), :pgid, :'pgname', 'pgbouncer:6432', p.total,
+       CASE WHEN p.total THEN 'ok' END, CASE WHEN p.total THEN '1.23.1' END, CASE WHEN p.total THEN 20 END, CASE WHEN p.total THEN 500 END,
+       p.db, p.usr, p.mode, p.active, p.waiting, p.wait_us, p.sv, p.idle, 0, 0, 0, p.host, p.port, p.size, p.paused
+FROM generate_series(0, 72) AS k
+CROSS JOIN (VALUES
+    (0, TRUE, NULL::varchar, NULL::varchar, NULL::varchar, 63::bigint, 14::bigint, 12000000::bigint, NULL::bigint, NULL::bigint, NULL::varchar, NULL::int, NULL::bigint, NULL::boolean),
+    (1, FALSE, 'appdb', 'app_rw', 'transaction', 40, 14, 12000000, 20, 0, 'db1', 5432, 20, FALSE),
+    (2, FALSE, 'analytics', 'etl', 'session', 3, 0, 0, 3, 5, 'db1', 5432, 10, FALSE),
+    (3, FALSE, 'reports', 'reporter', 'session', 0, 0, 0, 0, 2, 'db1', 5432, 5, TRUE))
+    AS p(n, total, db, usr, mode, active, waiting, wait_us, sv, idle, host, port, size, paused);
+
+INSERT INTO collect.pg_pgbouncer_stats (collection_id, collection_time, server_id, server_name, pgbouncer_address, database_name,
+    transactions, queries, server_assignments, received_bytes, sent_bytes, transaction_time_us, query_time_us, wait_time_us, client_logins)
+SELECT 46000000 + k * 10 + d.n, :'anchor'::timestamp - make_interval(mins => k * 5), :pgid, :'pgname', 'pgbouncer:6432', d.db,
+       t.q / 2, t.q, t.q / 2, t.q * 200, t.q * 900, t.q * 2000, t.q * 1500, t.q * 100, t.q / 100
+FROM generate_series(0, 72) AS k
+CROSS JOIN (VALUES (1, 'appdb', 30000), (2, 'analytics', 3000)) AS d(n, db, step)
+CROSS JOIN LATERAL (SELECT (73 - k)::bigint * d.step AS q) AS t;
+
+INSERT INTO collect.pg_pgbouncer_clients (collection_id, collection_time, server_id, server_name, pgbouncer_address, is_other, state,
+    database_name, username, application_name, client_addr, clients, max_wait_us, groups_total)
+SELECT 47000000 + c.n, :'anchor'::timestamp, :pgid, :'pgname', 'pgbouncer:6432', c.other, c.state, c.db, c.usr, c.app, c.addr, c.clients, c.wait_us, 9
+FROM (VALUES
+    (1, FALSE, 'active', 'appdb', 'app_rw', 'orders-api', '10.0.0.11', 34::bigint, 0::bigint),
+    (2, FALSE, 'waiting', 'appdb', 'app_rw', 'orders-api', '10.0.0.12', 14, 12000000),
+    (3, FALSE, 'active', 'analytics', 'etl', 'loader', '10.0.0.20', 3, 0),
+    (4, FALSE, 'active', 'appdb', 'app_rw', 'billing', '10.0.0.13', 6, 0),
+    (5, TRUE, NULL, NULL, NULL, NULL, NULL, 6, 0))
+    AS c(n, other, state, db, usr, app, addr, clients, wait_us);
+
 -- A running store has planner statistics from autovacuum. Without them a read over rows loaded a moment ago can time out.
 ANALYZE collect.pg_connection_stats,
     collect.pg_server_config,
@@ -695,7 +730,10 @@ ANALYZE collect.pg_connection_stats,
     collect.pg_schema_changes,
     collect.pg_security_checks,
     collect.pg_patroni_cluster,
-    collect.pg_patroni_history;
+    collect.pg_patroni_history,
+    collect.pg_pgbouncer_pools,
+    collect.pg_pgbouncer_stats,
+    collect.pg_pgbouncer_clients;
 
 -- Keep the three connect-state columns as seeded (#7590). The service retries each unreachable server on a backoff of 1 to 4 minutes and writes the failure
 -- onto the registry row every time: the first three servers would turn Offline in the middle of the run and ui-down-sql's error and retry time would move.
