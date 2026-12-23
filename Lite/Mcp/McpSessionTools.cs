@@ -65,7 +65,7 @@ public sealed class McpSessionTools
                 resolved.ServerId, hours_back, waitClass != null ? DrillDownRowCap : limit + 1, filter, blocking_only, showsAll ? null : waitFilter,
                 asOfUtc: windowEnd, tags: tagScope, includeMonitor: include_monitor);
             var view = waitClass == null ? null : await WaitViewAsync(dataService, resolved.ServerId, hours_back, windowEnd, waitClass, rows, populationCount);
-            
+            if (view != null) rows = view.Rows;
 
             /* #4966: where this server's query_snapshots start for the window, beside the page cut below — the two
                are different facts: truncated says the window held more than limit, this says the store did not hold
