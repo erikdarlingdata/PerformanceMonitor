@@ -143,7 +143,7 @@ public sealed class SameHostDatabasesKeepTheirOwnIdentityTests : IDisposable
 
         var first = manager.ImportServersFromFile(WriteImportFile(Db("DbA"), Db("DbB")));
 
-        Assert.Equal((2, 0, 0), first);
+        Assert.Equal((2, 0, 0, 0), first);
         Assert.Equal(2, manager.GetAllServers().Count);
         Assert.Equal(
             new[] { Host + ":DbA", Host + ":DbB" },
@@ -153,7 +153,7 @@ public sealed class SameHostDatabasesKeepTheirOwnIdentityTests : IDisposable
         var again = new ServerConnection { ServerName = Host.ToUpperInvariant(), DatabaseName = "DBA" };
         var second = manager.ImportServersFromFile(WriteImportFile(again, Db("DbB")));
 
-        Assert.Equal((0, 2, 0), second);
+        Assert.Equal((0, 2, 0, 0), second);
         Assert.Equal(2, manager.GetAllServers().Count);
     }
 

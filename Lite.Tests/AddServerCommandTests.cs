@@ -407,9 +407,9 @@ public sealed class AddServerCommandTests : IDisposable
         }));
         var manager = new ServerManager(_root, _log, HostsFile, new CredentialService(_store));
 
-        var (imported, skipped, collided) = manager.ImportServersFromFile(file);
+        var (imported, skipped, collided, refused) = manager.ImportServersFromFile(file);
 
-        Assert.Equal((1, 3, 0), (imported, skipped, collided));
+        Assert.Equal((1, 0, 0, 3), (imported, skipped, collided, refused));
         Assert.Equal("sql04", manager.GetAllServers().Single().ServerName);
         Assert.Equal(["sql04"], ServerNames());
         var refusals = _log.Lines.Where(l => l.Contains("holds a control character", StringComparison.Ordinal)).ToList();

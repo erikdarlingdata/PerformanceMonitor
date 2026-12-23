@@ -790,7 +790,7 @@ internal static class AddServerCommand
 
         if (failedUpdateListed is not null)
         {
-            /* UpdateServer swapped the copy in and saved the list before it wrote the login, so the listed server goes back, and the login with it. */
+            /* A failed UpdateServer puts the listed server and its login back itself. This writes both once more. */
             try { manager.UpdateServerSettings(failedUpdateListed); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { error.WriteLine("The listed entry for this server could not be put back and may still hold the changes of this call."); }
             if (undo.RestoreCredential(reached - 1) is { } credentialProblem)
