@@ -14,7 +14,7 @@
  * Only util.js and plain-text.js are imported, so the helpers run under Node with a small fake DOM. The table drawer is handed in (see indexCandidatesRender).
  */
 import { el, captionStrip } from "../util.js";
-import { plainText, NOT_COLLECTED_LINE } from "../plain-text.js";
+import { plainText, NOT_COLLECTED_LINE, ENGINE_GATE_MARK } from "../plain-text.js";
 
 /** The sentence under the grid. It names the Viewer panel and the button, and offers nothing to click here. It is a caption (what this page leaves to the Viewer), not a caveat about the data. */
 export const PG_INDEX_CANDIDATES_VIEWER_NOTE =
@@ -136,17 +136,37 @@ export function sourceNotesText(data) {
   return lines.length ? lines.join(" ") : null;
 }
 
+/** The reason of a source that a page with no candidate shows. The lead has said it is not an all-clear, so a reason does not say it again. */
+function missReason(s) {
+  const said = text(s.reason);
+  if (!said) return null;
+  /* An engine gap's sentence, which plainText reduces to one general line, holds the reason: the extension, or else the text before the mark. */
+  const extension = /does not offer the (.+?) extension/.exec(said);
+  if (s.state === "not_collected" && extension) return "This engine does not offer the " + extension[1] + " extension, and no setup step adds it.";
+  const gap = said.indexOf(ENGINE_GATE_MARK);
+  return plainText(gap > 0 ? said.slice(0, gap).trimEnd() : said).split(", so this is not an all-clear").join("");
+}
+
 /**
- * #12989: what the panel says for an answer with no candidate, in place of the read's message, which points an MCP reader at `sources`. Each source
- * and its reason follow the lead. Null for an answer that names no source (an offline server's), so the read's own message stays.
+ * #12989: what the page says for an answer with no candidate, in place of the read's message, which points an MCP reader at `sources`. Each source
+ * and its reason follow the lead. Null for an answer that names no source, so the read's own message stays.
  */
 export function noCandidateText(data) {
   if (!data || !Array.isArray(data.sources) || !data.sources.length) return null;
-  const lead = data.status === "empty"
-    ? "No index candidate in this window: every source that can run was read clean and found nothing."
-    : "No index candidate in this window, and this is not an all-clear.";
-  const notes = sourceNotesText(data);
-  return notes ? lead + " " + notes : lead;
+  const lines = [data.status === "empty" ? "No index candidate in this window." : "No index candidate in this window, and this is not an all-clear."];
+  for (const s of data.sources) {
+    if (!s || s.state === "used") continue;
+    /* `unavailable` covers a range with no capture yet, a failed capture and a failed store read, so the words claim none of them. */
+    const words = s.state === "unavailable" ? "gave no answer for this range" : SOURCE_STATE_TEXT[s.state] || "answered " + String(s.state);
+    const reason = missReason(s);
+    lines.push(sourceLabel(s.name) + " " + words + "." + (reason ? " " + reason : ""));
+    if (s.name === "fk" && s.state === "unavailable" && data.hours_back <= 24 && !String(s.reason).startsWith("The stored read failed"))
+      lines.push("The foreign key capture runs once a day unless its schedule was changed, so a short range can hold none.");
+  }
+  for (const w of (Array.isArray(data.warnings) ? data.warnings : [])) {
+    if (text(w)) lines.push(w);
+  }
+  return lines.join(" ");
 }
 
 export const PG_INDEX_CANDIDATE_COLUMNS = [

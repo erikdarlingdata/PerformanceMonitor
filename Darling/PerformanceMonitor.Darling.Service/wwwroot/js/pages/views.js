@@ -37,6 +37,7 @@ import { NOTEBOOK_TEMPLATES, isNotebookDefinition } from "../notebook.js";
 import { DASHBOARD_TEMPLATES } from "../view-templates.js";
 import { resolveReadTable, withCatalogWords } from "../read-fields.js";
 import * as api from "../views-api.js";
+import { noCandidateText } from "./pg-index-candidates.js";
 import { refreshChoiceOf } from "../refresh-policy.js";
 import { buildRefreshControl } from "../refresh-control.js";
 import { viewAccess, folderOf } from "../view-folders.js";
@@ -1063,7 +1064,7 @@ function renderAlertCell(cell, index, readSet, sourceSet, scope, opts, limiter) 
     if (!cell.read || !readSet.has(cell.read) || !cell.viz || !VIZ[cell.viz]) {
       return panelErrorCard(cell.title, "Unknown read '" + (cell.read || "") + "' or visualization '" + (cell.viz || "") + "'.");
     }
-    return gatedCell(opts, limiter, (release) => renderPanel(resolveReadTable(withAsOfSupport(cell, readSet)), release));
+    return gatedCell(opts, limiter, (release) => renderPanel(resolveReadTable(withEmptyText(withAsOfSupport(cell, readSet))), release));
   }
   /* A markdown cell is prose: no load, so no slot — the same air-gapped renderMarkdown a saved notebook uses. */
   if (cell.type === "markdown") {
@@ -1402,7 +1403,7 @@ function panelOrError(p, readSet, sourceSet, scope, onSettled, slot = null, gate
   /* #8492: a read table that carries its own columns takes the catalog's words and rules for the same keys (withCatalogWords), so a saved
      view's alert-history table shows a state-only row's stored zeros as the dash Alert History shows. A panel with no columns of its own
      is unchanged. */
-  return renderPanel(withCatalogWords(withAsOfSupport(p, readSet)), onSettled, gate);
+  return renderPanel(withCatalogWords(withEmptyText(withAsOfSupport(p, readSet))), onSettled, gate);
 }
 
 /* #8630: a read cell that names an `as_of` is drawn "Pinned" only when its tool takes one. The catalog lists each read's parameters, so a
@@ -1412,6 +1413,11 @@ function withAsOfSupport(cell, readSet) {
   const read = cell && cell.read ? readSet.get(cell.read) : null;
   if (!read || !cell.params || cell.params.as_of == null) return cell;
   return (read.params || []).some((x) => x.name === "as_of") ? cell : { ...cell, asOfIgnored: true };
+}
+
+/* #12989: a cell of the index candidates read words an answer with no candidate as the Storage tab does. */
+function withEmptyText(cell) {
+  return cell && cell.read === "get_pg_index_candidates" ? { ...cell, emptyFrom: noCandidateText } : cell;
 }
 
 /* Why a panel cannot start a read (the catalog check), as {title, message}, or null when it can. A panel with a problem

@@ -138,20 +138,42 @@ public sealed class PgIndexCandidatesPageBehaviourTests
     public void AnAnswerWithNoCandidate_NamesEachSourceAndItsReasonOnce_AndPointsAtNothing()
     {
         var r = Run("panels");
-        foreach (var name in new[] { "engine", "unavailable", "precondition", "notCollected" })
+        foreach (var name in new[] { "engine", "managed", "otherGap", "bothEmpty", "shortRange", "longRange", "readFailed", "precondition", "notCollected" })
         {
             Assert.Equal(1, Count(Str(r, name), "Sampled predicates (pg_qualstats)"));
             Assert.Equal(1, Count(Str(r, name), "Foreign keys without an index"));
             Assert.DoesNotContain("see sources", Str(r, name), StringComparison.Ordinal);
+            Assert.True(Count(Str(r, name)!.ToLowerInvariant(), "all-clear") <= 1, name);
         }
 
-        Assert.Equal(1, Count(Str(r, "engine"), "is not collected on this server"));
-        Assert.DoesNotContain("not an all-clear", Str(r, "engine"), StringComparison.Ordinal);
-        Assert.Equal(1, Count(Str(r, "unavailable"), "Reason for unavailable."));
-        Assert.Equal(1, Count(Str(r, "precondition"), "Reason for precondition."));
-        Assert.Contains("not an all-clear", Str(r, "precondition"), StringComparison.Ordinal);
-        Assert.Equal(1, Count(Str(r, "notCollected"), "Reason A."));
+        Assert.Equal(1, Count(Str(r, "precondition"), "The extension is not installed."));
+        Assert.Equal(1, Count(Str(r, "readFailed"), "The stored read failed: timeout."));
         Assert.Equal(1, Count(Str(r, "notCollected"), "Reason B."));
+    }
+
+    /// <summary>#12989: an engine gap says what the engine lacks, from the sentences the service ships.</summary>
+    [Fact]
+    public void AnEngineGapWithNoCandidate_SaysWhatTheEngineLacksOnce()
+    {
+        var r = Run("panels");
+        foreach (var name in new[] { "engine", "managed", "notCollected" })
+        {
+            Assert.Equal(1, Count(Str(r, name), "does not offer the pg_qualstats extension"));
+            Assert.Equal(1, Count(Str(r, name), "no setup step"));
+        }
+
+        Assert.Equal(1, Count(Str(r, "otherGap"), "needs a newer version"));
+    }
+
+    /// <summary>#12989: a short range usually holds no daily capture, which is not a failed read. The schedule is named only where it explains the gap.</summary>
+    [Fact]
+    public void ASourceWithNoCaptureInTheRange_IsNotCalledAFailedRead()
+    {
+        var r = Run("panels");
+        Assert.DoesNotContain("could not be read", Str(r, "shortRange"), StringComparison.Ordinal);
+        Assert.Equal(1, Count(Str(r, "shortRange"), "once a day"));
+        Assert.DoesNotContain("once a day", Str(r, "longRange"), StringComparison.Ordinal);
+        Assert.DoesNotContain("once a day", Str(r, "readFailed"), StringComparison.Ordinal);
     }
 
     /// <summary>#12989: an answer that names no source, one with candidates, and another panel that composes a note all draw what they drew.</summary>
@@ -159,7 +181,7 @@ public sealed class PgIndexCandidatesPageBehaviourTests
     public void OnlyAnAnswerWithNoCandidateThatNamesItsSources_IsWordedByThePanel()
     {
         var r = Run("panels");
-        Assert.Equal("The server is offline.", Str(r, "noSources"));
+        Assert.Equal("The read gave no detail.", Str(r, "noSources"));
         Assert.Equal("Nothing was written.", Str(r, "other"));
         Assert.StartsWith("Sampled predicates (pg_qualstats) is not collected on this server.", Str(r, "withCandidates"), StringComparison.Ordinal);
         Assert.Contains("public.items", Str(r, "withCandidates"), StringComparison.Ordinal);
