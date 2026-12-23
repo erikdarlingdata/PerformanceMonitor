@@ -17,7 +17,7 @@ using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 using Core = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpServerAdminTools;
 
-namespace PerformanceMonitor.Darling.Tests;
+namespace Darling.Tests;
 
 /// <summary>#12824: a PostgreSQL entry's host takes one server, on every way in; SQL Server keeps <c>host,port</c>.</summary>
 public sealed class PostgresOneHostTests
