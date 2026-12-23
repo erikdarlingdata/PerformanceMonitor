@@ -213,13 +213,23 @@ WITH c AS (
 )
 SELECT w.server_id, w.key_kind, w.key, w.database_name, w.object_name, w.application_name, w.login_name, w.host_name, w.text_sample,
        GREATEST(w.last_seen, p.last_seen), k.picked::bigint
-FROM (SELECT * FROM k ORDER BY key_seen DESC, server_id, key_kind, key OFFSET 0) AS k JOIN collect.query_tag_sightings AS w
-  ON w.server_id = k.server_id AND w.key_kind = k.key_kind AND w.key = k.key
+FROM (SELECT * FROM k ORDER BY key_seen DESC, server_id, key_kind, key OFFSET 0) AS k
+CROSS JOIN LATERAL (
+    SELECT w.* FROM collect.query_tag_sightings AS w
+    WHERE w.server_id = k.server_id AND w.key_kind = k.key_kind AND w.key = k.key AND w.last_seen >= $1
+    UNION ALL
+    SELECT w.* FROM collect.query_tag_sighting_stamps AS moved
+    JOIN collect.query_tag_sightings AS w
+      ON w.server_id = moved.server_id AND w.key_kind = moved.key_kind AND w.key = moved.key
+     AND COALESCE(w.application_name, '') = COALESCE(moved.application_name, '') AND COALESCE(w.login_name, '') = COALESCE(moved.login_name, '')
+     AND COALESCE(w.host_name, '') = COALESCE(moved.host_name, '') AND COALESCE(w.database_name, '') = COALESCE(moved.database_name, '')
+    WHERE moved.server_id = k.server_id AND moved.key_kind = k.key_kind AND moved.key = k.key AND moved.last_seen >= $1 AND w.last_seen < $1
+) AS w
 LEFT JOIN LATERAL (
-    SELECT s.last_seen FROM collect.query_tag_sighting_stamps AS s
-    WHERE s.server_id = w.server_id AND s.key_kind = w.key_kind AND s.key = w.key
-      AND COALESCE(s.application_name, '') = COALESCE(w.application_name, '') AND COALESCE(s.login_name, '') = COALESCE(w.login_name, '')
-      AND COALESCE(s.host_name, '') = COALESCE(w.host_name, '') AND COALESCE(s.database_name, '') = COALESCE(w.database_name, '')
+    SELECT stamped.last_seen FROM collect.query_tag_sighting_stamps AS stamped
+    WHERE stamped.server_id = w.server_id AND stamped.key_kind = w.key_kind AND stamped.key = w.key
+      AND COALESCE(stamped.application_name, '') = COALESCE(w.application_name, '') AND COALESCE(stamped.login_name, '') = COALESCE(w.login_name, '')
+      AND COALESCE(stamped.host_name, '') = COALESCE(w.host_name, '') AND COALESCE(stamped.database_name, '') = COALESCE(w.database_name, '')
     LIMIT 1
 ) AS p ON true
 WHERE GREATEST(w.last_seen, p.last_seen) >= $1
@@ -261,13 +271,23 @@ WITH c AS (
 )
 SELECT w.server_id, w.key_kind, w.key, w.database_name, w.object_name, w.application_name, w.login_name, w.host_name, w.text_sample,
        GREATEST(w.last_seen, p.last_seen), k.picked::bigint
-FROM (SELECT * FROM k ORDER BY key_seen DESC, server_id, key_kind, key OFFSET 0) AS k JOIN collect.query_tag_sightings AS w
-  ON w.server_id = k.server_id AND w.key_kind = k.key_kind AND w.key = k.key
+FROM (SELECT * FROM k ORDER BY key_seen DESC, server_id, key_kind, key OFFSET 0) AS k
+CROSS JOIN LATERAL (
+    SELECT w.* FROM collect.query_tag_sightings AS w
+    WHERE w.server_id = k.server_id AND w.key_kind = k.key_kind AND w.key = k.key AND w.last_seen >= $1
+    UNION ALL
+    SELECT w.* FROM collect.query_tag_sighting_stamps AS moved
+    JOIN collect.query_tag_sightings AS w
+      ON w.server_id = moved.server_id AND w.key_kind = moved.key_kind AND w.key = moved.key
+     AND COALESCE(w.application_name, '') = COALESCE(moved.application_name, '') AND COALESCE(w.login_name, '') = COALESCE(moved.login_name, '')
+     AND COALESCE(w.host_name, '') = COALESCE(moved.host_name, '') AND COALESCE(w.database_name, '') = COALESCE(moved.database_name, '')
+    WHERE moved.server_id = k.server_id AND moved.key_kind = k.key_kind AND moved.key = k.key AND moved.last_seen >= $1 AND w.last_seen < $1
+) AS w
 LEFT JOIN LATERAL (
-    SELECT s.last_seen FROM collect.query_tag_sighting_stamps AS s
-    WHERE s.server_id = w.server_id AND s.key_kind = w.key_kind AND s.key = w.key
-      AND COALESCE(s.application_name, '') = COALESCE(w.application_name, '') AND COALESCE(s.login_name, '') = COALESCE(w.login_name, '')
-      AND COALESCE(s.host_name, '') = COALESCE(w.host_name, '') AND COALESCE(s.database_name, '') = COALESCE(w.database_name, '')
+    SELECT stamped.last_seen FROM collect.query_tag_sighting_stamps AS stamped
+    WHERE stamped.server_id = w.server_id AND stamped.key_kind = w.key_kind AND stamped.key = w.key
+      AND COALESCE(stamped.application_name, '') = COALESCE(w.application_name, '') AND COALESCE(stamped.login_name, '') = COALESCE(w.login_name, '')
+      AND COALESCE(stamped.host_name, '') = COALESCE(w.host_name, '') AND COALESCE(stamped.database_name, '') = COALESCE(w.database_name, '')
     LIMIT 1
 ) AS p ON true
 WHERE GREATEST(w.last_seen, p.last_seen) >= $1

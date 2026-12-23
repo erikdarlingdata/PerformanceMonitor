@@ -95,20 +95,28 @@ SELECT
 {RingBufferXml.TargetFromSql(true, "ring_buffer")}
 OPTION(RECOMPILE);
 
-/* #6868: a count of 0 shreds like NULL. A Managed Instance never moves it off 0, so 0 = 0 would skip forever. */
-SET @shred_needed =
-    CASE
-        WHEN @execution_count IS NULL OR @execution_count = 0 THEN 1
-        WHEN @last_execution_count IS NULL THEN 1
-        WHEN @execution_count <> @last_execution_count THEN 1
-        ELSE 0
-    END;
-
 /* #8146: the position fragments. The session row (created, dropped, limit) is read on EVERY run, gated or not, so a
    run that skips the shred still measures what the session dropped; the header comes from the shredded target below. */
 {RingBufferXml.PositionDeclareSql}
 
 SET @ring_position_session = N'{XeSessionName}';
+
+/* #8146: not in master. The master item belongs to a logical-server registration, which keeps no loss accounting (its
+   telemetry-blob arm below already holds every deadlock a ring can evict), so this read's output would go unused there,
+   and the sys.database_event_session* catalog views it joins have never been run in a logical master: a failure there
+   must not cost the telemetry arm. The position columns then read NULL, which the accounting takes as no session, and the
+   ring buffer is read on every run (#12812). */
+IF DB_NAME() <> N'master'
+BEGIN
+    {RingBufferXml.SessionPositionDatabaseSql}
+END;
+
+/* #12812: skip only the same count in the same session (XeShredGate). */
+SET @shred_needed =
+    CASE
+        WHEN {XeShredGate.UnchangedSql} THEN 0
+        ELSE 1
+    END;
 
 IF @shred_needed = 1
 BEGIN
@@ -134,15 +142,6 @@ BEGIN
     SELECT
         ring_xml = @ring_xml
     WHERE @ring_xml IS NOT NULL;
-END;
-
-/* #8146: not in master. The master item belongs to a logical-server registration, which keeps no loss accounting (its
-   telemetry-blob arm below already holds every deadlock a ring can evict), so this read's output would go unused there,
-   and the sys.database_event_session* catalog views it joins have never been run in a logical master: a failure there
-   must not cost the telemetry arm. The position columns then read NULL, which the accounting takes as no session. */
-IF DB_NAME() <> N'master'
-BEGIN
-    {RingBufferXml.SessionPositionDatabaseSql}
 END;
 
 SELECT
@@ -195,7 +194,8 @@ OPTION(RECOMPILE);
 /* #4200: the gate's own result, read by ReadAsync (NextResultAsync) right after the payload rows
    above -- always one row, whichever branch the IF took. */
 SELECT
-    execution_count = @execution_count,
+    /* #12812: a read the target gave no text for stores no count. */
+    execution_count = CASE WHEN @shred_needed = 1 AND @ring_text IS NULL THEN NULL ELSE @execution_count END,
     gated = CASE WHEN @shred_needed = 1 THEN CONVERT(bit, 0) ELSE CONVERT(bit, 1) END,
     /* #6441: whether SQL Server truncated the ring buffer's XML (all NULL when the gate skipped the read). */
     {RingBufferXml.TruncationColumnsSql},
@@ -228,20 +228,20 @@ SELECT
 {RingBufferXml.TargetFromSql(false, "ring_buffer")}
 OPTION(RECOMPILE);
 
-/* #6868: a count of 0 shreds like NULL. A Managed Instance never moves it off 0, so 0 = 0 would skip forever. */
-SET @shred_needed =
-    CASE
-        WHEN @execution_count IS NULL OR @execution_count = 0 THEN 1
-        WHEN @last_execution_count IS NULL THEN 1
-        WHEN @execution_count <> @last_execution_count THEN 1
-        ELSE 0
-    END;
-
 /* #8146: the position fragments. The session row (created, dropped, limit) is read on EVERY run, gated or not, so a
    run that skips the shred still measures what the session dropped; the header comes from the shredded target below. */
 {RingBufferXml.PositionDeclareSql}
 
 SET @ring_position_session = N'{XeSessionName}';
+
+{RingBufferXml.SessionPositionServerSql}
+
+/* #12812: skip only the same count in the same session (XeShredGate). */
+SET @shred_needed =
+    CASE
+        WHEN {XeShredGate.UnchangedSql} THEN 0
+        ELSE 1
+    END;
 
 IF @shred_needed = 1
 BEGIN
@@ -269,8 +269,6 @@ BEGIN
     WHERE @ring_xml IS NOT NULL;
 END;
 
-{RingBufferXml.SessionPositionServerSql}
-
 SELECT
     deadlock_time = evt.value('(@timestamp)[1]', 'datetime2'),
     victim_process_id = evt.value('(data[@name=""xml_report""]/value/deadlock/victim-list/victimProcess/@id)[1]', 'varchar(50)'),
@@ -292,7 +290,8 @@ OPTION(RECOMPILE);
 /* #4200: the gate's own result, read by ReadAsync (NextResultAsync) right after the payload rows
    above -- always one row, whichever branch the IF took. */
 SELECT
-    execution_count = @execution_count,
+    /* #12812: a read the target gave no text for stores no count. */
+    execution_count = CASE WHEN @shred_needed = 1 AND @ring_text IS NULL THEN NULL ELSE @execution_count END,
     gated = CASE WHEN @shred_needed = 1 THEN CONVERT(bit, 0) ELSE CONVERT(bit, 1) END,
     /* #6441: whether SQL Server truncated the ring buffer's XML (all NULL when the gate skipped the read). */
     {RingBufferXml.TruncationColumnsSql},
@@ -396,7 +395,7 @@ OUTER APPLY
     /// <see cref="XeShredGate.KeyFor"/>. It does not gate the Azure telemetry-blob branch of <see cref="AzureQueryText"/>, which reads
     /// a durable file-backed store with no execution_count.
     /// </summary>
-    public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, TelemetryCursorStateKey, RingCursorStateKey, LastReadStateKey, RingBufferLossAccounting.StateKey };
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, XeShredGate.CreatedStateKey, TelemetryCursorStateKey, RingCursorStateKey, LastReadStateKey, RingBufferLossAccounting.StateKey };
 
     /// <summary>
     /// The Azure telemetry arm's own cursor: the newest <c>deadlock_time</c> that arm returned.
@@ -484,6 +483,9 @@ OUTER APPLY
             RingCursorKey(context.CurrentDatabaseName), cursor.ToString("o", CultureInfo.InvariantCulture));
     }
 
+    private static bool KeepsNoRingPosition(CollectorContext context) =>
+        context.Target.IsAzureSqlDb && context.AzureRegistrationIsLogicalServer;
+
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
         var text = context.Target.IsAzureSqlDb ? AzureQueryText : ServerScopedQueryText;
@@ -524,6 +526,11 @@ OUTER APPLY
         {
             new("@cutoff_time", ringCutoff, CollectorParameterType.DateTime2),
             new("@last_execution_count", lastExecutionCount, CollectorParameterType.BigInt),
+            new("@last_created",
+                KeepsNoRingPosition(context)
+                    ? XeShredGate.ReadOwnCreated(context.State, context.CurrentDatabaseName)
+                    : XeShredGate.ReadLastCreated(context.State, context.CurrentDatabaseName),
+                CollectorParameterType.DateTime2),
         };
 
         /* The Azure telemetry arm filters on its own cursor, falling back to the shared cutoff until one
@@ -711,11 +718,9 @@ OUTER APPLY
            shred that would have stored the unwritten rows. */
         if (await reader.NextResultAsync(cancellationToken) && await reader.ReadAsync(cancellationToken))
         {
-            if (!reader.IsDBNull(0))
-            {
-                context.StagedItemState[XeShredGate.KeyFor(context.CurrentDatabaseName)] =
-                    XeShredGate.ToStateValue(reader.GetInt64(0));
-            }
+            var count = reader.IsDBNull(0) ? (long?)null : reader.GetInt64(0);
+            var observation = RingBufferObservation.Read(reader, 5);
+            XeShredGate.StageCount(context, count, observation.Created is not null);
 
             context.Measure(ShredGatedMeasurement, !reader.IsDBNull(1) && reader.GetBoolean(1) ? 1 : 0);
 
@@ -726,10 +731,18 @@ OUTER APPLY
                (the header columns are NULL then, the session's dropped count is not). An Azure SQL Database logical-server
                registration reads the file-backed telemetry blob on its master item, which holds every deadlock a ring buffer
                can evict (#2641), so an eviction there loses no deadlock: no accounting there. */
-            if (!(context.Target.IsAzureSqlDb && context.AzureRegistrationIsLogicalServer))
+            if (KeepsNoRingPosition(context))
+            {
+                /* #12812: with no position stored, the create time the skip compares is stored on its own. */
+                if (count is not null || observation.Created is not null)
+                {
+                    XeShredGate.StageOwnCreated(context, observation.Created);
+                }
+            }
+            else
             {
                 var truncated = reader.FieldCount > 2 && !reader.IsDBNull(2) && reader.GetBoolean(2);
-                RingBufferLossAccounting.Apply(context, RingBufferObservation.Read(reader, 5), truncated);
+                RingBufferLossAccounting.Apply(context, observation, truncated);
             }
         }
 
