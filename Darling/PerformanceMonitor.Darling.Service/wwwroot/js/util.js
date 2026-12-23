@@ -708,7 +708,7 @@ function floorSpanLead(source, desc) {
  * `truncation_note` as its own note (the Queries tab's grids, #4231) draws it there, not twice. A stat is safe to draw: a tile over a
  * snapshot read that takes no `hours` never gets the fields from the server. A panel over the NEWEST snapshot of a read that also
  * serves a window (the `grants` half of the memory reads, Automatic Tuning) sets `windowNote: false`, because its rows are a moment,
- * not the window. A read that measures its own floor in a nested block (the Query Store clutter read's `window`) names it in
+ * not the window: the note then draws only over an `empty` answer, which is a claim about the window. A read that measures its own floor in a nested block (the Query Store clutter read's `window`) names it in
  * `floorKey`, and the fields are read from there instead of from the top level. A panel over one arm of a read whose arms can be cut at
  * different points (#9382: the Query Store clutter read's plan churn and wait arms) names it in `armSpan` ({ key, subject }): the strip says
  * "<subject> covers <that arm's span>, not the whole time range." from the arm's own `key` in the floor block, and a panel whose arm is not

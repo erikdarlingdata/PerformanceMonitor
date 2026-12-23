@@ -626,12 +626,14 @@ public sealed class McpBlockingTools
                 /* #8146: the blocked-process-report collector's ring-buffer loss over the window rides the empty answer's hints,
                    and EmptyTrend drops its all-clear when there was any. */
                 var emptyLoss = await dataService.GetLossRunsInWindowAsync(resolved.ServerId, BlockedProcessReportCollector.Instance.Name, anchorEnd.AddHours(-hours_back), anchorEnd);
+                var emptyStart = anchorEnd.AddHours(-hours_back);
+                var emptyNotice = await McpQueryTools.EmptyWindowNoticeAsync(
+                    dataService, QueryWindowRelation.BlockedProcessReports, resolved.ServerId, emptyStart, anchorEnd, "blocked_process_report");
                 return RingBufferLossAnswer.AttachToHints(await McpQueryTools.WithEmptyWindowNoticeAsync(WithNullSource(await EmptyTrend(
                     "blocking", resolved.DisplayName, hours_back, captures,
                     () => dataService.HasAnyBlockingCollectorRunAsync(resolved.ServerId),
-                    database, emptyLoss,
-                    await McpQueryTools.EmptyWindowNoticeAsync(dataService, QueryWindowRelation.BlockedProcessReports, resolved.ServerId, anchorEnd.AddHours(-hours_back), anchorEnd, "blocked_process_report"))),
-                    dataService, QueryWindowRelation.BlockedProcessReports, resolved.ServerId, anchorEnd.AddHours(-hours_back), anchorEnd, "blocked_process_report"),
+                    database, emptyLoss, emptyNotice)),
+                    dataService, emptyNotice, resolved.ServerId, emptyStart, anchorEnd),
                     emptyLoss, database != null);
             }
 
@@ -697,6 +699,9 @@ public sealed class McpBlockingTools
                 /* #8146: the deadlock collector's ring-buffer loss over the window rides the empty answer's hints, and EmptyTrend
                    drops its all-clear when there was any. */
                 var emptyLoss = await dataService.GetLossRunsInWindowAsync(resolved.ServerId, DeadlocksCollector.Instance.Name, windowEnd.AddHours(-hours_back), windowEnd);
+                var emptyStart = windowEnd.AddHours(-hours_back);
+                var emptyNotice = await McpQueryTools.EmptyWindowNoticeAsync(
+                    dataService, QueryWindowRelation.Deadlocks, resolved.ServerId, emptyStart, windowEnd, "deadlocks");
                 return RingBufferLossAnswer.AttachToHints(await McpQueryTools.WithEmptyWindowNoticeAsync(await EmptyTrend(
                     /* SINGULAR: the subject lands in "No {subject} was recorded", and "no deadlocks
                        was recorded" is not a sentence. It also reads correctly in the other two,
@@ -704,8 +709,8 @@ public sealed class McpBlockingTools
                     "deadlock", resolved.DisplayName, hours_back, captures,
                     () => dataService.HasAnyDeadlockCollectorRunAsync(resolved.ServerId),
                     loss: emptyLoss,
-                    window: await McpQueryTools.EmptyWindowNoticeAsync(dataService, QueryWindowRelation.Deadlocks, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "deadlocks")),
-                    dataService, QueryWindowRelation.Deadlocks, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "deadlocks"),
+                    window: emptyNotice),
+                    dataService, emptyNotice, resolved.ServerId, emptyStart, windowEnd),
                     emptyLoss);
             }
 

@@ -2321,6 +2321,14 @@ public sealed class McpQueryTools
             : answer;
     }
 
+    /// <summary>The same over a notice the caller has already read for its sentence, so the store is probed once (#12940).</summary>
+    internal static async Task<string> WithEmptyWindowNoticeAsync(
+        string answer, LocalDataService dataService, McpWindowNotice? notice, int serverId, DateTime requestedStart, DateTime windowEnd)
+    {
+        answer = await OfflineInsteadOfEmptyAsync(dataService, serverId, windowEnd, answer, requestedStart);
+        return notice is { } read ? WithWindowNotice(answer, read, requestedStart, windowEnd) : answer;
+    }
+
     /// <summary>
     /// #7005: the one call for a windowed read whose floor is not one collector table's. An empty or unavailable answer gets the
     /// #5015 notice over <paramref name="floorProbe"/>, or the aged-out answer when the window ends before
