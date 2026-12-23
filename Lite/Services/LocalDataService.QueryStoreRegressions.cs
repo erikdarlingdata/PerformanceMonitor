@@ -51,6 +51,25 @@ public sealed class QueryStoreRegressionRow
     public double? RecentRegularPerHour { get; set; }
     public QueryStoreRunGroup Aborted { get; set; } = new();
     public QueryStoreRunGroup Exception { get; set; } = new();
+
+    /* Flat names for the grid: its column filters read a property by name. */
+    public string LastExecutionTimeLocal => ServerTimeHelper.FormatServerTime(LastExecutionTime);
+    public long BaselineAbortedCount => Aborted.BaselineCount;
+    public double? BaselineAbortedCpuMs => Aborted.BaselineCpuMs;
+    public double? BaselineAbortedDurationMs => Aborted.BaselineDurationMs;
+    public double? BaselineAbortedPerHour => Aborted.BaselinePerHour;
+    public long RecentAbortedCount => Aborted.RecentCount;
+    public double? RecentAbortedCpuMs => Aborted.RecentCpuMs;
+    public double? RecentAbortedDurationMs => Aborted.RecentDurationMs;
+    public double? RecentAbortedPerHour => Aborted.RecentPerHour;
+    public long BaselineExceptionCount => Exception.BaselineCount;
+    public double? BaselineExceptionCpuMs => Exception.BaselineCpuMs;
+    public double? BaselineExceptionDurationMs => Exception.BaselineDurationMs;
+    public double? BaselineExceptionPerHour => Exception.BaselinePerHour;
+    public long RecentExceptionCount => Exception.RecentCount;
+    public double? RecentExceptionCpuMs => Exception.RecentCpuMs;
+    public double? RecentExceptionDurationMs => Exception.RecentDurationMs;
+    public double? RecentExceptionPerHour => Exception.RecentPerHour;
 }
 
 /// <summary>One group of runs (Aborted or Exception, #6268) of one query: the execution count and the per-execution CPU and
@@ -126,9 +145,9 @@ public partial class LocalDataService
     /// </summary>
     public async Task<(List<QueryStoreRegressionRow> Rows, bool HasBaseline, bool HasRecent)> GetQueryStoreRegressionsWithCoverageAsync(
         int serverId, int hoursBack = 24, int maxRows = 50, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null,
-        IReadOnlyList<string>? excludedDatabases = null, DateTime? dataStartUtc = null)
+        IReadOnlyList<string>? excludedDatabases = null, DateTime? dataStartUtc = null, DateTime? fromDate = null, DateTime? toDate = null)
     {
-        var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
+        var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
         var baselineStartTime = startTime.AddDays(-BaselineLookbackDays);
 
         /* #6750: where the server's Query Store data starts, the instant the tool's window notice reports as effective_start
