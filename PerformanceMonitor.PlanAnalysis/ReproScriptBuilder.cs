@@ -142,8 +142,18 @@ public static partial class ReproScriptBuilder
             warnings.Add("Query has parameter declarations but no parameters found in plan. This typically indicates local variables without sniffed values.");
         }
 
+        /* The first statement of a cached module plan carries the module's header (#12920). The script keeps the text
+           as it is, so it says what running it does. */
+        var headerNames = VariableReferenceScanner.HeaderDeclaredNames(cleanedQuery);
+        if (headerNames.Count > 0)
+        {
+            warnings.Add($"Query text starts with a procedure or function header: running it as it is creates or alters that object. To run the statement alone, remove the header and declare {string.Join(", ", headerNames)}.");
+        }
+
         /* Check for @variables in query text that aren't in the extracted parameters */
-        var unresolvedVars = FindUnresolvedVariables(cleanedQuery, parameters);
+        var unresolvedVars = FindUnresolvedVariables(cleanedQuery, parameters)
+            .Except(headerNames, StringComparer.OrdinalIgnoreCase)
+            .ToList();
         if (unresolvedVars.Count > 0)
         {
             warnings.Add($"Variables in query without values: {string.Join(", ", unresolvedVars)}. These may be local variables: fill in values before executing.");
