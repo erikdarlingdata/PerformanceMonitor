@@ -20,7 +20,7 @@ namespace Darling.Tests;
 /// The web wait links (#5235), from the shipped <c>server-tabs.js</c>, <c>charts.js</c>, <c>util.js</c> and <c>panels.js</c>
 /// run under Node (<c>web-wait-queries-link-harness.mjs</c>) against a scripted <c>/api/read</c>: the Wait cell of the Wait
 /// Stats, Waiting Tasks and Significant Waits grids is a button that opens Active Queries filtered to that wait, over the hour
-/// around the row's own time (Wait Stats keeps the range), and the filtered Active Queries panel reads at most 500 rows and
+/// around the row's own time (Wait Stats keeps the range), and the filtered Active Queries panel reads at most 1,000 rows and
 /// carries a strip that clears the filter. Node is skipped when it is not installed.
 /// </summary>
 public sealed class WebWaitQueriesLinkBehaviourTests
@@ -138,7 +138,7 @@ public sealed class WebWaitQueriesLinkBehaviourTests
     }
 
     [Fact]
-    public void TheFilteredGrid_ReadsWaitTypeAtLimit500_AndTheStripClearsIt()
+    public void TheFilteredGrid_ReadsWaitTypeAtLimit1000_AndTheStripClearsIt()
     {
         var r = Result.Value;
         // Unfiltered: byte-identical to today's request, no strip.
@@ -146,12 +146,15 @@ public sealed class WebWaitQueriesLinkBehaviourTests
         Assert.Equal(0, r.GetProperty("unfilteredStrips").GetInt32());
         Assert.Equal("Active Queries", r.GetProperty("unfilteredHeadText").GetString());
 
-        Assert.Equal("?server=A&hours=24&limit=500&wait_type=LCK_M_X", r.GetProperty("filteredQuery").GetString());
+        Assert.Equal("?server=A&hours=24&limit=1000&wait_type=LCK_M_X&related=true", r.GetProperty("filteredQuery").GetString());
         // The heading stays "Active Queries"; the subtitle names the wait; the strip sits between the heading and the grid.
         Assert.Equal("Active Queries waiting on LCK_M_X", r.GetProperty("filteredHeadText").GetString());
         Assert.Equal(new[] { "h3:", "div:picker-row", "div:strip", "div:panel-body" }, Strings(r.GetProperty("filteredHeadChildOrder")));
         Assert.Equal(1, r.GetProperty("stripCount").GetInt32());
-        Assert.Equal("Only requests waiting on LCK_M_X. Show all active queries", r.GetProperty("stripText").GetString());
+        Assert.Equal("LCK_M_X. Lock contention: head blockers. Show all active queries", r.GetProperty("stripText").GetString());
+        var headers = Strings(r.GetProperty("filteredHeaders"));
+        Assert.StartsWith("Blocked sessions", headers[0], StringComparison.Ordinal);
+        Assert.StartsWith("Blocking path", headers[1], StringComparison.Ordinal);
         Assert.Equal("Show all active queries", r.GetProperty("showAllLabel").GetString());
 
         // The button clears the filter and rebuilds through a same-hash hashchange.

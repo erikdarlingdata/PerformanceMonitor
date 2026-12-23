@@ -136,7 +136,7 @@ public sealed class AlertNotebookTableCatalogTests
         own["columns"] = new JsonArray(
             new JsonObject { ["key"] = "collector", ["label"] = "Collector" },
             new JsonObject { ["key"] = "note_summary", ["label"] = "Note" },
-            new JsonObject { ["key"] = "avg_duration_ms", ["label"] = "Avg Dur", ["format"] = "ms" });
+            new JsonObject { ["key"] = "avg_duration_ms", ["label"] = "Avg Duration", ["format"] = "ms" });
 
         var resolved = ResolveCells([own]).Single();
 

@@ -9,6 +9,7 @@
 using System;
 using System.Windows;
 using System.Windows.Media;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;

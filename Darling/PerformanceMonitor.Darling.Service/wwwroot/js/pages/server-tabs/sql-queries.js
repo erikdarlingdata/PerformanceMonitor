@@ -247,7 +247,7 @@ export const DURATION_SERIES = [{ key: "value", label: "Avg duration" }];
 export const EXECUTION_RATE_SERIES = [{ key: "executions_per_second", label: "Executions/sec" }];
 
 /* The Active Queries grid. With a wait filter set (a wait row or the wait trend chart opened this tab on a wait) it reads
-   that wait only, at Lite's drill-down cap of 500 rows so a one-hour drill holds the clicked minute, and a strip above the
+   that wait only, at the apps' drill-down cap of 1,000 rows, and a strip above the
    grid names the wait as text and clears the filter. The heading stays "Active Queries" (the scroll finder matches it).
    Unfiltered, the read is the 50-row page it always was. */
 export function activeQueriesPanel(server, ctx) {
@@ -269,7 +269,8 @@ export function activeQueriesPanel(server, ctx) {
         activeQueriesMonitor.include ? "show" : "hide"
       )
     );
-    return activeQueriesSnapshotSlot(server, w, wait, withTagPick(activeQueriesMonitor.include ? { include_monitor: true } : {}, "active"), (snapshotTime, snapPicker) =>
+    const listParams = { ...(activeQueriesMonitor.include ? { include_monitor: true } : {}), ...(wait ? { related: true } : {}) };
+    return activeQueriesSnapshotSlot(server, w, wait, withTagPick(listParams, "active"), (snapshotTime, snapPicker) =>
       activeQueriesGrid(server, w, wait, snapshotTime, snapPicker ? el("div", {}, [tagPicker, snapPicker]) : tagPicker),
       /* #11930: the card the grid becomes (its title, one picker row under it, a loading body of the grid's reserved height) holds the slot while the snapshot list is read. */
       () => panelShell("Active Queries", narrowedLabel(w), 2, "get_active_queries", null, el("div", { class: "picker-row picker-row-reserve" }), null, "table").panel
@@ -284,7 +285,14 @@ export function activeQueriesPanel(server, ctx) {
 function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
   /* The "All snapshots" grid is an event list, cut to the selection; a picked snapshot is one instant and is read as it is. */
   const monitorParam = activeQueriesMonitor.include ? { include_monitor: true } : {};
-  const base = windowParams(wait ? { server, hours: ctx.hours, limit: 500, wait_type: wait, ...monitorParam } : { server, hours: ctx.hours, limit: 50, ...monitorParam }, ctx, !snapshotTime);
+  const base = windowParams(wait ? { server, hours: ctx.hours, limit: 1000, wait_type: wait, related: true, ...monitorParam } : { server, hours: ctx.hours, limit: 50, ...monitorParam }, ctx, !snapshotTime);
+  /* #12805: a wait drill-down's strip says what the server chose to show for this wait; the server classifies, never the page. */
+  const waitText = wait ? el("span", { text: "Only requests waiting on " + wait + ". " }) : null;
+  const describeWait = (data) => {
+    const view = data && data.wait_view;
+    if (view && view.kind !== "filtered") waitText.textContent = wait + ". " + view.description + " ";
+    return null;
+  };
   const panel = tablePanel(
     "Active Queries",
     "get_active_queries",
@@ -292,7 +300,7 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
       ? withTagPick({ ...base, limit: SNAPSHOT_ROW_CAP, collection_time: snapshotTime }, "active")
       : withTagPick(base, "active"),
     "queries",
-    [...ACTIVE_COLUMNS, ...activePlanColumns(server)],
+    [...(wait ? DRILL_COLUMNS : ACTIVE_COLUMNS), ...activePlanColumns(server)],
     snapshotTime ? "snapshot at " + localTime(snapshotTime) : [narrowedLabel(ctx), wait ? "waiting on " + wait : ""].filter(Boolean).join(", "),
     snapshotTime
       ? "No active queries" + (wait ? " waiting on " + wait : "") + " in this snapshot."
@@ -308,11 +316,11 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
     null,
     false,
     /* #11930: an empty Active Queries keeps the height it reserved while loading, so the panels below do not move up. */
-    { holdHeight: true }
+    wait ? { holdHeight: true, noteFrom: describeWait } : { holdHeight: true }
   );
   if (wait) {
     const strip = el("div", { class: "strip notice wait-filter-strip" }, [
-      el("span", { text: "Only requests waiting on " + wait + ". " }),
+      waitText,
       el("button", {
         type: "button",
         class: "btn small",
@@ -630,5 +638,23 @@ const ACTIVE_COLUMNS = [
   { key: "open_transaction_count", label: "Open Tran", format: "int" },
   { key: "percent_complete", label: "% Done", format: "num1" },
   { key: "query_hash", label: "Query Hash" },
+];
+
+/* #12805: the wait drill-down's grid, the apps' window: the head blocker columns lead and the memory, tempdb and transaction columns follow Memory (GB). Each shows only when a row has it. */
+const drillColumn = (key, label, format) => ({ key, label, ...(format ? { format } : {}), hideWhenEmpty: true });
+const DRILL_COLUMNS = [
+  drillColumn("blocked_session_count", "Blocked sessions", "int"),
+  drillColumn("blocking_path", "Blocking path"),
+  ...ACTIVE_COLUMNS.flatMap((c) => (c.key !== "granted_query_memory_gb" ? [c] : [
+    c,
+    drillColumn("requested_memory_mb", "Req Mem (MB)", "num1"),
+    drillColumn("used_memory_mb", "Used Mem (MB)", "num1"),
+    drillColumn("max_used_memory_mb", "Max Used Mem (MB)", "num1"),
+    drillColumn("tempdb_current_mb", "tempdb Cur (MB)", "num1"),
+    drillColumn("tempdb_allocations_mb", "tempdb Alloc (MB)", "num1"),
+    drillColumn("tran_log_used_mb", "Tran Log (MB)", "num1"),
+    drillColumn("tran_start_time", "Tran Start", "time"),
+    drillColumn("request_id", "Req ID", "id"),
+  ])),
 ];
 

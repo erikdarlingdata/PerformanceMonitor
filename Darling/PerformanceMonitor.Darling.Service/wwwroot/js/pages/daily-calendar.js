@@ -168,13 +168,17 @@ export async function openServerTabOnDay(server, iso, target) {
 
 const numberText = (n) => Number(n).toLocaleString(undefined, { maximumFractionDigits: 0 });
 
+/* The apps' words for the total wait (DailyHealthBand.BuildKeyMetricsLine): tenths of a second, minutes from 1,000 s. */
+const oneDecimal = (n) => Number(n).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const totalWaitText = (seconds) => (seconds < 1000 ? oneDecimal(seconds) + " s" : oneDecimal(seconds / 60) + " min");
+
 /** The one line of figures under a day's reasons, from the row's own fields. */
 function metricsLine(d) {
   const wait = d.top_wait_type ? d.top_wait_type : "none";
   const queries = d.unique_queries == null ? "not materialized at this tier" : numberText(d.unique_queries);
   return (
     "Top wait: " + wait + "   High-CPU samples: " + numberText(d.high_cpu_events ?? 0) +
-    "   Total wait: " + numberText(d.total_wait_time_sec ?? 0) + " s   Queries stored: " + queries
+    "   Total wait: " + totalWaitText(d.total_wait_time_sec ?? 0) + "   Queries stored: " + queries
   );
 }
 

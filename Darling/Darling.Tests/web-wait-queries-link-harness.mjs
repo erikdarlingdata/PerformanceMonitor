@@ -287,7 +287,10 @@ out.unfilteredHeadText = unfilteredPanel ? unfilteredPanel.children[0].textConte
 
 fetches.length = 0;
 util.setQueryWaitFilter("A", "LCK_M_X");
-activeAnswer = () => data({ queries: [{ collection_time: iso(baseMs), session_id: 51, wait_type: "LCK_M_X", query_text: "select 1" }] });
+activeAnswer = () => data({
+  wait_view: { kind: "head_blockers", description: "Lock contention: head blockers.", sorted_by: null },
+  queries: [{ collection_time: iso(baseMs), session_id: 51, wait_type: "LCK_M_X", query_text: "select 1", blocked_session_count: 2, blocking_path: "Head SPID 51 blocking 2 sessions" }],
+});
 const filteredRoot = await buildTab("queries");
 const filteredReads = fetches.filter((f) => f.includes("get_active_queries"));
 out.filteredQuery = filteredReads.length ? new URL(filteredReads[filteredReads.length - 1], "http://x").search : null;
@@ -295,6 +298,7 @@ const filteredPanel = panelOf(filteredRoot, "Active Queries");
 out.filteredHeadText = filteredPanel ? filteredPanel.children[0].textContent : null;
 out.filteredHeadChildOrder = filteredPanel ? filteredPanel.children.map((c) => c.tag + ":" + String(c.className).split(" ")[0]) : [];
 const strips = all(filteredRoot, (n) => String(n.className).includes("wait-filter-strip"));
+out.filteredHeaders = all(filteredPanel, (n) => n.tag === "th").map((n) => n.textContent);
 out.stripCount = strips.length;
 out.stripText = strips[0] ? strips[0].textContent : null;
 const showAll = strips[0] ? all(strips[0], (n) => n.tag === "button")[0] : null;
