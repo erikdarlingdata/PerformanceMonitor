@@ -129,11 +129,28 @@ public sealed class DarlingMcpPgBlockingTools
 
             var cycleEntries = BuildCycleEntries(cycles);
 
+            /* #12933: the collection log outlives the blocking rows, so the window's notice is read first and the captures are counted
+               from where the kept rows start. A window with no captures at all answers below with no notice. */
+            var nothingFound = chains.Count == 0 && cycleEntries.Count == 0;
+            DateTime? keptFrom = null;
+            var notice = nothingFound && captures.CapturesTotal == 0
+                ? McpWindowNotice.Unavailable
+                : await DarlingMcpWindowNotice.ReadAsync(
+                    async () => keptFrom = await DarlingMcpWindowNotice.Probe(
+                        postgres, DarlingMcpWindowNotice.SourceFor("get_pg_blocking"), resolved.ServerName, startUtc, now, cancellationToken),
+                    startUtc, now, DarlingMcpWindowNotice.TableFor("get_pg_blocking"), emptyAnswer: nothingFound, logger: logger,
+                    cancellationToken: cancellationToken);
+            var kept = captures;
+            if (keptFrom is DateTime from && from > startUtc)
+            {
+                /* The count's start is exclusive: one microsecond back keeps the capture at that instant. */
+                kept = await DarlingPgBlockingReader.GetPgBlockingCaptureCountsAsync(
+                    postgres, resolved.ServerId, from.AddTicks(-TimeSpan.TicksPerMicrosecond), now, cancellationToken);
+            }
+
             if (chains.Count == 0 && cycleEntries.Count > 0)
             {
                 /* Cycles but no chains. Reporting "no blocking sampled" here would be a flat lie. */
-                var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
-                    postgres, "get_pg_blocking", resolved.ServerName, startUtc, now, emptyAnswer: false, logger, cancellationToken);
                 return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
@@ -143,8 +160,8 @@ public sealed class DarlingMcpPgBlockingTools
                     truncation_note = notice.TruncationNote,
                     status = "cycles_only",
                     cycles_truncated = cyclesTruncated,
-                    captures_total = captures.CapturesTotal,
-                    captures_with_blocking = captures.CapturesWithBlocking,
+                    captures_total = kept.CapturesTotal,
+                    captures_with_blocking = kept.CapturesWithBlocking,
                     finding =
                         "Blocking was captured, but every participant was itself blocked: a lock cycle "
                         + "(deadlock) rather than a chain with a root. There is no root blocker to name.",
@@ -192,16 +209,27 @@ public sealed class DarlingMcpPgBlockingTools
                         postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
                 }
 
+                /* #12933: captures are logged but no rows of this window are kept, so there is no all-clear and no count to give. */
+                if (notice is { WindowTruncated: true, EffectiveStart: null })
+                {
+                    return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, JsonSerializer.Serialize(new
+                    {
+                        server = resolved.DisplayName,
+                        hours_back,
+                        status = "empty",
+                        hints = notice.AsHints(),
+                        finding = "The store holds no blocking rows for this window, so nothing is known about whether blocking occurred.",
+                    }, McpHelpers.JsonOptions), cancellationToken, startUtc);
+                }
+
                 /* #4966: the all-clear (captures, no blocking) is an empty answer that carries the window floor under hints. */
-                var emptyNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
-                    postgres, "get_pg_blocking", resolved.ServerName, startUtc, now, emptyAnswer: true, logger, cancellationToken);
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, DarlingMcpWindowNotice.FinishEmpty(JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
                     hours_back,
                     status = "empty",
-                    hints = emptyNotice.AsHints(),
-                    captures_total = captures.CapturesTotal,
+                    hints = notice.AsHints(),
+                    captures_total = kept.CapturesTotal,
                     captures_with_blocking = 0,
                     /* #7409: captures and none of them blocked proves these three are zero, so they are sent as 0 and the
                        page draws 0 rather than a dash. The unavailable reply above (no captures at all) proves nothing and
@@ -209,16 +237,14 @@ public sealed class DarlingMcpPgBlockingTools
                     pct_of_captures_with_blocking = 0,
                     worst_chain_victims = 0,
                     cycles_sampled = 0,
-                    first_capture_at = McpHelpers.FormatUtcInstant(captures.FirstCaptureAt),
-                    last_capture_at = McpHelpers.FormatUtcInstant(captures.LastCaptureAt),
-                    finding = NoBlockingFinding(captures.CapturesTotal),
-                }, McpHelpers.JsonOptions), emptyNotice), cancellationToken, startUtc);
+                    first_capture_at = McpHelpers.FormatUtcInstant(kept.FirstCaptureAt),
+                    last_capture_at = McpHelpers.FormatUtcInstant(kept.LastCaptureAt),
+                    finding = NoBlockingFinding(kept.CapturesTotal),
+                }, McpHelpers.JsonOptions), notice), cancellationToken, startUtc);
             }
 
-            var chainsNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
-                postgres, "get_pg_blocking", resolved.ServerName, startUtc, now, emptyAnswer: false, logger, cancellationToken);
             return BuildBlockingChainsJson(
-                resolved.DisplayName, hours_back, chains, cycleEntries, captures, chainsNotice,
+                resolved.DisplayName, hours_back, chains, cycleEntries, kept, notice,
                 chainsTruncated, cyclesTruncated);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
