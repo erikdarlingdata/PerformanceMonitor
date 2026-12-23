@@ -140,9 +140,9 @@ public sealed class DataWindowFloorTests
     public void AServerCounts_OnlyWithARowOrALoggedRunInTheWindow()
     {
         var collector = DataWindowFloor.FloorSql([DataWindowFloor.Source.ForCollectorTable("waiting_tasks")], DataWindowFloor.Scope.Fleet);
-        Assert.Contains("WHERE (w.t IS NOT NULL", collector, StringComparison.Ordinal);
+        Assert.Contains("WHERE (w.t IS NOT NULL\n           OR r.t IS NOT NULL)", collector, StringComparison.Ordinal);
         Assert.Contains(
-            "OR EXISTS (SELECT 1 FROM collect.collection_log AS c WHERE c.server_id = s.server_id AND c.collector_name = 'waiting_tasks' AND c.collection_time > $2 AND c.collection_time <= $1))",
+            "FROM collect.collection_log AS c WHERE c.server_id = s.server_id AND c.collector_name = 'waiting_tasks' AND c.collection_time > $2 AND c.collection_time <= $1 ORDER BY c.collection_time LIMIT 1",
             collector, StringComparison.Ordinal);
 
         Assert.True(DataWindowFloor.Source.TryForRollup(TimescaleSupport.QueryStatsHourlyView, out var hourly));
