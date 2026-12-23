@@ -615,10 +615,8 @@ public sealed partial class DarlingMcpDataTools
         if (validation != null) return validation;
         validation = McpHelpers.ValidateTop(top, "top");
         if (validation != null) return validation;
-        if (offset < 0 || offset > McpHelpers.MaxTop)
-        {
-            return McpHelpers.Refusal("offset", $"offset must be from 0 to {McpHelpers.MaxTop} (got {offset}).");
-        }
+        validation = McpHelpers.ValidateOffset(offset, top);
+        if (validation != null) return validation;
 
         try
         {
@@ -657,7 +655,8 @@ public sealed partial class DarlingMcpDataTools
             var rows = fetched.Skip(offset).Take(top).ToList();
             if (rows.Count == 0 && offset > 0 && fetched.Count > 0)
                 return McpHelpers.Status("empty", $"No procedures past offset {offset}: the window holds {fetched.Count}.");
-            var leftOutWithoutRows = DroppedDatabaseMark.WithoutRows(leftOut, rows.Select(r => (string?)r.DatabaseName));
+            /* The rows up to the page's end, so a later page does not name a database an earlier page showed (#12909). */
+            var leftOutWithoutRows = DroppedDatabaseMark.WithoutRows(leftOut, fetched.Take(offset + top).Select(r => (string?)r.DatabaseName));
             var tierUsed = routed.Tier == RetentionTier.Hourly ? "hourly" : "raw";
 
             /* #4231 stage 3b: hourly-routed rows have no object_type, sql_handle or plan_handle — stated once

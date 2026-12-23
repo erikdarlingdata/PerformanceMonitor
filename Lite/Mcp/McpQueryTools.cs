@@ -328,10 +328,8 @@ public sealed class McpQueryTools
 
             var topError = McpHelpers.ValidateTop(top, "top");
             if (topError != null) return topError;
-            if (offset < 0 || offset > McpHelpers.MaxTop)
-            {
-                return McpHelpers.Refusal("offset", $"offset must be from 0 to {McpHelpers.MaxTop} (got {offset}).");
-            }
+            var offsetError = McpHelpers.ValidateOffset(offset, top);
+            if (offsetError != null) return offsetError;
 
             /* Same pre-read capture as the queries tool — the skew shrinks to call-entry overhead. */
             var nowUtc = windowEnd;
@@ -360,6 +358,8 @@ public sealed class McpQueryTools
 
             var fetchedCount = rows.Count;
             var moreThanTop = fetchedCount > offset + top;
+            /* The rows up to the page's end, so a later page does not name a database an earlier page showed (#12909). */
+            var shownDatabases = rows.Take(offset + top).Select(r => (string?)r.DatabaseName).ToList();
             rows = rows.Skip(offset).Take(top).ToList();
             if (rows.Count == 0 && offset > 0 && fetchedCount > 0)
                 return McpHelpers.Status("empty", $"No procedures past offset {offset}: the window holds {fetchedCount}.");
@@ -437,7 +437,7 @@ public sealed class McpQueryTools
                 total_spills = r.TotalSpills
             });
 
-            var leftOutWithoutRows = DroppedDatabaseMark.WithoutRows(leftOut, rows.Select(r => (string?)r.DatabaseName));
+            var leftOutWithoutRows = DroppedDatabaseMark.WithoutRows(leftOut, shownDatabases);
             var reply = WithTagFilter(new
             {
                 server = resolved.DisplayName,
