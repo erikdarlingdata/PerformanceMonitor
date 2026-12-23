@@ -309,6 +309,7 @@ internal static class WebDataStartNote
         ["get_pg_autovacuum_health"] = "tables_with_pending_maintenance",
         ["get_pg_autovacuum_workers"] = null,
         ["get_pg_blocking"] = "blocking_sampled",
+        ["get_pg_bouncer"] = null,
         ["get_pg_checkpoint_trend"] = "ok",
         ["get_pg_connection_trend"] = "ok",
         ["get_pg_connections"] = "ok",
