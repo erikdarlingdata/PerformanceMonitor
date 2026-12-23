@@ -43,10 +43,17 @@ public sealed class McpHealthParserTools
         var notice = await McpQueryTools.WindowNoticeAsync(
             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.SystemHealthEvents, serverId, requestedStart, windowEnd),
             requestedStart, windowEnd, SystemHealthTable, emptyAnswer: emptyAnswer);
-        /* #12948: an empty answer is an all-clear only where the collector watched the window to its end. */
-        return emptyAnswer
-            ? notice.Judged(await dataService.JudgeWatchedRangeAsync(serverId, SystemHealthCollectorName, requestedStart, windowEnd), windowEnd)
-            : notice;
+        if (!emptyAnswer)
+        {
+            return notice;
+        }
+
+        /* #12948: an empty answer is an all-clear only where the collector watched the window to its end. A window the row floor already
+           calls cut keeps that note, unless the watching also stopped before the window's end. */
+        var verdict = await dataService.JudgeWatchedRangeAsync(serverId, SystemHealthCollectorName, requestedStart, windowEnd);
+        return notice.WindowTruncated && !verdict.IsAllClear && !(verdict.ToUtc < windowEnd)
+            ? notice with { WindowState = verdict.State }
+            : notice.Judged(verdict, windowEnd);
     }
 
     [McpServerTool(Name = "get_health_parser_system_health"), Description("Gets parsed system_health health indicators (the sp_server_diagnostics component results) over an event_time window ending at as_of, newest first. Ungated: every parsed event is returned. An empty answer with status empty is a real result: nothing of this kind was recorded in this window. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets parsed system_health extended event data: overall health indicators (spinlock backoffs, sick spinlocks, latch warnings, dump requests, non-yielding tasks, SQL vs system CPU, bad pages) captured by sp_server_diagnostics. On SQL Server on Linux, system_cpu_utilization is null and system_cpu_note says why, because the host figure is not reported there. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
