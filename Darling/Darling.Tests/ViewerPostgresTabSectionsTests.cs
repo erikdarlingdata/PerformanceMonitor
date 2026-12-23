@@ -21,6 +21,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>#12862, #12863: the PostgreSQL tabs' sections start together and draw on their own, and the readability points of those tabs.</summary>
+/* #1776 own-store: the one live test mints its own scratch database. */
 [Collection("viewer-time-statics")]
 public sealed class ViewerPostgresTabSectionsTests
 {
