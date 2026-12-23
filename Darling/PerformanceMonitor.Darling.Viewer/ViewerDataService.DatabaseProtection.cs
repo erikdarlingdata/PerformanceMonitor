@@ -83,7 +83,9 @@ public sealed partial class ViewerDataService
             () => GetServiceStartedAsync(cancellationToken));
         if (!string.IsNullOrEmpty(text))
         {
-            return new ViewerDatabaseProtectionRead(ViewerDatabaseProtectionRead.Precondition, text, null, [], null);
+            /* #12900: a server with no collection at all stays unavailable, as on the web. */
+            var status = text == ViewerServerTab.NothingCollectedNote(server.DisplayName) ? ViewerDatabaseProtectionRead.Unavailable : ViewerDatabaseProtectionRead.Precondition;
+            return new ViewerDatabaseProtectionRead(status, text, null, [], null);
         }
 
         return new ViewerDatabaseProtectionRead(

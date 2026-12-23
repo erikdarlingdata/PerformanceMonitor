@@ -242,9 +242,63 @@ public sealed class WebDataStartNoteLiveTests
         Assert.NotNull(answer["data_start_utc"]);
     }
 
-    /// <summary>What a PostgreSQL grid's answer looks like to the note: rows, with no status, error or floor of its
-    /// own. The note reads the store, not the rows, so a stand-in keeps these two tests on the table each read lists.</summary>
+    /// <summary>What a PostgreSQL grid's answer looks like to the note: rows, with no error or floor of its
+    /// own. The note reads the store, not the rows, so a stand-in keeps these tests on the table each read lists.</summary>
     private const string StandInRows = "{\"server\":\"pg01\",\"rows\":[{\"n\":1}]}";
+
+    /* #12897: the stand-in carries the status word the read's rows really answer with. The indexer throws for a listed
+       read that declares none, so a new read says what its rows carry. */
+    private static string RowsOf(string read) =>
+        WebDataStartNote.RowStatusByRead[read] is string word
+            ? "{\"server\":\"pg01\",\"status\":\"" + word + "\",\"rows\":[{\"n\":1}]}"
+            : StandInRows;
+
+    /// <summary>#12897: the real tools' row answers, over their own tables, get the note: each of these says <c>ok</c>.</summary>
+    [Theory]
+    [InlineData("get_pg_connections", "pg_connection_stats")]
+    [InlineData("get_pg_connection_trend", "pg_connection_stats")]
+    [InlineData("get_pg_server_trend", "pg_database_stats")]
+    [InlineData("get_pg_checkpoint_trend", "pg_write_stats")]
+    [InlineData("get_pg_wait_load_trend", "pg_wait_sampling")]
+    [InlineData("get_pg_query_detail", "pg_statement_stats")]
+    public async Task TheRealRowAnswer_OfAReadThatSaysOk_GetsANote_AgainstDevPostgres(string read, string table)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        var name = "web-data-start-real-" + read.Replace('_', '-');
+        await store.SeedTableAsync(table, -496750, name, store.End.AddDays(-2), store.End.AddDays(-1), ct);
+        var data = store.DataSource;
+        if (table == "pg_connection_stats")
+        {
+            /* The totals row every capture writes. With no group rows, the breakdown is the zero-groups answer. */
+            await using var totals = data.CreateCommand("UPDATE collect.pg_connection_stats SET is_total = true, total_connections = 3, groups_total = 0 WHERE server_id = -496750");
+            await totals.ExecuteNonQueryAsync(ct);
+        }
+
+        if (table == "pg_statement_stats")
+        {
+            /* The statistics read keeps a statement only when it has execution time in the window. */
+            await using var spent = data.CreateCommand("UPDATE collect.pg_statement_stats SET queryid = 1, delta_calls = 1, delta_total_exec_time_ms = 5 WHERE server_id = -496750");
+            await spent.ExecuteNonQueryAsync(ct);
+        }
+
+        var payload = read switch
+        {
+            "get_pg_connections" => await DarlingMcpPgConnectionTools.GetPgConnections(data, name, 168, cancellationToken: ct),
+            "get_pg_connection_trend" => await DarlingMcpPgConnectionTools.GetPgConnectionTrend(data, name, 168, cancellationToken: ct),
+            "get_pg_server_trend" => await DarlingMcpPgTrendTools.GetPgServerTrend(data, name, 168, cancellationToken: ct),
+            "get_pg_checkpoint_trend" => await DarlingMcpPgTrendTools.GetPgCheckpointTrend(data, name, 168, cancellationToken: ct),
+            "get_pg_wait_load_trend" => await DarlingMcpPgTrendTools.GetPgWaitLoadTrend(data, name, 168, cancellationToken: ct),
+            _ => await DarlingMcpPgStatementTools.GetPgQueryDetail(data, name, "1", hours_back: 168, cancellationToken: ct),
+        };
+        Assert.Contains("\"status\":\"ok\"", payload.Replace(" ", "", StringComparison.Ordinal), StringComparison.Ordinal);
+
+        var answered = await WebDataStartNote.AddAsync(data, read, name, 168, null, payload, null, ct);
+
+        var answer = Assert.IsType<JsonObject>(JsonNode.Parse(answered));
+        Assert.True(answer["window_truncated"]?.GetValue<bool>(), read + " gives a note");
+        Assert.NotNull(answer["data_start_utc"]);
+    }
 
     private static readonly string[] PostgresReads =
         [.. WebDataStartNote.TableByRead.Keys.Where(k => k.StartsWith("get_pg_", StringComparison.Ordinal) && !WebDataStartNote.EventTimeByRead.ContainsKey(k)).OrderBy(k => k, StringComparer.Ordinal)];
@@ -272,7 +326,7 @@ public sealed class WebDataStartNoteLiveTests
                 WebDataStartNote.TableByRead[read], -496610 - i, name, added, firstRow, ct,
                 runsCollector: WebDataStartNote.CollectorRunsByRead.GetValueOrDefault(read));
 
-            var answered = await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, StandInRows, null, ct);
+            var answered = await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, RowsOf(read), null, ct);
 
             var answer = Assert.IsType<JsonObject>(JsonNode.Parse(answered));
             Assert.True(answer["window_truncated"]?.GetValue<bool>(), read + " gives a note");
@@ -295,13 +349,14 @@ public sealed class WebDataStartNoteLiveTests
         for (var i = 0; i < PostgresReads.Length; i++)
         {
             var read = PostgresReads[i];
+            var rows = RowsOf(read);
             var name = "web-data-start-covered-" + read.Replace('_', '-');
             await store.SeedTableAsync(
                 WebDataStartNote.TableByRead[read], -496620 - i, name, store.End.AddDays(-30), firstRow: store.End.AddDays(-8), ct,
                 runsCollector: WebDataStartNote.CollectorRunsByRead.GetValueOrDefault(read));
 
-            Assert.Same(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, StandInRows, null, ct));
-            Assert.Same(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, StandInRows, null, ct));
+            Assert.Same(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, rows, null, ct));
+            Assert.Same(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, rows, null, ct));
         }
     }
 
@@ -369,6 +424,8 @@ public sealed class WebDataStartNoteLiveTests
     [InlineData("get_pg_connection_trend", "pg_connection_stats", null, true)]
     [InlineData("get_pg_connections", "pg_connection_stats", null, true)]
     [InlineData("get_pg_progress", "pg_progress", "pg_progress", false)]
+    [InlineData("get_pg_autovacuum_workers", "pg_autovacuum_workers", null, false)]
+    [InlineData("get_pg_disk_usage", "pg_disk_usage", "pg_disk_usage", false)]
     public async Task AWindowThatEndsBeforeTheData_SaysWhereTheDataStarts_AgainstDevPostgres(
         string read, string table, string? collector, bool notedWhenPartlyCovered)
     {
@@ -397,22 +454,29 @@ public sealed class WebDataStartNoteLiveTests
 
     /// <summary>#12836: data on both sides of the window is a gap in the collector's history, so the read's own sentence stands.</summary>
     [Theory]
-    [InlineData("get_pg_connection_trend", "pg_connection_stats")]
-    [InlineData("get_pg_connections", "pg_connection_stats")]
-    [InlineData("get_pg_progress", "pg_progress")]
-    public async Task AWindowInAGapOfTheCollector_KeepsTheReadsOwnSentence_AgainstDevPostgres(string read, string table)
+    [InlineData("get_pg_connection_trend", "pg_connection_stats", "pg_connection_stats", "unavailable")]
+    [InlineData("get_pg_connections", "pg_connection_stats", "pg_connection_stats", "unavailable")]
+    [InlineData("get_pg_progress", "pg_progress", "pg_progress", "unavailable")]
+    [InlineData("get_pg_autovacuum_workers", "pg_autovacuum_workers", "pg_autovacuum_workers", "unavailable")]
+    [InlineData("get_pg_disk_usage", "pg_disk_usage", "pg_disk_usage", "unavailable")]
+    [InlineData("get_pg_replication_stats", "pg_replication_stats", "pg_replication_stats", "empty")]
+    [InlineData("get_pg_autovacuum_health", "pg_autovacuum_stats", "pg_autovacuum_stats", "empty")]
+    [InlineData("get_pg_replication_slots", "pg_replication_slot_stats", "pg_replication_slots", "empty")]
+    [InlineData("get_pg_subscriptions", "pg_subscription_stats", "pg_subscription_stats", "empty")]
+    [InlineData("get_pg_cron_jobs", "pg_cron_job_runs", "pg_cron_job_runs", "empty")]
+    public async Task AWindowInAGapOfTheCollector_KeepsTheReadsOwnSentence_AgainstDevPostgres(string read, string table, string collector, string status)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var store = await Store.CreateAsync(ct);
-        const string unavailable = "{\"status\":\"unavailable\",\"message\":\"x\"}";
+        var answer = "{\"status\":\"" + status + "\",\"message\":\"x\"}";
         var name = "web-data-start-gap-" + read.Replace('_', '-');
         var added = store.End.AddDays(-20);
-        await store.SeedTableAsync(table, -496710, name, added, added, ct, runsCollector: table);
+        await store.SeedTableAsync(table, -496710, name, added, added, ct, runsCollector: collector);
         await store.AgeServerAsync(-496710, name, added, added, ct);
-        await store.CutAsync(table, -496710, store.End.AddDays(-10), store.End.AddDays(-5), ct);
+        await store.CutAsync(table, -496710, store.End.AddDays(-5), store.End.AddDays(-2), ct);
 
-        var inside = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-7));
-        Assert.Same(unavailable, await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, inside, unavailable, null, ct));
+        var inside = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-3));
+        Assert.Same(answer, await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, inside, answer, null, ct));
     }
 
     /// <summary>#12836: Operation Progress keeps its rows for days and the log keeps the runs for weeks, so "nothing was running" over purged rows says where the data starts.</summary>
@@ -434,6 +498,26 @@ public sealed class WebDataStartNoteLiveTests
         Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, "get_pg_progress", name, 24, kept, empty, null, ct));
     }
 
+    /// <summary>#12836: a window between two operations is quiet, not uncollected: the logged runs show the collector looked.</summary>
+    [Fact]
+    public async Task AQuietProgressWindow_BetweenTwoOperations_KeepsTheReadsOwnSentence_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string empty = "{\"status\":\"empty\",\"message\":\"x\"}";
+        const string name = "web-data-start-progress-quiet";
+        var added = store.End.AddDays(-20);
+        var first = store.End.AddDays(-4);
+        var second = store.End.AddHours(-20);
+        await store.SeedTableAsync("pg_progress", -496712, name, added, second, ct, runsCollector: "pg_progress", lastRow: second);
+
+        var between = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-2));
+        Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, "get_pg_progress", name, 24, between, empty, null, ct));
+
+        await store.SeedTableAsync("pg_progress", -496712, name, added, first, ct, lastRow: first);
+        Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, "get_pg_progress", name, 24, between, empty, null, ct));
+    }
+
     /// <summary>Each event read: table, the column that holds the event's own time, and the tool's rows key.</summary>
     private static readonly (string Read, string Table, string EventColumn)[] EventReads =
     [
@@ -449,6 +533,72 @@ public sealed class WebDataStartNoteLiveTests
         ("get_deadlocks", "deadlocks", "deadlock_time"),
         ("get_deadlock_detail", "deadlocks", "deadlock_time"),
     ];
+
+    /// <summary>#12880: the collector logged runs for longer than the table keeps rows, so a run before the purge edge says nothing
+    /// about them: a window that crosses the edge gets a note, one before it names the start, and a covered quiet one is plain.</summary>
+    [Theory]
+    [InlineData("get_pg_blocking", "pg_blocking_edges", "pg_blocking", 30)]
+    [InlineData("get_pg_session_states", "pg_session_states", "pg_session_states", 30)]
+    [InlineData("get_pg_replication_stats", "pg_replication_stats", "pg_replication_stats", 30)]
+    [InlineData("get_pg_xmin_horizon", "pg_xmin_horizon", "pg_xmin_horizon", 30)]
+    [InlineData("get_pg_cron_jobs", "pg_cron_job_runs", "pg_cron_job_runs", 30)]
+    [InlineData("get_pg_progress", "pg_progress", "pg_progress", 7)]
+    public async Task ASparseRead_PastTheRowsItsTableKeeps_SaysWhereTheDataStarts_AgainstDevPostgres(
+        string read, string table, string collector, int keptDays)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string empty = "{\"status\":\"empty\",\"message\":\"x\"}";
+        var name = "web-data-start-purged-" + read.Replace('_', '-');
+        var recent = store.End.AddHours(-1);
+        await store.SeedTableAsync(table, -496720, name, store.End.AddDays(-55), recent, ct, runsCollector: collector, lastRow: recent);
+        var edge = store.End.AddDays(-keptDays);
+
+        var across = WebDataStartNote.FormatWindowEnd(edge.AddDays(2));
+        var partly = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, across, StandInRows, null, ct)));
+        Assert.True(partly["window_truncated"]?.GetValue<bool>(), read + " gives a note");
+        Assert.InRange(ParseUtc(partly["effective_start"]), edge.AddHours(-1), edge.AddHours(1));
+
+        var before = WebDataStartNote.FormatWindowEnd(edge.AddDays(-5));
+        var gone = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, before, empty, null, ct)));
+        Assert.NotEqual("x", gone["message"]!.GetValue<string>());
+        Assert.InRange(ParseUtc(gone["hints"]!["effective_start"]), edge.AddHours(-1), edge.AddHours(1));
+
+        var covered = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-1));
+        Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, covered, empty, null, ct));
+        Assert.Same(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, StandInRows, null, ct));
+
+        /* A whole chunk outlives the edge until the purge takes it, and its rows are still on screen. */
+        var keptName = name + "-kept";
+        var kept = edge.AddHours(-20);
+        await store.SeedTableAsync(table, -496721, keptName, store.End.AddDays(-55), kept, ct, runsCollector: collector, lastRow: kept);
+        var shown = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, keptName, 168, across, StandInRows, null, ct)));
+        Assert.True(shown["window_truncated"]?.GetValue<bool>(), read + " gives a note over the kept row");
+        Assert.True(ParseUtc(shown["effective_start"]) <= kept.AddSeconds(1), read + " names no start after a row it shows");
+
+        /* A quiet window after that row and before the edge: the row proves the stretch is still stored. */
+        var quiet = WebDataStartNote.FormatWindowEnd(edge.AddHours(-10));
+        Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, read, keptName, 5, quiet, empty, null, ct));
+    }
+
+    /// <summary>#12880: these tables keep rows for longer than the log keeps runs, so the log's edge must not be named as where
+    /// their data starts.</summary>
+    [Theory]
+    [InlineData("get_pg_autovacuum_health", "pg_autovacuum_stats", "pg_autovacuum_stats")]
+    [InlineData("get_pg_replication_slots", "pg_replication_slot_stats", "pg_replication_slots")]
+    [InlineData("get_pg_subscriptions", "pg_subscription_stats", "pg_subscription_stats")]
+    public async Task ASparseRead_PastTheLogButWithinItsTable_GetsNoNote_AgainstDevPostgres(string read, string table, string collector)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        var name = "web-data-start-past-log-" + read.Replace('_', '-');
+        var recent = store.End.AddHours(-1);
+        await store.SeedTableAsync(table, -496730, name, store.End.AddDays(-100), recent, ct, runsCollector: collector, lastRow: recent);
+        await store.CutAsync(table, -496730, store.End.AddDays(-100), store.End.AddDays(-60), ct);
+
+        var across = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-57));
+        Assert.Same(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, across, StandInRows, null, ct));
+    }
 
     /// <summary>A server added two days ago whose stored events carry times from before it (a first collection stores the
     /// server's event history): over 7 days the note names the earliest event shown, which is earlier than the coverage start

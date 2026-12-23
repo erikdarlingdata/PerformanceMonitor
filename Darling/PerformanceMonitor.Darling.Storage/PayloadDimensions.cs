@@ -151,7 +151,7 @@ public static class PayloadDimensions
     public const int DigestLengthBytes = 32;
 
     /// <summary>
-    /// The content digest: SHA-256 over the UTF-8 bytes of the payload as stored inline, after <c>PgCollectorRowWriter.StripEmbeddedNuls</c>.
+    /// The content digest: SHA-256 over the UTF-8 bytes of the payload as stored inline, after <c>PgCollectorRowWriter.StorableText</c>.
     /// Callers must strip before hashing.
     /// </summary>
     public static byte[] Digest(string payload)

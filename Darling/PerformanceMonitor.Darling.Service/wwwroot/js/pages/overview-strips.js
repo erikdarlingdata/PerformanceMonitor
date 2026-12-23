@@ -21,7 +21,7 @@
  */
 import { el, mount, parseUtc, axisTime, windowFromHours, readTool, readToolWithinKeptHistory, getActiveDatabaseFilter, keptWindowStrip, emptyStrip, readErrorStrip } from "../util.js";
 import { chartZoomScope } from "../charts.js";
-import { gapThresholdMs, splitAtGaps, bucketMsOf } from "../chart-gaps.js";
+import { gapThresholdMs, splitAtGaps, bucketMsOf, xTickIntervals } from "../chart-gaps.js";
 
 /* The held zoom, one entry per server, valid for one scope (page address + preset range): the same rule charts.js keeps for its own
    charts, held here because the strips are one chart of five lines and the zoom is a span of time, not of a chart's points. */
@@ -469,10 +469,10 @@ export function drawStrips(strips, domain, width, onZoom) {
 
   /* The shared time axis under the last strip. */
   const axisTop = strips.length * (STRIP_H + STRIP_GAP) - STRIP_GAP;
-  const ticks = Math.max(2, Math.min(8, Math.floor(plotW / 90)));
+  const ticks = Math.min(8, xTickIntervals(plotW, [domain.from, domain.from + span / 2, domain.to].map((t) => timeLabel(t, span))));
   const axisG = svg("g", { class: "axis" });
   for (let i = 0; i <= ticks; i++) {
-    const t = domain.from + (span * i) / ticks;
+    const t = domain.from + (ticks ? (span * i) / ticks : 0);
     const lab = svg("text", { x: x(t), y: axisTop + 15, "text-anchor": i === 0 ? "start" : i === ticks ? "end" : "middle" });
     lab.textContent = timeLabel(t, span);
     axisG.appendChild(lab);

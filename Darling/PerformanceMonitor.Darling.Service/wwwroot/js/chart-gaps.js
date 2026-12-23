@@ -9,6 +9,7 @@
 /*
  * Collection-gap rule shared by the line charts (charts.js) and the Overview strips (pages/overview-strips.js, #6291). It lives apart from
  * charts.js so a page can use it without the SVG renderer: the harnesses that stand in for charts.js keep the rule real.
+ * The time axis's label count sits here for the same reason (#12898).
  */
 
 /* Collection gaps (#5644 W7). The service host is off overnight, so a series has a stretch with no samples; a line drawn
@@ -104,4 +105,30 @@ export function splitAtGaps(indices, times, thresholdMs) {
     prev = i;
   }
   return runs;
+}
+
+/* x-axis label room (#5586). An axis label is 11px tabular text, about 6.6px per character; two neighbours want a gap
+   between them. The tick count is how many labels fit across the plot, so none overlap at 360 px and a wide panel gets
+   more ticks, not wider ones. */
+const X_LABEL_CHAR_PX = 6.6;
+export const X_LABEL_GAP_PX = 32;
+const X_MAX_INTERVALS = 10;
+
+/** The estimated width in px of the widest of these axis labels. */
+export function labelsPx(labels) {
+  let chars = 0;
+  for (const l of labels) chars = Math.max(chars, String(l).length);
+  return chars * X_LABEL_CHAR_PX;
+}
+
+/**
+ * How many evenly spaced intervals a time axis `plotW` px wide can carry (one more label than that): 0 when not even two
+ * labels fit (the axis then keeps one), at most X_MAX_INTERVALS.
+ */
+export function xTickIntervals(plotW, labels) {
+  const px = labelsPx(labels);
+  if (plotW < 2 * px + 8) return 0;
+  /* The first and last labels are anchored inward (start and end), so the pair next to each edge needs half a label more than
+     a middle pair does: 1.5 labels and a gap per interval holds for every pair. */
+  return Math.max(1, Math.min(X_MAX_INTERVALS, Math.floor(plotW / (1.5 * px + X_LABEL_GAP_PX))));
 }

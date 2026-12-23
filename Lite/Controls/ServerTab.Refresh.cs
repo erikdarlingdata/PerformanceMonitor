@@ -627,6 +627,15 @@ public partial class ServerTab : UserControl
            pass runs in a ReadScope on this token, so the read one of them is waiting on is interrupted too. */
         if (ct.IsCancellationRequested) return null;
 
+        await RefreshNothingCollectedAsync();
+        if (_nothingCollected)
+        {
+            /* #12900: there is no data start to name on the charts. */
+            ServerDataStartUtc = null;
+            CorrelatedLanes.ServerDataStartUtc = null;
+            ApplyDataStart();
+        }
+
         /* #9232: the tab's reads are timed from here, once per tab (per Queries sub-tab), and logged when the first one completes.
            #9366: the logged total runs from the pick to the first drawn row, with the steps above and the wait before this pass split out. */
         var (loadKey, loadLabel) = CurrentFirstLoadKey();
@@ -666,6 +675,7 @@ public partial class ServerTab : UserControl
         {
             /* #8647: a read that ended without being superseded has had its say; whatever still says "Loading..." never got an answer. */
             ResolveFirstPaintLoading();
+            ApplyNothingCollectedNote();
             await RefreshOldestRetainedAsync();
         }, ct);
 
@@ -1312,7 +1322,7 @@ public partial class ServerTab : UserControl
             _blockingSlicerMetric = "Events";
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
-                BlockingSlicer.ShowEmpty("No blocked process reports in the selected time window.");
+                BlockingSlicer.ShowEmpty(NothingNote ?? "No blocked process reports in the selected time window.");
             else
                 BlockingSlicer.LoadData(data, "Blocking Events", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }
@@ -1333,7 +1343,7 @@ public partial class ServerTab : UserControl
             var data = await Task.Run(() => _dataService.GetDeadlockSlicerDataAsync(_serverId, hoursBack, fromDate, toDate));
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
-                DeadlockSlicer.ShowEmpty("No deadlocks in the selected time window.");
+                DeadlockSlicer.ShowEmpty(NothingNote ?? "No deadlocks in the selected time window.");
             else
                 DeadlockSlicer.LoadData(data, "Deadlocks", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }

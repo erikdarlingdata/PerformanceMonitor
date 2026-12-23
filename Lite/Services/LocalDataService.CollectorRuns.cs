@@ -147,6 +147,16 @@ public sealed record CollectorRunHistory(
 
 public partial class LocalDataService
 {
+    /// <summary>#12900: whether any collector ever ran successfully for this server, in the hot table or the archive.</summary>
+    public async Task<bool> HasCollectedAsync(int serverId)
+    {
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT EXISTS (SELECT 1 FROM v_collection_log WHERE server_id = $1 AND status = 'SUCCESS')";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        return await command.ExecuteScalarAsync() is true;
+    }
+
     /// <summary>
     /// Reads one server's <see cref="CollectorRunHistory"/>. A data row proves a run after its log row ages out.
     /// <para>The log read uses <c>v_collection_log</c> (hot table and archive) because archival moves rows out of the hot table

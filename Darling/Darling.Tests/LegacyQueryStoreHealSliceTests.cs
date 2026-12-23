@@ -89,7 +89,10 @@ public sealed class LegacyQueryStoreHealSliceTests
         await DropCorrectedDayAsync(connection, D0.AddDays(14), ct);
         await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BatchDays = 1, Slices = 2 }, ct);
 
-        Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, capSpent: () => true));
+        /* The cap is spent from the first commit on: a cap spent earlier stops the check before the cut (#12895). */
+        var committed = false;
+        Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+            connection, null, Reached.AddDays(1), ct, capSpent: () => committed, beforeCommit: _ => committed = true));
         var held = (await MarkerAsync(connection, ct))!;
         Assert.Equal(day15, held.SliceDay);
         Assert.Equal(1, held.SliceNext);

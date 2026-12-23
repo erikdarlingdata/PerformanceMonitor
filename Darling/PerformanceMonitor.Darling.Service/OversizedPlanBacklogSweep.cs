@@ -837,7 +837,7 @@ WHERE tqp.query_plan IS NOT NULL;";
                 command.Parameters.Add(new NpgsqlParameter
                 {
                     NpgsqlDbType = NpgsqlDbType.Text,
-                    Value = PgCollectorRowWriter.StripEmbeddedNuls(planXml ?? string.Empty),
+                    Value = PgCollectorRowWriter.StorableText(planXml ?? string.Empty),
                 });
             }
 

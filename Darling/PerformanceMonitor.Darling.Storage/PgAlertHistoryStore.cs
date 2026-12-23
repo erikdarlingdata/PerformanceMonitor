@@ -108,12 +108,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
             command.Parameters.AddWithValue(thresholdValue);
             command.Parameters.AddWithValue(record.AlertSent);
             command.Parameters.AddWithValue(record.NotificationType);
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)record.SendError ?? DBNull.Value });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = record.SendError is { } sendError ? PgCollectorRowWriter.StorableText(sendError) : DBNull.Value });
             command.Parameters.AddWithValue(record.Muted);
             /* #4348/#5320 Layer 0b: the alert text and its context are judged where they are written, because the
                source rows an alert was built from may predate the collection-time filter. Clean text is the same
                instance, so the stored row is unchanged. */
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)DerivedStoreScrub.Text(record.DetailText) ?? DBNull.Value });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = DerivedStoreScrub.Text(record.DetailText) is { } detail ? PgCollectorRowWriter.StorableText(detail) : DBNull.Value });
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)DerivedStoreScrub.Json(record.ContextJson) ?? DBNull.Value });
             if (resolution)
             {
