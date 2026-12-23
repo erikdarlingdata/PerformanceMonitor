@@ -58,10 +58,10 @@ public sealed class WebPgPolishTests
         Assert.Equal("None reported in this window.", deadlocks.GetProperty("shown").GetString());
         Assert.StartsWith("No deadlock was reported.", deadlocks.GetProperty("hover").GetString(), StringComparison.Ordinal);
 
-        /* A window the store covers only in part is not a clean "none", and the autovacuum read did not ask for runs. */
+        /* A window the store covers only in part is not a clean "none", and a server logs only the runs its settings ask for (#12904). */
         Assert.Contains("does not cover", r.GetProperty("config").GetProperty("shown").GetString(), StringComparison.Ordinal);
-        Assert.Contains("not read", r.GetProperty("vacuum").GetProperty("shown").GetString(), StringComparison.Ordinal);
-        Assert.Equal("No table has dead tuples.", r.GetProperty("vacuum").GetProperty("hover").GetString());
+        Assert.Equal("None logged in this window.", r.GetProperty("vacuum").GetProperty("shown").GetString());
+        Assert.Equal("No log event in that family was stored.", r.GetProperty("vacuum").GetProperty("hover").GetString());
 
         var blocking = r.GetProperty("blocking");
         Assert.Equal("None reported in this window.", blocking.GetProperty("shown").GetString());

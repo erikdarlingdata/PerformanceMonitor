@@ -1041,7 +1041,7 @@ public sealed class ServerPageTabsTests
 
         var problems = new List<string>();
 
-        /* The one duplicate with an argument: registry/tab -> the read, and the parameter that makes the
+        /* The duplicates with an argument: registry/tab -> the read, and the parameter or key that makes the
            second fetch a different question. Keyed on both halves because a read duplicated on some OTHER
            tab is not what this argument was made about. */
         var parameterisedTwice = new Dictionary<string, (string Read, string Distinguisher)>(StringComparer.Ordinal)
@@ -1049,6 +1049,8 @@ public sealed class ServerPageTabsTests
             ["POSTGRES_TABS/storage"] = ("get_pg_index_bloat", "answered_only: true"),
             /* #6158: the system_health CPU chart reads the whole window as time buckets, the entries table the newest rows. */
             ["SERVER_TABS/events"] = ("get_health_parser_system_health", "chart: true"),
+            /* #12904: the log row asks for errors, the vacuum row for the autovacuum family (TIMELINE_READ_PARAMS in pg-timeline-model.js). */
+            ["POSTGRES_TABS/timeline"] = ("get_pg_log_events", "vacuum: \"get_pg_log_events\""),
         };
 
         var exemptionsUsed = new HashSet<string>(StringComparer.Ordinal);
