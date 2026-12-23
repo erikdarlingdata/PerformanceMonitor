@@ -102,6 +102,9 @@ public partial class AgentChangesTab : UserControl
         first.Message + Environment.NewLine + Environment.NewLine + row.Kind + " on " + row.Server + Environment.NewLine
         + (row.Target.Length > 0 ? row.Target + Environment.NewLine : "")
         + (first.FactsText.Length > 0 ? first.FactsText + Environment.NewLine : "") + Environment.NewLine
+        + "The facts the agent saw when it proposed:" + Environment.NewLine
+        + (row.BindingText.Length > 0 ? row.BindingText : ProposalViewRow.NotRecorded) + Environment.NewLine + Environment.NewLine
+        + "Investigation request: " + (string.IsNullOrEmpty(row.RequestId) ? ProposalViewRow.NotRecorded : row.RequestId) + Environment.NewLine + Environment.NewLine
         + "The agent's reason (the agent's own words): " + (row.Reason.Length > 0 ? row.Reason : "none given") + Environment.NewLine + Environment.NewLine
         + "Run this action on the monitored server?";
 
@@ -128,8 +131,7 @@ public partial class AgentChangesTab : UserControl
                 return;
             }
 
-            var ask = MessageBox.Show(Window.GetWindow(this), ApproveConfirmText(selected, first), "Approve agent action", MessageBoxButton.OKCancel, MessageBoxImage.Question);
-            if (ask != MessageBoxResult.OK)
+            if (!AskApprove(ApproveConfirmText(selected, first)))
             {
                 Status?.Invoke("Not approved. The proposal is still waiting.");
                 return;
@@ -144,6 +146,41 @@ public partial class AgentChangesTab : UserControl
         {
             Status?.Invoke("Could not approve the proposal: " + ex.Message);
         }
+    }
+
+    /// <summary>The confirm question in a window that scrolls: a message box cuts a long list of facts off at the screen's edge (#12805).
+    /// Cancel is the default button.</summary>
+    private bool AskApprove(string question)
+    {
+        var dialog = new Window
+        {
+            Title = "Approve agent action",
+            Width = 640,
+            Height = 520,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = Window.GetWindow(this),
+            ShowInTaskbar = false,
+        };
+        dialog.SetResourceReference(BackgroundProperty, "BackgroundBrush");
+        var text = new TextBox
+        {
+            Text = question,
+            IsReadOnly = true,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        };
+        System.Windows.Automation.AutomationProperties.SetName(text, "What you are approving");
+        var approve = new Button { Content = "OK", Width = 90, Height = 26, Margin = new Thickness(0, 0, 8, 0) };
+        approve.Click += (_, _) => dialog.DialogResult = true;
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+        buttons.Children.Add(approve);
+        buttons.Children.Add(new Button { Content = "Cancel", Width = 90, Height = 26, IsCancel = true, IsDefault = true });
+        var panel = new DockPanel { Margin = new Thickness(12) };
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        panel.Children.Add(buttons);
+        panel.Children.Add(text);
+        dialog.Content = panel;
+        return dialog.ShowDialog() == true;
     }
 
     private void ShowSwitch()

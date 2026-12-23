@@ -108,6 +108,28 @@ public sealed class SettingsWindowTabsTests : IDisposable
         });
     }
 
+    /// <summary>#12805: the two Identity Capacity bars are edited here, and a critical bar below the warning bar is refused.</summary>
+    [Fact]
+    public void TheIdentityBars_AreSaved_AndACriticalBelowTheWarningIsRefused()
+    {
+        StaTestThread.Run(() =>
+        {
+            var window = NewWindow();
+            window.AlertIdentityCapacityWarningBox.Text = "65";
+            window.AlertIdentityCapacityCriticalBox.Text = "88";
+            var clean = new SettingsValidationErrors();
+            var row = window.BuildAlertRowFromControls(clean);
+            Assert.Equal(0, clean.Count);
+            Assert.Equal(65, row.IdentityCapacityWarningPercent);
+            Assert.Equal(88, row.IdentityCapacityCriticalPercent);
+
+            window.AlertIdentityCapacityCriticalBox.Text = "60";
+            var errors = new SettingsValidationErrors();
+            window.BuildAlertRowFromControls(errors);
+            Assert.Equal(1, errors.Count);
+        });
+    }
+
     [Fact]
     public void SaveValidation_AnErrorOnAHiddenTabSelectsIt_AndNoErrorLeavesTheSelectionAlone()
     {

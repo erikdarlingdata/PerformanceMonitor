@@ -229,6 +229,7 @@ public sealed class ViewerGridTimeColumnSortMemberTests
         { "InvestigationsWindow.xaml", "JournalGrid", "TimeDisplay", Name(typeof(InvestigationJournalViewRow)), "EventTimeUtc" },
         { "InvestigationsWindow.xaml", "NotesGrid", "CreatedDisplay", Name(typeof(InvestigationNoteViewRow)), "CreatedAtUtc" },
         { "InvestigationsWindow.xaml", "NotesGrid", "ExpiresDisplay", Name(typeof(InvestigationNoteViewRow)), "ExpiresAtUtc" },
+        { "InvestigationsWindow.xaml", "ProfilesGrid", "SavedDisplay", Name(typeof(InvestigationsWindow.ProfileListItem)), "SavedAtUtc" },
         { "AgentChangesTab.xaml", "ChangesGrid", "WhenDisplay", Name(typeof(AgentChangeViewRow)), "CalledAtUtc" },
         { "AgentChangesTab.xaml", "RefusalsGrid", "WhenDisplay", Name(typeof(AgentRefusalViewRow)), "AtUtc" },
         { "AgentChangesTab.xaml", "ProposalsGrid", "ExpiresDisplay", Name(typeof(ProposalViewRow)), "ExpiresAtUtc" },

@@ -197,7 +197,7 @@ public sealed class ProposalViewRow
     /// <summary>The check before Approve: what is wrong with it, or null.</summary>
     internal static string? ApproveError(ProposalViewRow? selected) =>
         selected is null ? "Select a proposal first."
-        : !selected.IsPending ? "This proposal is " + selected.State + ", so there is nothing to approve."
+        : !selected.IsPending ? "This proposal is not waiting (" + selected.StateDisplay + "), so there is nothing to approve."
         : !selected.CanApproveHere ? selected.ApprovalDetail
         : null;
 
@@ -218,7 +218,9 @@ public sealed class ProposalViewRow
                     rows.Add(new ProposalViewRow
                     {
                         ProposalId = id,
-                        Kind = Capitalized(Text(item, "kind") ?? Text(item, "tool") ?? ""),
+                        Kind = KindWords(Text(item, "tool"), Text(item, "kind")),
+                        RequestId = Text(item, "request_id"),
+                        BindingText = FactLines(item["binding"] as JsonObject),
                         Server = Text(item, "server_name") ?? "",
                         Target = Text(item, "target_text")
                             ?? (item["target"] is JsonObject t ? string.Join(", ", t.Select(p => p.Key + "=" + (p.Value?.ToJsonString().Trim('"') ?? ""))) : ""),
@@ -244,7 +246,46 @@ public sealed class ProposalViewRow
         return rows;
     }
 
-    private static string Capitalized(string text) => text.Length == 0 ? text : char.ToUpper(text[0], CultureInfo.CurrentCulture) + text[1..];
+    /// <summary>The web page's words for the server action of <paramref name="tool"/> (#12805). An unknown one shows as the service sent it.</summary>
+    private static string KindWords(string? tool, string? kind) => tool switch
+    {
+        "force_query_store_plan" or "unforce_query_store_plan" => "Force or unforce a plan",
+        "evict_cached_plan" => "Evict a cached plan",
+        "kill_session" => "Kill a session",
+        "recompile_module" => "Recompile a module",
+        "create_plan_guide" => "Create a plan guide",
+        "drop_plan_guide" => "Drop a plan guide",
+        _ => kind ?? tool ?? "",
+    };
+
+    /// <summary>The web page's words for a state; an unknown code shows as it is.</summary>
+    internal static string StateWords(string state) => state switch
+    {
+        ProposalStates.Pending => "Waiting for a person",
+        "approved" => "Approved, running",
+        "run" => "Run",
+        "failed" => "Failed",
+        "unknown" => "Outcome unknown",
+        "refused" => "Refused",
+        "expired" => "Expired",
+        "superseded" => "Superseded: the facts changed",
+        "voided" => "Voided",
+        _ => state,
+    };
+
+    /// <summary>One line per fact, in full; a fact with no value says so.</summary>
+    private static string FactLines(JsonObject? facts) => facts is null ? "" : string.Join(Environment.NewLine,
+        facts.Select(p => p.Key + ": " + (p.Value is null ? NotRecorded : p.Value is JsonValue v && v.TryGetValue(out string? s) ? s : p.Value.ToJsonString())));
+
+    internal const string NotRecorded = "not recorded";
+
+    public string StateDisplay => StateWords(State);
+
+    /// <summary>The investigation request the proposal came from.</summary>
+    public string? RequestId { get; init; }
+
+    /// <summary>What the agent saw when it proposed (the binding), one fact per line.</summary>
+    public string BindingText { get; init; } = "";
 
     private static string? Text(JsonObject o, string name) => o[name] is JsonValue v && v.TryGetValue(out string? s) ? s : null;
 
