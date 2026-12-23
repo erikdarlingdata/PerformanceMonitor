@@ -2359,7 +2359,7 @@ public sealed class AlertReadFailureSurfaceTests
         }
 
         /* Plus the two composed values, which are not on the record. */
-        Assert.Contains("finding = alertReadFinding", block, StringComparison.Ordinal);
+        Assert.Contains("finding = AlertReadFailureCounter.FormatFinding(alertReads)", block, StringComparison.Ordinal);
         Assert.Contains("note = AlertReadFailureCounter.WindowNote", block, StringComparison.Ordinal);
     }
 
