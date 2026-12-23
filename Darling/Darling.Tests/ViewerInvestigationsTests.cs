@@ -228,6 +228,26 @@ public sealed class InvestigationsWindowStaTests
         });
     }
 
+    /// <summary>The combos show words, and the store gets the codes it always got.</summary>
+    [Fact]
+    public void ComboItems_ShowWords_AndCarryTheStoredCodes()
+    {
+        OnWindow(false, window =>
+        {
+            static string?[] Codes(System.Windows.Controls.ComboBox box) =>
+                box.Items.OfType<System.Windows.Controls.ComboBoxItem>().Select(i => i.Tag as string).ToArray();
+
+            Assert.Equal(new[] { null, "open", "claimed", "reported", "closed", "expired" }, Codes(window.RequestStateFilter));
+            Assert.Equal(new[] { "right", "partly", "wrong" }, Codes(window.FeedbackVerdictBox));
+            Assert.Equal(new[] { null, "real", "false_positive", "needs_person" }, Codes(window.FeedbackCorrectedBox));
+
+            Assert.Null(window.SelectedStateFilter);
+            window.RequestStateFilter.SelectedIndex = 1;
+            Assert.Equal("open", window.SelectedStateFilter);
+            return Task.CompletedTask;
+        });
+    }
+
     [Fact]
     public void SaveFeedback_NeedsAReport_AndTheRulesWords_BeforeTheStore()
     {
@@ -237,7 +257,7 @@ public sealed class InvestigationsWindowStaTests
             Assert.Equal("Select a report to give feedback on.", window.StatusText.Text);
 
             /* The first choice of each box is "right" and "keep the report's verdict" (no correction). */
-            Assert.Null(InvestigationsWindow.CorrectedVerdictOf(((System.Windows.Controls.ComboBoxItem)window.FeedbackCorrectedBox.SelectedItem).Content as string));
+            Assert.Null(InvestigationsWindow.CorrectedVerdictOf(((System.Windows.Controls.ComboBoxItem)window.FeedbackCorrectedBox.SelectedItem).Tag as string));
             Assert.Equal("false_positive", InvestigationsWindow.CorrectedVerdictOf("false_positive"));
 
             var item = new InvestigationsWindow.FeedbackReportItem(new PerformanceMonitor.Common.InvestigationFeedbackListRow(
@@ -252,7 +272,7 @@ public sealed class InvestigationsWindowStaTests
             Assert.Equal(30, window.FeedbackDays);
             var label = InvestigationsWindow.FeedbackWindowLabel(window.FeedbackDays);
             Assert.Contains("last 30 days", label, StringComparison.Ordinal);
-            Assert.Contains("a later one that gives none does not displace it", label, StringComparison.Ordinal);
+            Assert.Contains("A later one that gives none does not displace it", InvestigationsWindow.FeedbackRuleTooltip, StringComparison.Ordinal);
             Assert.Equal(item.Row.ReportedAtUtc, item.ReportedAtUtc);
         });
     }

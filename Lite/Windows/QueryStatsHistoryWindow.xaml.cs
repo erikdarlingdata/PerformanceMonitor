@@ -104,8 +104,8 @@ public partial class QueryStatsHistoryWindow : Window
                 var zone = _displayZone();
                 var first = ServerTimeHelper.FormatInstant(_historyData.First().CollectionTime, zone, "MM/dd HH:mm");
                 var last = ServerTimeHelper.FormatInstant(_historyData.Last().CollectionTime, zone, "MM/dd HH:mm");
-                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)} | " +
-                                   $"Total Executions: {totalExec:N0} | Total CPU: {totalCpu:N1} ms";
+                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)}, " +
+                                   $"Total Executions: {totalExec:N0}, Total CPU: {totalCpu:N1} ms";
             }
             else
             {
@@ -204,7 +204,7 @@ public partial class QueryStatsHistoryWindow : Window
 
             if (string.IsNullOrEmpty(plan))
             {
-                MessageBox.Show("No query plan found in collected data or the live plan cache for this query hash.", "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show("No plan stored for this query, and none in the live plan cache.", "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 

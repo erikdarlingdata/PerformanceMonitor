@@ -29,7 +29,7 @@ public partial class InvestigationsWindow : Window
 {
     /// <summary>The status line a read-only seat shows in place of the write controls.</summary>
     internal const string ReadOnlyMessage =
-        "Read-only connection: investigations can be viewed but not closed, and notes, profiles and report feedback cannot be changed here. " +
+        "Read-only connection. Nothing can be changed here. " +
         ViewerReadOnlyException.HowToConnectAsAdmin;
 
     private readonly ViewerDataService _dataService;
@@ -82,7 +82,7 @@ public partial class InvestigationsWindow : Window
 
     /// <summary>The state filter's value: null for All.</summary>
     internal string? SelectedStateFilter =>
-        RequestStateFilter.SelectedItem is ComboBoxItem { Content: string text } && text != "All" ? text : null;
+        RequestStateFilter.SelectedItem is ComboBoxItem { Tag: string state } ? state : null;
 
     /// <summary>Why Close cannot run, or null when it can.</summary>
     internal static string? CloseError(InvestigationRequestViewRow? selected, string? reason)
@@ -183,7 +183,11 @@ public partial class InvestigationsWindow : Window
     /// <summary>What the counts and the list are taken over, in words, and the settled-verdict rule the counts use (#5913).</summary>
     internal static string FeedbackWindowLabel(int days) =>
         string.Create(CultureInfo.InvariantCulture,
-            $"Counts and list: reported requests opened in the last {days} days. The newest feedback that gives a corrected verdict settles a request; a later one that gives none does not displace it.");
+            $"Reported requests opened in the last {days} days.");
+
+    /// <summary>The settled-verdict rule the counts use, shown as the label's tooltip.</summary>
+    internal const string FeedbackRuleTooltip =
+        "The counts and the list use these requests. The newest feedback that gives a corrected verdict settles a request. A later one that gives none does not displace it.";
 
     /// <summary>The window the feedback tab reads: the chosen number of days.</summary>
     internal int FeedbackDays =>
@@ -204,6 +208,7 @@ public partial class InvestigationsWindow : Window
             }
 
             FeedbackWindowText.Text = FeedbackWindowLabel(FeedbackDays);
+            FeedbackWindowText.ToolTip = FeedbackRuleTooltip;
             FeedbackTruncatedText.Text = truncated
                 ? string.Create(CultureInfo.InvariantCulture, $"Showing the newest {ViewerDataService.InvestigationFeedbackListLimit} reports; the counts above cover all of them.")
                 : "";
@@ -504,8 +509,8 @@ public partial class InvestigationsWindow : Window
     internal async Task SaveFeedbackCommandAsync()
     {
         var selected = FeedbackReportsGrid.SelectedItem as FeedbackReportItem;
-        var verdict = (FeedbackVerdictBox.SelectedItem as ComboBoxItem)?.Content as string;
-        var corrected = (FeedbackCorrectedBox.SelectedItem as ComboBoxItem)?.Content as string;
+        var verdict = (FeedbackVerdictBox.SelectedItem as ComboBoxItem)?.Tag as string;
+        var corrected = (FeedbackCorrectedBox.SelectedItem as ComboBoxItem)?.Tag as string;
         if (FeedbackError(selected, verdict, corrected, FeedbackMissedBox.Text, FeedbackCommentBox.Text) is { } error)
         {
             ShowStatus(error);

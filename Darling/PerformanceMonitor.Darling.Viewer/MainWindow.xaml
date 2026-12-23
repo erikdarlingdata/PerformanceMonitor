@@ -1381,7 +1381,7 @@
 
                 <!-- PerfCast (#10529): one server's CPU headroom projection, the same read and engine as get_headroom_projection.
                      Self-loading with its own server picker, beside Identity Capacity. -->
-                <TabItem x:Name="PerfCastTabItem" Header="PerfCast (projection)">
+                <TabItem x:Name="PerfCastTabItem" Header="PerfCast projection">
                     <local:PerfCastTab x:Name="PerfCastContent" Margin="0,8,0,0"/>
                 </TabItem>
 

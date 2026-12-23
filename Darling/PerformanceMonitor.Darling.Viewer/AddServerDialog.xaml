@@ -198,7 +198,7 @@
                       Foreground="{DynamicResource ForegroundBrush}" IsChecked="False"/>
             <CheckBox x:Name="EnabledCheckBox" Content="E_nable data collection for this server"
                       Foreground="{DynamicResource ForegroundBrush}" IsChecked="True" Margin="0,6,0,0"/>
-            <CheckBox x:Name="FavoriteCheckBox" Content="Mar_k as favorite (appears at top of list)"
+            <CheckBox x:Name="FavoriteCheckBox" Content="Mar_k as favorite" ToolTip="Appears at the top of the list"
                       Foreground="{DynamicResource ForegroundBrush}" Margin="0,6,0,0"/>
             <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                 <TextBlock Text="Database:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
@@ -231,7 +231,7 @@
                 </ComboBox>
             </StackPanel>
             <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
-                <TextBlock Text="Capture plans:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
+                <TextBlock Text="Collect plans:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
                 <ComboBox x:Name="CapturePlansBox" Width="240" SelectedIndex="0"
                           ToolTip="Whether the service fetches execution-plan XML for THIS server. 'Use the service setting' follows Settings, Collection, Capture execution plans (all servers). On or Off overrides it for just this server: Off collects query and procedure statistics without plan XML, On keeps plans even when the service setting is off.">
                     <ComboBoxItem Content="Use the service setting" Tag="service"/>

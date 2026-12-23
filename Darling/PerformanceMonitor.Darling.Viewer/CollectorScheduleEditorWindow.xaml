@@ -62,9 +62,9 @@
                       SelectionChanged="PresetCombo_SelectionChanged"
                       ToolTip="Aggressive, Balanced and Low-Impact bulk-set collection frequencies and leave retention alone. They leave enabled state alone too, unless every collector is off, and then they turn the collectors that are on by default back on. Off turns every collector off and keeps frequencies, run times and retention.">
                 <ComboBoxItem Content="Custom"/>
-                <ComboBoxItem Content="Aggressive"/>
-                <ComboBoxItem Content="Balanced"/>
                 <ComboBoxItem Content="Low-Impact"/>
+                <ComboBoxItem Content="Balanced"/>
+                <ComboBoxItem Content="Aggressive"/>
                 <ComboBoxItem Content="Off"/>
             </ComboBox>
             <Button x:Name="ResetDefaultsButton" Content="_Reset to Defaults" Margin="16,0,0,0" Click="ResetDefaults_Click"
@@ -105,7 +105,7 @@
                      default" (no value here, so the fleet's time applies, or none), and on a server row "None" (no fixed
                      time on this server, which stops a fleet-wide time). The line under the grid says what the selected
                      row's time means in server time and UTC. -->
-                <DataGridTextColumn Header="Run at" Binding="{Binding RunAtText}" Width="90"/>
+                <DataGridTextColumn Header="Run at (HH:MM)" Binding="{Binding RunAtText}" Width="110"/>
                 <!-- Retention is fleet-wide: the purge reads one value per collector for every server, so a server scope shows it read-only. -->
                 <DataGridTextColumn x:Name="KeepColumn" Header="Keep (days)" Binding="{Binding RetentionDays}" Width="90"/>
                 <!-- The #3477 per-collector database scope: comma-separated names (the excluded-databases

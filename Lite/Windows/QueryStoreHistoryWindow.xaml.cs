@@ -107,8 +107,8 @@ public partial class QueryStoreHistoryWindow : Window
                 var zone = _displayZone();
                 var first = ServerTimeHelper.FormatInstant(_historyData.First().CollectionTime, zone, "MM/dd HH:mm");
                 var last = ServerTimeHelper.FormatInstant(_historyData.Last().CollectionTime, zone, "MM/dd HH:mm");
-                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)} | " +
-                                   $"Total Executions: {totalExec:N0} | " +
+                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)}, " +
+                                   $"Total Executions: {totalExec:N0}, " +
                                    (planCount > 1 ? $"{planCount} different plans" : "Single plan");
             }
             else

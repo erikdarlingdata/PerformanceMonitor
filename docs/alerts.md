@@ -51,7 +51,7 @@ All thresholds are configurable in Settings, on the **Alert rules** tab.
 - **PagerDuty** — native Events API v2 integration that triggers PagerDuty incidents with proper severity mapping (critical/error/warning/info) and automatic incident correlation via dedup_key. Supports both US and EU data centers
 - **Generic webhook** — HTTP POST to any configurable endpoint for integration with other alerting systems (Opsgenie, n8n, custom automation, etc.). Darling can sign these posts: see [Signed webhooks](signed-webhooks.md).
 
-All cooldown periods are independently configurable in Settings, on the **Delivery** tab (the **Alert Delivery** section in Lite).
+All cooldown periods are independently configurable in Settings, on the **Delivery** tab (the **Delivery** section in Lite).
 
 In Darling, an alert that clears can also be sent to Slack, Teams, the generic webhook and email. Each channel has a Send resolutions setting. It is off by default. A route can override it for its own destinations.
 

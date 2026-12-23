@@ -377,7 +377,7 @@ public sealed class AdminServerEditBehaviourTests
     [InlineData("postgres", """{"port":"65536"}""", "typed", "Port must be between 1 and 65535, or blank for the default (5432).")]
     [InlineData("postgres", """{"port":"","username":" "}""", "typed", "Username is required for SQL Server authentication.")]
     [InlineData("sql", """{"username":" ","monthly_cost_usd":"x"}""", "typed", "Username is required for SQL Server authentication.")]
-    [InlineData("sp", """{"username":""}""", "typed", "The Application (client) ID is required for service-principal authentication.")]
+    [InlineData("sp", """{"username":""}""", "typed", "Client (Application) ID is required for service principal authentication.")]
     [InlineData("windows", """{"auth":"SQL","username":"","monthly_cost_usd":"x"}""", "", "Username is required for SQL Server authentication.")]
     [InlineData("sql", """{"host":"sql-b","monthly_cost_usd":"x"}""", "", PasswordNeeded)]
     [InlineData("windows", """{"monthly_cost_usd":"-5"}""", "", "Monthly cost must be a number, zero or more.")]

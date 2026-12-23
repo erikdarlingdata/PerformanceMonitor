@@ -445,8 +445,8 @@ public partial class SettingsWindow : Window
         }
 
         CollectionStatusText.Text = _paused
-            ? "Status: Paused (the Darling service is not collecting)"
-            : "Status: Collecting (managed by the Darling service)";
+            ? "Status: Paused"
+            : "Status: Collecting";
         /* The "_" keeps Alt+L alive across the state swap — see the XAML for why the key is on
            "Collection" (the word both states share) rather than on the verb. */
         PauseResumeButton.Content = _paused ? "Resume Co_llection" : "Pause Co_llection";
@@ -2409,7 +2409,7 @@ public partial class SettingsWindow : Window
             }
             else
             {
-                MessageBox.Show($"Failed to send test email:\n\n{error}", "Test Email Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show($"Failed to send test email:\n\n{error}\n\nCheck the SMTP server, port and login on the Delivery tab in Settings.", "Test Email Failed", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
         finally
@@ -2502,12 +2502,12 @@ public partial class SettingsWindow : Window
             }
             else
             {
-                MessageBox.Show($"Failed to send PagerDuty test notification:\n\n{error}", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show($"Failed to send PagerDuty test notification:\n\n{error}\n\nCheck the PagerDuty routing key on the Delivery tab in Settings.", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Failed to send PagerDuty test notification:\n\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"Failed to send PagerDuty test notification:\n\n{ex.Message}\n\nCheck the PagerDuty routing key on the Delivery tab in Settings.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -2538,12 +2538,12 @@ public partial class SettingsWindow : Window
             }
             else
             {
-                MessageBox.Show($"Failed to send Teams test notification:\n\n{error}", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show($"Failed to send Teams test notification:\n\n{error}\n\nCheck the Teams webhook URL on the Delivery tab in Settings.", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Failed to send Teams test notification:\n\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"Failed to send Teams test notification:\n\n{ex.Message}\n\nCheck the Teams webhook URL on the Delivery tab in Settings.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -2574,12 +2574,12 @@ public partial class SettingsWindow : Window
             }
             else
             {
-                MessageBox.Show($"Failed to send Slack test notification:\n\n{error}", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show($"Failed to send Slack test notification:\n\n{error}\n\nCheck the Slack webhook URL on the Delivery tab in Settings.", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Failed to send Slack test notification:\n\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"Failed to send Slack test notification:\n\n{ex.Message}\n\nCheck the Slack webhook URL on the Delivery tab in Settings.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -2638,12 +2638,12 @@ public partial class SettingsWindow : Window
             }
             else
             {
-                MessageBox.Show($"Failed to send generic webhook test notification:\n\n{error}", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show($"Failed to send generic webhook test notification:\n\n{error}\n\nCheck the generic webhook URL on the Delivery tab in Settings.", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Failed to send generic webhook test notification:\n\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"Failed to send generic webhook test notification:\n\n{ex.Message}\n\nCheck the generic webhook URL on the Delivery tab in Settings.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -2751,7 +2751,7 @@ public partial class SettingsWindow : Window
            the dialog's banner already said could not happen. */
         if (_dataService is not null && _dataService.IsReadOnly)
         {
-            InAppMessage.Show(this, "Settings", "Your viewer preferences were saved. The monitoring settings are read-only on this seat, so they were left as they are.");
+            InAppMessage.Show(this, "Settings", "Your viewer preferences were saved. This is a read-only connection, so the monitoring settings were left as they are.");
             return;
         }
 

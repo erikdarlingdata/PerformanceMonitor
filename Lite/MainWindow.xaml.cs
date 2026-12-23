@@ -54,8 +54,8 @@ public partial class MainWindow : Window
        Switching to a server's tab words the status bar from this, so "Data loaded" is not lost on the way back (F19). */
     private readonly Dictionary<string, string> _serverStatusSuffix = new();
 
-    private const string ReadyCollectionActive = "Ready - Collection active";
-    private const string ReadyCollectionStarting = "Ready - Collection starting";
+    private const string ReadyCollectionActive = "Collection active";
+    private const string ReadyCollectionStarting = "Collection starting";
 
     /// <summary>
     /// The status bar's text once the window is up: "Collection active" when a collection cycle has run or is running, else
@@ -76,7 +76,7 @@ public partial class MainWindow : Window
     /// once the server's first collection has finished. One wording for the moment the tab opens and every later switch to it.
     /// </summary>
     internal static string ConnectedStatusText(string displayName, string? suffix) =>
-        string.IsNullOrEmpty(suffix) ? $"Connected to {displayName}" : $"Connected to {displayName} - {suffix}";
+        string.IsNullOrEmpty(suffix) ? $"Connected to {displayName}" : $"Connected to {displayName}, {suffix}";
 
     /// <summary>
     /// The status bar text for a server tab whose server the last connection check could not reach (#8304): the server is named
@@ -1295,9 +1295,9 @@ public partial class MainWindow : Window
 
         if (health.LoggingFailures > 0)
         {
-            text.Text = $"Logging: BROKEN ({health.LoggingFailures} failures)";
+            text.Text = $"Logging: failing ({health.LoggingFailures})";
             text.SetResourceReference(TextBlock.ForegroundProperty, "CriticalTextBrush");
-            text.ToolTip = $"collection_log INSERT is failing.\nThis means collector errors are invisible.\nCheck the log file for details.";
+            text.ToolTip = "Collector errors cannot be saved, so they do not show. Check the log file.";
         }
         else if (health.ErroringCollectors > 0)
         {
@@ -1314,7 +1314,7 @@ public partial class MainWindow : Window
                increment ConsecutiveErrors, so without this branch the status bar
                would show OK while a blocking, deadlock or long-query capture is dead. */
             var names = string.Join(", ", health.XeSessionFailures.Select(e => e.CollectorName));
-            text.Text = $"Capture down: {names}";
+            text.Text = $"Sessions down: {names}";
             text.SetResourceReference(TextBlock.ForegroundProperty, "CriticalTextBrush");
             text.ToolTip = string.Join("\n", health.XeSessionFailures.Select(e =>
                 $"{e.CollectorName}: {e.XeSessionMessage}"));
@@ -2057,7 +2057,7 @@ public partial class MainWindow : Window
                         if (hasLowDisk) extras.Add("low disk");
                         if (hasFailedJob) extras.Add("failed job");
                         var extraLine = extras.Count > 0 ? $"\n{string.Join(", ", extras)}" : "";
-                        text.ToolTip = $"Blocking: {blockingCount}, Deadlocks: {deadlockCount}{extraLine}\nClick to dismiss · Right-click for options";
+                        text.ToolTip = $"Blocking: {blockingCount}, Deadlocks: {deadlockCount}{extraLine}\nClick to dismiss. Right-click for options.";
                     }
                 }
                 else

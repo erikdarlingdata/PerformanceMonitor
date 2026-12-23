@@ -119,7 +119,7 @@
                     <ComboBoxItem Content="Strict"/>
                 </ComboBox>
             </StackPanel>
-            <CheckBox x:Name="TrustCertCheckBox" Content="Trust ser_ver certificate (skip certificate validation)"
+            <CheckBox x:Name="TrustCertCheckBox" Content="Trust ser_ver certificate without validating it"
                       Foreground="{DynamicResource ForegroundBrush}" IsChecked="False" Margin="0,6,0,0"/>
         </StackPanel>
 

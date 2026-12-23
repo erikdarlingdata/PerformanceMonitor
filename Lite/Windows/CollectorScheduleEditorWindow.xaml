@@ -69,7 +69,7 @@
             <DataGrid.Columns>
                 <DataGridCheckBoxColumn Header="Enabled" Binding="{Binding Enabled, UpdateSourceTrigger=PropertyChanged}" Width="65"/>
                 <DataGridTextColumn Header="Collector" Binding="{Binding Name}" Width="160" IsReadOnly="True"/>
-                <DataGridTextColumn Header="Frequency (min)" Binding="{Binding FrequencyMinutes, UpdateSourceTrigger=LostFocus}" Width="110"/>
+                <DataGridTextColumn Header="Every (min)" Binding="{Binding FrequencyMinutes, UpdateSourceTrigger=LostFocus}" Width="110"/>
                 <DataGridTextColumn Header="Look back (days)" Binding="{Binding RetentionDays, UpdateSourceTrigger=LostFocus}" Width="110"/>
                 <DataGridTextColumn Header="Run at (HH:MM)" Binding="{Binding RunAt, UpdateSourceTrigger=LostFocus}" Width="110"/>
                 <DataGridTextColumn Header="Schedule" Binding="{Binding FrequencyDisplay}" SortMemberPath="FrequencyMinutes" Width="140" IsReadOnly="True"/>

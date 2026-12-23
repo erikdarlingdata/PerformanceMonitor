@@ -48,12 +48,12 @@
                         <ComboBox x:Name="RequestStateFilter" Width="120" SelectedIndex="0"
                                   AutomationProperties.Name="Request state filter"
                                   SelectionChanged="RequestStateFilter_SelectionChanged">
-                            <ComboBoxItem Content="All"/>
-                            <ComboBoxItem Content="open"/>
-                            <ComboBoxItem Content="claimed"/>
-                            <ComboBoxItem Content="reported"/>
-                            <ComboBoxItem Content="closed"/>
-                            <ComboBoxItem Content="expired"/>
+                            <ComboBoxItem Content="All states"/>
+                            <ComboBoxItem Content="Open" Tag="open"/>
+                            <ComboBoxItem Content="Claimed" Tag="claimed"/>
+                            <ComboBoxItem Content="Reported" Tag="reported"/>
+                            <ComboBoxItem Content="Closed" Tag="closed"/>
+                            <ComboBoxItem Content="Expired" Tag="expired"/>
                         </ComboBox>
                         <Button Content="Re_fresh" Width="80" Height="26" Margin="8,0,0,0" Click="Refresh_Click"/>
                     </StackPanel>
@@ -70,7 +70,7 @@
                             <DataGridTextColumn Header="State" Binding="{Binding State}" Width="70"/>
                             <DataGridTextColumn Header="Alerts" Binding="{Binding AlertCount}" Width="50"/>
                             <DataGridTextColumn Header="Claimed by" Binding="{Binding ClaimedBy}" Width="100"/>
-                            <DataGridTextColumn Header="Lease" Binding="{Binding LeaseDisplay}" SortMemberPath="LeaseUntilUtc" Width="80"/>
+                            <DataGridTextColumn Header="Lease until" Binding="{Binding LeaseDisplay}" SortMemberPath="LeaseUntilUtc" Width="80"/>
                             <DataGridTextColumn Header="Claims" Binding="{Binding ClaimsDisplay}" SortMemberPath="ClaimCount" Width="55"/>
                             <DataGridTextColumn Header="Expires" Binding="{Binding ExpiresDisplay}" Width="150" SortMemberPath="ExpiresAtUtc"/>
                             <DataGridTextColumn Header="Verdict" Binding="{Binding Verdict}" Width="90"/>
@@ -207,16 +207,16 @@
                         <WrapPanel Grid.Row="0" Orientation="Horizontal">
                             <TextBlock Text="The report was:" VerticalAlignment="Center" Margin="0,0,6,0"/>
                             <ComboBox x:Name="FeedbackVerdictBox" Width="90" SelectedIndex="0" AutomationProperties.Name="Feedback verdict">
-                                <ComboBoxItem Content="right"/>
-                                <ComboBoxItem Content="partly"/>
-                                <ComboBoxItem Content="wrong"/>
+                                <ComboBoxItem Content="Right" Tag="right"/>
+                                <ComboBoxItem Content="Partly" Tag="partly"/>
+                                <ComboBoxItem Content="Wrong" Tag="wrong"/>
                             </ComboBox>
                             <TextBlock Text="It should have said:" VerticalAlignment="Center" Margin="12,0,6,0"/>
                             <ComboBox x:Name="FeedbackCorrectedBox" Width="150" SelectedIndex="0" AutomationProperties.Name="Corrected verdict">
-                                <ComboBoxItem Content="(keep the report's verdict)"/>
-                                <ComboBoxItem Content="real"/>
-                                <ComboBoxItem Content="false_positive"/>
-                                <ComboBoxItem Content="needs_person"/>
+                                <ComboBoxItem Content="Keep the report's verdict"/>
+                                <ComboBoxItem Content="Real" Tag="real"/>
+                                <ComboBoxItem Content="False positive" Tag="false_positive"/>
+                                <ComboBoxItem Content="Needs a person" Tag="needs_person"/>
                             </ComboBox>
                             <TextBlock Text="Step the agent missed:" VerticalAlignment="Center" Margin="12,0,6,0"/>
                             <TextBox x:Name="FeedbackMissedBox" MinWidth="200" Width="300" MaxLength="4000" AutomationProperties.Name="Missed step"/>

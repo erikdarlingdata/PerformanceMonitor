@@ -229,7 +229,7 @@ public static class PeopleText
 
     /// <summary>#8115: the empty state on a read-only seat, which hides every Add button, so it does not give a step this seat cannot take.</summary>
     public const string NoPeopleReadOnlyNote =
-        "No people yet. A read-write seat can add a person, map the identities they sign in with and give them grants. An approve grant lets that person approve the actions an agent proposes, only for the kinds and the scope it names.";
+        "No people yet. A read-write connection can add a person, map the identities they sign in with and give them grants. An approve grant lets that person approve the actions an agent proposes, only for the kinds and the scope it names.";
 
     /// <summary>The empty-list sentence for the seat: <see cref="NoPeopleReadOnlyNote"/> when the connection is read-only, else <see cref="NoPeopleNote"/>.</summary>
     public static string EmptyNote(bool readOnly) => readOnly ? NoPeopleReadOnlyNote : NoPeopleNote;

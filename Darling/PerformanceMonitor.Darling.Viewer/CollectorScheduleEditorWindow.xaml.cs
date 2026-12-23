@@ -632,7 +632,7 @@ public partial class CollectorScheduleEditorWindow : Window
         }
 
         var result = AskYesNo(
-            "Reset EVERY server to the fleet-wide default schedule?\n\n" +
+            "Reset every server to the fleet-wide default schedule?\n\n" +
             "This removes all per-server schedule overrides and run times; the fleet-wide default schedule and run times are not changed. " +
             "This can't be undone.",
             "Apply Default to All Servers", MessageBoxImage.Warning);

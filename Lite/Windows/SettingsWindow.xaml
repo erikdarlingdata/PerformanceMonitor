@@ -165,7 +165,7 @@
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="36,4,0,0"
                                             ToolTip="0 = off. A healthy redo queue size is workload-specific, and a legitimate catch-up after a suspend will spike it, so this ships off - set it once you know your own baseline.">
-                                    <TextBlock TextWrapping="Wrap" Text="...or its redo queue reaches" VerticalAlignment="Center"
+                                    <TextBlock TextWrapping="Wrap" Text="…or its redo queue reaches" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Alert when redo queue reaches, KB" x:Name="AgRedoQueueAlertKbBox" Width="95" Text="0" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="KB, 0 = off" VerticalAlignment="Center" Margin="4,0,0,0"
@@ -223,7 +223,7 @@
                                          (at least 3; otherwise the newest 3 if all fall in the last 10 minutes (or in 4 times the gap between cpu_scheduler_stats collections when that is longer, so the Low-Impact preset's 5-minute collection still evaluates)). The two bars are whole numbers; Critical never below Warning. -->
                                     <CheckBox x:Name="AlertRunnableQueueCheckBox" Content="Runnable tasks per scheduler: warning at" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"
-                                              ToolTip="The Runnable Queue alert averages runnable tasks per scheduler over the collections in the last 5 minutes when there are at least 3, otherwise over the newest 3 if all fall in the last 10 minutes (or in 4 times the gap between cpu_scheduler_stats collections when that is longer, so the Low-Impact preset's 5-minute collection still evaluates). It fires WARNING at the first bar and CRITICAL at the second; a Warning that worsens to Critical is delivered at once."/>
+                                              ToolTip="The Runnable Queue alert averages runnable tasks per scheduler over the collections in the last 5 minutes when there are at least 3, otherwise over the newest 3 if all fall in the last 10 minutes (or in 4 times the gap between CPU scheduler samples when that is longer, so the Low-Impact preset's 5-minute collection still evaluates). It fires WARNING at the first bar and CRITICAL at the second; a Warning that worsens to Critical is delivered at once."/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertRunnableQueueCheckBox}" x:Name="AlertRunnableQueueWarningBox" Width="45" Text="8" Margin="6,0,0,0" VerticalAlignment="Center"
                                              ToolTip="Warning bar: average runnable tasks per scheduler (the last 5 minutes' collections when there are at least 3, otherwise the newest 3 inside 10 minutes). At least 1. Default 8."/>
                                     <TextBlock Text="Critical at" VerticalAlignment="Center" Margin="6,0,0,0"
@@ -237,7 +237,7 @@
                                          the bars are relative to each server's own normal rate (#5736). The two bars are the floors; the two multiples scale the server's baseline. All whole numbers; Critical never below Warning. -->
                                     <CheckBox x:Name="AlertClientTimeoutsCheckBox" Content="Client timeouts and cancels per minute: Warning at" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"
-                                              ToolTip="The Client Timeouts alert counts client timeouts and cancels per minute (the sqlserver.attention event: a client cancelled a query or its timeout expired) over the attention collector's last runs (about 3 minutes). The two bars are floors: the Warning bar is the higher of the first floor and the Warning multiple times the server's own baseline (the p99.9 of its 3-minute average rate over the last 7 days), and the Critical bar the same with the second floor and the Critical multiple. A server with under a day of capture uses the floors. A Warning that worsens to Critical is delivered at once. On by default."/>
+                                              ToolTip="The Client Timeouts alert counts client timeouts and cancels per minute (the sqlserver.attention event: a client cancelled a query or its timeout expired) over the last three minutes of attention samples. The two bars are floors: the Warning bar is the higher of the first floor and the Warning multiple times the server's own baseline (the p99.9 of its 3-minute average rate over the last 7 days), and the Critical bar the same with the second floor and the Critical multiple. A server with under a day of capture uses the floors. A Warning that worsens to Critical is delivered at once. On by default."/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertClientTimeoutsCheckBox}" x:Name="AlertClientTimeoutsWarningBox" Width="45" Text="10" Margin="6,0,0,0" VerticalAlignment="Center"
                                              ToolTip="Warning floor: client timeouts and cancels (attentions) per minute over the covered span. At least 1. Default 10. The bar is the higher of this floor and the Warning multiple times the server's own baseline."/>
                                     <TextBlock Text="Critical at" VerticalAlignment="Center" Margin="6,0,0,0"
@@ -297,10 +297,10 @@
                                      clears that default for good, and "Reset to defaults" puts the seeds back. -->
                                 <TextBlock Text="Exclude program names that start with, comma-separated:"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,6,0,4" FontSize="12"/>
-                                <TextBox AutomationProperties.Name="Excluded program name prefixes" x:Name="AlertLrqExcludedProgramNamePrefixesBox" Margin="20,0,0,4" ToolTip="Program name prefixes. Not case-sensitive. No wildcards.&#x0a;By default this skips SQL Agent T-SQL job steps (program names that start with&#x0a;'SQLAgent - TSQL JobStep') and the NT AUTHORITY\SYSTEM and NT AUTHORITY\NETWORK SERVICE&#x0a;logins. Excluded sessions are never checked. The alert card shows how many each list&#x0a;removed. Empty a box to turn off its default."/>
+                                <TextBox AutomationProperties.Name="Excluded program name prefixes" x:Name="AlertLrqExcludedProgramNamePrefixesBox" Margin="20,0,0,4" ToolTip="Program name prefixes. Not case-sensitive. No wildcards.&#x0a;By default this skips SQL Agent T-SQL job steps (program names that start with&#x0a;'SQLAgent - TSQL JobStep'). Excluded sessions are never checked. The alert card shows&#x0a;how many each list removed. Empty the box to turn off the default."/>
                                 <TextBlock Text="Exclude logins, comma-separated:"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4" FontSize="12"/>
-                                <TextBox AutomationProperties.Name="Excluded logins" x:Name="AlertLrqExcludedLoginsBox" Margin="20,0,0,4" ToolTip="Whole login names. Not case-sensitive.&#x0a;By default this skips SQL Agent T-SQL job steps (program names that start with&#x0a;'SQLAgent - TSQL JobStep') and the NT AUTHORITY\SYSTEM and NT AUTHORITY\NETWORK SERVICE&#x0a;logins. Excluded sessions are never checked. The alert card shows how many each list&#x0a;removed. Empty a box to turn off its default."/>
+                                <TextBox AutomationProperties.Name="Excluded logins" x:Name="AlertLrqExcludedLoginsBox" Margin="20,0,0,4" ToolTip="Whole login names. Not case-sensitive.&#x0a;By default this skips the NT AUTHORITY\SYSTEM and NT AUTHORITY\NETWORK SERVICE&#x0a;logins. Excluded sessions are never checked. The alert card shows how many each list&#x0a;removed. Empty the box to turn off the default."/>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <CheckBox x:Name="AlertTempDbSpaceCheckBox" Content="tempdb space usage over" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"/>
@@ -434,7 +434,7 @@
                     <StackPanel Margin="0,12,8,0">
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
-                                <TextBlock Text="Alert Delivery" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBlock Text="Delivery" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <WrapPanel Orientation="Horizontal" Margin="20,10,0,0">
                                     <TextBlock x:Name="AlertCooldownLabel" TextWrapping="Wrap" Text="Tray notification cooldown:" VerticalAlignment="Center" Margin="0,0,8,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
@@ -722,7 +722,7 @@
                                     <TextBlock Grid.Row="2" Grid.Column="0" Text="" VerticalAlignment="Center" Margin="0,0,8,4"/>
                                     <CheckBox Grid.Row="2" Grid.Column="1" x:Name="PagerDutyAutoResolveCheckBox" Content="Auto-resolve the incident when the alert's condition clears"
                                               Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"
-                                              ToolTip="Sends a PagerDuty 'resolve' event when an edge-type alert's condition clears (a server comes back, a replica reconnects), closing the incident the firing edge's trigger opened. Off by default: the closing edge is sent as an info-level alert and the incident stays open. Replica cooldowns: when PagerDuty is set up for the alert, Teams, Slack and the generic webhook keep one cooldown per replica, so each replica gets its own outage and recovery notices. Email stays per server."/>
+                                              ToolTip="Resolves the PagerDuty incident when the condition clears (a server comes back, a replica reconnects). Off by default: an info alert is sent and the incident stays open. Replica cooldowns: when PagerDuty is set up for the alert, Teams, Slack and the generic webhook keep one cooldown per replica, so each replica gets its own outage and recovery notices. Email stays per server."/>
 
                                     <TextBlock Grid.Row="3" Grid.Column="0" Text="Proxy Address:" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,8,4"/>
@@ -760,10 +760,10 @@
                                 <TextBlock Text="Alert Severity Colors" FontWeight="SemiBold" FontSize="12"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,16,0,4"/>
                                 <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,2">
-                                    <Run Foreground="#DC2626" FontWeight="Bold" Text="&#x25A0; Red" />: Critical (Deadlocks, Poison Waits, Runnable Queue and Client Timeouts at the Critical bar, Server Unreachable)
+                                    <Run Foreground="#DC2626" FontWeight="Bold" Text="&#x25A0; Red" />, critical: deadlocks, poison waits, server unreachable, critical runnable queue or client timeouts
                                 </TextBlock>
                                 <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,2">
-                                    <Run Foreground="#D97706" FontWeight="Bold" Text="&#x25A0; Orange" />: Alert / Warning (Blocking, Long-Running Queries, Runnable Queue, Client Timeouts, tempdb, Jobs)
+                                    <Run Foreground="#D97706" FontWeight="Bold" Text="&#x25A0; Orange" />, warning: blocking, long-running queries, runnable queue, client timeouts, tempdb, jobs
                                 </TextBlock>
                                 <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,2">
                                     <Run Foreground="#F59E0B" FontWeight="Bold" Text="&#x25A0; Yellow" />: Warning (High CPU)

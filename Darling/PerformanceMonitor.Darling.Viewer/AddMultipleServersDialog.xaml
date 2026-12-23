@@ -26,7 +26,7 @@
         <!-- Format hint -->
 
         <!-- Paste box -->
-        <TextBlock Text="One per line: server[, display name][, database]. Duplicates are skipped." FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,4" ToolTip="Paste one server per line as: server[, display name][, database]. A non-default port rides&#x0a;the server name SQL Server style (sql01,2433) and is told apart from a display name by&#x0a;being a pure number. Fields separate on a comma, or on a tab for spreadsheet pastes (a&#x0a;display name with a comma, or one that is only digits, needs the tab form). Blank lines&#x0a;and lines starting with # are ignored. All servers share the authentication and encryption&#x0a;below. The Darling service connects with Windows, SQL, or a non-interactive Entra mode&#x0a;(Service Principal or Managed Identity); a SQL password or service-principal secret is&#x0a;entered once and stamped, encrypted, onto every server. Duplicates of servers you already&#x0a;monitor are skipped."/>
+        <TextBlock Text="One per line: server[, display name][, database]. Duplicates are skipped." FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,4" ToolTip="Add a port as server,port (sql01,2433). A tab also separates fields, as in a spreadsheet paste. Use tabs when a display name has a comma or is only digits. Blank lines and lines starting with # are ignored. All servers share the authentication and encryption settings below. The Darling service connects with Windows, SQL, Service Principal or Managed Identity. A SQL password or service principal secret is entered once and stored encrypted on every server. Duplicates of servers you already monitor are skipped."/>
             <TextBlock Grid.Row="2" Text="Servers" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
         <TextBox Grid.Row="3" x:Name="PasteBox" Height="130" Margin="0,0,0,10"
                  AcceptsReturn="True" AcceptsTab="False" TextWrapping="NoWrap"
@@ -116,7 +116,8 @@
         </StackPanel>
 
         <!-- Preview / results grid (plain read-only DataGrid — no DataGridFilterManager) -->
-        <DataGrid Grid.Row="5" x:Name="PreviewGrid" AutoGenerateColumns="False" IsReadOnly="True"
+        <Grid Grid.Row="5">
+        <DataGrid x:Name="PreviewGrid" AutoGenerateColumns="False" IsReadOnly="True"
                   CanUserAddRows="False" HeadersVisibility="Column" SelectionMode="Single" Margin="0,0,0,8">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="Line" Binding="{Binding LineNumber}" Width="50"/>
@@ -126,6 +127,9 @@
                 <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="2*"/>
             </DataGrid.Columns>
         </DataGrid>
+        <TextBlock x:Name="NoRowsMessage" Style="{DynamicResource EmptyHint}" Margin="12,30,12,0" VerticalAlignment="Top"
+                   Text="Paste one server per line above to list them here."/>
+        </Grid>
 
         <!-- Status -->
         <TextBlock Grid.Row="6" x:Name="StatusText" Foreground="{DynamicResource ForegroundMutedBrush}"

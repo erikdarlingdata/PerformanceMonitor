@@ -65,7 +65,7 @@
                 </DataGrid.Columns>
             </DataGrid>
             <TextBlock x:Name="NoRoutesMessage"
-                       Text="No routes yet. Every alert goes to the app-wide destinations."
+                       Text="No routes yet. Every alert goes to the channels in Settings."
                        Foreground="{DynamicResource ForegroundDimBrush}"
                        HorizontalAlignment="Center" VerticalAlignment="Center"
                        TextWrapping="Wrap" TextAlignment="Center" MaxWidth="460"

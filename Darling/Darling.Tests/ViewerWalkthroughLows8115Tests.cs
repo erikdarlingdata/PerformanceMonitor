@@ -293,7 +293,7 @@ public sealed class ViewerWalkthroughLows8115Tests
 
         Assert.StartsWith("No people yet.", readOnly, StringComparison.Ordinal);
         Assert.DoesNotContain("Add a person", readOnly, StringComparison.Ordinal);
-        Assert.Contains("read-write seat", readOnly, StringComparison.Ordinal);
+        Assert.Contains("read-write connection", readOnly, StringComparison.Ordinal);
         Assert.Equal(PeopleText.NoPeopleNote, writable);
     }
 

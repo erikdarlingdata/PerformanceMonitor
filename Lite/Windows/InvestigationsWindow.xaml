@@ -82,7 +82,7 @@
                         <Style TargetType="ContentPresenter">
                             <Setter Property="AutomationProperties.Name">
                                 <Setter.Value>
-                                    <MultiBinding StringFormat="{}Agent {0} reported {1} | verdict {2} | root cause found: {3}" Mode="OneTime">
+                                    <MultiBinding StringFormat="{}Agent {0} reported {1}, verdict {2}, root cause found: {3}" Mode="OneTime">
                                         <Binding Path="AgentId"/>
                                         <Binding Path="Submitted"/>
                                         <Binding Path="Verdict"/>
@@ -99,8 +99,8 @@
                                     <TextBlock Foreground="{DynamicResource ForegroundDimBrush}">
                                         <Run Text="Agent "/><Run Text="{Binding AgentId, Mode=OneWay}"/>
                                         <Run Text=" reported "/><Run Text="{Binding Submitted, Mode=OneWay}"/>
-                                        <Run Text=" | verdict "/><Run Text="{Binding Verdict, Mode=OneWay}" FontWeight="Bold"/>
-                                        <Run Text=" | root cause found: "/><Run Text="{Binding RootCauseFound, Mode=OneWay}"/>
+                                        <Run Text=", verdict "/><Run Text="{Binding Verdict, Mode=OneWay}" FontWeight="Bold"/>
+                                        <Run Text=", root cause found: "/><Run Text="{Binding RootCauseFound, Mode=OneWay}"/>
                                     </TextBlock>
                                     <TextBlock Text="Summary" FontWeight="SemiBold" Margin="0,6,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox Text="{Binding Summary, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0"

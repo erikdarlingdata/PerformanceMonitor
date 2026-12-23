@@ -84,8 +84,8 @@ public partial class QueryStatsHistoryWindow : Window
                 var totalCpu = _historyData.Sum(r => r.DeltaCpuMs);
                 var first = ViewerTimeHelper.FormatForDisplay(_historyData.First().CollectionTime, "MM/dd HH:mm");
                 var last = ViewerTimeHelper.FormatForDisplay(_historyData.Last().CollectionTime, "MM/dd HH:mm");
-                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)} | " +
-                                   $"Total Executions: {totalExec:N0} | Total CPU: {totalCpu:N1} ms";
+                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)}, " +
+                                   $"Total Executions: {totalExec:N0}, Total CPU: {totalCpu:N1} ms";
             }
             else
             {
@@ -195,7 +195,7 @@ public partial class QueryStatsHistoryWindow : Window
             var planHash = read?.PlanId;
             if (string.IsNullOrEmpty(plan))
             {
-                MessageBox.Show(this, "No query plan was captured in the collected data for this query hash.",
+                MessageBox.Show(this, "No plan stored for this query.",
                     "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
@@ -245,7 +245,7 @@ public partial class QueryStatsHistoryWindow : Window
         if (string.IsNullOrEmpty(planXml))
         {
             InAppMessage.Show(this, "No Plan Available",
-                "No query plan was captured in the collected data for this query hash.");
+                "No plan stored for this query.");
             return;
         }
 

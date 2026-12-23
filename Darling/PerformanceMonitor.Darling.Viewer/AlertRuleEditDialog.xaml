@@ -34,7 +34,7 @@
                 <TextBox x:Name="NameBox" Margin="0,0,0,8"/>
                 <TextBlock Text="Description" HorizontalAlignment="Left" Margin="0,0,0,4"/>
                 <TextBox x:Name="DescriptionBox" Margin="0,0,0,8"/>
-                <CheckBox x:Name="EnabledCheck" Content="Enabled (an unchecked rule is paused: it never evaluates)" IsChecked="True" Margin="0,0,0,10"/>
+                <CheckBox x:Name="EnabledCheck" Content="Enabled" ToolTip="An unchecked rule is paused and never evaluates." IsChecked="True" Margin="0,0,0,10"/>
 
                 <TextBlock Text="Metric" FontWeight="Bold" HorizontalAlignment="Left" Margin="0,0,0,4"/>
                 <ComboBox x:Name="MeasureCombo" Margin="0,0,0,8" SelectionChanged="MeasureCombo_SelectionChanged"/>
@@ -81,7 +81,8 @@
                     </Grid>
                 </Grid>
 
-                <TextBlock Text="Hysteresis (consecutive evaluations; blank keeps the default)" FontWeight="Bold" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,0,0,4"/>
+                <TextBlock Text="Checks in a row" FontWeight="Bold" HorizontalAlignment="Left"/>
+                <TextBlock Text="Blank keeps the default." HorizontalAlignment="Left" Margin="0,0,0,4"/>
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
                     <TextBlock Text="Breach" VerticalAlignment="Center" Margin="0,0,6,0"/>
                     <TextBox x:Name="BreachBox" Width="60" Text="3"/>
@@ -107,7 +108,8 @@
                 </ListBox>
                 <ComboBox x:Name="TagCombo" DisplayMemberPath="Name" Margin="0,0,0,4" Visibility="Collapsed"/>
 
-                <TextBlock Text="Expires (ISO-8601 UTC, such as 2026-12-01T00:00:00Z; empty for never)" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,4,0,4"/>
+                <TextBlock Text="Expires (UTC)" HorizontalAlignment="Left" Margin="0,4,0,0"/>
+                <TextBlock Text="Blank is never. Example: 2026-12-01T00:00:00Z" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,0,0,4"/>
                 <TextBox x:Name="ExpiresBox" Margin="0,0,0,8"/>
             </StackPanel>
         </ScrollViewer>

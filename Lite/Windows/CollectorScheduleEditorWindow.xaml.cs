@@ -46,9 +46,9 @@ public partial class CollectorScheduleEditorWindow : Window
         _serverId = serverId;
         _isEditingDefault = false;
 
-        Title = $"Collector Schedules - {serverDisplayName}";
-        HeaderText.Text = $"Collector Schedules - {serverDisplayName}";
-        SubHeaderText.Text = $"Server: {serverDisplayName}";
+        Title = $"Collector Schedules: {serverDisplayName}";
+        HeaderText.Text = $"Collector Schedules: {serverDisplayName}";
+        SubHeaderText.Visibility = Visibility.Collapsed;
 
         SetupCopyFromServerCombo();
         LoadServerSchedule();
@@ -324,10 +324,10 @@ public partial class CollectorScheduleEditorWindow : Window
     /// <summary>#4938: what the Run at column means, and the sentence that says Lite runs a collector only while it is open.</summary>
     private void SetRunAtHint()
     {
-        RunAtHintText.Text =
-            "Run at is an optional 24-hour time (HH:MM) on the monitored server's clock, for a collector that runs once a day " +
-            "or less often (a frequency of 1440 minutes or a multiple of it, or an on-load collector). Each server runs within " +
-            $"the hour after that time, at its own minute. {ScheduleManager.RunAtLiteClosedNote}";
+        RunAtHintText.Text = $"Run at: server time, for collectors that run daily or less often. {ScheduleManager.RunAtLiteClosedNote}";
+        RunAtHintText.ToolTip =
+            "An optional 24-hour time (HH:MM) on the monitored server's clock, for a collector with a frequency of 1440 minutes " +
+            "or a multiple of it, or an on-load collector. Each server runs within the hour after that time, at its own minute.";
     }
 
     /// <summary>#4938: lists when each collector that has a run time runs next, so a collector that waits for its time shows when.
@@ -369,9 +369,9 @@ public partial class CollectorScheduleEditorWindow : Window
     private void SetLookBackHint()
     {
         LookBackHintText.Text =
-            "Look back (days) deletes nothing. The query_store collector reads it as how far back its Query Store backfill goes. " +
-            $"Lite keeps rows for {ArchiveService.HotDataDays} days, then moves them to archive files, " +
-            $"and deletes an archive file after about {RetentionService.ArchiveRetentionMonths} months, whatever this column says.";
+            "Look back (days) deletes nothing. It sets how far back Query Store backfill goes. " +
+            $"Lite archives rows after {ArchiveService.HotDataDays} days " +
+            $"and deletes archives after about {RetentionService.ArchiveRetentionMonths} months, whatever this column says.";
     }
 
     private static List<CollectorSchedule> CloneScheduleList(IReadOnlyList<CollectorSchedule> source)

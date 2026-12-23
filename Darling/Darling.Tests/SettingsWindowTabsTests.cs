@@ -57,7 +57,7 @@ public sealed class SettingsWindowTabsTests : IDisposable
                 .Where(x => SettingsWindow.TabOf(x.Element) is null)
                 .Select(x => x.Name)
                 .OrderBy(n => n, StringComparer.Ordinal);
-            Assert.Equal(new[] { "SettingsReadOnlyBanner", "SettingsTabs" }, offTab);
+            Assert.Equal(new[] { "SettingsReadOnlyBanner", "SettingsScopeText", "SettingsTabs" }, offTab);
 
             /* And every tab a control sits on is one the tab strip shows. */
             var tabs = window.SettingsTabs.Items.OfType<TabItem>().ToList();
@@ -67,15 +67,17 @@ public sealed class SettingsWindowTabsTests : IDisposable
     }
 
     [Fact]
-    public void EveryTabOpensWithAScopeLine()
+    public void TheHeaderGivesTheScope_AndTheTabsThatDifferOpenWithTheirOwn()
     {
         StaTestThread.Run(() =>
         {
             var window = NewWindow();
+            Assert.False(string.IsNullOrWhiteSpace(window.SettingsScopeText.Text));
             var scopeStyle = (Style)window.FindResource("ScopeLineStyle");
-            var tabs = window.SettingsTabs.Items.OfType<TabItem>().ToList();
-            Assert.NotEmpty(tabs);
-            Assert.All(tabs, tab =>
+            var own = window.SettingsTabs.Items.OfType<TabItem>()
+                .Where(t => t.Header is "Muting & triage" or "Access" or "Viewer").ToList();
+            Assert.Equal(3, own.Count);
+            Assert.All(own, tab =>
             {
                 var panel = Assert.IsType<StackPanel>(Assert.IsType<ScrollViewer>(tab.Content).Content);
                 var first = Assert.IsType<TextBlock>(panel.Children[0]);

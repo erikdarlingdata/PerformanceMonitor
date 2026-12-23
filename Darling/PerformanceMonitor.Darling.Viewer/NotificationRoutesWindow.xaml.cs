@@ -44,7 +44,7 @@ public partial class NotificationRoutesWindow : Window
         if (dataService.IsReadOnly)
         {
             ActionButtonsPanel.Visibility = Visibility.Collapsed;
-            ReadOnlyBanner.Text = "Read-only connection: routes can be viewed but not changed here, and their destination URLs are not shown. " + ViewerReadOnlyException.HowToConnectAsAdmin;
+            ReadOnlyBanner.Text = "Read-only connection. Routes can't be changed and URLs are hidden. " + ViewerReadOnlyException.HowToConnectAsAdmin;
             ReadOnlyBanner.Visibility = Visibility.Visible;
         }
 

@@ -77,6 +77,7 @@ public partial class AddMultipleServersDialog : Window
     public AddMultipleServersDialog(ViewerDataService? dataService, ViewerServerStore serverStore, ViewerProfileStore profileStore)
     {
         InitializeComponent();
+        _rows.CollectionChanged += (_, _) => NoRowsMessage.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         /* Opens taller than a 768 screen's work area, so cap it to the work area of the monitor it is on the way the Add Server
            dialog does, once there is an HWND to ask which monitor, and again when the window is dragged to another. */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
@@ -573,9 +574,9 @@ public partial class AddMultipleServersDialog : Window
             /* #3484: one Entra service principal (client id + secret) stamped on every pasted row — the tenant is
                resolved per target by the driver. The secret is sealed the same way as a SQL password. */
             var clientId = AzureClientIdBox.Text.Trim();
-            if (string.IsNullOrEmpty(clientId)) { error = "The Application (client) ID is required for service-principal authentication."; return false; }
+            if (string.IsNullOrEmpty(clientId)) { error = "Client (Application) ID is required for service principal authentication."; return false; }
             var secret = AzureClientSecretBox.Password;
-            if (string.IsNullOrEmpty(secret)) { error = "The client secret is required for service-principal authentication."; return false; }
+            if (string.IsNullOrEmpty(secret)) { error = "Client secret is required for service principal authentication."; return false; }
             shared = new BulkSharedSettings
             {
                 AuthType = AuthenticationTypes.ServicePrincipal,

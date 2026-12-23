@@ -141,7 +141,7 @@ public partial class WaitDrillDownWindow : Window
 
         var timeRange = GetTimeRangeDescription(data, _displayZone);
         var truncated = data.Count >= 500 ? " (limited to 500 rows)" : "";
-        SummaryText.Text = $"{CountText.Plural(data.Count, "snapshot")} | {classification.Description} | {timeRange}{truncated}";
+        SummaryText.Text = $"{CountText.Plural(data.Count, "snapshot")}, {classification.Description}, {timeRange}{truncated}";
 
         // Set initial sort on the DataGrid
         ApplyInitialSort(classification.SortProperty);
@@ -164,7 +164,7 @@ public partial class WaitDrillDownWindow : Window
 
         var timeRange = GetTimeRangeDescription(data, _displayZone);
         var truncated = data.Count >= 500 ? " (limited to 500 rows)" : "";
-        SummaryText.Text = $"{CountText.Plural(data.Count, "snapshot")} | {classification.Description} | {timeRange}{truncated}";
+        SummaryText.Text = $"{CountText.Plural(data.Count, "snapshot")}, {classification.Description}, {timeRange}{truncated}";
 
         ApplyInitialSort(classification.SortProperty);
     }
@@ -196,7 +196,7 @@ public partial class WaitDrillDownWindow : Window
             // No chain found — fall back to showing the waiters directly
             _filterManager!.UpdateData(waiters);
             var timeRange = GetTimeRangeDescription(waiters, _displayZone);
-            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")} | {classification.Description} | {timeRange} | No blocking chains found, showing waiters";
+            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")}, {classification.Description}, {timeRange}, No blocking chains found, showing waiters";
             return;
         }
 
@@ -222,7 +222,7 @@ public partial class WaitDrillDownWindow : Window
             // Head blockers not found in snapshots — show waiters instead
             _filterManager!.UpdateData(waiters);
             var timeRange = GetTimeRangeDescription(waiters, _displayZone);
-            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")} | {classification.Description} | {timeRange} | Head blockers not in snapshots, showing waiters";
+            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")}, {classification.Description}, {timeRange}, Head blockers not in snapshots, showing waiters";
             return;
         }
 
@@ -232,8 +232,8 @@ public partial class WaitDrillDownWindow : Window
         _filterManager!.UpdateData(headBlockerRows);
 
         var timeRangeDesc = GetTimeRangeDescription(headBlockerRows, _displayZone);
-        SummaryText.Text = $"{CountText.Plural(headBlockerRows.Count, "head blocker")} from {CountText.Plural(waiters.Count, "waiting session")} | " +
-                           $"{classification.Description} | {timeRangeDesc}";
+        SummaryText.Text = $"{CountText.Plural(headBlockerRows.Count, "head blocker")} from {CountText.Plural(waiters.Count, "waiting session")}, " +
+                           $"{classification.Description}, {timeRangeDesc}";
     }
 
     private void InsertChainColumns()
@@ -282,8 +282,8 @@ public partial class WaitDrillDownWindow : Window
     {
         if (classification.Category == WaitCategory.Uncapturable)
         {
-            WarningText.Text = $"Sessions experiencing {_waitType} waits may not be captured in query snapshots " +
-                               "because they may lack assigned worker threads. Showing all queries in this time range.";
+            WarningText.Text = $"{_waitType} waiters may not appear in snapshots. Showing all queries in this range.";
+            WarningText.ToolTip = "These sessions may lack assigned worker threads.";
             WarningBanner.Visibility = Visibility.Visible;
         }
         else if (classification.Category == WaitCategory.Correlated)

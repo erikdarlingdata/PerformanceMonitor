@@ -532,7 +532,7 @@ public partial class AddServerDialog : Window
             username = AzureClientIdBox.Text.Trim();
             if (string.IsNullOrEmpty(username))
             {
-                error = "The Application (client) ID is required for service-principal authentication.";
+                error = "Client (Application) ID is required for service principal authentication.";
                 return false;
             }
 
@@ -562,7 +562,7 @@ public partial class AddServerDialog : Window
                 return true;
             }
 
-            error = "The client secret is required for service-principal authentication.";
+            error = "Client secret is required for service principal authentication.";
             return false;
         }
 

@@ -783,7 +783,7 @@ public partial class FinOpsTab
             case HighImpactQueryRow:
             case ExpensiveQueryRow:
                 InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
-                "No execution plan was captured for this query. The plan may not have been collected yet, " +
+                "No execution plan stored for this query. The plan may not have been collected yet, " +
                     "or it aged out of the store's retention window.");
                 break;
         }
