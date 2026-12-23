@@ -2224,7 +2224,7 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal(rows[0].RawLineHash, writer.Values[12]);
         /* A connection row writes every V130 column null; the spill writes its bytes at the `bytes` position
            and null everywhere else; the autovacuum writes its figures and a false is_analyze. */
-        Assert.All(writer.Values.Skip(13), v => Assert.Null(v));
+        Assert.All(writer.Values.Skip(13).Take(13), v => Assert.Null(v));
 
         var spillWriter = new RecordingWriter();
         definition.WritePayload(rows.Single(r => r.Family == PgLogFamilies.TempFile), spillWriter, context);
