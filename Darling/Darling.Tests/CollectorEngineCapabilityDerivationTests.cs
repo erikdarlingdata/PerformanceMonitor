@@ -488,9 +488,10 @@ public sealed class CollectorEngineCapabilityMovingGateTests
             .Select(c => c.Name)
             .ToArray();
         /* #12099: pg_standby_stats is the second argued gap, after pg_disk_usage. An Aurora reader reports pg_is_in_recovery() = true but reads shared storage and has no WAL receiver, replay pause or recovery conflicts of its own, so the collector would store a row of NULLs every minute on every reader. The read says so with the engine as the reason. */
+        /* #12875: the two Patroni collectors read a self-hosted server's Patroni, and Aurora runs none. */
         /* #12551: pg_kernel_stats and pg_predicate_stats read an extension Aurora does not offer. */
         Assert.Equal(
-            new[] { "pg_disk_usage", "pg_host_stats", "pg_kernel_stats", "pg_predicate_stats", "pg_standby_stats" },
+            new[] { "pg_disk_usage", "pg_host_stats", "pg_kernel_stats", "pg_patroni_cluster", "pg_patroni_history", "pg_predicate_stats", "pg_standby_stats" },
             auroraGaps.Order(StringComparer.Ordinal));
 
         /* Stock PostgreSQL is where the Aurora-only surfaces become a real gap (#2532), so the two tokens
