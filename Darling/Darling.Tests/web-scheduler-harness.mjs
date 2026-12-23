@@ -89,6 +89,8 @@ const sandbox = {
   holdsRenamedServerRoute: () => false,
   readErrorCount: () => errors,
   isSessionExpired: () => false,
+  holdForUnsavedEdits: () => false,
+  keepEditsAfterSessionExpiry: () => false,
   onSessionExpired() {},
   navigateServer() {},
   renderFleet: renderPage,
