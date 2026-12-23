@@ -171,6 +171,8 @@ export function buildPatch(original, values) {
   const patch = {};
   for (const key of EDITABLE_KEYS) {
     if (key === SERVER_ID) continue; /* never edited on the form, so an edit must not clear it */
+    /* The box holds minutes, so an untouched time is told by its text and not sent: the stored seconds stay. */
+    if ((key === EXPIRY || key === STARTS) && String(values[key] || "").trim() === isoToLocalInput(original[key])) continue;
     const next = fieldValue(values, key);
     const old = original[key] == null || original[key] === "" ? null : original[key];
     const same = (key === EXPIRY || key === STARTS) && next !== null && old !== null
@@ -516,14 +518,37 @@ function fieldRow(key, label, type) {
     form.values[key] = input.value;
     form.confirmEmpty = false;
   });
-  return el("label", { class: "mute-field" }, [
+  const row = el("label", { class: "mute-field" }, [
     el("span", { class: "mute-label", text: label }),
     input,
     form.errors[key] ? el("span", { class: "mute-rules-field-error", text: form.errors[key] }) : null,
   ]);
+  if (TIME_BOX_REFUSALS[key]) (form.boxes || (form.boxes = {}))[key] = { input, row, note: null };
+  return row;
+}
+
+const TIME_BOX_REFUSALS = {
+  [STARTS]: "Starts must be a complete date and time, or blank.",
+  [EXPIRY]: "Expires must be a complete date and time, or blank.",
+  [RECUR_START]: "From must be a complete time, or blank.",
+  [RECUR_END]: "To must be a complete time, or blank.",
+};
+
+/** True when a time or date box is half-typed. Its value is then "", which would be sent as no time, so the refusal is added
+ *  under the box without redrawing the form: a redraw would blank what was typed. */
+function halfTyped() {
+  let found = false;
+  for (const [key, box] of Object.entries(form.boxes || {})) {
+    const bad = !!(box.input.validity && box.input.validity.badInput);
+    if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error" })));
+    if (box.note) box.note.textContent = bad ? TIME_BOX_REFUSALS[key] : "";
+    found = found || bad;
+  }
+  return found;
 }
 
 async function submit() {
+  if (halfTyped()) return;
   form.errors = {};
   form.banner = null;
   form.exists = null;
