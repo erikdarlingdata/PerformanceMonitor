@@ -247,15 +247,12 @@ export const PG_SESSION_ENDING_COLUMNS = [
 ];
 
 /* #12898: why the grid above is all dashes. tup_returned is filled on every version once two counter samples are in the window, so
-   it tells a missing sample apart from a server with no session counters. #12934: the counters are kept every 15 minutes, so samples
-   30 minutes apart with no tup_returned were stored without them. */
+   it tells a missing sample apart from a server with no session counters. */
 export function pgSessionEndingNote(data) {
   const rows = data && Array.isArray(data.databases) ? data.databases : [];
   if (!rows.length || rows.some((r) => PG_SESSION_ENDING_COLUMNS.slice(1).some((c) => r[c.key] != null))) return null;
   if (rows.some((r) => r.tup_returned != null)) return "No session figures: PostgreSQL 14 and later count them.";
-  return rows.some((r) => Date.parse(r.last_sample_at) - Date.parse(r.first_sample_at) >= 30 * 60000)
-    ? "No session figures: this range holds older samples, stored without the counters they need."
-    : "No session figures: they need two counter samples, taken at least 15 minutes apart.";
+  return "No session figures: this range does not hold two samples with these counters, which are stored every 15 minutes.";
 }
 
 /* Temp FILES beside temp BYTES, because the split is the finding: many small spill files is a work_mem

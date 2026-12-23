@@ -271,11 +271,18 @@ public static class PgQueryDetailRead
             await Seam("series");
             var duration = await GetQueryDurationBucketsAsync(postgres, serverId, queryId, startUtc, endUtc, bucketMinutes, cancellationToken);
             var resources = await GetQueryResourceBucketsAsync(postgres, serverId, queryId, startUtc, endUtc, bucketMinutes, cancellationToken);
-            /* #12934: resource buckets come only from this statement's samples (a duration point also stands for a run that saw none of it),
-               so they tell a statement that was tracked from one the store never saw. The general sentence gives way, a setup step does not. */
-            if (status == PgQueryDetailStatus.Empty && resources.Count > 0 && generalMessage)
+            /* #12934: resource buckets come only from this statement's samples. An idle statement stores none, so only its stored text tells it
+               from an id the store never saw. The general sentence gives way to these, a setup step does not. */
+            if (status == PgQueryDetailStatus.Empty && generalMessage)
             {
-                message = TrackedWithoutStatisticsMessage(queryId, duration.Sum(p => p.Calls));
+                if (resources.Count > 0)
+                {
+                    message = TrackedWithoutStatisticsMessage(queryId, duration.Sum(p => p.Calls));
+                }
+                else if ((text ?? fingerprint) is not null)
+                {
+                    message = $"Queryid {queryId} is known to the store, and no finished call of it is recorded in this window. It was idle, or pg_stat_statements evicted it.";
+                }
             }
 
             series = duration.Count > 0 || resources.Count > 0
@@ -439,11 +446,11 @@ public static class PgQueryDetailRead
 
     /// <summary>
     /// #12934: the empty sentence for a statement with samples in the window and no execution time to rank. The stored times are whole
-    /// milliseconds, so a statement can have finished calls and still sum to 0 ms.
+    /// milliseconds, so finished calls can sum to 0 ms. A sample with no new call is a first sighting or a counter reset, so its calls are unknown.
     /// </summary>
     internal static string TrackedWithoutStatisticsMessage(long queryId, long calls) => calls > 0
         ? $"Queryid {queryId} was tracked in this window: its samples record {calls} finished call(s) with a stored execution time of 0 ms, so there are no statistics to show."
-        : $"Queryid {queryId} was tracked in this window, and its samples record no finished call.";
+        : $"Queryid {queryId} was seen in this window, but no sample of it has an earlier one to compare with, so its calls and time here are not known.";
 
     /// <summary>The statement text and fingerprint the hourly capture stored for the id, null for either when none is.</summary>
     internal const string StoredTextSql = """

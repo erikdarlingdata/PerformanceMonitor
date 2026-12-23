@@ -110,15 +110,4 @@ public sealed class WebPgPolishTests
         Assert.Equal(JsonValueKind.Null, r.GetProperty("someFigures").ValueKind);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("noRows").ValueKind);
     }
-
-    /// <summary>#12934: samples hours apart with no counters were stored without them. That is not a range with too few samples.</summary>
-    [Fact]
-    public void SessionEndingsOfSamplesStoredWithoutCounters_DoNotAskForMoreSamples()
-    {
-        var r = Run();
-        var noSample = r.GetProperty("noSample").GetString();
-        Assert.NotEqual(noSample, r.GetProperty("olderSamples").GetString());
-        Assert.NotEqual(r.GetProperty("noCounters").GetString(), r.GetProperty("olderSamples").GetString());
-        Assert.Equal(noSample, r.GetProperty("shortRange").GetString());
-    }
 }

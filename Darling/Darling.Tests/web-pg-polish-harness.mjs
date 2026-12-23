@@ -121,6 +121,4 @@ console.log(JSON.stringify({
   noCounters: note([{ ...none, tup_returned: 5 }]),
   someFigures: note([{ ...none, tup_returned: 5 }, { ...none, sessions: 0, tup_returned: 5 }]),
   noRows: note([]),
-  olderSamples: note([{ ...none, tup_returned: null, first_sample_at: "2030-01-01T00:00:00Z", last_sample_at: "2030-01-01T02:00:00Z" }]),
-  shortRange: note([{ ...none, tup_returned: null, first_sample_at: "2030-01-01T00:00:00Z", last_sample_at: "2030-01-01T00:10:00Z" }]),
 }));
