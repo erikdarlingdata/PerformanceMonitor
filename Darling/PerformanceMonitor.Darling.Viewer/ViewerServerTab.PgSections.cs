@@ -70,6 +70,14 @@ public partial class ViewerServerTab
                 ShowNote(other, new PanelNoteText(string.Empty, null));
             }
 
+            TextBlock[] banners = note == PgSessionStatesNote
+                ? [PgSessionStatesDataStartBanner, PgXminDataStartBanner, PgAutovacuumDataStartBanner]
+                : note == PgTableBloatNote ? [PgTableBloatDataStartBanner, PgIndexUsageDataStartBanner] : [];
+            foreach (var banner in banners)
+            {
+                banner.Visibility = Visibility.Collapsed;
+            }
+
             var text = ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL {name}", null, 0, failure, hasRange: true);
             /* The Overview note is shared by two sections, so a second failure is added to the first. */
             var earlier = note == PgOverviewNote && note.Text != ViewerPostgresTabs.NoteFor("overview") ? note.Text + " " : "";

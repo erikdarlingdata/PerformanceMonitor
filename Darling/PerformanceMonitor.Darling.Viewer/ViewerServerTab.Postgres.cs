@@ -480,7 +480,7 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL config changes grid build", () => PgConfigChangesGrid.ItemsSource = rows.Select(PgDisplay.ConfigChange).ToList());
         var dataStart = await ShowEventDataStartAsync(PgConfigChangesDataStartBanner, dataStartTask, "PostgreSQL Configuration Changes", startUtc,
             rows.Select(r => (DateTime?)r.ChangedAtUtc), bannerRowCap);
-        dataStart = await PgRangeAnswerAsync(dataStart, "pg_server_config", "PostgreSQL Configuration Changes", startUtc, endUtc, rows.Count);
+        dataStart = await PgRangeAnswerAsync(dataStart, "pg_server_config", "PostgreSQL Configuration Changes", startUtc, endUtc, rows.Count, timer);
 
         var configMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_server_config", 60));
         var (configShort, configFull) = PgRangeNote(dataStart, startUtc,
@@ -856,7 +856,7 @@ public partial class ViewerServerTab
             ClientStep(timer, "PostgreSQL instance events grid build", () => PgInstanceEventsGrid.ItemsSource = PgDisplay.InstanceEventRows(page.Rows));
 
             var eventsStart = await PgRangeAnswerAsync(await DataStartAnswerAsync(eventsStartTask, "PostgreSQL Instance Events"),
-                "pg_instance_events", "PostgreSQL Instance Events", startUtc, endUtc, page.Rows.Count);
+                "pg_instance_events", "PostgreSQL Instance Events", startUtc, endUtc, page.Rows.Count, timer);
             var (eventsShort, eventsFull) = PgRangeNote(eventsStart, startUtc,
                 "No control-plane event was stored in this window.",
                 "No control-plane event was stored in this window. AWS recorded none, which is the healthy answer, or the collector has not "
@@ -936,7 +936,7 @@ public partial class ViewerServerTab
         var dataStart = await ShowEventDataStartAsync(PgLogEventsDataStartBanner, dataStartTask, "PostgreSQL Log Events", startUtc,
             page.Rows.Select(r => (DateTime?)r.OccurredAtUtc), ViewerDataService.PgLogEventsRowCap);
 
-        dataStart = await PgRangeAnswerAsync(dataStart, "pg_log_events", "PostgreSQL Log Events", startUtc, endUtc, page.Rows.Count);
+        dataStart = await PgRangeAnswerAsync(dataStart, "pg_log_events", "PostgreSQL Log Events", startUtc, endUtc, page.Rows.Count, timer);
         var (logShort, logFull) = PgRangeNote(dataStart, startUtc,
             "No log event was stored in this window.",
             "No classified log event was stored in this window. That is the healthy answer for the error "
@@ -1106,7 +1106,7 @@ public partial class ViewerServerTab
                       + "grid means the server waited on nothing worth sampling, which is the healthy answer.";
         if (rows.Count == 0)
         {
-            dataStart = await PgRangeAnswerAsync(dataStart, "pg_wait_sampling", "PostgreSQL Wait Sampling", startUtc, endUtc, 0);
+            dataStart = await PgRangeAnswerAsync(dataStart, "pg_wait_sampling", "PostgreSQL Wait Sampling", startUtc, endUtc, 0, timer);
             var (waitShort, waitFull) = PgRangeNote(dataStart, startUtc, waitSamplingEmptyShort, waitSamplingEmptyFull);
             ShowNote(PgWaitSamplingNote, PanelNoteParts("pg_wait_sampling", 0, waitShort, waitFull));
         }
@@ -1317,7 +1317,7 @@ public partial class ViewerServerTab
         var dataStart = await ShowEventDataStartAsync(PgDeadlocksDataStartBanner, dataStartTask, "PostgreSQL Deadlocks", startUtc,
             rows.Select(r => (DateTime?)r.OccurredAtUtc), ViewerDataService.PgDeadlocksRowCap);
 
-        dataStart = await PgRangeAnswerAsync(dataStart, "pg_deadlocks", "PostgreSQL Deadlocks", startUtc, endUtc, rows.Count);
+        dataStart = await PgRangeAnswerAsync(dataStart, "pg_deadlocks", "PostgreSQL Deadlocks", startUtc, endUtc, rows.Count, timer);
         var (deadlockShort, deadlockFull) = PgRangeNote(dataStart, startUtc,
             "No deadlock was reported in this window.",
             "No deadlock was reported in this window. That is the healthy answer, and it is also what an "
@@ -1392,10 +1392,17 @@ public partial class ViewerServerTab
         var sessionsStart = await DataStartAnswerAsync(sessionsStartTask, "PostgreSQL Session States");
         var xminStart = await DataStartAnswerAsync(xminStartTask, "PostgreSQL Xmin Horizon");
         var autovacuumStart = await DataStartAnswerAsync(autovacuumStartTask, "PostgreSQL Autovacuum");
-        sessionsStart = await PgRangeAnswerAsync(sessionsStart, "pg_session_states", "PostgreSQL Session States", startUtc, endUtc,
-            PgCollectorIsGatedOff("pg_session_states") ? 1 : sessionsTask.Result.Count);
-        xminStart = await PgRangeAnswerAsync(xminStart, "pg_xmin_horizon", "PostgreSQL Xmin Horizon", startUtc, endUtc, xminTask.Result.Rows.Count);
-        autovacuumStart = await PgRangeAnswerAsync(autovacuumStart, "pg_autovacuum_stats", "PostgreSQL Autovacuum", startUtc, endUtc, autovacuumTask.Result.Count);
+        /* #12943: up to three short-range asks, priced together. */
+        using var askFanOut = ViewerReadFanOut.Of(3);
+        var sessionsAsk = PgRangeAnswerAsync(sessionsStart, "pg_session_states", "PostgreSQL Session States", startUtc, endUtc,
+            PgCollectorIsGatedOff("pg_session_states") ? 1 : sessionsTask.Result.Count, timer);
+        var xminAsk = PgRangeAnswerAsync(xminStart, "pg_xmin_horizon", "PostgreSQL Xmin Horizon", startUtc, endUtc, xminTask.Result.Rows.Count, timer);
+        var autovacuumAsk = PgRangeAnswerAsync(autovacuumStart, "pg_autovacuum_stats", "PostgreSQL Autovacuum", startUtc, endUtc, autovacuumTask.Result.Count, timer);
+        await Task.WhenAll(sessionsAsk, xminAsk, autovacuumAsk);
+        askFanOut.Release();
+        sessionsStart = await sessionsAsk;
+        xminStart = await xminAsk;
+        autovacuumStart = await autovacuumAsk;
         UpdateTruncationBanner(PgSessionStatesDataStartBanner, sessionsStart.Start, startUtc);
         UpdateTruncationBanner(PgXminDataStartBanner, xminStart.Start, startUtc);
         UpdateTruncationBanner(PgAutovacuumDataStartBanner, autovacuumStart.Start, startUtc);
@@ -1514,7 +1521,7 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL progress grid build", () => PgProgressGrid.ItemsSource = rows);
 
         var note = PgDisplay.ProgressNote(rows.Count, operations.Count == 0 ? 0 : operations[0].Operations, runs.Runs);
-        dataStart = await PgRangeAnswerAsync(dataStart, "pg_progress", "PostgreSQL Operation Progress", startUtc, endUtc, rows.Count);
+        dataStart = await PgRangeAnswerAsync(dataStart, "pg_progress", "PostgreSQL Operation Progress", startUtc, endUtc, rows.Count, timer);
         var (progressShort, progressFull) = PgRangeNote(dataStart, startUtc, note, note);
         ShowNote(PgProgressNote, rows.Count == 0
             ? PanelNoteParts("pg_progress", 0, progressShort, progressFull)
@@ -1812,7 +1819,7 @@ public partial class ViewerServerTab
     private async Task LoadPgSlotsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
         using var readFanOut = ViewerReadFanOut.Of(2);
-        var dataStartTask = Timed(timer, "PostgreSQL slots data start read", StartPgDataStartProbe("pg_replication_slot_stats", startUtc, endUtc));
+        var dataStartTask = Timed(timer, "PostgreSQL slots data start read", StartPgDataStartProbe("pg_replication_slots", startUtc, endUtc));
         var slotsRead = Timed(timer, "PostgreSQL slots read", _dataService.GetPgSlotsAsync(_server.ServerId, startUtc, endUtc));
         await AwaitReadWatchingProbeAsync(slotsRead, dataStartTask, "PostgreSQL Replication Slots");
         var rows = await slotsRead;
@@ -1821,7 +1828,7 @@ public partial class ViewerServerTab
         var current = rows.Where(r => r.IsCurrent).ToList();
         ClientStep(timer, "PostgreSQL replication slots grid build", () => PgReplicationSlotsGrid.ItemsSource = current.Select(PgDisplay.Slot).ToList());
         var dataStart = await PgRangeAnswerAsync(await DataStartAnswerAsync(dataStartTask, "PostgreSQL Replication Slots"),
-            "pg_replication_slot_stats", "PostgreSQL Replication Slots", startUtc, endUtc, rows.Count);
+            "pg_replication_slot_stats", "PostgreSQL Replication Slots", startUtc, endUtc, rows.Count, timer);
         var (slotShort, slotFull) = PgRangeNote(dataStart, startUtc,
             "This server has no replication slots.",
             "This server has no replication slots, so nothing is retaining WAL or pinning an xmin on their "
@@ -1858,7 +1865,7 @@ public partial class ViewerServerTab
 
         var stalled = rows.Count(r => r.IsStalled);
         var dataStart = await PgRangeAnswerAsync(await DataStartAnswerAsync(dataStartTask, "PostgreSQL Subscriptions"),
-            "pg_subscription_stats", "PostgreSQL Subscriptions", startUtc, endUtc, rows.Count);
+            "pg_subscription_stats", "PostgreSQL Subscriptions", startUtc, endUtc, rows.Count, timer);
         var (subscriptionShort, subscriptionFull) = PgRangeNote(dataStart, startUtc,
             "This server has no logical replication subscription in this window.",
             "This server has no logical replication subscription in this window, so there is no subscriber to fall behind. Zero rows is the healthy answer here, not a missing read.");
@@ -1970,10 +1977,16 @@ public partial class ViewerServerTab
 
         var bloatStart = await DataStartAnswerAsync(bloatStartTask, "PostgreSQL Table Bloat");
         var indexStart = await DataStartAnswerAsync(indexStartTask, "PostgreSQL Index Usage");
-        bloatStart = await PgRangeAnswerAsync(bloatStart, "pg_table_bloat_stats", "PostgreSQL Table Bloat", startUtc, endUtc,
-            PgCollectorIsGatedOff("pg_table_bloat_stats") ? 1 : bloatTask.Result.Count);
-        indexStart = await PgRangeAnswerAsync(indexStart, "pg_index_usage_stats", "PostgreSQL Index Usage", startUtc, endUtc,
-            PgCollectorIsGatedOff("pg_index_usage_stats") ? 1 : indexTask.Result.Count);
+        /* #12943: up to two short-range asks, priced together. */
+        using var askFanOut = ViewerReadFanOut.Of(2);
+        var bloatAsk = PgRangeAnswerAsync(bloatStart, "pg_table_bloat_stats", "PostgreSQL Table Bloat", startUtc, endUtc,
+            PgCollectorIsGatedOff("pg_table_bloat_stats") ? 1 : bloatTask.Result.Count, timer);
+        var indexAsk = PgRangeAnswerAsync(indexStart, "pg_index_usage_stats", "PostgreSQL Index Usage", startUtc, endUtc,
+            PgCollectorIsGatedOff("pg_index_usage_stats") ? 1 : indexTask.Result.Count, timer);
+        await Task.WhenAll(bloatAsk, indexAsk);
+        askFanOut.Release();
+        bloatStart = await bloatAsk;
+        indexStart = await indexAsk;
         UpdateTruncationBanner(PgTableBloatDataStartBanner, bloatStart.Start, startUtc);
         UpdateTruncationBanner(PgIndexUsageDataStartBanner, indexStart.Start, startUtc);
 

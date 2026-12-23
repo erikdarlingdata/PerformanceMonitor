@@ -36,7 +36,8 @@ public partial class ViewerServerTab
     /// answers like a range that holds nothing.
     /// </summary>
     private async Task<(bool Failed, DateTime? Start)> PgRangeAnswerAsync(
-        (bool Failed, DateTime? Start) probe, string table, string surface, DateTime startUtc, DateTime endUtc, int rowCount)
+        (bool Failed, DateTime? Start) probe, string table, string surface, DateTime startUtc, DateTime endUtc, int rowCount,
+        ViewerLoadTimer? timer)
     {
         ViewerReadScope.Current.ThrowIfCancellationRequested();
         if (!PgAsksShortRange(rowCount, startUtc, endUtc))
@@ -44,7 +45,8 @@ public partial class ViewerServerTab
             return probe;
         }
 
-        var answer = await DataStartAnswerAsync(_dataService.GetPgShortRangeStartAsync(table, _server.ServerId, startUtc, endUtc), surface);
+        var answer = await DataStartAnswerAsync(
+            Timed(timer, $"{surface} short range data start read", _dataService.GetPgShortRangeStartAsync(table, _server.ServerId, startUtc, endUtc)), surface);
         ViewerReadScope.Current.ThrowIfCancellationRequested();
         return answer;
     }

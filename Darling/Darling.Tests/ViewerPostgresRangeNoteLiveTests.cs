@@ -10,6 +10,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -23,8 +24,8 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12943: the Vacuum tab's own load, for a range the store holds nothing of, gives no all-clear under any of the three
-/// grids that have one.
+/// #12943: the PostgreSQL tabs' own loads. A range the store holds nothing of gets no all-clear, and a range whose collector
+/// ran and found nothing keeps its healthy note.
 /// </summary>
 /* #1776 own-store: ScratchPostgres mints its own database, so nothing is shared. The collection is for the theme it merges (#8395). */
 [Collection("viewer-time-statics")]
@@ -34,7 +35,41 @@ public sealed class ViewerPostgresRangeNoteLiveTests
     private const string ServerName = "pg-viewer-range-note";
 
     [Fact]
-    public async Task ARangeTheStoreDoesNotHold_GetsNoAllClear()
+    public Task ARangeTheStoreDoesNotHold_GetsNoAllClear()
+    {
+        /* A three-day range that ended long before the server was added. */
+        var end = DateTime.UtcNow.AddDays(-100);
+        return LoadAsync("LoadPgVacuumMainAsync", end.AddDays(-3), end, static (_, _) => Task.CompletedTask, note =>
+        {
+            Assert.False(note("PgSessionStatesNote").StartsWith("No session held", StringComparison.Ordinal), note("PgSessionStatesNote"));
+            Assert.False(note("PgXminNote").StartsWith("Nothing held", StringComparison.Ordinal), note("PgXminNote"));
+            Assert.False(note("PgAutovacuumNote").StartsWith("No table reported", StringComparison.Ordinal), note("PgAutovacuumNote"));
+        });
+    }
+
+    /// <summary>The slots collector's name differs from its table's, so the probe is asked by name and the short range by table.</summary>
+    [Theory]
+    [InlineData(24)]
+    [InlineData(1)]
+    public Task AServerWithoutSlots_WhoseCollectorRan_KeepsTheHealthyNote(int hours)
+    {
+        var end = DateTime.UtcNow;
+        return LoadAsync("LoadPgSlotsAsync", end.AddHours(-hours), end,
+            async (connection, ct) =>
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1",
+                    ServerId, DarlingMcpTestData.Naive(end.AddDays(-3)));
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT row_number() OVER (), $1, $2, 'pg_replication_slots', t, 12, 'SUCCESS', 0
+FROM generate_series($3::timestamp, $4::timestamp, interval '5 minutes') AS t",
+                    ServerId, ServerName, DarlingMcpTestData.Naive(end.AddDays(-2)), DarlingMcpTestData.Naive(end));
+            },
+            note => Assert.StartsWith("This server has no replication slots.", note("PgReplicationNote"), StringComparison.Ordinal));
+    }
+
+    private static async Task LoadAsync(
+        string load, DateTime start, DateTime end, Func<NpgsqlConnection, CancellationToken, Task> seed, Action<Func<string, string>> check)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live viewer range note test.");
@@ -51,9 +86,7 @@ public sealed class ViewerPostgresRangeNoteLiveTests
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, MonitoredEngineKind.Postgres);
 
-            /* A three-day range that ended long before the server was added. */
-            var end = DateTime.UtcNow.AddDays(-100);
-            var start = end.AddDays(-3);
+            await seed(connection, ct);
             var server = new DarlingServer(ServerId, ServerName, ServerName, true, null, engineKind: MonitoredEngineKind.Postgres);
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
             var store = new ViewerServerStore(Path.Combine(storeDir, "servers.json"));
@@ -77,13 +110,10 @@ public sealed class ViewerPostgresRangeNoteLiveTests
                     try
                     {
                         await (Task)typeof(ViewerServerTab)
-                            .GetMethod("LoadPgVacuumMainAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+                            .GetMethod(load, BindingFlags.Instance | BindingFlags.NonPublic)!
                             .Invoke(tab, [start, end, null])!;
 
-                        string Note(string name) => ((TextBlock)tab.FindName(name)).Text;
-                        Assert.False(Note("PgSessionStatesNote").StartsWith("No session held", StringComparison.Ordinal), Note("PgSessionStatesNote"));
-                        Assert.False(Note("PgXminNote").StartsWith("Nothing held", StringComparison.Ordinal), Note("PgXminNote"));
-                        Assert.False(Note("PgAutovacuumNote").StartsWith("No table reported", StringComparison.Ordinal), Note("PgAutovacuumNote"));
+                        check(name => ((TextBlock)tab.FindName(name)).Text);
                     }
                     finally
                     {
