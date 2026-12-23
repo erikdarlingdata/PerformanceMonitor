@@ -584,7 +584,6 @@ ORDER BY server_name";
                pins that agreement from source rather than trusting it. */
             var alertReads = AlertReadFailureCounter.Shared.ReadFor(
                 resolved.ServerId.ToString(CultureInfo.InvariantCulture));
-            var alertReadFinding = AlertReadFailureCounter.FormatFinding(alertReads);
 
             /* #5735: the collection loop's skipped slots over the last 24 h, read fresh and OUTSIDE the one-minute
                collector-health memo above (the rows are not collectors, so the collector half never carries them, and a
@@ -657,89 +656,7 @@ ORDER BY server_name";
                    what keeps them together. Deliberately not a band and not a status input: any threshold
                    over it would have to guess how many blind reads make alerting unhealthy, and a wrong
                    guess on THIS surface fails in the direction #3013 is about. */
-                alert_read_health = new
-                {
-                    /* Both scopes, because the two answer different questions and neither substitutes. The
-                       per-server number is the actionable unit and matches this tool's scope; the instance
-                       number is the only home the FLEET-scoped store self-alerts have — disk pressure,
-                       compression-job health, store-job cadence, retention holds belong to no server, so a
-                       per-server-only figure would have left them exactly as invisible as #3013 found the
-                       whole class. */
-                    server_read_failures = alertReads.ServerReadFailures,
-                    server_alert_passes = alertReads.ServerAlertPasses,
-                    instance_read_failures = alertReads.InstanceReadFailures,
-                    /* The currency term, and the reason a count alone would be misread: this figure never
-                       ages out of a window, so without a stamp beside it a healed episode from days ago and
-                       one still in progress read identically. Exactly last_error's #3010 lesson.
-
-                       Round-trip "o", matching last_success / last_error_at / last_denied_at on the full
-                       collector rows and last_success on the compact rows of this same response, which keep
-                       full precision. A raw DateTime would serialize to an ISO string too, but with
-                       trailing zeros trimmed, so two timestamps on one payload would carry different
-                       precision guarantees for no reason. The partial rows (collectors that need a look)
-                       are the exception: they write whole-second, truncated times, which nothing reads
-                       below a second. */
-                    last_failure_at = McpHelpers.FormatUtcInstant(alertReads.LastFailureAtUtc),
-                    last_failure_read = alertReads.LastFailureRead,
-                    /* The classification term. The name says WHICH read went blind; this says whose deadline
-                       ended it — at or about DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds means
-                       this service stopped waiting while the statement was still running on the store, and
-                       well below that bound means the store returned a fault. The exception text cannot
-                       separate those two, because Npgsql renders a client-side deadline as a torn stream
-                       with no SQLSTATE, identically to a dropped connection.
-
-                       Null exactly when last_failure_at is null, from the counter's own single currency
-                       test, so this response can never carry a duration belonging to no event. */
-                    last_failure_elapsed_ms = alertReads.LastFailureElapsedMs,
-                    /* The fleet scope, whose failures belong to NO server and so land in no per-server
-                       bucket. Without this count a nonzero instance total beside a zero server count spans
-                       two populations that take opposite actions and cannot be told apart — a blind read on
-                       another server, answered by this same block there, and a blind read on a condition
-                       that belongs to no server, which no per-server block answers at all. Two of the
-                       conditions in that set are the store background-job health reads, so this count is
-                       most likely to be nonzero exactly when the population it isolates is the one that
-                       matters. The failures on OTHER servers are the subtraction of these two from the
-                       instance total, and are not a field: nothing holds a newest failure for that
-                       population, and a count with no stamp to date it is what the three trios here fix. */
-                    fleet_read_failures = alertReads.FleetReadFailures,
-                    /* The fleet count's own currency and identity terms, and the only attributable read
-                       name on the block — a failure recorded under a null key belongs to the fleet bucket
-                       by construction, where the instance-wide newest below may be on any server. */
-                    fleet_last_failure_at = McpHelpers.FormatUtcInstant(alertReads.FleetLastFailureAtUtc),
-                    fleet_last_failure_read = alertReads.FleetLastFailureRead,
-                    /* Read against what the named read actually is rather than against the alert pass's
-                       deadline: the store background-job health reads in this set swallow their own faults
-                       one level down and run on their own budget, so for that entry this is a duration for
-                       whatever faulted and not evidence about who ended it. */
-                    fleet_last_failure_elapsed_ms = alertReads.FleetLastFailureElapsedMs,
-                    /* The instance count's currency term — the newest failure anywhere in this service,
-                       whatever its scope. It is the only one that covers the other-server population, and
-                       it makes no claim about scope: it may name a read on a server the caller did not ask
-                       about, which is why the fleet trio is reported separately rather than inferred from
-                       this one. */
-                    instance_last_failure_at = McpHelpers.FormatUtcInstant(alertReads.InstanceLastFailureAtUtc),
-                    instance_last_failure_read = alertReads.InstanceLastFailureRead,
-                    instance_last_failure_elapsed_ms = alertReads.InstanceLastFailureElapsedMs,
-                    /* The floor under the zero. A restart resets these counts, so counting_since is what
-                       says whether a zero covers weeks or ninety seconds. */
-                    counting_since = McpHelpers.FormatUtcInstant(alertReads.CountingSinceUtc),
-                    /* #3848: the second population, and on this SKU it is where most of what the counts
-                       above used to hold now lands — reads that crossed the 10 s deadline once and
-                       succeeded on the single retry two seconds later. The write bands' cost, counted
-                       rather than blinding an alert. Trailing fields deliberately: the two counts they are
-                       READ against sit at the top of this block, and a reader reaches these after the
-                       failure figures rather than instead of them.
-
-                       No stamp and no read name beside them, unlike every count above, and that asymmetry
-                       is the design: those three date and attribute a condition that went BLIND, and a
-                       retried read did not — it was judged on evidence that arrived late. A stamp here
-                       would invite reading a retry as a soft failure. counting_since is their currency
-                       term like everything else on the block. */
-                    retried_reads = alertReads.ServerRetriedReads,
-                    instance_retried_reads = alertReads.InstanceRetriedReads,
-                    finding = alertReadFinding,
-                    note = AlertReadFailureCounter.WindowNote
-                },
+                alert_read_health = AlertReadHealthBlock(alertReads),
                 /* #5735: always present; zero is a real answer (status ok, count_24h 0, slots 0, the rest null), so a missing
                    field never reads as "none". A failed read is status unavailable with every figure null. On this SKU a slot is one scheduled run of one collector. */
                 skipped_cycles = SkippedCyclesBlock(skippedCycles),
@@ -847,6 +764,92 @@ ORDER BY server_name";
             return null;
         }
     }
+
+    /// <summary>#12805: the <c>alert_read_health</c> block, shared by <c>get_collection_health</c> and the <c>fetch_alert_read_health</c> command.</summary>
+    internal static object AlertReadHealthBlock(AlertReadFailureCounter.Reading alertReads) =>
+        new
+        {
+            /* Both scopes, because the two answer different questions and neither substitutes. The
+               per-server number is the actionable unit and matches this tool's scope; the instance
+               number is the only home the FLEET-scoped store self-alerts have — disk pressure,
+               compression-job health, store-job cadence, retention holds belong to no server, so a
+               per-server-only figure would have left them exactly as invisible as #3013 found the
+               whole class. */
+            server_read_failures = alertReads.ServerReadFailures,
+            server_alert_passes = alertReads.ServerAlertPasses,
+            instance_read_failures = alertReads.InstanceReadFailures,
+            /* The currency term, and the reason a count alone would be misread: this figure never
+               ages out of a window, so without a stamp beside it a healed episode from days ago and
+               one still in progress read identically. Exactly last_error's #3010 lesson.
+
+               Round-trip "o", matching last_success / last_error_at / last_denied_at on the full
+               collector rows and last_success on the compact rows of this same response, which keep
+               full precision. A raw DateTime would serialize to an ISO string too, but with
+               trailing zeros trimmed, so two timestamps on one payload would carry different
+               precision guarantees for no reason. The partial rows (collectors that need a look)
+               are the exception: they write whole-second, truncated times, which nothing reads
+               below a second. */
+            last_failure_at = McpHelpers.FormatUtcInstant(alertReads.LastFailureAtUtc),
+            last_failure_read = alertReads.LastFailureRead,
+            /* The classification term. The name says WHICH read went blind; this says whose deadline
+               ended it — at or about DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds means
+               this service stopped waiting while the statement was still running on the store, and
+               well below that bound means the store returned a fault. The exception text cannot
+               separate those two, because Npgsql renders a client-side deadline as a torn stream
+               with no SQLSTATE, identically to a dropped connection.
+
+               Null exactly when last_failure_at is null, from the counter's own single currency
+               test, so this response can never carry a duration belonging to no event. */
+            last_failure_elapsed_ms = alertReads.LastFailureElapsedMs,
+            /* The fleet scope, whose failures belong to NO server and so land in no per-server
+               bucket. Without this count a nonzero instance total beside a zero server count spans
+               two populations that take opposite actions and cannot be told apart — a blind read on
+               another server, answered by this same block there, and a blind read on a condition
+               that belongs to no server, which no per-server block answers at all. Two of the
+               conditions in that set are the store background-job health reads, so this count is
+               most likely to be nonzero exactly when the population it isolates is the one that
+               matters. The failures on OTHER servers are the subtraction of these two from the
+               instance total, and are not a field: nothing holds a newest failure for that
+               population, and a count with no stamp to date it is what the three trios here fix. */
+            fleet_read_failures = alertReads.FleetReadFailures,
+            /* The fleet count's own currency and identity terms, and the only attributable read
+               name on the block — a failure recorded under a null key belongs to the fleet bucket
+               by construction, where the instance-wide newest below may be on any server. */
+            fleet_last_failure_at = McpHelpers.FormatUtcInstant(alertReads.FleetLastFailureAtUtc),
+            fleet_last_failure_read = alertReads.FleetLastFailureRead,
+            /* Read against what the named read actually is rather than against the alert pass's
+               deadline: the store background-job health reads in this set swallow their own faults
+               one level down and run on their own budget, so for that entry this is a duration for
+               whatever faulted and not evidence about who ended it. */
+            fleet_last_failure_elapsed_ms = alertReads.FleetLastFailureElapsedMs,
+            /* The instance count's currency term — the newest failure anywhere in this service,
+               whatever its scope. It is the only one that covers the other-server population, and
+               it makes no claim about scope: it may name a read on a server the caller did not ask
+               about, which is why the fleet trio is reported separately rather than inferred from
+               this one. */
+            instance_last_failure_at = McpHelpers.FormatUtcInstant(alertReads.InstanceLastFailureAtUtc),
+            instance_last_failure_read = alertReads.InstanceLastFailureRead,
+            instance_last_failure_elapsed_ms = alertReads.InstanceLastFailureElapsedMs,
+            /* The floor under the zero. A restart resets these counts, so counting_since is what
+               says whether a zero covers weeks or ninety seconds. */
+            counting_since = McpHelpers.FormatUtcInstant(alertReads.CountingSinceUtc),
+            /* #3848: the second population, and on this SKU it is where most of what the counts
+               above used to hold now lands — reads that crossed the 10 s deadline once and
+               succeeded on the single retry two seconds later. The write bands' cost, counted
+               rather than blinding an alert. Trailing fields deliberately: the two counts they are
+               READ against sit at the top of this block, and a reader reaches these after the
+               failure figures rather than instead of them.
+
+               No stamp and no read name beside them, unlike every count above, and that asymmetry
+               is the design: those three date and attribute a condition that went BLIND, and a
+               retried read did not — it was judged on evidence that arrived late. A stamp here
+               would invite reading a retry as a soft failure. counting_since is their currency
+               term like everything else on the block. */
+            retried_reads = alertReads.ServerRetriedReads,
+            instance_retried_reads = alertReads.InstanceRetriedReads,
+            finding = AlertReadFailureCounter.FormatFinding(alertReads),
+            note = AlertReadFailureCounter.WindowNote
+        };
 
     /// <summary>
     /// #5735: the <c>skipped_cycles</c> block of <c>get_collection_health</c>, always present. Zero is a real answer. A failed read

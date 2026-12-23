@@ -70,8 +70,8 @@ public sealed class SweepPressureSubTabTests
 
         var shown = OnTab(tab =>
         {
-            var column = (DataGridColumn)tab.FindName("AlertReadColumn");
             tab.ShowAlertingReads(reading, null);
+            var column = ((DataGrid)tab.FindName("AlertingReadsGrid")).Columns.Single(c => (string)c.Header == "Which read");
             var row = Assert.Single(((IEnumerable<AlertingReadsRow>)((DataGrid)tab.FindName("AlertingReadsGrid")).ItemsSource));
             var after = column.Visibility;
             tab.ShowAlertingReads(untouched, null);

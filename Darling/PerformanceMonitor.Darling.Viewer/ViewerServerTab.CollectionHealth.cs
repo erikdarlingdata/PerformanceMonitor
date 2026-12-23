@@ -95,6 +95,7 @@ public partial class ViewerServerTab
 
         ShowServerConnectionState();
         ShowConnectionFailures(healthTask.Result);
+        AskAlertReadsOnce();
         /* #8549: the two reads that follow the join are store reads too, so they are named rather than counted as client work. */
         await Timed(timer, "skipped slots read", ShowSkippedCyclesAsync());
         await Timed(timer, "sweep pressure read", ShowSweepPressureAsync());

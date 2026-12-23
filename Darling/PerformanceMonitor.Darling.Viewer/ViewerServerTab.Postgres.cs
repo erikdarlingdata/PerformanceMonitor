@@ -375,6 +375,7 @@ public partial class ViewerServerTab
 
     private async Task LoadPgCollectorHealthAsync(IReadOnlyList<ICollectorSchemaInfo> collectors, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
+        AskAlertReadsOnce();
         var facts = await Timed(timer, "PostgreSQL collector log facts read", _dataService.GetPostgresCollectorLogFactsAsync(
             _server.ServerId, startUtc, endUtc, collectors.Select(c => c.Name).ToList()));
 

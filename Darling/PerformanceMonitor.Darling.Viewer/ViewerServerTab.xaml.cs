@@ -394,6 +394,8 @@ public partial class ViewerServerTab : UserControl
         /* Compare works on three Queries sub-tabs only; off everywhere else (walk finding V10b). */
         UpdateCompareDropdownState();
 
+        _alertReadsAsked = false; // #12805: opening a tab asks for the alerting reads again
+
         /* #8647: the sub-tab just picked says "Loading..." where its empty-state sentence goes until its first read returns. */
         ShowFirstPaintLoading();
 
