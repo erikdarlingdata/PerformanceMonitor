@@ -226,8 +226,8 @@ public sealed class ViewerEmptyClaimsLiveTests
             return ids.Where(id => CardWatchReader.BlockingWatched(watched, id)).ToArray();
         }
 
-        Assert.Equal([Added], await WatchedOverAsync(TimeSpan.FromDays(7), Added, AddedNoRun));
-        Assert.Equal([CaughtUp], await WatchedOverAsync(TimeSpan.FromHours(1), CaughtUp, SessionLost, NoRunBefore, ThresholdOff));
+        Assert.Equal(new[] { Added }, await WatchedOverAsync(TimeSpan.FromDays(7), Added, AddedNoRun));
+        Assert.Equal(new[] { CaughtUp }, await WatchedOverAsync(TimeSpan.FromHours(1), CaughtUp, SessionLost, NoRunBefore, ThresholdOff));
     }
 
     /// <summary>Hourly runs over the day (both ends) for the range screens, and a run every five minutes for the cards' hour.</summary>
