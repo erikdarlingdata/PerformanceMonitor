@@ -751,6 +751,8 @@ public sealed class PgSchemaGeneratorTests
             (400, PgConnectionStatsCollector.Instance),
             (402, PgSchemaChangesCollector.Instance),
             (403, PgSecurityChecksCollector.Instance),
+            (407, PgPatroniClusterCollector.Instance),
+            (407, PgPatroniHistoryCollector.Instance),
         };
 
         /* Every PostgreSQL collector must appear above. One added without a rung listed here would
