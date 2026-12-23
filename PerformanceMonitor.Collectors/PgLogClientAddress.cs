@@ -24,7 +24,6 @@ public static class PgLogClientAddress
     /// <summary>The prefix read twice: free text as short as possible, and, where the prefix has any, as long as possible.</summary>
     public sealed record PrefixReader(Regex Shortest, Regex? Longest);
 
-
     public const string Local = "[local]";
 
     private const string HostCharacters = "0-9A-Za-z._:%-";
@@ -187,20 +186,21 @@ public static class PgLogClientAddress
 
     /// <summary>
     /// The address in one line's prefix (the text ahead of its label), or null. A user or application name is the client's own text
-    /// and can spell out a second address, so the two readings must agree.
+    /// and can spell out an address on both sides of the real one. The two readings find the first and the last place where the
+    /// address can stand, so only one shared place is certain. The same text in two places is not.
     /// </summary>
     public static string? FromPrefix(PrefixReader reader, string textBeforeLabel)
     {
-        var address = Read(reader.Shortest, textBeforeLabel);
-        return reader.Longest is null || address == Read(reader.Longest, textBeforeLabel) ? address : null;
+        var first = Read(reader.Shortest, textBeforeLabel);
+        return first is not null && (reader.Longest is null || first.Index == Read(reader.Longest, textBeforeLabel)?.Index) ? first.Value : null;
     }
 
-    private static string? Read(Regex pattern, string textBeforeLabel)
+    private static Group? Read(Regex pattern, string textBeforeLabel)
     {
         try
         {
-            var match = pattern.Match(textBeforeLabel);
-            return match.Success && match.Groups["client"].Success ? match.Groups["client"].Value : null;
+            var client = pattern.Match(textBeforeLabel).Groups["client"];
+            return client.Success ? client : null;
         }
         catch (RegexMatchTimeoutException)
         {

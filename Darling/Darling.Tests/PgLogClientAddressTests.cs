@@ -45,6 +45,7 @@ public sealed class PgLogClientAddressTests
     [Theory]
     [InlineData("user=a,db=b,client=9.9.9.9,app=z,db=real,client=10.0.0.5,app=psql ", null)]
     [InlineData("user=bob,db=real,client=10.0.0.5,app=x,client=9.9.9.9,app=y ", null)]
+    [InlineData("user=a,db=b,client=9.9.9.9,app=z,db=real,client=10.0.0.5,app=y,client=9.9.9.9,app=x ", null)]
     [InlineData("user=bob,db=real,client=10.0.0.5,app=psql ", "10.0.0.5")]
     public void AnAddressAClientCanSpellOut_IsNotBelieved(string text, string? expected)
     {
