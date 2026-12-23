@@ -72,7 +72,7 @@ public sealed class PatroniIngestorTests
     [InlineData("http://pg1:8008?a=1", null)]
     [InlineData("", null)]
     [InlineData("http://a,http://b,http://c,http://d,http://e,http://f", null)]
-    public void OnlyOneToFiveBaseAddressesParse(string text, int? count) => Assert.Equal(count, PatroniUrls.Parse(text)?.Count);
+    public void OnlyOneToFiveBaseAddressesParse(string text, int? count) => Assert.Equal(count, PatroniUrlsSetting.Parse(text)?.Count);
 
     [Fact]
     public async Task SnapshotsAndHistoryAreStoredOnceAndAnUnknownLagIsNull()

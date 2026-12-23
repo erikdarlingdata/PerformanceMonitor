@@ -208,6 +208,7 @@ internal static class DiagnosticsBundle
             ["azure_monitor_secret_set"] = !string.IsNullOrWhiteSpace(config.AzureMonitor?.Secret),
             ["azure_allowed_subscription_count"] = config.AzureMonitor?.AllowedAzureSubscriptions?.Count ?? 0,
             ["azure_resource_id_server_count"] = config.Servers.Count(s => !string.IsNullOrWhiteSpace(s.AzureResourceId)),
+            ["patroni_urls_server_count"] = config.Servers.Count(s => !string.IsNullOrWhiteSpace(s.PatroniUrls)),
             ["mcp_enabled"] = config.Mcp?.Enabled ?? false,
             ["mcp_network_exposed"] = McpNetworkExposed(config),
             ["mcp_allow_writes"] = config.Mcp?.AllowWrites ?? false,
@@ -512,6 +513,7 @@ internal static class DiagnosticsBundle
 
             SeedAwsRole(aliaser, server.AwsRoleArn, server.AwsExternalId);
             SeedAzureResourceId(aliaser, server.AzureResourceId);
+            SeedPatroniUrls(aliaser, server.PatroniUrls);
         }
 
         foreach (var subscription in config.AzureMonitor?.AllowedAzureSubscriptions ?? new List<string>())
@@ -818,6 +820,18 @@ internal static class DiagnosticsBundle
 
         aliaser.AddName(AliasKind.Role, id);
         aliaser.AddName(AliasKind.Role, AzureResourceSettings.SubscriptionOf(id));
+    }
+
+    /// <summary>Registers the host of each Patroni address (#12875), masked as a server host is.</summary>
+    internal static void SeedPatroniUrls(BundleAliaser aliaser, string? urls)
+    {
+        foreach (var part in (urls ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (Uri.TryCreate(part, UriKind.Absolute, out var address))
+            {
+                aliaser.AddName(AliasKind.Host, address.DnsSafeHost);
+            }
+        }
     }
 
     private static readonly System.Text.RegularExpressions.Regex s_awsRoleAccount = new(

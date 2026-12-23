@@ -52,6 +52,12 @@ SELECT azure_resource_id
 FROM config_monitored_servers
 WHERE azure_resource_id IS NOT NULL";
 
+    /// <summary>The registry's Patroni addresses (#12875, store version 408), for the name set. An older store adds nothing.</summary>
+    internal const string RegistryPatroniSql = @"
+SELECT patroni_urls
+FROM config_monitored_servers
+WHERE patroni_urls IS NOT NULL";
+
     /// <summary>
     /// The registry's list of databases that get Extended Events sessions (#7639, store version 247), for the name set. A list
     /// set through the Viewer or MCP lives only in the store. A store older than 247 adds nothing instead of refusing the bundle.
@@ -398,6 +404,7 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
         string Registry = RegistryNamesSql,
         string RegistryAws = RegistryAwsSql,
         string RegistryAzure = RegistryAzureSql,
+        string RegistryPatroni = RegistryPatroniSql,
         string RegistryReplica = RegistryReplicaSql,
         string RegistryXeSessionDatabases = RegistryXeSessionDatabasesSql,
         string Servers = CollectServersSql,
@@ -454,6 +461,14 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
         }, ct, missingColumnIsEmpty: true))
         {
             failedNameSource ??= "config_monitored_servers (azure resource id)";
+        }
+
+        if (!await TryReadAsync(postgres, sql.RegistryPatroni, reader =>
+        {
+            DiagnosticsBundle.SeedPatroniUrls(aliaser, reader.IsDBNull(0) ? null : reader.GetString(0));
+        }, ct, missingColumnIsEmpty: true))
+        {
+            failedNameSource ??= "config_monitored_servers (patroni urls)";
         }
 
         if (!await TryReadAsync(postgres, sql.RegistryReplica, reader =>

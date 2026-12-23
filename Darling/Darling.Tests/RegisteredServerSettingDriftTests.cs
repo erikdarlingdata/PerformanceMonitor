@@ -962,6 +962,7 @@ public sealed class RegisteredServerSettingDriftTests
                 Port = 5432,
                 AwsRoleArn = "arn:aws:iam::123456789012:role/darling-store",
                 AzureResourceId = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-a/providers/Microsoft.DBforPostgreSQL/flexibleServers/store-db",
+                PatroniUrls = "https://store:8008",
             };
             store.StoredServerId = ServerIdHelper.GetDeterministicHashCode(store.StorageName);
 
@@ -986,6 +987,7 @@ public sealed class RegisteredServerSettingDriftTests
                 AwsRoleArn = "arn:aws:iam::123456789012:role/darling-file",
                 AwsExternalId = "file-external-id",
                 AzureResourceId = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-b/providers/Microsoft.DBforPostgreSQL/flexibleServers/file-db",
+                PatroniUrls = "https://file:8008",
             };
 
             foreach (var d in StoreConfigProvider.CompareServerSettings(file, store))

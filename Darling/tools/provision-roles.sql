@@ -895,6 +895,13 @@ BEGIN
 GRANT SELECT (azure_resource_id) ON config.config_monitored_servers TO viewer;
 $v390a$;
    END IF;
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'patroni_urls' AND NOT attisdropped) THEN
+      EXECUTE $v408a$
+GRANT SELECT (patroni_urls) ON config.config_monitored_servers TO viewer;
+$v408a$;
+   END IF;
 END $$;
 
 -- V406 (#12844): the PgBouncer addresses, login name and encrypt mode. The password column is deliberately NOT granted.
@@ -1094,6 +1101,13 @@ BEGIN
 GRANT SELECT (azure_resource_id) ON config.config_monitored_servers TO web;
 $v390a$;
    END IF;
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'patroni_urls' AND NOT attisdropped) THEN
+      EXECUTE $v408a$
+GRANT SELECT (patroni_urls) ON config.config_monitored_servers TO web;
+$v408a$;
+   END IF;
 END $$;
 
 -- V406 (#12844): the PgBouncer addresses, login name and encrypt mode. The password column is deliberately NOT granted.
@@ -1280,6 +1294,13 @@ BEGIN
       EXECUTE $v390a$
 GRANT SELECT (azure_resource_id) ON config.config_monitored_servers TO mcp;
 $v390a$;
+   END IF;
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'patroni_urls' AND NOT attisdropped) THEN
+      EXECUTE $v408a$
+GRANT SELECT (patroni_urls) ON config.config_monitored_servers TO mcp;
+$v408a$;
    END IF;
 END $$;
 
@@ -1841,6 +1862,28 @@ $fn$;
 REVOKE ALL ON FUNCTION config.set_monitored_server_azure_resource_id(integer, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION config.set_monitored_server_azure_resource_id(integer, text) FROM viewer;
 GRANT EXECUTE ON FUNCTION config.set_monitored_server_azure_resource_id(integer, text) TO web, mcp;
+-- #12875: a server's Patroni addresses are written the same way: the column decides which hosts the service calls.
+CREATE OR REPLACE FUNCTION config.set_monitored_server_patroni_urls(
+   p_server_id integer,
+   p_patroni_urls text)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+   UPDATE config.config_monitored_servers AS s
+      SET patroni_urls = NULLIF(btrim(p_patroni_urls), '')
+    WHERE s.server_id = p_server_id;
+   RETURN 'saved';
+EXCEPTION WHEN integrity_constraint_violation THEN
+   -- The table's own error text is not passed on: its DETAIL names the whole row, built with the owner's rights (#12315).
+   RETURN 'invalid_value';
+END;
+$fn$;
+REVOKE ALL ON FUNCTION config.set_monitored_server_patroni_urls(integer, text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION config.set_monitored_server_patroni_urls(integer, text) FROM viewer;
+GRANT EXECUTE ON FUNCTION config.set_monitored_server_patroni_urls(integer, text) TO web, mcp;
 
 -- #6334: the known-pattern entries' writes. The web editor (web) and the Viewer (admin) write config.config_known_patterns only
 --     through these three functions, and the MCP create_known_pattern / update_known_pattern / delete_known_pattern tools (#6398) call the same
@@ -4404,6 +4447,7 @@ BEGIN
    'config.edit_monitored_server(integer, timestamp, text[], text, text, integer, text, boolean, text, text, text, text, boolean, boolean, numeric, text, text)',
    'config.edit_monitored_server(integer, timestamp, text[], text, text, integer, text, boolean, text, text, text, text, boolean, boolean, numeric)',
    'config.set_monitored_server_azure_resource_id(integer, text)',
+   'config.set_monitored_server_patroni_urls(integer, text)',
    'config.insert_known_pattern(integer, text, time, text, integer, text, text, timestamp)',
    'config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text)',
    'config.delete_known_pattern(bigint)',

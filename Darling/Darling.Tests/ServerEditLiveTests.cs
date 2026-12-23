@@ -652,7 +652,7 @@ public sealed partial class ServerEditLiveTests : IDisposable
             await ExecAsync(rig.Mcp, "UPDATE config_monitored_servers SET name = 'alpha-92b', is_enabled = TRUE, excluded_databases = ARRAY['model'] WHERE server_id = 5192", ct);
             var columns = await ScalarAsync<string>(rig.Owner,
                 "SELECT string_agg(attname, ',' ORDER BY attname) FROM pg_attribute WHERE attrelid = 'config.config_monitored_servers'::regclass "
-                + "AND attnum > 0 AND NOT attisdropped AND attname NOT IN ('aws_role_arn', 'aws_external_id', 'aws_external_id_set', 'azure_resource_id', 'hypothetical_index_username', 'hypothetical_index_encrypted_password', 'query_store_replica')", ct);
+                + "AND attnum > 0 AND NOT attisdropped AND attname NOT IN ('aws_role_arn', 'aws_external_id', 'aws_external_id_set', 'azure_resource_id', 'patroni_urls', 'hypothetical_index_username', 'hypothetical_index_encrypted_password', 'query_store_replica')", ct);
             Assert.Equal(
                 string.Join(',', DarlingManagedRoles.McpMonitoredServerUpdateColumns.Split(',', StringSplitOptions.TrimEntries).Order(StringComparer.Ordinal)),
                 columns);

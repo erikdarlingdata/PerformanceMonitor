@@ -965,7 +965,7 @@ LIMIT 1";
         Func<int, string, PatroniOptions, string?, CancellationToken, Task<PatroniIngestOutcome>> ingest,
         CancellationToken cancellationToken)
     {
-        var addresses = PatroniUrls.Parse(server.Target.PatroniUrls)
+        var addresses = PatroniUrlsSetting.Parse(server.Target.PatroniUrls)
             ?? throw new PatroniSetupException("The Patroni addresses are not 1 to 5 http or https addresses with no path or user name.");
 
         var started = Stopwatch.GetTimestamp();

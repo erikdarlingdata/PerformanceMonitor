@@ -18,13 +18,14 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Notifications;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>Where one server's Patroni REST API is: 1 to 5 base addresses, tried in order.</summary>
 internal sealed record PatroniOptions
 {
-    internal const int MaxAddresses = 5;
+    internal const int MaxAddresses = PatroniUrlsSetting.MaxAddresses;
 
     public PatroniOptions(IReadOnlyList<Uri> addresses, bool trustServerCertificate)
     {

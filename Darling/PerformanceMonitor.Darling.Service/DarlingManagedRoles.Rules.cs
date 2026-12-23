@@ -483,6 +483,34 @@ END;
 $fn$;
 REVOKE ALL ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzureResourceIdSignature}) FROM PUBLIC;";
 
+    /// <summary>The argument list of <c>config.set_monitored_server_patroni_urls</c> (#12875).</summary>
+    internal const string SetPatroniUrlsSignature = "integer, text";
+
+    /// <summary>
+    /// <c>config.set_monitored_server_patroni_urls</c> (#12875): sets or clears one server's Patroni addresses, with the shape and
+    /// answers of the Azure resource id function. The rules are <c>PatroniUrlsSetting</c>'s, applied before the call.
+    /// </summary>
+    internal static string BuildSetPatroniUrlsFunctionSql(string config) => $@"
+CREATE OR REPLACE FUNCTION {config}.set_monitored_server_patroni_urls(
+   p_server_id integer,
+   p_patroni_urls text)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+   UPDATE {config}.config_monitored_servers AS s
+      SET patroni_urls = NULLIF(btrim(p_patroni_urls), '')
+    WHERE s.server_id = p_server_id;
+   RETURN 'saved';
+EXCEPTION WHEN integrity_constraint_violation THEN
+   -- The table's own error text is not passed on: its DETAIL names the whole row, built with the owner's rights (#12315).
+   RETURN 'invalid_value';
+END;
+$fn$;
+REVOKE ALL ON FUNCTION {config}.set_monitored_server_patroni_urls({SetPatroniUrlsSignature}) FROM PUBLIC;";
+
     /// <summary>
     /// All three <c>config.edit_monitored_server</c> overloads (#5240, #5452, #6254), the 18-argument function first, plus the Azure resource id
     /// function. A self-managed store replaces these on every start (<see cref="EnsureServerPasswordRulesAsync"/>) because
@@ -490,7 +518,8 @@ REVOKE ALL ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzure
     /// </summary>
     internal static string BuildEditMonitoredServerFunctionsSql(string config) =>
         BuildEditMonitoredServerFunctionSql(config) + BuildEditMonitoredServerSeventeenWrapperSql(config) + BuildEditMonitoredServerLegacyWrapperSql(config)
-        + BuildSetAzureResourceIdFunctionSql(config);
+        + BuildSetAzureResourceIdFunctionSql(config)
+        + BuildSetPatroniUrlsFunctionSql(config);
 
     /// <summary>
     /// Whether the <c>config.edit_monitored_server</c> overloads are the ones this build writes (#6170): body text (full-line comments and
@@ -510,6 +539,7 @@ REVOKE ALL ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzure
                 ("edit_monitored_server", EditMonitoredServerSeventeenSignature, BuildEditMonitoredServerSeventeenWrapperSql),
                 ("edit_monitored_server", EditMonitoredServerLegacySignature, BuildEditMonitoredServerLegacyWrapperSql),
                 ("set_monitored_server_azure_resource_id", SetAzureResourceIdSignature, BuildSetAzureResourceIdFunctionSql),
+                ("set_monitored_server_patroni_urls", SetPatroniUrlsSignature, BuildSetPatroniUrlsFunctionSql),
             })
             {
                 await using var read = new NpgsqlCommand(

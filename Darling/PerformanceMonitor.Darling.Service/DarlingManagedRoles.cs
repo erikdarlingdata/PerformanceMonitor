@@ -127,6 +127,8 @@ public static partial class DarlingManagedRoles
                 /* V390 (#12299): the Azure resource id of a flexible server. Non-secret: an ARM id is an identifier, as sensitive as the host
                    it must match, and the viewer has to be able to SHOW which resource a target reads. */
                 "azure_resource_id",
+                /* V408 (#12875): the Patroni addresses. Non-secret: an address with no user name or password. */
+                "patroni_urls",
                 /* V406 (#12844): the PgBouncer addresses, login name and encrypt mode. Non-secret, like host and username. */
                 "pgbouncer_addresses", "pgbouncer_username", "pgbouncer_encrypt_mode",
             },
