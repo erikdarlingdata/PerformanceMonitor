@@ -281,6 +281,19 @@ VALUES ($1, $2, $3, 'procedure_stats', $4, 100, 'SUCCESS', NULL, 1, 80, 20)",
         using var topOne = JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresByCpu(dataSource, serverName, hours_back: 168, top: 1));
         Assert.Equal(new[] { "LiveDb" }, topOne.RootElement.GetProperty("procedures").EnumerateArray().Select(p => p.GetProperty("database_name").GetString()!).ToArray());
         Assert.Equal(new[] { "GoneDb" }, LeftOut(topOne.RootElement));
+
+        /* #12909: a later page does not name a dropped database an earlier page showed, and offset and top share one limit. */
+        await SnapshotAsync(connection, serverId, serverName, TimeSpan.FromHours(3), ct, "OldDb");
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle,
+                                           delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds)
+              VALUES ($1,$2,$3,$4,'OldDb','dbo','usp_Work','0xHOldDb',50000,100000,50,0,60)",
+            CollectionIdGenerator.Next(), now.AddHours(-2), serverId, serverName);
+        using var later = JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresByCpu(dataSource, serverName, hours_back: 168, top: 1, offset: 2));
+        Assert.Equal("OldDb", Assert.Single(later.RootElement.GetProperty("procedures").EnumerateArray()).GetProperty("database_name").GetString());
+        Assert.Empty(LeftOut(later.RootElement));
+        using var past = JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresByCpu(dataSource, serverName, hours_back: 168, top: 1, offset: McpHelpers.MaxTop));
+        Assert.Equal("offset", past.RootElement.GetProperty("hints").GetProperty("parameter").GetString());
     }
 
     /// <summary>

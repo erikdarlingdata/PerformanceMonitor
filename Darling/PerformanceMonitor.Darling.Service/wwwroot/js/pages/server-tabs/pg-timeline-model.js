@@ -57,7 +57,7 @@ export function timelineStatusSentence(res, label) {
    a trend answers "empty" when nothing was measured. An offline server's collected-through sentence stays on screen. */
 const foundNothing = (res) => !!res && res.kind === "empty" && res.status === "empty" && !(res.data && res.data.collected_through_note);
 
-/* Blocking and autovacuum answer "empty" with their sentence in `finding` and no `message`, which the page's reader takes for data. */
+/* Blocking answers "empty" with its sentence in `finding` and no `message`, which the page's reader takes for data. */
 const withFindingAsMessage = (res) => {
   const body = res && res.kind === "data" ? res.data : null;
   return body && body.status === "empty" && typeof body.finding === "string"
@@ -65,13 +65,13 @@ const withFindingAsMessage = (res) => {
     : res;
 };
 
+/* A server logs only the autovacuum runs its settings ask for, so no logged run is not no run (#12904). */
+const NONE_LOGGED = "None logged";
+
 /** The short line of a marker row that found nothing. It claims no more than the read looked at. */
 function quietLine(key, res) {
-  /* The autovacuum read asks for runs only when a table has pending work. */
-  if (key === "autovacuum") return "Runs were not read. No pending vacuum work was stored.";
-  return res.hints && res.hints.window_truncated === true
-    ? "None reported, but the store does not cover the whole window."
-    : "None reported in this window.";
+  const none = key === "autovacuum" ? NONE_LOGGED : "None reported";
+  return none + (res.hints && res.hints.window_truncated === true ? ", but the store does not cover the whole window." : " in this window.");
 }
 
 const rowsOf = (res, key) => (res && res.kind === "data" && res.data && Array.isArray(res.data[key]) ? res.data[key] : []);
@@ -94,7 +94,7 @@ function markerRow(key, title, color, answer, label, marks, limit) {
   const status = timelineStatusSentence(res, label);
   return {
     key, title, color, markers: marks,
-    note: marks.length ? null : key !== "restarts" && foundNothing(res) ? quietLine(key, res) : (status || "None in this window."),
+    note: marks.length ? null : key !== "restarts" && foundNothing(res) ? quietLine(key, res) : (status || (key === "autovacuum" ? NONE_LOGGED : "None") + " in this window."),
     status: marks.length ? null : status,
     /* The read was capped: the newest rows came back, so older marks may be missing from the left of the axis. The note comes from the read's own
        `truncated` flag (#12339), never from the mark count: a page of exactly `limit` rows that held everything is not capped, and the alerts row
@@ -113,10 +113,16 @@ function marksOf(rows, timeKey, textOf) {
   return out.sort((a, b) => a.t - b.t);
 }
 
+/** What a logged run was about. A run stored without its `autovacuum` part has only its time. */
+function autovacuumRunText(r) {
+  if (!r.autovacuum) return "Autovacuum run";
+  return (r.database_name ? r.database_name + "." : "") + r.autovacuum.relation_name + (r.autovacuum.kind === "analyze" ? " (analyze)" : "");
+}
+
 /** The reads the timeline asks, by key: `[key, tool param overrides, row cap or 0]`. The tool name comes from the registry. */
 export const TIMELINE_READ_PARAMS = {
   waits: {}, cpu: {}, server: {}, checkpoints: {},
-  blocking: {}, deadlocks: {}, config: {}, schema: { limit: 50 }, logs: { min_severity: "ERROR", limit: 50 }, vacuum: { limit: 20 }, events: { limit: 50 },
+  blocking: {}, deadlocks: {}, config: {}, schema: { limit: 50 }, logs: { min_severity: "ERROR", limit: 50 }, vacuum: { family: "autovacuum", limit: 100 }, events: { limit: 50 },
   /* #12339: the alert log is the engine-neutral get_alert_history, scoped to this server by the same `server` parameter; newest first. */
   alerts: { limit: 100 },
 };
@@ -174,13 +180,6 @@ export function buildTimeline(reads, window) {
     ? reads.checkpoints
     : { kind: "data", data: {} };
 
-  const autovacuumMarks = [];
-  for (const t of rowsOf(reads.vacuum, "tables")) {
-    const runs = Array.isArray(t.recent_runs) ? t.recent_runs : t.recent_runs && Array.isArray(t.recent_runs.runs) ? t.recent_runs.runs : [];
-    for (const m of marksOf(runs, "occurred_at", () => (t.database_name ? t.database_name + "." : "") + (t.table_name || "a table"))) autovacuumMarks.push(m);
-  }
-  autovacuumMarks.sort((a, b) => a.t - b.t);
-
   const rows = [
     markerRow("blocking", "Blocking roots", "#ef5350", reads.blocking, "blocking",
       marksOf(rowsOf(reads.blocking, "chains"), "captured_at", (r) => "Root PID " + r.root_pid + (r.total_victims != null ? ", " + r.total_victims + " blocked" : ""))),
@@ -193,7 +192,8 @@ export function buildTimeline(reads, window) {
     markerRow("restarts", "Restarts", "#ef5350", restartRes, "restarts", restartMarks),
     markerRow("logs", "Log errors", "#ef5350", reads.logs, "log errors",
       marksOf(rowsOf(reads.logs, "events"), "occurred_at", (r) => (r.severity || "ERROR") + (r.family ? " " + r.family : "")), TIMELINE_READ_PARAMS.logs.limit),
-    markerRow("autovacuum", "Autovacuum runs", "#4db6ac", reads.vacuum, "autovacuum runs", autovacuumMarks),
+    markerRow("autovacuum", "Autovacuum runs", "#4db6ac", reads.vacuum, "autovacuum runs",
+      marksOf(rowsOf(reads.vacuum, "events"), "occurred_at", autovacuumRunText), TIMELINE_READ_PARAMS.vacuum.limit),
     markerRow("events", "Instance events", "#ce93d8", reads.events, "instance events",
       marksOf(rowsOf(reads.events, "events"), "event_time", (r) => r.event_kind || "Instance event"), TIMELINE_READ_PARAMS.events.limit),
     markerRow("alerts", "Alerts", "#ff7043", reads.alerts, "alerts",

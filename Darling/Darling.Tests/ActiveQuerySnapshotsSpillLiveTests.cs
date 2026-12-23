@@ -134,7 +134,7 @@ public sealed class ActiveQuerySnapshotsSpillLiveTests
 
     private static bool IsHead(int r, int rows) => r % 11 == 4 && r + 1 <= rows;
 
-    private static bool TextOk(int r) => r % 7 != 0 && r % 7 != 1;
+    private static bool TextOk(int r) => r % 7 != 1;
 
     private static bool ProgramOk(int r) => r % 10 != 1;
 

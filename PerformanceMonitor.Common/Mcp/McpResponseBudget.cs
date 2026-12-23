@@ -337,6 +337,25 @@ public static class McpResponseBudget
     }
 
     /// <summary>
+    /// #12909: get_top_procedures_by_cpu's reply held to the budget, heaviest first. A reply that fits is returned unchanged.
+    /// <paramref name="moreThanTop"/> keeps <c>truncated</c> true for either cut. The note names the call that returns the rows left off.
+    /// </summary>
+    public static string CapProceduresReply(string reply, int offset, DateTime windowEndUtc, bool moreThanTop, int budgetBytes = DefaultBytes)
+    {
+        if (System.Text.Encoding.UTF8.GetByteCount(reply) <= budgetBytes)
+        {
+            return reply;
+        }
+
+        var inScope = (System.Text.Json.Nodes.JsonNode.Parse(reply)?["procedures"] as System.Text.Json.Nodes.JsonArray)?.Count ?? 0;
+        return CapArrayInReply(reply, "procedures", "heaviest first", "procedures",
+            kept => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"To read the ones left out, call again with offset {offset + kept}, top {inScope - kept}, as_of {windowEndUtc:yyyy-MM-ddTHH:mm:ss.FFFFFFF'Z'} and the same other arguments."),
+            "budget_truncated", "budget_note", budgetBytes,
+            (payload, count) => payload["truncated"] = moreThanTop || count < inScope);
+    }
+
+    /// <summary>
     /// <c>discontinuities</c> (BaselineDiscontinuities.PayloadKey, which Common cannot name) ends every trend payload on both SKUs.
     /// <see cref="KeepDiscontinuitiesLast"/> moves it back to the end after the cut adds its keys (#11243).
     /// </summary>
