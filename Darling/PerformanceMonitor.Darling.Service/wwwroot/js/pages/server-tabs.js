@@ -1777,7 +1777,6 @@ export const POSTGRES_TABS = [
          The statement grid above ranks by total time across the window, which hides a step change - a query
          that doubled halfway through still ranks where its average puts it. */
       ...fanout("get_pg_query_duration_trend", { server, hours: ctx.hours }, pgQueryDurationTrendSpecs(ctx)),
-      ...fanout("get_pg_bouncer", { server, hours: ctx.hours, limit: 25 }, pgBouncerSpecs(ctx)),
       /* The graphs themselves, under the summary - the same pairing the SQL Server Deadlocks tab makes.
          The read takes an optional hash, so this panel needs no drill-down plumbing: without one it
          answers with the most recent graphs. */
@@ -1790,6 +1789,7 @@ export const POSTGRES_TABS = [
         "the whole wait graph as the server wrote it, including every participant's statement, SQL normalized",
         "No deadlock graph stored for this server. If you expected one, Plan Capture Readiness above shows whether the server log can be read."
       ),
+      ...fanout("get_pg_bouncer", { server, hours: ctx.hours, limit: 25 }, pgBouncerSpecs(ctx)),
     ],
   },
 
