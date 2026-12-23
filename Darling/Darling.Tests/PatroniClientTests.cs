@@ -144,22 +144,22 @@ public sealed class PatroniClientTests
     private const string Deep = "[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]";
 
     [Theory]
-    [InlineData(200, "<html>" + Marker + "</html>", 200, "{}", PatroniStatus.NotPatroni, "is not a Patroni address. The default port is 8008.")]
-    [InlineData(200, "[\"" + Marker + "\"]", 200, "{}", PatroniStatus.NotPatroni, "is not a Patroni address")]
-    [InlineData(200, "{\"patroni\":{\"version\":\"4.1.0\"}}", 200, "{}", PatroniStatus.NotPatroni, "is not a Patroni address")]
-    [InlineData(503, Marker, 200, "{}", PatroniStatus.Unreachable, "http://pg1:8008: HTTP 503")]
-    [InlineData(200, null, 500, Marker, PatroniStatus.Unreachable, "http://pg1:8008: HTTP 500")]
-    [InlineData(200, null, 200, "[\"" + Marker + "\"]", PatroniStatus.Unreachable, "http://pg1:8008: unreadable answer")]
-    [InlineData(200, null, 200, "<html>" + Marker + "</html>", PatroniStatus.Unreachable, "unreadable answer")]
-    [InlineData(200, null, 200, "{\"a\":" + Deep + "}", PatroniStatus.Unreachable, "unreadable answer")]
+    [InlineData(200, "<html>" + Marker + "</html>", 200, "{}", nameof(PatroniStatus.NotPatroni), "is not a Patroni address. The default port is 8008.")]
+    [InlineData(200, "[\"" + Marker + "\"]", 200, "{}", nameof(PatroniStatus.NotPatroni), "is not a Patroni address")]
+    [InlineData(200, "{\"patroni\":{\"version\":\"4.1.0\"}}", 200, "{}", nameof(PatroniStatus.NotPatroni), "is not a Patroni address")]
+    [InlineData(503, Marker, 200, "{}", nameof(PatroniStatus.Unreachable), "http://pg1:8008: HTTP 503")]
+    [InlineData(200, null, 500, Marker, nameof(PatroniStatus.Unreachable), "http://pg1:8008: HTTP 500")]
+    [InlineData(200, null, 200, "[\"" + Marker + "\"]", nameof(PatroniStatus.Unreachable), "http://pg1:8008: unreadable answer")]
+    [InlineData(200, null, 200, "<html>" + Marker + "</html>", nameof(PatroniStatus.Unreachable), "unreadable answer")]
+    [InlineData(200, null, 200, "{\"a\":" + Deep + "}", nameof(PatroniStatus.Unreachable), "unreadable answer")]
     public async Task AnAnswerThatCannotBeUsedSaysWhyWithoutQuotingIt(
-        int firstStatus, string? first, int secondStatus, string second, PatroniStatus status, string message)
+        int firstStatus, string? first, int secondStatus, string second, string status, string message)
     {
         var fake = new FakeHandler((_, path) => path == "/patroni" ? (firstStatus, first ?? PatroniBody()) : (secondStatus, second));
 
         var result = await fake.Client().ReadClusterAsync(Options("http://pg1:8008"), Identifier, TestContext.Current.CancellationToken);
 
-        Assert.Equal(status, result.Status);
+        Assert.Equal(status, result.Status.ToString());
         Assert.Contains(message, result.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(Marker, result.Message, StringComparison.Ordinal);
         Assert.Null(result.Members);
@@ -177,18 +177,18 @@ public sealed class PatroniClientTests
     }
 
     [Theory]
-    [InlineData(Identifier, Identifier, PatroniStatus.Ok, true)]
-    [InlineData("7000000000000000000", Identifier, PatroniStatus.OtherCluster, true)]
-    [InlineData(Identifier, null, PatroniStatus.Ok, false)]
-    [InlineData("", Identifier, PatroniStatus.Ok, false)]
-    public async Task TheSystemIdentifierSaysWhetherTheClusterIsThisOne(string reported, string? expected, PatroniStatus status, bool checkedIdentifier)
+    [InlineData(Identifier, Identifier, nameof(PatroniStatus.Ok), true)]
+    [InlineData("7000000000000000000", Identifier, nameof(PatroniStatus.OtherCluster), true)]
+    [InlineData(Identifier, null, nameof(PatroniStatus.Ok), false)]
+    [InlineData("", Identifier, nameof(PatroniStatus.Ok), false)]
+    public async Task TheSystemIdentifierSaysWhetherTheClusterIsThisOne(string reported, string? expected, string status, bool checkedIdentifier)
     {
         var fake = new FakeHandler((_, path) => path == "/patroni" ? (200, PatroniBody(identifier: reported)) : (200, ClusterBody(Leader)));
 
         var result = await fake.Client().ReadClusterAsync(Options("http://pg1:8008"), expected, TestContext.Current.CancellationToken);
 
-        Assert.Equal((status, checkedIdentifier), (result.Status, result.IdentifierChecked));
-        if (status == PatroniStatus.OtherCluster)
+        Assert.Equal((status, checkedIdentifier), (result.Status.ToString(), result.IdentifierChecked));
+        if (status == nameof(PatroniStatus.OtherCluster))
         {
             Assert.Equal("http://pg1:8008 belongs to a different cluster than this server.", result.Message);
             Assert.Null(result.Members);
@@ -265,13 +265,13 @@ public sealed class PatroniClientTests
     }
 
     [Theory]
-    [InlineData("redirect", PatroniStatus.Unreachable, "HTTP 302")]
-    [InlineData("too large", PatroniStatus.Unreachable, "unreadable answer")]
-    [InlineData("slow", PatroniStatus.Unreachable, "timeout")]
-    [InlineData("503", PatroniStatus.Unreachable, "HTTP 503")]
-    [InlineData("closed", PatroniStatus.Unreachable, "refused")]
-    [InlineData("cookie", PatroniStatus.Ok, null)]
-    public async Task TheRealHandlerKeepsToItsLimits(string mode, PatroniStatus status, string? message)
+    [InlineData("redirect", nameof(PatroniStatus.Unreachable), "HTTP 302")]
+    [InlineData("too large", nameof(PatroniStatus.Unreachable), "unreadable answer")]
+    [InlineData("slow", nameof(PatroniStatus.Unreachable), "timeout")]
+    [InlineData("503", nameof(PatroniStatus.Unreachable), "HTTP 503")]
+    [InlineData("closed", nameof(PatroniStatus.Unreachable), "refused")]
+    [InlineData("cookie", nameof(PatroniStatus.Ok), null)]
+    public async Task TheRealHandlerKeepsToItsLimits(string mode, string status, string? message)
     {
         await using var target = new Loopback(_ => new Answer(200, PatroniBody()));
         await using var server = new Loopback(path => mode switch
@@ -291,7 +291,7 @@ public sealed class PatroniClientTests
         var client = mode == "slow" ? new PatroniClient { Timeout = TimeSpan.FromMilliseconds(300) } : new PatroniClient();
         var result = await client.ReadClusterAsync(Options(address), Identifier, TestContext.Current.CancellationToken);
 
-        Assert.Equal(status, result.Status);
+        Assert.Equal(status, result.Status.ToString());
         if (message is not null)
         {
             Assert.Contains(message, result.Message, StringComparison.Ordinal);
@@ -302,9 +302,9 @@ public sealed class PatroniClientTests
     }
 
     [Theory]
-    [InlineData(false, PatroniStatus.Unreachable)]
-    [InlineData(true, PatroniStatus.Ok)]
-    public async Task ASelfSignedCertificateIsReadOnlyWhenTheEntryTrustsIt(bool trust, PatroniStatus status)
+    [InlineData(false, nameof(PatroniStatus.Unreachable))]
+    [InlineData(true, nameof(PatroniStatus.Ok))]
+    public async Task ASelfSignedCertificateIsReadOnlyWhenTheEntryTrustsIt(bool trust, string status)
     {
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=127.0.0.1", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -315,7 +315,7 @@ public sealed class PatroniClientTests
 
         var result = await new PatroniClient().ReadClusterAsync(options, Identifier, TestContext.Current.CancellationToken);
 
-        Assert.Equal(status, result.Status);
+        Assert.Equal(status, result.Status.ToString());
         if (!trust)
         {
             Assert.Contains("TLS failed", result.Message, StringComparison.Ordinal);
