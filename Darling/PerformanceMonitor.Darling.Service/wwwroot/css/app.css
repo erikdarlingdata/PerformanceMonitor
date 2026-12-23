@@ -1845,7 +1845,7 @@ table.data td.rec-savings { min-width: 8rem; }
 .slicer-panel { padding: 0.5rem 0.75rem; }
 .slicer { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
 .slicer-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; font-size: 0.78rem; }
-.slicer-title { font-weight: 600; color: var(--fg); }
+.slicer-title { font-size: 0.95rem; font-weight: 600; color: var(--fg); }
 .slicer-readout { color: var(--muted); flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
 .slicer-overlay-note { color: var(--warn); font-size: 0.74rem; overflow-wrap: anywhere; }
 .slicer-strip-note { color: var(--muted); font-size: 0.74rem; overflow-wrap: anywhere; }

@@ -71,8 +71,8 @@ public sealed class WebBlockingSourceBehaviourTests
             .ToArray();
 
     [Theory]
-    [InlineData("xe", "Source: blocked-process-report", "Blocked Process Report Trend")]
-    [InlineData("dmv", "Source: DMV snapshot", "Blocking snapshot trend")]
+    [InlineData("xe", "Source: blocked process reports", "Blocked Process Report Trend")]
+    [InlineData("dmv", "Source: DMV snapshots", "Blocking Snapshot Trend")]
     public void BlockingEventsAndSeverity_NameTheCollectorThatAnswered(string scenario, string expected, string trendTitle)
     {
         var r = Run(scenario);
@@ -194,7 +194,7 @@ public sealed class WebBlockingSourceBehaviourTests
     /// reports, so the title, legend and axis caption follow the answer's collector tag.</summary>
     [Theory]
     [InlineData("xe", "Blocked Process Report Trend", "Reports", "reports")]
-    [InlineData("dmv", "Blocking snapshot trend", "Snapshot rows", "snapshot rows")]
+    [InlineData("dmv", "Blocking Snapshot Trend", "Snapshot rows", "snapshot rows")]
     public void TheBlockingTrendChart_WordsItselfByTheCollectorThatAnswered(string scenario, string title, string label, string unit)
     {
         var r = Run(scenario);
@@ -218,6 +218,6 @@ public sealed class WebBlockingSourceBehaviourTests
             .Where(p => p.GetProperty("subtitles").EnumerateArray().Any(s => s.GetString()!.Contains("Source:", System.StringComparison.Ordinal)))
             .Select(p => p.GetProperty("title").GetString())
             .ToArray();
-        Assert.Equal(new[] { "Blocking snapshot trend", "Blocking Severity" }, titles);
+        Assert.Equal(new[] { "Blocking Snapshot Trend", "Blocking Severity" }, titles);
     }
 }

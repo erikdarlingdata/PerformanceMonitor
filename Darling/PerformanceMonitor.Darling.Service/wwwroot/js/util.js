@@ -561,7 +561,8 @@ export const BLOCKING_SOURCES = ["blocked-process-report", SAMPLED_BLOCKING_SOUR
 export function sourceText(data, desc) {
   if (!desc || !desc.sourceKey) return null;
   const tag = getPath(data, desc.sourceKey);
-  return BLOCKING_SOURCES.includes(tag) ? "Source: " + tag : null;
+  if (!BLOCKING_SOURCES.includes(tag)) return null;
+  return "Source: " + (tag === SAMPLED_BLOCKING_SOURCE ? "DMV snapshots" : "blocked process reports");
 }
 
 /** The empty `.panel-source` span renderPanel puts after the subtitle of a panel that names a `sourceKey` (#7543). */
