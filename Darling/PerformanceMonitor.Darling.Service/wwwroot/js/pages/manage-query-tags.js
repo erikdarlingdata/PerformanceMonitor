@@ -213,6 +213,7 @@ async function refresh(state) {
   if (!t) return mount(state.body, errorStrip(tagRes.message || "The query tags could not be read."));
   state.tags = (Array.isArray(t.tags) ? t.tags : []).map(tagRow);
   state.map = t.map || null;
+  state.listCut = t.truncated === true ? t.assignments_returned : null;
   const r = bodyOf(ruleRes);
   state.rulesError = r ? null : ruleRes.message || "The rules could not be read.";
   if (r) state.rules = Array.isArray(r.rules) ? r.rules : [];
@@ -269,7 +270,11 @@ function draw(state) {
   const tagsPart = state.tags.length
     ? el("div", { class: "tags-layout" }, [treeNode(state), el("div", { class: "tags-detail" }, [detailNode(state)])])
     : emptyStrip("No query tags are defined." + (state.canEdit ? " Use New root tag to create one." : ""));
-  mount(state.body, [mapLine, tagsPart, rulesNode(state)]);
+  /* #12912: a cut list says so; each tag's own count stays complete. */
+  const cutLine = state.listCut != null
+    ? el("div", { class: "meta", text: "Only the first " + state.listCut + " hand assignments are listed. The count on each tag is complete." })
+    : null;
+  mount(state.body, [mapLine, cutLine, tagsPart, rulesNode(state)]);
 }
 
 function drawNotice(state) {

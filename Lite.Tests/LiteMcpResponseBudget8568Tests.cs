@@ -254,6 +254,70 @@ public sealed class LiteMcpResponseBudget8568Tests : IDisposable
     }
 
     /// <summary>
+    /// #12909: Lite's procedures page is held to the response budget, heaviest first, and following the note's offset, top and as_of reads
+    /// exactly the rows left off.
+    /// </summary>
+    [Fact]
+    public async Task TopProceduresByCpu_HundredLongNames_FitsTheBudget_AndTheNoteReadsTheRowsLeftOff()
+    {
+        const int procedures = 100;
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            for (var i = 0; i < procedures; i++)
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText =
+                    "INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_type, sql_handle, plan_handle, last_execution_time, delta_execution_count, delta_worker_time, delta_elapsed_time) "
+                    + "VALUES ($1, $2, $3, 'x', 'Sales', 'dbo', $4, 'SQL_STORED_PROCEDURE', $5, $6, $2, 10, $7, $7)";
+                foreach (var value in new object[] { (long)(i + 1), _now.AddMinutes(-60), _serverId, ProcedureName(i), $"0xSQLH{i:D40}", $"0xPLANH{i:D40}", (procedures - i) * 1_000_000L })
+                {
+                    cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = value });
+                }
+
+                await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            }
+        }
+
+        var expected = Enumerable.Range(0, procedures).Select(i => "dbo." + ProcedureName(i)).ToList();
+        var page = AssertWithinBudget("get_top_procedures_by_cpu top=100", await McpQueryTools.GetTopProceduresByCpu(_service, _serverManager, ServerName, top: procedures));
+        var seen = page.GetProperty("procedures").EnumerateArray().Select(r => r.GetProperty("full_name").GetString()!).ToList();
+        Assert.InRange(seen.Count, 1, procedures - 1);
+        Assert.Equal(expected.Take(seen.Count), seen);
+        Assert.True(page.GetProperty("truncated").GetBoolean());
+
+        for (var calls = 0; calls < 20 && page.TryGetProperty("budget_truncated", out var budgetCut) && budgetCut.GetBoolean(); calls++)
+        {
+            var next = System.Text.RegularExpressions.Regex.Match(page.GetProperty("budget_note").GetString()!, @"offset (\d+), top (\d+), as_of (\S+Z)");
+            Assert.True(next.Success, page.GetProperty("budget_note").GetString());
+            var supplied = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["dataService"] = _service,
+                ["serverManager"] = _serverManager,
+                ["server_name"] = ServerName,
+                ["offset"] = int.Parse(next.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture),
+                ["top"] = int.Parse(next.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture),
+                ["as_of"] = next.Groups[3].Value,
+            };
+            var method = typeof(McpQueryTools).GetMethod(nameof(McpQueryTools.GetTopProceduresByCpu))!;
+            var args = method.GetParameters()
+                .Select(p => supplied.TryGetValue(p.Name!, out var value) ? value : p.HasDefaultValue ? p.DefaultValue : null)
+                .ToArray();
+            page = AssertWithinBudget("get_top_procedures_by_cpu next", await (Task<string>)method.Invoke(null, args)!);
+            seen.AddRange(page.GetProperty("procedures").EnumerateArray().Select(r => r.GetProperty("full_name").GetString()!));
+        }
+
+        Assert.Equal(expected, seen);
+
+        /* A page that fits carries no budget keys. */
+        var small = AssertWithinBudget("get_top_procedures_by_cpu top=3", await McpQueryTools.GetTopProceduresByCpu(_service, _serverManager, ServerName, top: 3));
+        Assert.False(small.TryGetProperty("budget_truncated", out _));
+        Assert.False(small.TryGetProperty("budget_note", out _));
+    }
+
+    private static string ProcedureName(int i) => $"usp_{i:D3}_" + new string('n', 110);
+
+    /// <summary>
     /// #8655: Lite's <c>get_table_index_sizes</c> answers the same 100-table page as the service's, which is over the
     /// budget on a server whose rows carry a growth note. A default call over 130 tables fits the budget and says what
     /// it left out, and following <c>next_offset</c> reads every table exactly once, largest first.

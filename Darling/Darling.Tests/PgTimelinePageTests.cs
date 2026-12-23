@@ -77,7 +77,10 @@ public sealed class PgTimelinePageTests
         /* Restarts come from both trends' flags, each named for what it says. */
         Assert.Equal(new[] { "Postmaster restart", "Stats reset or crash restart" }, Strings(r.GetProperty("restarts")));
         Assert.Equal(new[] { "Root PID 77, 3 blocked" }, Strings(r.GetProperty("blocking")));
-        Assert.Equal(new[] { "app.orders" }, Strings(r.GetProperty("autovacuum")));
+        /* #12904: the runs come from the log events, oldest first, and a cut page says so. */
+        Assert.Equal(new[] { "app.public.orders", "Autovacuum run", "app.public.items (analyze)" }, Strings(r.GetProperty("autovacuum")));
+        Assert.Equal("newest 100 shown", r.GetProperty("autovacuumCapNote").GetString());
+        Assert.Contains("logged", r.GetProperty("autovacuumNone").GetString(), System.StringComparison.Ordinal);
         /* #12809: oldest first, and a size jump and a cut list are drawn too. */
         Assert.Equal(new[] { "Size jump index public.orders_pkey on public.orders", "Altered table public.orders", "Not all listed" }, Strings(r.GetProperty("schema")));
         Assert.Equal(1, r.GetProperty("logs").GetProperty("n").GetInt32());

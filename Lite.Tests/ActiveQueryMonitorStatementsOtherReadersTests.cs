@@ -162,6 +162,7 @@ VALUES ($1, $2, $3, $4, 61, 'TestDb', 'SELECT victim', 'running', 60, 'LCK_M_X',
     public async Task TheAnalysisFactAndTheSpikeDrillDown_CountOnlyTheApplicationsRows()
     {
         await SeedAsync();
+        await ExecAsync("UPDATE query_snapshots SET query_text = NULL WHERE session_id = 64"); // #12916: a row with no text is listed too
         await ExecAsync(@"
 INSERT INTO cpu_utilization_stats
     (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)

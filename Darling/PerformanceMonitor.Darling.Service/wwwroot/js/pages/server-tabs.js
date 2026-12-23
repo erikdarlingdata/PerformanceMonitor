@@ -2375,7 +2375,7 @@ export const POSTGRES_TABS = [
         config: "get_pg_server_config_changes",
         schema: "get_schema_changes",
         logs: "get_pg_log_events",
-        vacuum: "get_pg_autovacuum_health",
+        vacuum: "get_pg_log_events",
         events: "get_pg_instance_events",
         alerts: "get_alert_history",
         top: "get_pg_top_queries",
