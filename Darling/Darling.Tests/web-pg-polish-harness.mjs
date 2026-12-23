@@ -55,7 +55,7 @@ const built = model.buildTimeline({
   server: envelope("not_collected", "This server does not collect server counters."),
   config: { ...envelope("empty", "No parameter changed in the part of the window the store holds."), hints: { window_truncated: true } },
   blocking: { kind: "data", data: { status: "empty", finding: "No capture held a blocked session." } },
-  vacuum: { kind: "data", data: { status: "empty", finding: "No table has dead tuples." } },
+  vacuum: envelope("empty", "No log event in that family was stored."),
 }, null);
 const row = (k) => built.rows.find((r) => r.key === k);
 /* One checkpoint sample beside a server trend whose collector did not run: nothing was measured, so no restart count. */
