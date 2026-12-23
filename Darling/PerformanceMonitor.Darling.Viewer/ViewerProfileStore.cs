@@ -36,6 +36,7 @@ public sealed class ViewerProfileStore
     private readonly IViewerServerSecretStore _secrets;
     private readonly ViewerServerStore _serverStore;
     private readonly List<ViewerCredentialProfile> _profiles;
+    private bool _fileWritten;
 
     /// <summary>Builds the Credential Manager key for a profile's secret (<c>profile_{id}</c>).</summary>
     public static string ProfileCredentialId(string profileId) => $"{ProfileKeyPrefix}{profileId}";
@@ -98,17 +99,16 @@ public sealed class ViewerProfileStore
         _profiles.Add(profile);
         try
         {
-            Save();
+            SaveWithSecret(profile, username, secret);
         }
         catch
         {
             /* Not on disk, so not in the list: a retry must not trip the duplicate check on a profile that
                was never written. */
             _profiles.Remove(profile);
+            PutFileBack();
             throw;
         }
-
-        StoreSecretIfNeeded(profile, username, secret);
     }
 
     /// <summary>
@@ -131,11 +131,12 @@ public sealed class ViewerProfileStore
         _profiles[index] = profile;
         try
         {
-            Save();
+            SaveWithSecret(profile, username, secret);
         }
         catch
         {
             _profiles[index] = existing;
+            PutFileBack();
             throw;
         }
 
@@ -143,11 +144,6 @@ public sealed class ViewerProfileStore
         {
             /* MI never has a secret; clear any stale one (e.g. profile retyped from SP -> MI). */
             _secrets.Delete(ProfileCredentialId(profile.Id));
-        }
-        else if (!string.IsNullOrEmpty(username) && secret is not null)
-        {
-            /* Only re-store when a fresh secret was supplied (a blank PasswordBox on edit means "leave it"). */
-            _secrets.Save(ProfileCredentialId(profile.Id), username, secret);
         }
     }
 
@@ -214,16 +210,43 @@ public sealed class ViewerProfileStore
     public (string Username, string Password)? GetSecret(string profileId) =>
         _secrets.Find(ProfileCredentialId(profileId));
 
-    private void StoreSecretIfNeeded(ViewerCredentialProfile profile, string? username, string? secret)
+    /// <summary>
+    /// Writes the file, then the secret when a fresh one is given. The secret store reports no failure, so the secret is read
+    /// back. When it is not there, the earlier secret goes back and this throws (#12972).
+    /// </summary>
+    private void SaveWithSecret(ViewerCredentialProfile profile, string? username, string? secret)
     {
-        if (profile.AuthType == AuthenticationTypes.ManagedIdentity)
+        _fileWritten = false;
+        Save();
+        _fileWritten = true;
+
+        if (profile.AuthType == AuthenticationTypes.ManagedIdentity || string.IsNullOrEmpty(username) || secret is null)
         {
-            return; // no secret
+            return;
         }
 
-        if (!string.IsNullOrEmpty(username) && secret is not null)
+        var key = ProfileCredentialId(profile.Id);
+        var earlier = _secrets.Find(key);
+        _secrets.Save(key, username, secret);
+        if (_secrets.Find(key) == (username, secret))
         {
-            _secrets.Save(ProfileCredentialId(profile.Id), username, secret);
+            return;
+        }
+
+        if (earlier is { } kept)
+        {
+            _secrets.Save(key, kept.Username, kept.Password);
+        }
+
+        throw new InvalidOperationException("The secret could not be saved to Windows Credential Manager. Nothing was changed.");
+    }
+
+    /// <summary>Writes the list again after a save that failed once the file was written.</summary>
+    private void PutFileBack()
+    {
+        if (_fileWritten)
+        {
+            ViewerSettingsFile.Save(_filePath, _profiles, LogSource, s_jsonOptions);
         }
     }
 

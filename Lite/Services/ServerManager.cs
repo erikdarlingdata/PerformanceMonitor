@@ -405,8 +405,24 @@ public class ServerManager
                 throw new InvalidOperationException(DescribeIdHolder(server, idHolder));
             }
 
+            var undoCredential = CredentialUndo(server);
+            var fileWritten = false;
             _servers.Add(server);
-            SaveServers();
+            try
+            {
+                SaveServers();
+                fileWritten = true;
+                StoreNewCredential(server, username, password);
+            }
+            catch
+            {
+                /* A failed add leaves nothing behind, so a second Save is not refused as already monitored (#12972). */
+                _servers.Remove(server);
+                if (fileWritten)
+                    PutBack(undoCredential);
+                throw;
+            }
+
             _savedHosts[server.Id] = server.ServerName;
             RememberSavedText(server);
             _savedReplicas[server.Id] = server.QueryStoreReplica ?? "";
@@ -416,6 +432,26 @@ public class ServerManager
         /* The user adding the server names its host, so it is confirmed for them. */
         _hostBindings.Confirm(server);
 
+        // Initialize status as unknown for new server
+        _connectionStatuses[server.Id] = new ServerConnectionStatus { ServerId = server.Id };
+
+        _logger?.LogInformation("Added server '{DisplayName}' ({ServerName})", server.DisplayName, server.ServerName);
+    }
+
+    /// <summary>The action that puts the server's stored credential back. It does nothing for a server that may not have one.</summary>
+    private Action CredentialUndo(ServerConnection server) =>
+        ServerCredentialIds.Allows(server.Id, server.DisplayName) ? _credentialService.UndoFor(server.Id) : () => { };
+
+    /// <summary>Writes the earlier list and credential again after a save that failed once the file was written.</summary>
+    private void PutBack(Action undoCredential)
+    {
+        undoCredential();
+        try { SaveServers(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* SaveServers logged it; the save's own error is shown */ }
+    }
+
+    private void StoreNewCredential(ServerConnection server, string? username, string? password)
+    {
         // Save credentials based on authentication type
         if (!ServerCredentialIds.Allows(server.Id, server.DisplayName))
         {
@@ -447,11 +483,6 @@ public class ServerManager
             }
         }
         // ManagedIdentity stores nothing (no secret).
-
-        // Initialize status as unknown for new server
-        _connectionStatuses[server.Id] = new ServerConnectionStatus { ServerId = server.Id };
-
-        _logger?.LogInformation("Added server '{DisplayName}' ({ServerName})", server.DisplayName, server.ServerName);
     }
 
     /* Caller holds _serversLock. */
@@ -486,10 +517,11 @@ public class ServerManager
     }
 
     /// <summary>
-    /// Updates an existing server.
+    /// Updates an existing server. Pass a copy (<see cref="ServerConnection.CopyForEdit"/>): the listed object takes the new
+    /// settings once the file and the credential are written, and a failed save changes neither (#12972).
     /// </summary>
     /// <remarks>#6352: the host check compares against the manager's own copy of the last saved host, never the live list
-    /// object, which the edit dialog changes before it calls this.</remarks>
+    /// object, which a caller can pass here already changed.</remarks>
     public void UpdateServer(ServerConnection server, string? username = null, string? password = null)
     {
         lock (_serversLock)
@@ -528,14 +560,38 @@ public class ServerManager
             }
 
             var index = _servers.IndexOf(existing);
+            var undoCredential = CredentialUndo(server);
+            var fileWritten = false;
             _servers[index] = server;
-            SaveServers();
+            try
+            {
+                SaveServers();
+                fileWritten = true;
+                UpdateStoredCredential(server, username, password);
+
+                /* Collectors and open tabs hold the listed object, so it stays listed and takes the saved settings. */
+                existing.CopySettingsFrom(server);
+            }
+            catch
+            {
+                _servers[index] = existing;
+                if (fileWritten)
+                    PutBack(undoCredential);
+                throw;
+            }
+
+            _servers[index] = existing;
             _savedHosts[server.Id] = server.ServerName;
             RememberSavedText(server);
             _savedReplicas[server.Id] = server.QueryStoreReplica ?? "";
             NotificationRouteCache.Invalidate();
         }
 
+        _logger?.LogInformation("Updated server '{DisplayName}' ({ServerName})", server.DisplayName, server.ServerName);
+    }
+
+    private void UpdateStoredCredential(ServerConnection server, string? username, string? password)
+    {
         // Update credentials based on authentication type
         if (!ServerCredentialIds.Allows(server.Id, server.DisplayName))
         {
@@ -577,8 +633,6 @@ public class ServerManager
             // deletes the stale SP client secret.
             _credentialService.DeleteCredential(server.Id);
         }
-
-        _logger?.LogInformation("Updated server '{DisplayName}' ({ServerName})", server.DisplayName, server.ServerName);
     }
 
     /// <summary>
@@ -614,12 +668,23 @@ public class ServerManager
             server = _servers.FirstOrDefault(s => s.Id == id);
             if (server != null)
             {
-                _servers.Remove(server);
+                var index = _servers.IndexOf(server);
+                _servers.RemoveAt(index);
+                try
+                {
+                    SaveServers();
+                }
+                catch
+                {
+                    /* Still in servers.json, so still in the list (#12972). */
+                    _servers.Insert(index, server);
+                    throw;
+                }
+
                 _savedHosts.Remove(id);
                 _savedDisplayNames.Remove(id);
                 _savedDatabases.Remove(id);
                 _savedReplicas.Remove(id);
-                SaveServers();
                 NotificationRouteCache.Invalidate();
             }
         }

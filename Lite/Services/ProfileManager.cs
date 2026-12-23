@@ -107,11 +107,24 @@ public class ProfileManager : IProfileLookup
                 throw new InvalidOperationException($"A profile named '{profile.Name}' already exists");
             }
 
+            var undoSecret = _credentialService.UndoFor(ProfileCredentialId(profile.Id));
+            var fileWritten = false;
             _profiles.Add(profile);
-            SaveProfiles();
+            try
+            {
+                SaveProfiles();
+                fileWritten = true;
+                StoreSecretIfNeeded(profile, username, secret);
+            }
+            catch
+            {
+                /* A failed add leaves nothing behind, so a second Save is not refused as a duplicate (#12972). */
+                _profiles.Remove(profile);
+                if (fileWritten)
+                    PutBack(undoSecret);
+                throw;
+            }
         }
-
-        StoreSecretIfNeeded(profile, username, secret);
 
         _logger?.LogInformation("Added credential profile '{Name}' ({AuthType})", profile.Name, profile.AuthType);
     }
@@ -139,22 +152,22 @@ public class ProfileManager : IProfileLookup
             }
 
             var index = _profiles.IndexOf(existing);
+            var undoSecret = _credentialService.UndoFor(ProfileCredentialId(profile.Id));
+            var fileWritten = false;
             _profiles[index] = profile;
-            SaveProfiles();
-        }
-
-        if (profile.AuthType == AuthenticationTypes.ManagedIdentity)
-        {
-            // MI never has a secret; clear any stale one (e.g. profile retyped from SP -> MI).
-            _credentialService.DeleteCredential(ProfileCredentialId(profile.Id));
-        }
-        else if (!string.IsNullOrEmpty(username) && secret != null)
-        {
-            // Only re-store when a fresh secret was supplied (edit-load uses pre-fill-on-edit;
-            // a blank PasswordBox means "leave the stored secret unchanged").
-            if (!_credentialService.UpdateCredential(ProfileCredentialId(profile.Id), username, secret))
+            try
             {
-                throw new InvalidOperationException("Failed to update profile secret in Windows Credential Manager");
+                SaveProfiles();
+                fileWritten = true;
+                UpdateSecretIfNeeded(profile, username, secret);
+            }
+            catch
+            {
+                /* The file and the secret stay from the same save (#12972). */
+                _profiles[index] = existing;
+                if (fileWritten)
+                    PutBack(undoSecret);
+                throw;
             }
         }
 
@@ -183,8 +196,18 @@ public class ProfileManager : IProfileLookup
             profile = _profiles.FirstOrDefault(p => p.Id == id);
             if (profile != null)
             {
-                _profiles.Remove(profile);
-                SaveProfiles();
+                var index = _profiles.IndexOf(profile);
+                _profiles.RemoveAt(index);
+                try
+                {
+                    SaveProfiles();
+                }
+                catch
+                {
+                    /* Still in profiles.json, so still in the list (#12972). */
+                    _profiles.Insert(index, profile);
+                    throw;
+                }
             }
         }
 
@@ -214,6 +237,32 @@ public class ProfileManager : IProfileLookup
         if (profile.AuthType == AuthenticationTypes.ManagedIdentity)
             return true;
         return _credentialService.CredentialExists(ProfileCredentialId(profile.Id));
+    }
+
+    /// <summary>Writes the earlier list and secret again after a save that failed once the file was written.</summary>
+    private void PutBack(Action undoSecret)
+    {
+        undoSecret();
+        try { SaveProfiles(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* SaveProfiles logged it; the save's own error is shown */ }
+    }
+
+    private void UpdateSecretIfNeeded(CredentialProfile profile, string? username, string? secret)
+    {
+        if (profile.AuthType == AuthenticationTypes.ManagedIdentity)
+        {
+            // MI never has a secret; clear any stale one (e.g. profile retyped from SP -> MI).
+            _credentialService.DeleteCredential(ProfileCredentialId(profile.Id));
+        }
+        else if (!string.IsNullOrEmpty(username) && secret != null)
+        {
+            // Only re-store when a fresh secret was supplied (edit-load uses pre-fill-on-edit;
+            // a blank PasswordBox means "leave the stored secret unchanged").
+            if (!_credentialService.UpdateCredential(ProfileCredentialId(profile.Id), username, secret))
+            {
+                throw new InvalidOperationException("Failed to update profile secret in Windows Credential Manager");
+            }
+        }
     }
 
     private void StoreSecretIfNeeded(CredentialProfile profile, string? username, string? secret)
