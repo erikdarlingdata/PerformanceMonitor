@@ -606,6 +606,13 @@ LIMIT 1";
                 ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken)
             : Task.FromResult<DateTime?>(null);
 
+    /// <summary><see cref="GetPgDataStartAsync"/> for an empty grid over a window within the slack (#12943): it reads the store.
+    /// A table the probe refuses throws, so it reads as unknown and never as not held.</summary>
+    public Task<DateTime?> GetPgShortRangeStartAsync(
+        string table, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DataWindowFloor.ReadForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable(table), serverId, startUtc, endUtc,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+
     /// <summary>Activity tab: PostgreSQL deadlocks reported in the window (#2661), one row per distinct report. Windowed on when the
     /// deadlock HAPPENED, not on collection time: the <c>pg_read_file</c> route finds a report again for as long as it stays in the re-read tail.</summary>
     public Task<List<DarlingPgDeadlockReader.PgDeadlockRow>> GetPgDeadlocksAsync(
