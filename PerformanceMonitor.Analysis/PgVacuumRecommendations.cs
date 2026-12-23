@@ -81,7 +81,7 @@ public static class PgVacuumRecommendations
     public const string NoLogRunsReason =
         "No automatic vacuum log run is stored for the tables read in this window: the server log is not being read, log_autovacuum_min_duration is off or higher than every run, or none of them was vacuumed";
 
-    /// <summary>#12504: the basis sentence when the store did not answer the log read for the tables read. That is not "no run is stored", so it names the failure and that a later read can try again.</summary>
+    /// <summary>#12504: the limit sentence when the store did not answer the log read for the tables read. That is not "no run is stored", so it names the failure and that a later read can try again.</summary>
     public const string LogReadFailedReason =
         "The automatic vacuum log runs of the tables read in this window could not be read, so the advice has no log runs behind it. A later read can try again";
 
@@ -177,7 +177,8 @@ public static class PgVacuumRecommendations
 
     /// <param name="ProgressCollected">False when the worker progress samples are not stored: the index phase flag is then left out.</param>
     /// <param name="FreezeListNote">One sentence per database whose age is past <c>autovacuum_freeze_max_age</c> while no relation in the stored per-relation list is (#12430), or null. It names the list's oldest relation as the holder of the age.</param>
-    public sealed record Result(IReadOnlyList<Recommendation> Items, string Basis, bool ProgressCollected, string LargeTableNote, string? FreezeListNote = null);
+    /// <param name="Limits">What the advice is missing (#12836): no worker progress samples, or no log runs for a table that is behind. Null when nothing is.</param>
+    public sealed record Result(IReadOnlyList<Recommendation> Items, string Basis, bool ProgressCollected, string LargeTableNote, string? FreezeListNote = null, string? Limits = null);
 
     public static Result Build(
         IEnumerable<TableBasis> tables, IEnumerable<WraparoundBasis> wraparound, ServerBasis? server,
@@ -240,11 +241,17 @@ public static class PgVacuumRecommendations
             ? string.Create(CultureInfo.InvariantCulture, $"statistics views plus {logRuns:N0} automatic vacuum {(logRuns == 1 ? "run" : "runs")} from the server log (log_autovacuum_min_duration lines)")
             : TablesBasis) + (progressCollected
             ? ", plus the stored autovacuum worker progress samples for the index phase flag"
-            : ". Autovacuum worker progress samples are not stored for this window, so no index phase flag is given");
+            : string.Empty);
         basis += ". " + ConfigNote + ".";
-        if (logRuns == 0)
-            basis += " " + (behindTables == 0 ? NoBehindTablesNote : logReadFailed ? LogReadFailedReason : NoLogRunsReason) + ".";
-        return new Result(items, basis, progressCollected, LargeTableCaveat, FreezeListNote(databaseAges, wraparoundList));
+        var limits = new List<string>();
+        if (!progressCollected)
+            limits.Add("Autovacuum worker progress samples are not stored for this window, so no index phase flag is given.");
+        if (logRuns == 0 && behindTables == 0)
+            basis += " " + NoBehindTablesNote + ".";
+        else if (logRuns == 0)
+            limits.Add((logReadFailed ? LogReadFailedReason : NoLogRunsReason) + ".");
+        return new Result(items, basis, progressCollected, LargeTableCaveat, FreezeListNote(databaseAges, wraparoundList),
+            limits.Count == 0 ? null : string.Join(" ", limits));
     }
 
     /// <summary>

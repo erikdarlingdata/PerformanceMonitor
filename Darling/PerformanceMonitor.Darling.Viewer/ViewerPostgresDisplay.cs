@@ -3073,11 +3073,16 @@ internal static class PgDisplay
 
     /// <summary>
     /// The note over the Recommendations grid, in the words the web page and <c>get_pg_autovacuum_health</c> use: the basis, that the advice is never run
-    /// by the product, that more tables fell behind than shown when the read was cut, and the large-table caveat when there is advice.
+    /// by the product, what limits it, that more tables fell behind than shown when the read was cut, and the large-table caveat when there is advice.
     /// </summary>
     internal static string VacuumAdviceNote(DarlingPgVacuumAdvice.Section section)
     {
         var parts = new List<string> { section.Result.Basis.TrimEnd('.') + ".", "Advice only: nothing here is run by the product." };
+        if (!string.IsNullOrEmpty(section.Result.Limits))
+        {
+            parts.Add(section.Result.Limits);
+        }
+
         if (section.TablesTruncated)
         {
             parts.Add("More tables fell behind than shown.");

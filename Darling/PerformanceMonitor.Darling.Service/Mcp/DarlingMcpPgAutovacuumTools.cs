@@ -382,6 +382,7 @@ public sealed class DarlingMcpPgAutovacuumTools
         return new
         {
             basis = result.Basis,
+            limits = result.Limits,
             progress_collected = result.ProgressCollected,
             large_table_note = result.LargeTableNote,
             freeze_list_note = result.FreezeListNote,
