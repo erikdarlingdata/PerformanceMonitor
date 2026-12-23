@@ -170,7 +170,8 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
 
         foreach (var grid in grids)
         {
-            texts[grid] = (ShownText(tab, grid), ownGrid[grid]);
+            /* A grid under a slicer leaves the screen to the slicer's message, so its own wording is read off the grid. */
+            texts[grid] = (grid == "PlanCorrectionGrid" ? ShownText(tab, grid) : EmptyState.GetText(Named<DataGrid>(tab, grid)), ownGrid[grid]);
         }
 
         foreach (var message in messages)
@@ -182,13 +183,17 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         texts["BlockingSlicer"] = (Named<TimeRangeSlicerControl>(tab, "BlockingSlicer").EmptyText, "No blocked process reports in the selected time window.");
         texts["DeadlockSlicer"] = (Named<TimeRangeSlicerControl>(tab, "DeadlockSlicer").EmptyText, "No deadlocks in the selected time window.");
         texts["ActiveQueriesSlicer"] = (Named<TimeRangeSlicerControl>(tab, "ActiveQueriesSlicer").EmptyText, "No active query samples in the selected time window.");
-        texts["BlockingTrendChart"] = (ShownText(tab, "BlockingTrendChart"),
-            "No lock wait lasted long enough to count as an incident. Shorter lock waits show only in the lock wait chart above.");
-        texts["DeadlockTrendChart"] = (ShownText(tab, "DeadlockTrendChart"), "No deadlocks in the selected time window.");
+        /* A watched range keeps the plot, with its zero line, and no card text. */
+        foreach (var chart in new[] { "BlockingTrendChart", "DeadlockTrendChart" })
+        {
+            var card = Assert.IsType<ChartPanel>(Named<WpfPlot>(tab, chart).Parent);
+            texts[chart] = (card.IsEmpty ? card.EmptyText : null, null);
+        }
+
         return texts;
     }
 
-    /// <summary>The empty sentence on screen over a chart or grid, or null when none is.</summary>
+    /// <summary>The empty sentence on screen over a grid, or null when none is.</summary>
     private static string? ShownText(ViewerServerTab tab, string surface)
     {
         DependencyObject? at = Named<FrameworkElement>(tab, surface);

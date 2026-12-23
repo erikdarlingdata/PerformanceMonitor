@@ -282,6 +282,18 @@ public partial class ViewerServerTab
         new(() => Timed(timer, "Deadlocks watched range read", EmptyRangeNoteAsync("deadlocks", startUtc, endUtc)));
 
     /// <summary>
+    /// Puts the sentence for a range that was not watched in place of the plot on the chart's card, or gives the plot back (#12948).
+    /// </summary>
+    private static void ShowUnwatchedCard(FrameworkElement chart, string? unwatched)
+    {
+        if (chart.Parent is ChartPanel card)
+        {
+            card.EmptyText = unwatched ?? string.Empty;
+            card.IsEmpty = unwatched is not null;
+        }
+    }
+
+    /// <summary>
     /// Words an empty grid before its rows are bound, so it never shows an all-clear for a range that was not watched (#12948).
     /// </summary>
     private static async Task SetGridEmptyTextAsync(DataGrid grid, int rowCount, Lazy<Task<string?>> note, string ownText)
@@ -650,7 +662,8 @@ public partial class ViewerServerTab
         var rangeEnd = winEndUtc;
 
         _blockingTrendHover?.Clear();
-        EmptyState.Show(BlockingTrendChart, data.Count == 0, unwatched ?? "No lock wait lasted long enough to count as an incident. Shorter lock waits show only in the lock wait chart above.", clearOfBaseline: true);
+        EmptyState.Show(BlockingTrendChart, data.Count == 0, "No lock wait lasted long enough to count as an incident. Shorter lock waits show only in the lock wait chart above.", clearOfBaseline: true);
+        ShowUnwatchedCard(BlockingTrendChart, unwatched);
         if (data.Count == 0)
         {
             /* No blocking events in a watched range: a flat line at zero, so the chart looks active */
@@ -732,7 +745,8 @@ public partial class ViewerServerTab
         var rangeEnd = winEndUtc;
 
         _deadlockTrendHover?.Clear();
-        EmptyState.Show(DeadlockTrendChart, data.Count == 0, unwatched ?? NoDeadlocksText, clearOfBaseline: true);
+        EmptyState.Show(DeadlockTrendChart, data.Count == 0, NoDeadlocksText, clearOfBaseline: true);
+        ShowUnwatchedCard(DeadlockTrendChart, unwatched);
         if (data.Count == 0)
         {
             /* No deadlocks in a watched range: a flat line at zero, so the chart looks active */
