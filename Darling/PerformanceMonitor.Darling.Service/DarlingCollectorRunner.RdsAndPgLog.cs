@@ -620,7 +620,7 @@ LIMIT 1";
     /// <c>csv_records_discarded</c> total, each written only when it fired.</summary>
     internal const string CsvDiscardShapeMeasurement = "csv_discard_shape";
 
-    /// <summary>Records cut at the head of a read that began inside a record (#12603).</summary>
+    /// <summary>Records cut at the head of a read that began inside a record (#12603), a cut end still held at a rotation included.</summary>
     internal const string CsvDiscardHeadFragmentMeasurement = "csv_discard_head_fragment";
 
     /// <summary>Carried unfinished records dropped for passing the carry bound (#12603).</summary>
@@ -629,7 +629,7 @@ LIMIT 1";
     /// <summary>Portions RDS cut at its size limit and ended with its truncation notice (#12603).</summary>
     internal const string CsvDiscardTruncationNoticeMeasurement = "csv_discard_truncation_notice";
 
-    /// <summary>Carried unfinished records dropped when their file rotated away (#12603).</summary>
+    /// <summary>Any other carried unfinished record dropped when its file rotated away (#12603).</summary>
     internal const string CsvDiscardRotationMeasurement = "csv_discard_rotation";
 
     internal static void MeasureCsvDiscardCauses(CollectorContext context, CsvDiscardCounts discards)
