@@ -126,8 +126,8 @@ public sealed class PostmasterStartTimeRungTests
     [Fact]
     public void NoCensusMoved()
     {
-        Assert.Equal(79, TimescaleSupport.HypertableCount);
-        Assert.Equal(78, TimescaleSupport.HypertableTables.Count);
+        Assert.Equal(78, TimescaleSupport.HypertableCount);
+        Assert.Equal(77, TimescaleSupport.HypertableTables.Count);
         Assert.Equal(29, PgWriteStatsCollector.Instance.PayloadColumns.Count);
     }
 

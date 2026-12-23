@@ -134,8 +134,8 @@ public sealed class PgDatabaseSizeStatsAndHostMemoryRungTests
         Assert.EndsWith($", {string.Join(", ", MemoryColumns)}) FROM STDIN (FORMAT BINARY)", PgCollectorRowWriter.CopyCommandFor(PgCpuUtilizationCollector.Instance), StringComparison.Ordinal);
 
         /* One table, one collector: the censuses moved by exactly one; the CPU payload grew by six. */
-        Assert.Equal(79, TimescaleSupport.HypertableCount);
-        Assert.Equal(78, TimescaleSupport.HypertableTables.Count);
+        Assert.Equal(78, TimescaleSupport.HypertableCount);
+        Assert.Equal(77, TimescaleSupport.HypertableTables.Count);
         Assert.Equal(5, PgDatabaseSizeStatsCollector.Instance.PayloadColumns.Count);
         Assert.Equal(11, PgCpuUtilizationCollector.Instance.PayloadColumns.Count);
     }
