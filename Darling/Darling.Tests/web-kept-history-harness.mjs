@@ -403,7 +403,7 @@ const scenarios = {
     await settleFast();
     found = {
       order: card
-        .all((n) => n.tag === "table" || n.className === "strip notice")
+        .all((n) => n.tag === "table" || /^strip notice( plain-note)?$/.test(n.className || ""))
         .map((n) => (n.tag === "table" ? "table" : "notice: " + n.textContent)),
     };
     return [card];
@@ -931,7 +931,7 @@ const strips = (kind) => {
   const walk = (n, where) => {
     if (!n || typeof n !== "object") return;
     const here = n.where || where;
-    if (n.className === "strip " + kind) found.push(here ? here + ": " + n.textContent : n.textContent);
+    if (n.className === "strip " + kind || n.className === "strip " + kind + " plain-note") found.push(here ? here + ": " + n.textContent : n.textContent);
     n.children.forEach((child) => walk(child, here));
   };
   walk(root, null);
