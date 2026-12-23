@@ -18,6 +18,7 @@ namespace Darling.Tests;
 
 /// <summary>#12809: what differs between the stored PostgreSQL objects and a new read.</summary>
 [Trait("Stage", "Guard")]
+[Collection("timing")]
 public class PgSchemaDiffTests
 {
     private static string Col(int num, string name, string type = "integer", bool notNull = false, string? def = null, string? generated = null) =>
