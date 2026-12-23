@@ -171,6 +171,14 @@
       // reference is written, and only to the server that pairs with this entry and connects the same way.
       "hypotheticalIndexUsername": "",
       "hypotheticalIndexEncryptedPassword": "",
+      // PgBouncer, PostgreSQL only (#12844): the PgBouncer consoles in front of this server, at most 5, as
+      // "host", "host:port" or "[ipv6]:port", comma separated. The port is 6432 when left out. An address belongs to one
+      // server. The login needs stats_users in PgBouncer. The password is an env:NAME or file:/path reference only.
+      // These four apply on every start. Take them all out to stop reading PgBouncer.
+      "pgBouncer": "",
+      "pgBouncerUsername": "",
+      "pgBouncerEncryptedPassword": "",
+      "pgBouncerEncryptMode": "",
       "excludedDatabases": [ "StageDb" ]
     }
   ],

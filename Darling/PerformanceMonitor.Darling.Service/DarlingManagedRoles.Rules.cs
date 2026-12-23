@@ -230,7 +230,7 @@ BEGIN
       OR (COALESCE((to_jsonb(OLD) ->> 'hypothetical_index_encrypted_password'), '') <> ''
        AND (to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password') IS NOT DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_encrypted_password')
        AND (v_moved OR (to_jsonb(NEW) ->> 'hypothetical_index_username') IS DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_username'))) THEN
-      RAISE EXCEPTION '%', 'This server has a remediation or hypothetical-index login stored. Change how it is reached on the service host, in the configuration file or with --add-server.' USING ERRCODE = 'PW003';
+      RAISE EXCEPTION '%', 'This server has a remediation, hypothetical-index or PgBouncer login stored. Change how it is reached on the service host, in the configuration file or with --add-server.' USING ERRCODE = 'PW003';
    END IF;
 
    -- A kept PgBouncer password (#12844) goes only where it was saved for: the addresses, the login, the TLS mode (the entry's
@@ -242,7 +242,7 @@ BEGIN
         OR lower(to_jsonb(NEW) ->> 'pgbouncer_encrypt_mode') IS DISTINCT FROM lower(to_jsonb(OLD) ->> 'pgbouncer_encrypt_mode')
         OR (COALESCE(btrim(to_jsonb(NEW) ->> 'pgbouncer_encrypt_mode'), '') = '' AND lower(NEW.encrypt_mode) IS DISTINCT FROM lower(OLD.encrypt_mode))
         OR NEW.trust_server_certificate IS DISTINCT FROM OLD.trust_server_certificate) THEN
-      RAISE EXCEPTION '%', 'This server has a PgBouncer password stored. Send the PgBouncer password again with a change to where or how it is sent.' USING ERRCODE = 'PW003';
+      RAISE EXCEPTION '%', 'This server has a remediation, hypothetical-index or PgBouncer login stored. Change how it is reached on the service host, in the configuration file or with --add-server.' USING ERRCODE = 'PW003';
    END IF;
 
    IF v_moved

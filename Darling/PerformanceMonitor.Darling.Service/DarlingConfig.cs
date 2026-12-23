@@ -508,6 +508,7 @@ public sealed class DarlingConfig
             server.EncryptedPasswordDeclaredByFile = DarlingSecrets.DeclaresSecretText(server.EncryptedPassword);
             server.RemediationEncryptedPasswordDeclaredByFile = DarlingSecrets.DeclaresSecretText(server.RemediationEncryptedPassword);
             server.HypotheticalIndexEncryptedPasswordDeclaredByFile = DarlingSecrets.DeclaresSecretText(server.HypotheticalIndexEncryptedPassword);
+            server.PgBouncerEncryptedPasswordDeclaredByFile = DarlingSecrets.DeclaresSecretText(server.PgBouncerEncryptedPassword);
         }
 
         if (config.Smtp is not null)
@@ -704,6 +705,12 @@ public sealed class DarlingConfig
             if (PatroniUrlsSetting.Validate(server.PatroniUrls, server.IsPostgres) is { } patroniProblem)
             {
                 problems.Add($"{label}: {patroniProblem}");
+            }
+
+            /* The PgBouncer settings (#12844). */
+            if (Targets.PgBouncerSettings.Validate(server, Servers.Take(i)) is { } pgBouncerProblem)
+            {
+                problems.Add($"{label}: {pgBouncerProblem}");
             }
         }
 
@@ -3005,6 +3012,26 @@ public sealed class MonitoredServer
     public string? HypotheticalIndexEncryptedPassword { get; set; }
 
     /// <summary>
+    /// The PgBouncer consoles in front of this PostgreSQL server (#12844): up to 5 <c>host</c>, <c>host:port</c> or
+    /// <c>[ipv6]:port</c> entries, separated by commas. The port is 6432 when left out.
+    /// <para>The four <c>pgBouncer</c> keys apply on every start, and an entry with none of them clears the stored settings.</para>
+    /// </summary>
+    [JsonPropertyName("pgBouncer")]
+    public string? PgBouncer { get; set; }
+
+    /// <summary>The PgBouncer console login for <see cref="PgBouncer"/> (a <c>stats_users</c> login).</summary>
+    [JsonPropertyName("pgBouncerUsername")]
+    public string? PgBouncerUsername { get; set; }
+
+    /// <summary>The password of <see cref="PgBouncerUsername"/> as an <c>env:NAME</c> or <c>file:path</c> reference.</summary>
+    [JsonPropertyName("pgBouncerEncryptedPassword")]
+    public string? PgBouncerEncryptedPassword { get; set; }
+
+    /// <summary>TLS for the PgBouncer connections: blank follows the entry's rule, <c>Optional</c> allows a PgBouncer without TLS.</summary>
+    [JsonPropertyName("pgBouncerEncryptMode")]
+    public string? PgBouncerEncryptMode { get; set; }
+
+    /// <summary>
     /// The AWS IAM role Darling assumes to reach this Amazon RDS or Aurora target (#5452), a role ARN such as
     /// <c>arn:aws:iam::123456789012:role/darling-monitor</c>. Unset uses the process's own AWS credentials. PostgreSQL targets only.
     /// darling.json seeds only a new row (<c>ON CONFLICT DO NOTHING</c> in <c>StoreConfigProvider</c>), so edit a stored server from the web, MCP or viewer.
@@ -3078,6 +3105,10 @@ public sealed class MonitoredServer
     /// <summary><see cref="EncryptedPasswordDeclaredByFile"/> for <see cref="HypotheticalIndexEncryptedPassword"/> (#6170).</summary>
     [JsonIgnore]
     internal bool HypotheticalIndexEncryptedPasswordDeclaredByFile { get; set; }
+
+    /// <summary><see cref="EncryptedPasswordDeclaredByFile"/> for <see cref="PgBouncerEncryptedPassword"/> (#12844).</summary>
+    [JsonIgnore]
+    internal bool PgBouncerEncryptedPasswordDeclaredByFile { get; set; }
 
     /// <summary>
     /// The connection as the store row holds it, read once by <see cref="ServerConnectionIdentity.FromStoredColumns"/> from the raw columns

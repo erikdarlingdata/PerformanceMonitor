@@ -90,9 +90,10 @@ function listSpecs(d, route) {
     {
       key: "errors",
       title: "Errors",
+      wide: true,
       columns: [
         { label: "SQLSTATE", error: true, cell: (r) => linkCell(route, { sqlstate: r.sqlstate }, r.sqlstate, "Filter to SQLSTATE " + r.sqlstate, r.in_log_line) },
-        { label: "Example", cell: (r) => node(txt(r.example_message)) },
+        { label: "Example", wrap: true, cell: (r) => node(txt(r.example_message)) },
         { label: "Events", cell: (r) => node(fmtInt(r.count)) },
         { label: "Databases", cell: (r) => node(fmtInt(r.databases)) },
         { label: "Last", cell: (r) => node(when(r.last)) },
@@ -104,6 +105,7 @@ function listSpecs(d, route) {
     {
       key: "failed_sign_ins",
       title: "Failed sign-ins",
+      wide: true,
       columns: [
         {
           label: "User",
@@ -126,9 +128,9 @@ function listSpecs(d, route) {
     },
     {
       key: "temp_files",
-      title: "Temp files",
+      title: "Temp files by statement",
       columns: [
-        { label: "Statement", cell: (r) => node(r.statement) },
+        { label: "#", cell: (r) => node(r.statement) },
         { label: "Database", cell: (r) => linkCell(route, { database: r.database }, r.database, "Filter to database " + r.database, inLine(r.database)) },
         { label: "Files", cell: (r) => node(fmtInt(r.count)) },
         { label: "Size", cell: (r) => node(r.bytes == null ? "—" : fmtBytes(r.bytes)) },
@@ -141,7 +143,7 @@ function table(columns, rows) {
   return el("div", { class: "table-wrap" }, [
     el("table", { class: "data" }, [
       el("thead", {}, [el("tr", {}, columns.map((c) => el("th", { text: c.label })))]),
-      el("tbody", {}, rows.map((row) => el("tr", {}, columns.map((c) => el("td", { class: c.error ? "error-text" : null, style: c.error ? "color:var(--error, #e5534b)" : null }, [c.cell(row)]))))),
+      el("tbody", {}, rows.map((row) => el("tr", {}, columns.map((c) => el("td", { class: c.wrap ? "wrap" : c.error ? "error-text" : null, style: c.error ? "color:var(--error, #e5534b)" : null }, [c.cell(row)]))))),
     ]),
   ]);
 }
@@ -154,7 +156,7 @@ export function buildLists(d, route) {
     .map((s) => {
       const rows = d[s.key];
       const extra = Number(cut[s.key]) || 0;
-      return el("section", { class: "card", "data-part": s.key }, [
+      return el("section", { class: "card", "data-part": s.key, style: s.wide ? "grid-column:1/-1" : null }, [
         el("h3", { class: "section-title", text: s.title }),
         extra > 0 ? el("div", { class: "muted", text: rows.length + " of " + (rows.length + extra) }) : null,
         table(s.columns, rows),
@@ -186,7 +188,7 @@ function statusStrip(res, route) {
 export function buildSummary(res, route, deps) {
   if (res.kind !== "data" || !res.data) return statusStrip(res, route);
   const d = res.data;
-  return el("div", {}, [
+  return el("div", { style: "display:grid;grid-template-columns:minmax(0,1fr);gap:0.75rem;margin-bottom:0.75rem" }, [
     windowFloorStrip(d, { viz: "table" }),
     d.collector_cap_note ? noticeStrip(d.collector_cap_note) : null,
     buildChart(d, route, deps),
@@ -204,9 +206,9 @@ const EVENT_COLUMNS = [
   { label: "Application", cell: (r) => node(txt(r.application_name)) },
   { label: "Client", cell: (r) => node(txt(r.client)) },
   { label: "PID", cell: (r) => node(txt(r.pid)) },
-  { label: "Message", cell: (r) => node(txt(r.message)) },
-  { label: "Detail", cell: (r) => node(txt(r.detail)) },
-  { label: "Context", cell: (r) => node(txt(r.context)) },
+  { label: "Message", wrap: true, cell: (r) => node(txt(r.message)) },
+  { label: "Detail", key: "detail", wrap: true, cell: (r) => node(txt(r.detail)) },
+  { label: "Context", key: "context", wrap: true, cell: (r) => node(txt(r.context)) },
 ];
 
 export function buildEvents(res, route) {
@@ -218,7 +220,8 @@ export function buildEvents(res, route) {
     el("h3", { class: "section-title", text: "Events" }),
     total > rows.length ? el("div", { class: "muted", title: "Newest first", text: fmtInt(rows.length) + " of " + fmtInt(total) }) : null,
     windowFloorStrip(d, { viz: "table" }),
-    table(EVENT_COLUMNS, rows),
+    /* Detail and Context show only when a line has one. */
+    table(EVENT_COLUMNS.filter((c) => !c.key || rows.some((r) => r[c.key])), rows),
   ]);
 }
 

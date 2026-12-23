@@ -220,6 +220,9 @@ CROSS JOIN LATERAL
     private static void AddTimestamp(NpgsqlCommand command, DateTime value) =>
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(value, DateTimeKind.Unspecified) });
 
+    /// <summary>Test seam (#12862): the collector health read the fleet summaries start with their statements.</summary>
+    internal Func<CancellationToken, Task>? FleetHealthReadOverride { get; set; }
+
     /// <summary>
     /// The Overview cards of <paramref name="servers"/> in one set-based pass (#11968), without the facts the <c>Read...ExtraAsync</c>
     /// methods read. The caller stamps the registry facts and applies freshness. A failed statement throws and the caller falls back to
@@ -305,10 +308,13 @@ CROSS JOIN LATERAL
         var pgBlockingTask = DarlingPgBlockingReader.GetPgBlockingCaptureCountsByServerAsync(_dataSource, ids, windowStart, scopeEnd, cancellationToken);
         var agTask = DarlingAgReplicaBands.ReadAsync(_dataSource, null, nowUtc, ViewerReadScope.Effective(cancellationToken));
         var clocksTask = _alertClocks.GetAsync(cancellationToken);
+        /* #12862: the collector health read needs none of the twelve's answers, so it starts with them. The loop below takes its
+           rows from the same single-flight cache. */
+        var healthTask = (FleetHealthReadOverride ?? GetFleetCollectionHealthByServerAsync)(cancellationToken);
 
         await Task.WhenAll(
             cpuTask, pgCpuTask, memoryTask, pressureTask, threadsTask, blockingTask, deadlockTask, pgDeadlockTask, lastCollectionTask,
-            pgBlockingTask, agTask, clocksTask);
+            pgBlockingTask, agTask, clocksTask, healthTask);
 
         var cpu = await cpuTask;
         var pgCpu = await pgCpuTask;

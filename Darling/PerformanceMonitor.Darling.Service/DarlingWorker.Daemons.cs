@@ -1711,6 +1711,12 @@ public sealed partial class DarlingWorker
         && a.XeSessionDatabases.SequenceEqual(b.XeSessionDatabases, StringComparer.OrdinalIgnoreCase)
         /* #12299: the Azure resource id reaches CollectorTargetInfo and the runtime's Config only at connect (DarlingServerConnector), so an edit has to reconnect the runtime for the next Azure Monitor read to use it. Compared as the connector reads it (trimmed, blank is null). */
         && string.Equals(AzureResourceSettings.Normalize(a.AzureResourceId), AzureResourceSettings.Normalize(b.AzureResourceId), StringComparison.Ordinal)
+        /* #12844: the PgBouncer settings reach the collector through the runtime's Config, so an edit reconnects it. */
+        && string.Equals(a.PgBouncer, b.PgBouncer, StringComparison.Ordinal)
+        && string.Equals(a.PgBouncerUsername, b.PgBouncerUsername, StringComparison.Ordinal)
+        && string.Equals(a.PgBouncerEncryptedPassword, b.PgBouncerEncryptedPassword, StringComparison.Ordinal)
+        && string.Equals(a.PgBouncerEncryptMode, b.PgBouncerEncryptMode, StringComparison.OrdinalIgnoreCase)
+        && a.PgBouncerEncryptedPasswordDeclaredByFile == b.PgBouncerEncryptedPasswordDeclaredByFile
         /* #12875: the Patroni addresses reach CollectorTargetInfo only at connect too. */
         && string.Equals(PatroniUrlsSetting.Normalize(a.PatroniUrls), PatroniUrlsSetting.Normalize(b.PatroniUrls), StringComparison.Ordinal);
 

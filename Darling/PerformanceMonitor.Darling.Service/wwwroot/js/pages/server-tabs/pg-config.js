@@ -94,7 +94,7 @@ export function pgSchemaWhatChanged(r) {
 export const PG_SCHEMA_CHANGE_COLUMNS = [
   { key: "detected_at", label: "Seen at", format: "time" },
   { key: "change_kind", label: "Change", display: pgSchemaChangeKind },
-  { key: "object_name", label: "Object", wrap: true, display: pgSchemaObject },
+  { key: "object_name", label: "Object", wrap: true, cellClass: () => "flow-cell", display: pgSchemaObject },
   { key: "database_name", label: "Database", small: true },
   { key: "detail", label: "What changed", wrap: true, display: pgSchemaWhatChanged },
 ];

@@ -124,6 +124,9 @@ public sealed class CollectorTargetInfo
     /// </summary>
     public string? AzureResourceId { get; init; }
 
+    /// <summary>The PgBouncer addresses listed for a PostgreSQL target, as the entry's setting text, or null (#12844).</summary>
+    public string? PgBouncerAddresses { get; init; }
+
     /// <summary>
     /// The Patroni REST addresses of a self-hosted PostgreSQL server (#12875), or null. The Patroni collectors apply only when
     /// this is set.

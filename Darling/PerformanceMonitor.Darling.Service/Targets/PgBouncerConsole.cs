@@ -24,7 +24,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// <summary>
 /// A small PostgreSQL wire client for PgBouncer's admin console. Npgsql cannot be used: it sends every command through the extended protocol,
 /// and the console answers that with an error and a disconnect. This signs in, runs a fixed list of SHOW commands with the simple query
-/// message, and ends with Terminate. Nothing calls it yet; the collectors are a later part.
+/// message, and ends with Terminate. <c>--test-connection</c> calls it; the collectors are a later part.
 /// </summary>
 internal static partial class PgBouncerConsole
 {

@@ -33,7 +33,7 @@ On Docker Compose the service runs in the `darling` container, and the container
 | --- | --- | --- | --- | --- | --- |
 | `--help`, `-h`, `-?`, `/?` | Prints the help text. | no | either | `0` | This page |
 | `--version`, `-v` | Prints the product version. | no | either | `0` | This page |
-| `--test-connection`, `--validate-config` | Checks `darling.json` and probes every configured server. | no | either | `0`, `1` | [Validate the config](install.md#validate-the-config-pre-flight) |
+| `--test-connection`, `--validate-config` | Checks `darling.json` and probes every configured server. It also signs in to each `pgBouncer` address, from the process that runs the verb, and an address that fails is a warning only. | no | either | `0`, `1` | [Validate the config](install.md#validate-the-config-pre-flight) |
 | `--check-settings` | Prints the store host profile and a verdict for each sizing setting. | no | either (1) | `0`, `1`, `2`, `3` | [Check settings](install.md#check-hoststore-sizing-settings) |
 | `--diagnostics-bundle`, `--diag-bundle` | Writes one aliased file to attach to a bug report. | yes on the store host | either | `0` to `5` | [Diagnostics bundle](#diagnostics-bundle) |
 | `--encrypt-password` | Encrypts a SQL login password for `darling.json`. Windows only. | no | no | `0`, `1` | [Configure darling.json](install.md#configure-darlingjson) |

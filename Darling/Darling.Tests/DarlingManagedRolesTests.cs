@@ -195,7 +195,6 @@ public sealed class DarlingManagedRolesTests
             ServerConnectionRule.ReferenceRefusedText,
             ServerConnectionRule.RemediationKeptText,
             AwsRoleSettings.RoleChangeNeedsExternalIdMessage,
-            ServerConnectionRule.PgBouncerKeptText,
         };
         var byo = Regex.Replace(RepoFile.ReadRepoFile("Darling", "tools", "provision-roles.sql"), @"(?m)^\s*--.*$", "");
         var rules = DarlingManagedRoles.BuildServerPasswordRulesSql("config");

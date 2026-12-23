@@ -33,7 +33,7 @@ public sealed class StoreServerPasswordRulesLiveTests
 {
     private const string ReferenceSentence = "Enter the password itself. References (env: or file:) can only be set in the configuration file.";
     private const string MoveSentence = "Changing the host, port or any other connection setting of this server needs its password sent with the change, because a saved password is only ever sent to the server it was saved for. Send the password together with the new settings.";
-    private const string RemediationSentence = "This server has a remediation or hypothetical-index login stored. Change how it is reached on the service host, in the configuration file or with --add-server.";
+    private const string RemediationSentence = "This server has a remediation, hypothetical-index or PgBouncer login stored. Change how it is reached on the service host, in the configuration file or with --add-server.";
     private const string ReferenceState = "PW001";
     private const string MoveState = "PW002";
     private const string RemediationState = "PW003";
@@ -115,6 +115,41 @@ public sealed class StoreServerPasswordRulesLiveTests
         command.Parameters.AddWithValue(secret is null ? DBNull.Value : secret);
         command.Parameters.AddWithValue(remediationSecret is null ? DBNull.Value : remediationSecret);
         await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private const string PgBouncerBlob = "AQAAANCMnd8-a-pgbouncer-blob";
+
+    private const string PgBouncerColumnsSql =
+        "SELECT concat_ws('|', pgbouncer_addresses, pgbouncer_username, pgbouncer_encrypted_password, pgbouncer_encrypt_mode) FROM config_monitored_servers WHERE server_id = ";
+
+    private const string TlsColumnsSql =
+        "SELECT concat_ws('|', host, encrypt_mode, trust_server_certificate) FROM config_monitored_servers WHERE server_id = ";
+
+    private static async Task InsertPgBouncerServerAsync(
+        NpgsqlConnection connection, int id, string host, string? pgBouncerSecret, string? pgBouncerMode, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "INSERT INTO config_monitored_servers (server_id, name, host, database, auth, username, encrypted_password, engine, port, " +
+            "encrypt_mode, trust_server_certificate, pgbouncer_addresses, pgbouncer_username, pgbouncer_encrypted_password, pgbouncer_encrypt_mode) " +
+            "VALUES ($1, $2, $3, 'postgres', 'sql', 'monitor', $4, 'postgresql', 5432, 'Mandatory', false, 'pooler:6432', 'stats', $5, $6)", connection);
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = id });
+        command.Parameters.AddWithValue("srv-" + id);
+        command.Parameters.AddWithValue(host);
+        command.Parameters.AddWithValue(ProtectedBlob);
+        command.Parameters.AddWithValue(pgBouncerSecret is null ? DBNull.Value : pgBouncerSecret);
+        command.Parameters.AddWithValue(pgBouncerMode is null ? DBNull.Value : pgBouncerMode);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>An edit of the TLS settings, with a new main password, so only the kept-login rules can refuse it.</summary>
+    private static async Task<string?> TlsEditOutcomeAsync(
+        NpgsqlConnection role, int id, string column, string value, NpgsqlConnection ownerConnection, CancellationToken ct)
+    {
+        var token = await TextAsync(ownerConnection, $"SELECT to_char(modified_at, 'YYYY-MM-DD HH24:MI:SS.US') FROM config_monitored_servers WHERE server_id = {id}", ct);
+        var mode = column == "encrypt_mode" ? "'" + value + "'" : "NULL";
+        var trust = column == "trust_server_certificate" ? value : "NULL";
+        return await TextAsync(role,
+            $"SELECT outcome FROM config.edit_monitored_server({id}, '{token}'::timestamp, ARRAY['{column}','encrypted_password']::text[], NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'a-new-protected-blob', {mode}, {trust}, NULL, NULL)", ct);
     }
 
     private static async Task<PostgresException> RefusedAsync(Func<Task> write, string sqlState, string sentence)
@@ -525,6 +560,79 @@ public sealed class StoreServerPasswordRulesLiveTests
     }
 
     /// <summary>
+    /// Through the edit function, a row that keeps a PgBouncer password (#12844) keeps the TLS it is sent over: certificate trust,
+    /// and the entry's mode when PgBouncer's own is blank. Other changes, and any change on a row without one, save.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "web")]
+    [InlineData(false, "mcp")]
+    [InlineData(true, "web")]
+    [InlineData(true, "mcp")]
+    public async Task TheEditFunction_OnARowWithAPgBouncerPassword_RefusesAWeakerWayOfSendingIt(bool selfManagedText, string roleName)
+    {
+        await RunScenarioAsync(selfManagedText, async (ownerString, owner, ct) =>
+        {
+            await InsertPgBouncerServerAsync(owner, 8401, "blank-mode", PgBouncerBlob, null, ct);
+            await InsertPgBouncerServerAsync(owner, 8402, "own-mode", PgBouncerBlob, "Mandatory", ct);
+            await InsertPgBouncerServerAsync(owner, 8403, "no-secret", null, null, ct);
+            await using var role = await ConnectAsync(ownerString, roleName,
+                roleName == "web" ? ProvisioningTestSecrets.WebPassword : ProvisioningTestSecrets.McpPassword, ct);
+
+            Assert.Equal("remediation_kept", await TlsEditOutcomeAsync(role, 8401, "trust_server_certificate", "true", owner, ct));
+            Assert.Equal("remediation_kept", await TlsEditOutcomeAsync(role, 8402, "trust_server_certificate", "true", owner, ct));
+            Assert.Equal("remediation_kept", await TlsEditOutcomeAsync(role, 8401, "encrypt_mode", "Optional", owner, ct));
+            Assert.Equal("blank-mode|Mandatory|f", await TextAsync(owner, TlsColumnsSql + 8401, ct));
+            Assert.Equal("own-mode|Mandatory|f", await TextAsync(owner, TlsColumnsSql + 8402, ct));
+
+            Assert.Equal("saved", await TlsEditOutcomeAsync(role, 8402, "encrypt_mode", "Optional", owner, ct));
+            var kept = await TextAsync(owner, PgBouncerColumnsSql + 8401, ct);
+            Assert.Equal("saved", await EditOutcomeAsync(role, 8401, "'host','encrypted_password'", "moved-host", "a-new-protected-blob", owner, ct));
+            Assert.Equal("moved-host|Mandatory|f", await TextAsync(owner, TlsColumnsSql + 8401, ct));
+            Assert.Equal(kept, await TextAsync(owner, PgBouncerColumnsSql + 8401, ct));
+
+            Assert.Equal("saved", await TlsEditOutcomeAsync(role, 8403, "trust_server_certificate", "true", owner, ct));
+            Assert.Equal("saved", await TlsEditOutcomeAsync(role, 8403, "encrypt_mode", "Optional", owner, ct));
+            Assert.Equal("no-secret|Optional|t", await TextAsync(owner, TlsColumnsSql + 8403, ct));
+        });
+    }
+
+    /// <summary>A direct write by the admin role keeps a PgBouncer password where and how it was saved for; the owner may change all of it (#12844).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADirectWrite_OnARowWithAPgBouncerPassword_IsRefusedForTheAdminRole_AndAllowedForTheOwner(bool selfManagedText)
+    {
+        await RunScenarioAsync(selfManagedText, async (ownerString, owner, ct) =>
+        {
+            await InsertPgBouncerServerAsync(owner, 8501, "pooled", PgBouncerBlob, null, ct);
+            await using var admin = await ConnectAsync(ownerString, "admin", ProvisioningTestSecrets.AdminPassword, ct);
+            var changes = new[]
+            {
+                "pgbouncer_addresses = 'elsewhere:6432'", "pgbouncer_username = 'other'",
+                "pgbouncer_encrypt_mode = 'Optional'", "trust_server_certificate = true",
+            };
+            var before = await TextAsync(owner, PgBouncerColumnsSql + 8501, ct);
+
+            foreach (var change in changes)
+            {
+                await RefusedAsync(() => ExecAsync(admin, $"UPDATE config_monitored_servers SET {change} WHERE server_id = 8501", ct), RemediationState, RemediationSentence);
+            }
+
+            await RefusedAsync(() => ExecAsync(admin, "UPDATE config_monitored_servers SET pgbouncer_encrypted_password = 'env:OTHER' WHERE server_id = 8501", ct), ReferenceState, ReferenceSentence);
+            Assert.Equal(before, await TextAsync(owner, PgBouncerColumnsSql + 8501, ct));
+            Assert.Equal("pooled|Mandatory|f", await TextAsync(owner, TlsColumnsSql + 8501, ct));
+
+            foreach (var change in changes)
+            {
+                await ExecAsync(owner, $"UPDATE config_monitored_servers SET {change} WHERE server_id = 8501", ct);
+            }
+
+            await ExecAsync(owner, "UPDATE config_monitored_servers SET pgbouncer_encrypted_password = 'env:OTHER' WHERE server_id = 8501", ct);
+            Assert.Equal("elsewhere:6432|other|env:OTHER|Optional", await TextAsync(owner, PgBouncerColumnsSql + 8501, ct));
+        });
+    }
+
+    /// <summary>
     /// A self-managed store whose script was not re-run keeps the edit function from before the hypothetical-index pair existed,
     /// which looks only at the remediation password: through it, a change of host on a row that holds a pair saves (#6170).
     /// The service's start replaces both overloads, and the same call is then refused and writes nothing.
@@ -537,7 +645,11 @@ public sealed class StoreServerPasswordRulesLiveTests
             const string pairCheck = " OR COALESCE((to_jsonb(s) ->> 'hypothetical_index_encrypted_password'), '') <> ''";
             var older = DarlingManagedRoles.BuildEditMonitoredServerFunctionSql("config");
             Assert.Contains(pairCheck, older, StringComparison.Ordinal);
-            await ExecAsync(owner, older.Replace(pairCheck, "", StringComparison.Ordinal), ct);
+            const string pgBouncerCheck = "IF v_pgbouncer_held";
+            Assert.Contains(pgBouncerCheck, older, StringComparison.Ordinal);
+            await ExecAsync(owner, older.Replace(pairCheck, "", StringComparison.Ordinal)
+                .Replace(pgBouncerCheck, "IF false AND v_pgbouncer_held", StringComparison.Ordinal), ct);
+            await InsertPgBouncerServerAsync(owner, 8303, "pooled", PgBouncerBlob, null, ct);
 
             await InsertHypotheticalServerAsync(owner, 8301, "held-before", "check_login", "env:PM_INDEX_CHECK_PASSWORD", ct);
             await InsertHypotheticalServerAsync(owner, 8302, "held-after", "check_login", "env:PM_INDEX_CHECK_PASSWORD", ct);
@@ -555,6 +667,7 @@ public sealed class StoreServerPasswordRulesLiveTests
 
             Assert.Equal(0, log.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Warning));
             Assert.Equal("remediation_kept", await EditOutcomeAsync(viewer, 8302, "'host','encrypted_password'", "moved-host", "typed-anything", owner, ct));
+            Assert.Equal("remediation_kept", await TlsEditOutcomeAsync(viewer, 8303, "trust_server_certificate", "true", owner, ct));
             Assert.Equal("held-after", await TextAsync(owner, "SELECT host FROM config_monitored_servers WHERE server_id = 8302", ct));
             Assert.Equal("env:PM_INDEX_CHECK_PASSWORD",
                 await TextAsync(owner, "SELECT hypothetical_index_encrypted_password FROM config_monitored_servers WHERE server_id = 8302", ct));
@@ -811,6 +924,33 @@ public sealed class StoreServerPasswordRulesLiveTests
                 () => viewer.UpsertMonitoredServerAsync(Row(7801, "viewer-host", "a-new-protected-blob", "Mandatory", "renamed"), ct));
             Assert.Equal(PerformanceMonitor.Darling.Viewer.ViewerDataService.EditPasswordNeededText, refused.Message);
             Assert.Equal("Optional", await TextAsync(owner, "SELECT encrypt_mode FROM config_monitored_servers WHERE server_id = 7801", ct));
+
+            /* #12844: a PgBouncer password is kept with the TLS it was saved for. A rename saves; a weaker mode or trust does not. */
+            await InsertPgBouncerServerAsync(owner, 7803, "pooled", PgBouncerBlob, null, ct);
+            PerformanceMonitor.Darling.Viewer.MonitoredServerRow Pooled(string mode, bool trust) => new()
+            {
+                ServerId = 7803,
+                Name = "renamed pooled",
+                Host = "pooled",
+                Port = 5432,
+                Engine = "postgresql",
+                Database = "postgres",
+                Auth = "sql",
+                Username = "monitor",
+                EncryptedPassword = "a-new-protected-blob",
+                EncryptMode = mode,
+                TrustServerCertificate = trust,
+            };
+            await viewer.UpsertMonitoredServerAsync(Pooled("Mandatory", trust: false), ct);
+            foreach (var weaker in new[] { Pooled("Optional", trust: false), Pooled("Mandatory", trust: true) })
+            {
+                var kept = await Assert.ThrowsAsync<PerformanceMonitor.Darling.Viewer.MonitoredServerPasswordNeededException>(
+                    () => viewer.UpsertMonitoredServerAsync(weaker, ct));
+                Assert.Equal(RemediationSentence, kept.Message);
+            }
+
+            Assert.Equal("pooled|Mandatory|f", await TextAsync(owner, TlsColumnsSql + 7803, ct));
+            Assert.Equal("pooler:6432|stats|" + PgBouncerBlob, await TextAsync(owner, PgBouncerColumnsSql + 7803, ct));
         });
     }
 

@@ -398,7 +398,9 @@ function setActiveNav(r) {
 
 function updateServerActive(r) {
   serverList.querySelectorAll(".server-item").forEach((item) => {
-    const active = r.name === "server" && (item.dataset.server === r.param || item.dataset.display === r.param);
+    /* #12817: a server's log page keeps that server marked. */
+    const name = r.name === "server" ? r.param : r.name === "pg-logs" ? r.server : null;
+    const active = !!name && (item.dataset.server === name || item.dataset.display === name);
     item.classList.toggle("active", active);
   });
 }

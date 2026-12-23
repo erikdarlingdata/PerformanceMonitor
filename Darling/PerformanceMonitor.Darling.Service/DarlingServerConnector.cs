@@ -679,6 +679,7 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
                 IsAzurePostgres = isAzurePostgres,
                 /* V390 (#12299): the stored resource id, which turns the Azure Monitor read on for this server. */
                 AzureResourceId = AzureResourceSettings.Normalize(config.AzureResourceId),
+                PgBouncerAddresses = Targets.PgBouncerSettings.Normalize(config.PgBouncer),
                 PatroniUrls = PatroniUrlsSetting.Normalize(config.PatroniUrls),
                 /* #2633: derived from the ENDPOINT, because nothing else here can see it. IsAwsRds is
                    probed with a T-SQL detection query on the SQL Server path, so before this it was

@@ -132,6 +132,7 @@ public sealed class StoreConfigProvider
                never stops the service row below from being seeded. */
             await SyncRemediationLoginsAsync(connection, config, cancellationToken);
             await SyncHypotheticalIndexLoginsAsync(connection, config, cancellationToken);
+            await SyncPgBouncerSettingsAsync(connection, config, cancellationToken);
 
             /* LAST — its presence marks the seed complete (the reload gate keys on config_version). */
             if (!importRecorded)
@@ -148,10 +149,10 @@ public sealed class StoreConfigProvider
     }
 
     /// <summary>One registry row as the login sync reads it: the slot, the connection the row names (the one raw-row mapping every other comparison uses) and <c>modified_at</c>, the token the write is conditional on.</summary>
-    internal sealed record StoredLoginRow(int Id, string Name, string? Username, string? Secret, DateTime ModifiedAt, ServerConnectionIdentity Identity);
+    internal sealed record StoredLoginRow(int Id, string Name, string? Username, string? Secret, DateTime ModifiedAt, ServerConnectionIdentity Identity, IReadOnlyList<string?>? Extra = null);
 
     /// <summary>One change <see cref="PlanRemediationSync"/> or <see cref="PlanHypotheticalIndexSync"/> found: the registry row to write, what it becomes, the verb for the log, and the <c>modified_at</c> the row had when it was read.</summary>
-    internal sealed record RemediationSyncChange(int ServerId, string Name, string? Username, string? Secret, string Action, DateTime ExpectedModifiedAt, ServerConnectionIdentity Identity);
+    internal sealed record RemediationSyncChange(int ServerId, string Name, string? Username, string? Secret, string Action, DateTime ExpectedModifiedAt, ServerConnectionIdentity Identity, IReadOnlyList<string?>? Extra = null);
 
     /// <summary>Why a sync pass left a file entry's login alone.</summary>
     internal enum LoginSyncSkipReason
@@ -167,6 +168,9 @@ public sealed class StoreConfigProvider
 
         /// <summary>The secret is a shape the code that connects with this login refuses.</summary>
         SecretShapeRefused,
+
+        /// <summary>The slot's own rules refuse the entry. <see cref="LoginSyncSkip.Detail"/> is the sentence.</summary>
+        SettingsRefused,
     }
 
     /// <summary>A file entry whose login a sync pass did not write, and why. <see cref="Detail"/> is the secret's shape for a refused shape and empty otherwise; it is never a value.</summary>
@@ -178,7 +182,17 @@ public sealed class StoreConfigProvider
     /// <summary>Which of a registered server's two login slots a sync pass writes, how the file's keys map onto it, and which secret shapes the code that connects with the slot accepts.</summary>
     private sealed record LoginSlot(
         string Label, string UserColumn, string SecretColumn, string UserKey, string SecretKey,
-        Func<MonitoredServer, string?> FileUser, Func<MonitoredServer, string?> FileSecret, Func<string, bool> AcceptsSecret);
+        Func<MonitoredServer, string?> FileUser, Func<MonitoredServer, string?> FileSecret, Func<string, bool> AcceptsSecret)
+    {
+        /// <summary>Further columns the same UPDATE writes, with the value the file gives each (blank is null).</summary>
+        public IReadOnlyList<(string Column, Func<MonitoredServer, string?> FileValue)> Extra { get; init; } = [];
+
+        /// <summary>The slot's own rules for an entry, given the entries listed before it: a sentence, or null.</summary>
+        public Func<MonitoredServer, IEnumerable<MonitoredServer>, string?>? Refusal { get; init; }
+
+        /// <summary>darling.json is the only place these settings are set, so an entry with none of them clears the row's.</summary>
+        public bool FileOnly { get; init; }
+    }
 
     /* The remediation connection (ResolveRemediationPassword) opens an env:/file: reference, a sealed value or a DPAPI blob; a plain
        password has no arm there, so it is not copied into the store. */
@@ -192,6 +206,20 @@ public sealed class StoreConfigProvider
         "Hypothetical-index login", "hypothetical_index_username", "hypothetical_index_encrypted_password",
         "hypotheticalIndexUsername", "hypotheticalIndexEncryptedPassword",
         s => s.HypotheticalIndexUsername, s => s.HypotheticalIndexEncryptedPassword, DarlingSecretSource.IsReference);
+
+    private static readonly LoginSlot PgBouncerSlot = new(
+        "PgBouncer settings", "pgbouncer_username", "pgbouncer_encrypted_password",
+        "pgBouncerUsername", "pgBouncerEncryptedPassword",
+        s => s.PgBouncerUsername, s => s.PgBouncerEncryptedPassword, DarlingSecretSource.IsReference)
+    {
+        Extra =
+        [
+            ("pgbouncer_addresses", s => Targets.PgBouncerSettings.Normalize(s.PgBouncer)),
+            ("pgbouncer_encrypt_mode", s => Targets.PgBouncerSettings.Normalize(s.PgBouncerEncryptMode)),
+        ],
+        Refusal = Targets.PgBouncerSettings.Validate,
+        FileOnly = true,
+    };
 
     /// <summary>
     /// #6262: on every start, a darling.json entry naming both keys of a server's remediation login sets or replaces that
@@ -212,6 +240,11 @@ public sealed class StoreConfigProvider
         NpgsqlConnection connection, DarlingConfig config, CancellationToken ct, Func<CancellationToken, Task>? afterRead = null) =>
         SyncLoginSlotAsync(connection, config, HypotheticalIndexSlot, afterRead, ct);
 
+    /// <summary>#12844: the same sync for the four PgBouncer settings, in one UPDATE. darling.json is the only place they are set, so an entry with none of them clears the row's.</summary>
+    internal Task SyncPgBouncerSettingsAsync(
+        NpgsqlConnection connection, DarlingConfig config, CancellationToken ct, Func<CancellationToken, Task>? afterRead = null) =>
+        SyncLoginSlotAsync(connection, config, PgBouncerSlot, afterRead, ct);
+
     private async Task SyncLoginSlotAsync(
         NpgsqlConnection connection, DarlingConfig config, LoginSlot slot, Func<CancellationToken, Task>? afterRead, CancellationToken ct)
     {
@@ -219,8 +252,9 @@ public sealed class StoreConfigProvider
         try
         {
             var stored = new List<StoredLoginRow>();
+            var extraColumns = string.Concat(slot.Extra.Select(e => ", " + e.Column));
             using (var read = new NpgsqlCommand(
-                $"SELECT server_id, name, {slot.UserColumn}, {slot.SecretColumn}, modified_at, {ServerConnectionIdentity.StoredColumns} "
+                $"SELECT server_id, name, {slot.UserColumn}, {slot.SecretColumn}, modified_at, {ServerConnectionIdentity.StoredColumns}{extraColumns} "
                 + "FROM config_monitored_servers",
                 connection) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds })
             await using (var reader = await read.ExecuteReaderAsync(ct))
@@ -237,7 +271,8 @@ public sealed class StoreConfigProvider
                             !reader.IsDBNull(9) && reader.GetBoolean(9), reader.IsDBNull(10) ? null : reader.GetString(10),
                             reader.IsDBNull(11) ? null : reader.GetString(11), reader.IsDBNull(12) ? null : reader.GetString(12),
                             !reader.IsDBNull(13) && reader.GetBoolean(13), !reader.IsDBNull(14) && reader.GetBoolean(14),
-                            reader.IsDBNull(15) ? null : reader.GetString(15))));
+                            reader.IsDBNull(15) ? null : reader.GetString(15)),
+                        Enumerable.Range(16, slot.Extra.Count).Select(o => reader.IsDBNull(o) ? null : reader.GetString(o)).ToArray()));
                 }
             }
 
@@ -268,8 +303,9 @@ public sealed class StoreConfigProvider
                    waits on the row lock, PostgreSQL re-checks the WHERE against the new row version. With the connection columns in
                    the WHERE a moved row matches nothing, and the next start plans again. Each column is compared the way
                    ServerConnectionIdentity.FromStoredColumns maps it (NULL becomes the empty text, 0 or false). */
+                var extraSets = string.Concat(slot.Extra.Select((e, i) => $"{e.Column} = ${16 + i}, "));
                 using var write = new NpgsqlCommand(
-                    $"UPDATE config_monitored_servers SET {slot.UserColumn} = $2, {slot.SecretColumn} = $3, modified_at = $4 "
+                    $"UPDATE config_monitored_servers SET {slot.UserColumn} = $2, {slot.SecretColumn} = $3, {extraSets}modified_at = $4 "
                     + "WHERE server_id = $1 AND modified_at = $5 "
                     + "AND COALESCE(host, '') = $6 AND COALESCE(port, 0) = $7 AND COALESCE(engine, '') = $8 "
                     + "AND COALESCE(database, '') = $9 AND COALESCE(read_only_intent, false) = $10 AND COALESCE(auth, '') = $11 "
@@ -292,6 +328,11 @@ public sealed class StoreConfigProvider
                 write.Parameters.AddWithValue(read.EncryptMode ?? "");
                 write.Parameters.AddWithValue(read.TrustServerCertificate);
                 write.Parameters.AddWithValue(read.MultiSubnetFailover);
+                foreach (var value in change.Extra ?? [])
+                {
+                    AddNullableText(write, value);
+                }
+
                 if (await write.ExecuteNonQueryAsync(ct) > 0)
                 {
                     _logger?.LogInformation(
@@ -331,6 +372,9 @@ public sealed class StoreConfigProvider
                     "{Slot} for server '{Server}' not applied: the registered server connects differently from its darling.json entry. Update the entry.",
                     slot.Label, skip.Name);
                 break;
+            case LoginSyncSkipReason.SettingsRefused:
+                _logger?.LogWarning("{Slot} for server '{Server}' not applied: {Reason}", slot.Label, skip.Name, skip.Detail);
+                break;
             default:
                 _logger?.LogWarning(
                     "{Slot} for server '{Server}' not applied: the secret is a {Shape}, which the login's connection refuses. Use an env:NAME or file:/path reference.",
@@ -366,6 +410,10 @@ public sealed class StoreConfigProvider
     internal static LoginSyncPlan PlanHypotheticalIndexSync(IEnumerable<MonitoredServer>? fileServers, IReadOnlyList<StoredLoginRow> stored) =>
         PlanLoginSync(fileServers, stored, HypotheticalIndexSlot);
 
+    /// <summary>The pure half of <see cref="SyncPgBouncerSettingsAsync"/>.</summary>
+    internal static LoginSyncPlan PlanPgBouncerSync(IEnumerable<MonitoredServer>? fileServers, IReadOnlyList<StoredLoginRow> stored) =>
+        PlanLoginSync(fileServers, stored, PgBouncerSlot);
+
     /// <summary>
     /// Pairs file entries with registered servers one to one. An entry takes the row with its server id, else a name match
     /// among unclaimed rows. A row claimed by two entries, or a name matching several rows, pairs nobody. A paired entry is
@@ -384,8 +432,20 @@ public sealed class StoreConfigProvider
             var entry = file[i];
             var user = string.IsNullOrWhiteSpace(slot.FileUser(entry)) ? null : slot.FileUser(entry);
             var secret = string.IsNullOrWhiteSpace(slot.FileSecret(entry)) ? null : slot.FileSecret(entry);
-            if (user is null && secret is null)
+            var extra = slot.Extra.Select(e => e.FileValue(entry)).ToArray();
+            if (user is null && secret is null && extra.All(v => v is null))
             {
+                if (slot.FileOnly && pairs[i] is { Ambiguous: false, Row: { } held } && HoldsAny(held))
+                {
+                    changes.Add(new RemediationSyncChange(held.Id, held.Name ?? string.Empty, null, null, "cleared", held.ModifiedAt, held.Identity, extra));
+                }
+
+                continue;
+            }
+
+            if (slot.Refusal?.Invoke(entry, file.Take(i)) is { } refused)
+            {
+                skips.Add(new LoginSyncSkip(entry.DisplayName, LoginSyncSkipReason.SettingsRefused, refused));
                 continue;
             }
 
@@ -421,16 +481,21 @@ public sealed class StoreConfigProvider
 
             var heldUser = string.IsNullOrWhiteSpace(row.Username) ? null : row.Username;
             var heldSecret = string.IsNullOrWhiteSpace(row.Secret) ? null : row.Secret;
-            if (string.Equals(user, heldUser, StringComparison.Ordinal) && string.Equals(secret, heldSecret, StringComparison.Ordinal))
+            var heldExtra = slot.Extra.Select((_, x) => row.Extra is { } held && !string.IsNullOrWhiteSpace(held[x]) ? held[x] : null).ToArray();
+            if (string.Equals(user, heldUser, StringComparison.Ordinal) && string.Equals(secret, heldSecret, StringComparison.Ordinal)
+                && extra.SequenceEqual(heldExtra, StringComparer.Ordinal))
             {
                 continue;
             }
 
-            var action = heldUser is null && heldSecret is null ? "set" : "changed";
-            changes.Add(new RemediationSyncChange(row.Id, row.Name ?? string.Empty, user, secret, action, row.ModifiedAt, row.Identity));
+            var action = heldUser is null && heldSecret is null && heldExtra.All(v => v is null) ? "set" : "changed";
+            changes.Add(new RemediationSyncChange(row.Id, row.Name ?? string.Empty, user, secret, action, row.ModifiedAt, row.Identity, extra));
         }
 
         return new LoginSyncPlan(changes, skips);
+
+        static bool HoldsAny(StoredLoginRow row) =>
+            !string.IsNullOrWhiteSpace(row.Username) || !string.IsNullOrWhiteSpace(row.Secret) || row.Extra?.Any(v => !string.IsNullOrWhiteSpace(v)) == true;
     }
 
     /// <summary>One entry per file entry, in order: the row it pairs with (id first, then name among rows no entry claimed by id), or whether it is ambiguous.</summary>
@@ -1970,8 +2035,9 @@ INSERT INTO config_monitored_servers (
     trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
     monthly_cost_usd, capture_plans, alert_delivery_mode_override, engine, port, is_enabled, plan_force_bot_enabled,
     remediation_username, remediation_encrypted_password, aws_role_arn, aws_external_id,
-    hypothetical_index_username, hypothetical_index_encrypted_password, query_store_replica, xe_session_databases, azure_resource_id, patroni_urls, created_at, modified_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULL, $14, $16, $17, TRUE, FALSE, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $15, $15)
+    hypothetical_index_username, hypothetical_index_encrypted_password, query_store_replica, xe_session_databases, azure_resource_id, pgbouncer_addresses, pgbouncer_username,
+    pgbouncer_encrypted_password, pgbouncer_encrypt_mode, patroni_urls, created_at, modified_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULL, $14, $16, $17, TRUE, FALSE, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $15, $15)
 ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds };
             /* THE ALLOCATION SITE. A darling.json entry has no StoredServerId, so this is the derivation —
                and this is where it is minted and made permanent. When new rows stop being hash-keyed
@@ -2028,6 +2094,14 @@ ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout =
             AddTextArray(command, server.XeSessionDatabases);
             /* V390 (#12299): the Azure resource id, trimmed with blank as NULL. Seeded for a NEW row only. NULL is every server nobody set one on. */
             AddNullableText(command, AzureResourceSettings.Normalize(server.AzureResourceId));
+            /* V406 (#12844): the PgBouncer settings. An entry the rules refuse seeds none of them. */
+            var pgBouncer = Targets.PgBouncerSettings.Validate(server, config.Servers.TakeWhile(s => !ReferenceEquals(s, server))) is null
+                ? server
+                : null;
+            AddNullableText(command, Targets.PgBouncerSettings.Normalize(pgBouncer?.PgBouncer));
+            AddNullableText(command, Targets.PgBouncerSettings.Normalize(pgBouncer?.PgBouncerUsername) is null ? null : pgBouncer!.PgBouncerUsername);
+            AddNullableText(command, Targets.PgBouncerSettings.Normalize(pgBouncer?.PgBouncerEncryptedPassword) is null ? null : pgBouncer!.PgBouncerEncryptedPassword);
+            AddNullableText(command, Targets.PgBouncerSettings.Normalize(pgBouncer?.PgBouncerEncryptMode));
             /* V408 (#12875): the Patroni addresses, for a NEW row only. */
             AddNullableText(command, PatroniUrlsSetting.Normalize(server.PatroniUrls));
             await command.ExecuteNonQueryAsync(ct);
@@ -2677,7 +2751,8 @@ SELECT name, host, database, auth, username, encrypted_password, encrypt_mode, t
        read_only_intent, multi_subnet_failover, excluded_databases, monthly_cost_usd, alert_delivery_mode_override,
        engine, port, server_id, plan_force_bot_enabled, remediation_username, remediation_encrypted_password,
        aws_role_arn, aws_external_id, hypothetical_index_username, hypothetical_index_encrypted_password,
-       query_store_replica, capture_plans, xe_session_databases, is_enabled, azure_resource_id, patroni_urls
+       query_store_replica, capture_plans, xe_session_databases, is_enabled, azure_resource_id,
+       pgbouncer_addresses, pgbouncer_username, pgbouncer_encrypted_password, pgbouncer_encrypt_mode, patroni_urls
 FROM config_monitored_servers WHERE is_enabled = TRUE OR $1
 ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoopSeconds };
         /* Only a caller that hands in a set (--set-login-password, #9689) gets the disabled rows, and its set names them. The
@@ -2865,8 +2940,13 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
             XeSessionDatabases = ReadTextArray(reader, 25),
             /* V390 (#12299): the Azure resource id. Nullable with no default: NULL is every server nobody set one on, and no Azure Monitor read runs. */
             AzureResourceId = reader.IsDBNull(27) ? null : reader.GetString(27),
+            /* V406 (#12844): the PgBouncer settings. NULL is every server nobody set one up on. */
+            PgBouncer = reader.IsDBNull(28) ? null : reader.GetString(28),
+            PgBouncerUsername = reader.IsDBNull(29) ? null : reader.GetString(29),
+            PgBouncerEncryptedPassword = reader.IsDBNull(30) ? null : reader.GetString(30),
+            PgBouncerEncryptMode = reader.IsDBNull(31) ? null : reader.GetString(31),
             /* V408 (#12875): NULL is every server with no Patroni read. */
-            PatroniUrls = reader.IsDBNull(28) ? null : reader.GetString(28),
+            PatroniUrls = reader.IsDBNull(32) ? null : reader.GetString(32),
         };
 
         /* #5366: the identity a sealed password is bound to is the row's own text, read through the one raw-row mapping
@@ -2976,6 +3056,18 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
                 && string.Equals(declared.HypotheticalIndexEncryptedPassword, server.HypotheticalIndexEncryptedPassword, StringComparison.Ordinal))
             {
                 server.HypotheticalIndexEncryptedPasswordDeclaredByFile = true;
+            }
+
+            /* #12844: the PgBouncer password is declared for these addresses, this login and this mode. The entry's own encrypt
+               mode and trust flag are part of the connection comparison above. */
+            if (declared.PgBouncerEncryptedPasswordDeclaredByFile
+                && string.Equals(Targets.PgBouncerSettings.Normalize(declared.PgBouncer), Targets.PgBouncerSettings.Normalize(server.PgBouncer), StringComparison.Ordinal)
+                && string.Equals(declared.PgBouncerUsername ?? string.Empty, server.PgBouncerUsername ?? string.Empty, StringComparison.Ordinal)
+                && string.Equals(Targets.PgBouncerSettings.Normalize(declared.PgBouncerEncryptMode), Targets.PgBouncerSettings.Normalize(server.PgBouncerEncryptMode), StringComparison.OrdinalIgnoreCase)
+                && DarlingSecrets.DeclaresSecretText(server.PgBouncerEncryptedPassword)
+                && string.Equals(declared.PgBouncerEncryptedPassword, server.PgBouncerEncryptedPassword, StringComparison.Ordinal))
+            {
+                server.PgBouncerEncryptedPasswordDeclaredByFile = true;
             }
         }
     }
