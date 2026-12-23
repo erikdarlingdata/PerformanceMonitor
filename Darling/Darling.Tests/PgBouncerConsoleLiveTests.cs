@@ -30,11 +30,12 @@ public class PgBouncerConsoleLiveTests
             Username = "pgb_app",
             Pooling = false,
             SslMode = SslMode.Disable,
-            ServerCompatibilityMode = ServerCompatibilityMode.NoTypeLoading,
-        }.ConnectionString;
+        };
+        /* The keyword, not the ServerCompatibilityMode property, which is obsolete. */
+        app["Server Compatibility Mode"] = "NoTypeLoading";
 
-        await using var first = PostgresTlsChainPolicy.CreateConnection(app);
-        await using var second = PostgresTlsChainPolicy.CreateConnection(app);
+        await using var first = PostgresTlsChainPolicy.CreateConnection(app.ConnectionString);
+        await using var second = PostgresTlsChainPolicy.CreateConnection(app.ConnectionString);
         await first.OpenAsync(ct);
         await second.OpenAsync(ct);
         using var sleeping = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -68,7 +69,7 @@ public class PgBouncerConsoleLiveTests
             await Task.WhenAll(sleeps);
         }
 
-        TestContext.Current.TestOutputHelper?.WriteLine(reading.Version);
+        TestContext.Current.TestOutputHelper?.WriteLine($"{reading.Version}");
         Assert.StartsWith("PgBouncer ", reading.Version, StringComparison.Ordinal);
         Assert.All(Enum.GetValues<PgBouncerCommand>(), command =>
         {
