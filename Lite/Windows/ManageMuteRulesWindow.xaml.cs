@@ -38,38 +38,21 @@ public partial class ManageMuteRulesWindow : Window
     private void ShowEmptyState() =>
         NoRulesMessage.Visibility = _rules.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-    private async void AddRule_Click(object sender, RoutedEventArgs e)
+    private void AddRule_Click(object sender, RoutedEventArgs e)
     {
         if (PendingRestoreNotice.Refuse("config_mute_rules", this)) return;
         var dialog = new MuteRuleDialog { Owner = this };
-        if (dialog.ShowDialog() == true)
-        {
-            /* A reset can start while the dialog is open; re-check so the message shows now. The service no longer caches an edit its store refused. */
-            if (PendingRestoreNotice.Refuse("config_mute_rules", this)) return;
-            if (MuteRuleDuplicates.Find(_muteRuleService.GetRules(), dialog.Rule, DateTime.UtcNow) is not null)
-            {
-                MessageBox.Show(this, MuteRuleDuplicates.Notice, "Mute Rule", MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
-            }
-            var saved = await _muteRuleService.AddRuleAsync(dialog.Rule);
-            if (saved) _rules.Add(dialog.Rule);
-            else PendingRestoreNotice.SaveFailed(this);
-        }
+        dialog.Save = () => PendingRestoreNotice.MuteAddRefusalAsync(_muteRuleService, dialog.Rule);
+        if (dialog.ShowDialog() == true) _rules.Add(dialog.Rule);
     }
 
-    private async void EditRule_Click(object sender, RoutedEventArgs e)
+    private void EditRule_Click(object sender, RoutedEventArgs e)
     {
         if (PendingRestoreNotice.Refuse("config_mute_rules", this)) return;
         if (RulesGrid.SelectedItem is not MuteRule selected) return;
         var dialog = new MuteRuleDialog(selected) { Owner = this };
-        if (dialog.ShowDialog() == true)
-        {
-            /* A reset can start while the dialog is open; re-check so the message shows now. The service no longer caches an edit its store refused. */
-            if (PendingRestoreNotice.Refuse("config_mute_rules", this)) return;
-            var saved = await _muteRuleService.UpdateRuleAsync(dialog.Rule);
-            if (!saved) PendingRestoreNotice.SaveFailed(this);
-            RefreshList();
-        }
+        dialog.Save = () => PendingRestoreNotice.MuteSaveRefusalAsync(() => _muteRuleService.UpdateRuleAsync(dialog.Rule));
+        if (dialog.ShowDialog() == true) RefreshList();
     }
 
     private async void ToggleRule_Click(object sender, RoutedEventArgs e)

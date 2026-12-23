@@ -13,6 +13,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <TextBlock x:Name="PromptLabel" Grid.Row="0"
@@ -25,9 +26,12 @@
                  Foreground="{DynamicResource ForegroundBrush}"
                  BorderBrush="{DynamicResource BorderBrush}"/>
 
-        <StackPanel Grid.Row="2" Orientation="Horizontal"
+        <TextBlock x:Name="StatusText" Grid.Row="2" Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed"
+                   Foreground="{DynamicResource WarningTextBrush}"/>
+
+        <StackPanel Grid.Row="3" Orientation="Horizontal"
                     HorizontalAlignment="Right" Margin="0,14,0,0">
-            <Button Content="_OK" Width="76" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click"/>
+            <Button x:Name="SaveButton" Content="_OK" Width="76" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click"/>
             <Button Content="_Cancel" Width="76" IsCancel="True"/>
         </StackPanel>
     </Grid>

@@ -52,6 +52,7 @@ public partial class CollectorScheduleEditorWindow : Window
     private int _scopeIndex = -1;          // the scope box's item the grid shows
     private bool _saving;
     private bool _confirming;
+    private bool _closeAsked;
     private bool _allowClose;
 
     /* What the Run at line needs to know about the scope's server (#4938): its clock from the newest
@@ -430,6 +431,7 @@ public partial class CollectorScheduleEditorWindow : Window
     {
         if (_confirming) return false;
         _confirming = true;
+        _closeAsked = false;
         try
         {
             var answer = AskLeave();
@@ -440,17 +442,28 @@ public partial class CollectorScheduleEditorWindow : Window
             await ReloadRunTimesAsync();
             _shownCells = CellsAsText();
             _resetToDefaults = false;
-            return !_closed;
+            if (_closed) return false;
+            if (!_closeAsked) return true;
+
+            _allowClose = true;
+            _ = Dispatcher.InvokeAsync(Close);
+            return false;
         }
         finally { _confirming = false; }
     }
 
     /* WPF refuses Close() while the Closing event that asked is still running, so the close is issued again from a later frame.
-       A close during a Save goes on, and that Save writes nothing (#11044). */
+       A close during a Save goes on, and that Save writes nothing (#11044). A close while a saved schedule is read again waits for the read. */
     private async void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         if (_allowClose || _saving || !HasUnsavedChanges()) return;
         e.Cancel = true;
+        if (_confirming)
+        {
+            _closeAsked = true;
+            return;
+        }
+
         if (!await ConfirmLeaveAsync()) return;
         _allowClose = true;
         await Dispatcher.InvokeAsync(Close);
