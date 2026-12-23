@@ -46,14 +46,15 @@ const nothingRead = "Nothing was read for this window.";
 const partNote = "Only the newer part of the window was read.";
 const finding = "Looked and found nothing.";
 const part = { window_truncated: true, effective_start: at, truncation_note: partNote };
+const toolPart = { ...part, truncation_note: "The tool's own words for the newer part." };
 /* Each shape, for a read that answers with a finding (no message) and for one that answers with a message. */
 const answers = (words) => ({
-  /* The web's own answer for a window that ends before the data starts. */
-  pastWindow: { status: "empty", message: noData, hints: { effective_start: at } },
+  /* The web's own answer for a window that ends before the data starts: its message and hints on the tool's answer. */
+  pastWindow: { status: "empty", ...words, message: noData, hints: { effective_start: at } },
   /* The tool's answer for a window with no kept collection (a gap). */
   nothingKept: { status: "empty", ...words, hints: { window_truncated: true, truncation_note: nothingRead } },
   /* The web adds its note at the top level of a partly held answer. */
-  partly: { status: "empty", ...words, hints: part, ...part },
+  partly: { status: "empty", ...words, hints: toolPart, ...part },
   held: { status: "empty", ...words, hints: { window_truncated: false, effective_start: at } },
 });
 

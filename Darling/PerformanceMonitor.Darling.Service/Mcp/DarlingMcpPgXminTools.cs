@@ -168,16 +168,45 @@ public sealed class DarlingMcpPgXminTools
                     }, McpHelpers.JsonOptions), postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
                 }
 
-                /* #4966: the all-clear is an empty answer, and carries the window floor under hints. */
-                var emptyNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
+                /* #4966: the all-clear is an empty answer, and carries the window floor under hints. #12933: the collection log outlives
+                   the holder rows, so it speaks only for the captures from where the kept rows start. */
+                var (emptyNotice, emptyAfter) = await DarlingMcpWindowNotice.ReadForToolWithKeptStartAsync(
                     postgres, "get_pg_xmin_horizon", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: true, logger, cancellationToken);
+                if (clearedHolders.Count == 0 && DarlingMcpWindowNotice.HoldsNothing(emptyNotice))
+                {
+                    return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, JsonSerializer.Serialize(new
+                    {
+                        server = resolved.DisplayName,
+                        hours_back,
+                        status = "empty",
+                        hints = emptyNotice.AsHints(),
+                        finding = DarlingMcpWindowNotice.NotHeldFinding(
+                            "xmin horizon", "whether something held the horizon back is not known", capturesInWindow),
+                    }, McpHelpers.JsonOptions), cancellationToken, now.AddHours(-hours_back));
+                }
+
+                var keptCaptures = emptyAfter is DateTime after
+                    ? await DarlingPgXminReader.GetXminCapturesInWindowAsync(postgres, resolved.ServerId, after, now, cancellationToken)
+                    : capturesInWindow;
+                if (clearedHolders.Count == 0 && keptCaptures == 0)
+                {
+                    return await DarlingServerOfflineNote.WithLeadAsync(JsonSerializer.Serialize(new
+                    {
+                        server = resolved.DisplayName,
+                        hours_back,
+                        status = "unavailable",
+                        captures_in_window = 0,
+                        message = $"The xmin horizon rows the store holds for this window start at {emptyNotice.EffectiveStart}, and no successful pg_xmin_horizon capture is logged from then to the end of the window, so this is not a report that nothing holds the horizon: the collector did not look. Check get_collection_health for this server before reading the absence as clear.",
+                    }, McpHelpers.JsonOptions), postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
+                }
+
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, DarlingMcpWindowNotice.FinishEmpty(JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
                     hours_back,
                     status = "empty",
                     hints = emptyNotice.AsHints(),
-                    captures_in_window = capturesInWindow,
+                    captures_in_window = keptCaptures,
                     cleared_holders = clearedHolders,
                     finding = McpHelpers.QuietUnlessCut(
                         emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
@@ -187,12 +216,23 @@ public sealed class DarlingMcpPgXminTools
                             : (emptyNotice.WindowTruncated
                                 ? "Nothing is holding back the xmin horizon in the captures the store holds"
                                 : "Nothing is holding back the xmin horizon in this window")
-                                + $": the collector captured {CountText.Plural(capturesInWindow, "time")} and recorded no holder",
+                                + $": the collector captured {CountText.Plural(keptCaptures, "time")} and recorded no holder",
                         coveredClaim: ". Vacuum is free to "
                             + "reclaim dead rows, so bloat growth has a different cause: look at whether "
                             + "autovacuum is being triggered at all (per-table thresholds and dead-tuple "
                             + "counts) rather than at whether it is being blocked."),
                 }, McpHelpers.JsonOptions), emptyNotice), cancellationToken, now.AddHours(-hours_back));
+            }
+
+            /* #4966: the latest holder per source and the window's peak and persistence figures are both read over the window, so the
+               answer names where the store's coverage of it starts. The collector stores nothing on an unheld capture, so its table is
+               sparse, but it is not run-probed: it has a schedule edge, which the table probe uses. #12933: the shares below divide by
+               the captures from where the kept rows start. */
+            var (notice, capturesAfter) = await DarlingMcpWindowNotice.ReadForToolWithKeptStartAsync(
+                postgres, "get_pg_xmin_horizon", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: false, logger, cancellationToken);
+            if (capturesAfter is DateTime keptAfter)
+            {
+                capturesInWindow = await DarlingPgXminReader.GetXminCapturesInWindowAsync(postgres, resolved.ServerId, keptAfter, now, cancellationToken);
             }
 
             var holders = rows.Select(r => new
@@ -226,11 +266,6 @@ public sealed class DarlingMcpPgXminTools
 
             var winner = holders.FirstOrDefault(h => h.is_currently_winning) ?? holders[0];
 
-            /* #4966: the latest holder per source and the window's peak and persistence figures are both read over the window, so the
-               answer names where the store's coverage of it starts. The collector stores nothing on an unheld capture, so its table is
-               sparse, but it is not run-probed: it has a schedule edge, which the table probe uses. */
-            var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
-                postgres, "get_pg_xmin_horizon", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: false, logger, cancellationToken);
             return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,

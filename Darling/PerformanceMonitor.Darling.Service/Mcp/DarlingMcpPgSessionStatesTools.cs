@@ -322,8 +322,13 @@ public sealed class DarlingMcpPgSessionStatesTools
             }
 
             /* #4966: decided after the empty branch, whose not-collected answer carries no notice. */
-            var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
+            var (notice, capturesAfter) = await DarlingMcpWindowNotice.ReadForToolWithKeptStartAsync(
                 postgres, "get_pg_session_states", resolved.ServerName, start, end, emptyAnswer: false, logger, cancellationToken);
+            if (capturesAfter is DateTime after)
+            {
+                /* #12933: the collection log outlives the session rows, so the counts beside them cover the kept part. */
+                captures = await DarlingPgSessionStatesReader.GetPgSessionStatesCaptureCountsAsync(postgres, resolved.ServerId, after, end, cancellationToken);
+            }
 
             var sessions = rows.Select(r => new
             {
@@ -491,33 +496,44 @@ public sealed class DarlingMcpPgSessionStatesTools
             return gated;
         }
 
+        /* #4966: the all-clear carries the window floor beside its own hints; an unavailable answer stays bare. #12933: the collection log
+           outlives the session rows, so the all-clear speaks only for the captures from where the kept rows start. */
+        var (notice, capturesAfter) = captures.CapturesTotal == 0
+            ? (McpWindowNotice.Unavailable, null)
+            : await DarlingMcpWindowNotice.ReadForToolWithKeptStartAsync(
+                postgres, "get_pg_session_states", serverName, start, end, emptyAnswer: true, logger, cancellationToken);
+        var kept = capturesAfter is DateTime after
+            ? await DarlingPgSessionStatesReader.GetPgSessionStatesCaptureCountsAsync(postgres, serverId, after, end, cancellationToken)
+            : captures;
+
         var hints = new
         {
             server = displayName,
             hours_back = hoursBack,
-            captures_in_window = captures.CapturesTotal,
-            captures_with_sessions = captures.CapturesWithSessions,
-            first_capture_at = McpHelpers.FormatUtcInstant(captures.FirstCaptureAt),
-            last_capture_at = McpHelpers.FormatUtcInstant(captures.LastCaptureAt),
+            captures_in_window = kept.CapturesTotal,
+            captures_with_sessions = kept.CapturesWithSessions,
+            first_capture_at = McpHelpers.FormatUtcInstant(kept.FirstCaptureAt),
+            last_capture_at = McpHelpers.FormatUtcInstant(kept.LastCaptureAt),
         };
 
-        if (captures.CapturesTotal > 0)
+        if (kept.CapturesTotal > 0)
         {
-            /* #4966: the all-clear carries the window floor beside its own hints; the unavailable answer below stays bare. */
-            var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
-                postgres, "get_pg_session_states", serverName, start, end, emptyAnswer: true, logger, cancellationToken);
             return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, displayName, end, McpHelpers.Status(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice.WindowTruncated, notice.EffectiveStart,
-                    factual: $"No session held a transaction open past the collector's floor on {displayName} in the last "
-                        + $"{CountText.Plural(hoursBack, "hour")}, across {CountText.Plural(captures.CapturesTotal, "capture")}",
-                    coveredClaim: ". This is the healthy "
-                        + "state and a real all-clear rather than missing data - the collector stores nothing when "
-                        + "every transaction is short.",
-                    tail: " One caveat that is not a hedge: this samples at the "
-                        + "collection interval, so a transaction that opened and closed between two samples is "
-                        + "genuinely invisible here."),
+                DarlingMcpWindowNotice.HoldsNothing(notice)
+                    ? DarlingMcpWindowNotice.NotHeldFinding(
+                        "session", "no session can be shown", kept.CapturesTotal,
+                        $"{(kept.CapturesWithSessions == 0 ? "none" : kept.CapturesWithSessions.ToString(CultureInfo.InvariantCulture))} of them found one")
+                    : McpHelpers.QuietUnlessCut(
+                        notice.WindowTruncated, notice.EffectiveStart,
+                        factual: $"No session held a transaction open past the collector's floor on {displayName} in the last "
+                            + $"{CountText.Plural(hoursBack, "hour")}, across {CountText.Plural(kept.CapturesTotal, "capture")}",
+                        coveredClaim: ". This is the healthy "
+                            + "state and a real all-clear rather than missing data - the collector stores nothing when "
+                            + "every transaction is short.",
+                        tail: " One caveat that is not a hedge: this samples at the "
+                            + "collection interval, so a transaction that opened and closed between two samples is "
+                            + "genuinely invisible here."),
                 notice.IsUnavailable ? hints : new
                 {
                     hints.server,
@@ -534,7 +550,11 @@ public sealed class DarlingMcpPgSessionStatesTools
 
         return await DarlingServerOfflineNote.UnavailableAsync(
             postgres, serverId, displayName,
-            $"No captures at all for {displayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, so the window says "
+            (captures.CapturesTotal > 0
+                ? $"The session rows the store holds for this window start at {notice.EffectiveStart}, and no successful capture is logged from "
+                    + $"then to its end for {displayName}"
+                : $"No captures at all for {displayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}")
+            + ", so the window says "
             + "nothing either way - this is NOT an all-clear. Check that collection is running and enabled "
             + "for this server with get_collection_health, or widen hours_back.",
             hints, cancellationToken);

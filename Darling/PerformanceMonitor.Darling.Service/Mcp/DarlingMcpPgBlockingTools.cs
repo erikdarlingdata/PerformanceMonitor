@@ -132,21 +132,13 @@ public sealed class DarlingMcpPgBlockingTools
             /* #12933: the collection log outlives the blocking rows, so the window's notice is read first and the captures are counted
                from where the kept rows start. A window with no captures at all answers below with no notice. */
             var nothingFound = chains.Count == 0 && cycleEntries.Count == 0;
-            DateTime? keptFrom = null;
-            var notice = nothingFound && captures.CapturesTotal == 0
-                ? McpWindowNotice.Unavailable
-                : await DarlingMcpWindowNotice.ReadAsync(
-                    async () => keptFrom = await DarlingMcpWindowNotice.Probe(
-                        postgres, DarlingMcpWindowNotice.SourceFor("get_pg_blocking"), resolved.ServerName, startUtc, now, cancellationToken),
-                    startUtc, now, DarlingMcpWindowNotice.TableFor("get_pg_blocking"), emptyAnswer: nothingFound, logger: logger,
-                    cancellationToken: cancellationToken);
-            var kept = captures;
-            if (keptFrom is DateTime from && from > startUtc)
-            {
-                /* The count's start is exclusive: one microsecond back keeps the capture at that instant. */
-                kept = await DarlingPgBlockingReader.GetPgBlockingCaptureCountsAsync(
-                    postgres, resolved.ServerId, from.AddTicks(-TimeSpan.TicksPerMicrosecond), now, cancellationToken);
-            }
+            var (notice, capturesAfter) = nothingFound && captures.CapturesTotal == 0
+                ? (McpWindowNotice.Unavailable, null)
+                : await DarlingMcpWindowNotice.ReadForToolWithKeptStartAsync(
+                    postgres, "get_pg_blocking", resolved.ServerName, startUtc, now, emptyAnswer: nothingFound, logger, cancellationToken);
+            var kept = capturesAfter is DateTime after
+                ? await DarlingPgBlockingReader.GetPgBlockingCaptureCountsAsync(postgres, resolved.ServerId, after, now, cancellationToken)
+                : captures;
 
             if (chains.Count == 0 && cycleEntries.Count > 0)
             {
@@ -210,7 +202,7 @@ public sealed class DarlingMcpPgBlockingTools
                 }
 
                 /* #12933: captures are logged but no rows of this window are kept, so there is no all-clear and no count to give. */
-                if (notice is { WindowTruncated: true, EffectiveStart: null })
+                if (DarlingMcpWindowNotice.HoldsNothing(notice))
                 {
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, JsonSerializer.Serialize(new
                     {
@@ -218,8 +210,29 @@ public sealed class DarlingMcpPgBlockingTools
                         hours_back,
                         status = "empty",
                         hints = notice.AsHints(),
-                        finding = "The store holds no blocking rows for this window, so nothing is known about whether blocking occurred.",
+                        finding = DarlingMcpWindowNotice.NotHeldFinding(
+                            "blocking", "no chain can be shown", captures.CapturesTotal,
+                            $"{(captures.CapturesWithBlocking == 0 ? "none" : captures.CapturesWithBlocking.ToString(CultureInfo.InvariantCulture))} of them saw blocking"),
                     }, McpHelpers.JsonOptions), cancellationToken, startUtc);
+                }
+
+                /* #12933: every successful capture of the window is older than its kept rows, so nobody looked in the kept part. */
+                if (kept.CapturesTotal == 0)
+                {
+                    return await DarlingServerOfflineNote.WithLeadAsync(
+                        McpHelpers.Status(
+                            "unavailable",
+                            $"The blocking rows the store holds for this window start at {notice.EffectiveStart}, and no successful pg_blocking capture "
+                            + "is logged from then to the end of the window, so nothing is known about whether blocking occurred there. "
+                            + "Check that collection is succeeding (get_collection_health) before concluding anything.",
+                            new
+                            {
+                                server = resolved.DisplayName,
+                                hours_back,
+                                captures_total = 0,
+                                captures_with_blocking = 0,
+                            }),
+                        postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
                 }
 
                 /* #4966: the all-clear (captures, no blocking) is an empty answer that carries the window floor under hints. */
