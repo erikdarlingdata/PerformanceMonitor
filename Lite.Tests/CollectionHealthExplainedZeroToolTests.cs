@@ -87,6 +87,20 @@ public sealed class CollectionHealthExplainedZeroToolTests : IClassFixture<Share
         Assert.DoesNotContain("stored nothing", note, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task FullRow_CarriesSuccessesAndLastRun()
+    {
+        await SeedRunsAsync("wait_stats", "SUCCESS", 40, null);
+        await SeedRunsAsync("wait_stats", "ERROR", 0, "simulated failure");
+
+        var json = await McpHealthTools.GetCollectionHealth(new LocalDataService(_duckDb), _serverManager, ServerName, full_detail: true);
+        var row = JsonDocument.Parse(json).RootElement.GetProperty("collectors").EnumerateArray()
+            .Single(c => c.GetProperty("collector").GetString() == "wait_stats");
+
+        Assert.Equal(6, row.GetProperty("successes").GetInt64());
+        Assert.False(string.IsNullOrEmpty(row.GetProperty("last_run").GetString()));
+    }
+
     private async Task SeedRunsAsync(string collector, string status, int rowsCollected, string? errorMessage)
     {
         var now = DateTime.UtcNow;

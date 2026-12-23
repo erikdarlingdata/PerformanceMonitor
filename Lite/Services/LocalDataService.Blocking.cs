@@ -522,7 +522,11 @@ WITH window_rows AS (
         request_id,
         tempdb_current_mb,
         tran_log_used_mb,
-        tran_start_time
+        tran_start_time,
+        requested_memory_mb,
+        used_memory_mb,
+        max_used_memory_mb,
+        tempdb_allocations_mb
     FROM v_query_snapshots
     WHERE server_id = $1
     AND   collection_time > $2
@@ -589,7 +593,11 @@ SELECT
     p.request_id,
     p.tempdb_current_mb,
     p.tran_log_used_mb,
-    p.tran_start_time
+    p.tran_start_time,
+    p.requested_memory_mb,
+    p.used_memory_mb,
+    p.max_used_memory_mb,
+    p.tempdb_allocations_mb
 FROM population p
 ORDER BY p.collection_time DESC, p.cpu_time_ms DESC, p.session_id, p.request_id
 LIMIT $4";
@@ -650,6 +658,11 @@ LIMIT $4";
                 TempdbCurrentMb = reader.IsDBNull(30) ? 0 : ToDouble(reader.GetValue(30)),
                 TranLogUsedMb = reader.IsDBNull(31) ? 0 : ToDouble(reader.GetValue(31)),
                 TranStartTime = reader.IsDBNull(32) ? null : reader.GetDateTime(32),
+                /* #12805: the wait drill-down's own columns. */
+                RequestedMemoryMb = reader.IsDBNull(33) ? 0 : ToDouble(reader.GetValue(33)),
+                UsedMemoryMb = reader.IsDBNull(34) ? 0 : ToDouble(reader.GetValue(34)),
+                MaxUsedMemoryMb = reader.IsDBNull(35) ? 0 : ToDouble(reader.GetValue(35)),
+                TempdbAllocationsMb = reader.IsDBNull(36) ? 0 : ToDouble(reader.GetValue(36)),
             });
             populationCount = Convert.ToInt64(reader.GetValue(28));
         }
