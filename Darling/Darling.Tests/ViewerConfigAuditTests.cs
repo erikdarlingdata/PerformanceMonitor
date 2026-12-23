@@ -25,6 +25,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>#12805: the Viewer's Configuration Audit grids, filled from facts.</summary>
+[Collection(ApplicationThemeGuard.CollectionName)]
 public sealed class ViewerConfigAuditGridTests
 {
     private static Fact Config(string key, double value, double severity = 0) =>
