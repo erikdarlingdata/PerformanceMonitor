@@ -53,6 +53,9 @@ if (scenario === "rows") {
   out.used = page.sourceNotesText({ sources: [{ name: "qualstats", state: "used" }, { name: "fk", state: "used" }], warnings: [] });
   for (const state of ["empty", "unavailable", "not_collected", "precondition"]) out[state] = note(state, "reason for " + state);
   out.noReason = note("unavailable", null);
+  /* #12934: one source's reason is the engine gate's sentence. What the panel shows is plainText of the whole note. */
+  const plain = await import(pathToFileURL(root + "/plain-text.js").href);
+  out.engine = plain.plainText(note("not_collected", "This server does not collect it, and never will. This is a permanent engine capability gap, not a collection outage."));
   out.warned = page.sourceNotesText({ sources: [{ name: "fk", state: "used" }], warnings: ["The predicate read was cut."] });
   out.none = page.sourceNotesText({});
 } else if (scenario === "render") {
