@@ -578,7 +578,8 @@ export function longEmptyLine(res, emptyText) {
   if (res.status === "empty") {
     const caveat = emptyCaveat(res);
     if (caveat) return first + " " + caveat;
-    return /not an all-clear/i.test(message) ? first : emptyText || first;
+    /* A read that says it is not an all-clear, or that nothing was collected, keeps its own sentence: the panel's would claim more. */
+    return /not an all-clear|nothing collected|a collector that stopped/i.test(message) ? first : emptyText || first;
   }
   return res.status === "not_collected" ? first : null;
 }

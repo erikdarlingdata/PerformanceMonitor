@@ -250,9 +250,11 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     {
         var shown = Run().GetProperty("heatmapStopped").GetString()!;
         Assert.Contains("nothing collected IN the last 6 hours", shown, StringComparison.Ordinal);
+        /* #12805: the first sentence is shown (never the panel's "no activity"), and the whole reply is behind "More detail". */
+        Assert.StartsWith("example-pg-01 has query stats from outside this window but nothing collected IN", shown, StringComparison.Ordinal);
+        Assert.Contains("More detail", shown, StringComparison.Ordinal);
         Assert.Contains("a collector that stopped looks exactly like this", shown, StringComparison.Ordinal);
         Assert.DoesNotContain("idle", shown, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("More detail", shown, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -294,9 +296,13 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.StartsWith("No statement execution time to chart in this window.", duration[0], StringComparison.Ordinal);
         Assert.Contains(message, duration[0], StringComparison.Ordinal);
 
-        // An answer that is not a true negative has no plain sentence: the tool's text is shown as it is.
-        Assert.Equal(message, Bodies(r, "waitTrendUnavailable")[0]);
-        Assert.Equal(message, Bodies(r, "durationTrendUnavailable")[0]);
+        // An answer that is not a true negative never gets the panel's sentence: it says nothing was collected, with the tool's text behind a click (#12805).
+        foreach (var name in new[] { "waitTrendUnavailable", "durationTrendUnavailable" })
+        {
+            var body = Bodies(r, name)[0];
+            Assert.StartsWith("No data was collected for this range. Check Collection Health.", body, StringComparison.Ordinal);
+            Assert.Contains(message, body, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
