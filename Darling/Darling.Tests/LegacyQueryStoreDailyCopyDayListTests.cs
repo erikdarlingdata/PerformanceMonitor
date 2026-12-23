@@ -135,7 +135,7 @@ WHERE m.bucket >= '{D0.AddDays(13):yyyy-MM-dd}'::timestamp", ct);
 
     /// <summary>The rows the scans of <paramref name="chunks"/> returned, over all loops, and with <paramref name="withRemoved"/> the rows
     /// their filters removed too.</summary>
-    private static double RowsScanned(JsonElement node, HashSet<string> chunks, bool withRemoved)
+    internal static double RowsScanned(JsonElement node, HashSet<string> chunks, bool withRemoved)
     {
         var rows = 0.0;
         if (node.TryGetProperty("Relation Name", out var name) && chunks.Contains(name.GetString()!))

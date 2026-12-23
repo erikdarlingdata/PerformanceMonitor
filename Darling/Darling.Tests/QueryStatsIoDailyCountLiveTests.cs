@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -344,6 +345,74 @@ public sealed class QueryStatsIoDailyCountLiveTests
 
             await QueryStatsIoDailyCount.RunPassAsync(source, null, ct);
             Assert.Equal(await ReadLiveAsync(connection, days.ToArray(), ct), await ReadStoredAsync(connection, ct));
+        });
+
+    /// <summary>#12962: with 60 days of 3,001 rows in compressed io daily chunks and one day left to count, the catch-up's day list finds that day
+    /// and takes at most one io daily row for each day it asks about.</summary>
+    [Fact]
+    public Task TheCatchUpDayList_OverCompressedChunks_TakesAtMostOneIoDailyRowADay() =>
+        WithStoreAsync(async (scratch, connection, today, ct) =>
+        {
+            const int asked = 60;
+            var newest = today.AddDays(-QueryStatsIoDailyCount.BoundaryDays - 1);
+            var oldest = newest.AddDays(1 - asked);
+            var uncounted = newest.AddDays(-30);
+            for (var day = oldest; day <= newest; day = day.AddDays(1))
+            {
+                await SeedIoDailyAsync(connection, ServerA, day, "0xH", "Sales", ct);
+                if (day != uncounted)
+                {
+                    await InsertCountAsync(connection, ServerA, day, 1, ct);
+                }
+            }
+
+            var resolved = await TimescaleSupport.ResolveMaterializationAsync(connection, IoDaily, ct);
+            Assert.NotNull(resolved);
+            var materialization = $"\"{resolved.Value.Schema}\".\"{resolved.Value.Name}\"";
+            await using (var fill = new NpgsqlCommand($@"
+INSERT INTO {materialization}
+SELECT (jsonb_populate_record(m, jsonb_build_object('query_hash', '0x' || lpad(to_hex(n), 16, '0')))).*
+FROM {materialization} AS m
+CROSS JOIN generate_series(1, 3000) AS n;
+{TimescaleSupport.EnableAggregateCompressionSql(IoDaily)};
+SELECT compress_chunk(c) FROM show_chunks('{materialization}'::regclass) AS c;
+ANALYZE {materialization};
+ANALYZE collect.{QueryStatsIoDailyCount.Table};", connection))
+            {
+                await fill.ExecuteNonQueryAsync(ct);
+            }
+
+            var chunks = new HashSet<string>(StringComparer.Ordinal);
+            await using (var names = new NpgsqlCommand(
+                $"SELECT relname::text FROM pg_class WHERE oid IN (SELECT show_chunks('{materialization}'::regclass))", connection))
+            {
+                await using var reader = await names.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    chunks.Add(reader.GetString(0));
+                }
+            }
+
+            Assert.True(chunks.Count > 4, $"The io daily needs several chunks, it has {chunks.Count}.");
+
+            await using (var list = DayList(string.Empty))
+            {
+                Assert.Equal(uncounted, await list.ExecuteScalarAsync(ct));
+            }
+
+            await using var explain = DayList("EXPLAIN (ANALYZE, FORMAT JSON) ");
+            var json = Convert.ToString(await explain.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture)!;
+            using var plan = JsonDocument.Parse(json);
+            var rows = LegacyQueryStoreDailyCopyDayListTests.RowsScanned(plan.RootElement[0].GetProperty("Plan"), chunks, withRemoved: false);
+            Assert.True(rows is > 0 and <= asked, $"{asked} days took {rows} rows of the io daily: {json}");
+
+            NpgsqlCommand DayList(string prefix)
+            {
+                var command = new NpgsqlCommand(prefix + QueryStatsIoDailyCount.CatchUpDaysSql(QueryStatsIoDailyCount.BoundarySql(QueryStatsIoDailyCount.BoundaryDays)), connection);
+                command.Parameters.AddWithValue(oldest);
+                command.Parameters.AddWithValue(QueryStatsIoDailyCount.CatchUpDays);
+                return command;
+            }
         });
 
     internal static async Task RepairAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct) =>
