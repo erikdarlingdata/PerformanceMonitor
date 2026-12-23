@@ -626,11 +626,14 @@ public sealed class McpBlockingTools
                 /* #8146: the blocked-process-report collector's ring-buffer loss over the window rides the empty answer's hints,
                    and EmptyTrend drops its all-clear when there was any. */
                 var emptyLoss = await dataService.GetLossRunsInWindowAsync(resolved.ServerId, BlockedProcessReportCollector.Instance.Name, anchorEnd.AddHours(-hours_back), anchorEnd);
+                var emptyStart = anchorEnd.AddHours(-hours_back);
+                var emptyNotice = await McpQueryTools.EmptyWindowNoticeAsync(
+                    dataService, QueryWindowRelation.BlockedProcessReports, resolved.ServerId, emptyStart, anchorEnd, "blocked_process_report");
                 return RingBufferLossAnswer.AttachToHints(await McpQueryTools.WithEmptyWindowNoticeAsync(WithNullSource(await EmptyTrend(
                     "blocking", resolved.DisplayName, hours_back, captures,
                     () => dataService.HasAnyBlockingCollectorRunAsync(resolved.ServerId),
-                    database, emptyLoss)),
-                    dataService, QueryWindowRelation.BlockedProcessReports, resolved.ServerId, anchorEnd.AddHours(-hours_back), anchorEnd, "blocked_process_report"),
+                    database, emptyLoss, emptyNotice)),
+                    dataService, emptyNotice, resolved.ServerId, emptyStart, anchorEnd),
                     emptyLoss, database != null);
             }
 
@@ -696,14 +699,18 @@ public sealed class McpBlockingTools
                 /* #8146: the deadlock collector's ring-buffer loss over the window rides the empty answer's hints, and EmptyTrend
                    drops its all-clear when there was any. */
                 var emptyLoss = await dataService.GetLossRunsInWindowAsync(resolved.ServerId, DeadlocksCollector.Instance.Name, windowEnd.AddHours(-hours_back), windowEnd);
+                var emptyStart = windowEnd.AddHours(-hours_back);
+                var emptyNotice = await McpQueryTools.EmptyWindowNoticeAsync(
+                    dataService, QueryWindowRelation.Deadlocks, resolved.ServerId, emptyStart, windowEnd, "deadlocks");
                 return RingBufferLossAnswer.AttachToHints(await McpQueryTools.WithEmptyWindowNoticeAsync(await EmptyTrend(
                     /* SINGULAR: the subject lands in "No {subject} was recorded", and "no deadlocks
                        was recorded" is not a sentence. It also reads correctly in the other two,
                        where it modifies the collector rather than the event. */
                     "deadlock", resolved.DisplayName, hours_back, captures,
                     () => dataService.HasAnyDeadlockCollectorRunAsync(resolved.ServerId),
-                    loss: emptyLoss),
-                    dataService, QueryWindowRelation.Deadlocks, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "deadlocks"),
+                    loss: emptyLoss,
+                    window: emptyNotice),
+                    dataService, emptyNotice, resolved.ServerId, emptyStart, windowEnd),
                     emptyLoss);
             }
 
@@ -827,7 +834,8 @@ public sealed class McpBlockingTools
         List<CollectorCaptureCount> captures,
         Func<Task<bool>> hasEverCapturedAsync,
         string? database = null,
-        RingBufferLossNote.LossWindow? loss = null)
+        RingBufferLossNote.LossWindow? loss = null,
+        McpQueryTools.McpWindowNotice? window = null)
     {
         var captureCount = captures.Sum(c => c.Runs);
         var hints = new
@@ -846,13 +854,17 @@ public sealed class McpBlockingTools
 
         /* #8146: runs that saw nothing say nothing about the events the ring buffer lost before they read it, so a lossy window
            keeps the run count but not the all-clear. The caller attaches hints.ring_buffer_loss. */
+        /* #12940: a window the store does not hold gets no all-clear; the caller writes the window keys under hints. */
         if (captureCount > 0)
         {
             return McpHelpers.Status(
                 "empty",
-                $"No {subject} was recorded for {serverName}{ForChosenDatabase(database)} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. {CountText.Plural(captureCount, "collector run")} DID execute over this window, "
-                    + (loss is null ? "so this is a genuine all-clear rather than missing data" : "but " + RingBufferLossAnswer.LostEventsClaim)
-                    + ": see hints.captures for which collectors ran and when.",
+                McpHelpers.QuietUnlessCut(
+                    window?.WindowTruncated == true, window?.EffectiveStart,
+                    factual: $"No {subject} was recorded for {serverName}{ForChosenDatabase(database)} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. {CountText.Plural(captureCount, "collector run")} DID execute over this window",
+                    coveredClaim: (loss is null ? ", so this is a genuine all-clear rather than missing data" : ", but " + RingBufferLossAnswer.LostEventsClaim)
+                        + ": see hints.captures for which collectors ran and when.",
+                    tail: window?.WindowTruncated == true && loss is not null ? " Also, " + RingBufferLossAnswer.LostEventsClaim + "." : ""),
                 hints);
         }
 
