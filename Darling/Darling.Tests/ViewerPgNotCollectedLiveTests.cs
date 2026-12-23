@@ -19,7 +19,6 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>#12805: a PostgreSQL panel says nothing happened only when its collector ran in the window, and the long-query grid shows no second message while the trace is off.</summary>
-[InMemoryCredentials]
 [Collection("application-theme")]
 public sealed class ViewerPgNotCollectedLiveTests
 {
