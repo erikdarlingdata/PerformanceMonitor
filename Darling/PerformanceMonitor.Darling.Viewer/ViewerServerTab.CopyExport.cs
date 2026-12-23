@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.PlanAnalysis;
 using PerformanceMonitor.Ui;
 using static PerformanceMonitor.Ui.FileSaveHelper;
@@ -75,7 +76,8 @@ public partial class ViewerServerTab
             /* Stored-plan enrichment is best-effort — build the repro from the row's other stored fields. */
         }
 
-        var script = BuildReproScriptForRow(row, enrichedPlanXml, ReproProductName);
+        var script = BuildReproScriptForRow(row, enrichedPlanXml, ReproProductName,
+            isAzureSqlDb: _server.EngineEdition == CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
         if (string.IsNullOrEmpty(script)) return;
 
         /* SetDataObject(copy=false) avoids WPF's problematic Clipboard.Flush(); see dotnet/wpf#9901. */
@@ -87,7 +89,7 @@ public partial class ViewerServerTab
     /// caller's best-effort stored plan (#4239), and null gives a plan-less repro. Returns null for a row with no query
     /// text or an unsupported row type, so the caller no-ops.
     /// </summary>
-    internal static string? BuildReproScriptForRow(object row, string? enrichedPlanXml, string productName)
+    internal static string? BuildReproScriptForRow(object row, string? enrichedPlanXml, string productName, bool isAzureSqlDb = false)
     {
         switch (row)
         {
@@ -95,19 +97,19 @@ public partial class ViewerServerTab
                 if (string.IsNullOrEmpty(snapshot.QueryText)) return null;
                 return ReproScriptBuilder.BuildReproScript(
                     snapshot.QueryText, snapshot.DatabaseName, enrichedPlanXml, snapshot.TransactionIsolationLevel,
-                    "Active Queries", productName: productName);
+                    "Active Queries", isAzureSqlDb, productName);
 
             case ViewerQueryStatsRow stats:
                 if (string.IsNullOrEmpty(stats.QueryText)) return null;
                 return ReproScriptBuilder.BuildReproScript(
                     stats.QueryText, stats.DatabaseName, enrichedPlanXml, null,
-                    "Top Queries (dm_exec_query_stats)", productName: productName);
+                    "Top Queries (dm_exec_query_stats)", isAzureSqlDb, productName);
 
             case ViewerQueryStoreRow qs:
                 if (string.IsNullOrEmpty(qs.QueryText)) return null;
                 return ReproScriptBuilder.BuildReproScript(
                     qs.QueryText, qs.DatabaseName, enrichedPlanXml, null,
-                    "Query Store", productName: productName);
+                    "Query Store", isAzureSqlDb, productName);
 
             /* Query Store Regressions carries the query-text sample but no plan (the regression aggregates
                OVER plans — plan_count deltas, not a single plan_id — so any one plan would mislead; the
@@ -117,7 +119,7 @@ public partial class ViewerServerTab
                 if (string.IsNullOrEmpty(reg.QueryTextSample)) return null;
                 return ReproScriptBuilder.BuildReproScript(
                     reg.QueryTextSample, reg.DatabaseName, null, null,
-                    "Query Store Regressions", productName: productName);
+                    "Query Store Regressions", isAzureSqlDb, productName);
 
             default:
                 return null;

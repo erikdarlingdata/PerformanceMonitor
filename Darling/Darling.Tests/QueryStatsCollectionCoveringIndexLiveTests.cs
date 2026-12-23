@@ -103,7 +103,7 @@ public sealed class QueryStatsCollectionCoveringIndexLiveTests
             }
 
             Assert.Equal(RungsToRerun, await PgMigrations.MigrateAsync(c, ct));
-            await ExecAsync(c, ct, $"VACUUM (ANALYZE) {Summary}");
+            await LiveVisibilityMap.VacuumUntilAllVisibleAsync(c, Summary, ct);
 
             foreach (var read in Reads(end))
             {
@@ -228,7 +228,7 @@ public sealed class QueryStatsCollectionCoveringIndexLiveTests
             var realNow = LiveClock.NowNotAfterReal();
             var end = new DateTime(realNow.Year, realNow.Month, realNow.Day, realNow.Hour, 0, 0, DateTimeKind.Unspecified);
             await SeedSummaryAsync(c, ct, end.AddDays(-9), end);
-            await ExecAsync(c, ct, $"VACUUM (ANALYZE) {Summary}");
+            await LiveVisibilityMap.VacuumUntilAllVisibleAsync(c, Summary, ct);
             await body(c, end, ct);
             bodySucceeded = true;
         }

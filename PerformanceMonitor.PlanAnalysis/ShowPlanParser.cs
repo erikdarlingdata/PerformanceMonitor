@@ -219,7 +219,7 @@ public static class ShowPlanParser
         }
     }
 
-    /// <summary>Handles StmtSimple, StmtCond (IF/ELSE) and StmtCursor recursively, returning a flat list of statements.</summary>
+    /// <summary>Handles StmtSimple, StmtCond (IF/ELSE), StmtCursor and StmtReceive recursively, returning a flat list of statements.</summary>
     /// <param name="depth">
     /// Nesting depth, carried across StoredProc/UDF sub-plan descent and IF/ELSE branches, so
     /// <see cref="MaxParseDepth"/> sees the plan's true nesting.
@@ -321,6 +321,33 @@ public static class ShowPlanParser
                         results.Add(stmt);
                     }
                 }
+            }
+        }
+        else if (localName == "StmtReceive")
+        {
+            /* Service Broker RECEIVE in the schema's StmtReceive form: no QueryPlan of its own, one under each
+               ReceivePlan/Operation. Each becomes a statement, as a cursor's operations do. */
+            foreach (var opEl in stmtEl.Elements(Ns + "ReceivePlan").Elements(Ns + "Operation"))
+            {
+                var qpEl = opEl.Element(Ns + "QueryPlan");
+                var relOpEl = qpEl?.Element(Ns + "RelOp");
+                if (qpEl == null || relOpEl == null) continue;
+
+                var stmt = ParseQueryPlanAsStatement(stmtEl, qpEl, relOpEl, depth, cancellationToken);
+                if (stmt == null) continue;
+
+                if (string.IsNullOrEmpty(stmt.StatementText))
+                    stmt.StatementText = $"Receive ({opEl.Attribute("OperationType")?.Value ?? "ReceivePlan"})";
+                ParseSubPlans(stmt, opEl, depth, cancellationToken);
+                results.Add(stmt);
+            }
+
+            // With no operation to read, the statement itself still shows.
+            if (results.Count == 0)
+            {
+                var stmt = ParseStatement(stmtEl, depth, cancellationToken);
+                if (stmt != null)
+                    results.Add(stmt);
             }
         }
         else
@@ -963,10 +990,21 @@ public static class ShowPlanParser
             var seekParts = new List<string>();
             foreach (var sp in seekPreds)
             {
-                foreach (var seekKeys in sp.Elements(Ns + "SeekKeys"))
+                // SQL Server 2005 writes SeekPredicate, which holds the ranges itself. Later versions
+                // write SeekPredicateNew, which holds them in SeekKeys elements.
+                var keySets = sp.Name == Ns + "SeekPredicate" ? new[] { sp } : sp.Elements(Ns + "SeekKeys");
+                foreach (var seekKeys in keySets)
                 {
+                    // Prefix, StartRange and EndRange with a ScanType, or IsNotNull with just a column
                     foreach (var range in seekKeys.Elements())
                     {
+                        if (range.Name == Ns + "IsNotNull")
+                        {
+                            seekParts.AddRange(range.Elements(Ns + "ColumnReference")
+                                .Select(c => $"{FormatColumnRef(c)} IS NOT NULL"));
+                            continue;
+                        }
+
                         var scanType = range.Attribute("ScanType")?.Value;
                         var cols = range.Element(Ns + "RangeColumns")?
                             .Elements(Ns + "ColumnReference")
@@ -1222,9 +1260,9 @@ public static class ShowPlanParser
             if (actionColEl != null)
                 node.ActionColumn = FormatColumnRef(actionColEl);
 
-            // Nonclustered indexes maintained by modification operators (Update/SimpleUpdate/CreateIndex)
+            // Nonclustered indexes maintained by modification operators (Update/SimpleUpdate/CreateIndex, and ScalarInsert for a single-row INSERT)
             var opName = physicalOpEl.Name.LocalName;
-            if (opName is "Update" or "SimpleUpdate" or "CreateIndex")
+            if (opName is "Update" or "SimpleUpdate" or "CreateIndex" or "ScalarInsert")
             {
                 var ncObjects = ScopedDescendants(physicalOpEl, Ns + "Object")
                     .Where(o => string.Equals(o.Attribute("IndexKind")?.Value, "NonClustered", StringComparison.OrdinalIgnoreCase))
@@ -1513,8 +1551,8 @@ public static class ShowPlanParser
                 totalLobReadAheads += ParseLong(thread.Attribute("ActualLobReadAheads")?.Value);
 
                 // Wave 3.10: Columnstore segment reads/skips
-                totalSegmentReads += ParseLong(thread.Attribute("ActualSegmentReads")?.Value);
-                totalSegmentSkips += ParseLong(thread.Attribute("ActualSegmentSkips")?.Value);
+                totalSegmentReads += ParseLong(thread.Attribute("SegmentReads")?.Value);
+                totalSegmentSkips += ParseLong(thread.Attribute("SegmentSkips")?.Value);
 
                 // Wave 3.11: UDF timing
                 totalUdfCpu += ParseLong(thread.Attribute("UdfCpuTime")?.Value);
@@ -1736,27 +1774,27 @@ public static class ShowPlanParser
         if (warningsEl.Attribute("UnmatchedIndexes")?.Value is "true" or "1")
         {
             var unmatchedMsg = "Indexes could not be matched due to parameterization";
-            var unmatchedEl = warningsEl.Element(Ns + "UnmatchedIndexes");
-            if (unmatchedEl != null)
+            // The index names are beside Warnings, under QueryPlan/UnmatchedIndexes/Parameterization.
+            var unmatchedDetails = new List<string>();
+            var objects = warningsEl.Parent?
+                .Element(Ns + "UnmatchedIndexes")?
+                .Elements(Ns + "Parameterization")
+                .Elements(Ns + "Object") ?? Enumerable.Empty<XElement>();
+            foreach (var objEl in objects)
             {
-                var unmatchedDetails = new List<string>();
-                foreach (var paramEl in unmatchedEl.Elements(Ns + "Parameterization"))
+                var parts = new[]
                 {
-                    var db = UnbracketOptional(paramEl.Attribute("Database")?.Value);
-                    var schema = UnbracketOptional(paramEl.Attribute("Schema")?.Value);
-                    var table = UnbracketOptional(paramEl.Attribute("Table")?.Value);
-                    var index = UnbracketOptional(paramEl.Attribute("Index")?.Value);
-                    var parts = new List<string>();
-                    if (!string.IsNullOrEmpty(db)) parts.Add(db);
-                    if (!string.IsNullOrEmpty(schema)) parts.Add(schema);
-                    if (!string.IsNullOrEmpty(table)) parts.Add(table);
-                    if (!string.IsNullOrEmpty(index)) parts.Add(index);
-                    if (parts.Count > 0)
-                        unmatchedDetails.Add(string.Join(".", parts));
-                }
-                if (unmatchedDetails.Count > 0)
-                    unmatchedMsg += ": " + string.Join(", ", unmatchedDetails);
+                    UnbracketName(objEl.Attribute("Database")?.Value),
+                    UnbracketName(objEl.Attribute("Schema")?.Value),
+                    CleanTempTableName(UnbracketName(objEl.Attribute("Table")?.Value)),
+                    UnbracketName(objEl.Attribute("Index")?.Value)
+                };
+                var name = string.Join(".", parts.Where(part => !string.IsNullOrEmpty(part)));
+                if (name.Length > 0)
+                    unmatchedDetails.Add(name);
             }
+            if (unmatchedDetails.Count > 0)
+                unmatchedMsg += ": " + string.Join(", ", unmatchedDetails);
             result.Add(new PlanWarning
             {
                 WarningType = "Unmatched Indexes",
@@ -2114,36 +2152,40 @@ public static class ShowPlanParser
         return string.IsNullOrEmpty(tbl) ? col : $"{tbl}.{col}";
     }
 
+    /* SQL Server's internal name for a local temp table is 128 characters: the name padded with
+       underscores to 116, then 12 hex digits. */
+    private const int InternalTempNameLength = 128;
+    private const int InternalTempSuffixLength = 12;
+
+    /* A padded name shorter than that is not one the server wrote, but a saved plan can be edited.
+       It is taken for the internal form only with a run of padding no typed name is likely to have. */
+    private const int ShortenedTempNamePadding = 20;
+
     /// <summary>
-    /// Strips the internal padding and hex session suffix from temp table names. SQL Server pads #temp names
-    /// with underscores to 116 chars, then appends a hex suffix:
-    /// "#comment_sil_vous_plait_______________________________0000000000A86" gives "#comment_sil_vous_plait".
+    /// Strips the internal padding and hex session suffix from temp table names.
+    /// e.g. "#comment_sil_vous_plait_______________________________0000000000A8" to "#comment_sil_vous_plait"
+    /// Plans also write the name as typed, and that one is never cut: "#orders_20240101" ends in an
+    /// underscore and hex digits too. Only the full length, or a long run of underscores before 12 hex
+    /// digits, marks the internal form. In that form a name's own trailing underscores cannot be told
+    /// from the padding. A global ##temp table gets neither, so its name is left as it is.
     /// </summary>
     internal static string CleanTempTableName(string name)
     {
-        if (name.Length == 0 || name[0] != '#') return name;
+        if (name.Length <= InternalTempSuffixLength || name[0] != '#' || name.StartsWith("##", StringComparison.Ordinal)) return name;
 
-        // Find the end of the real name: trim trailing hex suffix, then trailing underscores
-        // The hex suffix is 8-16 hex chars at the end; the padding is consecutive underscores before it
-        var i = name.Length - 1;
+        var suffixStart = name.Length - InternalTempSuffixLength;
+        for (var i = suffixStart; i < name.Length; i++)
+        {
+            if (!IsHexDigit(name[i])) return name;
+        }
 
-        // Skip trailing hex digits (0-9, A-F, a-f)
-        while (i > 0 && IsHexDigit(name[i])) i--;
+        var end = suffixStart;
+        while (end > 0 && name[end - 1] == '_') end--;
 
-        // Real SQL-internal #temp names always carry underscore padding between the visible
-        // name and the hex suffix. If there is no underscore right after the hex run, this is
-        // not that pattern (e.g. a user name that is itself all hex, like "#deadbeef1") — leave
-        // it untouched rather than stripping it down to "#".
-        if (i == 0 || name[i] != '_') return name;
+        if (name.Length != InternalTempNameLength && suffixStart - end < ShortenedTempNamePadding) return name;
 
-        // Skip trailing underscores (the padding)
-        while (i > 0 && name[i] == '_') i--;
-
-        // Only clean if we removed a meaningful amount (at least 8 chars of padding+hex) and a
-        // real name still remains — never collapse to just "#".
-        if (i > 0 && name.Length - i > 8)
-            return name[..(i + 1)];
-        return name;
+        // Never collapse to just "#".
+        return end > 1 ? name[..end] : name;
     }
 
     private static bool IsHexDigit(char c) =>

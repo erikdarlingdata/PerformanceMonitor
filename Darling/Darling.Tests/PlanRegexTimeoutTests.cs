@@ -456,7 +456,7 @@ public sealed class PlanRegexTimeoutTests
     }
 
     private static string HugeConvertImplicitPredicate(int depth) =>
-        "[dbo].[t].[a]='" + string.Concat(Enumerable.Repeat("CONVERT_IMPLICIT(", depth)) + new string(')', depth) + "'";
+        "[dbo].[t].[a]=" + string.Concat(Enumerable.Repeat("CONVERT_IMPLICIT(", depth)) + new string(')', depth);
 
     private static PlanStatement AnalyzeScanWithPredicate(string predicate, TimeSpan budget)
     {
@@ -478,7 +478,7 @@ public sealed class PlanRegexTimeoutTests
     [Fact]
     public void Analyze_AHugeConvertImplicitPredicate_StopsAtTheTimeLimit_AndNamesTheSkippedCheck()
     {
-        // CONVERT_IMPLICIT( matches inside a string literal too, and each match scans to its closing parenthesis:
+        // Each nested CONVERT_IMPLICIT( match scans to its closing parenthesis:
         // the work outside the regex calls grows with the square of the predicate's length.
         var predicate = HugeConvertImplicitPredicate(25_000);
         var clock = System.Diagnostics.Stopwatch.StartNew();
