@@ -411,4 +411,9 @@ cutList = true;
   const table = modules.page.sectionTable({ section: "plan_cache", total: figures, tag_rows: [{ tag_id: 1, tag: "T", path: "T", subtree: figures }] }, () => {});
   out.smallFigureRows = all(table).filter((n) => n.tag === "tr").map((tr) => tr.children.map((td) => td.textContent));
 }
+/* #12805: a window with nothing to show says why once above the sections; "not served" text stays with its section. */
+{
+  const said = (message) => { const n = modules.page.nothingLine({ message }); return n && n.textContent; };
+  out.nothingLines = [said("No resource use was collected in the window on this server. Sections not served: Procedures."), said("Sections not served: Procedures."), said(undefined)];
+}
 console.log(JSON.stringify(out));

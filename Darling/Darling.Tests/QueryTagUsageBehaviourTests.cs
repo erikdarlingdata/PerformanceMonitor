@@ -71,7 +71,7 @@ public sealed class QueryTagUsageBehaviourTests
         Assert.Equal(0, run.GetProperty("byTagReads").GetInt32());
         var strip = Assert.Single(run.GetProperty("strips").EnumerateArray());
         Assert.Contains("empty", strip.GetProperty("cls").GetString(), StringComparison.Ordinal);
-        Assert.Equal("No query tags are defined. Define one in Manage Query Tags to see resource use by tag.", strip.GetProperty("text").GetString());
+        Assert.Equal("No query tags are defined. Define a tag and a rule in Manage Query Tags to see resource use by tag.", strip.GetProperty("text").GetString());
         var link = Assert.Single(run.GetProperty("links").EnumerateArray());
         Assert.Equal("#/manage-query-tags", link.GetProperty("href").GetString());
         Assert.Equal("Manage Query Tags", link.GetProperty("text").GetString());
@@ -130,6 +130,16 @@ public sealed class QueryTagUsageBehaviourTests
         var deadlockText = run.GetProperty("deadlockText").GetString()!;
         Assert.Contains("None in the last 24 hours.", deadlockText);
         Assert.DoesNotContain("empty:", deadlockText);
+    }
+
+    /// <summary>#12805: a window with no work says so once, as the Viewer and Lite do, and a section that was not served keeps its own line.</summary>
+    [Fact]
+    public void AWindowWithNothingToShow_SaysWhyOnce()
+    {
+        var lines = Run().GetProperty("nothingLines").EnumerateArray().Select(l => l.GetString()).ToArray();
+        Assert.Equal("No resource use was collected in the window on this server.", lines[0]);
+        Assert.Null(lines[1]);
+        Assert.Null(lines[2]);
     }
 
     [Fact]
