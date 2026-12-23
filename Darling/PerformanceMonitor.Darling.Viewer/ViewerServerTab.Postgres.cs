@@ -16,6 +16,7 @@ using System.Windows.Controls;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Ui;
 
@@ -361,6 +362,7 @@ public partial class ViewerServerTab
             Section("collection caveats", PgOverviewNote, () => LoadPgCollectionCaveatsAsync(timer), PgCollectionCaveatsGrid),
             Section("extensions", PgExtensionsNote, () => LoadPgExtensionsAsync(startUtc, endUtc, timer), PgExtensionsGrid, PgExtensionCensusGrid),
             Section("configuration changes", PgConfigChangesNote, () => LoadPgConfigChangesAsync(startUtc, endUtc, timer), PgConfigChangesGrid),
+            Section("configuration audit", PgConfigAuditNote, () => LoadPgConfigAuditAsync(timer), PgConfigAuditGrid),
             Section("server configuration", PgServerConfigNote, () => LoadPgServerConfigAsync(timer), PgServerConfigGrid),
             Section("logging audit", PgLoggingAuditNote, () => LoadPgLoggingAuditAsync(timer), PgLoggingAuditGrid),
             Section("CPU utilization", PgCpuNote, () => LoadPgCpuUtilizationAsync(startUtc, endUtc, timer), PgCpuGrid),
@@ -518,6 +520,21 @@ public partial class ViewerServerTab
                   + (truncated
                       ? $"  Showing the newest {ViewerDataService.PgConfigChangesRowCap}; narrow the window to see the rest."
                       : string.Empty));
+    }
+
+    /// <summary>The configuration audit, the rows <c>audit_config</c> serves. Takes no window.</summary>
+    private async Task LoadPgConfigAuditAsync(ViewerLoadTimer? timer = null)
+    {
+        var rows = await Timed(timer, "PostgreSQL configuration audit read", _dataService.GetPgConfigAuditAsync(
+            _server.ServerId, _server.DisplayName, MonitoredEngineKind.IsAurora(_server.EngineKind)));
+        ClientStep(timer, "PostgreSQL configuration audit grid build", () => ShowPgConfigAudit(rows));
+    }
+
+    /// <summary>The PostgreSQL Configuration Audit grid, with its one sentence when the audit has no row.</summary>
+    internal void ShowPgConfigAudit(List<PgConfigRecommendation> rows)
+    {
+        PgConfigAuditGrid.ItemsSource = rows;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgConfigAuditNote, rows.Count == 0 ? "No configuration settings to audit." : string.Empty);
     }
 
     /// <summary>

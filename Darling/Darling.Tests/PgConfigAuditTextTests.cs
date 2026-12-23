@@ -13,6 +13,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using ModelContextProtocol.Server;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 

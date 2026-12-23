@@ -33,6 +33,7 @@ public partial class ViewerServerTab : UserControl
     private DataGridFilterManager<ViewerDataService.QueryStoreClutterRow>? _queryStoreClutterFilterMgr;
     private DataGridFilterManager<AutomaticTuningRow>? _automaticTuningFilterMgr;
     private DataGridFilterManager<TraceFlagRow>? _traceFlagsFilterMgr;
+    private DataGridFilterManager<ConfigAuditGridRow>? _configAuditFilterMgr;
     private DataGridFilterManager<RunningJobRow>? _runningJobsFilterMgr;
     private DataGridFilterManager<ViewerLongQueryRow>? _longQueryFilterMgr;
     private DataGridFilterManager<ViewerBlockedProcessRow>? _blockedProcessFilterMgr;
@@ -60,6 +61,7 @@ public partial class ViewerServerTab : UserControl
         _queryStoreClutterFilterMgr = new DataGridFilterManager<ViewerDataService.QueryStoreClutterRow>(QueryStoreClutterGrid);
         _automaticTuningFilterMgr = new DataGridFilterManager<AutomaticTuningRow>(AutomaticTuningGrid);
         _traceFlagsFilterMgr = new DataGridFilterManager<TraceFlagRow>(TraceFlagsGrid);
+        _configAuditFilterMgr = new DataGridFilterManager<ConfigAuditGridRow>(ConfigAuditGrid);
         _runningJobsFilterMgr = new DataGridFilterManager<RunningJobRow>(RunningJobsGrid);
         _longQueryFilterMgr = new DataGridFilterManager<ViewerLongQueryRow>(LongQueryCompletionsGrid);
         _blockedProcessFilterMgr = new DataGridFilterManager<ViewerBlockedProcessRow>(BlockedProcessReportGrid);
@@ -92,6 +94,7 @@ public partial class ViewerServerTab : UserControl
         _filterManagers[QueryStoreClutterGrid] = _queryStoreClutterFilterMgr;
         _filterManagers[AutomaticTuningGrid] = _automaticTuningFilterMgr;
         _filterManagers[TraceFlagsGrid] = _traceFlagsFilterMgr;
+        _filterManagers[ConfigAuditGrid] = _configAuditFilterMgr;
         _filterManagers[RunningJobsGrid] = _runningJobsFilterMgr;
         _filterManagers[LongQueryCompletionsGrid] = _longQueryFilterMgr;
         _filterManagers[BlockedProcessReportGrid] = _blockedProcessFilterMgr;
@@ -116,7 +119,7 @@ public partial class ViewerServerTab : UserControl
     /// </summary>
     private async Task LoadConfigurationAsync(ViewerLoadTimer? timer = null)
     {
-        using var readFanOut = ViewerReadFanOut.Of(6);
+        using var readFanOut = ViewerReadFanOut.Of(7);
 
         /* #9112: every read is named on the load's clock, and the grid builds are one named client step. */
         var serverConfigTask = Timed(timer, "Server Configuration read", _dataService.GetLatestServerConfigAsync(_server.ServerId));
@@ -125,10 +128,11 @@ public partial class ViewerServerTab : UserControl
         var queryStoreHealthTask = Timed(timer, "Query Store Health read", _dataService.GetLatestQueryStoreHealthAsync(_server.ServerId, databaseNames: SelectedDatabaseFilter));
         var automaticTuningTask = Timed(timer, "Automatic Tuning read", _dataService.GetLatestAutomaticTuningAsync(_server.ServerId, databaseNames: SelectedDatabaseFilter));
         var traceFlagsTask = Timed(timer, "Trace Flags read", _dataService.GetLatestTraceFlagsAsync(_server.ServerId));
+        var configAuditTask = Timed(timer, "Configuration Audit read", _dataService.GetConfigAuditAsync(_server.ServerId, _server.DisplayName));
 
-        await Task.WhenAll(serverConfigTask, databaseConfigTask, databaseScopedConfigTask, queryStoreHealthTask, automaticTuningTask, traceFlagsTask);
+        await Task.WhenAll(serverConfigTask, databaseConfigTask, databaseScopedConfigTask, queryStoreHealthTask, automaticTuningTask, traceFlagsTask, configAuditTask);
 
-        /* The six are done, and the not-collected note below may read the store once more. Release here so that read is not priced
+        /* The seven are done, and the not-collected note below may read the store once more. Release here so that read is not priced
            against contention that has already finished. */
         readFanOut.Release();
 
@@ -154,12 +158,21 @@ public partial class ViewerServerTab : UserControl
             _queryStoreHealthFilterMgr!.UpdateData(queryStoreHealthTask.Result);
             _automaticTuningFilterMgr!.UpdateData(automaticTuningTask.Result);
             _traceFlagsFilterMgr!.UpdateData(traceFlagsTask.Result);
+            ShowConfigAudit(configAuditTask.Result);
         });
 
         /* Where the collector cannot run (Azure SQL Database) or has never run for this server, an empty grid says so. Keyed on the
            unfiltered row count. */
         await Timed(timer, "Server Configuration engine gap read", ShowEngineGapAsync(ServerConfigNoDataMessage, "server_config", serverConfigTask.Result.Count));
         await Timed(timer, "Trace Flags engine gap read", ShowEngineGapAsync(TraceFlagsNoDataMessage, "trace_flags", traceFlagsTask.Result.Count, keepsOwnEmptyText: true));
+        await Timed(timer, "Configuration Audit engine gap read", ShowEngineGapAsync(ConfigAuditNoDataMessage, "server_config", configAuditTask.Result.Count, keepsOwnEmptyText: true));
+    }
+
+    /// <summary>The Configuration Audit grid, with its one sentence when the audit has no row.</summary>
+    internal void ShowConfigAudit(List<ConfigAuditGridRow> rows)
+    {
+        _configAuditFilterMgr!.UpdateData(rows);
+        ConfigAuditNoDataMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /* Host/apply plumbing lives in the shared Ui controller. Lazy (a field initializer can't reference the
