@@ -61,10 +61,14 @@ if (scenario === "payload") {
   };
 } else if (scenario === "save") {
   /* The form itself, on nodes that keep their listeners: the app box holds the bot token and Save is pressed. */
-  const node = (tag) => ({ tag, attrs: {}, children: [], on: {}, style: {}, dataset: {}, value: "", checked: false, classList: { add: noop, remove: noop, contains: () => false },
-    setAttribute(k, v) { this.attrs[k] = String(v); }, appendChild(c) { this.children.push(c); return c; }, append(...c) { this.children.push(...c); },
-    addEventListener(t, f) { this.on[t] = f; } });
-  document.createElement = node;
+  class Node {
+    constructor(tag) { Object.assign(this, { tag, attrs: {}, children: [], on: {}, style: {}, dataset: {}, value: "", checked: false }); }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    appendChild(c) { this.children.push(c); return c; }
+    addEventListener(t, f) { this.on[t] = f; }
+  }
+  globalThis.Node = Node;
+  document.createElement = (tag) => new Node(tag);
   let writes = 0;
   globalThis.fetch = async () => { writes++; return { status: 200, ok: true, text: async () => JSON.stringify({ status: "unchanged" }) }; };
   const all = (n, out = []) => { out.push(n); for (const c of n.children || []) all(c, out); return out; };
