@@ -77,7 +77,7 @@ public sealed partial class ViewerDataService
                 root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
             /* A status envelope (nothing yet, refused, failed) carries its own sentence. */
-            if (Text("status") is not null)
+            if (Text("status_fault") is not null)
             {
                 return Only(Text("message") is { Length: > 0 } said ? said : DailyReportEmptyText);
             }
