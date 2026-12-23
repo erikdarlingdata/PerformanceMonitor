@@ -397,22 +397,27 @@ public sealed class WebDataStartNoteLiveTests
 
     /// <summary>#12836: data on both sides of the window is a gap in the collector's history, so the read's own sentence stands.</summary>
     [Theory]
-    [InlineData("get_pg_connection_trend", "pg_connection_stats")]
-    [InlineData("get_pg_connections", "pg_connection_stats")]
-    [InlineData("get_pg_progress", "pg_progress")]
-    public async Task AWindowInAGapOfTheCollector_KeepsTheReadsOwnSentence_AgainstDevPostgres(string read, string table)
+    [InlineData("get_pg_connection_trend", "pg_connection_stats", "pg_connection_stats", "unavailable")]
+    [InlineData("get_pg_connections", "pg_connection_stats", "pg_connection_stats", "unavailable")]
+    [InlineData("get_pg_progress", "pg_progress", "pg_progress", "unavailable")]
+    [InlineData("get_pg_replication_stats", "pg_replication_stats", "pg_replication_stats", "empty")]
+    [InlineData("get_pg_autovacuum_health", "pg_autovacuum_stats", "pg_autovacuum_stats", "empty")]
+    [InlineData("get_pg_replication_slots", "pg_replication_slot_stats", "pg_replication_slots", "empty")]
+    [InlineData("get_pg_subscriptions", "pg_subscription_stats", "pg_subscription_stats", "empty")]
+    [InlineData("get_pg_cron_jobs", "pg_cron_job_runs", "pg_cron_job_runs", "empty")]
+    public async Task AWindowInAGapOfTheCollector_KeepsTheReadsOwnSentence_AgainstDevPostgres(string read, string table, string collector, string status)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var store = await Store.CreateAsync(ct);
-        const string unavailable = "{\"status\":\"unavailable\",\"message\":\"x\"}";
+        var answer = "{\"status\":\"" + status + "\",\"message\":\"x\"}";
         var name = "web-data-start-gap-" + read.Replace('_', '-');
         var added = store.End.AddDays(-20);
-        await store.SeedTableAsync(table, -496710, name, added, added, ct, runsCollector: table);
+        await store.SeedTableAsync(table, -496710, name, added, added, ct, runsCollector: collector);
         await store.AgeServerAsync(-496710, name, added, added, ct);
-        await store.CutAsync(table, -496710, store.End.AddDays(-10), store.End.AddDays(-5), ct);
+        await store.CutAsync(table, -496710, store.End.AddDays(-5), store.End.AddDays(-2), ct);
 
-        var inside = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-7));
-        Assert.Same(unavailable, await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, inside, unavailable, null, ct));
+        var inside = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-3));
+        Assert.Same(answer, await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, inside, answer, null, ct));
     }
 
     /// <summary>#12836: Operation Progress keeps its rows for days and the log keeps the runs for weeks, so "nothing was running" over purged rows says where the data starts.</summary>
@@ -483,6 +488,14 @@ public sealed class WebDataStartNoteLiveTests
         var covered = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-1));
         Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, covered, empty, null, ct));
         Assert.Same(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, StandInRows, null, ct));
+
+        /* A whole chunk outlives the edge until the purge takes it, and its rows are still on screen. */
+        var keptName = name + "-kept";
+        var kept = edge.AddHours(-20);
+        await store.SeedTableAsync(table, -496721, keptName, store.End.AddDays(-55), kept, ct, runsCollector: collector, lastRow: kept);
+        var shown = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, keptName, 168, across, StandInRows, null, ct)));
+        Assert.True(shown["window_truncated"]?.GetValue<bool>(), read + " gives a note over the kept row");
+        Assert.True(ParseUtc(shown["effective_start"]) <= kept.AddSeconds(1), read + " names no start after a row it shows");
     }
 
     /// <summary>#12880: these tables keep rows for longer than the log keeps runs, so the log's edge must not be named as where
