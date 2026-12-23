@@ -10,12 +10,13 @@ import { pgSeverityWord } from "./shared.js";
 import { fmtBytes, localTime } from "../../util.js";
 
 /* #12875: the Patroni cluster, both panels over one get_pg_patroni reply. */
+const patroniHealthyStates = ["running", "streaming", "in archive recovery"];
 const patroniLeads = (r) => r.role === "leader" || r.role === "standby_leader" || r.role === "promoted";
 
 export const PG_PATRONI_MEMBER_COLUMNS = [
   { key: "name", label: "Member" },
   { key: "role", label: "Role" },
-  { key: "state", label: "State", cellClass: (r) => (r.state && r.state !== "running" && r.state !== "streaming" ? "sev-Warning" : null) },
+  { key: "state", label: "State", cellClass: (r) => (r.state && !patroniHealthyStates.includes(r.state) ? "sev-Warning" : null) },
   { key: "lag_bytes", label: "Lag", align: "right", display: (r) => (patroniLeads(r) ? "\u2014" : r.lag_bytes == null ? "unknown" : fmtBytes(r.lag_bytes)) },
   { key: "timeline", label: "Timeline" },
 ];

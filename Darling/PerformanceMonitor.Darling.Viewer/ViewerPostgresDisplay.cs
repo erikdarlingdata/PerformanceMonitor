@@ -3195,7 +3195,7 @@ internal static class PgDisplay
         public string Lag { get; init; } = "";
         public long LagSort { get; init; }
         public long? Timeline { get; init; }
-        /// <summary>True for a state other than running or streaming. The row is tinted.</summary>
+        /// <summary>True for a state other than running, streaming or archive recovery. The row is tinted.</summary>
         public bool IsUnhealthy { get; init; }
     }
 
@@ -3223,7 +3223,7 @@ internal static class PgDisplay
                     Lag = leads ? PatroniNone : m.LagBytes is long lag ? Bytes(lag) : "unknown",
                     LagSort = leads ? -2 : m.LagBytes ?? -1,
                     Timeline = m.Timeline,
-                    IsUnhealthy = m.State is not (null or "running" or "streaming"),
+                    IsUnhealthy = m.State is not (null or "" or "running" or "streaming" or "in archive recovery"),
                 };
             })
             .OrderByDescending(r => r.LagSort == -2)

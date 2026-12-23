@@ -836,6 +836,7 @@ LIMIT 1";
     public Task<List<DarlingPgSubscriptionReader.PgSubscriptionRow>> GetPgSubscriptionsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgSubscriptionReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
+
     /// <summary>The newest Patroni snapshot, the newest run of its collector and the timeline history (#12875), read at the same time.</summary>
     public async Task<(DarlingPgPatroniReader.PgPatroniSnapshot? Snapshot, DarlingPgPatroniReader.PgPatroniRun? Run, IReadOnlyList<DarlingPgPatroniReader.PgPatroniHistoryRow> History)> GetPgPatroniAsync(
         int serverId, CancellationToken cancellationToken = default)

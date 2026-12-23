@@ -28,13 +28,14 @@ public sealed class ViewerPostgresPatroniTests
             new("a", "replica", "start failed", null, null, null, null),
             new("b", "replica", "streaming", 4, 12582912, null, null),
             new("c", "leader", "running", 4, null, null, null),
+            new("d", "replica", "in archive recovery", 4, null, null, null),
         ]);
 
-        Assert.Equal(["c", "a", "b"], rows.Select(r => r.Member));
+        Assert.Equal(["c", "a", "b", "d"], rows.Select(r => r.Member));
         Assert.Equal("\u2014", rows[0].Lag);
         Assert.Equal("unknown", rows[1].Lag);
         Assert.Equal(PgDisplay.Bytes(12582912), rows[2].Lag);
-        Assert.Equal([false, true, false], rows.Select(r => r.IsUnhealthy));
+        Assert.Equal([false, true, false, false], rows.Select(r => r.IsUnhealthy));
     }
 
     [Fact]
