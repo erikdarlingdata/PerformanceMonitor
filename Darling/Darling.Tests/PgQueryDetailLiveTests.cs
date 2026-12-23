@@ -224,11 +224,18 @@ public sealed class PgQueryDetailLiveTests
                 "INSERT INTO pg_statement_text (server_id, queryid, query_text, first_seen, last_seen) VALUES ($1, $2, 'SELECT 1', $3, $3)",
                 ServerId, 3001L, DarlingMcpTestData.Naive(now.AddDays(-1)));
 
-            var detail = await ReadAsync(postgres, 3001, now, NoGate, ct);
-            var unknown = await ReadAsync(postgres, 3002, now, NoGate, ct);
+            /* Both products pass a gate, and it answers empty when the collector ran. */
+            PgQueryDetailGate ran = (_, _) => Task.FromResult<(string Status, string Message)?>((PgQueryDetailStatus.Empty, "The collector ran."));
+            var detail = await ReadAsync(postgres, 3001, now, ran, ct);
+            var unknown = await ReadAsync(postgres, 3002, now, ran, ct);
 
             Assert.Equal(PgQueryDetailStatus.Empty, detail.Status);
-            Assert.NotEqual(unknown.Message!.Replace("3002", "3001", StringComparison.Ordinal), detail.Message);
+            Assert.Equal("The collector ran.", unknown.Message);
+            Assert.NotEqual(unknown.Message, detail.Message);
+
+            /* The series part gives the same reason, not the gate's. */
+            Assert.Equal(PgQueryDetailStatus.Empty, detail.Series.Status);
+            Assert.Equal(detail.Message, detail.Series.Message);
         });
     }
 

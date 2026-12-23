@@ -252,7 +252,7 @@ export function pgSessionEndingNote(data) {
   const rows = data && Array.isArray(data.databases) ? data.databases : [];
   if (!rows.length || rows.some((r) => PG_SESSION_ENDING_COLUMNS.slice(1).some((c) => r[c.key] != null))) return null;
   if (rows.some((r) => r.tup_returned != null)) return "No session figures: PostgreSQL 14 and later count them.";
-  return "No session figures: this range does not hold two samples with these counters, which are stored every 15 minutes.";
+  return "No session figures: this range does not hold two counter samples (one is stored every 15 minutes).";
 }
 
 /* Temp FILES beside temp BYTES, because the split is the finding: many small spill files is a work_mem

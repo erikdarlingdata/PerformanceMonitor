@@ -273,20 +273,24 @@ public static class PgQueryDetailRead
             var resources = await GetQueryResourceBucketsAsync(postgres, serverId, queryId, startUtc, endUtc, bucketMinutes, cancellationToken);
             /* #12934: resource buckets come only from this statement's samples. An idle statement stores none, so only its stored text tells it
                from an id the store never saw. The general sentence gives way to these, a setup step does not. */
+            var knownWithoutSamples = false;
             if (status == PgQueryDetailStatus.Empty && generalMessage)
             {
                 if (resources.Count > 0)
                 {
-                    message = TrackedWithoutStatisticsMessage(queryId, duration.Sum(p => p.Calls));
+                    message = TrackedWithoutStatisticsMessage(queryId, duration.Sum(p => p.Calls), database is not null);
                 }
-                else if ((text ?? fingerprint) is not null)
+                else if (duration.Count == 0 && (text ?? fingerprint) is not null)
                 {
-                    message = $"Queryid {queryId} is known to the store, and no finished call of it is recorded in this window. It was idle, or pg_stat_statements evicted it.";
+                    knownWithoutSamples = true;
+                    message = $"Queryid {queryId} is known to the store, but no finished call of it is recorded in this window. It may not have run, may still be running, or pg_stat_statements may have evicted it.";
                 }
             }
 
             series = duration.Count > 0 || resources.Count > 0
                 ? new(PgQueryDetailStatus.Ok, null, (duration, resources))
+                : knownWithoutSamples
+                ? new(PgQueryDetailStatus.Empty, message, ([], []))
                 : await Miss<(IReadOnlyList<PgQueryDurationTrendPoint>, IReadOnlyList<PgQueryResourceBucket>)>(
                     "pg_statement_stats", ([], []), $"No samples of queryid {queryId} in this window.");
         }
@@ -446,11 +450,12 @@ public static class PgQueryDetailRead
 
     /// <summary>
     /// #12934: the empty sentence for a statement with samples in the window and no execution time to rank. The stored times are whole
-    /// milliseconds, so finished calls can sum to 0 ms. A sample with no new call is a first sighting or a counter reset, so its calls are unknown.
+    /// milliseconds, so finished calls can sum to 0 ms. A stored sample with no new call is a first sighting, a counter reset or the first one after
+    /// a collection gap or a service restart, so its calls are unknown. The series behind the count is stored by queryid alone, for every database.
     /// </summary>
-    internal static string TrackedWithoutStatisticsMessage(long queryId, long calls) => calls > 0
-        ? $"Queryid {queryId} was tracked in this window: its samples record {calls} finished call(s) with a stored execution time of 0 ms, so there are no statistics to show."
-        : $"Queryid {queryId} was seen in this window, but no sample of it has an earlier one to compare with, so its calls and time here are not known.";
+    internal static string TrackedWithoutStatisticsMessage(long queryId, long calls, bool filteredByDatabase) => calls > 0
+        ? $"Queryid {queryId} was tracked in this window: its samples{(filteredByDatabase ? ", counted over every database," : "")} record {calls} finished call(s) with a stored execution time of 0 ms, so there are no statistics to show."
+        : $"Queryid {queryId} was seen in this window{(filteredByDatabase ? " in at least one database" : "")}, but none of its samples has a usable earlier one (it is new, its counters restarted, or collection was interrupted), so its calls and time here are not known.";
 
     /// <summary>The statement text and fingerprint the hourly capture stored for the id, null for either when none is.</summary>
     internal const string StoredTextSql = """
