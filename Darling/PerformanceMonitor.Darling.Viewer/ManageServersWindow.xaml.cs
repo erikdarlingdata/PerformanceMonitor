@@ -205,16 +205,23 @@ public partial class ManageServersWindow : Window
            read (MonitoredServerByIdSql) DOES select the secret, which an admin-role seat can read. On a
            read-only seat this read 42501s and the edit is aborted with a message (a read-only seat can't save
            anyway). */
-        MonitoredServerRow row;
+        MonitoredServerRow? row;
         try
         {
-            row = await _dataService.GetMonitoredServerAsync(selected.Row.ServerId) ?? selected.Row;
+            row = await _dataService.GetMonitoredServerAsync(selected.Row.ServerId);
         }
         catch (Exception ex)
         {
             ViewerLogger.Error("ManageServersWindow", "Failed to load the server for editing", ex);
             MessageBox.Show($"Could not load the server for editing: {ex.Message}",
                 "Edit Server", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        /* #12951: removed since the list was drawn. Opening the listed copy would let Save add it again. */
+        if (row is null)
+        {
+            await RefreshGridAsync();
             return;
         }
 
