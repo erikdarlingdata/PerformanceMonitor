@@ -82,7 +82,12 @@ public partial class MuteRulesWindow : Window
 
         try
         {
-            await _dataService.InsertMuteRuleAsync(dialog.Rule);
+            if (await _dataService.InsertMuteRuleUnlessDuplicateAsync(dialog.Rule) is not null)
+            {
+                MessageBox.Show(this, MuteRuleDuplicates.Notice, "Mute Rule", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
             await LoadRulesAsync();
         }
         catch (Exception ex)
