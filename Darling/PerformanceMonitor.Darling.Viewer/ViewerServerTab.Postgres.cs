@@ -650,6 +650,11 @@ public partial class ViewerServerTab
             PgActivitySubTabs.SelectedIndex = target == RecommendationLinkTarget.PgBlocking
                 ? PgBlockingSubTabIndex
                 : PgQueryShapesSubTabIndex;
+            if (target == RecommendationLinkTarget.PgBlocking)
+            {
+                /* The chains grid is the target and is at the top of a page that keeps its scroll position. */
+                PgBlockingScroll.ScrollToTop();
+            }
         }
         finally
         {
@@ -2371,4 +2376,7 @@ public partial class ViewerServerTab
 
     /// <summary>#8917: the Query Shapes page scrolls as one, like Vacuum and Storage: a wheel over a grid at its end moves the page.</summary>
     private void PgQueryShapesScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);
+
+    /// <summary>#12939: the Blocking page scrolls as one: a wheel over a grid at its end moves the page.</summary>
+    private void PgBlockingScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);
 }
