@@ -289,7 +289,6 @@ public static partial class DarlingWebEndpoints
         /* #7643: schema history is read by an assistant over MCP; the web page for it is phase 2 of #7643. */
         "find_schema_objects",
         "get_object_definition",
-        "get_schema_changes",
         /* #10531: a PerfCast mark of resolved, its second dismissal and its removal are MCP writes under mcp.allowWrites. The web has no route for them. */
         "mark_perfcast_problem_resolved",
         "dismiss_perfcast_problem",

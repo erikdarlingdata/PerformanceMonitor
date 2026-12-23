@@ -105,6 +105,7 @@ public static partial class DarlingWebEndpoints
         "/api/read/get_pg_host_stats",
         "/api/read/get_pg_server_config",
         "/api/read/get_pg_server_config_changes",
+        "/api/read/get_schema_changes",
         "/api/read/get_pg_deadlocks",
         "/api/read/get_pg_deadlock_detail",
         "/api/read/get_pg_log_events",
