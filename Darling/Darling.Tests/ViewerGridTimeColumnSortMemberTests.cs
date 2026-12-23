@@ -256,6 +256,7 @@ public sealed class ViewerGridTimeColumnSortMemberTests
     private static readonly Dictionary<(string File, string Grid, string Property), string> NotTimes = new()
     {
         [("CollectionLogWindow.xaml", "LogDataGrid", "RowsCollected")] = "a row count",
+        [("ViewerServerTab.xaml", "PgPatroniPromotionsGrid", "Timeline")] = "a timeline number",
         [("ViewerServerTab.xaml", "QuerySnapshotsGrid", "ElapsedTimeFormatted")] = "a duration, sorted by its millisecond count",
         [("ViewerServerTab.xaml", "CurrentActiveQueriesGrid", "ElapsedTimeFormatted")] = "a duration, sorted by its millisecond count",
         [("WaitDrillDownWindow.xaml", "ResultsDataGrid", "ElapsedTimeFormatted")] = "a duration, sorted by its millisecond count",
