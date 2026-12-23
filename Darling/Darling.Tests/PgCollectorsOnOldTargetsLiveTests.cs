@@ -207,6 +207,12 @@ public sealed class PgCollectorsOnOldTargetsLiveTests(ITestOutputHelper output)
 
             Assert.True(failures.Count == 0, $"{failures.Count} collector run(s) threw against PostgreSQL {major}:{Environment.NewLine}{string.Join(Environment.NewLine, failures)}");
             Assert.True(ran.Count > 0, $"no PostgreSQL collector applied to the PostgreSQL {major} target, so nothing was tested");
+
+            /* #12816: all nine security checks are stored, on the oldest supported major too. */
+            await using (var checks = store.CreateCommand($"SELECT count(DISTINCT check_name) FROM collect.pg_security_checks WHERE server_id = {serverId}"))
+            {
+                Assert.Equal(9L, (long)(await checks.ExecuteScalarAsync(ct))!);
+            }
             bodySucceeded = true;
         }
         finally

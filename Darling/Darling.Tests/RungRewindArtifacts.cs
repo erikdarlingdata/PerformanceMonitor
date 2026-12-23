@@ -1337,6 +1337,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V402 (#12809): PostgreSQL schema change tracking, no probe sentinel. The rewind drops the three tables.
         new(402, null,
             "DROP TABLE IF EXISTS collect.pg_schema_changes; DROP TABLE IF EXISTS collect.pg_schema_object_state; DROP TABLE IF EXISTS collect.pg_schema_capture_state;"),
+        // V403 (#12816): PostgreSQL security checks, no probe sentinel. The rewind drops the table.
+        new(403, null,
+            "DROP TABLE IF EXISTS collect.pg_security_checks;"),
     ];
 
     /// <summary>

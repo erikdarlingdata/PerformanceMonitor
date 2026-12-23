@@ -218,6 +218,7 @@ internal static class WebReadReach
         ["get_pg_index_usage"] = Snapshot("pg_index_usage_stats"),
         ["get_pg_index_gaps"] = Snapshot("pg_index_gaps"),
         ["get_pg_top_functions"] = List("pg_function_stats"),
+        ["get_pg_security_checks"] = List("pg_security_checks"),
         ["get_pg_index_candidates"] = Snapshot("pg_index_gaps"),
         ["get_pg_table_bloat"] = Snapshot("pg_table_bloat_stats"),
 
