@@ -7,6 +7,7 @@ using Xunit;
 
 namespace PerformanceMonitor.Darling.Tests;
 
+/* #1776 own-store: the one test mints its own scratch database. */
 /// <summary>#12817: the V405 rung on a store that already holds log rows.</summary>
 public sealed class PgLogClientAddressRungTests
 {
