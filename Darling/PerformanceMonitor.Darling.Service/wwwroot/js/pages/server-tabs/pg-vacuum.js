@@ -81,7 +81,7 @@ export const PG_VACUUM_ADVICE_COLUMNS = [
   { key: "scope", label: "Scope" },
   { key: "target", label: "Table or setting", display: (r) => (r.target == null || r.target === "" ? (r.scope === "server" ? "whole server" : "—") : r.target) },
   { key: "database_name", label: "Database" },
-  { key: "summary", label: "Advice", wrap: true },
+  { key: "summary", label: "Advice", wrap: true, plain: true },
   { key: "sql", label: "SQL", mono: true, wrap: true, display: (r) => (r.sql == null || r.sql === "" ? "—" : r.sql) },
 ];
 
@@ -245,7 +245,7 @@ export const PG_SESSION_STATE_COLUMNS = [
   { key: "last_command_tag", label: "Command" },
   { key: "last_query_id", label: "Query ID", mono: true, display: pgQueryIdText("last_query_id") },
   { key: "query_id_note", label: "Query ID Note", clamp: true },
-  { key: "finding", label: "Finding", clamp: true },
+  { key: "finding", label: "Finding", clamp: true, plain: true },
   /* Instance context from this backend's most recent sample: two idle-in-transaction sessions out of six
      connections is a different server from two out of four thousand. */
   { key: "idle_in_transaction_on_instance", label: "Idle In Xact (instance)", format: "int" },
