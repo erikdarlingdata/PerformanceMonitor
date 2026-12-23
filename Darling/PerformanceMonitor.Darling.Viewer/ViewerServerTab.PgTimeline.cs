@@ -1,0 +1,79 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
+
+namespace PerformanceMonitor.Darling.Viewer;
+
+/// <summary>The PostgreSQL Timeline tab's reads (#12805), the storage reads the web's Timeline asks through the MCP tools.</summary>
+public partial class ViewerServerTab
+{
+    private const int PgTimelineBlockingLimit = 50;
+    private const int PgTimelineDeadlockLimit = 25;
+
+    private async Task LoadPgTimelineAsync()
+    {
+        var (startUtc, endUtc) = GetWindowUtc();
+        var serverId = _server.ServerId;
+        var data = _dataService;
+        var errorRank = PgLogEntry.RankOf("ERROR");
+
+        /* The sentence for a read that came back empty: the collector's gap, else that it did not run, else the row's own quiet line. */
+        PgTimelineModel.Read<T> Answer<T>(IReadOnlyList<T> rows, string collector, string? quiet = null, bool truncated = false)
+        {
+            var status = rows.Count > 0 ? null : PanelNote(collector, 0, quiet ?? PgTimelineModel.NoneReported);
+            return new(rows, string.IsNullOrEmpty(status) ? null : status, truncated);
+        }
+
+        /* One row past the cap tells "exactly full" from "more". */
+        static (IReadOnlyList<T> Rows, bool Truncated) Cap<T>(IReadOnlyList<T> rows, int limit) =>
+            (rows.Take(limit).ToList(), rows.Count > limit);
+
+        async Task<PgTimelineModel.Read<DarlingPgLogEventReader.PgLogEventRow>> LogsAsync(string? family, int rank, int limit, string quiet)
+        {
+            var page = await data.GetPgTimelineLogEventsAsync(serverId, startUtc, endUtc, family, rank, limit + 1);
+            var (rows, truncated) = Cap(page.Rows, limit);
+            return Answer(rows, "pg_log_events", quiet, truncated);
+        }
+
+        await PgTimelineContent.LoadAsync(new PgTimelineView.Source(
+            async () =>
+            {
+                var (arm, rows) = await data.GetPgTimelineWaitLoadAsync(serverId, startUtc, endUtc);
+                return Answer(rows, arm == DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative ? "pg_wait_stats" : "pg_wait_sampling",
+                    PgTimelineModel.Quiet("wait load"));
+            },
+            async () => Answer(await data.GetPgCpuUtilizationAsync(serverId, startUtc, endUtc), "pg_cpu_utilization", PgTimelineModel.Quiet("instance CPU")),
+            async () => Answer(await data.GetPgTimelineServerTrendAsync(serverId, startUtc, endUtc), "pg_database_stats", PgTimelineModel.Quiet("server transactions")),
+            async () => Answer(await data.GetPgTimelineCheckpointTrendAsync(serverId, startUtc, endUtc), "pg_write_stats", PgTimelineModel.Quiet("checkpoints")),
+            async () => Answer(await data.GetPgBlockingChainsAsync(serverId, startUtc, endUtc, PgTimelineBlockingLimit), "pg_blocking"),
+            async () => Answer(await data.GetPgDeadlocksAsync(serverId, startUtc, endUtc, PgTimelineDeadlockLimit), "pg_deadlocks"),
+            async () => Answer(await data.GetPgServerConfigChangesAsync(serverId, startUtc, endUtc, ViewerDataService.PgConfigChangesRowCap), "pg_server_config"),
+            () => LogsAsync(null, errorRank, PgTimelineModel.LogsLimit, PgTimelineModel.NoneReported),
+            () => LogsAsync(PgLogFamilies.Autovacuum, 0, PgTimelineModel.VacuumLimit, PgTimelineModel.NoneLogged),
+            async () =>
+            {
+                var page = await data.GetPgInstanceEventsAsync(serverId, startUtc, endUtc, PgTimelineModel.EventsLimit + 1);
+                var (rows, truncated) = Cap(page.Rows, PgTimelineModel.EventsLimit);
+                return Answer(rows, "pg_instance_events", truncated: truncated);
+            },
+            async () =>
+            {
+                var (rows, truncated) = Cap(
+                    await data.GetAlertHistoryWindowAsync(startUtc, endUtc.AddSeconds(1), serverId, PgTimelineModel.AlertsLimit + 1),
+                    PgTimelineModel.AlertsLimit);
+                return new PgTimelineModel.Read<ViewerAlertRow>(rows, null, truncated);
+            }), startUtc, endUtc);
+    }
+}

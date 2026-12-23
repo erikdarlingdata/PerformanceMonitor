@@ -161,6 +161,14 @@ internal static class ViewerPostgresTabs
                dangerous to act on: a bloat percentage is an ESTIMATE and the panel has to say so before
                anyone reads a number off it. */
             "An unused index is only a candidate to drop. Check its constraint and validity columns first."),
+
+        /* #12805: strips and mark rows over other tabs' collectors, so it places none of its own. */
+        new ViewerPostgresTab(
+            ViewerServerTab.PgTimelineInnerTabIndex,
+            "timeline",
+            "Timeline",
+            Array.Empty<string>(),
+            null),
     };
 
     /// <summary>The first PostgreSQL tab's index — what a PostgreSQL server's tab strip selects, since

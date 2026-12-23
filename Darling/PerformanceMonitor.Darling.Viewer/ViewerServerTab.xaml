@@ -6811,6 +6811,10 @@
             </Grid>
             </ScrollViewer>
         </TabItem>
+        <!-- #12805: the web's Timeline tab. Last, so no index above it moves. -->
+        <TabItem x:Name="PgTimelineTab" Header="Timeline" Visibility="Collapsed">
+            <local:PgTimelineView x:Name="PgTimelineContent"/>
+        </TabItem>
     </TabControl>
     </Grid>
 </UserControl>
