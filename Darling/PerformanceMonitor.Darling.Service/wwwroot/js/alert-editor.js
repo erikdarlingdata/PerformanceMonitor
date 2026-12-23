@@ -274,6 +274,13 @@ function modelToDefinition(model) {
   return model.stored && JSON.stringify(def) === model.storedAsBuilt ? model.stored : def;
 }
 
+/** The body of the preview's test: the rule's id for a saved grouped rule nobody has changed, since a sent definition with groupBy
+ *  is refused, else the definition. */
+function previewRequest(model, editingId) {
+  const definition = modelToDefinition(model);
+  return editingId != null && model.stored && definition === model.stored ? { rule_id: Number(editingId) } : { definition };
+}
+
 /** The editor model -> a rule definition. The metric carries ONLY the compose-authority keys (via
  *  metricSpecFromDesc) plus the alert window; predicate/hysteresis/scope/cadence map back to the definition shape
  *  the backend's CustomAlertRuleDefinition.TryParse validates. Blank optional fields are omitted. */
@@ -505,7 +512,7 @@ function buildAlertEditor(main, ctx) {
   }
 
   /* The authority preview: POST /api/alerts/validate for the inline verdict, then — only when valid — POST
-     /api/alerts/test for the per-server current-value / would-fire table. Guarded by readyToCheck so an
+     /api/alerts/test for the per-server current-value / would-fire table. An unchanged saved grouped rule goes straight to the test. Guarded by readyToCheck so an
      incomplete draft shows a neutral hint, not a stream of "required" errors. */
   async function runCheck() {
     const seq = ++checkSeq;
@@ -513,21 +520,23 @@ function buildAlertEditor(main, ctx) {
       mount(previewBox, emptyStrip("Choose a metric and a warning threshold to preview what this rule would do."));
       return;
     }
-    const def = modelToDefinition(model);
+    const request = previewRequest(model, ctx.editingId);
     mount(previewBox, loadingStrip("Checking…"));
 
-    const vres = await api.validateAlertRule(def);
-    if (seq !== checkSeq) return;
-    if (vres.kind === "error") {
-      mount(previewBox, errorStrip(vres.message || "Could not validate this rule."));
-      return;
-    }
-    if (vres.kind === "data" && vres.data && vres.data.valid === false) {
-      mount(previewBox, errorStrip(vres.data.error || "This rule definition is not valid."));
-      return;
+    if (request.definition) {
+      const vres = await api.validateAlertRule(request.definition);
+      if (seq !== checkSeq) return;
+      if (vres.kind === "error") {
+        mount(previewBox, errorStrip(vres.message || "Could not validate this rule."));
+        return;
+      }
+      if (vres.kind === "data" && vres.data && vres.data.valid === false) {
+        mount(previewBox, errorStrip(vres.data.error || "This rule definition is not valid."));
+        return;
+      }
     }
 
-    const tres = await api.testAlertRule({ definition: def });
+    const tres = await api.testAlertRule(request);
     if (seq !== checkSeq) return;
     mount(previewBox, renderTestResult(tres, model.metric.unit, ctx.recordKey));
   }
