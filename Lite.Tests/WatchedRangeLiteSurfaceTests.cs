@@ -28,6 +28,7 @@ namespace PerformanceMonitorLite.Tests;
 /// the same runs: held to the end (the text of an all-clear), stopped partway, and every run failed.
 /// </summary>
 [Collection("server-time-helper")]
+[InMemoryCredentials]
 public sealed class WatchedRangeLiteSurfaceTests : IDisposable
 {
     private const string ServerName = "WatchedSurfaceServer";
@@ -107,7 +108,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
     private void WithTab(Func<ServerTab, Task> body)
     {
         _seed.Flush();
-        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = ServerName, DisplayName = ServerName, IsEnabled = true };
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = ServerName, DisplayName = ServerName, IsEnabled = true, CreatedDate = DateTime.Now.AddDays(-7) };
         StaTestThread.Run(async () =>
         {
             var app = System.Windows.Application.Current ?? new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
@@ -209,6 +210,12 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
 
             foreach (var panel in new[] { "SchedulerIssues", "SevereErrors", "MemoryConditions", "MemoryBroker", "MemoryNodeOom", "SignificantWaits", "CpuTasks", "IoIssues", "ServerConfigChanges", "DatabaseConfigChanges", "TraceFlagChanges" })
             {
+                /* These two collect at connect only, so a range with no later run is not a stopped one. */
+                if (shape == Stopped && panel is ("DatabaseConfigChanges" or "TraceFlagChanges"))
+                {
+                    continue;
+                }
+
                 await Panel(panel, "Load" + panel + "Async");
             }
 
