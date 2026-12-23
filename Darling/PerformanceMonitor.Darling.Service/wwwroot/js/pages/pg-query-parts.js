@@ -13,6 +13,7 @@
    come in through `deps` so this file draws without the chart module, and a part that is not ok never calls them. */
 
 import { el, disclosure, fmtInt, fmtMs, fmtNum, localTime, windowFloorStrip } from "../util.js";
+import { plainText } from "../plain-text.js";
 
 const STATUS_WORDS = {
   empty: "Nothing was recorded for this statement in this window.",
@@ -24,7 +25,7 @@ const STATUS_WORDS = {
 
 /** The strip a part shows in place of its content: its own message, else the words for its status. */
 export function partStrip(status, message) {
-  const text = message || STATUS_WORDS[status] || "This part has no data.";
+  const text = message ? plainText(message) : STATUS_WORDS[status] || "This part has no data.";
   const cls = status === "unreadable" ? "strip error" : status === "precondition" || status === "unavailable" ? "strip notice" : "strip empty";
   return el("div", { class: cls, "data-part-status": String(status) }, [text]);
 }
