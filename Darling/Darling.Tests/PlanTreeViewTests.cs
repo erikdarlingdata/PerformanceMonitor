@@ -37,7 +37,7 @@ public sealed class PlanTreeViewTests
     [Fact]
     public void AnEstimatedPlan_HasNullRuntimeFigures_NotZero()
     {
-        var statement = Build("eager_index_spool_plan.sqlplan")["statements"]![0]!;
+        var statement = Build("capped-key-lookup-cost.sqlplan")["statements"]![0]!;
         var operators = statement["operators"]!.AsArray();
 
         Assert.False((bool)statement["actual"]!);
