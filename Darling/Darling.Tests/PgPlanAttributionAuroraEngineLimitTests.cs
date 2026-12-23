@@ -341,13 +341,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
 
         var onlyTheLimit = ViewerServerTab.PlanCaptureReadinessNote(facets, limited);
         Assert.StartsWith("Plans cannot be captured on this server.", onlyTheLimit.Text, StringComparison.Ordinal);
-        Assert.Contains("Aurora engine limit", onlyTheLimit.Text, StringComparison.Ordinal);
+        Assert.Contains("This is an engine limit.", onlyTheLimit.Text, StringComparison.Ordinal);
         Assert.DoesNotContain("Not met:", onlyTheLimit.Text, StringComparison.Ordinal);
 
         var both = ViewerServerTab.PlanCaptureReadinessNote(new (string, bool)[] { ("capture_threshold", false), ("plan_attribution", false) }, limited);
         Assert.Contains("Not met: a plan capture threshold.", both.Text, StringComparison.Ordinal);
-        Assert.Contains("Aurora engine limit", both.Text, StringComparison.Ordinal);
-        Assert.DoesNotContain("query ids in the log.", both.Text.Split("Aurora engine limit")[0], StringComparison.Ordinal);
+        Assert.Contains("This is an engine limit.", both.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("query ids in the log.", both.Text.Split("Aurora before")[0], StringComparison.Ordinal);
 
         var vanilla = ViewerServerTab.PlanCaptureReadinessNote(facets);
         Assert.Equal("Plan capture is not ready on this server. Not met: query ids in the log.", vanilla.Text);

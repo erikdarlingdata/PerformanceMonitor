@@ -3487,7 +3487,7 @@
                                     </DataGrid.Columns>
                                 </DataGrid>
                                 <!-- The empty-state text of the grid; where the server_config collector does not collect for this server it says that instead. -->
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="ServerConfigChangesNoDataMessage" Visibility="Collapsed" Text="No server configuration changes. Settings are sampled when the monitor connects."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="ServerConfigChangesNoDataMessage" Visibility="Collapsed" Text="No server configuration changes. It takes two samples to see a change."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3513,7 +3513,7 @@
                                         <DataGridTextColumn Binding="{Binding ChangeDescription}" Width="*" MinWidth="250"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="ChangeDescription" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Change Description" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="DatabaseConfigChangesNoDataMessage" Visibility="Collapsed" Text="No database configuration changes. Settings are sampled when the monitor connects."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="DatabaseConfigChangesNoDataMessage" Visibility="Collapsed" Text="No database configuration changes. It takes two samples to see a change."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3542,7 +3542,7 @@
                                     </DataGrid.Columns>
                                 </DataGrid>
                                 <!-- The empty-state text of the grid; where the trace_flags collector does not collect for this server it says that instead. -->
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="TraceFlagChangesNoDataMessage" Visibility="Collapsed" Text="No trace flag changes. Settings are sampled when the monitor connects."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="TraceFlagChangesNoDataMessage" Visibility="Collapsed" Text="No trace flag changes. It takes two samples to see a change."/>
                             </Grid>
                         </Grid>
                     </TabItem>

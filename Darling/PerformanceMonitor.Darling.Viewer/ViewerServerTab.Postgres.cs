@@ -1767,8 +1767,11 @@ public partial class ViewerServerTab
               + $"{PgDisplay.Bytes(worst)} of unapplied WAL."
               + (flapping > 0
                   ? $"  {CountText.Plural(flapping, "standby")} appeared in fewer samples than were taken, so {(flapping == 1 ? "it has" : "they have")} "
-                    + "been DISCONNECTING."
+                    + "been disconnecting."
                   : string.Empty);
+        PgReplicationStatsNote.ToolTip = rows.Count == 0
+            ? null
+            : "Compare standbys by bytes behind. The time lag can stay low while a large backlog builds.";
     }
 
     /// <summary>#9112: the PostgreSQL Storage tab's two store reads, so a test can hand the tab reads that take a known time. The product uses the data service's.</summary>

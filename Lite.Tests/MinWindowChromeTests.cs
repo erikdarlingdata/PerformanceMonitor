@@ -361,7 +361,7 @@ public sealed class MinWindowChromeTests
                     SelectTab(sub, "Default Trace");
                     ((TextBlock)tab.FindName("DefaultTraceCountIndicator")).Text = "1,234 events";
                     ClippedTextProbe.Settle(window);
-                    found.AddRange(NoOverlap(tab, "Default Trace (", "Refresh", "DefaultTraceCountIndicator").Select(p => "[Default Trace] " + p));
+                    found.AddRange(NoOverlap(tab, "Default Trace", "Refresh", "DefaultTraceCountIndicator").Select(p => "[Default Trace] " + p));
                     SelectTab(main, "Long Queries");
                     ClippedTextProbe.Settle(window);
                     found.AddRange(NoOverlap(tab, "Long-Running Query Completions", "LongQueriesIncludeMonitorCheckBox").Select(p => "[Long Queries] " + p));
@@ -443,11 +443,24 @@ public sealed class MinWindowChromeTests
 
     // ---- helpers ----
 
-    /// <summary>The heading (found by its text) is wholly inside the tab at its full height, and none of the named controls sit on it or past the tab's edge.</summary>
+    private static bool IsInTabHeader(DependencyObject element)
+    {
+        for (var parent = VisualTreeHelper.GetParent(element); parent is not null; parent = VisualTreeHelper.GetParent(parent))
+        {
+            if (parent is TabItem)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The heading (found by its text, tab headers left out) is wholly inside the tab at its full height, and none of the named controls sit on it or past the tab's edge.</summary>
     private static List<string> NoOverlap(FrameworkElement tab, string headingStart, params string[] names)
     {
         var problems = new List<string>();
-        var heading = ClippedTextProbe.Descendants(tab).OfType<TextBlock>().First(t => t.IsVisible && t.Text.StartsWith(headingStart, StringComparison.Ordinal));
+        var heading = ClippedTextProbe.Descendants(tab).OfType<TextBlock>().First(t => t.IsVisible && t.Text.StartsWith(headingStart, StringComparison.Ordinal) && !IsInTabHeader(t));
         Rect Bounds(FrameworkElement e) => e.TransformToAncestor(tab).TransformBounds(new Rect(e.RenderSize));
         var h = Bounds(heading);
         if (h.Right > tab.ActualWidth + 0.5 || heading.ActualHeight + 0.5 < heading.DesiredSize.Height - heading.Margin.Top - heading.Margin.Bottom)
