@@ -2197,7 +2197,7 @@ public sealed class PgLogEventsPipelineTests
             definition.PayloadColumns.Select(c => c.Name));
         Assert.All(definition.PayloadColumns.Skip(14).Take(11), c => Assert.Equal(CollectorColumnType.BigInt, c.Type));
         Assert.Equal(CollectorColumnType.Varchar, definition.PayloadColumns[13].Type);
-        Assert.Equal(CollectorColumnType.Boolean, definition.PayloadColumns[^1].Type);
+        Assert.Equal(CollectorColumnType.Boolean, definition.PayloadColumns[^2].Type);
 
         var context = TestContext();
 
@@ -2230,14 +2230,14 @@ public sealed class PgLogEventsPipelineTests
         definition.WritePayload(rows.Single(r => r.Family == PgLogFamilies.TempFile), spillWriter, context);
         Assert.Equal(4294967296L, spillWriter.Values[14]);
         Assert.Null(spillWriter.Values[13]);
-        Assert.Null(spillWriter.Values[^1]);
+        Assert.Null(spillWriter.Values[^2]);
 
         var vacuumWriter = new RecordingWriter();
         definition.WritePayload(rows.Single(r => r.Family == PgLogFamilies.Autovacuum), vacuumWriter, context);
         Assert.Equal("public.orders", vacuumWriter.Values[13]);
         Assert.Equal(12345L, vacuumWriter.Values[17]);
         Assert.Equal(4567L, vacuumWriter.Values[18]);
-        Assert.Equal(false, vacuumWriter.Values[^1]);
+        Assert.Equal(false, vacuumWriter.Values[^2]);
     }
 
     /// <summary>
