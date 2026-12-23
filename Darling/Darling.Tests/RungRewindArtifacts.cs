@@ -1355,6 +1355,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V408 (#12875): the Patroni addresses of a server entry, no probe sentinel. The rewind drops them.
         new(408, null,
             "ALTER TABLE IF EXISTS config.config_monitored_servers DROP COLUMN IF EXISTS patroni_urls;"),
+        // V409 (#12844): the three PgBouncer tables, no probe sentinel. The rewind drops them.
+        new(409, null,
+            "DROP TABLE IF EXISTS collect.pg_pgbouncer_pools, collect.pg_pgbouncer_stats, collect.pg_pgbouncer_clients;"),
     ];
 
     /// <summary>

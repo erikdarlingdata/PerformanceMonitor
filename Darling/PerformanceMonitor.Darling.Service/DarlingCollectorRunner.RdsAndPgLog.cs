@@ -981,6 +981,35 @@ LIMIT 1";
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements, outcome.Note);
     }
 
+    private PgBouncerIngestor? _pgBouncer;
+
+    internal PgBouncerIngestor PublishedPgBouncerIngestor()
+        => LazyInitializer.EnsureInitialized(ref _pgBouncer, () => new PgBouncerIngestor(_postgres, _logger));
+
+    public Task<CollectorRunResult> IngestPgPgBouncerPoolsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        RunPgBouncerAsync(server, PublishedPgBouncerIngestor().IngestPoolsAsync, cancellationToken);
+
+    public Task<CollectorRunResult> IngestPgPgBouncerStatsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        RunPgBouncerAsync(server, PublishedPgBouncerIngestor().IngestStatsAsync, cancellationToken);
+
+    public Task<CollectorRunResult> IngestPgPgBouncerClientsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        RunPgBouncerAsync(server, PublishedPgBouncerIngestor().IngestClientsAsync, cancellationToken);
+
+    private static async Task<CollectorRunResult> RunPgBouncerAsync(
+        ServerRuntime server,
+        Func<int, string, IReadOnlyList<PgBouncerConsoleOptions>, CancellationToken, Task<PgBouncerIngestOutcome>> ingest,
+        CancellationToken cancellationToken)
+    {
+        /* A password reference that does not resolve throws here, before any connection. */
+        var options = PgBouncerSignIn.ConsoleOptions(server.Config);
+
+        var started = Stopwatch.GetTimestamp();
+        var outcome = await ingest(server.ServerId, server.StorageName, options, cancellationToken);
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements, outcome.Note);
+    }
+
     /// <summary>AWS answered and reported no instance for this target.</summary>
     internal const string RdsClusterEmptyNote = "AWS reported no cluster member or pending maintenance action this cycle";
 

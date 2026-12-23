@@ -1438,5 +1438,7 @@ END $$;";
         new Migration(PgPatroniTables.Version, "pg-patroni", PgPatroniTables.MigrationSql),
         /* V408 (#12875): config.config_monitored_servers.patroni_urls, one nullable text column with no default and no backfill, a catalog change only, plus a guarded length CHECK. An older build never names the column, so a rollback reads nothing differently. */
         new Migration(PgPatroniUrlsColumn.Version, "pg-patroni-urls", PgPatroniUrlsColumn.MigrationSql),
+        /* V409 (#12844): the three PgBouncer tables, new tables, so a rollback reads nothing differently. */
+        new Migration(PgBouncerTables.Version, "pg-pgbouncer", PgBouncerTables.MigrationSql),
     };
 }

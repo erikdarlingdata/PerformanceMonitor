@@ -60,9 +60,9 @@ public sealed class AttentionPlainTableTests
         Assert.Contains(TimescaleSupport.ConvertedTables, t => t.TargetTable == "attention_events");
         Assert.Equal(TimescaleSupport.HypertableTables.Count + deferred.Length, TimescaleSupport.ConvertedTables.Count);
 
-        /* The grid did not move: 76 catalog hypertables plus collection_log. */
-        Assert.Equal(77, TimescaleSupport.HypertableTables.Count);
-        Assert.Equal(78, TimescaleSupport.HypertableCount);
+        /* The grid did not move: 79 catalog hypertables plus collection_log. */
+        Assert.Equal(80, TimescaleSupport.HypertableTables.Count);
+        Assert.Equal(81, TimescaleSupport.HypertableCount);
     }
 
     [Fact]

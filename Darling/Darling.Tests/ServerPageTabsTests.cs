@@ -272,7 +272,8 @@ public sealed class ServerPageTabsTests
            this comment. */
         /* #12875: and the two Patroni collectors, THREE. get_pg_patroni reads them over MCP; its web panel comes in the next part,
            which lowers this again. */
-        const int KnownUnreadable = 3;
+        /* #12844: and the three PgBouncer collectors. Their read and panel are a later part. */
+        const int KnownUnreadable = 6;
 
         Assert.True(
             unreadable.Length <= KnownUnreadable,
