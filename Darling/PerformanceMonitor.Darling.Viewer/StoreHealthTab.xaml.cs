@@ -563,7 +563,7 @@ public partial class StoreHealthTab : UserControl
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the tab and the status bar, never the driver's text. */
             var text = ViewerRefreshFailure.Report("Store Health", timer, ex);
             StatusChanged?.Invoke(text);
-            return (text, null);
+            return (text, null, null);
         }
     }
 
