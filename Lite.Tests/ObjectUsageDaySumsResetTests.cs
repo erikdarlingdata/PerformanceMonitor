@@ -109,7 +109,12 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
 
         _store = new DuckDbInitializer(path);
         await _store.InitializeAsync();
+        UseOneTextCompression();
     }
+
+    /// <summary>DuckDB picks FSST or no compression for a text column from a random sample at each CHECKPOINT that writes it, so the same rows can take
+    /// 1.5 times the blocks (#12999). Without FSST the same rows always take the same blocks. The setting lasts until the store closes.</summary>
+    private void UseOneTextCompression() => Run("SET disabled_compression_methods = 'fsst'");
 
     /// <summary>Six closed days of two statements each, not built into the sums, and <paramref name="fillerRows"/> more statements of another database
     /// on each day (distinct texts, which the reads of these tests leave out and each day's sums take). Returns the window start every read of these tests uses.</summary>
@@ -245,6 +250,11 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
             return ObjectUsageDaySums.UsedBytes(connection);
         }
     }
+
+    /// <summary>The removed rows the sums tables still hold in their row groups, whose blocks no CHECKPOINT has freed.</summary>
+    private long RemovedRowsStillInTheSums() =>
+        CountOf("SELECT (" + string.Join(" + ", ObjectUsageDaySums.AllTables.Select(t =>
+            $"(SELECT coalesce(sum(count), 0) FROM pragma_storage_info('{t}') WHERE column_id = 0 AND segment_type <> 'VALIDITY') - (SELECT count(*) FROM {t})")) + ")::BIGINT");
 
     /// <summary>A reset point whose build target is <paramref name="targetBytes"/>.</summary>
     private static HotStoreResetLimit LimitWithTarget(double targetBytes) =>
@@ -1395,7 +1405,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         }
 
         /* A removal comes down to SpareShare, 6 days under a target of 40, and each midnight adds one day, so over the run no more days
-           go than the midnights add and one such gap, and a removal is due about one midnight in six: 4 of 22, with 7 allowed. */
+           go than the midnights add and one such gap, and a removal is due about one midnight in six. */
         Assert.InRange(removedDays, 1, Midnights + 6);
         Assert.InRange(removingNights, 1, Midnights / 3);
     }
@@ -1413,9 +1423,9 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         AddFullDays(ServerId, 3000, 1);
 
         _ = await PassAsync(LimitWithTarget(full));
-        var freed = CheckpointedSumsBytes();
+        _ = CheckpointedSumsBytes();
 
-        Assert.True(freed <= 0.9 * full, $"the sums take {freed} bytes of {full}");
+        Assert.Equal(0L, RemovedRowsStillInTheSums());
         var others = CatalogDays().Where(d => d.Server == OtherServerId).Select(d => d.DaysAgo).ToArray();
         Assert.InRange(others.Length, 1, 8);
         Assert.Equal(Enumerable.Range(2, others.Length), others);
@@ -1481,6 +1491,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         _store!.Dispose();
         _store = new DuckDbInitializer(Path.Combine(_root, "monitor.duckdb"));
         await _store.InitializeAsync();
+        UseOneTextCompression();
     }
 
     [Fact]
@@ -1539,8 +1550,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         AddFullDays(ServerId, 2000, Enumerable.Range(2, 25).ToArray());
         ObjectUsageDaySums.NoteAsked(_store!, ServerId, _today.AddHours(11));
         Assert.Equal(25, await UnboundedPassAsync());
-        var full = CheckpointedSumsBytes();
-        var limit = LimitWithTarget(full);
+        var limit = LimitWithTarget(CheckpointedSumsBytes());
         AddFullDays(ServerId, 2000, 1);
 
         var failures = 0;
@@ -1563,17 +1573,19 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         Assert.All(kept, d => Assert.Contains(d, CatalogDays()));
         kept = CatalogDays();
 
-        /* Measured right after the rewrite, so a day the same pass builds is not in the figure. */
+        /* Counted right after the rewrite, before the same pass builds a day. */
         var steps = new List<string>();
         var atRewrite = CatalogDays();
-        var freed = long.MaxValue;
+        var left = RemovedRowsStillInTheSums();
+        Assert.True(left > 0, "the removed rows' blocks went without a rewrite");
         _ = await UnaskedPassAsync(limit, after: TimeSpan.FromHours(1), afterStep: step =>
         {
             steps.Add(step);
             if (step == "rewrite")
             {
                 atRewrite = CatalogDays();
-                freed = CheckpointedSumsBytes();
+                _ = CheckpointedSumsBytes();
+                left = RemovedRowsStillInTheSums();
             }
         });
 
@@ -1582,7 +1594,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         Assert.True(rewritten >= 0, "the next pass ran no rewrite");
         Assert.DoesNotContain(steps.Take(rewritten), s => s == "make room" || s.StartsWith("day ", StringComparison.Ordinal));
         Assert.All(kept, d => Assert.Contains(d, atRewrite));
-        Assert.True(freed <= 0.9 * full, $"the sums take {freed} bytes of {full}");
+        Assert.Equal(0L, left);
     }
 
     [Fact]
