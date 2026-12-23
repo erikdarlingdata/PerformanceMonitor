@@ -776,7 +776,7 @@ public sealed class McpQueryTools
         [Description("Return each row's full query text instead of a 240-character preview. Default false.")] bool full_text = false,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         McpDataDetailSetting? dataDetail = null,
-        [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0) =>
+        [Description("Rows to skip. Default 0. Take offset and limit together from budget_note: another pair can skip or repeat rows.")] int offset = 0) =>
         GetQueryStoreRegressionsAsync(
             dataService, serverManager, server_name, hours_back, database_name, limit, full_text, as_of,
             dataDetail?.Mode ?? McpDataDetail.Full, fetch: null, McpQueryStoreLivePlans.Budget,

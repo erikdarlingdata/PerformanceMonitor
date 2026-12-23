@@ -163,6 +163,15 @@ export function fanout(read, params, specs, intro = null) {
        claims it nor gets the pointer. */
     let saidEmpty = false;
     let saidBy = "";
+    /* #12933: one all-clear window note per read; a second panel beside it does not repeat it. */
+    let notedAllClear = false;
+    const floorOf = (spec) => {
+      const allClear = !!res.data && res.data.status === "empty";
+      if (allClear && notedAllClear) return null;
+      const note = windowFloorStrip(res.data, spec);
+      notedAllClear = notedAllClear || (allClear && !!note);
+      return note;
+    };
     specs.forEach((spec, i) => {
       const body = shells[i].body;
       if (hidesPanel(spec, res, shells[i], keys[i])) return;
@@ -177,7 +186,7 @@ export function fanout(read, params, specs, intro = null) {
         if (!saidEmpty && emptyHeadline(spec, res) === res.message) saidBy = spec.title;
         saidEmpty = saidEmpty || emptyHeadline(spec, res) === res.message;
         /* #7552: the pointer names the panel that says why. */
-        return mount(body, [keptWindowStrip(res), windowFloorStrip(res.data, spec), leftOutStrip(res.data, spec), repeats ? emptyStrip("Empty for the same reason as " + (saidBy || "the panel that says why") + ".") : panelEmptyStrip(spec, res)]);
+        return mount(body, [keptWindowStrip(res), floorOf(spec), leftOutStrip(res.data, spec), repeats ? emptyStrip("Empty for the same reason as " + (saidBy || "the panel that says why") + ".") : panelEmptyStrip(spec, res)]);
       }
       try {
         /* #2802: a fanout spec carries no `params` of its own (the window lives on the shared fetch above), so
@@ -206,7 +215,7 @@ export function fanout(read, params, specs, intro = null) {
         const below = typeof spec.noteBelowFrom === "function" ? spec.noteBelowFrom(res.data) : null;
         if (isEmptyLine(rendered)) body.className = holdBodyClass(spec);
         else if (loadingClass(spec) === "loading-grid") body.className = filledBodyClass(spec);
-        mount(body, [keptWindowStrip(res), windowFloorStrip(res.data, spec), typeof note === "string" && note.trim() ? noteStrip(spec, note, res.data) : null, leftOutStrip(res.data, spec), rendered, typeof below === "string" && below.trim() ? noteStrip(null, below) : null]);
+        mount(body, [keptWindowStrip(res), floorOf(spec), typeof note === "string" && note.trim() ? noteStrip(spec, note, res.data) : null, leftOutStrip(res.data, spec), rendered, typeof below === "string" && below.trim() ? noteStrip(null, below) : null]);
       } catch (e) {
         mount(body, errorStrip("Could not render this panel: " + (e && e.message ? e.message : String(e))));
       }

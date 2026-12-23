@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -108,6 +109,15 @@ public sealed class PgIndexCandidatesPageBehaviourTests
         Assert.Equal("Sampled predicates (pg_qualstats) is waiting on a setup step on the monitored server. reason for precondition", Str(r, "precondition"));
         Assert.Equal("Sampled predicates (pg_qualstats) could not be read, so this is not an all-clear.", Str(r, "noReason"));
         Assert.Equal("The predicate read was cut.", Str(r, "warned"));
+    }
+
+    /// <summary>#12934: an engine reason on one source must not replace the note, which names that source.</summary>
+    [Fact]
+    public void AnEngineReasonOnOneSource_KeepsTheNoteNamingThatSource()
+    {
+        var r = Run("notes");
+        Assert.StartsWith("Sampled predicates (pg_qualstats)", Str(r, "engine"), StringComparison.Ordinal);
+        Assert.DoesNotContain("permanent engine", Str(r, "engine"), StringComparison.Ordinal);
     }
 
     [Fact]
