@@ -54,7 +54,7 @@ public sealed class PgCollectorsOnOldTargetsLiveTests(ITestOutputHelper output)
     /// </summary>
     private static readonly Dictionary<string, string> Excluded = new(StringComparer.Ordinal)
     {
-        ["pg_schema_changes"] = "it runs through DarlingPgSchemaCapture and not the collector runner, so its ReadAsync throws (#12809). Its catalog SQL has live tests of its own.",
+        ["pg_schema_changes"] = "it runs through DarlingPgSchemaCapture and not the collector runner, so its ReadAsync throws (#12809). TheSchemaChangePass_ListsEachChangeOnce_OnARealOldTarget runs it.",
         ["pg_log_events"] = "measured on run 41160666108, every major: throws 'this service has no log-hash key (#4004)', a service setting the test does not load, and the target has no logging_collector. The log readers are covered live on the 5542-5550 clusters.",
         ["pg_deadlocks"] = "measured on run 41160666108, every major: PgLoggingCollectorOffException, logging_collector is off on the target (the precondition the product reports). Covered live on the 5542-5550 clusters.",
         ["pg_plan_capture"] = "measured on run 41160666108, every major: PgLoggingCollectorOffException, logging_collector is off on the target. Covered live on 5542/5544.",
@@ -343,6 +343,124 @@ public sealed class PgCollectorsOnOldTargetsLiveTests(ITestOutputHelper output)
 
         Assert.Equal(objects.Count, (await PgSchemaReads.DefinitionsAsync(connection, major, objects, server: false, ct)).Count);
         Assert.Equal(server.Count, (await PgSchemaReads.DefinitionsAsync(connection, major, server, server: true, ct)).Count);
+    }
+
+    /// <summary>
+    /// #12809: the schema change pass against the old server: a quiet baseline, one change of each easy kind, then the same view and
+    /// SQL-body function sent again behind another statement, which moves the parse positions stored up to PostgreSQL 16.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ExpectedMajors))]
+    public async Task TheSchemaChangePass_ListsEachChangeOnce_OnARealOldTarget(int major)
+    {
+        var variable = $"DARLING_TEST_PG_TARGET_{major}";
+        var targetConnectionString = Environment.GetEnvironmentVariable(variable);
+        var storeConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        if (string.IsNullOrEmpty(targetConnectionString) && IsTargetRequired(Environment.GetEnvironmentVariable("DARLING_TEST_PG_TARGETS_REQUIRED"), Environment.GetEnvironmentVariable("DARLING_TEST_PG_TARGETS_OPTIONAL"), major))
+        {
+            Assert.Fail($"{variable} is not set but DARLING_TEST_PG_TARGETS_REQUIRED is: the schema change pass did not run against PostgreSQL {major}.");
+        }
+
+        Assert.SkipWhen(string.IsNullOrEmpty(targetConnectionString), $"Set {variable} (start-test-pg.ps1 -Mode StartTargets) to run the schema change pass against a real PostgreSQL {major}.");
+        Assert.SkipWhen(string.IsNullOrEmpty(storeConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the old-target schema pass test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(storeConnectionString!, ct);
+        await using (var migrate = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await migrate.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(migrate, ct);
+        }
+
+        var target = new NpgsqlConnectionStringBuilder(targetConnectionString!) { Pooling = false };
+        var database = "schema_old_" + Guid.NewGuid().ToString("N")[..10];
+        var inDatabase = new NpgsqlConnectionStringBuilder(target.ConnectionString) { Database = database }.ConnectionString;
+        var config = new MonitoredServer
+        {
+            Name = $"pm12809-pg{major}-" + Guid.NewGuid().ToString("N")[..8],
+            Host = target.Host ?? "127.0.0.1",
+            Port = target.Port,
+            Database = target.Database ?? "postgres",
+            Engine = "postgres",
+            Auth = "sql",
+            Username = target.Username ?? "darling",
+            EncryptMode = "Optional",
+            StoredServerId = -Random.Shared.Next(1_000_000, int.MaxValue),
+        };
+
+        await using var admin = await PgSchemaReads.OpenAsync(target.ConnectionString, ct);
+        await PgSchemaReads.ExecuteAsync(admin, "CREATE DATABASE " + database, ct);
+        try
+        {
+            /* The SQL body uses the RETURN form: Npgsql splits a command at every semicolon, one inside BEGIN ATOMIC too. */
+            var replaced = new List<string> { "CREATE OR REPLACE VIEW public.v AS SELECT id FROM public.t WHERE id > 0" };
+            if (major >= 14)
+            {
+                replaced.Add("CREATE OR REPLACE FUNCTION public.f() RETURNS bigint LANGUAGE sql RETURN (SELECT count(*) FROM public.t WHERE id > 0)");
+            }
+
+            await using (var seed = await PgSchemaReads.OpenAsync(inDatabase, ct))
+            {
+                await PgSchemaReads.ExecuteAsync(seed, "CREATE TABLE public.t (id integer); CREATE FUNCTION public.on_t() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'", ct);
+            }
+
+            var runtime = await DarlingServerConnector.ConnectPostgresAsync(
+                config, MonitoredServerConnection.BuildConnectionString(config, target.Password ?? "unused"), NullLogger.Instance, ct);
+            await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var runner = new DarlingCollectorRunner(store, new CollectorDeltaCalculator(), databaseScope: (_, _) => [database]);
+
+            async Task<List<string>> PassAsync()
+            {
+                var result = await DarlingPgSchemaCapture.RunAsync(runner, runtime, ct);
+                Assert.Null(result.Note);
+                await using var command = store.CreateCommand(
+                    "SELECT change_kind || ' ' || object_name FROM collect.pg_schema_changes WHERE database_name = $1 ORDER BY change_kind, object_name");
+                command.Parameters.AddWithValue(database);
+                var rows = new List<string>();
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    rows.Add(reader.GetString(0));
+                }
+
+                return rows;
+            }
+
+            Assert.Empty(await PassAsync());
+
+            await using (var change = await PgSchemaReads.OpenAsync(inDatabase, ct))
+            {
+                await PgSchemaReads.ExecuteAsync(change, "ALTER TABLE public.t ADD COLUMN extra text; CREATE INDEX t_ix ON public.t (id)", ct);
+                foreach (var statement in replaced)
+                {
+                    await PgSchemaReads.ExecuteAsync(change, statement, ct);
+                }
+
+                if (major < 14)
+                {
+                    await PgSchemaReads.ExecuteAsync(change, "CREATE FUNCTION public.f() RETURNS bigint LANGUAGE sql AS 'SELECT count(*) FROM public.t'", ct);
+                }
+
+                await PgSchemaReads.ExecuteAsync(change, "CREATE TRIGGER trg BEFORE INSERT ON public.t FOR EACH ROW EXECUTE PROCEDURE public.on_t()", ct);
+            }
+
+            var changes = await PassAsync();
+            Assert.Equal(new[] { "altered t", "created f()", "created t_ix", "created trg", "created v" }, changes);
+
+            await using (var again = await PgSchemaReads.OpenAsync(inDatabase, ct))
+            {
+                /* One EXECUTE string holds several statements, so each one starts further in, which moves its parse positions. */
+                await PgSchemaReads.ExecuteAsync(again, $"DO $do$ BEGIN EXECUTE $sql$SELECT 1; {string.Join("; ", replaced)}$sql$; END $do$", ct);
+            }
+
+            Assert.Equal(changes, await PassAsync());
+        }
+        finally
+        {
+            await ScratchPostgres.QuiesceTimescaleJobsAsync(target.ConnectionString, database);
+            await PgSchemaReads.ExecuteAsync(admin, $"SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE datname = '{database}'", CancellationToken.None);
+            await PgSchemaReads.ExecuteAsync(admin, "DROP DATABASE IF EXISTS " + database, CancellationToken.None);
+        }
     }
 
     /// <summary>The runner's generic entry point, reached from a non-generic catalog entry through the definition's row type.</summary>
