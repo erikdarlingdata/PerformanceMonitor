@@ -94,7 +94,7 @@ function perfcastSelect(label, value, options, onPick) {
 /**
  * Every hour of the answer: a cut reply gives next_offset, so ask on with the first reply's as_of, at most MAX_CALLS calls in all.
  */
-export async function readProjection(picks, signal, read = readTool) {
+export async function readProjection(picks, signal) {
   const params = {
     server: picks.server,
     lookback_days: picks.lookback,
@@ -103,12 +103,12 @@ export async function readProjection(picks, signal, read = readTool) {
     level_shift: picks.step,
     include_hours: true,
   };
-  const first = await read("get_headroom_projection", params, signal);
+  const first = await readTool("get_headroom_projection", params, signal);
   if (first.kind !== "data" || !first.data || !first.data.cpu) return { res: first, hours: [], cut: false };
   const hours = [...(first.data.cpu.hours || [])];
   let next = first.data.next_offset;
   for (let call = 1; next !== null && next !== undefined && call < MAX_CALLS; call++) {
-    const res = await read("get_headroom_projection", { ...params, as_of: first.data.as_of, offset: next }, signal);
+    const res = await readTool("get_headroom_projection", { ...params, as_of: first.data.as_of, offset: next }, signal);
     if (res.kind !== "data" || !res.data || !res.data.cpu) return { res: first, hours, cut: true };
     hours.push(...(res.data.cpu.hours || []));
     next = res.data.next_offset;
