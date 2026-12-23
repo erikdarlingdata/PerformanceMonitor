@@ -282,9 +282,10 @@ public class ProfileManager : IProfileLookup
     /// <summary>
     /// Imports credential profiles from an external profiles.json file (mirrors <see cref="ServerManager.ImportServersFromFile"/>).
     /// Existing ids are skipped. Secrets are not importable (Credential Manager is per-user/machine), so an imported profile needs its
-    /// secret entered once in the profile editor. Returns (imported, skipped).
+    /// secret entered once in the profile editor. An empty entry, or one whose sign-in type a profile cannot have, is refused. When the
+    /// save fails, the list is what it was before (#12973). Returns (imported, skipped, refused).
     /// </summary>
-    public (int Imported, int Skipped) ImportProfilesFromFile(string profilesJsonPath)
+    public (int Imported, int Skipped, int Refused) ImportProfilesFromFile(string profilesJsonPath)
     {
         if (!File.Exists(profilesJsonPath))
             throw new FileNotFoundException("profiles.json not found", profilesJsonPath);
@@ -295,15 +296,18 @@ public class ProfileManager : IProfileLookup
 
         int imported = 0;
         int skipped = 0;
+        int refused = 0;
 
         lock (_profilesLock)
         {
+            var before = _profiles.Count;
             foreach (var profile in importedProfiles)
             {
                 // Skip a sign-in type a profile cannot have, as loading profiles.json does.
-                if (profile == null || !IsProfileAuthType(profile.AuthType))
+                if (profile == null || string.IsNullOrEmpty(profile.Id) || !IsProfileAuthType(profile.AuthType))
                 {
-                    skipped++;
+                    refused++;
+                    _logger?.LogWarning("Import Settings did not import credential profile '{Name}': it is empty, or its sign-in type is not one a profile can have", profile?.Name);
                     continue;
                 }
                 // Skip if the same id already exists (keep our local secret association intact).
@@ -324,11 +328,21 @@ public class ProfileManager : IProfileLookup
             }
 
             if (imported > 0)
-                SaveProfiles();
+            {
+                try
+                {
+                    SaveProfiles();
+                }
+                catch
+                {
+                    _profiles.RemoveRange(before, _profiles.Count - before);
+                    throw;
+                }
+            }
         }
 
-        _logger?.LogInformation("Imported {Imported} credential profiles, skipped {Skipped}", imported, skipped);
-        return (imported, skipped);
+        _logger?.LogInformation("Imported {Imported} credential profiles, skipped {Skipped}, refused {Refused}", imported, skipped, refused);
+        return (imported, skipped, refused);
     }
 
     private void LoadProfiles()
