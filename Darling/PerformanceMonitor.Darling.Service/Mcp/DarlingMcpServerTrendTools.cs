@@ -319,7 +319,9 @@ public sealed class DarlingMcpServerTrendTools
                 postgres,
                 collector == "collection_log" ? DataWindowFloor.Source.ForCollectionLog() : DataWindowFloor.Source.ForCollectorTable(collector),
                 serverName, start, end, cancellationToken),
-            start, end, collector, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken);
+            start, end, collector, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken,
+            /* #12948: the collection log is not a collector's own table, so it has no run of its own to judge. */
+            watched: collector == "collection_log" ? null : DarlingMcpWindowNotice.WatchedByTable(postgres, collector, serverName, start, end, null, cancellationToken));
 
     /// <summary>Series were named and none has a sample in the window: say so, and list what the window did record.</summary>
     private static async Task<string> NoNamedSeriesAsync(

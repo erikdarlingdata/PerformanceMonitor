@@ -70,6 +70,12 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0, $6 FROM collecti
             await SeedRunAsync(ReportCollector, end.AddHours(-3), "SUCCESS", LossNote, c, name);
             await SeedRunAsync(ReportCollector, end.AddMinutes(-2), "SUCCESS", OffNote, c, name);
 
+            /* #12948: the report collector ran over the whole range, so a snapshot run changes nothing but the hint. */
+            for (var hours = 1; hours <= 24; hours++)
+            {
+                await SeedRunAsync(ReportCollector, end.AddHours(-hours).AddMinutes(-2), "SUCCESS", OffNote, c, name);
+            }
+
             /* The DMV snapshot did not cover the window: its one good run is before the window and the run inside it failed. The
                answer is what it is on any server, with no word about the threshold. */
             await SeedRunAsync(SnapshotCollector, end.AddHours(-25), "SUCCESS", null, c, name);

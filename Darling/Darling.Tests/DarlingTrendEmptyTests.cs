@@ -77,6 +77,15 @@ public sealed class DarlingTrendEmptyTests
                the empty answer says so instead of claiming the window was genuinely quiet. */
             AssertNothingReadWindow(await DarlingMcpTrendTools.GetMemoryTrend(postgres, ServerName, 1));
             AssertNothingReadWindow(await DarlingMcpTrendTools.GetFileIoTrend(postgres, ServerName, 1));
+            /* #12948: the query collector ran over the whole hour and stored nothing, so its window is quiet. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-3)));
+            for (var minutes = 1; minutes <= 71; minutes += 10)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1, $2, $3, 'query_stats', $4, 10, 'SUCCESS', 0)",
+                    CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(MinutesAgo(minutes)));
+            }
+
             AssertQuietWindow(await DarlingMcpTrendTools.GetQueryDurationTrend(postgres, ServerName, 1));
 
             /* ── inside the window: the trend payload, envelope gone ── */
@@ -168,7 +177,7 @@ public sealed class DarlingTrendEmptyTests
         Assert.Equal("empty", root.GetProperty("status").GetString());
         Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
         var text = root.GetProperty("message").GetString()!;
-        Assert.Contains("not a report that nothing happened", text, StringComparison.Ordinal);
+        Assert.Contains("so nothing was watched.", text, StringComparison.Ordinal);
         Assert.DoesNotContain("genuinely quiet", text, StringComparison.Ordinal);
     }
 
@@ -225,6 +234,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM memory_stats WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM file_io_stats WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_stats WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);
     }
