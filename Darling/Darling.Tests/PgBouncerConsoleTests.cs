@@ -161,11 +161,14 @@ public class PgBouncerConsoleTests
     public async Task ARootCertificatePathThatCannotBeRead_IsUnreachable_NotAThrow()
     {
         using var server = new FakePgBouncer { Tls = FakeTls.Yes }.Start();
+        /* A folder where the root file should be. No trailing separator, so the read is denied and not "not found". */
+        var folder = Directory.CreateTempSubdirectory();
 
         var reading = await PgBouncerConsole.ReadAsync(
-            Options(server, PgBouncerTlsMode.VerifyFull) with { RootCertificate = Path.GetTempPath() }, [], Ct);
+            Options(server, PgBouncerTlsMode.VerifyFull) with { RootCertificate = folder.FullName }, [], Ct);
 
         Assert.Equal(PgBouncerStatus.Unreachable, reading.Status);
+        folder.Delete();
     }
 
     [Theory]
