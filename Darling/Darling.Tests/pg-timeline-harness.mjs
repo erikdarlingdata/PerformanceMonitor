@@ -30,7 +30,7 @@ const answers = {
   deadlocks: data({ deadlocks: [] }),
   config: { kind: "error", message: "boom" },
   logs: data({ events: [{ occurred_at: T(3), severity: "FATAL", family: "error" }] }),
-  /* #12904: get_pg_log_events, newest first. The middle one is an autovacuum message that names no run. */
+  /* #12904: get_pg_log_events, newest first. The middle one is a run stored without its lifted figures. */
   vacuum: data({ truncated: true, events: [
     { occurred_at: T(4), family: "autovacuum", database_name: "app", autovacuum: { relation_name: "public.items", kind: "analyze" } },
     { occurred_at: T(2), family: "autovacuum", database_name: "app", autovacuum: null },
@@ -60,6 +60,8 @@ const cutModel = mod.buildTimeline({ ...answers, alerts: data({ alerts: [
   { alert_time: T(10), metric_name: "High CPU", severity: "critical" },
   { alert_time: T(-5), metric_name: "Too Early", severity: "critical" },
 ], truncated: true }) }, window);
+/* #12904: a page whose only runs fell before a picked start is a data answer with no events. */
+const noRuns = mod.buildTimeline({ ...answers, vacuum: data({ events: [] }) }, window).rows.find((r) => r.key === "autovacuum");
 const strip = (k) => model.strips.find((s) => s.key === k);
 const row = (k) => model.rows.find((r) => r.key === k);
 
@@ -87,6 +89,7 @@ console.log(JSON.stringify({
   logs: { n: row("logs").markers.length, capNote: row("logs").capNote },
   autovacuum: row("autovacuum").markers.map((m) => m.text),
   autovacuumCapNote: row("autovacuum").capNote,
+  autovacuumNone: noRuns.note,
   events: { n: row("events").markers.length, note: row("events").note },
   alerts: row("alerts").markers.map((m) => m.text),
   alertsCap: {

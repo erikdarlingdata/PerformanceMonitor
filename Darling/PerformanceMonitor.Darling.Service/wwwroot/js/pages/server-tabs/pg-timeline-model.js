@@ -64,13 +64,13 @@ const withFindingAsMessage = (res) => {
     : res;
 };
 
+/* A server logs only the autovacuum runs its settings ask for, so no logged run is not no run (#12904). */
+const NONE_LOGGED = "None logged";
+
 /** The short line of a marker row that found nothing. It claims no more than the read looked at. */
 function quietLine(key, res) {
-  /* A server logs only the autovacuum runs its settings ask for, so no logged run is not no run (#12904). */
-  const none = key === "autovacuum" ? "None logged" : "None reported";
-  return res.hints && res.hints.window_truncated === true
-    ? none + ", but the store does not cover the whole window."
-    : none + " in this window.";
+  const none = key === "autovacuum" ? NONE_LOGGED : "None reported";
+  return none + (res.hints && res.hints.window_truncated === true ? ", but the store does not cover the whole window." : " in this window.");
 }
 
 const rowsOf = (res, key) => (res && res.kind === "data" && res.data && Array.isArray(res.data[key]) ? res.data[key] : []);
@@ -93,7 +93,7 @@ function markerRow(key, title, color, answer, label, marks, limit) {
   const status = timelineStatusSentence(res, label);
   return {
     key, title, color, markers: marks,
-    note: marks.length ? null : key !== "restarts" && foundNothing(res) ? quietLine(key, res) : (status || "None in this window."),
+    note: marks.length ? null : key !== "restarts" && foundNothing(res) ? quietLine(key, res) : (status || (key === "autovacuum" ? NONE_LOGGED : "None") + " in this window."),
     status: marks.length ? null : status,
     /* The read was capped: the newest rows came back, so older marks may be missing from the left of the axis. The note comes from the read's own
        `truncated` flag (#12339), never from the mark count: a page of exactly `limit` rows that held everything is not capped, and the alerts row
@@ -110,6 +110,12 @@ function marksOf(rows, timeKey, textOf) {
     if (d) out.push({ t: d.getTime(), text: textOf(r) });
   }
   return out.sort((a, b) => a.t - b.t);
+}
+
+/** What a logged run was about. A run stored without its `autovacuum` part has only its time. */
+function autovacuumRunText(r) {
+  if (!r.autovacuum) return "Autovacuum run";
+  return (r.database_name ? r.database_name + "." : "") + r.autovacuum.relation_name + (r.autovacuum.kind === "analyze" ? " (analyze)" : "");
 }
 
 /** The reads the timeline asks, by key: `[key, tool param overrides, row cap or 0]`. The tool name comes from the registry. */
@@ -184,9 +190,7 @@ export function buildTimeline(reads, window) {
     markerRow("logs", "Log errors", "#ef5350", reads.logs, "log errors",
       marksOf(rowsOf(reads.logs, "events"), "occurred_at", (r) => (r.severity || "ERROR") + (r.family ? " " + r.family : "")), TIMELINE_READ_PARAMS.logs.limit),
     markerRow("autovacuum", "Autovacuum runs", "#4db6ac", reads.vacuum, "autovacuum runs",
-      /* The log event's `autovacuum` part names the run. An event without one is another autovacuum message. */
-      marksOf(rowsOf(reads.vacuum, "events").filter((r) => r.autovacuum), "occurred_at", (r) => (r.database_name ? r.database_name + "." : "")
-        + r.autovacuum.relation_name + (r.autovacuum.kind === "analyze" ? " (analyze)" : "")), TIMELINE_READ_PARAMS.vacuum.limit),
+      marksOf(rowsOf(reads.vacuum, "events"), "occurred_at", autovacuumRunText), TIMELINE_READ_PARAMS.vacuum.limit),
     markerRow("events", "Instance events", "#ce93d8", reads.events, "instance events",
       marksOf(rowsOf(reads.events, "events"), "event_time", (r) => r.event_kind || "Instance event"), TIMELINE_READ_PARAMS.events.limit),
     markerRow("alerts", "Alerts", "#ff7043", reads.alerts, "alerts",
