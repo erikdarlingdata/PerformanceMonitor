@@ -25,35 +25,23 @@ namespace Darling.Tests;
 public sealed class FinOpsRecommendationsCharacterizationTests
 {
     private const string SecondaryDetail =
-        "This instance is currently a secondary replica in an Availability Group. " +
-        "Every replica in an AG must run the same SQL Server edition, so edition and " +
-        "licensing decisions apply to the whole group and should be evaluated on the " +
-        "primary replica. A secondary used only for failover may also be covered by " +
-        "Software Assurance rather than separately licensed.";
+        "This is an Availability Group secondary, and every replica must run the same SQL Server edition, so decide edition and licensing on the primary. " +
+        "A failover-only secondary may be covered by Software Assurance rather than separately licensed.";
 
     private const string Modern2019Detail =
-        "Starting with SQL Server 2019, most previously Enterprise-only features " +
-        "(including TDE, compression, partitioning, and columnstore) are available " +
-        "in Standard Edition. Review whether remaining Enterprise-only features " +
-        "(such as Always On availability groups with multiple secondaries) are in use " +
-        "before considering a downgrade to Standard Edition.";
+        "Since SQL Server 2019, TDE, compression, partitioning, columnstore and most other former Enterprise-only features are in Standard Edition. " +
+        "Before downgrading, check whether any other Enterprise-only feature is in use, such as Always On availability groups with multiple secondaries.";
 
     private const string PreTdeDetail =
-        "No databases use Transparent Data Encryption (TDE). Only TDE was checked: other features, " +
-        "such as Resource Governor, online index operations, or more cores or memory than Standard Edition can use, " +
-        "can also need Enterprise Edition on this version. " +
-        "Review whether Standard Edition would meet workload requirements for potential license savings.";
+        "No database uses TDE, and nothing else was checked. Resource Governor, online index operations, or more cores or memory than Standard Edition can use " +
+        "can also need Enterprise on this version, so check your workload against Standard Edition before downgrading to save on licensing.";
 
     private const string AgCaveat =
-        " Note: this instance is the primary replica of an Always On Availability Group. Standard Edition " +
-        "supports only Basic Availability Groups, which are limited to two replicas, a single database per " +
-        "group, and provide no readable secondary or backups on the secondary " +
-        "(see https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/basic-availability-groups-always-on-availability-groups#limitations). " +
-        "Factor this into any downgrade decision.";
+        " This is an Availability Group primary. Standard Edition allows only Basic Availability Groups: two replicas, one database per group, and no readable secondary or backups on the secondary (see https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/basic-availability-groups-always-on-availability-groups#limitations).";
 
     private const string CoreMathDetail =
-        "Based on list pricing differential of ~$5,000/core/year between Enterprise and Standard. " +
-        "Actual savings depend on your licensing agreement. See Enterprise feature audit for downgrade blockers.";
+        "Based on about $5,000 per core per year between Enterprise and Standard list prices, and your licensing agreement changes the real figure. " +
+        "Check the Enterprise feature audit for downgrade blockers first.";
 
     private const string Enterprise = "Enterprise Edition (64-bit)";
 

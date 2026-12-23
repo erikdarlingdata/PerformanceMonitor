@@ -54,13 +54,12 @@ public sealed class FleetSweepOfflineBeforeRestartTests
 
         var offline = composition.Verdicts.Single(v => v.ServerId == 1);
         Assert.Equal("No Data", offline.Band);
-        Assert.Contains("already offline before the restart", offline.BandReason, StringComparison.Ordinal);
-        Assert.Contains("classified offline, not startup-transient", offline.BandReason, StringComparison.Ordinal);
-        Assert.Contains(Started.AddDays(-9).ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture), offline.BandReason, StringComparison.Ordinal);
+        Assert.Contains("offline before the service restarted", offline.BandReason, StringComparison.Ordinal);
+                Assert.Contains(Started.AddDays(-9).ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture), offline.BandReason, StringComparison.Ordinal);
 
         var transient = composition.Verdicts.Single(v => v.ServerId == 2);
-        Assert.Contains("startup-transient", transient.BandReason, StringComparison.Ordinal);
-        Assert.DoesNotContain("already offline", transient.BandReason, StringComparison.Ordinal);
+        Assert.Contains("had just restarted", transient.BandReason, StringComparison.Ordinal);
+        Assert.DoesNotContain("offline before", transient.BandReason, StringComparison.Ordinal);
 
         Assert.Contains(composition.WatchItems, w => w.ServerId == 1 && w.ItemKey == FleetSweepEngine.CollectionStaleItemKey);
         Assert.DoesNotContain(composition.WatchItems, w => w.ServerId == 2 && w.ItemKey == FleetSweepEngine.CollectionStaleItemKey);
@@ -75,8 +74,8 @@ public sealed class FleetSweepOfflineBeforeRestartTests
             new FleetSweepServerReading(1, "aged-out", default, 0, null, null, Now.AddDays(-400)),
             new FleetSweepServerReading(2, "brand-new", default, 0, null, null, Started.AddMinutes(-1)));
 
-        Assert.Contains("already offline before the restart", composition.Verdicts.Single(v => v.ServerId == 1).BandReason, StringComparison.Ordinal);
-        Assert.Contains("startup-transient", composition.Verdicts.Single(v => v.ServerId == 2).BandReason, StringComparison.Ordinal);
+        Assert.Contains("offline before the service restarted", composition.Verdicts.Single(v => v.ServerId == 1).BandReason, StringComparison.Ordinal);
+        Assert.Contains("had just restarted", composition.Verdicts.Single(v => v.ServerId == 2).BandReason, StringComparison.Ordinal);
     }
 
     /// <summary>#8464: a target registered inside the retention horizon whose collectors have run and all failed (collector rows, no
@@ -98,12 +97,11 @@ public sealed class FleetSweepOfflineBeforeRestartTests
 
         var composition = Compose(failing, registeredAfter, untried);
         var offline = composition.Verdicts.Single(v => v.ServerId == 1);
-        Assert.Contains("already offline before the restart", offline.BandReason, StringComparison.Ordinal);
-        Assert.Contains("every collection fails", offline.BandReason, StringComparison.Ordinal);
-        Assert.DoesNotContain("retained history", offline.BandReason, StringComparison.Ordinal);
-        Assert.Contains("classified offline, not startup-transient", offline.BandReason, StringComparison.Ordinal);
-        Assert.Contains("startup-transient", composition.Verdicts.Single(v => v.ServerId == 2).BandReason, StringComparison.Ordinal);
-        Assert.Contains("startup-transient", composition.Verdicts.Single(v => v.ServerId == 3).BandReason, StringComparison.Ordinal);
+        Assert.Contains("offline before the service restarted", offline.BandReason, StringComparison.Ordinal);
+        Assert.Contains("Every collection was already failing", offline.BandReason, StringComparison.Ordinal);
+        Assert.DoesNotContain("is stored for it", offline.BandReason, StringComparison.Ordinal);
+        Assert.Contains("had just restarted", composition.Verdicts.Single(v => v.ServerId == 2).BandReason, StringComparison.Ordinal);
+        Assert.Contains("had just restarted", composition.Verdicts.Single(v => v.ServerId == 3).BandReason, StringComparison.Ordinal);
     }
 
     /// <summary>A server that has data in the span is never offline before the restart, whatever its last collection says.</summary>

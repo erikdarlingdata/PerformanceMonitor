@@ -101,14 +101,18 @@ public static class ProvisioningVerdict
         string.Create(System.Globalization.CultureInfo.CurrentCulture, $"{NotEnoughDataShortLabel} ({samples:N0} {(samples == 1 ? "sample" : "samples")})");
 
     /// <summary>The words a screen shows for a verdict token: "No Data" for none, "N/A" for a logical server's master, "not enough data yet
-    /// (6 samples)" for <see cref="NotEnoughData"/> (the short form when <paramref name="samples"/> is null), else the token with spaces.
+    /// (6 samples)" for <see cref="NotEnoughData"/> (the short form when <paramref name="samples"/> is null), else the token in sentence case.
     /// One place, so the Viewer, Lite and the web page read alike (#6139).</summary>
     public static string StatusLabel(string? status, long? samples = null) =>
         string.IsNullOrEmpty(status) ? "No Data"
         : status == NotApplicable ? NotApplicableLabel
         : status == NotJudgedSecondary ? NotJudgedSecondaryLabel
         : status == NotEnoughData ? (samples is long n ? NotEnoughDataLabel(n) : NotEnoughDataShortLabel)
-        : status.Replace("_", " ");
+        : SentenceCase(status);
+
+    /* RIGHT_SIZED reads "Right sized". */
+    private static string SentenceCase(string token) =>
+        string.Concat(token[..1].ToUpperInvariant(), token[1..].Replace('_', ' ').ToLowerInvariant());
 
     /// <summary>The sentence shown beside <see cref="NotEnoughData"/>.</summary>
     public static string NotEnoughDataExplanation(long samples) =>

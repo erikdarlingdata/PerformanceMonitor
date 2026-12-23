@@ -67,7 +67,7 @@ export const MEMORY_STATS = [
 const DERIVED_KEYS = ["verdict_label", "verdict_sev", "day_label", "monthly_cost_text", "annual_cost_text", "workers_in_use"];
 
 const SUMMARY_STATS = [
-  /* #7562: the word UNDER PROVISIONED is wider than a tile at the full value size and broke before its last letter, so it takes the small size. */
+  /* #7562: the words Under provisioned are wider than a tile at the full value size and broke before its last letter, so it takes the small size. */
   { key: "verdict_label", label: "Verdict", format: "text", small: true },
   { key: "health_score", label: "Health", format: "int" },
   { key: "monthly_cost_text", label: "Budget", format: "text" },
@@ -123,7 +123,8 @@ function verdictLabel(v, samples) {
   if (v === "NOT_APPLICABLE") return "N/A";
   if (v === "NOT_JUDGED_SECONDARY") return "Not judged (secondary replica)";
   if (v === "NOT_ENOUGH_DATA") return samples == null ? "not enough data yet" : "not enough data yet (" + fmtInt(samples) + (samples === 1 ? " sample)" : " samples)");
-  return String(v).replace(/_/g, " ");
+  const words = String(v).replace(/_/g, " ").toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 function trendDay(s) {

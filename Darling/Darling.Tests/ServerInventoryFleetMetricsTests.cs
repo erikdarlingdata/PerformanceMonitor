@@ -201,6 +201,6 @@ public sealed class ServerInventoryFleetMetricsTests
         Assert.Equal("not enough data yet", new ServerPropertyRow { ProvisioningStatus = ProvisioningVerdict.NotEnoughData }.ProvisioningDisplay);
         Assert.Equal("not enough data yet", new ProvisioningTrendRow { Status = ProvisioningVerdict.NotEnoughData }.StatusDisplay);
         Assert.Equal("not enough data yet (6 samples)", ProvisioningVerdict.StatusLabel(ProvisioningVerdict.NotEnoughData, 6));
-        Assert.Equal("OVER PROVISIONED", new ServerPropertyRow { ProvisioningStatus = ProvisioningVerdict.OverProvisioned }.ProvisioningDisplay);
+        Assert.Equal("Over provisioned", new ServerPropertyRow { ProvisioningStatus = ProvisioningVerdict.OverProvisioned }.ProvisioningDisplay);
     }
 }

@@ -326,7 +326,7 @@ public sealed class FleetSweepEngineTests
         var composition = ComposeSimple(new[] { faulted, Healthy(2, "server-b") });
 
         Assert.False(composition.Run.InstrumentsAlive);
-        Assert.Contains("Unreadable is not quiet", composition.Verdicts.Single(v => v.ServerId == 1).BandReason, StringComparison.Ordinal);
+        Assert.Contains("Could not read this server's data", composition.Verdicts.Single(v => v.ServerId == 1).BandReason, StringComparison.Ordinal);
         Assert.Contains("boom: socket reset", composition.Run.InstrumentLivenessJson, StringComparison.Ordinal);
 
         /* No staleness item for a server the sweep could not read — a fault is not evidence of
@@ -372,7 +372,7 @@ public sealed class FleetSweepEngineTests
             previousRun: PreviousRun(alertsEnabled: false),
             instruments: SteadyInstruments(passes: 500));
         Assert.True(muted.Run.InstrumentsAlive);
-        Assert.Contains("Expected under the alert master switch", muted.Run.InstrumentLivenessJson, StringComparison.Ordinal);
+        Assert.Contains("the alert master switch was off", muted.Run.InstrumentLivenessJson, StringComparison.Ordinal);
 
         /* A restart since the previous sweep resets the in-memory counter: baseline declared reset,
            comparison declared unjudgeable, liveness not failed on it. */
@@ -807,7 +807,7 @@ public sealed class FleetSweepEngineTests
         /* The no-data card names the window and the classification. */
         var stale = composition.Verdicts.Single(v => v.ServerId == 1);
         Assert.Equal("No Data", stale.Band);
-        Assert.Contains("startup-transient", stale.BandReason, StringComparison.Ordinal);
+        Assert.Contains("had just restarted", stale.BandReason, StringComparison.Ordinal);
 
         /* No staleness item opens, and the standing one is OMITTED — untouched, not missed. */
         Assert.DoesNotContain(composition.WatchItems, w => w.ItemKey == FleetSweepEngine.CollectionStaleItemKey);

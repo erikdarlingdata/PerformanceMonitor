@@ -61,7 +61,7 @@ public sealed class FinOpsDisplayDetailsBehaviourTests
     public void TheVerdictTileUsesTheSmallSize_SoUnderProvisionedIsNotBrokenBeforeItsLastLetter()
     {
         var tile = Result.Value.GetProperty("verdictTile");
-        Assert.Equal("UNDER PROVISIONED", tile[1].GetString());
+        Assert.Equal("Under provisioned", tile[1].GetString());
         Assert.Contains("small", tile[0].GetString());
     }
 

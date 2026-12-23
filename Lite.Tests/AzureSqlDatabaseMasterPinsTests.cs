@@ -70,6 +70,6 @@ public sealed class AzureSqlDatabaseMasterPinsTests
     public void ProvisioningTrendRow_ShowsNotApplicableAsTheCardDoes()
     {
         Assert.Equal(ProvisioningVerdict.NotApplicableLabel, new ProvisioningTrendRow { Status = ProvisioningVerdict.NotApplicable }.StatusDisplay);
-        Assert.Equal("OVER PROVISIONED", new ProvisioningTrendRow { Status = ProvisioningVerdict.OverProvisioned }.StatusDisplay);
+        Assert.Equal("Over provisioned", new ProvisioningTrendRow { Status = ProvisioningVerdict.OverProvisioned }.StatusDisplay);
     }
 }

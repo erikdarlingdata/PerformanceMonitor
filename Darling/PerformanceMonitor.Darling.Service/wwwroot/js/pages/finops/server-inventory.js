@@ -21,9 +21,9 @@ const LIMIT = 200;
 let showRemoved = false;
 const BAND_SEV = { good: "Healthy", fair: "Warning", poor: "Critical" };
 const PROVISIONING = {
-  RIGHT_SIZED: ["RIGHT SIZED", "Healthy"],
-  OVER_PROVISIONED: ["OVER PROVISIONED", "Warning"],
-  UNDER_PROVISIONED: ["UNDER PROVISIONED", "Critical"],
+  RIGHT_SIZED: ["Right sized", "Healthy"],
+  OVER_PROVISIONED: ["Over provisioned", "Warning"],
+  UNDER_PROVISIONED: ["Under provisioned", "Critical"],
   NOT_APPLICABLE: ["N/A", null],
   /* ProvisioningVerdict.NotJudgedSecondaryLabel (#7705): a secondary replica's own load does not size it. */
   NOT_JUDGED_SECONDARY: ["Not judged (secondary replica)", null],

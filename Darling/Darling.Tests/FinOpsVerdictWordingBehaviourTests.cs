@@ -65,7 +65,7 @@ public sealed class FinOpsVerdictWordingBehaviourTests
         Assert.Contains(ProvisioningVerdict.NotEnoughDataLabel(6), six);
         Assert.Contains(ProvisioningVerdict.NotEnoughDataExplanation(6), six);
         Assert.DoesNotContain("NOT ENOUGH DATA", six);
-        Assert.DoesNotContain("OVER PROVISIONED", six);
+        Assert.DoesNotContain("Over provisioned", six);
         // The trend has no count per day: the short form, the same words.
         Assert.Contains(ProvisioningVerdict.NotEnoughDataShortLabel, six);
 
@@ -77,7 +77,7 @@ public sealed class FinOpsVerdictWordingBehaviourTests
     {
         var run = Run();
         var stolen = run.GetProperty("highStolen").GetString()!;
-        Assert.Contains("UNDER PROVISIONED", stolen);
+        Assert.Contains("Under provisioned", stolen);
         Assert.Contains("outside the buffer pool", stolen);
 
         Assert.DoesNotContain("outside the buffer pool", run.GetProperty("plain").GetString()!);
@@ -100,6 +100,6 @@ public sealed class FinOpsVerdictWordingBehaviourTests
         var run = Run();
         Assert.Contains(ProvisioningVerdict.NotEnoughDataShortLabel, run.GetProperty("inventoryLowSamples").GetString()!);
         Assert.DoesNotContain("NOT ENOUGH DATA", run.GetProperty("inventoryLowSamples").GetString()!);
-        Assert.Contains("OVER PROVISIONED", run.GetProperty("inventoryOver").GetString()!);
+        Assert.Contains("Over provisioned", run.GetProperty("inventoryOver").GetString()!);
     }
 }

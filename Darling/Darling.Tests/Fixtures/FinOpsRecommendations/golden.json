@@ -46,7 +46,7 @@
         "Severity": "Low",
         "Confidence": "Low",
         "Finding": "Enterprise to Standard would save ~$6,667/mo at list pricing (16 cores)",
-        "Detail": "Based on list pricing differential of ~$5,000/core/year between Enterprise and Standard. Actual savings depend on your licensing agreement. See Enterprise feature audit for downgrade blockers.",
+        "Detail": "Based on about $5,000 per core per year between Enterprise and Standard list prices, and your licensing agreement changes the real figure. Check the Enterprise feature audit for downgrade blockers first.",
         "EstMonthlySavings": 6666.6666666666666666666666667
       },
       {
@@ -128,7 +128,7 @@
         "Severity": "Low",
         "Confidence": "Low",
         "Finding": "Enterprise to Standard would save ~$6,667/mo at list pricing (16 cores)",
-        "Detail": "Based on list pricing differential of ~$5,000/core/year between Enterprise and Standard. Actual savings depend on your licensing agreement. See Enterprise feature audit for downgrade blockers.",
+        "Detail": "Based on about $5,000 per core per year between Enterprise and Standard list prices, and your licensing agreement changes the real figure. Check the Enterprise feature audit for downgrade blockers first.",
         "EstMonthlySavings": 6666.6666666666666666666666667
       },
       {

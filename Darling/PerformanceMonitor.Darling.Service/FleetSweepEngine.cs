@@ -202,8 +202,7 @@ public static class FleetSweepEngine
                    with a reason that says which it is — and the liveness block goes red below, so the
                    header cannot read green over this card. */
                 band = DailyHealthBandCalculator.Label(DailyHealthBand.NoData);
-                reason = "The sweep could not read this server's signals: " + fault
-                    + ". Unreadable is not quiet. Instrument liveness is red for this sweep.";
+                reason = "Could not read this server's data: " + fault + ".";
                 readFaults.Add((reading.ServerName, fault));
             }
             else
@@ -225,17 +224,14 @@ public static class FleetSweepEngine
                 {
                     DailyHealthBand.Healthy => null,
                     DailyHealthBand.NoData when reading.WasOfflineBeforeRestart(instruments.ServiceStartedUtc) =>
-                        "No collection inside the sweep span. " + (reading.LastCollectionUtc is { } lastSeen
-                            ? "The server's last collection was " + lastSeen.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC, "
+                        reading.LastCollectionUtc is { } lastSeen
+                            ? "No collection. It was offline before the service restarted. Last collection "
+                                + lastSeen.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC."
                             : reading.WasFailingBeforeRestart(instruments.ServiceStartedUtc)
-                                ? "Its collectors run and every collection fails, and they were failing "
-                                : "The store holds no collection from it within its retained history, ")
-                        + "before the service started (" + instruments.ServiceStartedUtc.ToString("o")
-                        + "), so it was already offline before the restart: classified offline, not startup-transient.",
-                    DailyHealthBand.NoData when inSettleWindow =>
-                        "No collection inside the sweep span. Inside the post-restart settle window (service started "
-                        + instruments.ServiceStartedUtc.ToString("o") + "), classified startup-transient, not an outage.",
-                    DailyHealthBand.NoData => "No collection inside the sweep span.",
+                                ? "No collection. Every collection was already failing before the service restarted."
+                                : "No collection. It was offline before the service restarted, and no collection is stored for it.",
+                    DailyHealthBand.NoData when inSettleWindow => "No collection yet. The service had just restarted.",
+                    DailyHealthBand.NoData => "No collection in this sweep.",
                     _ => string.Join("; ", DailyHealthBandCalculator.BuildReasons(reading.Signals, reading.PeakBlockWaitMs)),
                 };
                 if (floored)
@@ -454,19 +450,19 @@ public static class FleetSweepEngine
         if (readFaults.Count > 0)
         {
             alive = false;
-            notes.Add($"{CountText.Plural(readFaults.Count, "server signal read")} failed: {(readFaults.Count == 1 ? "that server is" : "those servers are")} unreadable, not quiet.");
+            notes.Add($"{CountText.Plural(readFaults.Count, "server signal read")} failed, so {(readFaults.Count == 1 ? "that server is" : "those servers are")} unreadable.");
         }
 
         if (serversExpected > 0 && serversReported == 0)
         {
             if (inSettleWindow)
             {
-                notes.Add("Fleet-wide quiet inside the post-restart settle window. Startup transient, not judged.");
+                notes.Add("No server has reported yet. The service had just restarted.");
             }
             else
             {
                 alive = false;
-                notes.Add("No server reported any collection inside the span. The collection instruments are not advancing.");
+                notes.Add("No server reported a collection in this sweep. Collection has stopped.");
             }
         }
 
@@ -491,23 +487,21 @@ public static class FleetSweepEngine
             if (alertsEnabled && previousRun is { AlertsEnabled: true } && serversReported > 0 && !inSettleWindow)
             {
                 alive = false;
-                notes.Add($"The alert-pass counter is frozen at {instruments.AlertPassesTotal} since the previous sweep "
-                    + "while alerts are enabled and servers are reporting. The alert path's instruments are not advancing.");
+                notes.Add($"The alert check count is frozen at {instruments.AlertPassesTotal.ToString("N0", CultureInfo.InvariantCulture)} since the previous sweep, "
+                    + "though alerts are on and servers are reporting. Alerting has stopped.");
             }
             else if (!alertsEnabled || previousRun is { AlertsEnabled: false })
             {
-                notes.Add("The alert-pass counter did not advance. Expected under the alert master switch, which stops "
-                    + "the pass before it is counted; stated so the frozen counter reads as the mute, not as a dead path.");
+                notes.Add("No alert checks were counted. This is expected, because the alert master switch was off.");
             }
             else
             {
-                notes.Add("The alert-pass counter did not advance; not judged (settle window or no reporting servers).");
+                notes.Add("No alert checks were counted. Not judged, because the service had just restarted or no server reported.");
             }
         }
         else if (baselineReset)
         {
-            notes.Add("Service restarted since the previous sweep: the pass-counter baseline reset, so counter advance "
-                + "is not judgeable this sweep.");
+            notes.Add("The service restarted since the previous sweep, so alert checks cannot be compared this time.");
         }
 
         var json = JsonSerializer.Serialize(new
