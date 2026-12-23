@@ -48,10 +48,48 @@ public partial class FleetSweepsTab : UserControl
     /// <summary>Reloads the timeline, the selected sweep and the worklist (the shell calls this when the tab becomes visible / on the timer).</summary>
     public async Task RefreshAsync()
     {
+        /* The store host is asked of the service once per tab, then only by Refresh, never by the timer (#12805). */
+        var storeHost = _storeHostAsked ? Task.CompletedTask : LoadStoreHostAsync();
         await LoadTimelineAsync();
         await Task.WhenAll(LoadDetailAsync(), LoadWatchItemsAsync());
         StampIfLoaded();
+        await storeHost;
     }
+
+    private bool _storeHostAsked;
+
+    private async Task LoadStoreHostAsync()
+    {
+        if (_dataService == null)
+        {
+            return;
+        }
+
+        _storeHostAsked = true;
+        var gen = _loads.Claim(nameof(LoadStoreHostAsync));
+        StoreHost.ShowMessage("Loading...");
+        StoreHostView view;
+        try
+        {
+            view = await _dataService.RequestStoreHostAsync();
+        }
+        catch (ViewerReadOnlyException)
+        {
+            view = StoreHostView.Only(ViewerDataService.StoreHostNeedsEditText);
+        }
+        catch (Exception ex)
+        {
+            ViewerLogger.Error("FleetSweeps", "store host read failed", ex);
+            view = StoreHostView.Only(ViewerDataService.StoreHostFailedText);
+        }
+
+        if (!_loads.Superseded(nameof(LoadStoreHostAsync), gen))
+        {
+            StoreHost.Show(view);
+        }
+    }
+
+    private void StoreHostScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);
 
     /// <summary>Each load's last outcome: true once its read put its content on screen, false once a read failed. A load that a newer one
     /// superseded leaves its outcome to that newer load.</summary>
@@ -281,5 +319,11 @@ public partial class FleetSweepsTab : UserControl
         }
     }
 
-    private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
+    private async void RefreshButton_Click(object sender, RoutedEventArgs e)
+    {
+        /* A first open asks inside RefreshAsync, so only a later press asks here. */
+        var storeHost = _storeHostAsked ? LoadStoreHostAsync() : Task.CompletedTask;
+        await RefreshAsync();
+        await storeHost;
+    }
 }

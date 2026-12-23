@@ -1199,7 +1199,7 @@ public sealed partial class DarlingWorker
         var commandExecutor = new DarlingCommandExecutor(postgres, commandHost, serviceInstance, _logger,
             McpDataDetailModes.TryParse(config.Mcp.DataDetail, out McpDataDetail commandDataDetail) ? commandDataDetail : McpDataDetail.MetadataOnly,
             () => alertSettings.TriageBaseUrl,
-            customAlertViewerSource);
+            customAlertViewerSource, config.Postgres);
         var commandLoop = RunCommandLoopAsync(commandExecutor, stoppingToken);
 
         /* #5654: the drain for alerts other services queue through config.submit_external_alert. The SAME deliverer, mute

@@ -130,14 +130,16 @@ WHERE status = 'in_progress'
     private readonly PerformanceMonitor.Common.McpDataDetail _dataDetail;
     private readonly Func<string>? _webBaseUrl;
     private readonly NpgsqlDataSource? _customAlertStore;
+    private readonly PostgresConfig? _postgresConfig;
 
     /// <param name="dataDetail">#7109: the <c>mcp.dataDetail</c> level the proposal commands' statement text follows (full unless told).</param>
     /// <param name="webBaseUrl">#7109: the web dashboard's public base URL (empty for no links), read per proposal command.</param>
     /// <param name="customAlertStore">#12805: the restricted login's pool that custom alert rules are read with. Null when this deployment has none.</param>
     public DarlingCommandExecutor(NpgsqlDataSource postgres, IDarlingCommandHost host, string serviceInstance, ILogger? logger = null,
         PerformanceMonitor.Common.McpDataDetail dataDetail = PerformanceMonitor.Common.McpDataDetail.Full, Func<string>? webBaseUrl = null,
-        NpgsqlDataSource? customAlertStore = null)
+        NpgsqlDataSource? customAlertStore = null, PostgresConfig? postgresConfig = null)
     {
+        _postgresConfig = postgresConfig;
         _dataDetail = dataDetail;
         _webBaseUrl = webBaseUrl;
         _customAlertStore = customAlertStore;
@@ -384,6 +386,15 @@ WHERE status = 'in_progress'
                 var tested = await Mcp.DarlingMcpCustomAlertTools.TestCustomAlertRule(_customAlertStore, testRuleId, testDefinition);
                 return new CommandOutcome(true, "alert rule tested", tested);
             }
+
+            case CommandKind.FetchStoreHost:
+                return new CommandOutcome(true, "store host fetched",
+                    await Mcp.DarlingMcpStoreHostTools.GetStoreHost(_postgres, _postgresConfig, StoreHostProfileCache.Shared,
+                        Mcp.StoreProcessOwnership.Shared, cancellationToken: cancellationToken));
+
+            case CommandKind.FetchDailyHealthReport:
+                return new CommandOutcome(true, "daily health report built",
+                    await Mcp.DarlingMcpDailyReportTools.GetDailyHealthReportWithin(_postgres, date: null, responseByteBudget: null, cancellationToken));
 
             case CommandKind.FetchActiveQueries:
                 /* Worker-delegated like fetch_plan (needs the target's LIVE connection to read the running-request
@@ -674,6 +685,12 @@ WHERE status = 'in_progress'
                 return TestCustomAlertRuleArgs.TryParse(command.ArgsJson, out _, out _)
                     ? new CommandPlan(CommandKind.TestCustomAlertRule, null, null, "alert rule tested", null)
                     : Fail("test_custom_alert_rule args_json was missing or malformed");
+
+            case "fetch_store_host":
+                return new CommandPlan(CommandKind.FetchStoreHost, null, null, "store host fetched", null);
+
+            case "fetch_daily_health_report":
+                return new CommandPlan(CommandKind.FetchDailyHealthReport, null, null, "daily health report built", null);
 
             default:
                 return Fail("unknown command_type");
@@ -1288,6 +1305,14 @@ public enum CommandKind
 
     /// <summary><c>test_custom_alert_rule</c> (#12805): evaluate a saved or unsaved rule once, as the web's Test does, in result_json. Read-only.</summary>
     TestCustomAlertRule,
+
+    /// <summary><c>fetch_store_host</c> (#12805): the monitoring store's host profile, as <c>get_store_host</c>
+    /// gives it, in result_json. Read-only; takes no server.</summary>
+    FetchStoreHost,
+
+    /// <summary><c>fetch_daily_health_report</c> (#12805): the Daily Health Report for the latest finished day, as
+    /// <c>get_daily_health_report</c> gives it, in result_json. Sends nothing.</summary>
+    FetchDailyHealthReport,
 
     /// <summary><c>test_hypothetical_index</c>: plan one stored statement twice on a PostgreSQL target — with and
     /// without a candidate index the planner can see but nothing builds — and report whether it would be used

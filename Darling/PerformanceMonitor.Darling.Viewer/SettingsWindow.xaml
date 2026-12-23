@@ -1181,6 +1181,15 @@
                                     <TextBlock Text="blank = Daily Health Report" VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 </WrapPanel>
+                                <!-- #12805: the web page's Preview. Built by the service from the saved settings; nothing is sent. -->
+                                <Button x:Name="DailyReportPreviewButton" Content="Preview" Click="DailyReportPreviewButton_Click"
+                                        HorizontalAlignment="Left" Margin="20,8,0,0" Padding="10,4" MinWidth="70"/>
+                                <TextBlock x:Name="DailyReportPreviewMessage" Margin="20,6,0,0" TextWrapping="Wrap" Visibility="Collapsed"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <TextBlock x:Name="DailyReportPreviewSubject" Margin="20,6,0,0" TextWrapping="Wrap" FontWeight="SemiBold" Visibility="Collapsed"
+                                           Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBox x:Name="DailyReportPreviewText" Margin="20,4,0,0" IsReadOnly="True" FontFamily="Consolas" MaxHeight="300" Visibility="Collapsed"
+                                         AcceptsReturn="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>

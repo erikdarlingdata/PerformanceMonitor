@@ -1,0 +1,68 @@
+<UserControl x:Class="PerformanceMonitor.Darling.Viewer.StoreHostPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- The web's Store host card on Fleet Sweeps (#12805): Store host, Settings, Planner costs. -->
+    <UserControl.Resources>
+        <Style x:Key="SeverityText" TargetType="TextBlock">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Severity}" Value="Warning">
+                    <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Severity}" Value="Healthy">
+                    <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Resources>
+    <StackPanel>
+        <TextBlock Text="Store host" FontWeight="Bold" FontSize="13" Margin="0,0,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
+        <TextBlock x:Name="MessageText" TextWrapping="Wrap" Margin="0,4" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+        <StackPanel x:Name="Body" Visibility="Collapsed">
+            <TextBlock x:Name="HeadlineText" TextWrapping="Wrap" Margin="0,0,0,4" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+            <DataGrid x:Name="FactsGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserSortColumns="False"
+                      GridLinesVisibility="Horizontal" HeadersVisibility="Column">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Host" Binding="{Binding Host}" Width="190"/>
+                    <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="*" MinWidth="200">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="TextWrapping" Value="Wrap"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+                </DataGrid.Columns>
+            </DataGrid>
+
+            <TextBlock Text="Settings" FontWeight="Bold" Margin="0,10,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
+            <DataGrid x:Name="SettingsGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                      GridLinesVisibility="Horizontal" HeadersVisibility="Column">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Setting" Binding="{Binding Name}" Width="230" FontFamily="Consolas"/>
+                    <DataGridTextColumn Header="Current" Binding="{Binding Current}" Width="110"/>
+                    <DataGridTextColumn Header="Derived" Binding="{Binding Derived}" Width="110"/>
+                    <DataGridTextColumn Header="Source" Binding="{Binding Source}" Width="*" MinWidth="160"/>
+                    <DataGridTextColumn Header="Verdict" Binding="{Binding Verdict}" Width="200" ElementStyle="{StaticResource SeverityText}"/>
+                </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock x:Name="SettingsEmpty" Text="No sizing-relevant settings reported." Visibility="Collapsed"
+                       Foreground="{DynamicResource ForegroundMutedBrush}"/>
+
+            <TextBlock Text="Planner costs" FontWeight="Bold" Margin="0,10,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
+            <TextBlock x:Name="PlannerWarningText" TextWrapping="Wrap" Margin="0,0,0,4" Visibility="Collapsed"
+                       Foreground="{DynamicResource ForegroundMutedBrush}"/>
+            <DataGrid x:Name="PlannerGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                      GridLinesVisibility="Horizontal" HeadersVisibility="Column">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Setting" Binding="{Binding Name}" Width="230" FontFamily="Consolas"/>
+                    <DataGridTextColumn Header="Current" Binding="{Binding Current}" Width="110"/>
+                    <DataGridTextColumn Header="Source" Binding="{Binding Source}" Width="150"/>
+                    <DataGridTextColumn Header="File" Binding="{Binding File}" Width="*" MinWidth="160"/>
+                    <DataGridTextColumn Header="Managed" Binding="{Binding Managed}" Width="110"/>
+                    <DataGridTextColumn Header="Matches managed" Binding="{Binding Matches}" Width="130" ElementStyle="{StaticResource SeverityText}"/>
+                </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock x:Name="PlannerEmpty" Text="No planner cost settings reported." Visibility="Collapsed"
+                       Foreground="{DynamicResource ForegroundMutedBrush}"/>
+        </StackPanel>
+    </StackPanel>
+</UserControl>
