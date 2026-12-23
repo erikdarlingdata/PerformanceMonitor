@@ -551,7 +551,7 @@ const LONG_EMPTY = 110;
 const OWN_SENTENCE = ["not an all-clear", "nothing collected", "a collector that stopped"];
 
 /** The first sentence: up to the first stop that a new sentence follows, so a dot inside a server name or a version is not an end. */
-function firstSentence(text) {
+export function firstSentence(text) {
   const match = /^[\s\S]*?[.!?](?=\s+[A-Z0-9("]|\s*$)/.exec(text);
   return match ? match[0] : text;
 }

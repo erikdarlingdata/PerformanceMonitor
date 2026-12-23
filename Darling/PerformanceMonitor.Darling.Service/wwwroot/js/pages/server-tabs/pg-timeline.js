@@ -20,6 +20,7 @@
  * The alerts row is get_alert_history for this server (#12339), the engine-neutral alert log; each mark names the alert and its severity.
  */
 import { el, mount, axisTime, windowFromHours, readToolWithinKeptHistory, keptWindowStrip, emptyStrip, readErrorStrip } from "../../util.js";
+import { firstSentence } from "../../plain-text.js";
 import { clipToSpan, sharedDomain } from "../overview-strips.js";
 import { buildTimeline, brushWindow, TIMELINE_READ_PARAMS } from "./pg-timeline-model.js";
 import { gapThresholdMs, splitAtGaps } from "../../chart-gaps.js";
@@ -73,7 +74,7 @@ export function drawTimeline(model, domain, width, onBrush) {
 
   const sentence = (g, text, cx, cy) => {
     const none = svg("text", { class: "strip-none", x: cx, y: cy, "text-anchor": "middle" });
-    none.textContent = clip(text, chars);
+    none.textContent = clip(text.length > chars ? firstSentence(text) : text, chars);
     const full = svg("title");
     full.textContent = text;
     none.appendChild(full);

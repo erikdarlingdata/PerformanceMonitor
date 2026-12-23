@@ -20,6 +20,7 @@
  * weighted by that file's reads. The reads' times are UTC stamps; the axis and the readout show them in local time. A strip with no samples says so; it is never a zero line.
  */
 import { el, mount, parseUtc, axisTime, windowFromHours, readTool, readToolWithinKeptHistory, getActiveDatabaseFilter, keptWindowStrip, emptyStrip, readErrorStrip } from "../util.js";
+import { firstSentence } from "../plain-text.js";
 import { chartZoomScope } from "../charts.js";
 import { gapThresholdMs, splitAtGaps, bucketMsOf } from "../chart-gaps.js";
 
@@ -420,7 +421,14 @@ export function drawStrips(strips, domain, width, onZoom) {
 
     if (!hasData) {
       const none = svg("text", { class: "strip-none", x: plotL + plotW / 2, y: py0 + PLOT_H / 2 + 4, "text-anchor": "middle" });
-      none.textContent = s.note || "No samples in this window.";
+      const text = s.note || "No samples in this window.";
+      const short = text.length > 110 ? firstSentence(text) : text;
+      none.textContent = short;
+      if (short !== text) {
+        const full = svg("title");
+        full.textContent = text;
+        none.appendChild(full);
+      }
       g.appendChild(none);
     } else {
       /* CPU draws Total under SQL, so SQL shows where other processes use nothing. `series[0]` stays SQL: the markers read it. */
