@@ -97,8 +97,7 @@ public sealed class FleetSweepOfflineBeforeRestartTests
 
         var composition = Compose(failing, registeredAfter, untried);
         var offline = composition.Verdicts.Single(v => v.ServerId == 1);
-        Assert.Contains("offline before the service restarted", offline.BandReason, StringComparison.Ordinal);
-        Assert.Contains("Every collection was already failing", offline.BandReason, StringComparison.Ordinal);
+        Assert.Contains("Every collection was already failing before the service restarted", offline.BandReason, StringComparison.Ordinal);
         Assert.DoesNotContain("is stored for it", offline.BandReason, StringComparison.Ordinal);
         Assert.Contains("had just restarted", composition.Verdicts.Single(v => v.ServerId == 2).BandReason, StringComparison.Ordinal);
         Assert.Contains("had just restarted", composition.Verdicts.Single(v => v.ServerId == 3).BandReason, StringComparison.Ordinal);
