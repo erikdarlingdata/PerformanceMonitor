@@ -66,11 +66,12 @@ public sealed class PgQueryDetailLiveTests
         }
     }
 
-    private static Task InsertStatementAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at, long queryId, long calls, double deltaMs) =>
+    private static Task InsertStatementAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at, long queryId, long calls, double deltaMs, bool firstSighting = false) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO pg_statement_stats (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel, calls, total_exec_time_ms, min_exec_time_ms, max_exec_time_ms, mean_exec_time_ms, rows_returned, shared_blks_hit, shared_blks_read, shared_blks_dirtied, shared_blks_written, temp_blks_read, temp_blks_written, blk_read_time_ms, blk_write_time_ms, wal_records, wal_fpi, wal_bytes, delta_calls, delta_total_exec_time_ms, delta_rows, sample_interval_seconds) "
-            + "VALUES ($1, $2, $3, $4, $5, 1, 10, TRUE, $6, $7, 1.0, 20.0, 10.0, 100, 100, 10, 0, 0, 0, 0, 1.0, 0.0, 0, 0, 0, $6, $7, 5, 60)",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, queryId, calls, deltaMs);
+            + "VALUES ($1, $2, $3, $4, $5, 1, 10, TRUE, $6, $7, 1.0, 20.0, 10.0, 100, 100, 10, 0, 0, 0, 0, 1.0, 0.0, 0, 0, 0, $8, $9, $10, $11)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, queryId, calls, deltaMs,
+            firstSighting ? 0L : calls, firstSighting ? 0d : deltaMs, firstSighting ? 0 : 5, firstSighting ? 0 : 60);
 
     private static Task InsertPlanAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at, long queryId, string planHash) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
@@ -186,6 +187,71 @@ public sealed class PgQueryDetailLiveTests
 
             Assert.Equal(PgQueryDetailStatus.Empty, detail.Status);
             Assert.Empty(detail.Databases);
+        });
+    }
+
+    /// <summary>#12934: a first sighting is stored with its calls so far and no difference. The statistics rows leave it out, as they do an unknown id.</summary>
+    [Fact]
+    public async Task AStatementSeenForTheFirstTime_DoesNotReadAsAnUnknownOne()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await InsertStatementAsync(connection, ct, now.AddMinutes(-20), 3001, 500, 9000, firstSighting: true);
+
+            var detail = await ReadAsync(postgres, 3001, now, NoGate, ct);
+            var unknown = await ReadAsync(postgres, 3002, now, NoGate, ct);
+
+            Assert.Equal(PgQueryDetailStatus.Empty, detail.Status);
+            Assert.Equal(PgQueryDetailStatus.Ok, detail.Series.Status);
+            Assert.NotEqual(unknown.Message!.Replace("3002", "3001", StringComparison.Ordinal), detail.Message);
+
+            /* A setup step is still the sentence. */
+            var blocked = await ReadAsync(postgres, 3001, now,
+                (_, _) => Task.FromResult<(string Status, string Message)?>((PgQueryDetailStatus.Precondition, "A setup step.")), ct);
+            Assert.Equal("A setup step.", blocked.Message);
+        });
+    }
+
+    /// <summary>#12934: an idle statement stores no row, so only its stored text tells it from an id the store never saw.</summary>
+    [Fact]
+    public async Task AnIdleStatementWithAStoredText_DoesNotReadAsAnUnknownOne()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO pg_statement_text (server_id, queryid, query_text, first_seen, last_seen) VALUES ($1, $2, 'SELECT 1', $3, $3)",
+                ServerId, 3001L, DarlingMcpTestData.Naive(now.AddDays(-1)));
+
+            /* Both products pass a gate, and it answers empty when the collector ran. */
+            PgQueryDetailGate ran = (_, _) => Task.FromResult<(string Status, string Message)?>((PgQueryDetailStatus.Empty, "The collector ran."));
+            var detail = await ReadAsync(postgres, 3001, now, ran, ct);
+            var unknown = await ReadAsync(postgres, 3002, now, ran, ct);
+
+            Assert.Equal(PgQueryDetailStatus.Empty, detail.Status);
+            Assert.Equal("The collector ran.", unknown.Message);
+            Assert.NotEqual(unknown.Message, detail.Message);
+
+            /* The series part gives the same reason, not the gate's. */
+            Assert.Equal(PgQueryDetailStatus.Empty, detail.Series.Status);
+            Assert.Equal(detail.Message, detail.Series.Message);
+        });
+    }
+
+    /// <summary>#12934: the stored times are whole milliseconds, so finished calls can sum to 0 ms. The sentence then counts the calls.</summary>
+    [Fact]
+    public async Task ASampledStatementWithCallsAndNoStoredTime_SaysHowManyCalls()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await InsertStatementAsync(connection, ct, now.AddMinutes(-20), 3001, 7, 0);
+
+            var detail = await ReadAsync(postgres, 3001, now, NoGate, ct);
+
+            Assert.Equal(PgQueryDetailStatus.Empty, detail.Status);
+            Assert.Contains("7", detail.Message, StringComparison.Ordinal);
         });
     }
 
