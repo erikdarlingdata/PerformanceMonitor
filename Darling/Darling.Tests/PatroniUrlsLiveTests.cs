@@ -23,6 +23,7 @@ namespace Darling.Tests;
 /// #12875 (V408): <c>patroni_urls</c> seeded from darling.json, read back by the provider, written through its function by the web and mcp
 /// roles only, readable by the viewer, and bounded by the CHECK. #1776 own-store: the test mints its own database through <c>ScratchPostgres</c>.
 /// </summary>
+[Collection("pg-cluster-roles")]
 public sealed class PatroniUrlsLiveTests
 {
     private static readonly string RolePassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));

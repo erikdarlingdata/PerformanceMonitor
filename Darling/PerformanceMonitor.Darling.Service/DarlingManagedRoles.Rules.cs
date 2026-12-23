@@ -513,7 +513,7 @@ REVOKE ALL ON FUNCTION {config}.set_monitored_server_patroni_urls({SetPatroniUrl
 
     /// <summary>
     /// All three <c>config.edit_monitored_server</c> overloads (#5240, #5452, #6254), the 18-argument function first, plus the Azure resource id
-    /// function. A self-managed store replaces these on every start (<see cref="EnsureServerPasswordRulesAsync"/>) because
+    /// function and the Patroni addresses function. A self-managed store replaces these on every start (<see cref="EnsureServerPasswordRulesAsync"/>) because
     /// <c>CREATE OR REPLACE</c> keeps the script's grants. The same text is in <c>tools/provision-roles.sql</c>.
     /// </summary>
     internal static string BuildEditMonitoredServerFunctionsSql(string config) =>
@@ -576,7 +576,7 @@ REVOKE ALL ON FUNCTION {config}.set_monitored_server_patroni_urls({SetPatroniUrl
                 }
             }
 
-            return present is 0 or 4;
+            return present is 0 or 5;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

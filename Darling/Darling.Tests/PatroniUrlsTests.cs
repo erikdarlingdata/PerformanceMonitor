@@ -31,9 +31,12 @@ public sealed class PatroniUrlsTests
     [Fact]
     public void Validate_RefusesAValueOverTheStoredLength()
     {
-        var long1001 = "https://" + new string('a', 993);
-        Assert.Equal(1001, long1001.Length);
-        Assert.Equal(PatroniUrlsSetting.InvalidMessage, PatroniUrlsSetting.Validate(long1001, isPostgres: true));
+        /* Five parseable addresses, so only the length refuses them. */
+        var host = string.Join('.', new string('a', 63), new string('b', 63), new string('c', 63));
+        var tooLong = string.Join(", ", System.Linq.Enumerable.Repeat("https://" + host, 5));
+        Assert.True(tooLong.Length > PatroniUrlsSetting.MaxLength);
+        Assert.NotNull(PatroniUrlsSetting.Parse(tooLong));
+        Assert.Equal(PatroniUrlsSetting.InvalidMessage, PatroniUrlsSetting.Validate(tooLong, isPostgres: true));
     }
 
     [Theory]
