@@ -320,6 +320,31 @@ public sealed class PgCollectorsOnOldTargetsLiveTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>#12809: the schema catalog reads are not collector definitions, so they run here by hand, hashes and every kind's definitions.</summary>
+    [Theory]
+    [MemberData(nameof(ExpectedMajors))]
+    public async Task TheSchemaCatalogReads_RunOnARealOldTarget(int major)
+    {
+        var variable = $"DARLING_TEST_PG_TARGET_{major}";
+        var targetConnectionString = Environment.GetEnvironmentVariable(variable);
+        Assert.SkipWhen(string.IsNullOrEmpty(targetConnectionString), $"Set {variable} (start-test-pg.ps1 -Mode StartTargets) to run the schema reads against a real PostgreSQL {major}.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await PgSchemaReads.OpenAsync(targetConnectionString!, ct);
+        var objects = await PgSchemaReads.ReadAsync(connection, PgSchemaCatalogSql.DatabaseHashes(major), null, ct);
+        var server = await PgSchemaReads.ReadAsync(connection, PgSchemaCatalogSql.ServerHashes(major), null, ct);
+        Assert.NotEmpty(objects);
+        Assert.NotEmpty(server);
+
+        foreach (var kind in PgSchemaReads.DatabaseKinds)
+        {
+            await PgSchemaReads.ReadAsync(connection, PgSchemaCatalogSql.DatabaseDefinitions(major, kind), [0L], ct);
+        }
+
+        Assert.Equal(objects.Count, (await PgSchemaReads.DefinitionsAsync(connection, major, objects, server: false, ct)).Count);
+        Assert.Equal(server.Count, (await PgSchemaReads.DefinitionsAsync(connection, major, server, server: true, ct)).Count);
+    }
+
     /// <summary>The runner's generic entry point, reached from a non-generic catalog entry through the definition's row type.</summary>
     private static async Task RunOneAsync(DarlingCollectorRunner runner, ICollectorSchemaInfo definition, ServerRuntime runtime, CancellationToken ct)
     {
