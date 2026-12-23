@@ -103,7 +103,7 @@ public partial class AgentChangesTab : UserControl
         + (row.Target.Length > 0 ? row.Target + Environment.NewLine : "")
         + (first.FactsText.Length > 0 ? first.FactsText + Environment.NewLine : "") + Environment.NewLine
         + "The facts the agent saw when it proposed:" + Environment.NewLine
-        + "" + Environment.NewLine + Environment.NewLine
+        + (row.BindingText.Length > 0 ? row.BindingText : ProposalViewRow.NotRecorded) + Environment.NewLine + Environment.NewLine
         + "Investigation request: " + (string.IsNullOrEmpty(row.RequestId) ? ProposalViewRow.NotRecorded : row.RequestId) + Environment.NewLine + Environment.NewLine
         + "The agent's reason (the agent's own words): " + (row.Reason.Length > 0 ? row.Reason : "none given") + Environment.NewLine + Environment.NewLine
         + "Run this action on the monitored server?";

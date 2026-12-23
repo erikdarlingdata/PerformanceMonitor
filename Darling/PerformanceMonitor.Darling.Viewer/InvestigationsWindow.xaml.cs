@@ -335,7 +335,7 @@ public partial class InvestigationsWindow : Window
         var shown = ProfileScopeBox.SelectedItem as ScopeChoice;
         var saved = shown is null ? null
             : _profiles.FirstOrDefault(p => p.ScopeServerId == shown.ServerId && p.ScopeTagId == shown.TagId)?.ProfileText;
-        if (ProfileRowError(saved ?? "", saved) is { } error)
+        if (ProfileRowError(ProfileTextBox.Text, saved) is { } error)
         {
             ShowStatus(error);
             return;
