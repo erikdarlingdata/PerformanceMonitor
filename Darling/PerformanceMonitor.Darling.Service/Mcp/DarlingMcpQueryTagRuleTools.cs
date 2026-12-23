@@ -469,7 +469,18 @@ public sealed class DarlingMcpQueryTagRuleTools
 
             var since = clock.GetUtcNow().AddHours(-windowHours);
             // One row more than the bound: the extra row is how a cut is observed (a window of exactly the bound is not cut).
-            var fetched = await store.ReadSightingsAsync(serverId, since, TestSightingRows + 1, ct);
+            IReadOnlyList<QueryTagSightingRow> fetched;
+            try
+            {
+                fetched = await store.ReadSightingsAsync(serverId, since, TestSightingRows + 1, ct);
+            }
+            catch (Exception ex) when (McpHelpers.IsClientTimeout(ex))
+            {
+                // #12832: the driver's own message reads as a dropped connection and names no way to narrow the read.
+                return McpHelpers.FormatError("test_query_tag_rule", new TimeoutException(
+                    "the sightings read took too long. Pass a smaller window_hours, or a server_id to read one server.", ex));
+            }
+
             var truncated = fetched.Count > TestSightingRows;
             var rows = truncated ? CutAtKeyBoundary(fetched) : fetched;
             var assignments = await store.ReadAssignmentsAsync(ct);
