@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Darling.Storage;
@@ -20,7 +21,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>
 /// The add and edit form for one custom alert rule (#6390). Validate and Save build the definition through
 /// <see cref="AlertRuleEditorModel.TryBuild"/>, which ends in <see cref="CustomAlertRuleDefinition.TryParse"/>, the web's
-/// validator, and show the refusal in place. The window does the store write.
+/// validator, and show the refusal in place. The window's <c>save</c> delegate does the store write while the dialog is
+/// open, and the dialog closes only when it succeeds (#12951).
 /// </summary>
 public partial class AlertRuleEditDialog : Window
 {
@@ -28,6 +30,8 @@ public partial class AlertRuleEditDialog : Window
     private readonly string? _baseJson;
     private readonly IReadOnlyList<DarlingTag> _tags;
     private bool _loading = true;
+    private readonly Func<AlertRuleEditDialog, Task<string?>>? _save;
+    private bool _saving;
 
     public string RuleName { get; private set; } = "";
 
@@ -43,12 +47,16 @@ public partial class AlertRuleEditDialog : Window
     public CustomAlertRule? Rule => _existing;
 
     public AlertRuleEditDialog(
-        IReadOnlyList<string> serverNames, IReadOnlyList<DarlingTag> tags, CustomAlertRule? existing = null, CustomAlertTemplate? template = null)
+        IReadOnlyList<string> serverNames, IReadOnlyList<DarlingTag> tags, CustomAlertRule? existing = null, CustomAlertTemplate? template = null,
+        Func<AlertRuleEditDialog, Task<string?>>? save = null)
     {
         InitializeComponent();
         /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
+        _save = save;
+        /* A save in flight keeps the window open, so its answer has somewhere to show. */
+        Closing += (_, e) => e.Cancel = _saving;
         _existing = existing;
         _tags = tags;
         _baseJson = existing?.DefinitionJson ?? template?.DefinitionJson;
@@ -246,7 +254,7 @@ public partial class AlertRuleEditDialog : Window
         StatusText.Foreground = (System.Windows.Media.Brush)FindResource(refusal is null ? "ForegroundMutedBrush" : "WarningTextBrush");
     }
 
-    private void Save_Click(object sender, RoutedEventArgs e)
+    private async void Save_Click(object sender, RoutedEventArgs e)
     {
         var refusal = Check(out var definitionJson, out var expiry);
         if (refusal is not null)
@@ -260,6 +268,30 @@ public partial class AlertRuleEditDialog : Window
         RuleEnabled = EnabledCheck.IsChecked == true;
         DefinitionJson = definitionJson;
         ExpiresAtUtc = expiry;
+        if (_save is not null)
+        {
+            SaveButton.IsEnabled = false;
+            _saving = true;
+            string? storeRefusal;
+            try
+            {
+                storeRefusal = await _save(this);
+            }
+            catch (Exception ex)
+            {
+                storeRefusal = ex.Message;
+            }
+
+            _saving = false;
+            SaveButton.IsEnabled = true;
+            if (storeRefusal is not null)
+            {
+                StatusText.Text = storeRefusal;
+                StatusText.Foreground = (System.Windows.Media.Brush)FindResource("WarningTextBrush");
+                return;
+            }
+        }
+
         DialogResult = true;
     }
 
