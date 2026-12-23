@@ -1080,7 +1080,7 @@ function formNode(f) {
     );
   }
   rows.push(
-    textRow(f, "monthly_cost_usd", "Monthly Cost ($):", { inputmode: "decimal" }).row,
+    textRow(f, "monthly_cost_usd", "Monthly Cost ($):", { inputmode: "decimal", title: "On an Aurora cluster, this is the whole cluster's AWS bill." }).row,
   );
   if (postgres) {
     rows.push(

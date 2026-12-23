@@ -31,7 +31,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpFinOpsRecommendationsTools
 {
     private const string RecommendationsGuide =
-        " est_savings_usd_month is a rough monthly USD estimate rounded to cents; null when the check gives none or no monthly cost is set (monthly_cost_usd null, cost_reason 'monthly cost not set'). severity and confidence are High, Medium or Low. finding and detail are English text with numbers in invariant format (1,234.5; a percent reads '20 %'). skipped_checks names each check whose read failed: its rows are absent, not clean. An empty recommendations list with no skipped_checks means no check found anything. secondary_replica_note is null unless this server holds a secondary copy of some database in an availability group, and then names how many were left out: idle, dev/test, TDE and compression findings leave those databases out (the primary reports them), and the low IO latency finding keeps them.";
+        " est_savings_usd_month is a rough monthly USD estimate rounded to cents; null when the check gives none or no monthly cost is set (monthly_cost_usd null, cost_reason 'monthly cost not set'). severity and confidence are High, Medium or Low. finding and detail are English text with numbers in invariant format (1,234.5; a percent reads '20 %'). skipped_checks names each check whose read failed: its rows are absent, not clean. An empty recommendations list with no skipped_checks means no check found anything. secondary_replica_note is null unless this server holds a secondary copy of some database in an availability group, and then names how many were left out: idle, dev/test, TDE and compression findings leave those databases out (the primary reports them), and the low IO latency finding keeps them. An Aurora or RDS PostgreSQL target gets the AWS cost findings (billed I/O, Serverless v2 capacity, idle readers, instance size; no savings estimate) and checks: check, status (ok, finding, info, unavailable or precondition; only ok means nothing found), message, window_days, coverage_percent. monthly_cost_usd on a cluster is the whole cluster's AWS bill. Other PostgreSQL targets answer not_collected.";
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_finops_recommendations"), Description(
@@ -47,7 +47,12 @@ public sealed class DarlingMcpFinOpsRecommendationsTools
             var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
             if (error != null) return error;
 
-            /* #12825: no check reads PostgreSQL data, so an empty list would read as "nothing to improve". */
+            if (await DarlingMcpPgAwsCost.ReadIfAwsAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken) is var (aws, awsMonthly))
+            {
+                return JsonSerializer.Serialize(AwsEnvelope(resolved.DisplayName, awsMonthly, aws), McpHelpers.JsonOptions);
+            }
+
+            /* #12825: no other check reads PostgreSQL data, so an empty list would read as "nothing to improve". */
             var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(
                 postgres, resolved.ServerId, resolved.DisplayName, "memory_stats", cancellationToken);
             if (unmet is not null) return unmet;
@@ -109,6 +114,23 @@ public sealed class DarlingMcpFinOpsRecommendationsTools
         detail = r.Detail,
         est_savings_usd_month = r.EstMonthlySavings is decimal s ? FinOpsWireFigures.Clean(Math.Round(s, 2, MidpointRounding.AwayFromZero)) : (decimal?)null,
     };
+
+    /// <summary>The envelope for an Aurora or RDS PostgreSQL target: the same fields, plus what each check saw.</summary>
+    internal static object AwsEnvelope(string server, decimal monthly, PgAwsCostAnswer answer)
+    {
+        var hasCost = monthly > 0m;
+        return new
+        {
+            server,
+            monthly_cost_usd = hasCost ? monthly : (decimal?)null,
+            cost_reason = hasCost ? null : "monthly cost not set",
+            recommendation_count = answer.Recommendations.Count,
+            skipped_checks = Array.Empty<string>(),
+            secondary_replica_note = (string?)null,
+            recommendations = answer.Recommendations.Select(RecommendationRow).ToList(),
+            checks = DarlingMcpPgAwsCost.Checks(answer),
+        };
+    }
 
     /// <summary>The response envelope. Rows keep the composer's order.</summary>
     internal static object Envelope(string server, decimal monthly, IReadOnlyList<string> skipped, IReadOnlyList<FinOpsRecommendation> rows,
