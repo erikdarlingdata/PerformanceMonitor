@@ -342,6 +342,14 @@ for (const [label, refusals] of [["busyOnce", 1], ["busyTwice", 2]]) {
   out.pgOnly = shape(modules.page.sectionCards([pgBlock], () => {}, range, []));
   out.pgEmpty = shape(modules.page.sectionCards([{ section: "pg_active_sessions", status: "empty", message: "No active session samples in the window.", source: "collect.pg_session_states", tag_rows: [], total: pgFig(0, 0), untagged: pgFig(0, 0) }], () => {}, range, []));
   out.pgUnavailable = shape(modules.page.sectionCards([{ section: "pg_active_sessions", status: "unavailable", message: "The session samples table is not there yet.", source: "collect.pg_session_states", tag_rows: [], total: pgFig(0, 0) }], () => {}, range, []));
+  /* #12948: a deadlock section whose range was not watched to its end, for one server and for the fleet. */
+  const failed = { ...deadlocks(), status: "unavailable", window_state: "not_watched", message: "The deadlocks collector did not run in this range, so nothing was watched." };
+  const partly = { ...deadlocks(), window_state: "partly_watched", message: "Only this morning was watched, and nothing was found in it." };
+  const drawn = (block) => {
+    const card = modules.page.sectionCard({ name: "deadlocks", title: "Deadlocks" }, block, () => {}, range, []);
+    return { text: card.textContent, tables: all(card).filter((n) => n.tag === "table").length };
+  };
+  out.unwatched = [failed, partly, { ...failed, message: "s1: " + failed.message, fleet_total: { deadlocks: 0, processes: 0 }, servers: [{ ...failed, server: "s1" }, { ...partly, server: "s2" }, { ...deadlocks(), server: "s3" }] }].map(drawn);
   out.pgFleet = shape(modules.page.sectionCards([{
     section: "pg_active_sessions", status: "ok", source: "collect.pg_session_states",
     servers: [{ ...pgBlock, server: "pg1" }, { section: "pg_active_sessions", status: "empty", message: "No rows in the window for this server.", tag_rows: [], total: pgFig(0, 0), server: "pg2" }],

@@ -192,7 +192,7 @@ public static class QueryTagUsageView
                 SetNote(block, note);
             }
 
-            Add(tables, block, section);
+            Add(tables, PerformanceMonitor.Common.QueryTagSectionWatch.Apply(block, scope, allServers, data.Unwatched), section);
         }
 
         if (!pgOnly)
@@ -203,7 +203,7 @@ public static class QueryTagUsageView
                 notServed.Add($"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(QueryTagRollupSection.Deadlocks.Name)} is unavailable: {deadlockWhy}");
             }
 
-            Add(tables, WrapDeadlocks(data.Deadlocks, scope, allServers, data.Tags, tagFilter, limit, data.ScanTruncated, deadlockWhy, notCollected, data.DeadlocksUnwatched), QueryTagRollupSection.Deadlocks);
+            Add(tables, PerformanceMonitor.Common.QueryTagSectionWatch.Apply(WrapDeadlocks(data.Deadlocks, scope, allServers, data.Tags, tagFilter, limit, data.ScanTruncated, deadlockWhy, notCollected), scope, allServers, data.Unwatched), QueryTagRollupSection.Deadlocks);
         }
 
         /* #12363: the PostgreSQL table, last, in its own unit (sampled active sessions, never CPU or time) and added to no other section. */
@@ -347,28 +347,25 @@ public static class QueryTagUsageView
     private static Dictionary<string, object?> WrapDeadlocks(
         List<QueryTagDeadlockFact> facts, IReadOnlyList<(int Id, string Name)> scope, bool allServers,
         IReadOnlyList<QueryTagNode> tags, int? tagFilter, int limit, bool scanTruncated, string? unavailableWhy,
-        IReadOnlyDictionary<int, string>? notCollected, IReadOnlyDictionary<int, string>? unwatched)
+        IReadOnlyDictionary<int, string>? notCollected)
     {
         var section = QueryTagRollupSection.Deadlocks;
         var status = unavailableWhy is not null ? "unavailable" : facts.Count == 0 ? "empty" : "ok";
-        const string none = "No deadlock graphs in the window.";
-        var message = unavailableWhy ?? (facts.Count > 0 ? null
-            : scope.Where(s => unwatched?.ContainsKey(s.Id) == true).Select(s => $"{s.Name}: {unwatched![s.Id]}").FirstOrDefault() ?? none);
+        var message = unavailableWhy ?? (facts.Count == 0 ? "No deadlock graphs in the window." : null);
 
-        Dictionary<string, object?> One(int serverId, IReadOnlyList<QueryTagDeadlockFact> mine)
+        Dictionary<string, object?> One(IReadOnlyList<QueryTagDeadlockFact> mine)
         {
             if (mine.Count > 0)
             {
                 return DarlingQueryTagRollupReader.AssembleDeadlocks(mine, tags, tagFilter, limit);
             }
 
-            return DarlingQueryTagRollupReader.Empty(section, status == "ok" ? "empty" : status,
-                unavailableWhy ?? unwatched?.GetValueOrDefault(serverId) ?? none, tagFilter);
+            return DarlingQueryTagRollupReader.Empty(section, status == "ok" ? "empty" : status, message ?? "No deadlock graphs in the window.", tagFilter);
         }
 
         if (!allServers)
         {
-            var block = One(scope[0].Id, facts);
+            var block = One(facts);
             block["note"] = scanTruncated ? "The newest deadlock graphs only: the window held more than the read's ceiling." : null;
             return block;
         }
@@ -377,7 +374,7 @@ public static class QueryTagUsageView
         {
             var block = notCollected is not null && notCollected.TryGetValue(s.Id, out var engineReason)
                 ? DarlingQueryTagRollupReader.Empty(section, "not_collected", engineReason, tagFilter)
-                : One(s.Id, facts.Where(f => f.ServerId == s.Id).ToList());
+                : One(facts.Where(f => f.ServerId == s.Id).ToList());
             block["server"] = s.Name;
             return (object)block;
         }).ToList();

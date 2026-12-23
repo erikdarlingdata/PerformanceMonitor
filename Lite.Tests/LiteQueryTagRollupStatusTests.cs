@@ -144,6 +144,9 @@ public sealed class LiteQueryTagRollupStatusTests : IDisposable
         var message = root.GetProperty("message").GetString()!;
         Assert.StartsWith("No resource use was collected in the window on this server.", message, StringComparison.Ordinal);
         Assert.Equal(state, root.GetProperty("hints").GetProperty("window_state").GetString());
+        var deadlocks = root.GetProperty("sections").EnumerateArray().Single(s => s.GetProperty("section").GetString() == "deadlocks");
+        Assert.Equal(odd == "deadlocks", deadlocks.TryGetProperty("window_state", out _));
+        Assert.StartsWith(odd == "deadlocks" ? "Only " : "No deadlock graphs in the window.", deadlocks.GetProperty("message").GetString(), StringComparison.Ordinal);
         if (sentence is null)
         {
             Assert.Equal("No resource use was collected in the window on this server.", message);
