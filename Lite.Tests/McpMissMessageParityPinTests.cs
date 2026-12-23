@@ -48,11 +48,6 @@ public sealed class McpMissMessageParityPinTests
         "This server has collected wait stats before, so this window was quiet: widen hours_back to find the most recent samples.",
         "Delta wait stats need a SECOND collection cycle before the first row exists, so on a newly added server this clears itself; otherwise check that collection is running and that the server is enabled.",
 
-        /* get_collection_log. Byte-identical in DarlingMcpDataTools and Lite McpHealthTools, and it was
-           the only shared miss sentence this list did not name. Darling's sentinel population gets its
-           OWN sentences ahead of these three, so what is compared here stays the monitored-server text. */
-        "This server HAS collected before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent runs.",
-
         /* #4966: the covered-window variants of the quiet and all-clear CLAIMS, byte-identical on both SKUs. Each sits after
            the message's own factual first sentence, which is kept on a cut window too. The cut-window claims are two
            constants in Common (McpHelpers.CutWindowNothingMessage and CutWindowNothingReadMessage), pinned below. */

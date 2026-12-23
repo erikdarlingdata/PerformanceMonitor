@@ -434,11 +434,11 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
     }
 
     /// <summary>
-    /// #4966: an empty collection log over a window the store holds none of says so (no start to name), keeping its
-    /// first sentence; the filtered empty is exempt and keeps its own words whether the window is cut or not.
+    /// #4966, #12948: an empty collection log over a window the store holds none of says so (no start to name), filtered or not, and is
+    /// no true zero. A filter that matches nothing in a window that holds runs keeps its own words.
     /// </summary>
     [Fact]
-    public async Task CollectionLog_AnEmptyWindow_NothingHeld_SaysNothingWasRead_AndTheFilteredEmptyKeepsItsWords()
+    public async Task CollectionLog_AnEmptyWindow_NothingHeld_SaysNothingWasRead_FilteredOrNot()
     {
         await _duckDb.InitializeFromTemplateAsync();
         /* Runs exist, all older than the window: the server HAS collected, and the window holds none. */
@@ -446,24 +446,22 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
 
         var cut = Root(await McpHealthTools.GetCollectionLog(Service(), _serverManager, ServerName, 24, as_of: AsOf));
 
-        Assert.Equal("empty", cut.GetProperty("status").GetString());
+        Assert.Equal("unavailable", cut.GetProperty("status").GetString());
+        Assert.Equal("not_held", cut.GetProperty("hints").GetProperty("window_state").GetString());
         Assert.Equal(JsonValueKind.Null, cut.GetProperty("hints").GetProperty("effective_start").ValueKind);
         Assert.Equal($"No collector runs recorded for {ServerName} in the 24 hours ending at {Anchor:yyyy-MM-dd HH:mm} UTC. {McpHelpers.CutWindowNothingReadMessage}", cut.GetProperty("message").GetString());
 
-        /* The same cut window, filtered: not the cut sentence, the filtered one with its echo and advice. */
+        /* The same window, filtered: it holds no run at all, so the filter is not what emptied it. */
         var cutFiltered = Root(await McpHealthTools.GetCollectionLog(
             Service(), _serverManager, ServerName, 24, as_of: AsOf, collector_name: "no_such_collector"));
-        var cutFilteredMessage = cutFiltered.GetProperty("message").GetString()!;
-        Assert.True(cutFiltered.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
-        Assert.Contains("no_such_collector", cutFilteredMessage, StringComparison.Ordinal);
-        Assert.Contains("says nothing about the window as a whole", cutFilteredMessage, StringComparison.Ordinal);
-        Assert.DoesNotContain("Nothing was read", cutFilteredMessage, StringComparison.Ordinal);
+        Assert.Equal(cut.GetRawText(), cutFiltered.GetRawText());
 
         /* A window the log covers (runs reach back past its start): the filtered empty keeps its sentence there too. */
         await SeedLogRunsAsync("wait_stats", Anchor.AddDays(-3), Anchor, everyMinutes: 30);
         var covered = Root(await McpHealthTools.GetCollectionLog(
             Service(), _serverManager, ServerName, 24, as_of: AsOf, collector_name: "no_such_collector"));
 
+        Assert.Equal("empty", covered.GetProperty("status").GetString());
         Assert.False(covered.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
         Assert.Contains("says nothing about the window as a whole", covered.GetProperty("message").GetString(), StringComparison.Ordinal);
     }

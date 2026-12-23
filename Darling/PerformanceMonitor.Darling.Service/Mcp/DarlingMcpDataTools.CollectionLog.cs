@@ -314,7 +314,7 @@ public sealed partial class DarlingMcpDataTools
                     "empty",
                     emptyNotice.QuietUnlessCut(
                         factual: $"No collector runs recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
-                        coveredClaim: ". This server HAS collected before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent runs."),
+                        coveredClaim: "."),
                     emptyNotice.AsHints()));
             }
 
