@@ -804,6 +804,15 @@ public partial class ViewerServerTab
         var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.PlanCorrections?.Invoke(startUtc, endUtc) ?? _dataService.GetPlanCorrectionsAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Plan Corrections");
         var rows = dataReadTask.Result;
+        if (rows.Count == 0)
+        {
+            ApplyPlanCorrectionEmptyTexts(PlanCorrectionTarget());
+            if (await Timed(timer, "watched range read", EmptyRangeNoteAsync("plan_correction", startUtc, endUtc)) is { } note)
+            {
+                PerformanceMonitor.Ui.EmptyState.SetText(PlanCorrectionGrid, note);
+            }
+        }
+
         _planCorrectionFilterMgr!.UpdateData(rows);
         /* #4966: the read keeps the newest 200 rows, and the collector re-captures every open recommendation on each cycle, so a
            few recommendations fill the page within hours and a wide range is answered from its newest hours. A full page names its
