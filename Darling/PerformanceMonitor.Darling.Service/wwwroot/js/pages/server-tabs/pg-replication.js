@@ -48,7 +48,7 @@ export const PG_SLOT_COLUMNS = [
   { key: "xmin_age", label: "xmin Age", format: "int" },
   { key: "catalog_xmin_age", label: "Catalog xmin Age", format: "int" },
   { key: "inactive_since", label: "Inactive Since", format: "time" },
-  { key: "invalidation_reason", label: "Invalidated", wrap: true },
+  { key: "invalidation_reason", label: "Invalidated", clamp: true },
   { key: "conflicting", label: "Conflicting", format: "bool" },
   /* #12755: what decoding cost each logical slot in the window. A slot with no figures shows a dash, and the note column says why. */
   { key: "decoding.decoded_bytes", label: "Decoded", format: "bytes" },
@@ -57,5 +57,5 @@ export const PG_SLOT_COLUMNS = [
   { key: "decoding.streamed_bytes", label: "Streamed", format: "bytes" },
   { key: "decoding.spill_txns", label: "Spilled Txns", format: "int" },
   { key: "decoding.counter_resets", label: "Counter Restarts", align: "right", display: (r) => (r.decoding && r.decoding.counter_resets ? String(r.decoding.counter_resets) : "—"), hideWhenZero: true },
-  { key: "decoding_note", label: "Decoding Note", wrap: true, hideWhenEmpty: true },
+  { key: "decoding_note", label: "Decoding Note", clamp: true, hideWhenEmpty: true },
 ];

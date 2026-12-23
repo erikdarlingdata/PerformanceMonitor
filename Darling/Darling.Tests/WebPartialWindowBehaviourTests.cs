@@ -248,12 +248,11 @@ public sealed class WebPartialWindowBehaviourTests
     public void ACappedPanelsHeading_DropsItsWindowLabel_AndAnyOtherKeepsIt()
     {
         var r = Run();
-        var oldest = S(r, "oldestLocal")!;
-        Assert.Equal("newest rows only, back to " + oldest, S(r, "subtitleActive"));
-        Assert.Equal("newest rows only, back to " + oldest, S(r, "subtitleServer"));
-        Assert.Null(S(r, "subtitleDataStart"));
-        Assert.Null(S(r, "subtitleCovered"));
-        Assert.Equal("Active Queries newest rows only, back to " + oldest, S(r, "headingCapped"));
+        Assert.True(r.GetProperty("partialActive").GetBoolean());
+        Assert.True(r.GetProperty("partialServer").GetBoolean());
+        Assert.False(r.GetProperty("partialDataStart").GetBoolean());
+        Assert.False(r.GetProperty("partialCovered").GetBoolean());
+        Assert.Equal("Active Queries", S(r, "headingCapped"));
         Assert.Equal(" not the heading", S(r, "bodyUntouched"));
         Assert.Equal("Active Queries last 24 hours", S(r, "headingCovered"));
         Assert.Equal("No sub", S(r, "headingWithoutSub"));

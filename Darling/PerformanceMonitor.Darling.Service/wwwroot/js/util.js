@@ -813,18 +813,16 @@ export function cappedReadNote(data, desc) {
 }
 
 /**
- * The subtitle a row-capped panel gets in place of its window label (#5644 W12): "last 24 hours" over a page that reaches back
- * one hour claimed a window the data does not cover. Null when the panel is not a row-capped one (the label stays).
+ * True when a panel's read was row-capped (#5644 W12), so a window label in its heading is not true: "last 24 hours" over a page
+ * that reaches back one hour claims a window the data does not cover. The strip above the panel says how far back the rows go.
  */
-export function partialWindowSubtitle(data, desc) {
-  if (desc && desc.windowNote === false) return null;
+export function isPartialWindow(data, desc) {
+  if (desc && desc.windowNote === false) return false;
   if (data && typeof data === "object" && data.window_truncated === true) {
-    if (typeof data.oldest_shown_utc !== "string" || !parseUtc(data.oldest_shown_utc)) return null;
-    if (desc && desc.viz !== "table" && desc.viz !== "line") return null;
-    return "newest rows only, back to " + localTime(data.oldest_shown_utc);
+    if (typeof data.oldest_shown_utc !== "string" || !parseUtc(data.oldest_shown_utc)) return false;
+    return !desc || desc.viz === "table" || desc.viz === "line";
   }
-  const capped = cappedReadNote(data, desc);
-  return capped ? "newest rows only, back to " + localTime(capped.oldest) : null;
+  return cappedReadNote(data, desc) !== null;
 }
 
 /** The heading's `.panel-sub` span of a panel node, or null. */
@@ -843,12 +841,12 @@ function panelSubNode(panel) {
   return head ? find(head) : null;
 }
 
-/** Replaces the window label in a panel's heading (its `.panel-sub` span) when the read was row-capped. A no-op otherwise. */
+/** Clears the window label in a panel's heading (its `.panel-sub` span) when the read was row-capped (#12805: the strip above the
+    panel already says how far back the rows go, so the heading does not say it again). A no-op otherwise. */
 export function markPartialSubtitle(panel, data, desc) {
-  const text = partialWindowSubtitle(data, desc);
-  if (!text) return;
+  if (!isPartialWindow(data, desc)) return;
   const sub = panelSubNode(panel);
-  if (sub) sub.textContent = " " + text;
+  if (sub) sub.textContent = "";
 }
 
 /**

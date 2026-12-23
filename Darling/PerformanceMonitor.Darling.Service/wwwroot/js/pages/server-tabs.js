@@ -473,7 +473,8 @@ export const SERVER_TABS = [
           rowsKey: "deadlock_severity",
           xKey: "time",
           series: DEADLOCK_SEVERITY_SERIES,
-          emptyText: DEADLOCKS_EMPTY_TEXT,
+          /* A deadlock stored with no graph has no wait time, so this panel can be empty while the Deadlocks grid has rows. */
+          emptyText: "No deadlock wait times in this window.",
           emptyWins: true,
         },
       ]),
@@ -2304,7 +2305,7 @@ export const POSTGRES_TABS = [
         { server },
         "settings",
         PG_SERVER_CONFIG_COLUMNS,
-        "settings that differ from the default first, then ones pinned in a file at the default; pending restart means the file and the running server disagree",
+        "changed settings first, then those that a file sets to the default",
         "No configuration snapshot has been collected yet. This collector runs hourly unless its schedule was changed, so a server registered within the last collection interval has not reached its first collection."
       ),
     ],

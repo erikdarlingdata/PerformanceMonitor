@@ -1434,7 +1434,7 @@ export function selectionInside(node) {
 
 export const COLLECTOR_COLUMNS = [
   { key: "collector", label: "Collector" },
-  { key: "status", label: "Status", statusSev: true },
+  { key: "status", label: "Status", statusSev: true, display: (r) => (r.status == null ? "—" : String(r.status).replace(/_/g, " ")) },
   { key: "total_runs", label: "Runs", format: "int" },
   { key: "errors", label: "Errors", format: "int" },
   { key: "yields", label: "Yields", format: "int" },

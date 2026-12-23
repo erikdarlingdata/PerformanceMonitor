@@ -1,4 +1,4 @@
-/* #5644 W12: runs the web dashboard's real windowFloorStrip, cappedReadNote, partialWindowSubtitle and markPartialSubtitle (wwwroot/js/util.js)
+/* #5644 W12: runs the web dashboard's real windowFloorStrip, cappedReadNote, isPartialWindow and markPartialSubtitle (wwwroot/js/util.js)
    on a small fake DOM and prints what each drew as one line of JSON. WebPartialWindowBehaviourTests starts it as
        node web-partial-window-harness.mjs <path to the js folder> [a collection-history audit alert body]
    Only the DOM is a stand-in; util.js is the shipped module. */
@@ -31,7 +31,7 @@ globalThis.document = { createElement: (t) => new FakeNode(t), createTextNode: (
 globalThis.location = { hash: "#/server/a/events" };
 
 const root = process.argv[2];
-const { windowFloorStrip, leftOutStrip, cappedReadNote, partialWindowSubtitle, markPartialSubtitle, localizeIsoText, localizeAlertDetail, emptyStrip, noticeStrip, el, localTime } = await import(pathToFileURL(root + "/util.js").href);
+const { windowFloorStrip, leftOutStrip, cappedReadNote, isPartialWindow, markPartialSubtitle, localizeIsoText, localizeAlertDetail, emptyStrip, noticeStrip, el, localTime } = await import(pathToFileURL(root + "/util.js").href);
 
 const text = (n) => (n ? n.textContent : null);
 const OLDEST = "2026-10-12T13:29:59.5027090Z";
@@ -91,10 +91,10 @@ out.leftOutMoreNames = text(leftOutStrip({ databases_left_out: names20, database
 out.leftOutNoCount = text(leftOutStrip({ databases_left_out: names20, databases_left_out_note: moreNote }, { viz: "table", moreNoteKeys: ["databases_left_out_note"] }));
 
 /* the heading: a capped panel drops its window label, any other keeps it */
-out.subtitleActive = partialWindowSubtitle(active, { viz: "table" });
-out.subtitleServer = partialWindowSubtitle(serverCapped, { viz: "line" });
-out.subtitleDataStart = partialWindowSubtitle({ window_truncated: true, data_start_utc: OLDEST, truncation_note: "x" }, { viz: "line" });
-out.subtitleCovered = partialWindowSubtitle({ truncated: false, rows: [] }, { viz: "table" });
+out.partialActive = isPartialWindow(active, { viz: "table" });
+out.partialServer = isPartialWindow(serverCapped, { viz: "line" });
+out.partialDataStart = isPartialWindow({ window_truncated: true, data_start_utc: OLDEST, truncation_note: "x" }, { viz: "line" });
+out.partialCovered = isPartialWindow({ truncated: false, rows: [] }, { viz: "table" });
 const panel = () => el("div", { class: "panel card" }, [
   el("h3", {}, ["Active Queries", el("span", { class: "panel-sub", text: " last 24 hours" })]),
   el("div", { class: "panel-body" }, [el("span", { class: "panel-sub", text: " not the heading" })]),
