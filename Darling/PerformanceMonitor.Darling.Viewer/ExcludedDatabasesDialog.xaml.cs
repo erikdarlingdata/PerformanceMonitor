@@ -31,6 +31,9 @@ public partial class ExcludedDatabasesDialog : Window
     private readonly MonitoredServerRow _row;
     private ObservableCollection<ExcludedDatabaseItem> _items = new();
 
+    /// <summary>The stored list the boxes were filled from; a save replaces only this one (#12970). Null until the boxes are filled.</summary>
+    private List<string>? _readList;
+
     /// <summary>Set true when the exclusion list was changed and saved, so the caller refreshes.</summary>
     public bool ExclusionsModified { get; private set; }
 
@@ -100,6 +103,18 @@ public partial class ExcludedDatabasesDialog : Window
 
             existing = read.List;
         }
+        else
+        {
+            try
+            {
+                /* The caller's row can be older than this window, and a save is refused unless the stored list is the one read here. */
+                existing = (await _dataService.GetMonitoredServerAsync(_row.ServerId))?.ExcludedDatabases ?? existing;
+            }
+            catch (Exception ex)
+            {
+                ViewerLogger.Warn("ExcludedDatabasesDialog", $"Could not read the current excluded databases: {ex.Message}");
+            }
+        }
 
         StatusText.Text = "Loading collected databases…";
 
@@ -120,6 +135,7 @@ public partial class ExcludedDatabasesDialog : Window
 
         _items = new ObservableCollection<ExcludedDatabaseItem>(BuildDatabaseItems(collected, existing));
         DatabasesItemsControl.ItemsSource = _items;
+        _readList = existing;
 
         StatusText.Text = collectedCount > 0
             ? $"{CountText.Plural(collectedCount, "collected database")}, {existing.Count} currently excluded."
@@ -219,8 +235,16 @@ public partial class ExcludedDatabasesDialog : Window
 
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
+        if (_readList is not { } read)
+        {
+            StatusText.Text = "The database list is still loading, so nothing was saved. Press Save again when it is shown.";
+            return;
+        }
+
         try
         {
+            /* A name typed but not added counts as added. */
+            AddManualDatabase();
             var names = _items
                 .Where(i => i.IsExcluded)
                 .Select(i => i.Name)
@@ -229,11 +253,11 @@ public partial class ExcludedDatabasesDialog : Window
 
             if (_xeSessionsMode)
             {
-                await _dataService.SetMonitoredServerXeSessionDatabasesAsync(_row.ServerId, names);
+                await _dataService.SetMonitoredServerXeSessionDatabasesAsync(_row.ServerId, names, read: read);
             }
             else
             {
-                await _dataService.SetMonitoredServerExcludedDatabasesAsync(_row.ServerId, names);
+                await _dataService.SetMonitoredServerExcludedDatabasesAsync(_row.ServerId, names, read: read);
                 _row.ExcludedDatabases = names;
             }
 
@@ -245,6 +269,10 @@ public partial class ExcludedDatabasesDialog : Window
             StatusText.Text = ex.Message;
         }
         catch (ViewerSchemaSkewException ex)
+        {
+            StatusText.Text = ex.Message;
+        }
+        catch (MonitoredServerChangedException ex)
         {
             StatusText.Text = ex.Message;
         }
