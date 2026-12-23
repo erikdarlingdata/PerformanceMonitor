@@ -151,30 +151,30 @@ public sealed partial class ServerEditLiveTests : IDisposable
         try
         {
             var added = Parse(await Edit.AddServersAsync(rig.Mcp,
-                "[{\"host\":\"pat-01.example.test\",\"engine\":\"postgres\",\"username\":\"pgmon\",\"password\":\"pw\",\"patroni_urls\":\" https://pg1:8008,https://pg2:8008 \"}]",
+                "[{\"host\":\"patroni-node.example.test\",\"engine\":\"postgres\",\"username\":\"pgmon\",\"password\":\"pw\",\"patroni_urls\":\" https://pg1:8008,https://pg2:8008 \"}]",
                 Reachable, ct, ring: TestKeyRings.Healthy, policy: DarlingMcpAddServersPolicy.Default));
-            Assert.Equal(1, added["added"]!.GetValue<int>());
+            Assert.True(added["added"]!.GetValue<int>() == 1, added.ToJsonString());
             await ExecAsync(rig.Owner, "UPDATE config_monitored_servers SET pgbouncer_addresses = 'pgb.example.test:6432', pgbouncer_username = 'bouncer'", ct);
 
             const string Read = "SELECT concat_ws('|', name, coalesce(patroni_urls, 'none'), monthly_cost_usd::int, pgbouncer_addresses, pgbouncer_username) FROM config_monitored_servers";
             const string Kept = "|pgb.example.test:6432|bouncer";
             async Task<string> EditAsync(string changes) =>
-                Parse(await Edit.EditServerByNameAsync(rig.Mcp, "pat-01.example.test", changes, Reachable, TestKeyRings.Healthy, null, ct))["status"]!.GetValue<string>();
+                Parse(await Edit.EditServerByNameAsync(rig.Mcp, "patroni-node.example.test", changes, Reachable, TestKeyRings.Healthy, null, ct))["status"]!.GetValue<string>();
 
             Assert.Equal("updated", await EditAsync("{\"monthly_cost_usd\":5}"));
-            Assert.Equal("pat-01.example.test|https://pg1:8008, https://pg2:8008|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
+            Assert.Equal("patroni-node.example.test|https://pg1:8008, https://pg2:8008|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
 
             Assert.Equal("updated", await EditAsync("{\"patroni_urls\":\"https://pg3:8008\"}"));
-            Assert.Equal("pat-01.example.test|https://pg3:8008|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
+            Assert.Equal("patroni-node.example.test|https://pg3:8008|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
 
             Assert.Equal("updated", await EditAsync("{\"patroni_urls\":null}"));
-            Assert.Equal("pat-01.example.test|none|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
+            Assert.Equal("patroni-node.example.test|none|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
 
             /* The app's rules match the store's, so the store's refusal is stood in by a function that answers it. */
             await ExecAsync(rig.Owner, "CREATE OR REPLACE FUNCTION config.set_monitored_server_patroni_urls(p_server_id integer, p_patroni_urls text) "
                 + "RETURNS text LANGUAGE sql SECURITY DEFINER AS $$ SELECT 'invalid_value'::text $$", ct);
             Assert.Equal("invalid", await EditAsync("{\"monthly_cost_usd\":9,\"patroni_urls\":\"https://pg4:8008\"}"));
-            Assert.Equal("pat-01.example.test|none|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
+            Assert.Equal("patroni-node.example.test|none|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
             ok = true;
         }
         finally
