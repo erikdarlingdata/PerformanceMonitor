@@ -105,7 +105,7 @@ public sealed class AuditConfigEditionTests : IClassFixture<SharedDuckDbFixture>
     public async Task ConfigAuditGrid_ListsWhatTheToolLists_AndColorsOnlyOkHealthy()
     {
         await SeedServerPropertiesAsync(_serverId, ServerName, engineEdition: 3);
-        await SeedServerConfigAsync(_serverId, ServerName);
+        await SeedServerConfigAsync(_serverId, ServerName, ctfp: 50);
         var analysis = new AnalysisService(_duckDb);
         var data = new LocalDataService(_duckDb);
 
@@ -119,7 +119,8 @@ public sealed class AuditConfigEditionTests : IClassFixture<SharedDuckDbFixture>
                 .Select(r => (r.GetProperty("setting").GetString(), r.GetProperty("current_value").GetInt32(), r.GetProperty("suggested_value").GetInt32(), r.GetProperty("status").GetString())),
             rows.Select(r => ((string?)r.Setting, r.CurrentValue, r.SuggestedValue, (string?)r.Status)));
         Assert.All(rows, r => Assert.Equal(r.Status == "ok" ? HealthSeverity.Healthy : HealthSeverity.Warning, r.Severity));
-        Assert.Contains(rows, r => r.Severity == HealthSeverity.Warning);
+        Assert.Contains(rows, r => r.Status == "ok");
+        Assert.Contains(rows, r => r.Status == "warning");
     }
 
     /// <summary>With no configuration rows at all, the engine decides the answer: Azure SQL Database never
@@ -362,12 +363,12 @@ VALUES ($1, $2, $3, $4, 'Test Edition', '16.0.4150.1', 'RTM', $5, 8, 1, $8, $6, 
     }
 
     /// <summary>The two settings audit_config grades first, so the tool has recommendations to echo.</summary>
-    private async Task SeedServerConfigAsync(int serverId, string serverName, int maxdop = 0, int? maxMemoryMb = null)
+    private async Task SeedServerConfigAsync(int serverId, string serverName, int maxdop = 0, int? maxMemoryMb = null, int ctfp = 5)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
 
-        var settings = new List<(string Name, int Value)> { ("cost threshold for parallelism", 5), ("max degree of parallelism", maxdop) };
+        var settings = new List<(string Name, int Value)> { ("cost threshold for parallelism", ctfp), ("max degree of parallelism", maxdop) };
         if (maxMemoryMb is int maxMemory)
             settings.Add(("max server memory (MB)", maxMemory));
 
