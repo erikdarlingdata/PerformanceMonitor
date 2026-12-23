@@ -31,8 +31,9 @@ namespace Darling.Tests;
 
 /// <summary>
 /// The web's Database States and Collector Schedules editors (#12805): the shipped page is run by node
-/// (<c>web-schedule-editors-harness.mjs</c>), and the write routes are asked as a read-only sign-in.
+/// (<c>web-schedule-editors-harness.mjs</c>), and the write routes are asked on a test host. The live test is #1776 own-store.
 /// </summary>
+/* #1776 own-store: the one live test makes its own database. */
 public sealed class WebScheduleEditorsBehaviourTests
 {
     private static JsonElement Run(string scenario)

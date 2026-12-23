@@ -192,14 +192,14 @@ public static partial class DarlingWebEndpoints
     private static readonly string[] StateTables = ["config.database_state_expected"];
 
     /* Whether the login can change every table: column grants count for INSERT and UPDATE. */
-    private static async Task<bool> HoldsEditorGrantsAsync(NpgsqlDataSource source, string[] tables, CancellationToken ct)
+    private static async Task<bool> HoldsEditorGrantsAsync(NpgsqlDataSource postgres, string[] tables, CancellationToken ct)
     {
-        await using var command = source.CreateCommand(
+        await using var command = postgres.CreateCommand(
             "SELECT bool_and(COALESCE(has_any_column_privilege(current_user, to_regclass(t), 'INSERT') " +
             "AND has_any_column_privilege(current_user, to_regclass(t), 'UPDATE') " +
             "AND has_table_privilege(current_user, to_regclass(t), 'DELETE'), false)) FROM unnest($1::text[]) AS t");
-        command.Parameters.AddWithValue(tables);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.AddWithValue(tables);
         return await command.ExecuteScalarAsync(ct) is true;
     }
 
