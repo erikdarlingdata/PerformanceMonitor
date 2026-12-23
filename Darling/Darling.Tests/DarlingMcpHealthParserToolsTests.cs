@@ -417,6 +417,7 @@ VALUES ($1,$2,$3,$4,$5,$6)", CollectionIdGenerator.Next(), new DateTime(2026, 7,
             Assert.StartsWith($"{conditions.GetProperty("events_in_window").GetInt32()} ", conditions.GetProperty("message").GetString()!, StringComparison.Ordinal);
             Assert.EndsWith(". The system_health_events collector did not run in this range, so nothing was watched.", conditions.GetProperty("message").GetString()!, StringComparison.Ordinal);
 
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "system_health_events", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow, ct);
             var broker = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetMemoryBroker(postgres, ServerName)).RootElement;
             Assert.Equal("empty", broker.GetProperty("status").GetString());
             Assert.True(broker.GetProperty("source_observed").GetBoolean());
