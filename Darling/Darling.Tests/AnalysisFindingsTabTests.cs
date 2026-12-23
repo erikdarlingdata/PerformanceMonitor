@@ -230,7 +230,7 @@ public sealed class AnalysisFindingsTabTests
         Assert.Equal(1, r.GetProperty("cards").GetInt32());
         /* #7696: one root fact is one row whatever its headlines say, so the two chains' occurrences add up and both chains are named in words. */
         Assert.Contains("Seen 7×", text, StringComparison.Ordinal);
-        Assert.Contains("Seen as 2 chains: Latch ex, then Cxpacket, Warning, 5 occurrences; Latch ex, then Tempdb usage, Info, 2 occurrences", text, StringComparison.Ordinal);
+        Assert.Contains("Seen as 2 chains: Latch ex, then Cxpacket (Warning, 5 occurrences); Latch ex, then Tempdb usage (Info, 2 occurrences)", text, StringComparison.Ordinal);
         Assert.DoesNotContain("→", text, StringComparison.Ordinal);
         Assert.DoesNotContain("TEMPDB_USAGE", text, StringComparison.Ordinal);
     }
@@ -242,7 +242,7 @@ public sealed class AnalysisFindingsTabTests
         var text = r.GetProperty("text").GetString()!;
         Assert.Equal(2, Strings(r.GetProperty("cards")).Length);
         Assert.Contains("Seen 7×", text, StringComparison.Ordinal);
-        Assert.Contains("Seen as 2 chains: Latch ex, then Cxpacket, Warning, 5 occurrences; Latch ex, then Tempdb usage, Info, 2 occurrences", text, StringComparison.Ordinal);
+        Assert.Contains("Seen as 2 chains: Latch ex, then Cxpacket (Warning, 5 occurrences); Latch ex, then Tempdb usage (Info, 2 occurrences)", text, StringComparison.Ordinal);
         Assert.DoesNotContain("→", text, StringComparison.Ordinal);
     }
 
@@ -254,7 +254,7 @@ public sealed class AnalysisFindingsTabTests
         var text = r.GetProperty("text").GetString()!;
         Assert.Equal(new[] { "Read latency spiked to 155 ms, Critical", "Something else, Info" }, headers);
         Assert.Contains("Seen 21×", text, StringComparison.Ordinal);
-        Assert.Contains("Seen as 2 chains: Anomaly read latency, then Lck m s, Critical, 4 occurrences; Anomaly read latency, Warning, 17 occurrences", text, StringComparison.Ordinal);
+        Assert.Contains("Seen as 2 chains: Anomaly read latency, then Lck m s (Critical, 4 occurrences); Anomaly read latency (Warning, 17 occurrences)", text, StringComparison.Ordinal);
     }
 
     [Fact]
