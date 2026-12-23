@@ -226,6 +226,8 @@ const scenarios = {
     await press("Stay");
     await redraw();
     out.stayed = seen();
+    /* The held tab click left an entry that carries the editor address, so the second Back changes the address. */
+    history.back();
     history.back();
     await flush();
     out.back = seen();
