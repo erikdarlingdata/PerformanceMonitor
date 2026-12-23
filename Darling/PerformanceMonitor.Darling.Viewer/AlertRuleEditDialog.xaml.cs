@@ -300,8 +300,39 @@ public partial class AlertRuleEditDialog : Window
     {
         TestText.Text = answer.Text;
         TestText.Visibility = answer.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        TestGrid.ItemsSource = answer.Rows;
+        _testFilters ??= new DataGridFilterManager<AlertRuleTestRow>(TestGrid);
+        _testFilters.UpdateData(answer.Rows.ToList());
         TestGrid.Visibility = answer.Rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /* #12805: the test result grid's column filter, as the other grids have it. */
+    private DataGridFilterManager<AlertRuleTestRow>? _testFilters;
+    private Popup? _testFilterPopup;
+    private ColumnFilterPopup? _testFilterContent;
+
+    private void TestFilter_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string column } button || _testFilters is null)
+        {
+            return;
+        }
+
+        if (_testFilterPopup is null)
+        {
+            _testFilterContent = new ColumnFilterPopup();
+            _testFilterContent.FilterApplied += (_, args) =>
+            {
+                _testFilterPopup!.IsOpen = false;
+                _testFilters.SetFilter(args.FilterState);
+            };
+            _testFilterContent.FilterCleared += (_, _) => _testFilterPopup!.IsOpen = false;
+            _testFilterPopup = new Popup { Child = _testFilterContent, StaysOpen = false, Placement = PlacementMode.Bottom, AllowsTransparency = true };
+        }
+
+        _testFilters.Filters.TryGetValue(column, out var existing);
+        _testFilterContent!.Initialize(column, existing, columnHeader: ColumnFilterPopup.ColumnHeaderFor(button));
+        _testFilterPopup.PlacementTarget = button;
+        _testFilterPopup.IsOpen = true;
     }
 
     private void Save_Click(object sender, RoutedEventArgs e)
