@@ -68,6 +68,7 @@ import { pgWaitTrendSpecs, pgWaitLoadTrendSpecs, pgWaitSamplingBackendsNote, pgW
 import { withPgQueryLinks, fanout, pickerControl, topRankingLabel, rankedParams, withTagPick, rankedCard, tablePanel, tablePanelPlain, stat, linePanel, SNAPSHOT, PROPERTY_STATS, ALERT_READ_PANEL, COLLECTION_CAVEATS_PANEL, SWEEP_STATS, SKIPPED_CYCLES_PANEL, SERVER_CONNECTION_PANEL, withWaitLink, TOP_QUERY_COLUMNS, TOP_QUERY_GROUPS, TOP_PROC_COLUMNS, TOP_PROC_GROUPS, serverTrendPanel, seriesTrendPanel, findingsPanel, COLLECTION_LOG_COLUMNS, selectionInside, COLLECTOR_COLUMNS, HEAVIEST_COLUMNS, PG_WRAPAROUND_STATS, PG_XMIN_STATS, PG_SLOT_STATS, PG_STANDBY_STATS, PG_AUTOVACUUM_STATS } from "./server-tabs/shared.js";
 import { perfmonPanel, SESSION_STATS, sessionStatsTrendPanel, APPLICATION_COLUMNS, JOB_COLUMNS, JOB_HISTORY_COLUMNS, INDEX_COLUMNS } from "./server-tabs/sql-activity.js";
 import { slicedPanel, DEADLOCKS_EMPTY_TEXT, COUNT_SERIES, BLOCKING_REPORT_SERIES, BLOCKING_BY_SOURCE, LOCK_WAIT_SERIES, WAITING_TASK_SERIES, BLOCKED_SESSION_SERIES, BLOCKING_SEVERITY_SERIES, DEADLOCK_SEVERITY_SERIES, BLOCKING_GROUPS, BLOCKING_COLUMNS, DEADLOCK_COLUMNS, deadlockGraphsPanel, BPR_COLUMNS, OBJECT_LOCK_COLUMNS } from "./server-tabs/sql-blocking.js";
+import { withPgLogsLink } from "./pg-logs-link.js";
 import { SERVER_CHANGE_COLUMNS, DB_CHANGE_COLUMNS, TRACE_FLAG_CHANGE_COLUMNS } from "./server-tabs/sql-changes.js";
 import { SERVER_CONFIG_COLUMNS, DB_CONFIG_COLUMNS, scopedConfigPanel, QS_HEALTH_COLUMNS, TRACE_FLAG_COLUMNS, AUDIT_COLUMNS, identityCapacityPanels, AGENT_ALERT_SPECS, DATABASE_PROTECTION_SPECS } from "./server-tabs/sql-config.js";
 import { SCHEDULER_STATS, CPU_SERIES } from "./server-tabs/sql-cpu.js";
@@ -1710,7 +1711,8 @@ export const POSTGRES_TABS = [
          severity filters, and total_events on its payload is the window's count, so the panel note says
          which of the two this grid is. */
       /* #7726: the tool's empty text is written for an MCP client (setting names, locale, facet names). The page says one sentence that names the panel holding the answer, as Deadlocks above does (#7548). */
-      tablePanelPlain(
+      /* #12817: the panel links to the log page for the same server and range. */
+      withPgLogsLink(tablePanelPlain(
         "Log Events",
         "get_pg_log_events",
         { server, hours: ctx.hours, limit: 50 },
@@ -1718,22 +1720,7 @@ export const POSTGRES_TABS = [
         PG_LOG_EVENT_COLUMNS,
         ctx.label + ", newest 50 across every family, statements never stored",
         "No log event in this window. If you expected one, Plan Capture Readiness above shows whether the server log can be read."
-      ),
-      /* #12817 the same log counted: distinct events by family. */
-      tablePanelPlain(
-        "Log Events by Family",
-        "get_pg_log_summary",
-        { server, hours: Math.min(ctx.hours, 168) },
-        "families",
-        [
-          { key: "family", label: "Family" },
-          { key: "count", label: "Events", format: "int" },
-          { key: "first", label: "First", format: "time" },
-          { key: "last", label: "Last", format: "time" },
-        ],
-        ctx.hours > 168 ? "Newest 7 days of the range" : ctx.label,
-        "No log event in this window."
-      ),
+      ), server, ctx),
       /* #12056: what the AWS control plane recorded about the instance (a failover, a restart, a parameter group change,
          maintenance, low storage), the events no database connection can see. Aurora and RDS only: a stock PostgreSQL target
          has no control plane and the read says so in its own words, as Instance CPU does on the Overview tab. */

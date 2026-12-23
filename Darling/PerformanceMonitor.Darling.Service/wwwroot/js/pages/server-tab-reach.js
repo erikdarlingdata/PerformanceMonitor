@@ -116,7 +116,7 @@ export const POSTGRES_TAB_REACH = {
   activity: {
     reachReads: [
       "get_pg_blocking", "get_pg_capacity_forecast", "get_pg_column_stats", "get_pg_connection_trend", "get_pg_connections", "get_pg_database_stats", "get_pg_database_trend",
-      "get_pg_cron_jobs", "get_pg_deadlocks", "get_pg_disk_usage", "get_pg_instance_events", "get_pg_lock_stats", "get_pg_log_events", "get_pg_log_summary", "get_pg_plan_capture_readiness",
+      "get_pg_cron_jobs", "get_pg_deadlocks", "get_pg_disk_usage", "get_pg_instance_events", "get_pg_lock_stats", "get_pg_log_events", "get_pg_plan_capture_readiness",
       "get_pg_plans", "get_pg_predicate_stats", "get_pg_query_duration_trend", "get_pg_sequence_capacity", "get_pg_top_functions", "get_pg_top_queries"
     ]
   },
@@ -155,7 +155,7 @@ export const POSTGRES_TAB_REACH = {
   timeline: {
     reachReads: [
       "get_alert_history", "get_pg_autovacuum_health", "get_pg_blocking", "get_pg_checkpoint_trend", "get_pg_cpu_utilization", "get_pg_deadlocks",
-      "get_pg_instance_events", "get_pg_log_events", "get_pg_log_summary", "get_pg_server_config_changes", "get_pg_server_trend", "get_pg_wait_load_trend"
+      "get_pg_instance_events", "get_pg_log_events", "get_pg_server_config_changes", "get_pg_server_trend", "get_pg_wait_load_trend"
     ]
   }
 };

@@ -1,0 +1,108 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Linq;
+using System.Text.Json;
+using Xunit;
+using static Darling.Tests.RepoFile;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// The PostgreSQL log page (#12817), from the shipped <c>pg-logs-link.js</c> and <c>pg-logs-parts.js</c> run under Node
+/// (<c>web-pg-logs-harness.mjs</c>). Node is skipped when it is not installed.
+/// </summary>
+public sealed class PgLogsPageBehaviourTests
+{
+    private const string Hard = "a b&c#d%e=f";
+
+    private static JsonElement Run(string scenario)
+    {
+        var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-pg-logs-harness.mjs"));
+        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
+        psi.ArgumentList.Add(scenario);
+
+        Process proc;
+        try
+        {
+            proc = Process.Start(psi)!;
+        }
+        catch (Win32Exception)
+        {
+            Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
+            return default;
+        }
+
+        using (proc)
+        {
+            var error = proc.StandardError.ReadToEndAsync();
+            var output = proc.StandardOutput.ReadToEnd().Trim();
+            if (!proc.WaitForExit(20000))
+            {
+                proc.Kill(entireProcessTree: true);
+                Assert.Fail("the pg logs harness did not finish in 20 s for scenario " + scenario);
+            }
+
+            Assert.True(proc.ExitCode == 0, "the pg logs harness failed for scenario " + scenario + ": " + error.Result);
+            using var doc = JsonDocument.Parse(output.Split('\n').First(l => l.StartsWith('{')));
+            return doc.RootElement.Clone();
+        }
+    }
+
+    private static string Str(JsonElement r, string name) => r.GetProperty(name).GetString()!;
+
+    [Fact]
+    public void TheAddress_CarriesHardValuesThereAndBack_AndTheStepNarrowsTheRead()
+    {
+        var r = Run("address");
+        var back = r.GetProperty("back");
+        Assert.Equal(Hard, Str(back, "server"));
+        Assert.Equal(Hard, Str(back, "application"));
+        Assert.Equal(Hard, Str(back, "user"));
+        Assert.Equal(Hard, Str(back, "database"));
+        Assert.Equal("48", Str(back, "hours"));
+        Assert.True(back.GetProperty("junk").GetBoolean());
+        var p = r.GetProperty("params");
+        Assert.Equal("2026-12-18T01:00:00Z", Str(p, "from"));
+        Assert.Equal("2026-12-18T02:00:00Z", Str(p, "as_of"));
+        Assert.Equal("28P01", Str(p, "sqlstate"));
+    }
+
+    [Fact]
+    public void ATimeStepAndAListRow_GiveTheirOwnAddress()
+    {
+        var r = Run("clicks");
+        Assert.Equal("2026-12-19T02:00:00.000Z", Str(r, "stepFrom"));
+        Assert.Equal("2026-12-19T03:00:00.000Z", Str(r, "stepTo"));
+        Assert.Contains("3 events", Str(r, "stepName"));
+        Assert.Equal("2026-12-19T03:30:00.000Z", Str(r, "lastTo"));
+        Assert.Equal("23505", Str(r, "rowSqlstate"));
+    }
+
+    [Fact]
+    public void Lists_LeaveOutTheEmptyOne_SayTheCut_LinkOnlyLoggedValues_AndKeepLogTextAsText()
+    {
+        var r = Run("lists");
+        Assert.Equal(new[] { "<img src=x>" }, r.GetProperty("links").EnumerateArray().Select(e => e.GetString()).ToArray());
+        Assert.Contains("not in the log line", Str(r, "text"));
+        Assert.Contains("2 of 34", Str(r, "text"));
+        Assert.Equal(0, r.GetProperty("elements").GetInt32());
+        Assert.False(r.GetProperty("users").GetBoolean());
+    }
+
+    [Fact]
+    public void AnOlderAnswer_NeverDrawsOverANewerOne()
+    {
+        var r = Run("stale");
+        Assert.Equal("new summary", Str(r, "summary"));
+        Assert.Equal("new events", Str(r, "events"));
+    }
+}
