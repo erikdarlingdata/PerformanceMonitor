@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -132,6 +131,7 @@ public sealed class PgSchemaCaptureLiveTests
             {
                 foreach (var database in _databases)
                 {
+                    await ScratchPostgres.QuiesceTimescaleJobsAsync(Admin, database);
                     await PgSchemaReads.ExecuteAsync(connection, $"DROP DATABASE IF EXISTS {database} WITH (FORCE)", CancellationToken.None);
                 }
             }
@@ -182,7 +182,7 @@ public sealed class PgSchemaCaptureLiveTests
         var before = await rig.ScalarAsync<DateTime>(readAt);
         foreach (var database in new[] { rig.First, rig.Second })
         {
-            await rig.TargetAsync(database, "DROP TABLE public.gone; ALTER TABLE public.t ADD COLUMN extra text");
+            await rig.TargetAsync(database, "DROP TABLE public.gone; ALTER TABLE public.t ADD COLUMN extra text; CREATE INDEX t_ix ON public.t (id)");
         }
 
         await using (var holder = await rig.OpenTargetAsync(rig.Second))
@@ -191,14 +191,14 @@ public sealed class PgSchemaCaptureLiveTests
             var run = await rig.PassAsync();
             Assert.Contains(rig.Second, run.Note, StringComparison.Ordinal);
             Assert.DoesNotContain(rig.First, run.Note, StringComparison.Ordinal);
-            Assert.Equal(2, (await rig.ChangesAsync(rig.First)).Count);
+            Assert.Equal(3, (await rig.ChangesAsync(rig.First)).Count);
             Assert.Empty(await rig.ChangesAsync(rig.Second));
             Assert.Equal(2, await rig.StoredAsync(rig.Second));
             Assert.Equal(before, await rig.ScalarAsync<DateTime>(readAt));
         }
 
         Assert.Null((await rig.PassAsync()).Note);
-        Assert.Equal(2, (await rig.ChangesAsync(rig.Second)).Count);
+        Assert.Equal(3, (await rig.ChangesAsync(rig.Second)).Count);
     }
 
     [Fact]
@@ -234,6 +234,7 @@ public sealed class PgSchemaCaptureLiveTests
         Assert.Empty(await rig.ChangesAsync(rig.First));
         Assert.Equal(0, await rig.StoredAsync(rig.First));
 
+        await ScratchPostgres.QuiesceTimescaleJobsAsync(rig.Admin, rig.Second, ct);
         await rig.TargetAsync("postgres", $"DROP DATABASE {rig.Second} WITH (FORCE)");
         await rig.PassAsync();
         Assert.Contains(
@@ -292,42 +293,5 @@ public sealed class PgSchemaCaptureLiveTests
             Assert.Equal(ServerId, await rig.ScalarAsync<int>($"SELECT min(server_id) FROM collect.{table}"));
             Assert.Equal(1L, await rig.ScalarAsync<long>($"SELECT count(*) FROM collect.{table}"));
         }
-    }
-
-    /* #12809 measurement, removed before the branch is pushed. */
-    [Fact]
-    public async Task Measure_FiveThousandTables()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        await using var rig = await Rig.StartAsync(ct);
-        for (var from = 0; from < 5000; from += 500)
-        {
-            await rig.TargetAsync(rig.First, $"DO $$ BEGIN FOR i IN {from}..{from + 499} LOOP EXECUTE format('CREATE TABLE public.m%s (a integer, b text, c timestamp, d bigint)', i); EXECUTE format('CREATE INDEX ON public.m%s (a)', i); END LOOP; END $$");
-        }
-
-        var clock = Stopwatch.StartNew();
-        var first = await rig.PassAsync();
-        var firstMs = clock.ElapsedMilliseconds;
-        clock.Restart();
-        var second = await rig.PassAsync();
-        var secondMs = clock.ElapsedMilliseconds;
-
-        await using var connection = await rig.OpenTargetAsync(rig.First);
-        var major = rig.Server.Target.PostgresMajorVersion;
-        clock.Restart();
-        var hashes = await PgSchemaReads.ReadAsync(connection, PgSchemaCatalogSql.DatabaseHashes(major), null, ct);
-        var hashMs = clock.ElapsedMilliseconds;
-        var longest = 0L;
-        foreach (var kind in hashes.GroupBy(h => h.Kind))
-        {
-            foreach (var batch in kind.Select(h => h.Oid).Chunk(1000))
-            {
-                clock.Restart();
-                await PgSchemaReads.ReadAsync(connection, PgSchemaCatalogSql.DatabaseDefinitions(major, kind.Key), batch, ct);
-                longest = Math.Max(longest, clock.ElapsedMilliseconds);
-            }
-        }
-
-        Assert.Fail($"MEASURE stored={await rig.StoredAsync(rig.First)} first={firstMs}ms sql={first.SqlMs} store={first.StorageMs} note={first.Note}; second={secondMs}ms sql={second.SqlMs} store={second.StorageMs} note={second.Note}; hashes={hashMs}ms longestDefinitions={longest}ms");
     }
 }
