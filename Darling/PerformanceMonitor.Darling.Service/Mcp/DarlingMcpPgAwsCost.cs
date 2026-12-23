@@ -31,8 +31,7 @@ internal static class DarlingMcpPgAwsCost
 
         /* Whether a postgres target is on RDS is not stored, so a recent run of the RDS-only collector says so. */
         var now = DateTime.UtcNow;
-        if (await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "pg_instance_metrics", cancellationToken) is not null
-            || await DarlingPgRdsOnlyStatus.GapMessageAsync(postgres, serverId, serverName, now, "pg_instance_cluster", cancellationToken) is not null)
+        if (await DarlingPgRdsOnlyStatus.GapMessageAsync(postgres, serverId, serverName, now, "pg_instance_cluster", cancellationToken) is not null)
         {
             return null;
         }
