@@ -56,7 +56,7 @@
         <!-- Match Criteria -->
         <TextBlock Grid.Row="7" Text="Match Criteria" FontSize="14" FontWeight="SemiBold"
                    Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
-        <TextBlock Grid.Row="8" Text="A blank field matches any value."
+        <TextBlock Grid.Row="8" Text="A blank field matches any value. Every filled field must match."
                    Foreground="{DynamicResource ForegroundDimBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
 
         <!-- Server Name -->
