@@ -244,11 +244,11 @@ VALUES ($1, $2, $3, $4, 5, 500, 'appdb', 'u', 'app', NULL,
         });
     }
 
-    /// <summary>#12948: the all-clear stands only over a range watched to its end. Session states and xmin answer a range with no successful capture, or no kept row, before this.</summary>
+    /// <summary>#12948: the all-clear stands only over a range watched to its end. Session states and xmin answer a range with no successful capture before this. These reads take coverage from the logged runs, so a purge does not show here.</summary>
     [Theory]
-    [InlineData("get_pg_replication_stats", "that is the expected answer", "held stopped failed purged")]
-    [InlineData("get_pg_autovacuum_health", "the healthy case rather than missing data", "held stopped failed purged")]
-    [InlineData("get_pg_replication_slots", "so it is not itself retaining WAL", "held stopped failed purged")]
+    [InlineData("get_pg_replication_stats", "that is the expected answer", "held stopped failed")]
+    [InlineData("get_pg_autovacuum_health", "the healthy case rather than missing data", "held stopped failed")]
+    [InlineData("get_pg_replication_slots", "so it is not itself retaining WAL", "held stopped failed")]
     [InlineData("get_pg_session_states", "a real all-clear rather than missing data", "held stopped")]
     [InlineData("get_pg_xmin_horizon", "Vacuum is free to reclaim dead rows", "held stopped")]
     public async Task AnAllClear_SaysWhatWasWatched_AgainstDevPostgres(string read, string coveredClaim, string states)

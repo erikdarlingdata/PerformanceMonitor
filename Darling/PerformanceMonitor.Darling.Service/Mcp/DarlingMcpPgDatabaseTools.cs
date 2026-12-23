@@ -473,7 +473,9 @@ public sealed class DarlingMcpPgDatabaseTools
                     hints.samples_in_window,
                     hints.ever_collected,
                     effective_start = notice.EffectiveStart,
+                    effective_end = notice.EffectiveEnd,
                     window_truncated = notice.WindowTruncated,
+                    window_state = notice.WindowState,
                     truncation_note = notice.TruncationNote,
                 }), cancellationToken, start);
         }

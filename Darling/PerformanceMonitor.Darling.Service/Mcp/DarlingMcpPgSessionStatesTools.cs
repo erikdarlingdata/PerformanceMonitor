@@ -528,7 +528,9 @@ public sealed class DarlingMcpPgSessionStatesTools
                     hints.server,
                     hints.hours_back,
                     effective_start = notice.EffectiveStart,
+                    effective_end = notice.EffectiveEnd,
                     window_truncated = notice.WindowTruncated,
+                    window_state = notice.WindowState,
                     truncation_note = notice.TruncationNote,
                 }), cancellationToken, start);
         }
@@ -555,7 +557,9 @@ public sealed class DarlingMcpPgSessionStatesTools
                     hints.first_capture_at,
                     hints.last_capture_at,
                     effective_start = notice.EffectiveStart,
+                    effective_end = notice.EffectiveEnd,
                     window_truncated = notice.WindowTruncated,
+                    window_state = notice.WindowState,
                     truncation_note = notice.TruncationNote,
                 }), cancellationToken, start);
         }
