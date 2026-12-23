@@ -33,72 +33,90 @@ public static partial class DarlingWebEndpoints
     /// </summary>
     internal static void MapScheduleAndStateEditors(WebApplication app, NpgsqlDataSource postgres, ILogger logger, WebAdminArm? adminArm = null)
     {
-        app.MapGet("/api/database-states", async (HttpContext context) => await AnswerEditorAsync(context, "/api/database-states", logger, async () =>
-            ToolAnswer(await DarlingMcpDatabaseStateTools.GetDatabaseStateExpectations(
-                postgres, context.Request.Query["server_name"].ToString(), null, context.RequestAborted))));
-
-        app.MapPut("/api/database-states", async (HttpContext context) => await WriteEditorAsync(context, "/api/database-states", logger, async body =>
+        app.MapGet("/api/database-states", async (HttpContext context) =>
         {
-            var source = WebAdminArm.SourceFor(adminArm, context, postgres);
-            var server = Text(body, "server_name") ?? string.Empty;
-            var database = Text(body, "database_name") ?? string.Empty;
-            if (body["reset"]?.GetValueKind() != JsonValueKind.True)
-            {
-                return ToolAnswer(await DarlingMcpDatabaseStateTools.SetDatabaseStateExpected(
-                    source, server, database, Text(body, "expected_state") ?? string.Empty, logger, context.RequestAborted));
-            }
+            return await AnswerEditorAsync(context, "/api/database-states", logger, async () =>
+                ToolAnswer(await DarlingMcpDatabaseStateTools.GetDatabaseStateExpectations(
+                    postgres, context.Request.Query["server_name"].ToString(), null, context.RequestAborted)));
+        });
 
-            /* The Viewer's "Reset Selected to Last Known State", which no MCP tool does: the store's one command for it. */
-            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(source, server, context.RequestAborted, NameClash.Refuse);
-            if (error is not null)
-            {
-                return ToolAnswer(error);
-            }
-
-            await using var command = DatabaseStateExpectedStore.CreateResetToCurrentCommand(source, resolved.ServerId, database, McpCommandDeadlines.ReadSeconds);
-            await command.ExecuteNonQueryAsync(context.RequestAborted);
-            return (StatusCodes.Status200OK, new JsonObject { ["status"] = "set" });
-        }));
-
-        app.MapGet("/api/collector-schedules", async (HttpContext context) => await AnswerEditorAsync(context, "/api/collector-schedules", logger, async () =>
+        app.MapPut("/api/database-states", async (HttpContext context) =>
         {
-            var server = context.Request.Query["server_name"].ToString();
-            using var scopeError = new System.IO.StringWriter();
-            var scope = await DarlingCliCommands.ResolveCollectorScopeAsync(postgres, string.IsNullOrWhiteSpace(server) ? null : server, scopeError);
-            if (scope.FailureExitCode is not null)
+            return await WriteEditorAsync(context, "/api/database-states", logger, async body =>
             {
-                return (StatusCodes.Status400BadRequest, new JsonObject { ["error"] = scopeError.ToString().Trim() });
-            }
+                var source = WebAdminArm.SourceFor(adminArm, context, postgres);
+                var server = Text(body, "server_name") ?? string.Empty;
+                var database = Text(body, "database_name") ?? string.Empty;
+                if (body["reset"]?.GetValueKind() != JsonValueKind.True)
+                {
+                    return ToolAnswer(await DarlingMcpDatabaseStateTools.SetDatabaseStateExpected(
+                        source, server, database, Text(body, "expected_state") ?? string.Empty, logger, context.RequestAborted));
+                }
 
-            return (StatusCodes.Status200OK, EffectiveSchedules(
-                await DarlingCliCommands.ReadCollectorScheduleRowsAsync(postgres, null, context.RequestAborted),
-                await DarlingCliCommands.ReadCollectorRunTimeRowsAsync(postgres, null, context.RequestAborted),
-                scope.ServerId));
-        }));
+                /* The Viewer's "Reset Selected to Last Known State", which no MCP tool does: the store's one command for it. */
+                var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(source, server, context.RequestAborted, NameClash.Refuse);
+                if (error is not null)
+                {
+                    return ToolAnswer(error);
+                }
 
-        app.MapPut("/api/collector-schedules", async (HttpContext context) => await WriteEditorAsync(context, "/api/collector-schedules", logger, async body =>
-            await ApplyScheduleChangesAsync(WebAdminArm.SourceFor(adminArm, context, postgres), body, logger, context.RequestAborted)));
+                await using var command = DatabaseStateExpectedStore.CreateResetToCurrentCommand(source, resolved.ServerId, database, McpCommandDeadlines.ReadSeconds);
+                await command.ExecuteNonQueryAsync(context.RequestAborted);
+                return (StatusCodes.Status200OK, new JsonObject { ["status"] = "set" });
+        });
+        });
 
-        app.MapPost("/api/collector-schedules/reset", async (HttpContext context) => await WriteEditorAsync(context, "/api/collector-schedules/reset", logger, async body =>
-            ToolAnswer(await DarlingMcpCollectorScheduleTools.ResetCollectorSchedules(
-                WebAdminArm.SourceFor(adminArm, context, postgres), Text(body, "server_name"), logger, context.RequestAborted))));
-
-        app.MapPost("/api/collector-schedules/apply-default-to-all", async (HttpContext context) => await WriteEditorAsync(context, "/api/collector-schedules/apply-default-to-all", logger, async _ =>
+        app.MapGet("/api/collector-schedules", async (HttpContext context) =>
         {
-            var source = WebAdminArm.SourceFor(adminArm, context, postgres);
-            var rows = await DarlingCliCommands.ReadCollectorScheduleRowsAsync(source, null, context.RequestAborted);
-            var times = await DarlingCliCommands.ReadCollectorRunTimeRowsAsync(source, null, context.RequestAborted);
-            var (scheduleRows, runTimes) = (0, 0);
-            foreach (var serverId in rows.Select(r => r.ServerId).Concat(times.Select(t => t.ServerId)).OfType<int>().Distinct())
+            return await AnswerEditorAsync(context, "/api/collector-schedules", logger, async () =>
             {
-                var removed = await CollectorScheduleSql.ResetScopeAsync(source, serverId, ServiceCommandDeadlines.CommandPlaneSeconds, context.RequestAborted);
-                (scheduleRows, runTimes) = (scheduleRows + removed.ScheduleRows, runTimes + removed.RunTimes);
-            }
+                var server = context.Request.Query["server_name"].ToString();
+                using var scopeError = new System.IO.StringWriter();
+                var scope = await DarlingCliCommands.ResolveCollectorScopeAsync(postgres, string.IsNullOrWhiteSpace(server) ? null : server, scopeError);
+                if (scope.FailureExitCode is not null)
+                {
+                    return (StatusCodes.Status400BadRequest, new JsonObject { ["error"] = scopeError.ToString().Trim() });
+                }
 
-            logger.LogInformation("Web schedule write apply-default-to-all: removed {ScheduleRows} schedule rows and {RunTimes} run times, by {Editor}",
-                scheduleRows, runTimes, DarlingWebSeat.FromContext(context).EditorPrincipal);
-            return (StatusCodes.Status200OK, new JsonObject { ["status"] = "changed", ["schedule_rows"] = scheduleRows, ["run_times"] = runTimes });
-        }));
+                return (StatusCodes.Status200OK, EffectiveSchedules(
+                    await DarlingCliCommands.ReadCollectorScheduleRowsAsync(postgres, null, context.RequestAborted),
+                    await DarlingCliCommands.ReadCollectorRunTimeRowsAsync(postgres, null, context.RequestAborted),
+                    scope.ServerId));
+        });
+        });
+
+        app.MapPut("/api/collector-schedules", async (HttpContext context) =>
+        {
+            return await WriteEditorAsync(context, "/api/collector-schedules", logger, async body =>
+                await ApplyScheduleChangesAsync(WebAdminArm.SourceFor(adminArm, context, postgres), body, logger, context.RequestAborted));
+        });
+
+        app.MapPost("/api/collector-schedules/reset", async (HttpContext context) =>
+        {
+            return await WriteEditorAsync(context, "/api/collector-schedules/reset", logger, async body =>
+                ToolAnswer(await DarlingMcpCollectorScheduleTools.ResetCollectorSchedules(
+                    WebAdminArm.SourceFor(adminArm, context, postgres), Text(body, "server_name"), logger, context.RequestAborted)));
+        });
+
+        app.MapPost("/api/collector-schedules/apply-default-to-all", async (HttpContext context) =>
+        {
+            return await WriteEditorAsync(context, "/api/collector-schedules/apply-default-to-all", logger, async _ =>
+            {
+                var source = WebAdminArm.SourceFor(adminArm, context, postgres);
+                var rows = await DarlingCliCommands.ReadCollectorScheduleRowsAsync(source, null, context.RequestAborted);
+                var times = await DarlingCliCommands.ReadCollectorRunTimeRowsAsync(source, null, context.RequestAborted);
+                var (scheduleRows, runTimes) = (0, 0);
+                foreach (var serverId in rows.Select(r => r.ServerId).Concat(times.Select(t => t.ServerId)).OfType<int>().Distinct())
+                {
+                    var removed = await CollectorScheduleSql.ResetScopeAsync(source, serverId, ServiceCommandDeadlines.CommandPlaneSeconds, context.RequestAborted);
+                    (scheduleRows, runTimes) = (scheduleRows + removed.ScheduleRows, runTimes + removed.RunTimes);
+                }
+
+                logger.LogInformation("Web schedule write apply-default-to-all: removed {ScheduleRows} schedule rows and {RunTimes} run times, by {Editor}",
+                    scheduleRows, runTimes, DarlingWebSeat.FromContext(context).EditorPrincipal);
+                return (StatusCodes.Status200OK, new JsonObject { ["status"] = "changed", ["schedule_rows"] = scheduleRows, ["run_times"] = runTimes });
+        });
+        });
     }
 
     private static string? Text(JsonObject body, string name) =>
