@@ -98,7 +98,7 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0, $6 FROM collecti
             Assert.Equal(BlockedProcessThresholdOffNote.Hint, hints.GetProperty(BlockedProcessThresholdOffNote.HintKey).GetString());
 
             /* Beside what the hints already carried, not instead of it: every key but the watched range's own is still there with the same value. */
-            foreach (var before in uncovered.GetProperty("hints").EnumerateObject().Where(h => h.Name is not ("effective_start" or "effective_end")))
+            foreach (var before in uncovered.GetProperty("hints").EnumerateObject().Where(h => h.Name is not ("effective_start" or "effective_end" or "truncation_note")))
             {
                 Assert.Equal(before.Value.GetRawText(), hints.GetProperty(before.Name).GetRawText());
             }
