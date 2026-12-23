@@ -380,10 +380,10 @@ public static class DataWindowFloor
     {
         var schema = PgSchemaGenerator.CollectSchema;
         var minutes = CollectorScheduleDefaults.All.TryGetValue(collector, out var entry) ? entry.FrequencyMinutes : 0;
-        /* An on-load collector (0) runs about once a day. */
+        /* An on-load collector (0), by default or by override, runs about once a day. */
         var period = minutes == 0 ? 1440 : minutes;
         var lookback = Math.Max(2 * period, 1440).ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var interval = $"COALESCE((SELECT LEAST(o.frequency_minutes, {CollectorScheduleDefaults.MaxFrequencyMinutes}) FROM config.config_collector_schedules AS o WHERE (o.server_id = s.server_id OR o.server_id IS NULL) AND lower(o.collector_name) = '{collector}' AND o.frequency_minutes >= 0 ORDER BY o.server_id NULLS LAST LIMIT 1), {minutes.ToString(System.Globalization.CultureInfo.InvariantCulture)})";
+        var interval = $"COALESCE(NULLIF(COALESCE((SELECT LEAST(o.frequency_minutes, {CollectorScheduleDefaults.MaxFrequencyMinutes}) FROM config.config_collector_schedules AS o WHERE (o.server_id = s.server_id OR o.server_id IS NULL) AND lower(o.collector_name) = '{collector}' AND o.frequency_minutes >= 0 ORDER BY o.server_id NULLS LAST LIMIT 1), {minutes.ToString(System.Globalization.CultureInfo.InvariantCulture)}), 0), 1440)";
         var from = $"$2 - make_interval(mins => {lookback})";
         return $"CASE WHEN NOT EXISTS (SELECT 1 FROM {schema}.collection_log AS g WHERE g.server_id = s.server_id AND g.collector_name = '{collector}' AND g.collection_time >= {from} AND g.collection_time <= $2)"
             + $" AND EXISTS (SELECT 1 FROM {schema}.collection_log AS p WHERE p.server_id = s.server_id AND p.collection_time >= {from} AND p.collection_time <= $2 - make_interval(mins => {period.ToString(System.Globalization.CultureInfo.InvariantCulture)}))"

@@ -152,21 +152,23 @@ public sealed class DataWindowFloorFirstRunLiveTests : IClassFixture<FirstRunFlo
         Assert.Equal(_store.Now.AddHours(-6), await ProbeAsync(DataWindowFloor.Source.ForCollectorTable("waiting_tasks"), -1284610));
     }
 
-    [Fact]
-    public async Task AScheduleSlowerThanTheLookback_AddsNoLateStart_AgainstDevPostgres()
+    [Theory]
+    [InlineData(-1284611, 1440)]
+    [InlineData(-1284612, 0)]
+    public async Task AScheduleSlowerThanTheLookback_AddsNoLateStart_AgainstDevPostgres(int serverId, int frequencyMinutes)
     {
         SkipWithoutStore();
-        await _store.RegisterAsync(-1284611, "first-run-slow");
-        await _store.LogAsync(-1284611, "wait_stats", 250);
-        await _store.LogAsync(-1284611, "waiting_tasks", 6);
+        await _store.RegisterAsync(serverId, "first-run-slow");
+        await _store.LogAsync(serverId, "wait_stats", 250);
+        await _store.LogAsync(serverId, "waiting_tasks", 6);
         await using (var connection = await _store.DataSource!.OpenConnectionAsync(TestContext.Current.CancellationToken))
         {
             await DarlingMcpTestData.ExecAsync(connection, TestContext.Current.CancellationToken,
-                "INSERT INTO config.config_collector_schedules (server_id, collector_name, enabled, frequency_minutes) VALUES ($1, 'waiting_tasks', TRUE, 1440)",
-                -1284611);
+                "INSERT INTO config.config_collector_schedules (server_id, collector_name, enabled, frequency_minutes) VALUES ($1, 'waiting_tasks', TRUE, $2)",
+                serverId, frequencyMinutes);
         }
 
-        AssertBeforeWindow(await ProbeAsync(DataWindowFloor.Source.ForCollectorTable("waiting_tasks"), -1284611));
+        AssertBeforeWindow(await ProbeAsync(DataWindowFloor.Source.ForCollectorTable("waiting_tasks"), serverId));
     }
 
     [Fact]
