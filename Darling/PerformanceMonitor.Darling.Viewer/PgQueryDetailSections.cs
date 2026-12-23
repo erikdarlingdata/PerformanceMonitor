@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Darling.Analysis;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -178,7 +179,7 @@ internal static class PgQueryDetailSections
 
         sections.Add(Make("findings", "Findings", d.Findings.Status, d.Findings.Message, d.Findings.Value,
             ["Analysis time", "Severity", "Confidence", "Category", "Story"],
-            f => [PgDisplay.Timestamp(f.AnalysisTime), Two(f.Severity), Two(f.Confidence), Text(f.Category), Text(f.StoryText)]));
+            f => [PgDisplay.Timestamp(f.AnalysisTime), Two(f.Severity), Two(f.Confidence), Text(f.Category), Text(FactAdvice.ReadableStoryText(f.StoryText))]));
 
         return sections;
     }
