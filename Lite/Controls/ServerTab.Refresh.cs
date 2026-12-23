@@ -633,7 +633,7 @@ public partial class ServerTab : UserControl
         await RefreshNothingCollectedAsync();
         if (_nothingCollected)
         {
-            /* #12805: there is no data start to name on the charts. */
+            /* #12900: there is no data start to name on the charts. */
             ServerDataStartUtc = null;
             CorrelatedLanes.ServerDataStartUtc = null;
             ApplyDataStart();
@@ -1201,6 +1201,8 @@ public partial class ServerTab : UserControl
             /* #9099: a SQL Server older than the supported floor does not run file_io_stats, so the empty charts say why. */
             ShowEngineGap(FileIoNoDataMessage, "file_io_stats", fileIoTrendTask.Result.Count, engineAxisOnly: true);
             ShowEngineGap(FileIoThroughputNoDataMessage, "file_io_stats", fileIoThroughputTask.Result.Count, engineAxisOnly: true);
+            SilenceChartsUnder(FileIoNoDataMessage, FileIoReadChart, FileIoWriteChart);
+            SilenceChartsUnder(FileIoThroughputNoDataMessage, FileIoReadThroughputChart, FileIoWriteThroughputChart);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -1227,6 +1229,8 @@ public partial class ServerTab : UserControl
             await ShowTempDbOutcomeAsync(tempDbTask.Result.Count);
             (TempDbFileIoNoDataMessage.Text, TempDbFileIoNoDataMessage.Visibility) =
                 TempDbFileIoGapState(_server.DisplayName, _isAzureSqlDatabase, tempDbFileIoTask.Result.Count);
+            SilenceChartsUnder(TempDbNoDataMessage, TempDbChart);
+            SilenceChartsUnder(TempDbFileIoNoDataMessage, TempDbFileIoChart);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {

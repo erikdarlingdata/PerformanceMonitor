@@ -25,13 +25,13 @@ public partial class ServerTab : UserControl
     /* The note the Running Jobs loader built from the shared skipped-collector wording, by collector name. */
     private readonly Dictionary<string, string> _skippedNotes = new(StringComparer.Ordinal);
 
-    /* #12805: true while the server has no successful run at all. Read once per refresh until it is false, then never again:
+    /* #12900: true while the server has no successful run at all. Read once per refresh until it is false, then never again:
        a server that has collected something cannot go back to never having done so. */
     private bool _everCollected;
     private bool _nothingCollected;
 
-    /* The fixed panel messages the note replaced, so their own text comes back once something is collected. */
-    private readonly HashSet<TextBlock> _nothingCollectedShown = [];
+    /* The note the panels last showed, so only a panel that still says it gets its own text back. */
+    private string? _nothingNoteShown;
 
     /// <summary>The sentence every empty surface shows for a server nothing was ever collected from.</summary>
     internal static string NothingCollectedNote(string serverName, bool isEnabled) =>
@@ -57,6 +57,8 @@ public partial class ServerTab : UserControl
         {
             _everCollected = await System.Threading.Tasks.Task.Run(() => _dataService.HasCollectedAsync(_serverId));
             _nothingCollected = !_everCollected;
+            if (_nothingCollected)
+                KeepOwnEmptyTexts();
         }
         catch (Exception) when (!ReadScope.IsCancelled)
         {
@@ -71,39 +73,42 @@ public partial class ServerTab : UserControl
     /// </summary>
     private void ApplyNothingCollectedNote()
     {
-        if (NothingNote is not { } note)
-        {
-            foreach (var shown in _nothingCollectedShown)
-                PerformanceMonitor.Ui.EmptyState.SetMessage(shown, (string)shown.Tag);
-
-            _nothingCollectedShown.Clear();
+        var note = NothingNote;
+        if (note is null && _nothingNoteShown is null)
             return;
-        }
 
         foreach (var block in TextBlocksUnder(this))
         {
             if (block.Name.EndsWith("NoDataMessage", StringComparison.Ordinal))
             {
-                if (block.Tag is not string)
-                    block.Tag = block.Text;
-
-                if (EngineGapNoteShowing(block))
-                    continue;
-
-                PerformanceMonitor.Ui.EmptyState.SetMessage(block, note);
-                _nothingCollectedShown.Add(block);
+                /* The note stands in only for the panel's own text. Whatever else the loader wrote there (an engine gap, a skipped
+                   run, a failed read) says more, before and after something is collected. */
+                var ownText = block.Tag as string ?? "";
+                if (Says(block, _nothingNoteShown) || (note is not null && Says(block, ownText)))
+                    PerformanceMonitor.Ui.EmptyState.SetMessage(block, note ?? ownText);
             }
-            else if (block.Text.StartsWith("Showing since", StringComparison.Ordinal))
+            else if (note is not null && block.Text.StartsWith("Showing since", StringComparison.Ordinal))
             {
                 block.Visibility = Visibility.Collapsed;
             }
         }
+
+        _nothingNoteShown = note;
     }
 
-    /* The engine's "never collected on this engine" sentence is the truer one, so it stays. */
-    private bool EngineGapNoteShowing(TextBlock block) => _engineGapShown.Contains(block);
+    /* A block holds a text as written (XAML) or as SetMessage shows it: shortened, collector names as words. */
+    private static bool Says(TextBlock block, string? text) =>
+        text is not null && (block.Text == text || block.Text == PerformanceMonitor.Ui.EmptyState.ShownText(text));
 
-    private readonly HashSet<TextBlock> _engineGapShown = [];
+    /* Runs before the tab's loaders write anything, so the Tag holds the panel's own text and not a note. */
+    private void KeepOwnEmptyTexts()
+    {
+        foreach (var block in TextBlocksUnder(this))
+        {
+            if (block.Tag is null && block.Name.EndsWith("NoDataMessage", StringComparison.Ordinal))
+                block.Tag = block.Text;
+        }
+    }
 
     private static IEnumerable<TextBlock> TextBlocksUnder(DependencyObject root)
     {
@@ -299,12 +304,8 @@ public partial class ServerTab : UserControl
             _awsRdsKind, _sqlMajorVersion, _engineEdition);
         var gapShows = gap.Visibility == Visibility.Visible;
 
-        if (gapShows && EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition) is not null)
-            _engineGapShown.Add(message);
-        else
-            _engineGapShown.Remove(message);
-
-        if (rowCount == 0 && NothingNote is { } nothing && !_engineGapShown.Contains(message))
+        if (rowCount == 0 && NothingNote is { } nothing
+            && EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition) is null)
         {
             gap = (nothing, Visibility.Visible);
             gapShows = true;

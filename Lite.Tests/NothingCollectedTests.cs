@@ -1,7 +1,5 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
-using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows.Controls;
 using DuckDB.NET.Data;
@@ -14,7 +12,7 @@ using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
 
-/// <summary>#12805: collector names are said as words, and a server nothing was collected from gives no all-clear.</summary>
+/// <summary>#12805, #12900: collector names are said as words, and a server nothing was collected from gives no all-clear.</summary>
 public sealed class NothingCollectedTests
 {
     [Theory]
@@ -42,7 +40,7 @@ public sealed class NothingCollectedTests
     }
 
     [Fact]
-    public async Task HasCollected_IsFalseUntilOneRunSucceeded()
+    public async Task HasCollected_IsFalseUntilOneRunSucceeded_AndASkippedLatestRunGivesItsNote()
     {
         var folder = Path.Combine(Path.GetTempPath(), "pmlite-nothing-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -66,6 +64,11 @@ public sealed class NothingCollectedTests
 
             await Log(2, "SUCCESS");
             Assert.True(await data.HasCollectedAsync(7));
+
+            /* A grid's all-clear gives way to the collector's latest run while that run was a named skip, and only then. */
+            Assert.Null(await ServerTab.SkippedRunNoteAsync(data, 7, "s", "wait_stats"));
+            await Log(3, "PERMISSIONS");
+            Assert.NotNull(await ServerTab.SkippedRunNoteAsync(data, 7, "s", "wait_stats"));
         }
         finally
         {

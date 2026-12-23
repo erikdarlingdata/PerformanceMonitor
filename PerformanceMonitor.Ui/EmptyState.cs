@@ -146,6 +146,9 @@ public static class EmptyState
     /// </summary>
     public static void SetMessage(TextBlock block, string? text) => SetShortened(block, text ?? "", null);
 
+    /// <summary>What a block shows for <paramref name="text"/> set through <see cref="SetMessage(TextBlock, string?)"/>.</summary>
+    public static string ShownText(string text) => CollectorWords.InWords(ShortText.FirstSentence(text));
+
     /// <summary><see cref="SetMessage(TextBlock, string?)"/> for a message with a further explanation for the tooltip.</summary>
     public static void SetShortened(TextBlock block, string text, string? detail)
     {
@@ -154,7 +157,7 @@ public static class EmptyState
         var full = shortened && detail is not null ? text + "\n\n" + detail : shortened ? text : detail;
 
         /* #12805: the screen says a collector's name as words. The tooltip and help text keep the original. */
-        var worded = CollectorWords.InWords(shown);
+        var worded = ShownText(text);
         if (full is null && worded != shown)
         {
             full = text;

@@ -96,6 +96,7 @@ public partial class ServerTab : UserControl
         var data = await Task.Run(() => _dataService.GetSchedulerIssuesAsync(_serverId, hoursBack, fromDate, toDate));
         _seSchedulerFilterMgr!.UpdateData(data);
         ShowSystemHealthEmptyState(SchedulerIssuesNoDataMessage, data.Count);
+        await ShowSkipNoteAsync(SchedulerIssuesNoDataMessage, "system_health_events", data.Count);
         SchedulerIssuesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
         await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, SchedulerIssuesWindowTruncatedBanner, hoursBack, fromDate, toDate);
     }
@@ -105,6 +106,7 @@ public partial class ServerTab : UserControl
         var data = await Task.Run(() => _dataService.GetSevereErrorsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
         _seSevereErrorFilterMgr!.UpdateData(data);
         ShowSystemHealthEmptyState(SevereErrorsNoDataMessage, data.Count);
+        await ShowSkipNoteAsync(SevereErrorsNoDataMessage, "system_health_events", data.Count);
         SevereErrorsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
         await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, SevereErrorsWindowTruncatedBanner, hoursBack, fromDate, toDate);
     }
@@ -114,6 +116,7 @@ public partial class ServerTab : UserControl
         var data = await Task.Run(() => _dataService.GetMemoryConditionsAsync(_serverId, hoursBack, fromDate, toDate));
         _seMemoryConditionsFilterMgr!.UpdateData(data);
         ShowSystemHealthEmptyState(MemoryConditionsNoDataMessage, data.Count);
+        await ShowSkipNoteAsync(MemoryConditionsNoDataMessage, "system_health_events", data.Count);
         MemoryConditionsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
         await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, MemoryConditionsWindowTruncatedBanner, hoursBack, fromDate, toDate);
     }
@@ -123,6 +126,7 @@ public partial class ServerTab : UserControl
         var data = await Task.Run(() => _dataService.GetMemoryBrokerAsync(_serverId, hoursBack, fromDate, toDate));
         _seMemoryBrokerFilterMgr!.UpdateData(data);
         ShowSystemHealthEmptyState(MemoryBrokerNoDataMessage, data.Count);
+        await ShowSkipNoteAsync(MemoryBrokerNoDataMessage, "system_health_events", data.Count);
         MemoryBrokerCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
         await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, MemoryBrokerWindowTruncatedBanner, hoursBack, fromDate, toDate);
     }
@@ -132,6 +136,7 @@ public partial class ServerTab : UserControl
         var data = await Task.Run(() => _dataService.GetMemoryNodeOomAsync(_serverId, hoursBack, fromDate, toDate));
         _seMemoryNodeOomFilterMgr!.UpdateData(data);
         ShowSystemHealthEmptyState(MemoryNodeOomNoDataMessage, data.Count);
+        await ShowSkipNoteAsync(MemoryNodeOomNoDataMessage, "system_health_events", data.Count);
         MemoryNodeOomCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
         await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, MemoryNodeOomWindowTruncatedBanner, hoursBack, fromDate, toDate);
     }
@@ -141,6 +146,7 @@ public partial class ServerTab : UserControl
         var data = await Task.Run(() => _dataService.GetSignificantWaitsAsync(_serverId, hoursBack, fromDate, toDate));
         _seSignificantWaitsFilterMgr!.UpdateData(data);
         ShowSystemHealthEmptyState(SignificantWaitsNoDataMessage, data.Count);
+        await ShowSkipNoteAsync(SignificantWaitsNoDataMessage, "system_health_events", data.Count);
         SignificantWaitsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
         await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, SignificantWaitsWindowTruncatedBanner, hoursBack, fromDate, toDate);
     }
@@ -150,6 +156,7 @@ public partial class ServerTab : UserControl
         var data = await Task.Run(() => _dataService.GetCpuTasksAsync(_serverId, hoursBack, fromDate, toDate));
         _seCpuTasksFilterMgr!.UpdateData(data);
         ShowSystemHealthEmptyState(CpuTasksNoDataMessage, data.Count);
+        await ShowSkipNoteAsync(CpuTasksNoDataMessage, "system_health_events", data.Count);
         CpuTasksCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
         await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, CpuTasksWindowTruncatedBanner, hoursBack, fromDate, toDate);
     }
@@ -159,6 +166,7 @@ public partial class ServerTab : UserControl
         var data = await Task.Run(() => _dataService.GetIoIssuesAsync(_serverId, hoursBack, fromDate, toDate));
         _seIoIssuesFilterMgr!.UpdateData(data);
         ShowSystemHealthEmptyState(IoIssuesNoDataMessage, data.Count);
+        await ShowSkipNoteAsync(IoIssuesNoDataMessage, "system_health_events", data.Count);
         IoIssuesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
         await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, IoIssuesWindowTruncatedBanner, hoursBack, fromDate, toDate);
     }
@@ -205,6 +213,7 @@ public partial class ServerTab : UserControl
         if (DefaultTraceGapNote(_server.DisplayName, _isAzureSqlDatabase) is { } gap)
             PerformanceMonitor.Ui.EmptyState.SetMessage(DefaultTraceNoDataMessage, gap);
         DefaultTraceNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        await ShowSkipNoteAsync(DefaultTraceNoDataMessage, "default_trace_events", data.Count);
         DefaultTraceCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
         await RefreshStoredWindowBannerAsync(QueryWindowRelation.DefaultTraceEvents, DefaultTraceWindowTruncatedBanner, hoursBack, fromDate, toDate);
     }
@@ -258,6 +267,49 @@ public partial class ServerTab : UserControl
         if (SystemHealthGapNote(_server.DisplayName, _isAzureSqlDatabase) is { } gap)
             PerformanceMonitor.Ui.EmptyState.SetMessage(message, gap);
         message.Visibility = rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// #12900: a grid with no rows whose collector's latest run was a named skip says that in place of its all-clear. The
+    /// engine sentence wins, and a failed read leaves the grid's own text.
+    /// </summary>
+    private async System.Threading.Tasks.Task ShowSkipNoteAsync(TextBlock message, string collectorName, int rowCount)
+    {
+        if (EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, awsRdsKind: AwsRdsKind.None) is not null)
+            return;
+
+        string? skip = null;
+        if (rowCount == 0)
+        {
+            try
+            {
+                skip = await System.Threading.Tasks.Task.Run(() => SkippedRunNoteAsync(_dataService, _serverId, _server.DisplayName, collectorName));
+            }
+            catch (Exception ex) when (!ReadScope.IsCancelled)
+            {
+                AppLogger.Info("ServerTab", $"[{_server.DisplayName}] {collectorName} outcome read failed: {ex.Message}");
+            }
+        }
+
+        SetSkipNote(message, skip);
+    }
+
+    /// <summary>The sentence for a collector whose latest run was a named skip, or null when it was not.</summary>
+    internal static async System.Threading.Tasks.Task<string?> SkippedRunNoteAsync(LocalDataService data, int serverId, string serverName, string collectorName)
+    {
+        var (status, errorMessage, observedUtc) = await data.GetLatestCollectorOutcomeAsync(serverId, collectorName);
+        return CollectorRuntimePrecondition.IsNamedSkip(status)
+            ? CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(serverName, collectorName, status, errorMessage, observedUtc)
+            : null;
+    }
+
+    /* The sub-tab's own Refresh button runs only its loader, so the nothing-collected note is put back here too. */
+    private void SetSkipNote(TextBlock message, string? skip)
+    {
+        if (message.Tag is not string ownText)
+            message.Tag = ownText = message.Text;
+
+        PerformanceMonitor.Ui.EmptyState.SetMessage(message, skip ?? NothingNote ?? ownText);
     }
 
     /// <summary>The per-sub-tab Refresh button reloads the active System Events sub-tab over the toolbar's

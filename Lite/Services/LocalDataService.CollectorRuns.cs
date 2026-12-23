@@ -147,7 +147,7 @@ public sealed record CollectorRunHistory(
 
 public partial class LocalDataService
 {
-    /// <summary>#12805: whether any collector ever ran successfully for this server, in the hot table or the archive.</summary>
+    /// <summary>#12900: whether any collector ever ran successfully for this server, in the hot table or the archive.</summary>
     public async Task<bool> HasCollectedAsync(int serverId)
     {
         using var connection = await OpenConnectionAsync();

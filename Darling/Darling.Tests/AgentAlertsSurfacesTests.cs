@@ -353,7 +353,7 @@ FROM generate_series($4::timestamp, $5::timestamp, INTERVAL '5 minutes') AS t",
 
             Assert.Equal("unavailable", web.GetProperty("status").GetString());
             Assert.Equal(ViewerAgentAlertsRead.Unavailable, read.Status);
-            Assert.StartsWith("No SQL Server Agent alert capture in the 24-hour window ending ", read.Message, StringComparison.Ordinal);
+            Assert.Equal($"Nothing has been collected from {ServerName} yet.", read.Message);
             return 0;
         });
     }
