@@ -363,28 +363,31 @@ public sealed class WebDataStartNoteLiveTests
         }
     }
 
-    [Fact]
-    public async Task AWindowThatEndsBeforeCollectionStarted_SaysSo_AgainstDevPostgres()
+    /// <summary>#12836: a server registered months before the read's first row, another collector logging since. That is a collector an
+    /// upgrade added, and a table whose older rows are purged, so the sentence must not say collection had not started.</summary>
+    [Theory]
+    [InlineData("get_pg_connection_trend", "pg_connection_stats", null)]
+    [InlineData("get_pg_connections", "pg_connection_stats", null)]
+    [InlineData("get_pg_progress", "pg_progress", "pg_progress")]
+    public async Task AWindowThatEndsBeforeTheData_SaysWhereTheDataStarts_AgainstDevPostgres(string read, string table, string? collector)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var store = await Store.CreateAsync(ct);
         const string unavailable = "{\"status\":\"unavailable\",\"message\":\"x\"}";
         var started = store.End.AddDays(-1);
-        var (reads, id) = (new[] { ("get_pg_connection_trend", "pg_connection_stats", (string?)null), ("get_pg_progress", "pg_progress", "pg_progress") }, -496700);
+        var name = "web-data-start-later-" + read.Replace('_', '-');
+        await store.SeedTableAsync(table, -496700, name, started, started, ct, runsCollector: collector);
+        await store.AgeServerAsync(-496700, name, store.End.AddDays(-150), store.End.AddDays(-10), ct);
+        var before = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-3));
 
-        foreach (var (read, table, collector) in reads)
-        {
-            var name = "web-data-start-later-" + read.Replace('_', '-');
-            await store.SeedTableAsync(table, id--, name, started, started, ct, runsCollector: collector);
-            var before = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-3));
+        var answer = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, before, unavailable, null, ct)));
+        var message = answer["message"]!.GetValue<string>();
+        Assert.NotEqual("x", message);
+        Assert.DoesNotContain("had not started", message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(ParseUtc(answer["hints"]!["effective_start"]) >= started.AddSeconds(-1), read + " names where its data starts");
 
-            var answer = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, before, unavailable, null, ct)));
-            Assert.NotEqual("x", answer["message"]!.GetValue<string>());
-            Assert.True(ParseUtc(answer["hints"]!["effective_start"]) >= started.AddSeconds(-1), read + " names where its data starts");
-
-            /* A window the collector had reached keeps the read's own sentence. */
-            Assert.Same(unavailable, await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, null, unavailable, null, ct));
-        }
+        /* A window the data reaches keeps the read's own sentence. */
+        Assert.Same(unavailable, await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, null, unavailable, null, ct));
     }
 
     /// <summary>Each event read: table, the column that holds the event's own time, and the tool's rows key.</summary>
@@ -617,6 +620,28 @@ FROM generate_series($3::timestamp, $4::timestamp, make_interval(mins => $5)) AS
             insert.Parameters.AddWithValue(DateTime.SpecifyKind(End, DateTimeKind.Unspecified));
             insert.Parameters.AddWithValue(stepMinutes);
             await insert.ExecuteNonQueryAsync(ct);
+        }
+
+        /// <summary>Registers the seeded server at <paramref name="added"/> and logs another collector's runs from <paramref name="from"/> to the end.</summary>
+        public async Task AgeServerAsync(int serverId, string serverName, DateTime added, DateTime from, CancellationToken ct)
+        {
+            await using var connection = await DataSource.OpenConnectionAsync(ct);
+            await using (var update = new NpgsqlCommand("UPDATE collect.servers SET created_date = $2 WHERE server_id = $1", connection))
+            {
+                update.Parameters.AddWithValue(serverId);
+                update.Parameters.AddWithValue(DateTime.SpecifyKind(added, DateTimeKind.Unspecified));
+                await update.ExecuteNonQueryAsync(ct);
+            }
+
+            await using var log = new NpgsqlCommand(@"
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT $1::bigint * 1000000 - row_number() OVER (), $1, $2, 'pg_database_stats', t, 12, 'SUCCESS', 0
+FROM generate_series($3::timestamp, $4::timestamp, interval '30 minutes') AS t", connection);
+            log.Parameters.AddWithValue(serverId);
+            log.Parameters.AddWithValue(serverName);
+            log.Parameters.AddWithValue(DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
+            log.Parameters.AddWithValue(DateTime.SpecifyKind(End, DateTimeKind.Unspecified));
+            await log.ExecuteNonQueryAsync(ct);
         }
 
         /// <summary>A server first collected at <paramref name="added"/> with one row an hour in <paramref name="table"/>

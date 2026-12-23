@@ -1872,7 +1872,7 @@ export const POSTGRES_TABS = [
             "No tables to list.",
         },
         {
-          /* #12362 part C: the advice half of the same read. Advice only, so the heading says it, and the basis is the read's own note. */
+          /* #12362 part C: the advice half of the same read. Advice only, so the heading says it. The help line says what the advice is built from. */
           title: "Recommendations",
           subtitle: ctx.label + ", advice only: nothing here is run by the product",
           viz: "table",

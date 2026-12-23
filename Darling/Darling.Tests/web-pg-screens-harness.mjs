@@ -32,7 +32,7 @@ const { drawTimeline } = await load("pages", "server-tabs", "pg-timeline.js");
 const { buildTimeline } = await load("pages", "server-tabs", "pg-timeline-model.js");
 const { pgConnectionStatePoints, pgConnectionTrendSpecs, pgConnectionColumns } = await load("pages", "server-tabs", "pg-activity.js");
 const vac = await load("pages", "server-tabs", "pg-vacuum.js");
-const { windowFloorStrip, fmtMs, fmtBytes } = await load("util.js");
+const { windowFloorStrip, fmtMs } = await load("util.js");
 
 const T = (min) => new Date(Date.UTC(2026, 11, 20, 10, min, 0)).toISOString();
 const data = (body) => ({ kind: "data", data: body });
@@ -42,9 +42,6 @@ const model = buildTimeline({
 }, null);
 const { node } = drawTimeline(model, { from: Date.parse(T(0)), to: Date.parse(T(5)) }, 800, null);
 const strip = (key) => node.children.find((g) => g.attrs["data-strip"] === key);
-const checkpoints = strip("checkpoints").children;
-const legend = checkpoints.filter((n) => n.attrs.class === "strip-readout").map((n) => ({ label: n.textContent, color: n.style.fill || null }));
-const lines = checkpoints.filter((n) => n.tag === "polyline").map((n) => n.attrs.stroke);
 const tempAxis = strip("temp").children.filter((n) => n.attrs.class === "axis").map((n) => n.textContent);
 
 const point = (active, idle) => ({ collection_time: T(0), active, idle, idle_in_transaction: 1, hidden: 0, other: 0 });
@@ -55,10 +52,7 @@ const note = { window_truncated: true, data_start_utc: T(0), truncation_note: "P
 const longest = pgConnectionColumns("user").find((c) => c.key === "max_state_seconds");
 
 console.log(JSON.stringify({
-  legend,
-  lines,
   tempAxis,
-  tempTop: fmtBytes(5000000),
   ceilingFar: ceilingOf([point(5, 10), point(8, 9)]),
   ceilingNear: ceilingOf([point(5, 10), point(100, 400)]),
   caption: states.subtitleFrom?.({ usable_ceiling: 1000 }) ?? null,

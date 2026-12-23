@@ -196,7 +196,7 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
 
     /* not_collected, unavailable, invalid and an error keep their own message on every listed read, and so does a word that is
        not the read's own "nothing found" one: the answer comes back as the same instance without a probe. An unavailable answer of
-       a NotStartedReads read is the exception: it asks the store when collection started (#12836). */
+       a NotStartedReads read is the exception: it asks the store where its data starts (#12836). */
     [Fact]
     public async Task EveryOtherStatus_KeepsItsOwnMessage_AndGetsNoNote_OnEveryListedRead()
     {

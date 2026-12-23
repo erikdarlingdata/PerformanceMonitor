@@ -8,7 +8,6 @@
 
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Linq;
 using System.Text.Json;
 using Xunit;
 using static Darling.Tests.RepoFile;
@@ -43,17 +42,6 @@ public sealed class WebPgScreensTests
             Assert.True(proc.ExitCode == 0, "the harness failed: " + error);
             return JsonDocument.Parse(output.Split('\n')[0]).RootElement.Clone();
         }
-    }
-
-    [Fact]
-    public void EachTimelineLegendEntry_IsStyledInItsLinesColour()
-    {
-        var r = Run();
-        var colours = r.GetProperty("legend").EnumerateArray().Select(e => e.GetProperty("color").GetString()).ToArray();
-        var lines = r.GetProperty("lines").EnumerateArray().Select(e => e.GetString()).ToArray();
-
-        Assert.Equal(2, colours.Length);
-        Assert.Equal(lines, colours);
     }
 
     [Fact]

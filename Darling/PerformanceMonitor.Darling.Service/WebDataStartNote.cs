@@ -725,8 +725,8 @@ internal static class WebDataStartNote
         }
     }
 
-    /// <summary>The reads whose unavailable answer says when collection started, if that is after the window (#12836).</summary>
-    internal static readonly string[] NotStartedReads = ["get_pg_connection_trend", "get_pg_progress"];
+    /// <summary>The reads whose unavailable answer says where the store's data starts, if that is after the window (#12836).</summary>
+    internal static readonly string[] NotStartedReads = ["get_pg_connection_trend", "get_pg_connections", "get_pg_progress"];
 
     /* Probes from the window's start to now, so it runs only for an answer that holds nothing. */
     private static async Task<string> AddNotStartedAsync(
@@ -749,7 +749,8 @@ internal static class WebDataStartNote
             }
 
             /* The page puts the hinted instant, in the browser's zone, where the sentence names effective_start (emptyMessageText). */
-            payload["message"] = "Collection had not started in this window: the data for this panel starts at effective_start (see hints), after the window ends.";
+            /* True for a window before collection started and for one whose rows are purged. */
+            payload["message"] = "The store holds no data for this window: this panel's data starts at effective_start (see hints), after the window ends.";
             payload["hints"] = new JsonObject { ["effective_start"] = Instant(start) };
             return payload.ToJsonString(McpHelpers.JsonOptions);
         }
