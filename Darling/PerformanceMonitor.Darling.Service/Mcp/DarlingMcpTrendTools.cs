@@ -1564,7 +1564,9 @@ public sealed class DarlingMcpTrendTools
         */
         var pastRawHorizon = route.RawRetentionApplies && startUtc < route.ResolvedAtUtc - TimescaleSupport.RawRetentionSpan;
         var rawReaches = route.RawReaches(startUtc) ?? !pastRawHorizon;
-        if (rawReaches)
+        /* A window that ends before the store's oldest row has no served stretch to name, so its logged runs answer for all of it (#12948). */
+        var endsBeforeHistory = !pastRawHorizon && route.Coverage.RawOldestUtc >= windowEndUtc;
+        if (rawReaches || endsBeforeHistory)
         {
             var watch = await JudgeAsync(postgres, probeServerName, collectorName, startUtc, windowEndUtc, cancellationToken);
             return EmptyStatus("empty", QuietWindowMessage(scoped, hours_back, what, watch), WithWatch(disclosure, watch), databases, WatchedState(watch));
