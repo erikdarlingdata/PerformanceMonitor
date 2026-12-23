@@ -602,8 +602,7 @@ public sealed class McpServerAdminTools
         {
             /* The connection test above can take a while, and a window Save, a second edit or an add_servers update may land meanwhile.
                Writing the copy made before it would undo that change, so a server that no longer reads as it did is left alone. The
-               comparison is against what the list holds now: add_servers swaps a copy into the list, after which the instance read at
-               the start is detached and never sees a later change. A server removed meanwhile is a change too. */
+               comparison is against what the list holds now. A server removed meanwhile is a change too. */
             var live = serverManager.GetServerById(stored.Id);
             if (live is null)
             {
@@ -619,17 +618,9 @@ public sealed class McpServerAdminTools
             }
 
             written = live;
-            var snapshot = Copy(live);
-            CopyOnto(live, next);
-            try
-            {
-                ServerEditSave.Persist(serverManager, live, useProfile, username, password);
-            }
-            catch
-            {
-                CopyOnto(live, snapshot);
-                throw;
-            }
+            var edited = live.CopyForEdit();
+            CopyOnto(edited, next);
+            ServerEditSave.Persist(serverManager, edited, useProfile, username, password);
         });
 
         if (changedWhileRunning)

@@ -1,0 +1,140 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls.Primitives;
+using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Services;
+using PerformanceMonitorLite.Windows;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+/// <summary>#12972: a failed save of a server leaves the live server, servers.json and the stored credential as they were.</summary>
+[InMemoryCredentials]
+[Collection("application-theme")]
+public sealed class ServerManagerFailedSaveTests : IDisposable
+{
+    private static readonly string s_refusedPassword = new('x', CredentialStore.MaxSecretLength + 1);
+    private readonly string _dir = DialogWalkTestHost.ScratchDir("ServerFailedSave");
+
+    private string ServersFile => Path.Combine(_dir, "servers.json");
+
+    public void Dispose()
+    {
+        File.SetAttributes(ServersFile, FileAttributes.Normal);
+        DialogWalkTestHost.Delete(_dir);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFailedAdd_CanBeRepeated(bool fileRefuses)
+    {
+        var manager = new ServerManager(_dir);
+        var before = File.ReadAllText(ServersFile);
+        if (fileRefuses)
+            File.SetAttributes(ServersFile, FileAttributes.ReadOnly);
+
+        Assert.ThrowsAny<Exception>(() => manager.AddServer(Sql01(), "monitor", fileRefuses ? "made-up-1" : s_refusedPassword));
+
+        Assert.Empty(manager.GetAllServers());
+        Assert.Equal(before, File.ReadAllText(ServersFile));
+
+        File.SetAttributes(ServersFile, FileAttributes.Normal);
+        manager.AddServer(Sql01(), "monitor", "made-up-1");
+        Assert.Single(new ServerManager(_dir).GetAllServers());
+    }
+
+    [Fact]
+    public void AnEditWhosePasswordIsRefused_PutsTheFileAndTheCredentialBack()
+    {
+        var manager = new ServerManager(_dir);
+        var live = Sql01();
+        manager.AddServer(live, "monitor", "made-up-1");
+        var before = File.ReadAllText(ServersFile);
+
+        var edited = live.CopyForEdit();
+        edited.DisplayName = "Renamed";
+        Assert.Throws<InvalidOperationException>(() => manager.UpdateServer(edited, "other", s_refusedPassword));
+
+        Assert.Equal("sql01", manager.GetServerById(live.Id)!.DisplayName);
+        Assert.Equal(before, File.ReadAllText(ServersFile));
+        Assert.Equal(("monitor", "made-up-1"), manager.CredentialService.GetCredential(live.Id));
+    }
+
+    /// <summary>Every setting that servers.json holds reaches the object a collector took before the edit.</summary>
+    [Fact]
+    public void AGoodEdit_ReachesTheObjectCollectorsHold()
+    {
+        var manager = new ServerManager(_dir);
+        var held = Sql01();
+        manager.AddServer(held, "monitor", "made-up-1");
+
+        var edited = new ServerConnection
+        {
+            Id = held.Id, ServerName = "sql02", DisplayName = "Renamed", AuthenticationType = AuthenticationTypes.ServicePrincipal,
+            AzureClientId = "client", AzureTenantId = "tenant", ManagedIdentityClientId = "identity", CredentialProfileId = "profile",
+            Description = "text", CreatedDate = new DateTime(2026, 1, 2), LastConnected = new DateTime(2026, 1, 3), IsFavorite = true,
+            IsEnabled = false, EncryptMode = "Strict", TrustServerCertificate = true, MonthlyCostUsd = 12m,
+            AlertDeliveryModeOverride = PerformanceMonitor.Notifications.AlertNotificationMode.Summary, DatabaseName = "db1", UtilityDatabase = "db2",
+            ReadOnlyIntent = true, MultiSubnetFailover = true, QueryStoreReplica = "sql03", ExcludedDatabases = ["a"],
+            XeSessionDatabases = ["b"], ViewFilterDatabases = ["c"]
+        };
+        manager.UpdateServer(edited, "client", "made-up-2");
+
+        Assert.Same(held, manager.GetServerById(held.Id));
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(edited), System.Text.Json.JsonSerializer.Serialize(held));
+    }
+
+    /// <summary>The edit window leaves the live server alone when servers.json refuses the write, and a second Save goes through.</summary>
+    [Fact]
+    public void TheEditWindow_LeavesTheLiveServerAlone_WhenTheFileRefuses()
+    {
+        var manager = new ServerManager(_dir);
+        var live = new ServerConnection { ServerName = "sql01", DisplayName = "sql01", IsEnabled = false };
+        manager.AddServer(live);
+        var profiles = new ProfileManager(manager);
+
+        StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
+        {
+            var dialog = new AddServerDialog(manager, profiles, live);
+            try
+            {
+                dialog.ServerNameBox.Text = "sql02";
+                dialog.SqlAuthRadio.IsChecked = true;
+                dialog.UsernameBox.Text = "monitor";
+                dialog.PasswordBox.Password = "made-up-1";
+                File.SetAttributes(ServersFile, FileAttributes.ReadOnly);
+                dialog.SaveButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+                Assert.StartsWith("Error: ", dialog.StatusText.Text);
+                Assert.Equal("sql02", dialog.ServerNameBox.Text);
+                Assert.Equal("sql01", live.ServerName);
+                Assert.Equal(AuthenticationTypes.Windows, live.AuthenticationType);
+
+                File.SetAttributes(ServersFile, FileAttributes.Normal);
+                dialog.SaveButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+                Assert.Equal("sql02", live.ServerName);
+                Assert.Equal("made-up-1", manager.CredentialService.GetCredential(live.Id)?.Password);
+            }
+            finally
+            {
+                dialog.Close();
+            }
+
+            return true;
+        }));
+    }
+
+    private static ServerConnection Sql01() => new() { ServerName = "sql01", DisplayName = "sql01", AuthenticationType = AuthenticationTypes.SqlServer };
+}
