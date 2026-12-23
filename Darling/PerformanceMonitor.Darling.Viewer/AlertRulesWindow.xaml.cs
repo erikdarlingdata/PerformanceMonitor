@@ -146,7 +146,9 @@ public partial class AlertRulesWindow : Window
 
     private async Task AddAsync(CustomAlertTemplate? template)
     {
-        var dialog = new AlertRuleEditDialog(_serverNames, _tags, null, template) { Owner = this };
+        var dialog = new AlertRuleEditDialog(_serverNames, _tags, null, template, async d => SaveRefusal(
+            await _dataService.CreateCustomAlertRuleAsync(
+                d.RuleName, d.Description, d.DefinitionJson, d.RuleEnabled, d.ExpiresAtUtc))) { Owner = this };
         if (dialog.ShowDialog() != true)
         {
             return;
@@ -154,20 +156,18 @@ public partial class AlertRulesWindow : Window
 
         try
         {
-            var result = await _dataService.CreateCustomAlertRuleAsync(
-                dialog.RuleName, dialog.Description, dialog.DefinitionJson, dialog.RuleEnabled, dialog.ExpiresAtUtc);
-            if (!Report(result, "Could not save the alert rule"))
-            {
-                return;
-            }
-
             await LoadRulesAsync();
         }
         catch (Exception ex)
         {
-            ShowError("Could not save the alert rule", ex);
+            ShowError("Could not load the alert rules", ex);
         }
     }
+
+    /// <summary>What the open edit dialog shows for a save's result, or null when it was saved (#12951).</summary>
+    internal static string? SaveRefusal(CustomAlertRuleResult result) => result is CustomAlertRuleResult.Conflict { StaleVersion: true }
+        ? "Someone else saved this rule first, so nothing was saved. Close this window and open the rule again."
+        : ViewerDataService.CustomAlertRuleRefusal(result);
 
     private async void EditRule_Click(object sender, RoutedEventArgs e)
     {
@@ -188,15 +188,11 @@ public partial class AlertRulesWindow : Window
                 return;
             }
 
-            var dialog = new AlertRuleEditDialog(_serverNames, _tags, rule) { Owner = this };
-            if (dialog.ShowDialog() != true)
-            {
-                return;
-            }
-
-            var result = await _dataService.UpdateCustomAlertRuleAsync(
-                rule.Id, dialog.RuleName, dialog.Description, dialog.DefinitionJson, dialog.RuleEnabled, rule.Version, dialog.ExpiresAtUtc);
-            Report(result, "Could not update the alert rule");
+            var dialog = new AlertRuleEditDialog(_serverNames, _tags, rule, save: async d => SaveRefusal(
+                await _dataService.UpdateCustomAlertRuleAsync(
+                    rule.Id, d.RuleName, d.Description, d.DefinitionJson, d.RuleEnabled, rule.Version, d.ExpiresAtUtc))) { Owner = this };
+            dialog.ShowDialog();
+            /* Reloaded on Cancel too: a refused save means the list is behind the store. */
             await LoadRulesAsync();
         }
         catch (Exception ex)

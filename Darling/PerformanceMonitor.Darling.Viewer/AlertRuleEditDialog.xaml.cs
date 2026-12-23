@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Darling.Storage;
@@ -20,7 +21,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>
 /// The add and edit form for one custom alert rule (#6390). Validate and Save build the definition through
 /// <see cref="AlertRuleEditorModel.TryBuild"/>, which ends in <see cref="CustomAlertRuleDefinition.TryParse"/>, the web's
-/// validator, and show the refusal in place. The window does the store write.
+/// validator, and show the refusal in place. The window's <c>save</c> delegate does the store write while the dialog is
+/// open, and the dialog closes only when it succeeds (#12951).
 /// </summary>
 public partial class AlertRuleEditDialog : Window
 {
@@ -28,6 +30,8 @@ public partial class AlertRuleEditDialog : Window
     private readonly string? _baseJson;
     private readonly IReadOnlyList<DarlingTag> _tags;
     private bool _loading = true;
+    private readonly Func<AlertRuleEditDialog, Task<string?>>? _save;
+    private readonly DialogSave _saver;
 
     public string RuleName { get; private set; } = "";
 
@@ -43,12 +47,15 @@ public partial class AlertRuleEditDialog : Window
     public CustomAlertRule? Rule => _existing;
 
     public AlertRuleEditDialog(
-        IReadOnlyList<string> serverNames, IReadOnlyList<DarlingTag> tags, CustomAlertRule? existing = null, CustomAlertTemplate? template = null)
+        IReadOnlyList<string> serverNames, IReadOnlyList<DarlingTag> tags, CustomAlertRule? existing = null, CustomAlertTemplate? template = null,
+        Func<AlertRuleEditDialog, Task<string?>>? save = null)
     {
         InitializeComponent();
         /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
+        _save = save;
+        _saver = new DialogSave(this, SaveButton, StatusText);
         _existing = existing;
         _tags = tags;
         _baseJson = existing?.DefinitionJson ?? template?.DefinitionJson;
@@ -260,7 +267,7 @@ public partial class AlertRuleEditDialog : Window
         RuleEnabled = EnabledCheck.IsChecked == true;
         DefinitionJson = definitionJson;
         ExpiresAtUtc = expiry;
-        DialogResult = true;
+        _saver.Run(_save is null ? null : () => _save(this));
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e) => DialogResult = false;
