@@ -243,6 +243,12 @@ public sealed class AgentSetupWebLiveTests
             Assert.Equal("Analysis: *", await ScalarAsync(owner,
                 $"SELECT metric_match FROM config_notification_routes WHERE route_id = {(int)analysisAll.Body!["route_id"]!}", ct));
 
+            /* #12950: a typed family name is stored under the family's own name. */
+            var family = await Send("POST", "/api/notification-routes", Json, "{\"metric_match\":\" PERFORMANCE \",\"agent_level\":1}");
+            Assert.Equal(200, family.Status);
+            Assert.Equal("performance", await ScalarAsync(owner,
+                $"SELECT metric_match FROM config_notification_routes WHERE route_id = {(int)family.Body!["route_id"]!}", ct));
+
             /* Edit: only the fields sent change, and a route's saved email destination is carried forward untouched. */
             var seeded = await SeedRouteAsync(owner, "Analysis: Waits", ct);
             var edited = await Send("PUT", $"/api/notification-routes/{seeded}", Json,
