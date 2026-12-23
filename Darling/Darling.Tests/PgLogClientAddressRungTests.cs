@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using Darling.Tests;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
