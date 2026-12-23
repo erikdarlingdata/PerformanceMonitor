@@ -155,11 +155,9 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
     /// <summary>The value as text with every list in one order: the engine picks the order of the rows.</summary>
     private static string Canon<T>(T value) => CanonNode(JsonSerializer.SerializeToNode(value, typeof(T)));
 
-    /// <summary>One window's plan, executions and references. With <paramref name="overTheView"/> they run on a caller's connection, which keeps the statements over the view.</summary>
-    private async Task<string> AnswerAsync(int serverId, string database, DateTime start, DateTime? through, bool overTheView)
+    /// <summary>One window's executions and references with its plan. On a caller's connection (<paramref name="open"/>) the statements stay over the view.</summary>
+    private async Task<string> AnswerAsync(ObjectUsagePlanRead planned, int serverId, string database, DateTime start, DateTime? through, LockedConnection? open)
     {
-        using var open = overTheView ? await OpenLockedAsync() : null;
-        var planned = await _service.PlanObjectUsageDaysWithFingerprintsAsync(serverId, start, open);
         var executions = await _service.GetObjectExecutionsAsync(serverId, database, start, null, planned.Plan, open, through);
         var references = await _service.GetObjectReferencesAsync(serverId, database, start, executions, null, null, planned.Plan, open, through);
         return Canon(planned.Days) + Canon(executions) + Canon(references);
@@ -188,13 +186,39 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
         }
     }
 
-    private async Task AssertSameAnswersAsync(bool widely = false)
+    /// <summary>Compares the answers over the view with the service's own. With <paramref name="fromKept"/> the view is dropped before the second ones,
+    /// so a statement that falls back to it fails. A plan with <paramref name="tiedDays"/> reads the view itself, so there it goes after the plans.</summary>
+    private async Task AssertSameAnswersAsync(bool widely = false, bool fromKept = true, bool tiedDays = false)
     {
-        foreach (var (serverId, database, start, through) in Windows(widely))
+        var windows = Windows(widely).ToList();
+        var expected = new List<string>();
+        foreach (var (serverId, database, start, through) in windows)
         {
-            var expected = await AnswerAsync(serverId, database, start, through, overTheView: true);
-            var actual = await AnswerAsync(serverId, database, start, through, overTheView: false);
-            Assert.True(expected == actual, $"server {serverId}, {database}, from {start:o}, through {through:o}:\n{expected}\n{actual}");
+            using var open = await OpenLockedAsync();
+            expected.Add(await AnswerAsync(await _service.PlanObjectUsageDaysWithFingerprintsAsync(serverId, start, open), serverId, database, start, through, open));
+        }
+
+        if (fromKept && !tiedDays)
+        {
+            Run("DROP VIEW v_query_store_stats");
+        }
+
+        var plans = new List<ObjectUsagePlanRead>();
+        foreach (var (serverId, _, start, _) in windows)
+        {
+            plans.Add(await _service.PlanObjectUsageDaysWithFingerprintsAsync(serverId, start));
+        }
+
+        if (fromKept && tiedDays)
+        {
+            Run("DROP VIEW v_query_store_stats");
+        }
+
+        for (var i = 0; i < windows.Count; i++)
+        {
+            var (serverId, database, start, through) = windows[i];
+            var actual = await AnswerAsync(plans[i], serverId, database, start, through, open: null);
+            Assert.True(expected[i] == actual, $"server {serverId}, {database}, from {start:o}, through {through:o}:\n{expected[i]}\n{actual}");
         }
     }
 
@@ -221,7 +245,7 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
         await _store.CreateArchiveViewsAsync();
 
         Assert.False(HasKeptRows());
-        await AssertSameAnswersAsync();
+        await AssertSameAnswersAsync(fromKept: false);
 
         Assert.Equal(1, await WarmAsync());
         Assert.True(HasKeptRows());
@@ -268,6 +292,21 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
         await BuildSumsAsync();
         await WarmAsync();
 
+        Assert.True(HasKeptRows());
+        await AssertSameAnswersAsync(tiedDays: true);
+    }
+
+    /// <summary>A repaired file can hold the counts as DOUBLE (#5653), which makes them DOUBLE in the read of every file.</summary>
+    [Fact]
+    public async Task AFileWithDoubleCounts_IsKeptLikeTheOthers()
+    {
+        await OpenAsync();
+        var path = PathOf(OldFile).Replace("\\", "/");
+        Run($"COPY (SELECT * REPLACE (CAST(execution_count AS DOUBLE) AS execution_count) FROM read_parquet('{path}')) TO '{path}.new' (FORMAT parquet)");
+        File.Move(path + ".new", path, overwrite: true);
+        await _store.CreateArchiveViewsAsync();
+
+        Assert.Equal(2, await WarmAsync());
         Assert.True(HasKeptRows());
         await AssertSameAnswersAsync();
     }
@@ -340,7 +379,7 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
 
         Assert.Equal(0, await WarmAsync());
         Assert.False(HasKeptRows());
-        await AssertSameAnswersAsync();
+        await AssertSameAnswersAsync(fromKept: false);
     }
 
     [Fact]
@@ -350,7 +389,7 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
 
         Assert.Equal(0, await _store.WarmArchiveDayRowsAsync(TestContext.Current.CancellationToken, new ArchiveReadLimiter(1), maxRows: 3));
         Assert.False(HasKeptRows());
-        await AssertSameAnswersAsync();
+        await AssertSameAnswersAsync(fromKept: false);
     }
 
     /// <summary>The old file holds no day of the window, and an exclusive handle on it fails any statement that opens it.</summary>

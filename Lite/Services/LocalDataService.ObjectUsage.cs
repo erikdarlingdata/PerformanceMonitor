@@ -348,7 +348,7 @@ JOIN wanted AS w
                 command.Parameters.Add(new DuckDBParameter { Value = start });
                 var executeStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 using var reader = await ExecuteOverKeptFilesAsync(
-                    command, OverKeptFiles(sql, kept, serverId, start, dayPlan, throughUtc), sql, "object_usage_executions");
+                    command, OverKeptFiles(sql, kept, serverId, start, dayPlan, throughUtc, databaseName), sql, "object_usage_executions");
                 var hasRow = await reader.ReadAsync();
                 var fetchStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 executeTicks = fetchStarted - executeStarted;

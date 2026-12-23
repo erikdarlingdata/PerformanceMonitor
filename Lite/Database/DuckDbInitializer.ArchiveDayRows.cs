@@ -28,31 +28,30 @@ internal sealed class ArchiveDayRows(IReadOnlyList<(ArchiveFileStamp File, IRead
 {
     private const string DayKey = "COALESCE(interval_start_time_utc, collection_time)";
 
-    /// <summary>The aggregates of one group of raw rows, in the column order of <see cref="SourceSql"/>.</summary>
-    internal const string Aggregates = "count(*) AS row_count, max(collection_id) AS max_collection_id, sum(execution_count) AS exec_sum,"
+    /// <summary>The aggregates of one group of raw rows, in the column order of <see cref="SourceSql"/>. The cast: a repaired archive file can hold
+    /// <c>execution_count</c> as DOUBLE (#5653).</summary>
+    internal const string Aggregates = "count(*) AS row_count, max(collection_id) AS max_collection_id, CAST(sum(execution_count) AS HUGEINT) AS exec_sum,"
         + " min(collection_time) AS min_ct, max(collection_time) AS max_ct, count(*) FILTER (WHERE interval_start_time_utc IS NULL) AS null_starts,"
         + " min(" + DayKey + ") AS min_start";
 
     /// <summary>
     /// The files that hold a row of the server on a day from the window start's on, collected inside the window's bounds, leaving out
-    /// <paramref name="summedDays"/>. Whole files, so the caller's statement keeps its own filters.
+    /// <paramref name="summedDays"/> and, with a <paramref name="database"/>, the other databases. The caller's statement keeps its own filters.
     /// </summary>
-    internal List<ArchiveFileStamp> FilesHolding(int serverId, DateTime windowStartUtc, DateTime? throughUtc, IReadOnlyCollection<DateOnly> summedDays)
+    internal List<ArchiveFileStamp> FilesHolding(
+        int serverId, DateTime windowStartUtc, DateTime? throughUtc, IReadOnlyCollection<DateOnly> summedDays, string? database = null)
     {
         var summed = summedDays.ToHashSet();
         var start = DuckDbInitializer.CutToMicrosecond(windowStartUtc);
         return files
-            .Where(f => f.Rows.Any(r => InReach(r, serverId, null, start, throughUtc) && !summed.Contains(DateOnly.FromDateTime(r.Day))))
+            .Where(f => f.Rows.Any(r => InReach(r, serverId, database, start, throughUtc) && !summed.Contains(DateOnly.FromDateTime(r.Day))))
             .Select(f => f.File)
             .ToList();
     }
 
-    /// <summary>
-    /// The window's rows as groups (day, row_count, max_collection_id, exec_sum, min_ct, max_ct, null_starts, min_start), more than one per day:
-    /// the hot table read live, the kept rows of each day that lies whole inside the bounds, and the other days (the window start's own)
-    /// read from the files that hold them. $1 is the server, <paramref name="startParameter"/> the window start and
-    /// <paramref name="databaseParameter"/> the name in <paramref name="database"/>.
-    /// </summary>
+    /// <summary>The window's rows as groups, more than one per day: the hot table read live, the kept rows of each day that lies whole inside
+    /// the bounds, and the other days read from the files that hold them. $1 is the server, <paramref name="startParameter"/> the window
+    /// start and <paramref name="databaseParameter"/> the name in <paramref name="database"/>.</summary>
     internal string SourceSql(
         int serverId, DateTime windowStartUtc, string startParameter, DateTime? throughUtc = null, string? database = null, string? databaseParameter = null)
     {
@@ -129,11 +128,9 @@ public partial class DuckDbInitializer
     private readonly SemaphoreSlim _archiveDayRowsFill = new(1, 1);
     private bool _archiveDayRowsOverLimit;
 
-    /// <summary>
-    /// The kept day rows of the Query Store archive as it is listed now, or null when a listed file has none yet, the view leaves a file out
-    /// (#12596) or removes copies, or the folder cannot be listed: the caller reads the view (#12953). It reads no archive file.
-    /// Call it with the read lock held, so no archive pass changes the files before the caller's statement ends.
-    /// </summary>
+    /// <summary>The kept day rows of the Query Store archive as it is listed now, or null when the caller has to read the view: a listed file has
+    /// none yet, the view leaves a file out (#12596) or removes copies, or the folder cannot be listed (#12953). Call it with the read lock
+    /// held, so no archive pass changes the files before the caller's statement ends.</summary>
     internal ArchiveDayRows? ArchiveDayRowsNow()
     {
         if (ListDayRowFiles() is not { } listed)
@@ -171,12 +168,9 @@ public partial class DuckDbInitializer
         }
     }
 
-    /// <summary>
-    /// Reads the day rows of the Query Store archive files that have none kept, all in one statement, and drops those of files no longer
-    /// listed (#12953). It runs with the archive read warm, never in a person's call. It holds no lock on entry, then takes a limiter slot,
-    /// then the read lock, as <see cref="GetArchiveSpanAsync"/> does. A failed read is logged and leaves the reads on the archive view.
-    /// Returns the number of files read.
-    /// </summary>
+    /// <summary>Reads the day rows of the Query Store archive files that have none kept, in one statement, drops those of files no longer listed,
+    /// and returns the number of files read (#12953). It takes a limiter slot, then the read lock, as <see cref="GetArchiveSpanAsync"/> does.
+    /// A failed read is logged and leaves the reads on the archive view.</summary>
     internal async Task<int> WarmArchiveDayRowsAsync(CancellationToken cancellationToken, ArchiveReadLimiter? limiter = null, int maxRows = MaxArchiveDayRows)
     {
         await _archiveDayRowsFill.WaitAsync(cancellationToken);

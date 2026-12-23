@@ -79,13 +79,15 @@ FROM ";
             profileName is null ? await command.ExecuteReaderAsync() : await command.ExecuteProfiledReaderAsync(profileName);
     }
 
-    /// <summary><paramref name="sql"/> over the hot table and only the archive files that hold the days <paramref name="plan"/> reads raw (#12953), or null with no kept rows.</summary>
-    private static string? OverKeptFiles(string sql, ArchiveDayRows? kept, int serverId, DateTime windowStartUtc, ObjectUsageDayPlan plan, DateTime? throughUtc) =>
+    /// <summary><paramref name="sql"/> over the hot table and only the archive files that hold the days <paramref name="plan"/> reads raw (#12953),
+    /// those of one <paramref name="database"/> when it is given. Null with no kept rows.</summary>
+    private static string? OverKeptFiles(
+        string sql, ArchiveDayRows? kept, int serverId, DateTime windowStartUtc, ObjectUsageDayPlan plan, DateTime? throughUtc, string? database = null) =>
         kept is null
             ? null
             : sql.Replace(
                 "v_query_store_stats",
-                DuckDbInitializer.HotWithArchiveFilesSql("query_store_stats", kept.FilesHolding(serverId, windowStartUtc, throughUtc, plan.SummedDays)),
+                DuckDbInitializer.HotWithArchiveFilesSql("query_store_stats", kept.FilesHolding(serverId, windowStartUtc, throughUtc, plan.SummedDays, database)),
                 StringComparison.Ordinal);
 
     /// <summary>The plan of <see cref="PlanObjectUsageDaysAsync"/> and the fingerprint of each day it was built from (none when it read no day).</summary>
