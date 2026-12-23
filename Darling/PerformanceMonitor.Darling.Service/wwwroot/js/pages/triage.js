@@ -197,7 +197,7 @@ export async function renderTriage(main, queryString) {
   mount(main, [
     el("div", { class: "page-head" }, [
       el("h2", { text: metric ? "Triage — " + metric : "Triage" }),
-      el("div", { class: "meta", text: (server || "unknown server") + (at ? " · " + localTime(at) : "") }),
+      el("div", { class: "meta", text: (server || "unknown server") + (at ? ", " + localTime(at) : "") }),
     ]),
     box,
   ]);

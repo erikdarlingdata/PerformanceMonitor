@@ -1072,7 +1072,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "errors",
         SEVERE_ERROR_COLUMNS,
-        "",
+        "Severity 19 and higher",
         "No severe errors in this window, which is the healthy state."
       ),
       tablePanel(
@@ -1093,7 +1093,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "issues",
         IO_ISSUE_COLUMNS,
-        "",
+        "Warnings with pending I/O",
         "No I/O issues in this window, which is the healthy state."
       ),
       tablePanel(
@@ -1143,7 +1143,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "waits",
         withWaitLink(SIGNIFICANT_WAIT_COLUMNS, server, "event_time"),
-        "",
+        "Waits of 500 ms or longer",
         "No significant waits (a real session waiting 500 ms+ on a non-idle wait type) in this window."
       ),
       tablePanel(
