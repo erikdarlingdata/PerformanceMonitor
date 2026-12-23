@@ -423,13 +423,14 @@ public sealed class DarlingMcpMemoryGrantTools
 
             var notice = await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, DataWindowFloor.Source.ForMemoryPressureEvents(), resolved.ServerName, windowStart, now, cancellationToken),
-                windowStart, now, "memory_pressure_events", emptyAnswer: rows.Count == 0, logger: logger, cancellationToken: cancellationToken);
+                windowStart, now, "memory_pressure_events", emptyAnswer: rows.Count == 0, logger: logger, cancellationToken: cancellationToken,
+                watched: DarlingMcpWindowNotice.WatchedBySource(postgres, DataWindowFloor.Source.ForMemoryPressureEvents(), resolved.ServerName, windowStart, now, logger, cancellationToken));
 
             if (rows.Count == 0)
                 /* #7167: an offline server's empty window answers unavailable, as Lite's twin does. */
                 return await DarlingServerOfflineNote.EmptyAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, now,
-                    McpHelpers.Status("empty", "No memory pressure events found in the requested time range.", notice.AsHints()), cancellationToken, windowStart);
+                    McpHelpers.Status("empty", notice.QuietUnlessCut(factual: "No memory pressure events found in the requested time range", coveredClaim: "."), notice.AsHints()), cancellationToken, windowStart);
 
             string? rowCapNote = page.Truncated
                 ? McpEventListBudget.RowCapLimitNote(page.ShownEvents, page.TotalEvents, limit, McpHelpers.MaxTop)

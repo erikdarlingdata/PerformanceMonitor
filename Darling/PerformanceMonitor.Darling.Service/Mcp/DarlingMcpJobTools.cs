@@ -224,7 +224,9 @@ public sealed class DarlingMcpJobTools
             string[]? scopedNames = scope is { } one ? [servers.First(x => x.ServerId == one.ServerId).ServerName] : null;
             var notice = DarlingServerResolver.WebAllowedServerIds is not null ? McpWindowNotice.Unavailable : await DarlingMcpWindowNotice.ReadEventAsync(
                 () => DataWindowFloor.GetAsync(postgres, [source], scopedNames, requestedStart, windowEnd, McpCommandDeadlines.ReadSeconds, cancellationToken),
-                rows.Count > 0 ? rows[^1].RunDateTimeUtc : null, requestedStart, windowEnd, "job_history", emptyAnswer: rows.Count == 0, cancellationToken: cancellationToken);
+                rows.Count > 0 ? rows[^1].RunDateTimeUtc : null, requestedStart, windowEnd, "job_history", emptyAnswer: rows.Count == 0, cancellationToken: cancellationToken,
+                /* #12948: one named server is judged. A fleet answer has no single collector to judge. */
+                watched: scopedNames is [var scopedName] ? DarlingMcpWindowNotice.WatchedByTable(postgres, "job_history", scopedName, requestedStart, windowEnd, null, cancellationToken) : null);
 
             if (rows.Count == 0)
             {
@@ -243,15 +245,9 @@ public sealed class DarlingMcpJobTools
 
                 /* An empty answer is where "the Agent was stopped" matters most, so its hints carry the Agent state too. */
                 var emptyHints = new Dictionary<string, object?>();
-                if (!notice.IsUnavailable)
-                {
-                    emptyHints["effective_start"] = notice.EffectiveStart;
-                    emptyHints["window_truncated"] = notice.WindowTruncated;
-                    emptyHints["truncation_note"] = notice.TruncationNote;
-                }
-
+                notice.AddTo(emptyHints);
                 await AddAgentStateAsync(postgres, emptyHints, scope, answerNames, windowEnd, cancellationToken);
-                return McpHelpers.Status("empty", "No job runs matched in the requested time range.", emptyHints);
+                return McpHelpers.Status("empty", notice.QuietUnlessCut(factual: "No job runs matched in the requested time range", coveredClaim: "."), emptyHints);
             }
 
             var runs = rows.Select(r => new

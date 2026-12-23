@@ -145,10 +145,34 @@ public sealed class DarlingMcpQueryStoreAbortsTools
 
             if (page.Count == 0)
             {
+                /* #12948: the interval table outlives raw's purge, so an answer from it is judged on the collector's runs alone. */
+                var watched = WatchVerdict.Unknown;
+                try
+                {
+                    var range = await CollectorWatchReader.ReadAsync(postgres, resolved.ServerId, null, "query_store", requestedStart, windowEnd, cancellationToken);
+                    if (range is not null) watched = (read.Table is null ? range : range with { HeldFromUtc = range.StartUtc }).Judge();
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+                {
+                    /* A failed read keeps the unknown verdict, which claims nothing. */
+                }
+
+                DateTime? effectiveEnd = null;
+                if (!watched.IsAllClear)
+                {
+                    var from = watched.FromUtc ?? windowEnd;
+                    effectiveStart = truncated && effectiveStart > from ? effectiveStart : from;
+                    effectiveEnd = watched.ToUtc < windowEnd ? watched.ToUtc : null;
+                    truncated = true;
+                    truncationNote = truncationNote is null ? watched.Sentence : truncationNote + " " + watched.Sentence;
+                }
+
                 var hints = new
                 {
                     effective_start = McpHelpers.FormatEffectiveStart(effectiveStart),
+                    effective_end = effectiveEnd is { } watchedTo ? McpHelpers.FormatEffectiveStart(watchedTo) : null,
                     window_truncated = truncated,
+                    window_state = watched.IsAllClear && truncated ? "partly_watched" : watched.State,
                     truncation_note = truncationNote,
                     history_source = read.Table is null ? "raw" : "interval_table"
                 };
@@ -170,7 +194,7 @@ public sealed class DarlingMcpQueryStoreAbortsTools
                         $"No Query Store query on {resolved.DisplayName} had an aborted or exception run {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}"
                         + (scopeName is null ? "" : $" for {(databases.Names.Count > 1 ? DatabaseFilter.ManyDatabasesDescription : "database '" + scopeName + "'")}")
                         + ". Other runs were recorded in the window, so this is a measured zero"
-                        + (truncated ? ", over the part of the window the store holds (see effective_start)." : "."),
+                        + (!watched.IsAllClear ? " only over what was watched. " + watched.Sentence : truncated ? ", over the part of the window the store holds (see effective_start)." : "."),
                         scopeName, hints);
                 }
 
@@ -183,7 +207,7 @@ public sealed class DarlingMcpQueryStoreAbortsTools
                        ?? McpHelpers.StatusForDatabase(
                            "empty",
                            $"No Query Store rows for {resolved.DisplayName} in the {hours_back}-hour window searched"
-                           + (truncated ? ", and the store does not hold the whole window (see effective_start)." : ". Query Store may be off for the target databases, or nothing ran."),
+                           + (!watched.IsAllClear ? ". " + watched.Sentence : truncated ? ", and the store does not hold the whole window (see effective_start)." : ". Query Store may be off for the target databases, or nothing ran."),
                            scopeName, hints), cancellationToken, requestedStart);
             }
 

@@ -51,6 +51,27 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
         McpHelpers.QuietUnlessCut(WindowTruncated, EffectiveStart, factual, coveredClaim, tail, WatchSentence);
 
     /// <summary>
+    /// <see cref="QuietUnlessCut"/> over a finished text whose claim starts right after <paramref name="factualEnd"/> (#12948). A text
+    /// without those words is returned as it is.
+    /// </summary>
+    internal string QuietUnlessCutAfter(string text, string factualEnd)
+    {
+        var at = text.IndexOf(factualEnd, StringComparison.Ordinal);
+        return at < 0 ? text : QuietUnlessCut(factual: text[..(at + factualEnd.Length)], coveredClaim: text[(at + factualEnd.Length)..]);
+    }
+
+    /// <summary>Adds the window keys to hints built by hand: none for a failed probe, the watched-range keys only when it was judged (#12948).</summary>
+    internal void AddTo(IDictionary<string, object?> hints)
+    {
+        if (IsUnavailable) return;
+        hints["effective_start"] = EffectiveStart;
+        if (WindowState is not null) hints["effective_end"] = EffectiveEnd;
+        hints["window_truncated"] = WindowTruncated;
+        if (WindowState is not null) hints["window_state"] = WindowState;
+        hints["truncation_note"] = TruncationNote;
+    }
+
+    /// <summary>
     /// This empty answer's notice after the watched-range rule (#12948). An all-clear keeps the row floor's own answer. Anything else
     /// takes the rule's sentence, and its start and end when part of the range was watched.
     /// </summary>
@@ -58,6 +79,7 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
     {
         if (verdict.IsAllClear)
         {
+            if (IsUnavailable) return this;
             return this with { WindowState = !WindowTruncated ? verdict.State : EffectiveStart is null ? "not_held" : "partly_watched" };
         }
 
@@ -167,7 +189,7 @@ internal static class DarlingMcpWindowNotice
     /// <see cref="DurationTrendRouting.TruncationSlack"/> skips the probe unless <paramref name="listOnly"/> (an empty windowed
     /// list beside other data). An EMPTY answer is always probed.
     /// <para>A probe failure other than the caller's cancel logs a Warning and answers <see cref="McpWindowNotice.Unavailable"/>,
-    /// so rows already read are not turned into an error.</para>
+    /// so rows already read are not turned into an error. An empty answer still gets the judge's sentence.</para>
     /// <para><paramref name="watched"/> (#12948) judges an empty answer from the collector's good runs (<see cref="WatchedBy"/>).</para>
     /// </summary>
     internal static async Task<McpWindowNotice> ReadAsync(
@@ -176,17 +198,20 @@ internal static class DarlingMcpWindowNotice
         TimeSpan? slack = null, Func<Task<WatchVerdict>>? watched = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(probe);
+        McpWindowNotice notice;
         try
         {
             var floor = emptyAnswer || listOnly || windowEnd - requestedStart > (slack ?? DurationTrendRouting.TruncationSlack) ? await probe() : null;
-            var notice = Build(floor, requestedStart, table, tail, emptyAnswer, listOnly, tailFor: tailFor, retentionRemoved: retentionRemoved, tierWord: tierWord, slack: slack);
-            return emptyAnswer && watched is not null ? notice.Judged(await watched(), windowEnd) : notice;
+            notice = Build(floor, requestedStart, table, tail, emptyAnswer, listOnly, tailFor: tailFor, retentionRemoved: retentionRemoved, tierWord: tierWord, slack: slack);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
             logger?.LogWarning(ex, "The coverage probe of {Table} failed; the answer goes without its window-floor notice.", table);
-            return McpWindowNotice.Unavailable;
+            notice = McpWindowNotice.Unavailable;
         }
+
+        /* #12948: judged outside the probe's try, so a failed probe does not take the watched-range sentence with it. */
+        return emptyAnswer && watched is not null ? notice.Judged(await watched(), windowEnd) : notice;
     }
 
     /// <summary>

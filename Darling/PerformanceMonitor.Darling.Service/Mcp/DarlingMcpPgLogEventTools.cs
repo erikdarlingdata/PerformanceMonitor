@@ -107,17 +107,25 @@ public sealed class DarlingMcpPgLogEventTools
                    turns "no events" into not-collected WITH THE REASON. Then the honest quiet answer, which
                    names the settings a family depends on, because an all-off target is the likeliest
                    reason a log has nothing for a family and nothing else on this surface says so. */
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, await DarlingEngineCapability.NotCollectedStatusAsync(
+                var answer = await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken);
+                if (answer is null)
+                {
                     /* #4966: not_collected and the precondition stay bare; a quiet answer carries the window keys under hints. */
-                    ?? McpHelpers.Status(
-                        "empty",
-                        EmptyMessage(familyFilter, minRank, severityLabel, resolved.DisplayName, McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))),
-                        (await DarlingMcpWindowNotice.ReadEventAsync(
-                            () => DarlingMcpWindowNotice.Probe(postgres, "pg_log_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
-                            null, windowStart, windowEnd, "pg_log_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()), cancellationToken, windowStart);
+                    var emptyNotice = await DarlingMcpWindowNotice.ReadEventAsync(
+                        () => DarlingMcpWindowNotice.Probe(postgres, "pg_log_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
+                        null, windowStart, windowEnd, "pg_log_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+                        watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "pg_log_events", resolved.ServerName, windowStart, windowEnd, logger, cancellationToken));
+                    var inTheLast = McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"));
+                    var text = EmptyMessage(familyFilter, minRank, severityLabel, resolved.DisplayName, inTheLast);
+                    /* A severity filter that excludes the family's rows claims nothing about the range, so that text stands. */
+                    var claimsNothing = (familyFilter == PgLogFamilies.Lifecycle && minRank > 1) || (familyFilter == PgLogFamilies.Corruption && minRank > 3);
+                    answer = McpHelpers.Status("empty", claimsNothing ? text : emptyNotice.QuietUnlessCutAfter(text, inTheLast), emptyNotice.AsHints());
+                }
+
+                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, answer, cancellationToken, windowStart);
             }
 
             /* #12049: the analysis beside the page. The slow-statement family's slowest executions, per-statement roll-up and hourly

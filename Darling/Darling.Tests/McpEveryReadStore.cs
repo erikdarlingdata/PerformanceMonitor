@@ -257,7 +257,7 @@ ORDER BY c.table_name, c.ordinal_position", connection))
 
         /* The collection log is the store's record of collecting, not collected data: every read asks it whether the server was being
            collected. Every server gets the same log, a successful run of each of its engine's collectors at each instant, so no two
-           servers differ in it. */
+           servers differ in it. The runs stored 0 rows (#12948): a run that claims rows its server does not hold makes the answer say they were purged. */
         tables.Remove("collection_log");
         await ExecAsync(connection, ct, "CREATE TEMP TABLE seed_collectors (name text, sql_server boolean)");
         foreach (var collector in CollectorCatalog.All)
@@ -267,7 +267,7 @@ ORDER BY c.table_name, c.ordinal_position", connection))
 
         await ExecAsync(connection, ct, @"
 INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-SELECT -918000000 - row_number() OVER (), s.server_id, s.server_name, c.name, t.at, 100, 'SUCCESS', 10
+SELECT -918000000 - row_number() OVER (), s.server_id, s.server_name, c.name, t.at, 100, 'SUCCESS', 0
 FROM (SELECT DISTINCT server_id, server_name, engine FROM seed_rows) s
 JOIN seed_collectors c ON c.sql_server = (s.engine = '" + SqlServer + @"')
 CROSS JOIN (SELECT DISTINCT at FROM seed_rows) t");
