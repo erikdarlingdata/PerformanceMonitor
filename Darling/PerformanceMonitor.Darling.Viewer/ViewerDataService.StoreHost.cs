@@ -258,6 +258,5 @@ internal static class StoreHostText
     };
 
     public static string VerdictSeverity(string? verdict) =>
-        verdict?.StartsWith("stale", StringComparison.Ordinal) == true ? "Healthy" : verdict == "matches" ? "Healthy" : "";
-    // fault
+        verdict?.StartsWith("stale", StringComparison.Ordinal) == true ? "Warning" : verdict == "matches" ? "Healthy" : "";
 }
