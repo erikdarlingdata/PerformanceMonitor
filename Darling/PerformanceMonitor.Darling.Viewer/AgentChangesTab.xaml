@@ -21,7 +21,7 @@
             <TextBlock x:Name="SwitchText" VerticalAlignment="Center" Margin="0,0,12,0" AutomationProperties.Name="Agent changes switch state"/>
             <Button x:Name="SwitchButton" Content="Turn off agent changes" Height="26" Padding="10,0" Click="Switch_Click"/>
         </StackPanel>
-        <DataGrid Grid.Row="2" x:Name="ChangesGrid" Style="{DynamicResource DarkGrid}" IsReadOnly="True" SelectionMode="Single" AutomationProperties.Name="Agent changes">
+        <DataGrid Grid.Row="2" x:Name="ChangesGrid" Style="{DynamicResource DarkGrid}" IsReadOnly="True" SelectionMode="Single" AutomationProperties.Name="Agent Changes">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="When" Binding="{Binding WhenDisplay}" Width="190" SortMemberPath="CalledAtUtc"/>
                 <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="90"/>

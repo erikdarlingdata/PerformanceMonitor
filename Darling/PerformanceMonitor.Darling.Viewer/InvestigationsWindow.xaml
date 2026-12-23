@@ -325,10 +325,10 @@
                     </StackPanel>
                 </Grid>
             </TabItem>
-            <TabItem Header="A_gent changes">
+            <TabItem Header="A_gent Changes">
                 <local:AgentChangesTab x:Name="AgentChangesView"/>
             </TabItem>
-            <TabItem Header="Server ac_tions">
+            <TabItem Header="Server Ac_tions">
                 <local:ServerActionsTab x:Name="ServerActionsView"/>
             </TabItem>
         </TabControl>

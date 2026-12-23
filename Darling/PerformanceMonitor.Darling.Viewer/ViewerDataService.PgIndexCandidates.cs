@@ -131,7 +131,7 @@ public sealed partial class ViewerDataService
 
         return new PgIndexCandidateComposition.SourceResult(
             source, "unavailable",
-            $"No {collector} row in the window and no clean run of the {collector} collector is logged in it, so this is NOT an all-clear. The Collection Log shows its runs.", 0);
+            "Nothing was collected for it in this window. Check Collection Health.", 0);
     }
 
     /// <summary>

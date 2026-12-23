@@ -953,7 +953,7 @@ public partial class ViewerServerTab
             + "grants, reads the same way. The Overview tab shows the collector's last run."),
             clusterRows.Count == 0
                 ? string.Empty
-                : $"  The newest snapshot, collected at {PgDisplay.Timestamp(cluster!.CollectionTimeUtc)}: "
+                : $"  The latest snapshot, collected at {PgDisplay.Timestamp(cluster!.CollectionTimeUtc)}: "
                   + $"{CountText.Plural(cluster.Members.Count, "member")} and {CountText.Plural(cluster.Maintenance.Count, "queued maintenance action")}.");
     }
 

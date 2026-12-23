@@ -592,7 +592,7 @@
                             <TextBlock x:Name="FinOpsStorageBreadcrumb" Text="Storage Growth" VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="Bold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
                             <Button Content="Refresh" Click="FinOpsRefreshStorageGrowth_Click" Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
                             <TextBlock x:Name="FinOpsStorageGrowthCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
-                            <TextBlock Text="Window:" VerticalAlignment="Center" Margin="16,0,6,0" FontSize="11" x:Name="FinOpsObjectHeatmapWindowLabel" Visibility="Collapsed" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                            <TextBlock Text="Range:" VerticalAlignment="Center" Margin="16,0,6,0" FontSize="11" x:Name="FinOpsObjectHeatmapWindowLabel" Visibility="Collapsed" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                             <ui:TimeRangePicker x:Name="FinOpsObjectHeatmapWindowCombo" Compact="True" Visibility="Collapsed" VerticalAlignment="Center" RangeChanged="FinOpsObjectHeatmapWindow_Changed"/>
                         </StackPanel>
                         <Grid Grid.Row="1" Margin="10,0,10,10">

@@ -59,7 +59,7 @@ public partial class ManageQueryTagsWindow : Window
     private IReadOnlyList<QueryTagRow> _tags = new List<QueryTagRow>();
     private IReadOnlyList<QueryTagRuleRow> _rules = new List<QueryTagRuleRow>();
     private IReadOnlyList<QueryTagAssignmentRow> _assignments = new List<QueryTagAssignmentRow>();
-    private readonly List<QueryTagServerChoice> _serverChoices = new() { new QueryTagServerChoice(null, "Every server") };
+    private readonly List<QueryTagServerChoice> _serverChoices = new() { new QueryTagServerChoice(null, "All servers") };
     private QueryTagTreeItem? _selected;
 
     /// <summary>True once anything changed.</summary>
@@ -90,7 +90,7 @@ public partial class ManageQueryTagsWindow : Window
         Loaded += async (_, _) => await ReloadAsync();
     }
 
-    private string ServerName(int? id) => id is null ? "every server" : _serverChoices.FirstOrDefault(c => c.Id == id)?.Name ?? $"server {id}";
+    private string ServerName(int? id) => id is null ? "All servers" : _serverChoices.FirstOrDefault(c => c.Id == id)?.Name ?? $"server {id}";
 
     private async Task ReloadAsync()
     {

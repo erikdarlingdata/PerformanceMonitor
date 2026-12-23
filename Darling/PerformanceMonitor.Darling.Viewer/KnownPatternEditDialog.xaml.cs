@@ -32,7 +32,7 @@ public partial class KnownPatternEditDialog : Window
     {
         InitializeComponent();
 
-        _servers = new List<ServerChoice> { new(null, "(any server)") };
+        _servers = new List<ServerChoice> { new(null, "All servers") };
         foreach (var (serverId, name) in servers)
         {
             _servers.Add(new ServerChoice(serverId, name));

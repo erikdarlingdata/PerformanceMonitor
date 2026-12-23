@@ -815,7 +815,7 @@
                             Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
                     <TextBlock x:Name="StorageGrowthCountIndicator" Text="" Margin="12,0,0,0"
                                VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
-                    <TextBlock Text="Window:" VerticalAlignment="Center" Margin="16,0,6,0" FontSize="11"
+                    <TextBlock Text="Range:" VerticalAlignment="Center" Margin="16,0,6,0" FontSize="11"
                                x:Name="ObjectHeatmapWindowLabel" Visibility="Collapsed"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <ui:TimeRangePicker x:Name="ObjectHeatmapWindowPicker" Compact="True" Visibility="Collapsed"

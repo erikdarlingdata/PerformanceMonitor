@@ -107,7 +107,7 @@ public sealed class ViewerComboSelectionBoxTests
             var combo = new ComboBox
             {
                 DisplayMemberPath = nameof(Choice.Display),
-                ItemsSource = new List<Choice> { new(1, "(any server)"), new(790649233, "sql-prod-01") },
+                ItemsSource = new List<Choice> { new(1, "All servers"), new(790649233, "sql-prod-01") },
             };
             Host(combo, themeSource);
 
@@ -156,7 +156,7 @@ public sealed class ViewerComboSelectionBoxTests
 
             var add = new KnownPatternEditDialog(servers);
             StaTestThread.Settle(add);
-            Assert.Equal("(any server)", ClosedBoxText(Combo(add, "ServerCombo")));
+            Assert.Equal("All servers", ClosedBoxText(Combo(add, "ServerCombo")));
             add.Close();
 
             var existing = new KnownPattern(1, 790649233, "High CPU", new TimeOnly(2, 10), "UTC", 10, "nightly job", "erik (viewer)", DateTime.UtcNow, null);

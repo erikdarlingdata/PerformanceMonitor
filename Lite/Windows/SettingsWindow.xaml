@@ -270,8 +270,8 @@
                                     <TextBlock Text="results" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
-                                <!-- Long Running Query Filters -->
-                                <TextBlock Text="Long Running Query Filters" FontWeight="SemiBold" FontSize="12"
+                                <!-- Long-Running Query Filters -->
+                                <TextBlock Text="Long-Running Query Filters" FontWeight="SemiBold" FontSize="12"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,10,0,4"/>
                                 <!-- Underscores in these wait/proc names are doubled: WPF reads a single _ as an
                                      access-key marker, which both swallows the character and claims an Alt key. -->

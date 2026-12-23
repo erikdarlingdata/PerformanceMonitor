@@ -95,7 +95,7 @@
 
                 <TextBlock Text="Scope" FontWeight="Bold" HorizontalAlignment="Left" Margin="0,0,0,4"/>
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                    <RadioButton x:Name="ScopeAll" Content="All servers (fleet)" IsChecked="True" Margin="0,0,16,0" Checked="Scope_Changed"/>
+                    <RadioButton x:Name="ScopeAll" Content="All servers" IsChecked="True" Margin="0,0,16,0" Checked="Scope_Changed"/>
                     <RadioButton x:Name="ScopeServers" Content="Specific servers" Margin="0,0,16,0" Checked="Scope_Changed"/>
                     <RadioButton x:Name="ScopeTag" Content="Servers with a tag" Checked="Scope_Changed"/>
                 </StackPanel>

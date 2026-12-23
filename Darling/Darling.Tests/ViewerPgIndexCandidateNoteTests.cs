@@ -30,7 +30,7 @@ public sealed class ViewerPgIndexCandidateNoteTests
     [Theory]
     [InlineData("not_collected", "is not collected on this server")]
     [InlineData("precondition", "is waiting on a setup step on the monitored server")]
-    [InlineData("unavailable", "could not be read, so this is not an all-clear")]
+    [InlineData("unavailable", "could not be read")]
     public void AnEmptyList_WhenASourceDidNotReadClean_GivesThatStatesWords_NotTheAllClear(string state, string words)
     {
         var note = PgIndexCandidateNote.Compose(
@@ -38,7 +38,7 @@ public sealed class ViewerPgIndexCandidateNoteTests
 
         Assert.Contains(words, note, StringComparison.Ordinal);
         Assert.Contains("the reason", note, StringComparison.Ordinal);
-        Assert.Contains("NOT an all-clear", note, StringComparison.Ordinal);
+        Assert.Equal(2, note.Split("not an all-clear").Length); // said once, however many sources were not read
         Assert.DoesNotContain("no sampled predicate and no foreign key without an index", note, StringComparison.Ordinal);
     }
 
@@ -49,7 +49,7 @@ public sealed class ViewerPgIndexCandidateNoteTests
             [S(PgIndexCandidates.SourceQualstats, "empty"), S(PgIndexCandidates.SourceForeignKey, "empty")], 0, 0, []);
 
         Assert.StartsWith("No index candidate in this window: every source that can run was read clean and found nothing.", note, StringComparison.Ordinal);
-        Assert.DoesNotContain("NOT an all-clear", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("not an all-clear", note, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -81,6 +81,9 @@ public sealed class ViewerPgIndexCandidateNoteTests
         Assert.StartsWith("40 ranked candidates", note, StringComparison.Ordinal);
         Assert.Contains("Foreign keys without an index is waiting on a setup step", note, StringComparison.Ordinal);
         Assert.EndsWith("A note.", note, StringComparison.Ordinal);
+
+        var unread = PgIndexCandidateNote.Compose([S(PgIndexCandidates.SourceQualstats, "used"), S(PgIndexCandidates.SourceForeignKey, "unavailable")], 40, 40, []);
+        Assert.EndsWith("This is not an all-clear.", unread, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -128,7 +131,7 @@ public sealed class ViewerPgIndexSourceMissLiveTests
 
         var neverRan = await MissAsync(source, now, ct);
         Assert.Equal("unavailable", neverRan.State);
-        Assert.Contains("NOT an all-clear", neverRan.Reason, StringComparison.Ordinal);
+        Assert.Equal("Nothing was collected for it in this window. Check Collection Health.", neverRan.Reason);
 
         await DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)

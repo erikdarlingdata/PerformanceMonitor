@@ -243,7 +243,7 @@ public partial class InvestigationsWindow : Window
 
     private void SetScopes(ViewerRouteScopeInputs? inputs)
     {
-        var fleet = new ScopeChoice("Fleet (every server)", null, null);
+        var fleet = new ScopeChoice("All servers", null, null);
         var servers = inputs?.Servers.OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
             .Select(s => new ScopeChoice("Server: " + s.Name, s.Id, null)).ToList() ?? new List<ScopeChoice>();
         var tags = inputs?.Tags.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)

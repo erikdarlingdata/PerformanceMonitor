@@ -2883,7 +2883,7 @@ internal static class PgDisplay
     {
         public string? DatabaseName { get; init; }
         public string? SubscriptionName { get; init; }
-        /// <summary>streaming, no_worker or disabled, the same words <c>get_pg_subscriptions</c> returns.</summary>
+        /// <summary>streaming, no worker or disabled: the states <c>get_pg_subscriptions</c> returns, as words.</summary>
         public string State { get; init; } = "";
         public string SyncWorkers { get; init; } = "";
         /// <summary>Seconds since the publisher last reported an end position. Blank when the subscription has reported none, never drawn as zero.</summary>
@@ -2909,7 +2909,7 @@ internal static class PgDisplay
         {
             DatabaseName = r.DatabaseName,
             SubscriptionName = r.SubscriptionName,
-            State = r.State,
+            State = r.State == DarlingPgSubscriptionReader.StateNoWorker ? "no worker" : r.State,
             SyncWorkers = r.SyncWorkerCount is int w ? w.ToString("N0", CultureInfo.CurrentCulture) : "",
             Lag = r.LagSeconds is double lag ? lag.ToString("N1", CultureInfo.CurrentCulture) + " s" : "",
             LagSort = r.LagSeconds ?? -1,
