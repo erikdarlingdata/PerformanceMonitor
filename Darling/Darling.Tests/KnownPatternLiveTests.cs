@@ -11,6 +11,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using Npgsql;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Common.KnownPatterns;
@@ -156,5 +157,42 @@ VALUES ($1, $2, $3, $4, 45, 30, TRUE, 'email', NULL, FALSE, FALSE, NULL, NULL)",
         var ex = await Assert.ThrowsAsync<PostgresException>(() => DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO config.config_known_patterns (note) VALUES ($1)", longNote));
         Assert.Equal(PostgresErrorCodes.CheckViolation, ex.SqlState);
+    }
+
+    /// <summary>
+    /// #12865: the web read passes <c>include_expired</c> through, so the Known Patterns page can list lapsed entries.
+    /// </summary>
+    [Fact]
+    public async Task WebRead_ReturnsExpiredEntriesOnlyWhenIncludeExpiredIsTrue()
+    {
+        var baseConnectionString = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the known pattern live test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO config.config_service (id) VALUES (1) ON CONFLICT (id) DO NOTHING");
+        await DarlingMcpTestData.ExecAsync(connection, ct, DarlingManagedRoles.BuildKnownPatternFunctionsSql("config"));
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var store = new PgKnownPatternStore(dataSource);
+        var current = await store.InsertAsync(new KnownPatternInput(null, null, null, null, null, "still current", null), "erik", ct);
+        var expired = await store.InsertAsync(new KnownPatternInput(null, null, null, null, null, "lapsed",
+            DateTime.UtcNow.AddDays(-1)), "erik", ct);
+
+        async Task<long[]> ReadIdsAsync(string query)
+        {
+            var context = new DefaultHttpContext();
+            context.Request.QueryString = new QueryString(query);
+            var reply = await DarlingWebEndpoints.BuildReadDispatch()["get_known_patterns"](context, dataSource, null!);
+            return JsonDocument.Parse(reply).RootElement.GetProperty("known_patterns").EnumerateArray()
+                .Select(k => k.GetProperty("id").GetInt64()).OrderBy(i => i).ToArray();
+        }
+
+        Assert.Equal(new[] { current, expired }.OrderBy(i => i).ToArray(), await ReadIdsAsync("?include_expired=true"));
+        Assert.Equal(new[] { current }, await ReadIdsAsync(string.Empty));
     }
 }
