@@ -156,7 +156,8 @@ const scenarios = {
     out.children = late.length;
     out.coveredWithNote = page(ok).filter(has).length;
     const nothing = (data) => parts.pgQueryNothingFound({ kind: "empty", message: "No statistics.", data }).filter(Boolean).map((n) => n.textContent);
-    out.nothingLate = nothing({ status: "empty", message: "No statistics.", ...note });
+    out.nothingLate = nothing({ status: "empty", message: "No statistics.", series_status: "empty", ...note });
+    out.neverCollected = ["precondition", "unavailable"].map((s) => nothing({ status: "empty", message: "No statistics.", series_status: s, ...note }).join("|"));
     out.nothingCovered = nothing({ status: "empty", message: "No statistics." });
   },
   /* The same page with every part ok draws them, so the check above is not vacuous. */

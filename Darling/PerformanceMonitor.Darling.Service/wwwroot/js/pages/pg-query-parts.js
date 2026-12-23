@@ -81,7 +81,7 @@ function header(d) {
   ];
   if (d.statement_fingerprint) kids.push(el("div", { class: "muted" }, ["Fingerprint ", el("span", { class: "mono", text: d.statement_fingerprint })]));
   if (d.service_statement) kids.push(el("div", { class: "strip notice", text: "This statement is Performance Monitor's own sampler, not the application's." }));
-  /* #12897: this card's figures are all statement statistics, and the note says when those start. The parts below have collectors of their own. */
+  /* #12897: this card's figures are all statement statistics, and the note says when those start. Most parts below come from other collectors. */
   kids.push(windowFloorStrip(d, { viz: "table" }));
   if (d.status !== "ok") kids.push(partStrip(d.status, d.message));
   else if (t.calls != null) {
@@ -239,7 +239,9 @@ export function buildPgQueryBody(d, deps) {
   return el("div", { class: "pg-query-body" }, [header(d), ...sections]);
 }
 
-/** What the page draws when the read found no statement statistics in the window: where those start, if that is later than the window's start, then the message (#12897). */
+/** What the page draws when the read found no statement statistics in the window: where those start, if that is later than the window's start, then the message (#12897).
+    A collector with no successful run in the window has no data to start, and `series_status` is where this answer says so: no note then. */
 export function pgQueryNothingFound(res) {
-  return [windowFloorStrip(res.data, { viz: "table" }), emptyStrip(res.message || "No data for this statement.")];
+  const collected = !["precondition", "unavailable"].includes(res.data?.series_status);
+  return [collected ? windowFloorStrip(res.data, { viz: "table" }) : null, emptyStrip(res.message || "No data for this statement.")];
 }

@@ -130,6 +130,7 @@ public sealed class PgQueryPageBehaviourTests
         Assert.Contains("Statistics start late.", late[0]);
         Assert.Contains("No statistics.", late[1]);
         Assert.Contains("No statistics.", Assert.Single(Texts("nothingCovered")));
+        Assert.Equal(["No statistics.", "No statistics."], Texts("neverCollected"));
     }
 
     [Fact]
