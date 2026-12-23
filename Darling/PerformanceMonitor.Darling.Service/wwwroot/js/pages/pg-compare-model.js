@@ -76,7 +76,7 @@ export function sideOf(res) {
   return { ok: false, why, status: res && res.kind === "empty" ? res.status : "error" };
 }
 
-export function cut(s, max) {
+function cut(s, max) {
   const t = String(s ?? "");
   return t.length > max ? t.slice(0, max) + "..." : t;
 }
