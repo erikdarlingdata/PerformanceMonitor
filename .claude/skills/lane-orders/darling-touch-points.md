@@ -16,6 +16,7 @@ Find your change kind, edit every file it names, grep the test names to see what
 
 ### 2. A new PostgreSQL collector and table (#12063)
 - Copy from: a PR that added a collector, table, MCP read, alert and fact together is the fastest template. The current example is PR #12107 (WAL archiving and disk use), merged as `3bd3ddb505`. List its changed files with `git diff --stat 3bd3ddb505^1 3bd3ddb505` and copy their shapes instead of exploring.
+- Choose a plain table or a hypertable before you build, and name the choice in the PR body. Take a plain table with a `(server_id, collection_time)` index unless each run writes many rows per server. The compression band holds three hypertables a minute (`CompressionPhaseBandMinutes`), so the hypertable that takes `HypertableCount` past a multiple of three makes the band a minute wider and moves the whole refresh schedule. Never re-lay that schedule to fit a new table: make the table plain, or ask whoever gave you the work. `PgCronJobRunsCollector` is the plain example.
 - Collectors project: the new `Pg<Name>Collector` (`StaysPlainTable => true` for a plain table, `IsDarlingOnly => true` when Lite has none), then `CollectorCatalog.All`, `CollectorScheduleDefaults` (minutes and retention days), `CollectorEngineCapability` (the source named in the empty-read text).
 - `Darling.Service/DarlingWorker.Targets.cs`: the `RunAsync` dispatch entry.
 - Storage: `Pg<Name>Table.cs` (`Version`, `TableName`, `MigrationSql` equal to what `PgSchemaGenerator` emits), the `Migration`, `StorageVersion`.

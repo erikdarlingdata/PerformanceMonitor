@@ -179,22 +179,25 @@ public static class PgSchemaStateStore
                 SELECT DISTINCT ON (database_name, schema_name, table_name) *
                 FROM samples
                 ORDER BY database_name, schema_name, table_name, collection_time DESC
-            )
-            SELECT n.database_name, n.schema_name, n.table_name, COALESCE(o.object_oid, 0), e.total_bytes, n.total_bytes
-            FROM newest AS n
-            CROSS JOIN LATERAL
+            ),
+            pairs AS
             (
-                SELECT s.total_bytes FROM samples AS s
-                WHERE s.database_name = n.database_name AND s.schema_name = n.schema_name AND s.table_name = n.table_name
-                AND   s.collection_time <= n.collection_time - interval '50 minutes'
-                ORDER BY s.collection_time DESC
-                LIMIT 1
-            ) AS e
+                /* One join for every table: the newest sample 50 minutes or more before its newest one. */
+                SELECT DISTINCT ON (n.database_name, n.schema_name, n.table_name)
+                    n.database_name, n.schema_name, n.table_name, n.collection_time, s.total_bytes AS bytes_before, n.total_bytes AS bytes_after
+                FROM newest AS n
+                JOIN samples AS s
+                  ON  s.database_name = n.database_name AND s.schema_name = n.schema_name AND s.table_name = n.table_name
+                  AND s.collection_time <= n.collection_time - interval '50 minutes'
+                ORDER BY n.database_name, n.schema_name, n.table_name, s.collection_time DESC
+            )
+            SELECT n.database_name, n.schema_name, n.table_name, COALESCE(o.object_oid, 0), n.bytes_before, n.bytes_after
+            FROM pairs AS n
             LEFT JOIN pg_schema_object_state AS o
               ON  o.server_id = $1 AND o.database_name = n.database_name AND o.schema_name = n.schema_name AND o.object_name = n.table_name
               AND o.object_kind IN ('table', 'materialized_view')
-            WHERE n.total_bytes - e.total_bytes >= 1073741824
-            AND   n.total_bytes >= e.total_bytes * 1.5
+            WHERE n.bytes_after - n.bytes_before >= 1073741824
+            AND   n.bytes_after >= n.bytes_before * 1.5
             AND   NOT EXISTS
             (
                 SELECT 1 FROM pg_schema_changes AS c

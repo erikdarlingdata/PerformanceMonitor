@@ -35,7 +35,7 @@ public sealed class DarlingMcpPgLogEventTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pg_log_events"), Description("Gets PostgreSQL log events in the window ending at as_of, newest first, by family (error, connection, lock_wait, temp_file, autovacuum, slow_statement, lifecycle, checkpoint). Each family is gated by its own logging setting; an off family is EMPTY here, unaudited. Needs log_timezone = UTC or a named zone (else refused whole) and English lc_messages (else empty) - an all-family empty is ambiguous. min_severity ranks by SERIOUSNESS, not log_min_messages' order. total_events: the window's count; events_returned the page. times_seen is a sighting count, not an occurrence count. <<GUIDE>> client is the address the log line carries, without the port, and null (or not in the log line) where it does not. Gets the events PostgreSQL wrote to its server log in the window, newest first, classified by FAMILY: error (anything at WARNING or worse, plus the one LOG-level resource-exhaustion line it keeps, the postmaster's 'could not fork' - a cancelled statement, a FATAL connection refusal, a constraint violation, a deadlock's ERROR line), connection (log_connections / log_disconnections: received, authorized with user, database and application_name, disconnection with session time), lock_wait (log_lock_waits: 'process N still waiting for ShareLock on transaction M after 1000 ms', and the 'acquired' line that ends the same wait - the engine's own blocked-process report, written rather than sampled), temp_file (log_temp_files: one event per spilled file with its exact bytes and when it spilled - THIS execution at 03:07 wrote 4.2 GB, which pg_stat_database's temp_bytes delta and pg_stat_statements' temp_blks_written can only aggregate; a spill-storm alert - N events or X bytes in a window - is a custom-alert rule to write over this family, not something this tool judges), autovacuum (log_autovacuum_min_duration for vacuum runs, and on PostgreSQL 19 and later log_autoanalyze_min_duration for analyze runs, which log_autovacuum_min_duration covers below 19: one event per completed automatic vacuum or analyze with relation_name as schema.table, is_analyze, duration_ms, pages_removed / pages_remaining, tuples_removed / tuples_remaining, buffer_hits / buffer_misses / buffer_dirtied and wal_records / wal_bytes lifted from the report - what a run COST, where get_pg_autovacuum_health's catalog sample says only whether it ran; that tool carries the same runs per table as recent_runs), lifecycle (the server's own start, stop and crash lines: a process terminated by a signal, where signal 9 is the Linux out-of-memory killer, not properly shut down, ready to accept connections, a fast, immediate or smart shutdown request, and a standby promotion's received promote request, selected new timeline ID and archive recovery complete; English lc_messages only, the cause of a restart and the promotions get_pg_write_stats lists), corruption (an entry whose SQLSTATE is XX001 data_corrupted or XX002 index_corrupted: the server saying a page or an index on disk is damaged, stored under this family INSTEAD of error and judged by the code, never the message wording, so a log with no SQLSTATE - stderr without %e in log_line_prefix and not log_error_verbosity = verbose - is not classified and its corruption errors stay in the error family; csvlog and jsonlog always carry it), and checkpoint, which is recognised and stored with its message and nothing lifted. The lifted fields appear on an event only when the line carried them: an autoanalyze has no pages or tuples clause, a PostgreSQL 16/17 autoanalyze no WAL clause, and a row stored before the parsers landed has none. This is the SQL Server DBA's 'check the error log': errors, spills, autovacuum runs and connection churn land in this log and nowhere else, and between two counter samples they were invisible. Filter with family and min_severity; min_severity ranks by SERIOUSNESS - LOG/INFO < NOTICE < WARNING < ERROR < FATAL < PANIC - which is NOT log_min_messages' order (there LOG sits above ERROR, because that setting ranks by how hard a message is to suppress). WARNING is the 'errors only' setting, and it drops the LOG-level 'could not fork' row of family error; connection and lock_wait lines are LOG and are excluded by anything above it. Each row is one DISTINCT log entry; times_seen counts how often the collector saw the SAME entry, which on a target whose log is read by pg_read_file climbs while the entry stays in the re-read window and on RDS/Aurora is normally 1 - never a count of occurrences. Messages are shown as PostgreSQL wrote them, except that SQL text is normalized with literals replaced by ? (a deadlock's queries in detail, a function's statement in context) and a slow_statement event's message holds the statement with every literal masked. A STATEMENT companion line is never stored, only fingerprinted, and bound parameter values (the DETAIL of a slow statement) are never stored; the one stored statement text is a slow_statement event's, masked and cut to 4000 characters. get_pg_top_queries is where a statement shape's normalised text lives for every statement, not only the slow ones. sqlstate is null unless the target's log_line_prefix carries %e; database_name and user_name are null unless the prefix carries %u@%d or the pgBadger fields user=%u and db=%d, or the message names them. WHAT THE TARGET HAS TO HAVE ON for each family to carry anything: error needs only log_min_messages at WARNING or lower (the default; its LOG-level 'could not fork' line needs only LOG or lower, so it also survives an ERROR setting that drops the WARNINGs); connection needs log_connections / log_disconnections; lock_wait needs log_lock_waits; temp_file needs log_temp_files; autovacuum needs log_autovacuum_min_duration (and log_autoanalyze_min_duration for its analyze runs on PostgreSQL 19 and later); slow_statement needs log_min_duration_statement (a threshold in milliseconds, 0 logs every statement); checkpoint needs log_checkpoints. A family that is off on the target is EMPTY here and this tool does not audit the settings - get_pg_server_config carries them. Three preconditions are the same ones every target-side log read has: the log must be readable (GRANT EXECUTE ON pg_read_file(text, bigint, bigint) on top of pg_monitor self-hosted; the RDS log API on Aurora/RDS), stamped in a zero-offset zone (log_timezone = UTC) or in a named zone the target can prove (log_timezone = Europe/Berlin, say) - a log in any other zone is REFUSED whole rather than shifted, and written in English (lc_messages - a translated severity label matches nothing). The page is bounded by limit and says so: events_returned is the page, truncated is observed (one more row was fetched than shown), oldest_returned_at / newest_returned_at bound the page, and total_events is the WINDOW's distinct-event count under the same family and severity filters on the same statement - so a 25-row page of a 4,000-event hour reads as 25 of 4,000, not as the hour. slow_statement (log_min_duration_statement): one event per statement past the threshold, with duration_ms, database, user and the SQL with every literal masked (bound parameter values are never stored); with family slow_statement the reply adds slowest, by_statement (per statement shape, database and user, ranked by total time) and hourly_trend. With family error the reply adds cancels: the stored statement-timeout, lock-timeout, user-request and idle-in-transaction-timeout lines counted by reason and database.")]
-    public static async Task<string> GetPgLogEvents(
+    public static Task<string> GetPgLogEvents(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history to analyze. Default 24.")] int hours_back = 24,
@@ -50,7 +50,21 @@ public sealed class DarlingMcpPgLogEventTools
         [Description(FromDescription)] string? from = null,
         [Description("Exact client address, such as 10.0.0.5 or [local].")] string? client = null,
         ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetPgLogEventsCore(postgres, server_name, hours_back, family, min_severity, limit, as_of, sqlstate, application, user, database, from, client, logger,
+            McpResponseBudget.DefaultBytes, cancellationToken);
+
+    /// <summary>get_pg_log_events with every row of the page (#12829): the web mirror draws them all.</summary>
+    internal static Task<string> GetPgLogEventsUncapped(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? family, string? min_severity, int limit, string? as_of,
+        string? sqlstate, string? application, string? user, string? database, string? from, string? client, CancellationToken cancellationToken) =>
+        GetPgLogEventsCore(postgres, server_name, hours_back, family, min_severity, limit, as_of, sqlstate, application, user, database, from, client, null, null,
+            cancellationToken);
+
+    private static async Task<string> GetPgLogEventsCore(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? family, string? min_severity, int limit, string? as_of,
+        string? sqlstate, string? application, string? user, string? database, string? from, string? client,
+        ILogger? logger, int? responseByteBudget, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -140,26 +154,34 @@ public sealed class DarlingMcpPgLogEventTools
 
             /* #4966: the notice is always COVERAGE, whether or not the cap cut the page (the cap is reported by truncated). A sparse event
                list windowed on the event's own time: the floor is the earlier of the coverage probe (the schedule's retention edge and the
-               server's first collection, never an oldest row) and the oldest event shown (a first run stores events from before itself). */
-            var notice = await DarlingMcpWindowNotice.ReadEventAsync(
+               server's first collection, never an oldest row) and the oldest event shown (a first run stores events from before itself).
+               The response budget can leave the oldest events off the page, so a notice is read for every length it can be cut to (#12829). */
+            var notices = await DarlingMcpWindowNotice.ReadEventPrefixesAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, "pg_log_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
-                rows.Min(r => r.OccurredAtUtc), windowStart, windowEnd, "pg_log_events", logger: logger, cancellationToken: cancellationToken);
+                rows.Select(r => (DateTime?)r.OccurredAtUtc).ToList(), windowStart, windowEnd, "pg_log_events", logger: logger, cancellationToken: cancellationToken);
 
             /* #12049: a slow_statement event carries the statement, up to 4000 characters, and the page, the slowest list and the
                roll-up samples each repeat it, so the reply can run past the 32 KB budget at the default limit. On any page holding a slow_statement row, with or
                without the family filter, Build is tried at full width and then at narrower message widths until the reply fits, and says so when it cut. */
-            string Build(int? width)
+            string Build(int? width, int kept)
             {
+                var notice = notices[kept];
+                var shown = rows.Take(kept).ToList();
                 var cutCount = 0;
-                string Msg(string message)
+                string? Cut(string? text)
                 {
-                    if (width is not { } w) return message;
-                    var preview = McpResponseBudget.Preview(message, w);
+                    if (width is not { } w || text is null) return text;
+                    var preview = McpResponseBudget.Preview(text, w);
                     if (preview.Truncated) cutCount++;
-                    return preview.Text!;
+                    return preview.Text;
                 }
 
-                var pageMessages = rows.Select(r => Msg(r.Message)).ToList();
+                string Msg(string message) => Cut(message)!;
+
+                /* #12829: the collector keeps up to 64K characters of SQL in one detail or context, more than a whole reply. */
+                string? Field(string? text) => responseByteBudget is null ? text : Cut(text);
+
+                var pageTexts = shown.Select(r => (Message: Msg(r.Message), Detail: Field(r.Detail), Context: Field(r.Context))).ToList();
                 var slowestRows = slowSummary?.Slowest.Select(x => new { occurred_at = x.OccurredAtUtc, database_name = x.DatabaseName, user_name = x.UserName, pid = x.Pid, duration_ms = x.DurationMs, message = Msg(x.Message) }).ToList();
                 var statementRows = slowSummary?.ByStatement.Select(x => new { database_name = x.DatabaseName, user_name = x.UserName, executions = x.Executions, max_ms = x.MaxMs, total_ms = x.TotalMs, sample = Msg(x.SampleMessage) }).ToList();
 
@@ -173,16 +195,16 @@ public sealed class DarlingMcpPgLogEventTools
                 family = familyFilter,
                 min_severity = severityLabel,
                 status = "events",
-                events_returned = rows.Count,
+                events_returned = kept,
                 /* The WINDOW's distinct-event count under the same filters, off the same statement (#3613) —
                    never the page's count under a total's name (#3594). */
                 total_events = page.WindowTotal,
-                truncated,
+                truncated = truncated || kept < rows.Count,
                 order = "newest first",
                 /* Under newest-first the oldest stamp IS the reach of the read: events before it were not
                    shown, and total_events says how many the window held. */
-                oldest_returned_at = rows[^1].OccurredAtUtc,
-                newest_returned_at = rows[0].OccurredAtUtc,
+                oldest_returned_at = McpHelpers.FormatEffectiveStart(shown[^1].OccurredAtUtc),
+                newest_returned_at = McpHelpers.FormatEffectiveStart(rows[0].OccurredAtUtc),
                 note = "occurred_at is when PostgreSQL wrote the line, not when the collector found it. "
                      + "times_seen counts sightings of the SAME entry, never occurrences: a target read with "
                      + "pg_read_file re-reads an overlapping log tail every cycle, so the count climbs while "
@@ -197,7 +219,7 @@ public sealed class DarlingMcpPgLogEventTools
                 by_statement = statementRows,
                 hourly_trend = slowSummary?.HourlyTrend.Select(x => new { hour_start = x.BucketStartUtc, executions = x.Executions, max_ms = x.MaxMs }),
                 cancels = cancelReasons?.Select(x => new { reason = x.Reason, database_name = x.DatabaseName, events = x.Events, distinct_statement_shapes = x.DistinctStatementShapes, last_at = x.LastAtUtc }),
-                events = rows.Select((r, i) => new
+                events = shown.Select((r, i) => new
                 {
                     occurred_at = r.OccurredAtUtc,
                     family = r.Family,
@@ -208,9 +230,9 @@ public sealed class DarlingMcpPgLogEventTools
                     application_name = r.ApplicationName,
                     client = r.ClientAddress,
                     pid = r.Pid,
-                    message = pageMessages[i],
-                    detail = r.Detail,
-                    context = r.Context,
+                    message = pageTexts[i].Message,
+                    detail = pageTexts[i].Detail,
+                    context = pageTexts[i].Context,
                     /* Neither stored identity is returned (#3996's review, #4004): raw_line_hash and statement_fingerprint
                        hash text a reader can mostly rebuild, so a surface that returned them would hand out the thing a
                        guess is tested against. Both are keyed with the store's own secret now, and they still stay
@@ -234,7 +256,8 @@ public sealed class DarlingMcpPgLogEventTools
                 }, McpHelpers.JsonOptions);
 
                 var widthCut = width is not null && cutCount > 0;
-                if (!widthCut && capped.Rows == 0) return built;
+                var rowCut = kept < rows.Count;
+                if (!widthCut && !rowCut && capped.Rows == 0) return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(built) : built;
 
                 var payload = (JsonObject)JsonNode.Parse(built)!;
 
@@ -250,29 +273,61 @@ public sealed class DarlingMcpPgLogEventTools
                         + "A threshold above 0 in log_min_duration_statement logs fewer statements and keeps all of them.";
                 }
 
-                if (!widthCut) return payload.ToJsonString(McpHelpers.JsonOptions);
+                if (widthCut || rowCut)
+                {
+                    payload["budget_truncated"] = true;
+                    /* as_of is inclusive, so a page of one instant would only return itself again. */
+                    var readOn = shown[^1].OccurredAtUtc < rows[0].OccurredAtUtc
+                        ? "Pass as_of at oldest_returned_at to read on from there, or lower limit, narrow hours_back, or filter by family or min_severity."
+                        : "Every event here has the same time, so as_of cannot read past them. Filter by family or min_severity to see the others.";
+                    var budgetNote = rowCut
+                        ? McpResponseBudget.PageCutNote(rows.Count, kept, "newest first", "events",
+                            readOn)
+                        : string.Empty;
+                    if (widthCut)
+                    {
+                        var cutTo = width!.Value;
+                        payload["message_cut_to_chars"] = cutTo;
+                        /* The web route cuts only messages and holds no byte budget, so its note claims neither. */
+                        var (texts, reason) = responseByteBudget is null
+                            ? ("messages", "to keep the page small")
+                            : ("message, detail or context texts", FormattableString.Invariant($"so the reply fits the {McpResponseBudget.DefaultBytes:#,0}-byte response budget"));
+                        budgetNote = (budgetNote.Length > 0 ? budgetNote + " " : string.Empty)
+                            + FormattableString.Invariant(
+                                $"TRUNCATED: {cutCount:#,0} {texts} were longer than {cutTo:#,0} characters and were cut to that width {reason}. ")
+                            + "The store keeps them whole (a slow statement up to 4,000 characters, every literal masked), only this reply shortens them. A lower limit leaves more room for the text of fewer events.";
+                    }
 
-                var cutTo = width!.Value;
-                payload["budget_truncated"] = true;
-                payload["message_cut_to_chars"] = cutTo;
-                payload["budget_note"] = FormattableString.Invariant(
-                    $"TRUNCATED: {cutCount:#,0} statement messages were longer than {cutTo:#,0} characters and were cut to that width so the reply fits the {McpResponseBudget.DefaultBytes:#,0}-byte response budget. ")
-                    + "The statement is stored whole (up to 4,000 characters, every literal masked), only this reply shortens it. Lower limit to see the full text of fewer events.";
-                return payload.ToJsonString(McpHelpers.JsonOptions);
+                    payload["budget_note"] = budgetNote;
+                }
+
+                /* A failed probe costs the notice, never the rows (see DarlingMcpWindowNotice.ReadAsync). */
+                var text = payload.ToJsonString(McpHelpers.JsonOptions);
+                return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(text) : text;
             }
 
-            var json = Build(null);
+            int? width = null;
+            var json = Build(null, rows.Count);
             if (rows.Any(r => r.Family == PgLogFamilies.SlowStatement) && Encoding.UTF8.GetByteCount(json) > McpResponseBudget.DefaultBytes)
             {
                 foreach (var tryWidth in SlowStatementMessageWidths)
                 {
-                    json = Build(tryWidth);
+                    width = tryWidth;
+                    json = Build(width, rows.Count);
                     if (Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes) break;
                 }
             }
+            else if (responseByteBudget is int whole && Encoding.UTF8.GetByteCount(json) > whole)
+            {
+                /* #12829: a page without a slow statement cuts only its longest texts, so one wide event cannot fill the reply by itself. */
+                width = SlowStatementMessageWidths[0];
+                json = Build(width, rows.Count);
+            }
 
-            /* A failed probe costs the notice, never the rows (see DarlingMcpWindowNotice.ReadAsync). */
-            return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            /* #12829: the cut texts come first; whole rows are left off the end only when they are not enough. */
+            return responseByteBudget is int budget && Encoding.UTF8.GetByteCount(json) > budget
+                ? McpResponseBudget.FitPrefix(rows.Count, kept => Build(width, kept), budget).Json
+                : json;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
