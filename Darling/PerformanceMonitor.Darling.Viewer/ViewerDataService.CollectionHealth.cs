@@ -1207,7 +1207,7 @@ LIMIT 1";
                 /* #12805: get_collection_log's sql_store_ms, the same sum of the stored fetch phases: null when the run fetched nothing. */
                 SqlStoreMs = reader.IsDBNull(10) && reader.IsDBNull(12)
                     ? null
-                    : PhaseMs(reader, 10) + PhaseMs(reader, 11) + PhaseMs(reader, 12) + PhaseMs(reader, 13),
+                    : PhaseMs(reader, 10) + PhaseMs(reader, 12) + PhaseMs(reader, 13),
             });
         }
 

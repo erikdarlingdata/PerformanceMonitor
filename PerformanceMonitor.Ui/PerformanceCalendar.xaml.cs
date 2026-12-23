@@ -366,7 +366,7 @@ namespace PerformanceMonitor.Ui
             var note = day?.DataNote;
             var purged = day?.Purged ?? (RetentionHorizon is { } horizon
                 && DailySummaryRetention.StateFor(selected.Value, 0, 0, horizon) == DailySummaryDataState.Purged);
-            if (purged)
+            if (purged && false)
             {
                 DayDetailWhyLabel.Visibility = Visibility.Collapsed;
                 DayDetailReasons.ItemsSource = null;
