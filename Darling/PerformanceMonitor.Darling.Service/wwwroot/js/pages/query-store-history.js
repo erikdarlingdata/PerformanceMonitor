@@ -218,7 +218,7 @@ function chartFor(key, data, hours, axis, metric) {
   const formatValue = metric.unit === "ms" ? fmtMs : (v, o) => (o && o.step > 0 ? fmtInt(v, o) : fmtRate(v));
   return zoomableLineChart(
     { points, xKey: "collection_time", series, formatValue, sizeUnit: metric.unit === "ms" ? "ms" : null, ...(axis || {}) },
-    "qs-history|" + key + "|" + metric.value,
+    "qs-history|" + key,
     chartZoomScope(hours)
   );
 }
