@@ -29,22 +29,6 @@ public readonly record struct PgSchemaObjectKey(string Kind, long Oid);
 public sealed record PgSchemaDiffResult(
     IReadOnlyList<PgSchemaChange> Changes, IReadOnlyList<PgSchemaObject> Upserts, IReadOnlyList<PgSchemaObjectKey> Deletes);
 
-/// <summary>#12809: the catalog reads. Each statement returns the fields of <see cref="PgSchemaObject"/> in order.</summary>
-public static class PgSchemaCatalogSql
-{
-    /// <summary>Every object of the connected database with its hash and a NULL definition.</summary>
-    public static string DatabaseHashes(int majorVersion) => throw new NotImplementedException();
-
-    /// <summary>The objects of one kind whose oid is in <c>$1</c> (<c>bigint[]</c>), with hash and definition.</summary>
-    public static string DatabaseDefinitions(int majorVersion, string kind) => throw new NotImplementedException();
-
-    /// <summary>Every role and database of the server with its hash and a NULL definition.</summary>
-    public static string ServerHashes(int majorVersion) => throw new NotImplementedException();
-
-    /// <summary>The roles or databases whose oid is in <c>$1</c> (<c>bigint[]</c>), with hash and definition.</summary>
-    public static string ServerDefinitions(int majorVersion, string kind) => throw new NotImplementedException();
-}
-
 /// <summary>#12809: what differs between the stored objects of one database and the ones a complete read found.</summary>
 public static class PgSchemaDiff
 {
