@@ -427,7 +427,9 @@ public static class PgSchemaDiff
                 }
 
                 var renamed = Renamed(old, now);
-                if ((!hashDiffers && !renamed) || Folded(pair))
+                // The hash is made from raw catalog columns, so it can differ when the definition does not.
+                var sameDefinition = !hashDiffers || (!renamed && old.ParentName == now.ParentName && SameDefinition(pair));
+                if ((sameDefinition && !renamed) || Folded(pair))
                 {
                     continue;
                 }
@@ -472,8 +474,8 @@ public static class PgSchemaDiff
 
             return new PgSchemaDiffResult(
                 Capped(),
-                upserts.OrderBy(o => o.Kind, StringComparer.Ordinal).ThenBy(o => o.Oid).ToList(),
-                deletes.OrderBy(k => k.Kind, StringComparer.Ordinal).ThenBy(k => k.Oid).ToList());
+                upserts,
+                deletes);
         }
 
         private void Row(PgSchemaObject o, string changeKind, string? previousName, string? detail) =>
@@ -512,6 +514,11 @@ public static class PgSchemaDiff
 
             return difference;
         }
+
+        /// <summary>Two missing or unreadable definitions are not the same one.</summary>
+        private bool SameDefinition(Pair pair) =>
+            Parsed(pair.Old) != null && Parsed(pair.New) != null
+            && JsonNode.DeepEquals(JsonNode.Parse(pair.Old.Definition!), JsonNode.Parse(pair.New.Definition!));
 
         private bool IsPartition(PgSchemaObject o) =>
             CanBePartition(o.Kind) && Parsed(o) is { } definition

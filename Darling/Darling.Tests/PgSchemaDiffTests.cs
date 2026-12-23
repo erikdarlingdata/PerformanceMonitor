@@ -135,6 +135,20 @@ public class PgSchemaDiffTests
         Assert.True(Detail(result, "a", "altered").GetProperty("recreated").GetBoolean());
     }
 
+    [Theory]
+    [InlineData(1, "a", "")]
+    [InlineData(9, "a", "")]
+    [InlineData(1, "b", "renamed b")]
+    public void DifferentHashWithEqualDefinitions_IsNoChange(long oid, string name, string expected)
+    {
+        var now = T(oid, name, "{ \"owner\": \"app\", \"relkind\": \"r\" }");
+        var result = Run([T(1, "a", "{\"relkind\":\"r\",\"owner\":\"app\"}")], [now]);
+
+        Assert.Equal(expected, Summary(result));
+        Assert.All(result.Changes, c => Assert.Null(c.Detail));
+        Assert.Equal(now.Hash, Assert.Single(result.Upserts).Hash);
+    }
+
     [Fact]
     public void Columns_MatchByNumber_SoARenameIsNotARemoveAndAdd()
     {
