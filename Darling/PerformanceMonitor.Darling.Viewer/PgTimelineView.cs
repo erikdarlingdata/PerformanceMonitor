@@ -57,7 +57,7 @@ public sealed class PgTimelineView : UserControl
         }
 
         DateTime At(double x) => startUtc + TimeSpan.FromTicks((long)((endUtc - startUtc).Ticks * Math.Clamp((x - LeftGutter) / plot, 0, 1)));
-        var (from, to) = (At(x1), At(x2));
+        var (from, to) = (At(Math.Min(x1, x2)), At(Math.Max(x1, x2)));
         return to > from ? (from, to) : null;
     }
 
