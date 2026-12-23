@@ -51,8 +51,9 @@ namespace Darling.Tests;
 [Collection("gap-cache-serial")]
 public sealed class McpEveryReadWindowPartitionLiveTests : IClassFixture<McpEveryReadStore>
 {
-    /// <summary>The least share of the windowed reads the rule is applied to.</summary>
-    private const double HeldShare = 0.8;
+    /// <summary>The least share of the windowed reads the rule is applied to. The seed's generated values do not reach a few reads, which
+    /// need two samples or a real state name, and those answer the same with and without the seeded row.</summary>
+    private const double HeldShare = 0.75;
 
     /// <summary>The servers that hold one row at an edge, with the letter the output names the row by and the words a finding does.</summary>
     private static readonly (string Placement, char Letter, string Where)[] s_rows =

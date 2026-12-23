@@ -1007,7 +1007,11 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL top functions grid build", () => PgFunctionStatsGrid.ItemsSource = PgDisplay.FunctionRows(page));
         UpdateTruncationBanner(PgFunctionStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Functions"), startUtc);
 
-        var note = PanelNote("pg_function_stats", page.Rows.Count, PgDisplay.FunctionsEmptyNote(settingTask.Result));
+        /* With track_functions off nothing is recorded however well the range was watched, so that reason goes first (#12948). */
+        var emptyNote = PgDisplay.FunctionsEmptyNote(settingTask.Result);
+        var note = settingTask.Result == "none"
+            ? PanelNote("pg_function_stats", page.Rows.Count, emptyNote)
+            : await WatchedPanelNoteAsync("pg_function_stats", page.Rows.Count, emptyNote, startUtc, endUtc, timer);
         if (page.Rows.Count > 0 && page.Rows.Count < page.ActiveFunctions)
         {
             note = $"Showing the top {page.Rows.Count} of {page.ActiveFunctions} functions by self time.";

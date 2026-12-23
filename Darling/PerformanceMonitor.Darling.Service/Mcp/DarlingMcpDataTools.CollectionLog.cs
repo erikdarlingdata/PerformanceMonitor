@@ -609,7 +609,7 @@ public sealed partial class DarlingMcpDataTools
             {
                 /* Same three-way split as the per-server branch, over the whole enabled fleet instead of
                    one server: never-collected (every server newly added, or the service never started)
-                   outranks a filter miss, which outranks a genuinely quiet fleet-wide window. */
+                   outranks a filter miss, which outranks a window with no logged run. */
                 var everCollected = await DarlingDataReader.HasAnyCollectionLogFleetAsync(postgres, cancellationToken);
 
                 if (!everCollected)
@@ -626,9 +626,11 @@ public sealed partial class DarlingMcpDataTools
                         $"No collector runs fleet-wide {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} matched {McpHelpers.DescribeCollectionLogFilters(collector_name, min_duration_ms, status)}. This says nothing about the window as a whole: the filters were applied, so unfiltered runs may well exist. Drop them to see what the window holds.");
                 }
 
-                return McpHelpers.Status(
+                /* #12948: no logged run anywhere means no server was watched, which is the opposite of an all-clear. Lite's twin. */
+                return McpHelpers.WatchedStatus(McpHelpers.Status(
                     "empty",
-                    $"No collector runs recorded fleet-wide {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. At least one enabled server has collected before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent runs.");
+                    $"No collector runs recorded fleet-wide {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. At least one enabled server has collected before, but no run is logged in this window, so nothing shows that any server was watched in it: widen hours_back to find the most recent runs.",
+                    new { window_state = "not_held" }));
             }
 
             var result = rows.Select(fr => new

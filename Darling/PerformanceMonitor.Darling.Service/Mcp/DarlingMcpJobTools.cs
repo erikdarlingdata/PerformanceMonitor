@@ -247,7 +247,7 @@ public sealed class DarlingMcpJobTools
                 var emptyHints = new Dictionary<string, object?>();
                 notice.AddTo(emptyHints);
                 await AddAgentStateAsync(postgres, emptyHints, scope, answerNames, windowEnd, cancellationToken);
-                return McpHelpers.Status("empty", notice.QuietUnlessCut(factual: "No job runs matched in the requested time range", coveredClaim: "."), emptyHints);
+                return McpHelpers.WatchedStatus(McpHelpers.Status("empty", notice.QuietUnlessCut(factual: "No job runs matched in the requested time range", coveredClaim: "."), emptyHints));
             }
 
             var runs = rows.Select(r => new
