@@ -574,7 +574,7 @@ public partial class FinOpsTab
         if (rowCount == 0)
         {
             var now = DateTime.UtcNow;
-            message.Text = await _dataService.NoGoodRunClaimAsync(_server.ServerId, "query_stats", now.AddHours(-hoursBack), now) ?? usual;
+            message.Text = await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_stats", now.AddHours(-hoursBack), now, readRaw: true) ?? usual;
         }
     }
 

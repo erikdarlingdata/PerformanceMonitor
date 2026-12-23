@@ -52,6 +52,25 @@ public sealed class ViewerEmptyClaimsLiveTests
             await SeedAsync(connection, end, ct);
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
 
+            /* Runs that stored rows, and no row left: a screen on raw rows says they are gone, one on a rollup does not. */
+            await using (var purged = new NpgsqlCommand("""
+                INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
+                VALUES (9304, 's9304', 's9304', TRUE, 16, $1 - INTERVAL '30 days', $1 - INTERVAL '30 days');
+                """.Replace("$1", $"TIMESTAMP '{end:yyyy-MM-dd HH:mm:ss}'", StringComparison.Ordinal) + $"""
+                INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                SELECT 900000 + row_number() OVER (), 9304, 's9304', c, TIMESTAMP '{end:yyyy-MM-dd HH:mm:ss}' - make_interval(mins => m), 10, 'SUCCESS', 5
+                FROM unnest(ARRAY['procedure_stats', 'query_stats', 'query_store']) AS c, generate_series(0, 1440, 5) AS m;
+                """, connection))
+            {
+                await purged.ExecuteNonQueryAsync(ct);
+            }
+
+            foreach (var collector in new[] { "procedure_stats", "query_stats", "query_store" })
+            {
+                Assert.Contains("no longer stored", await viewer.EmptyRangeClaimAsync(9304, collector, start, end, readRaw: true, ct), StringComparison.Ordinal);
+                Assert.Null(await viewer.EmptyRangeClaimAsync(9304, collector, start, end, readRaw: false, ct));
+            }
+
             var cards = await viewer.ReadCardsWatchedAsync([Watched, Stopped, Failed], end, ct);
             foreach (var (id, job, procedures, zero, flagsRead) in new (int, string, string?, string, bool)[]
             {
@@ -63,9 +82,9 @@ public sealed class ViewerEmptyClaimsLiveTests
                 var note = JobHistoryTab.EmptyNote(id, null, await viewer.JobHistoryEmptyClaimAsync(id, null, start, end, ct));
                 Assert.StartsWith(job, note, StringComparison.Ordinal);
 
-                foreach (var collector in new[] { "procedure_stats", "query_stats" })
+                foreach (var collector in new[] { "procedure_stats", "query_stats", "query_store" })
                 {
-                    var claim = await viewer.NoGoodRunClaimAsync(id, collector, start, end, ct);
+                    var claim = await viewer.EmptyRangeClaimAsync(id, collector, start, end, readRaw: false, ct);
                     if (procedures is null)
                     {
                         Assert.Null(claim);
@@ -74,6 +93,10 @@ public sealed class ViewerEmptyClaimsLiveTests
                     {
                         Assert.StartsWith(procedures.Replace("{0}", collector, StringComparison.Ordinal), claim, StringComparison.Ordinal);
                     }
+
+                    /* A screen that read raw rows also says when only part of the range was watched. */
+                    var raw = await viewer.EmptyRangeClaimAsync(id, collector, start, end, readRaw: true, ct);
+                    Assert.Equal(id == Stopped ? "Only " : claim, id == Stopped ? raw?[..5] : raw);
                 }
 
                 Assert.Equal(flagsRead, await viewer.TraceFlagsEmptyClaimAsync(id, ct) is null);
@@ -177,7 +200,7 @@ public sealed class ViewerEmptyClaimsLiveTests
                 RETURNING server_id
             ), runs AS (
                 SELECT c AS collector, $1 - make_interval(hours => h) AS at, h >= 12 AS early
-                FROM unnest(ARRAY['job_history', 'procedure_stats', 'query_stats', 'trace_flags']) AS c, generate_series(0, 24) AS h
+                FROM unnest(ARRAY['job_history', 'procedure_stats', 'query_stats', 'query_store', 'trace_flags']) AS c, generate_series(0, 24) AS h
                 UNION ALL
                 SELECT c, $1 - make_interval(mins => m), m >= 30
                 FROM unnest(ARRAY['blocked_process_report', 'dmv_blocking_snapshot', 'deadlocks', 'pg_database_stats']) AS c, generate_series(0, 60, 5) AS m

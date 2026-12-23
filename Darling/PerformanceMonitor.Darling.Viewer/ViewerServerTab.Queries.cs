@@ -346,12 +346,12 @@ public partial class ViewerServerTab
     private const string ProcedureStatsEmptyText = "No procedure executions in the selected time window.";
 
     /// <summary>#12948: an empty grid says so when no run in the range succeeded.</summary>
-    private async Task SetProcedureStatsEmptyTextAsync(int rowCount, DateTime startUtc, DateTime endUtc)
+    private async Task SetProcedureStatsEmptyTextAsync(ViewerRoutedRead<ViewerProcedureStatsRow> read, DateTime startUtc, DateTime endUtc)
     {
-        if (rowCount == 0)
+        if (read.Rows.Count == 0)
         {
             EmptyState.SetText(ProcedureStatsGrid,
-                await _dataService.NoGoodRunClaimAsync(_server.ServerId, "procedure_stats", startUtc, endUtc) ?? ProcedureStatsEmptyText);
+                await _dataService.EmptyRangeClaimAsync(_server.ServerId, "procedure_stats", startUtc, endUtc, readRaw: read.Tier == "raw") ?? ProcedureStatsEmptyText);
         }
     }
 
@@ -369,7 +369,7 @@ public partial class ViewerServerTab
             await AwaitReadWatchingProbeAsync(dataReadTask, floorTask, "Procedure Stats");
             var read = dataReadTask.Result;
             var rows = read.Rows;
-            await SetProcedureStatsEmptyTextAsync(rows.Count, startUtc, endUtc);
+            await SetProcedureStatsEmptyTextAsync(read, startUtc, endUtc);
             _procStatsFilterMgr!.UpdateData(rows);
             SetDefaultSortIfNone(ProcedureStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
             /* #4231 stage 3b: an hourly-routed page holds no object_type/sql_handle/plan_handle — the raw-floor
@@ -683,6 +683,12 @@ public partial class ViewerServerTab
 
         await AwaitReadWatchingProbeAsync(floorReadTask, floorTask, "Query Store Regressions");
         var read = floorReadTask.Result;
+        if (read.Rows.Count == 0)
+        {
+            EmptyState.SetText(QueryStoreRegressionsGrid,
+                await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_store", startUtc, endUtc, readRaw: read.Source == "raw") ?? QueryStoreRegressionsEmptyText);
+        }
+
         ShowQueryStoreRegressionsRows(read);
         /* #6750: when the interval tables served below raw's floor, the banner names where the cost baseline started, not raw's floor.
            The read has awaited the probe already, so swapping the task here loses nothing. */
@@ -956,7 +962,7 @@ public partial class ViewerServerTab
             await AwaitReadWatchingProbeAsync(dataReadTask, floorTask, "Procedure Stats");
             var read = dataReadTask.Result;
             var rows = read.Rows;
-            await SetProcedureStatsEmptyTextAsync(rows.Count, e.StartUtc, e.EndUtc);
+            await SetProcedureStatsEmptyTextAsync(read, e.StartUtc, e.EndUtc);
             _procStatsFilterMgr!.UpdateData(rows);
             /* #10111: the strip in view was read for the tab's window, so its source is the one that load recorded. */
             UpdateTruncationBanner(ProcStatsTruncationBanner, await DataStartOrNullAsync(floorTask, "Procedure Stats"), e.StartUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote),

@@ -80,17 +80,18 @@ public sealed partial class ViewerDataService
             onFailure: ex => ViewerLogger.Warn("Job History", $"watched range read failed: {ex.Message}"), cancellationToken: cancellationToken);
 
     /// <summary>
-    /// The sentence for a range in which no run of <paramref name="collectorName"/> succeeded, or null. The relations behind these
-    /// screens can lose raw rows the run history still lists (#12963), so no other verdict is shown here.
+    /// The sentence for an empty screen whose range was not watched to its end or whose rows are gone, or null for a watched range.
+    /// A screen that read a rollup (<paramref name="readRaw"/> false) can show rows older than the raw ones judged here, so it takes
+    /// only the sentence for a range in which no run succeeded.
     /// </summary>
-    internal async Task<string?> NoGoodRunClaimAsync(
-        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    internal async Task<string?> EmptyRangeClaimAsync(
+        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, CancellationToken cancellationToken = default)
     {
         var verdict = await CollectorWatchReader.JudgeAsync(
             _dataSource, serverId, null, collectorName, startUtc, endUtc,
             at => ViewerTimeHelper.FormatForDisplay(at, EmptyClaimTimeFormat),
             onFailure: ex => ViewerLogger.Warn("Viewer", $"{collectorName} watched range read failed: {ex.Message}"), cancellationToken: cancellationToken);
-        return verdict.Kind is WatchKind.EveryRunFailed or WatchKind.NotWatched ? verdict.Sentence : null;
+        return readRaw || verdict.Kind is WatchKind.EveryRunFailed or WatchKind.NotWatched ? verdict.Sentence : null;
     }
 
     private const string TraceFlagRunFactsSql = """
