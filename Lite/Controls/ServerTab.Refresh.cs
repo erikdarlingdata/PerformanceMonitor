@@ -1223,7 +1223,7 @@ public partial class ServerTab : UserControl
             await System.Threading.Tasks.Task.WhenAll(tempDbTask, tempDbFileIoTask, tempDbHolderTask);
 
             UpdateTempDbChart(tempDbTask.Result, hoursBack, fromDate, toDate);
-            SetCardNote(TempDbChart, TempDbLogHolderLine.Build(tempDbHolderTask.Result, includeLogin: true));
+            SetCardNote(TempDbChart, TempDbLogHolderLine.BuildShort(tempDbHolderTask.Result), TempDbLogHolderLine.Build(tempDbHolderTask.Result, includeLogin: true));
             UpdateTempDbSizeChart(tempDbTask.Result, hoursBack, fromDate, toDate);
             UpdateTempDbFileIoChart(tempDbFileIoTask.Result, hoursBack, fromDate, toDate);
             await ShowTempDbOutcomeAsync(tempDbTask.Result.Count);

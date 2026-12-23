@@ -3501,7 +3501,7 @@
                                         <DataGridTextColumn Binding="{Binding WorkingSetDeltaMb, StringFormat=N2}" Width="135" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="WorkingSetDeltaMb" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Working Set Δ MB" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="SchedulerIssuesNoDataMessage" Visibility="Collapsed" Text="No CPU or memory warnings."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="SchedulerIssuesNoDataMessage" Visibility="Collapsed" Text="No CPU or memory warnings in this window."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3531,7 +3531,7 @@
                                         </DataGridTemplateColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="SevereErrorsNoDataMessage" Visibility="Collapsed" Text="No errors of severity 19 or higher."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="SevereErrorsNoDataMessage" Visibility="Collapsed" Text="No errors of severity 19 or higher in this window."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3583,7 +3583,7 @@
                                         <DataGridTextColumn Binding="{Binding LastOsError, StringFormat=N0}" Width="105" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="LastOsError" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Last OS Error" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="MemoryConditionsNoDataMessage" Visibility="Collapsed" Text="No low physical memory conditions."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="MemoryConditionsNoDataMessage" Visibility="Collapsed" Text="No low physical memory conditions in this window."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3618,7 +3618,7 @@
                                         <DataGridTextColumn Binding="{Binding PreviouslyAllocated, StringFormat=N1}" Width="170" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="PreviouslyAllocated" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Prev Allocated (MB)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="MemoryBrokerNoDataMessage" Visibility="Collapsed" Text="No memory broker shrink notifications."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="MemoryBrokerNoDataMessage" Visibility="Collapsed" Text="No memory broker shrink notifications in this window."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3666,7 +3666,7 @@
                                         <DataGridTextColumn Binding="{Binding IsProcessVirtualMemoryLow}" Width="105"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="IsProcessVirtualMemoryLow" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Proc Virt Low" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="MemoryNodeOomNoDataMessage" Visibility="Collapsed" Text="No memory node out-of-memory events."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="MemoryNodeOomNoDataMessage" Visibility="Collapsed" Text="No memory node out-of-memory events in this window."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3696,7 +3696,7 @@
                                         <DataGridTextColumn Binding="{Binding SessionId}" Width="70" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="SessionId" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Session" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="SignificantWaitsNoDataMessage" Visibility="Collapsed" Text="No session waits of 500 ms or more."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="SignificantWaitsNoDataMessage" Visibility="Collapsed" Text="No session waits of 500 ms or more in this window."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3727,7 +3727,7 @@
                                         <DataGridTextColumn Binding="{Binding DidBlockingOccur}" Width="90"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="DidBlockingOccur" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Blocking" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="CpuTasksNoDataMessage" Visibility="Collapsed" Text="No CPU task warnings."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="CpuTasksNoDataMessage" Visibility="Collapsed" Text="No CPU task warnings in this window."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3754,7 +3754,7 @@
                                         <DataGridTextColumn Binding="{Binding LongestPendingRequestsFilePath}" Width="360"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="LongestPendingRequestsFilePath" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="File Path" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="IoIssuesNoDataMessage" Visibility="Collapsed" Text="No pending I/O warnings."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="IoIssuesNoDataMessage" Visibility="Collapsed" Text="No pending I/O warnings in this window."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3789,7 +3789,7 @@
                                         <DataGridTextColumn Binding="{Binding TextData, Converter={StaticResource OneLine}}" Width="400"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="ToolTip" Value="{Binding TextData}"/></Style></DataGridTextColumn.ElementStyle><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="TextData" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Details" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="DefaultTraceNoDataMessage" Visibility="Collapsed" Text="No significant Default Trace events."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="DefaultTraceNoDataMessage" Visibility="Collapsed" Text="No significant Default Trace events in this window."/>
                             </Grid>
                         </Grid>
                     </TabItem>

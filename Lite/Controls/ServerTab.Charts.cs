@@ -1584,7 +1584,7 @@ public partial class ServerTab : UserControl
         var allZero = true;
         foreach (var plottable in chart.Plot.PlottableList)
         {
-            if (!plottable.LegendItems.Any()) continue;
+            if (!plottable.LegendItems.Any() || PerformanceMonitor.Ui.ChartAxisStart.IsBaseline(plottable)) continue;
             var limits = plottable.GetAxisLimits();
             if (!double.IsFinite(limits.Bottom) || !double.IsFinite(limits.Top)) continue;
             seen = true;
@@ -1607,9 +1607,11 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>One plain line in the chart card's subtitle, as the tempdb chart's log holder line (#8881); null or empty clears it and the card takes no room for it.</summary>
-    private static void SetCardNote(ScottPlot.WPF.WpfPlot chart, string? text)
+    private static void SetCardNote(ScottPlot.WPF.WpfPlot chart, string? text, string? detail = null)
     {
-        if (CardOf(chart) is { } card) card.Subtitle = text ?? string.Empty;
+        if (CardOf(chart) is not { } card) return;
+        card.Subtitle = text ?? string.Empty;
+        card.SubtitleDetail = detail;
     }
 
     /// <summary>The blocking charts name the collector that answered ("blocked-process-report" or "DMV snapshot") in their card's subtitle; null or no recognised source clears it.</summary>

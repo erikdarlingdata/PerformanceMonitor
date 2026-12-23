@@ -191,7 +191,7 @@ public partial class ViewerServerTab : IDisposable
         ClientStep(timer, "TempDB usage chart draw", () =>
         {
             RenderTempDbUsageChart(trend, startUtc, endUtc);
-            ViewerChartCards.SetSubtitle(TempDbChart, TempDbLogHolderLine.Build(holder, includeLogin: true));
+            ViewerChartCards.SetSubtitle(TempDbChart, TempDbLogHolderLine.BuildShort(holder), TempDbLogHolderLine.Build(holder, includeLogin: true));
         });
         ClientStep(timer, "TempDB size chart draw", () => RenderTempDbSizeChart(trend, startUtc, endUtc));
         ClientStep(timer, "TempDB file I/O chart draw", () => RenderTempDbFileIoChart(fileIo, startUtc, endUtc));

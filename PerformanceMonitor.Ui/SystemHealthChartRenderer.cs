@@ -42,6 +42,13 @@ internal sealed class SystemHealthChartRenderer
     /// <summary>The X a sample at <paramref name="sampleUtc"/> plots at: its UTC time when a display zone was passed, else the app's projection of it.</summary>
     private double PlotX(DateTime sampleUtc) => _displayZone is null ? _project(sampleUtc).ToOADate() : sampleUtc.ToOADate();
 
+    /// <summary>The empty look with the chart's name in words, broken before the tail when it is too long for a narrow chart.</summary>
+    private void EmptyCounterChart(ScottPlot.WPF.WpfPlot chart, string what, string yAxisLabel)
+    {
+        var sentence = $"No {what} in this window.";
+        _chartHelper.RefreshSentenceChart(chart, sentence.Length > 36 ? $"No {what}\nin this window." : sentence, yAxisLabel);
+    }
+
     /// <summary>
     /// One single-series counter chart: a scatter of the selected counter over event time, Y floored at 0, no legend.
     /// An empty window shows "No data". A null <paramref name="selector"/> result plots 0, never a gap.
@@ -57,7 +64,7 @@ internal sealed class SystemHealthChartRenderer
         double max = 0;
         if (data.Count == 0)
         {
-            _chartHelper.RefreshEmptyChart(chart, label, label); // #8644: the one empty look, not a sentence over default axes
+            EmptyCounterChart(chart, label.ToLowerInvariant(), label); // #8644: the one empty look, not a sentence over default axes
             return;
         }
         else
@@ -108,7 +115,7 @@ internal sealed class SystemHealthChartRenderer
             .ToList();
         if (sick.Count == 0)
         {
-            _chartHelper.RefreshEmptyChart(chart, "Sick Spinlocks", "Spinlock Backoffs"); // #8644: the one empty look, not a sentence over default axes
+            EmptyCounterChart(chart, "sick spinlocks", "Spinlock Backoffs"); // #8644: the one empty look, not a sentence over default axes
             return;
         }
         else
@@ -190,7 +197,7 @@ internal sealed class SystemHealthChartRenderer
 
         if (data.Count == 0)
         {
-            _chartHelper.RefreshEmptyChart(chart, "CPU Comparison", "CPU %"); // #8644: the one empty look, not a sentence over default axes
+            EmptyCounterChart(chart, "CPU comparison data", "CPU %"); // #8644: the one empty look, not a sentence over default axes
             return;
         }
         else

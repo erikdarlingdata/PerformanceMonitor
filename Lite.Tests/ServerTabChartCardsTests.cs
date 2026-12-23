@@ -203,6 +203,22 @@ public sealed class ServerTabChartCardsTests
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
+    /// <summary>A chart with no rows draws only a baseline, which plots no point, so its card gets no mark.</summary>
+    [Fact]
+    public void AChartWithNoPoints_GetsNoZeroThroughoutMark()
+    {
+        var problems = WithTab(tab =>
+        {
+            var found = new List<string>();
+            var update = typeof(ServerTab).GetMethod("UpdateCurrentWaitsDurationChart", Instance)!;
+            update.Invoke(tab, new object?[] { new List<WaitingTaskTrendPoint>(), 24, null, null });
+            var header = ServerTab.CardOf(tab.CurrentWaitsDurationChart)!.HeaderContent as TextBlock;
+            Expect(found, "no-rows header", header?.Text, string.Empty);
+            return found;
+        });
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
     private static void Expect(List<string> found, string what, string? actual, string expected)
     {
         if (!string.Equals(actual ?? string.Empty, expected, StringComparison.Ordinal))
