@@ -98,6 +98,21 @@ public sealed class QueryStoreHistoryBehaviourTests
     }
 
     [Fact]
+    public void TheSnapshotsButton_ReadsOnce_ARebuildKeepsTheRows_AndAFailedReadSaysSo()
+    {
+        var r = Run("snapshots");
+        var q = r.GetProperty("query");
+        Assert.Equal("snapshots", q.GetProperty("detail").GetString());
+        Assert.Equal("24", q.GetProperty("hours").GetString());
+        Assert.Equal(2, r.GetProperty("rows").GetInt32());
+        Assert.Equal(2, r.GetProperty("fetches").GetInt32());
+        Assert.Equal(2, r.GetProperty("rebuiltTables").GetInt32());
+        Assert.Equal(1, r.GetProperty("hiddenTables").GetInt32());
+        Assert.Contains("The store read failed.", Assert.Single(r.GetProperty("errors").EnumerateArray()).GetString());
+        Assert.Equal(1, r.GetProperty("errorTables").GetInt32());
+    }
+
+    [Fact]
     public void AnOpenPanel_SurvivesARebuild_WithoutASecondRead()
     {
         var r = Run("rebuild");

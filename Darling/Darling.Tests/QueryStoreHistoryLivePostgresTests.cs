@@ -109,6 +109,64 @@ public sealed class QueryStoreHistoryLivePostgresTests
         }
     }
 
+    /// <summary>#12805: detail=snapshots keeps each snapshot of an interval as its own row, newest first, and a cut reply continues at the offset it names.
+    /// The default reply is the plans one.</summary>
+    [Fact]
+    public async Task TheSnapshots_AreNotFolded_PageByTheCutNotesOffset_AndTheDefaultReplyIsThePlansOne()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live history test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterServerAsync(connection, ct);
+            var interval = Anchor.AddMinutes(-30);
+            for (var i = 1; i <= 5; i++)
+                await InsertAsync(connection, Anchor.AddMinutes(i), 4242, 7, 1, interval, i * 10, 100_000, 40_000, ct);
+            var asOf = End.ToString("o", CultureInfo.InvariantCulture);
+
+            var byDefault = await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(postgres, Db, 4242, ServerName, 24, asOf, cancellationToken: ct);
+            Assert.Equal(byDefault, await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(postgres, Db, 4242, ServerName, 24, asOf, "plans", cancellationToken: ct));
+            using (var plans = JsonDocument.Parse(byDefault))
+            {
+                Assert.Single(plans.RootElement.GetProperty("plans").EnumerateArray());
+                Assert.False(plans.RootElement.TryGetProperty("snapshots", out _));
+            }
+
+            var executions = new System.Collections.Generic.List<long>();
+            var offset = 0;
+            var cuts = 0;
+            for (var call = 0; call < 5 && executions.Count < 5; call++)
+            {
+                using var page = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.ReadHistoryAsync(
+                    postgres, Db, 4242, ServerName, 24, asOf, "snapshots", 200, offset, responseByteBudget: 4000, ct));
+                var rows = page.RootElement.GetProperty("snapshots").EnumerateArray().Select(r => r.GetProperty("execution_count").GetInt64()).ToArray();
+                executions.AddRange(rows);
+                if (!page.RootElement.TryGetProperty("budget_note", out var note)) break;
+                cuts++;
+                offset = int.Parse(System.Text.RegularExpressions.Regex.Match(note.GetString()!, @"offset (\d+)").Groups[1].Value, CultureInfo.InvariantCulture);
+            }
+
+            Assert.True(cuts > 0, "the small budget did not cut the reply");
+            Assert.Equal(new long[] { 50, 40, 30, 20, 10 }, executions);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     /// <summary>#4966: an empty answer over a window the store does not reach back to carries the window notice in its hints.</summary>
     [Fact]
     public async Task AnEmptyAnswer_OverACutWindow_CarriesTheWindowNotice()

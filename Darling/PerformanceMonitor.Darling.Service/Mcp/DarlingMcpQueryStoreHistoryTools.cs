@@ -443,15 +443,26 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         "A REMOVED entry has runs_read false and null run fields (forced_plan, variant_plans, other_plans, unknown_plans): its runs are not read, so null means not measured, not zero runs. The plans list has the plan's own executions. " +
         "is_forced_plan true with forced_state null: when forced_plans_status is ok, no force is in the capture at all; when it is no_capture_in_window or unavailable, the force state is unknown. " +
         "With an as_of before the interval table's applied point the table answers for the intervals it collected by then and the raw tier for the rest; truncation_note counts an interval whose snapshot as of that time is no longer kept, which the table answers with its newest snapshot (its figures can include runs after as_of). " +
-        "Each forced_plans entry also lists variant_plans (plans SQL Server compiled to run the force, which count as the forced plan running) and plan_guide (a plan guide that covers the query), as get_forced_plans does.")]
-    public static async Task<string> GetQueryStoreQueryHistory(
+        "Each forced_plans entry also lists variant_plans (plans SQL Server compiled to run the force, which count as the forced plan running) and plan_guide (a plan guide that covers the query), as get_forced_plans does. " +
+        "detail=snapshots returns snapshots instead of plans and points: one row per stored snapshot, newest first, with every figure the desktop history grid has, paged by limit and offset. " +
+        "Snapshots are not folded per interval: an interval that was still open appears again with a higher execution_count, told apart by first_execution_time, so never sum execution_count across rows. They are read from the raw tier only.")]
+    public static Task<string> GetQueryStoreQueryHistory(
         NpgsqlDataSource postgres,
         [Description("The database_name from get_query_store_top.")] string database_name,
         [Description("The query_id (an integer) from get_query_store_top. Not query_hash: get_query_store_top returns both.")] long query_id,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history ending at as_of (default 24).")] int hours_back = 24,
         [Description("Window end, ISO 8601 UTC. Default: now.")] string? as_of = null,
+        [Description("plans (default) or snapshots.")] string? detail = null,
+        [Description("Snapshot rows to return, for detail=snapshots (default 200).")] int limit = 200,
+        [Description("Snapshot rows to skip, newest first, for detail=snapshots.")] int offset = 0,
         CancellationToken cancellationToken = default)
+        => ReadHistoryAsync(postgres, database_name, query_id, server_name, hours_back, as_of, detail, limit, offset, McpResponseBudget.DefaultBytes, cancellationToken);
+
+    /// <summary>#12805: the read behind the tool. A null budget leaves the snapshot page uncut (the web grid).</summary>
+    internal static async Task<string> ReadHistoryAsync(
+        NpgsqlDataSource postgres, string database_name, long query_id, string? server_name, int hours_back, string? as_of,
+        string? detail, int limit, int offset, int? responseByteBudget, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -460,8 +471,22 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         if (validation != null) return validation;
         var start = windowEnd.AddHours(-hours_back);
 
+        var snapshots = string.Equals(detail, "snapshots", StringComparison.OrdinalIgnoreCase);
+        if (!snapshots && !string.IsNullOrEmpty(detail) && !string.Equals(detail, "plans", StringComparison.OrdinalIgnoreCase))
+            return McpHelpers.Refusal("detail", $"Invalid detail value '{detail}'. Use plans or snapshots.");
+        if (snapshots)
+        {
+            var pageRefusal = McpHelpers.ValidateTop(limit)
+                ?? (offset < 0 ? McpHelpers.Refusal("offset", $"Invalid offset value '{offset}'. Must be 0 or more.") : null);
+            if (pageRefusal != null) return pageRefusal;
+        }
+
         try
         {
+            if (snapshots)
+                return await ReadSnapshotsAsync(postgres, resolved.ServerId, resolved.DisplayName, database_name, query_id, hours_back, start, windowEnd,
+                    limit, offset, responseByteBudget, cancellationToken);
+
             /* #5300: the grid's tier first. A window the grid reads from the interval table is read from it here, from the
                same bound, so a query the grid lists always has its history; anything else reads the raw tier as before. */
             var table = await TryReadFromTableAsync(postgres, resolved.ServerId, database_name, query_id, start, windowEnd, cancellationToken);
@@ -571,5 +596,148 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         {
             return McpHelpers.FormatError("get_query_store_query_history", ex);
         }
+    }
+
+    /// <summary>
+    /// #12805: the desktop history grid's read (ViewerDataService.QueryStoreHistorySql), newest first and paged. Not folded per interval: an
+    /// interval that was still open appears again with a higher execution_count. $1 server_id, $2 database_name, $3 query_id, $4/$5 window
+    /// (naive UTC), $6 limit, $7 offset.
+    /// </summary>
+    internal const string SnapshotSql = """
+        SELECT
+            collection_time,
+            execution_count,
+            CAST(avg_duration_us AS double precision) / 1000.0 AS avg_duration_ms,
+            CAST(avg_cpu_time_us AS double precision) / 1000.0 AS avg_cpu_time_ms,
+            CAST(avg_logical_io_reads AS double precision) AS avg_logical_reads,
+            CAST(avg_logical_io_writes AS double precision) AS avg_logical_writes,
+            CAST(avg_physical_io_reads AS double precision) AS avg_physical_reads,
+            CAST(avg_rowcount AS double precision) AS avg_rowcount,
+            last_execution_time,
+            min_dop,
+            max_dop,
+            execution_type_desc,
+            first_execution_time,
+            module_name,
+            CAST(avg_num_physical_io_reads AS double precision) AS avg_num_physical_reads,
+            CAST(min_num_physical_io_reads AS double precision) AS min_num_physical_reads,
+            CAST(max_num_physical_io_reads AS double precision) AS max_num_physical_reads,
+            CAST(avg_clr_time_us AS double precision) / 1000.0 AS avg_clr_time_ms,
+            CAST(min_clr_time_us AS double precision) / 1000.0 AS min_clr_time_ms,
+            CAST(max_clr_time_us AS double precision) / 1000.0 AS max_clr_time_ms,
+            CAST(avg_log_bytes_used AS double precision) / 1048576.0 AS avg_log_mb,
+            CAST(min_log_bytes_used AS double precision) / 1048576.0 AS min_log_mb,
+            CAST(max_log_bytes_used AS double precision) / 1048576.0 AS max_log_mb,
+            plan_id,
+            CAST(min_duration_us AS double precision) / 1000.0 AS min_duration_ms,
+            CAST(max_duration_us AS double precision) / 1000.0 AS max_duration_ms,
+            CAST(min_cpu_time_us AS double precision) / 1000.0 AS min_cpu_time_ms,
+            CAST(max_cpu_time_us AS double precision) / 1000.0 AS max_cpu_time_ms,
+            CAST(min_logical_io_reads AS double precision) AS min_logical_reads,
+            CAST(max_logical_io_reads AS double precision) AS max_logical_reads,
+            CAST(min_logical_io_writes AS double precision) AS min_logical_writes,
+            CAST(max_logical_io_writes AS double precision) AS max_logical_writes,
+            CAST(min_physical_io_reads AS double precision) AS min_physical_reads,
+            CAST(max_physical_io_reads AS double precision) AS max_physical_reads,
+            CAST(min_rowcount AS double precision) AS min_rowcount,
+            CAST(max_rowcount AS double precision) AS max_rowcount,
+            CAST(avg_query_max_used_memory AS double precision) * 8.0 / 1024.0 AS avg_memory_mb,
+            CAST(min_query_max_used_memory AS double precision) * 8.0 / 1024.0 AS min_memory_mb,
+            CAST(max_query_max_used_memory AS double precision) * 8.0 / 1024.0 AS max_memory_mb,
+            CAST(avg_tempdb_space_used AS double precision) * 8.0 / 1024.0 AS avg_tempdb_mb,
+            CAST(min_tempdb_space_used AS double precision) * 8.0 / 1024.0 AS min_tempdb_mb,
+            CAST(max_tempdb_space_used AS double precision) * 8.0 / 1024.0 AS max_tempdb_mb,
+            plan_type,
+            is_forced_plan,
+            force_failure_count,
+            last_force_failure_reason,
+            plan_forcing_type,
+            compatibility_level,
+            query_hash,
+            query_plan_hash,
+            runtime_stats_interval_id,
+            replica_role
+        FROM query_store_stats
+        WHERE server_id = $1
+        AND   database_name = $2
+        AND   query_id = $3
+        AND   collection_time > $4
+        AND   collection_time <= $5
+        ORDER BY collection_time DESC, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+        LIMIT $6 OFFSET $7
+        """;
+
+    private static async Task<string> ReadSnapshotsAsync(
+        NpgsqlDataSource postgres, int serverId, string displayName, string databaseName, long queryId, int hoursBack, DateTime start, DateTime windowEnd,
+        int limit, int offset, int? responseByteBudget, CancellationToken cancellationToken)
+    {
+        var rows = new List<Dictionary<string, object?>>();
+        await using (var command = postgres.CreateCommand(SnapshotSql))
+        {
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(databaseName);
+            command.Parameters.AddWithValue(queryId);
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified));
+            /* One over the page, so truncated is known and not guessed from a full page. */
+            command.Parameters.AddWithValue(limit + 1);
+            command.Parameters.AddWithValue(offset);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var row = new Dictionary<string, object?>(reader.FieldCount + 2);
+                for (var i = 0; i < reader.FieldCount; i++)
+                {
+                    var value = reader.IsDBNull(i) ? null : reader.GetValue(i);
+                    row[reader.GetName(i)] = value switch
+                    {
+                        DateTime time => McpHelpers.FormatUtcInstant(time),
+                        double number => WholeMicroseconds(number),
+                        _ => value,
+                    };
+                }
+
+                var executions = row["execution_count"] is { } count ? Convert.ToDouble(count, CultureInfo.InvariantCulture) : (double?)null;
+                row["total_duration_ms"] = row["avg_duration_ms"] is double duration && executions is { } d ? WholeMicroseconds(duration * d) : null;
+                row["total_cpu_ms"] = row["avg_cpu_time_ms"] is double cpu && executions is { } c ? WholeMicroseconds(cpu * c) : null;
+                rows.Add(row);
+            }
+        }
+
+        ReadScope.NoteSource(ReadScope.SourceRaw);
+        var floor = await DarlingDataReader.GetQueryStoreWindowFloorAsync(postgres, serverId, start, windowEnd, cancellationToken);
+        var more = rows.Count > limit;
+        if (more) rows.RemoveAt(rows.Count - 1);
+
+        if (rows.Count == 0)
+            return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, displayName, windowEnd,
+                await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, displayName, "query_store", cancellationToken)
+                ?? McpHelpers.Status("empty",
+                    offset > 0
+                        ? $"No more snapshots at offset {offset} for query_id {queryId} in database '{databaseName}' in the {hoursBack}-hour window searched."
+                        : "No snapshots are stored for this query in this window.",
+                    DarlingMcpWindowNotice.Build(floor, start, "query_store_stats", emptyAnswer: true).AsHints()), cancellationToken, start);
+
+        var reply = JsonSerializer.Serialize(new
+        {
+            database_name = databaseName,
+            query_id = queryId,
+            effective_start = McpHelpers.FormatEffectiveStart(RawWindowFloor.EffectiveStart(floor, start)),
+            window_truncated = RawWindowFloor.IsTruncated(floor, start),
+            offset,
+            snapshots_returned = rows.Count,
+            truncated = more,
+            snapshots = rows
+        }, McpHelpers.JsonOptions);
+
+        return responseByteBudget is int budget
+            ? McpResponseBudget.CapOffsetReply(reply, "snapshots", "newest first", "snapshots", "limit", offset, McpResponseBudget.AsOfArgument(windowEnd),
+                (payload, kept, inScope) =>
+                {
+                    payload["snapshots_returned"] = kept;
+                    payload["truncated"] = more || kept < inScope;
+                }, budget)
+            : reply;
     }
 }

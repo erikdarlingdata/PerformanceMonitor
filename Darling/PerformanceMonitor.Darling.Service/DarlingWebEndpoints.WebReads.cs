@@ -230,7 +230,9 @@ public static partial class DarlingWebEndpoints
                 ? MissingParam("database_name")
                 : !OptionalLong(c, "query_id", out var qshQueryId) ? UnparseableParam("query_id")
                 : qshQueryId is null ? MissingParam("query_id")
-                : DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(pg, qshDatabase, qshQueryId.Value, Server(c), Hours(c, 24), AsOf(c), c.RequestAborted),
+                /* #12805: detail=snapshots is the history grid. No response budget on the web page, at most 1,000 rows. */
+                : DarlingMcpQueryStoreHistoryTools.ReadHistoryAsync(pg, qshDatabase, qshQueryId.Value, Server(c), Hours(c, 24), AsOf(c),
+                    Str(c, "detail"), Rows(c, "limit", McpHelpers.MaxTop), QueryInt(c, "offset", null, 0), responseByteBudget: null, c.RequestAborted),
             ["get_forced_plans"] = (c, pg, an) => DatabaseNames(c) is { } fpDatabases
                 ? DarlingMcpForcedPlanTools.GetForcedPlans(pg, Server(c), Hours(c, 24), AsOf(c), fpDatabases, c.RequestAborted)
                 : DatabaseNamesRefusal(c),

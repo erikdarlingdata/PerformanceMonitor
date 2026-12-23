@@ -127,6 +127,32 @@ const scenarios = {
     await flush();
     out.rowTexts = tables(cell)[0].all((n) => n.tag === "tr").slice(1).map((r) => r.textContent);
   },
+  /* #12805: the snapshot grid reads once for the open panel's window, a rebuild keeps its rows, and a failed read is not "no data". */
+  async snapshots() {
+    respond(history());
+    const cell = col().render(row);
+    cell.byText("History").click();
+    await flush();
+    respond({ database_name: "Orders", query_id: 42, truncated: false, snapshots: [
+      { collection_time: "2026-03-04T06:00:00", plan_id: 7, execution_count: 20 },
+      { collection_time: "2026-03-04T05:00:00", plan_id: 7, execution_count: 10 },
+    ] });
+    cell.byText("Show snapshots").click();
+    await flush();
+    out.query = query(1).query;
+    out.rows = tables(cell)[1].all((n) => n.tag === "tr").length - 1;
+    const rebuilt = col().render(row);
+    await flush();
+    out.fetches = fetches.length;
+    out.rebuiltTables = tables(rebuilt).length;
+    rebuilt.byText("Hide snapshots").click();
+    out.hiddenTables = tables(rebuilt).length;
+    reply = { status: 200, body: JSON.stringify({ status: "error", message: "The store read failed." }) };
+    rebuilt.byText("Show snapshots").click();
+    await flush();
+    out.errors = rebuilt.all((n) => n.className === "strip error").map((n) => n.textContent);
+    out.errorTables = tables(rebuilt).length;
+  },
   async rebuild() {
     respond(history());
     const first = col().render(row);
