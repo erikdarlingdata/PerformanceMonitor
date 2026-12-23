@@ -29,11 +29,10 @@ public static class DarlingPgConnectionStatsReader
 
     /// <param name="LatestTimeUtc">The newest capture in the window.</param>
     /// <param name="LatestTotal">Its connection count.</param>
-    /// <param name="LatestGroups">The distinct state, database, user, application and client groups it saw, "others" included.</param>
     /// <param name="StateIsRedacted">True when it held a session the monitoring login may not see.</param>
     /// <param name="PeakTotal">The most connections any capture in the window saw, at <paramref name="PeakTimeUtc"/>.</param>
     public sealed record PgConnectionTotals(
-        DateTime LatestTimeUtc, long LatestTotal, long LatestGroups, bool StateIsRedacted, long PeakTotal, DateTime PeakTimeUtc, long Captures);
+        DateTime LatestTimeUtc, long LatestTotal, bool StateIsRedacted, long PeakTotal, DateTime PeakTimeUtc, long Captures);
 
     /// <param name="Name">The group_by value. "(others)" is the groups past the collector's cap, "(local socket)" a client with no address,
     /// "(hidden)" a client or state the login may not see.</param>
@@ -63,13 +62,13 @@ public static class DarlingPgConnectionStatsReader
 
     public static readonly string TotalsSql = $"""
         WITH captures AS (
-            SELECT collection_time, total_connections, groups_total, state_is_redacted
+            SELECT collection_time, total_connections, state_is_redacted
             FROM pg_connection_stats
             WHERE {Window}
             AND   is_total
         )
         SELECT
-            l.collection_time, l.total_connections, l.groups_total, l.state_is_redacted,
+            l.collection_time, l.total_connections, l.state_is_redacted,
             p.total_connections, p.collection_time,
             (SELECT count(*) FROM captures)
         FROM (SELECT * FROM captures ORDER BY collection_time DESC LIMIT 1) AS l
@@ -268,8 +267,8 @@ public static class DarlingPgConnectionStatsReader
         }
 
         return new PgConnectionTotals(
-            Utc(reader.GetDateTime(0)), reader.GetInt64(1), reader.GetInt64(2), !reader.IsDBNull(3) && reader.GetBoolean(3),
-            reader.GetInt64(4), Utc(reader.GetDateTime(5)), reader.GetInt64(6));
+            Utc(reader.GetDateTime(0)), reader.GetInt64(1), !reader.IsDBNull(2) && reader.GetBoolean(2),
+            reader.GetInt64(3), Utc(reader.GetDateTime(4)), reader.GetInt64(5));
     }
 
     /// <summary>The window's connections by <paramref name="groupBy"/> (one of <see cref="GroupByWords"/>), newest count first.</summary>
