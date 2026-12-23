@@ -8,6 +8,7 @@
 
 using System;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
@@ -222,6 +223,75 @@ VALUES ({_nextId++}, {ServerId}, 'TestSrv', 'plan_correction', {Ts(collected)}, 
         await RebuildViewsAsync();
 
         Assert.Equal(Start.AddDays(2), await FloorAsync());
+    }
+
+    [Fact]
+    public async Task AFileTheViewLeavesOut_DoesNotCount_WhenItCanBeReadAgain()
+    {
+        Row(Start.AddDays(-2));
+        var older = Archive("query_stats", "20260912_000000");
+        var good = File.ReadAllBytes(older);
+        File.WriteAllText(older, "not a parquet file");
+        Row(Start.AddDays(2));
+        Archive("query_stats", "20260915_000000");
+        await RebuildViewsAsync();
+        File.WriteAllBytes(older, good);
+
+        /* The pages read the view, which leaves the older row out until the next rebuild. */
+        Assert.Equal(Start.AddDays(2), await FloorAsync());
+
+        await RebuildViewsAsync();
+        Assert.Equal(Start, await FloorAsync());
+    }
+
+    [Fact]
+    public async Task AWindowThatHoldsNothing_ReadsNoArchive()
+    {
+        /* The archive ends before the window. */
+        Row(Start.AddDays(-2), OtherServerId);
+        Archive("query_stats", "20260912_000000");
+        await RebuildViewsAsync();
+        Assert.Null(await FloorAsync());
+
+        var commands = 0;
+        _service.CommandCreated = () => commands++;
+        Assert.Null(await FloorAsync());
+
+        /* The hot table alone: an older row, then a row in the window. */
+        Assert.Equal(2, commands);
+    }
+
+    [Fact]
+    public async Task ACancelledScope_EndsTheProbe_WhenTheArchiveReadFails()
+    {
+        Row(Start.AddDays(-2));
+        var archived = Archive("query_stats", "20260912_000000");
+        Row(Start.AddDays(1));
+        await RebuildViewsAsync();
+
+        var commands = 0;
+        _service.CommandCreated = () => commands++;
+        Assert.Equal(Start, await FloorAsync());
+        var archiveRead = commands;
+
+        /* The last command of the probe is the archive read: its file is gone bad and the pass is superseded when it starts. */
+        using var pass = new CancellationTokenSource();
+        commands = 0;
+        _service.CommandCreated = () =>
+        {
+            if (++commands == archiveRead)
+            {
+                File.WriteAllText(archived, "not a parquet file");
+                pass.Cancel();
+            }
+        };
+
+        await Assert.ThrowsAnyAsync<Exception>(() => Task.Run(async () =>
+        {
+            ReadScope.Enter(pass.Token);
+            await FloorAsync();
+        }, TestContext.Current.CancellationToken));
+        Assert.Equal(archiveRead, commands);
     }
 
     [Fact]

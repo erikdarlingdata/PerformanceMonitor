@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
 using System.Diagnostics;
@@ -63,6 +64,13 @@ public partial class DuckDbInitializer
     /// </summary>
     internal long ArchiveViewGeneration => Interlocked.Read(ref _archiveViewGeneration);
 
+    /* The tables whose view was last built over fewer files than the archive has. */
+    private readonly ConcurrentDictionary<string, bool> _viewsMissingFiles = new();
+
+    /// <summary>False when the <c>v_</c> view of <paramref name="table"/> leaves archive files out (#12596, or the table-only
+    /// fallback). A read of the files themselves can then see rows the pages do not show.</summary>
+    internal bool ArchiveViewReadsEveryFile(string table) => !_viewsMissingFiles.ContainsKey(table);
+
     private async Task CreateArchiveViewsBodyAsync()
     {
         /* Runs before anything else, on the caller's thread: a test reads the lock state here, or throws to
@@ -116,9 +124,11 @@ public partial class DuckDbInitializer
                     ? ArchiveViewSql(table, hot, ParquetSourceSql(parquetGlobs))
                     : TableOnlyViewSql(table, hot);
                 await cmd.ExecuteNonQueryAsync();
+                _viewsMissingFiles.TryRemove(table, out _);
             }
             catch (Exception ex)
             {
+                _viewsMissingFiles[table] = true;
                 if (hasParquetFiles && await TryCreateViewOverReadableFilesAsync(connection, table, hot)) continue;
 
                 /* Schema mismatch between hot table and old parquet — fall back to table-only view */

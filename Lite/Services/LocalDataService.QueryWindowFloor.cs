@@ -376,7 +376,7 @@ public partial class LocalDataService
         }
 
         /* #4989: a time column that holds the server's wall clock (the Default Trace) goes through the clock, the way the
-           grid reads it. Every UTC relation keeps the single-query path below. */
+           grid reads it. Every UTC relation takes the path below. */
         if (QueryWindowRelationTimeIsServerLocal(relation))
         {
             return await GetServerLocalQueryWindowFloorAsync(
@@ -399,15 +399,15 @@ public partial class LocalDataService
         var rowsWindowWhere = $" AND {timeColumn} > $2 AND {timeColumn} <= $3{rowsFloorInline}";
 
         /* #12935: the older row comes first, hot tables before archives. When one exists the window only has to hold something,
-           and no minimum is read. */
+           and no minimum is read. A window that holds nothing has no floor, so no archive is searched for an older row then. */
         object[] older = [serverId, startUtc];
         var olderRows = $" AND {timeColumn} <= $2";
         const string olderRuns = " AND collection_time <= $2";
-        if (await rows.HotHasAsync(connection, olderRows, older, cancellationToken)
-            || (runs is ProbeSource hotRuns && await hotRuns.HotHasAsync(connection, olderRuns, older, cancellationToken))
-            || (rows.ArchiveCanHoldAtOrBefore(startUtc) && await rows.ArchiveHasAsync(connection, olderRows, older, cancellationToken))
-            || (runs is ProbeSource oldRuns && oldRuns.ArchiveCanHoldAtOrBefore(startUtc)
-                && await oldRuns.ArchiveHasAsync(connection, olderRuns, older, cancellationToken)))
+        var hotIsOlder = await rows.HotHasAsync(connection, olderRows, older, cancellationToken)
+            || (runs is ProbeSource hotRuns && await hotRuns.HotHasAsync(connection, olderRuns, older, cancellationToken));
+        var rowsCanBeOlder = rows.ArchiveCanHoldAtOrBefore(startUtc);
+        var runsCanBeOlder = runs is ProbeSource archivedLog && archivedLog.ArchiveCanHoldAtOrBefore(startUtc);
+        if (hotIsOlder || rowsCanBeOlder || runsCanBeOlder)
         {
             /* A row exactly at the start is outside the window (start exclusive) and proves the window was served from its start. */
             var holds = await rows.HotHasAsync(connection, rowsWindowWhere, rowsInWindow, cancellationToken)
@@ -415,7 +415,17 @@ public partial class LocalDataService
                 || (!ArchiveHoldsNothingFrom(rows.Span, startUtc) && await rows.ArchiveHasAsync(connection, rowsWindowWhere, rowsInWindow, cancellationToken))
                 || (runs is ProbeSource archivedRuns && !ArchiveHoldsNothingFrom(archivedRuns.Span, startUtc)
                     && await archivedRuns.ArchiveHasAsync(connection, runsInWindow, inWindow, cancellationToken));
-            return holds ? startUtc : null;
+            if (!holds)
+            {
+                return null;
+            }
+
+            if (hotIsOlder
+                || (rowsCanBeOlder && await rows.ArchiveHasAsync(connection, olderRows, older, cancellationToken))
+                || (runsCanBeOlder && runs is ProbeSource oldRuns && await oldRuns.ArchiveHasAsync(connection, olderRuns, older, cancellationToken)))
+            {
+                return startUtc;
+            }
         }
 
         /* Nothing at or before the start: the first time in the window. Coverage relations take the earlier of the first row and
@@ -427,11 +437,9 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// One relation the floor probe reads, in two parts: the hot table and the archive files (#12935). A known
-    /// <see cref="Span"/> means every file was readable when it was read at this archive generation, so the files are read
-    /// without <c>union_by_name</c> (which reads every footer before the first row). A read of them that fails (another
-    /// schema, a file gone bad) is run again over the view. An unknown span (a view that removes copies, an unreadable file,
-    /// a moved generation) reads the view only.
+    /// One relation the floor probe reads (#12935). With a known <see cref="Span"/> the hot table and the archive files are read
+    /// apart, the files without <c>union_by_name</c> (which reads every footer before the first row), and over the view when that
+    /// fails. An unknown span reads the view only.
     /// </summary>
     private sealed record ProbeSource(string Hot, string TimeColumn, string View, ArchiveSpan? Span, string? Files, string Scope)
     {
@@ -439,8 +447,8 @@ public partial class LocalDataService
         {
             var globs = span is null ? [] : duckDb.ArchiveParquetGlobs(hot);
             var files = globs.Count == 0 ? null : $"read_parquet({DuckDbInitializer.ParquetSourceSql(globs)})";
-            /* A known span with no files to name (they left since) is unknown. */
-            if (files is null && span is ArchiveSpan s && s.Newest is not null)
+            /* Unknown too: a known span with no files to name (they left since), and a view that leaves some files out. */
+            if ((files is null && span is ArchiveSpan s && s.Newest is not null) || !duckDb.ArchiveViewReadsEveryFile(hot))
             {
                 span = null;
             }
@@ -480,7 +488,8 @@ public partial class LocalDataService
                 {
                     return await ReadAsync(connection, sql(Files), values, cancellationToken);
                 }
-                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                /* A cancelled scope ends the probe too: a caller that passes no token reads in it (#11847). */
+                catch (Exception ex) when (!ReadScope.Effective(cancellationToken).IsCancellationRequested)
                 {
                     AppLogger.Warn("DataStart", $"Could not read the {Hot} archive files ({ex.GetType().Name}: {ex.Message}); reading the archive view instead");
                 }
