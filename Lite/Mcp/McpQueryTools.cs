@@ -1208,8 +1208,8 @@ public sealed class McpQueryTools
                     is { } firstInterval ? McpHelpers.Status("unavailable", firstInterval + (replay ? $" That is this server's state now, not as of {windowEnd:yyyy-MM-dd HH:mm}Z, the end of the requested window, which holds no Query Store sample." : "") + " There is nothing to compare yet, so this is not a report of zero regressions.") : null)
                 /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and a window with no rows is a true
                    negative: empty, as get_query_store_top answers it. Darling's twin. */
-                ?? (!replay && await McpRuntimePrecondition.HealthyEmptyMessageAsync(dataService, serverId, serverName, "query_store", "Query Store intervals", (baselineStart, windowEnd))
-                    is { } healthyEmpty ? McpHelpers.Status("empty", healthyEmpty) : null)
+                ?? (!replay && await McpRuntimePrecondition.HealthyEmptyAsync(dataService, serverId, serverName, "query_store", "Query Store intervals", (baselineStart, windowEnd))
+                    is { } healthyEmpty ? healthyEmpty.Envelope() : null)
                 ?? McpHelpers.Status(
                     "unavailable",
                     $"No Query Store data has EVER been collected for {serverName}, so this is NOT a report of zero regressions: there is nothing to compare. Query Store may be OFF on this server's databases, which get_query_store_health will say; otherwise check that collection is running for this server.");
@@ -1493,11 +1493,11 @@ public sealed class McpQueryTools
             /* #6453: nothing ever stored, but the query_stats collector's newest run completed clean: the plan cache had
                nothing to read, which collection health calls HEALTHY, so this is a true negative and not "unavailable".
                Darling's twin does the same. */
-            var healthyEmpty = await McpRuntimePrecondition.HealthyEmptyMessageAsync(
+            var healthyEmpty = await McpRuntimePrecondition.HealthyEmptyAsync(
                 dataService, serverId, serverName, "query_stats", "query stats", (windowEnd.AddHours(-hours_back), windowEnd));
             if (healthyEmpty != null)
             {
-                return McpHelpers.Status("empty", healthyEmpty);
+                return healthyEmpty.Envelope();
             }
 
             return McpHelpers.Status(
@@ -1587,11 +1587,11 @@ public sealed class McpQueryTools
                    clean. Darling's twin. */
                 var healthyEmpty = everSampled
                     ? null
-                    : await McpRuntimePrecondition.HealthyEmptyMessageAsync(
+                    : await McpRuntimePrecondition.HealthyEmptyAsync(
                         dataService, resolved.ServerId, resolved.DisplayName, "query_stats", "query samples", (startUtc, windowEnd));
                 if (healthyEmpty != null)
                 {
-                    return EmptyStatus("empty", healthyEmpty, startUtc, windowEnd, grain, database);
+                    return EmptyStatus("empty", healthyEmpty.Message, startUtc, windowEnd, grain, database, healthyEmpty.WindowState);
                 }
 
                 /* #7167: a window the store does not reach back to says nothing was read instead of claiming to be quiet. */
@@ -1686,7 +1686,7 @@ public sealed class McpQueryTools
                     "stored-procedure",
                     "Check that collection is running and that the server is enabled. A server that genuinely runs no stored procedures also lands here, and that is a real answer rather than a fault.",
                     notice,
-                    healthyEmptyProbe: () => McpRuntimePrecondition.HealthyEmptyMessageAsync(
+                    healthyEmptyProbe: () => McpRuntimePrecondition.HealthyEmptyAsync(
                         dataService, resolved.ServerId, resolved.DisplayName, "procedure_stats", "stored-procedure samples", (startUtc, windowEnd))),
                     dataService, notice, resolved.ServerId, startUtc, windowEnd);
             }
@@ -1761,7 +1761,7 @@ public sealed class McpQueryTools
                     () => McpRuntimePrecondition.QueryStoreFirstIntervalMessageAsync(dataService, resolved.ServerId, resolved.DisplayName, database),
                     /* #10212: query_store can finish a run with nothing to store, so a succeeded newest run and no row ever stored is a true
                        negative: empty, as get_query_store_top answers it. Darling's twin. */
-                    healthyEmptyProbe: () => McpRuntimePrecondition.HealthyEmptyMessageAsync(
+                    healthyEmptyProbe: () => McpRuntimePrecondition.HealthyEmptyAsync(
                         dataService, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", (startUtc, windowEnd))),
                     dataService, notice, resolved.ServerId, startUtc, windowEnd);
             }
@@ -2663,7 +2663,7 @@ public sealed class McpQueryTools
     /// <see cref="McpHelpers.Status"/> with the disclosure block beside <c>status</c> and <c>message</c>, so an empty Performance-Trends
     /// answer carries the same keys as the data envelope (#3541 A2).
     /// </summary>
-    private static string EmptyStatus(string status, string message, DateTime startUtc, DateTime windowEndUtc, TrendGrain grain, string? database)
+    private static string EmptyStatus(string status, string message, DateTime startUtc, DateTime windowEndUtc, TrendGrain grain, string? database, string? windowState = null)
     {
         var envelope = new Dictionary<string, object?>
         {
@@ -2674,6 +2674,11 @@ public sealed class McpQueryTools
             ["database_name"] = McpDatabaseSelection.Describe(database == null ? null : new[] { database }),
         };
         WriteDisclosure(envelope, null, startUtc, windowEndUtc, grain);
+        if (windowState is not null)
+        {
+            envelope["window_state"] = windowState;
+        }
+
         return JsonSerializer.Serialize(envelope, McpHelpers.JsonOptions);
     }
 
@@ -2693,7 +2698,7 @@ public sealed class McpQueryTools
     private static async Task<string> EmptyTrendAsync(
         Task<bool> probe, string serverName, string? database, int hours_back, DateTime startUtc, DateTime windowEndUtc, TrendGrain grain,
         string what, string checkThis, McpWindowNotice? notice,
-        Func<Task<string?>>? neverSampledOverride = null, Func<Task<string?>>? healthyEmptyProbe = null)
+        Func<Task<string?>>? neverSampledOverride = null, Func<Task<HealthyEmpty?>>? healthyEmptyProbe = null)
     {
         var everSampled = await probe;
 
@@ -2709,7 +2714,7 @@ public sealed class McpQueryTools
            it looked and the server had nothing to report, which collection health calls HEALTHY. Darling's twin. */
         if (!everSampled && healthyEmptyProbe != null && await healthyEmptyProbe() is { } healthyEmpty)
         {
-            return EmptyStatus("empty", healthyEmpty, startUtc, windowEndUtc, grain, database);
+            return EmptyStatus("empty", healthyEmpty.Message, startUtc, windowEndUtc, grain, database, healthyEmpty.WindowState);
         }
 
         /* #7167: a window the store does not reach back to says nothing was read instead of claiming to be quiet. */

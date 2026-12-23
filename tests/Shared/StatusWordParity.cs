@@ -207,6 +207,13 @@ internal static class StatusWordParity
     /// <summary>Tools that answer <c>empty</c> for <see cref="StoppedServerName"/> because they read the newest capture and not a time range.</summary>
     private static readonly string[] ReadsNoRange =
     [
+        "get_pvs_stats",
+        "get_trace_flags",
+        "get_index_usage",
+        "get_table_index_sizes",
+        "get_object_locking",
+        /* It lists the last 90 days, which reach back past the 40 days the collector has been stopped. */
+        "get_object_usage",
     ];
 
     /// <summary>

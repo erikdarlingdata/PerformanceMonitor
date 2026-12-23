@@ -1023,11 +1023,11 @@ public sealed class DarlingMcpTrendTools
 
                     /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and no sample ever stored is a true
                        negative: empty, as get_query_store_top answers it. Lite's twin. */
-                    var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
+                    var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", (startUtc, now), cancellationToken);
                     if (healthyEmpty != null)
                     {
-                        return EmptyStatus("empty", healthyEmpty, disclosure, databases);
+                        return EmptyStatus("empty", healthyEmpty.Message, disclosure, databases, healthyEmpty.WindowState);
                     }
 
                     return EmptyStatus(
@@ -1377,7 +1377,7 @@ public sealed class DarlingMcpTrendTools
     /// says which tier it read and how far it reached, because "nothing here" means different things from a four-day raw tier and a
     /// ninety-day rollup.
     /// </summary>
-    private static string EmptyStatus(string status, string message, TrendDisclosure disclosure, DatabaseFilter databases)
+    private static string EmptyStatus(string status, string message, TrendDisclosure disclosure, DatabaseFilter databases, string? windowState = null)
     {
         var envelope = new Dictionary<string, object?>
         {
@@ -1388,6 +1388,11 @@ public sealed class DarlingMcpTrendTools
             ["database_name"] = databases.Describe(),
         };
         disclosure.WriteTo(envelope);
+        if (windowState is not null)
+        {
+            envelope["window_state"] = windowState;
+        }
+
         return JsonSerializer.Serialize(envelope, McpHelpers.JsonOptions);
     }
 
@@ -1516,11 +1521,11 @@ public sealed class DarlingMcpTrendTools
         {
             /* #6453: no row EVER stored is a true negative, not "unavailable", when the collector's newest run completed
                clean: it looked and the server had nothing to report, which collection health calls HEALTHY. */
-            var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
+            var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyAsync(
                 postgres, serverId, serverName, collectorName, $"{what} samples", (startUtc, windowEndUtc), cancellationToken);
             if (healthyEmpty != null)
             {
-                return EmptyStatus("empty", healthyEmpty, disclosure, databases);
+                return EmptyStatus("empty", healthyEmpty.Message, disclosure, databases, healthyEmpty.WindowState);
             }
 
             return EmptyStatus("unavailable", NeverSampledMessage(serverName, what, checkThis), disclosure, databases);
