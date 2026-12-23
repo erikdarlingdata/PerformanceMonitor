@@ -438,7 +438,7 @@ function panelFor(key, stem, server, source) {
     });
   }
   const tools = [];
-  const showXml = !r.tree || xmlViews.has(key);
+  const showXml = !r.tree || !xmlViews.has(key);
   if (r.tree) {
     for (const [name, xml] of [["Plan", false], ["XML", true]]) {
       const button = el("button", { type: "button", class: "btn grid-tool", text: name, "aria-pressed": showXml === xml ? "true" : "false" });

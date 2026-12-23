@@ -120,7 +120,7 @@ public static class PlanTreeView
 
     /* An exchange's elapsed time is waiting on its neighbours, so it has no own time (#4690). */
     private static long? OwnMs(PlanNode n) =>
-        !n.HasActualStats || n.PhysicalOp == "Parallelism" ? null : PlanAnalyzer.GetOperatorOwnElapsedMs(n);
+        !n.HasActualStats || n.PhysicalOp == "Parallelism" ? 0L : PlanAnalyzer.GetOperatorOwnElapsedMs(n);
 
     private static string Label(PlanNode n)
     {
