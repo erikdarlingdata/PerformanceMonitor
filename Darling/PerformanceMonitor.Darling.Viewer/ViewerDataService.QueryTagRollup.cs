@@ -20,7 +20,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>
 /// #5988 part B: what the "Resource use by tag" view reads, from the shared <see cref="DarlingQueryTagRollupReader"/> (the code <c>get_resource_use_by_tag</c> runs).
 /// <see cref="Unavailable"/> names each section that could not be served and why, <see cref="Refused"/> the servers the Query Store gate refused,
-/// and <see cref="Notes"/> a section's reach disclosure (a window the raw tier does not hold in full).
+/// <see cref="Notes"/> a section's reach disclosure (a window the raw tier does not hold in full), and <see cref="DeadlocksUnwatched"/> why a
+/// server's empty deadlock section is no all-clear (#12948).
 /// </summary>
 public sealed record QueryTagRollupData(
     IReadOnlyList<QueryTagNode> Tags,
@@ -30,7 +31,8 @@ public sealed record QueryTagRollupData(
     IReadOnlyDictionary<string, string> Unavailable,
     IReadOnlyDictionary<int, string> Refused,
     IReadOnlyDictionary<string, string> Notes,
-    IReadOnlyCollection<int>? PgServerIds = null);
+    IReadOnlyCollection<int>? PgServerIds = null,
+    IReadOnlyDictionary<int, string>? DeadlocksUnwatched = null);
 
 public sealed partial class ViewerDataService
 {
@@ -178,7 +180,24 @@ public sealed partial class ViewerDataService
             }
         }
 
-        return new QueryTagRollupData(tags, sections, deadlocks, scanTruncated, unavailable, qs.Refused, notes, pgIds);
+        /* #12948: four at a time, so a fleet read does not take the whole connection pool. */
+        var deadlocksUnwatched = new Dictionary<int, string>();
+        if (!unavailable.ContainsKey(QueryTagRollupSection.Deadlocks.Name))
+        {
+            foreach (var part in ids.Except(deadlocks.Select(d => d.ServerId)).Except(pgIds).Chunk(4))
+            {
+                var claims = await Task.WhenAll(part.Select(id => EmptyRangeClaimAsync(id, "deadlocks", startUtc, endUtc, readRaw: true, cancellationToken)));
+                for (var i = 0; i < part.Length; i++)
+                {
+                    if (claims[i] is { } claim)
+                    {
+                        deadlocksUnwatched[part[i]] = claim;
+                    }
+                }
+            }
+        }
+
+        return new QueryTagRollupData(tags, sections, deadlocks, scanTruncated, unavailable, qs.Refused, notes, pgIds, deadlocksUnwatched);
     }
 
     /// <summary>#12363: the servers among <paramref name="serverIds"/> whose registry row names a PostgreSQL engine (the question the MCP tool asks).</summary>
