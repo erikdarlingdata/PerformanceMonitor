@@ -215,13 +215,13 @@ public static partial class PgTargetAdvice
                     "page limit with dirty buffers still ahead of the clock sweep (pg_stat_bgwriter maxwritten_clean). This " +
                     "finding is ONE fact over those components so the condition is counted once. The measured components were " +
                     "not frozen into this finding; get_pg_database_stats, get_pg_io_stats and get_pg_write_stats carry them.",
-                Remediation: SharedBuffersRemediation(knob, pressure, SizingSentence(facts, PgTargetFactKeys.ConfigSharedBuffers)));
+                Remediation: SharedBuffersRemediation(knob, pressure, SizingSentence(facts, PgTargetFactKeys.ConfigSharedBuffers), NoMemorySentence(facts, PgTargetFactKeys.ConfigSharedBuffers)));
         }
 
         return new AdviceBlock(
             Headline: BufferHeadline(pressure),
             Investigation: BufferEvidence(pressure).ToString().TrimEnd(),
-            Remediation: SharedBuffersRemediation(knob, pressure, SizingSentence(facts, PgTargetFactKeys.ConfigSharedBuffers)));
+            Remediation: SharedBuffersRemediation(knob, pressure, SizingSentence(facts, PgTargetFactKeys.ConfigSharedBuffers), NoMemorySentence(facts, PgTargetFactKeys.ConfigSharedBuffers)));
     }
 
     private static AdviceBlock ComposeSharedBuffers(IReadOnlyDictionary<string, Fact> facts)
@@ -273,7 +273,7 @@ public static partial class PgTargetAdvice
         return new AdviceBlock(
             Headline: $"shared_buffers is {stated}",
             Investigation: sb.ToString().TrimEnd(),
-            Remediation: SharedBuffersRemediation(knob, pressure, SizingSentence(facts, PgTargetFactKeys.ConfigSharedBuffers)));
+            Remediation: SharedBuffersRemediation(knob, pressure, SizingSentence(facts, PgTargetFactKeys.ConfigSharedBuffers), NoMemorySentence(facts, PgTargetFactKeys.ConfigSharedBuffers)));
     }
 
     private static string BufferHeadline(Fact pressure)
@@ -358,7 +358,7 @@ public static partial class PgTargetAdvice
         return sb;
     }
 
-    private static string SharedBuffersRemediation(Fact? knob, Fact? pressure, string? sizing)
+    private static string SharedBuffersRemediation(Fact? knob, Fact? pressure, string? sizing, string? noMemory)
     {
         var sb = new StringBuilder(720);
         var current = knob is null ? "128 MB (assumed: no config snapshot)" : KnobMb(knob.Value);
@@ -383,7 +383,8 @@ public static partial class PgTargetAdvice
         {
             sb.Append("shared_buffers is ").Append(current)
               .Append(". ")
-              .Append(sizing ?? "Raise it toward a quarter of the host's memory, the community starting point.")
+              .Append(sizing ?? "Raise it toward a quarter of the host's RAM, the community starting point, and a judgment.")
+              .Append(noMemory is null ? string.Empty : " " + noMemory)
               .Append(" Then re-check the buffer cache pressure finding on the next pass. " +
                       "It is a postmaster setting: the change takes a restart, and on Linux a large value may need huge_pages " +
                       "and kernel shared-memory limits set with it; on a managed service it is a parameter-group change. ");

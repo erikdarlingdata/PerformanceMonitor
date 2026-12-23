@@ -945,12 +945,15 @@ public static partial class PgTargetAdvice
                 "only an advisory card (D5). It is NOT a memory figure and this product never treats it as one.",
             Remediation:
                 (SizingSentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize)
-                    ?? "The usual range for effective_cache_size is 50 to 90 percent of the host's memory.") +
+                    ?? Join("Set effective_cache_size to roughly 50-75 % of the host's RAM.",
+                        NoMemorySentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize))) +
                 " It is a planner hint, reloadable with no restart. Counter-objective: set too high, the planner " +
                 "prefers index scans on data that is in fact cold and each one pays a real random read; set too low, it " +
                 "prefers sequential scans on data that was cached. Change it, then watch plan shapes on the top statements " +
                 "(get_pg_top_queries) rather than assuming the move was free.");
     }
+
+    private static string Join(string first, string? second) => second is null ? first : first + " " + second;
 
     private static AdviceBlock ComposeRandomPageCost(IReadOnlyDictionary<string, Fact> facts)
     {

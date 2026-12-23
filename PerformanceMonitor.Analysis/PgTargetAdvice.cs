@@ -35,18 +35,31 @@ public static partial class PgTargetAdvice
         ArgumentNullException.ThrowIfNull(factsByKey);
 
         var block = ComposeByKey(rootFactKey, factsByKey);
-        /* shared_buffers and effective_cache_size place the sizing sentence inside their own block. */
-        if (block is null || rootFactKey is not (PgTargetFactKeys.ConfigMaintWorkMem or PgTargetFactKeys.ConfigRandomPageCost
-                or PgTargetFactKeys.ConfigMaxWalSize or PgTargetFactKeys.ConfigWalCompression or PgTargetFactKeys.ConfigWorkMem))
-            return block;
-        return SizingSentence(factsByKey, rootFactKey) is { } why ? block with { Remediation = why + " " + block.Remediation } : block;
+        /* shared_buffers and effective_cache_size place the sizing sentence inside their own block. The spill card and the
+           work_mem leaf carry the same remediation. */
+        var sized = rootFactKey switch
+        {
+            PgTargetFactKeys.TempSpill => PgTargetFactKeys.ConfigWorkMem,
+            PgTargetFactKeys.ConfigMaintWorkMem or PgTargetFactKeys.ConfigRandomPageCost or PgTargetFactKeys.ConfigMaxWalSize
+                or PgTargetFactKeys.ConfigWalCompression or PgTargetFactKeys.ConfigWorkMem => rootFactKey,
+            _ => null,
+        };
+        if (block is null || sized is null) return block;
+        /* Appended, so a block's own opening stays first for the audit row's restated-value trim. */
+        var sentence = SizingSentence(factsByKey, sized)
+            ?? (sized == PgTargetFactKeys.ConfigMaintWorkMem ? NoMemorySentence(factsByKey, sized) : null);
+        return sentence is { } why ? block with { Remediation = block.Remediation + " " + why } : block;
     }
 
-    /// <summary>The sizing sentence worth showing for a setting: a suggestion, a value out of range, or a missing input.</summary>
+    /// <summary>The sizing sentence for a setting that has a value to suggest or sits outside its range.</summary>
     private static string? SizingSentence(IReadOnlyDictionary<string, Fact> facts, string key) =>
-        PgConfigSizing.Suggest(facts).TryGetValue(key, out var s) && (s.Text is not null || s.OutOfRange || s.Missing is not null)
+        PgConfigSizing.Suggest(facts).TryGetValue(key, out var s) && (s.Text is not null || s.OutOfRange)
             ? s.Why
             : null;
+
+    /// <summary>The missing host memory sentence, for the settings sized from memory alone.</summary>
+    private static string? NoMemorySentence(IReadOnlyDictionary<string, Fact> facts, string key) =>
+        PgConfigSizing.Suggest(facts).TryGetValue(key, out var s) && s.Missing == "host memory" ? s.Why : null;
 
     private static AdviceBlock? ComposeByKey(string rootFactKey, IReadOnlyDictionary<string, Fact> factsByKey)
     {
