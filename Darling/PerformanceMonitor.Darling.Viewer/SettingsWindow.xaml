@@ -628,7 +628,7 @@
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertRetentionHoldWarnRatioLabel}" x:Name="AlertRetentionHoldWarnRatioBox" Width="55" Text="2.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock TextWrapping="Wrap" Text="x its retention period, critical at" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.Name="Retention held, critical at" x:Name="AlertRetentionHoldCriticalRatioBox" Width="55" Text="4.0" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="Normal chunk dropping reaches about 1.4x."/>
+                                    <TextBox AutomationProperties.Name="Old data kept, critical at" x:Name="AlertRetentionHoldCriticalRatioBox" Width="55" Text="4.0" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="Normal chunk dropping reaches about 1.4x."/>
                                     <TextBlock TextWrapping="Wrap" Text="x, 2.0 or above" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
@@ -1213,6 +1213,9 @@
                                 <TextBlock x:Name="McpStatusText" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
                                 <WrapPanel Orientation="Horizontal" Margin="0,6,0,0">
                                     <Button x:Name="CopyMcpCommandButton" Content="Cop_y Setup Command" Click="CopyMcpCommandButton_Click"/>
+                                    <TextBlock TextWrapping="Wrap" Text="Works with Claude Code. Other LLMs may apply, but why would you?"
+                                               FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
+                                               VerticalAlignment="Center" Margin="8,0,0,0"/>
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
