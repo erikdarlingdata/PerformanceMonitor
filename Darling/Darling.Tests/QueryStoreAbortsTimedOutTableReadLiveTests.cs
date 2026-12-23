@@ -284,6 +284,13 @@ CROSS JOIN LATERAL (SELECT 'Regular' AS typ, 10 AS runs
     [Fact]
     public Task AHealthyTableRead_WithNoFailedRun_IsStillAMeasuredZero() => RunLiveAsync(withFailures: false, async (_, source, ct) =>
     {
+        /* A zero is measured only over a range that somebody watched (#12948). */
+        var end = DateTime.SpecifyKind(DateTimeOffset.Parse(AsOf, System.Globalization.CultureInfo.InvariantCulture).UtcDateTime, DateTimeKind.Unspecified);
+        await using (var seed = await source.OpenConnectionAsync(ct))
+        {
+            await WindowFloorLiveHarness.SeedWatchedAsync(seed, ServerName, "query_store", end.AddHours(-HoursBack), end, ct);
+        }
+
         var answer = await AbortsAsync(source, ct);
         Assert.Equal("empty", answer.GetProperty("status").GetString());
         Assert.Contains("this is a measured zero", answer.GetProperty("message").GetString(), StringComparison.Ordinal);
