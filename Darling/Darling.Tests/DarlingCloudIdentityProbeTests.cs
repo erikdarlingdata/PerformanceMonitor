@@ -445,6 +445,7 @@ public sealed class DarlingCloudIdentityProbeTests
            cts.Token, so SemaphoreSlim.WaitAsync does not short-circuit before ever calling gather — the
            assertion below needs gather to actually run and actually throw. */
         var cache = new StoreHostProfileCache(TimeSpan.FromMinutes(5));
+        await using var store = Npgsql.NpgsqlDataSource.Create("Host=localhost;Username=role_one");
         var gatherCalls = 0;
 
         async Task<HostProfile> CancelledGather(CancellationToken _)
@@ -455,7 +456,7 @@ public sealed class DarlingCloudIdentityProbeTests
         }
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => cache.GetOrGatherAsync(CancelledGather, CancellationToken.None));
+            () => cache.GetOrGatherAsync(store, CancelledGather, CancellationToken.None));
 
         Task<HostProfile> SucceedingGather(CancellationToken _)
         {
@@ -463,7 +464,7 @@ public sealed class DarlingCloudIdentityProbeTests
             return Task.FromResult(FixtureProfile());
         }
 
-        var second = await cache.GetOrGatherAsync(SucceedingGather, CancellationToken.None);
+        var second = await cache.GetOrGatherAsync(store, SucceedingGather, CancellationToken.None);
 
         /* 2, not 1: the second call actually re-gathered rather than reusing whatever the cancelled first
            call might have left behind, so nothing from the cancelled gather was cached. */
