@@ -299,7 +299,7 @@ public sealed class ViewerOlderSkuEmptyStatesTests
     {
         if (grid.Parent is not Grid parent) return null;
         var text = parent.Children.OfType<TextBlock>().FirstOrDefault(t => t.Name == EmptyState.ElementName + "_" + grid.Name);
-        return text is { Visibility: Visibility.Visible } ? text.Text : null;
+        return text is { Visibility: Visibility.Visible } ? (System.Windows.Automation.AutomationProperties.GetHelpText(text) is { Length: > 0 } whole ? whole : text.Text) : null;
     }
 
     private static T WithServerTab<T>(string theme, Func<ViewerServerTab, T> body, int? sqlMajorVersion = null) =>
