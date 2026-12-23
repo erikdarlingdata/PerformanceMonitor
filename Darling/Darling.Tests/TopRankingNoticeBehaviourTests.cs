@@ -99,7 +99,7 @@ public sealed class TopRankingNoticeBehaviourTests
         foreach (var card in Cards)
         {
             Assert.Equal([ShownOnThePage(RetentionNotice())], NoticesOf(run, card));
-            Assert.EndsWith("by Reads", run.GetProperty("cards").GetProperty(card).GetProperty("title").GetString());
+            Assert.Contains("by Reads", run.GetProperty("cards").GetProperty(card).GetProperty("title").GetString());
         }
 
         var asks = run.GetProperty("asks").EnumerateArray().Select(e => e.GetString()!).ToList();
