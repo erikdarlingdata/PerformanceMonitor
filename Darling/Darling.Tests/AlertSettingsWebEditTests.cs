@@ -19,6 +19,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>#12805: the web's alert settings and service flag writes, and the section editor on the Alert Settings tab.</summary>
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. The live fact mints its own scratch database. */
 public sealed class AlertSettingsWebEditTests
 {
     private static JsonObject Body(string json) => (JsonObject)JsonNode.Parse(json)!;

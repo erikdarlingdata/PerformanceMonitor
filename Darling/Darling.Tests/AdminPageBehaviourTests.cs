@@ -33,7 +33,7 @@ public sealed class AdminPageBehaviourTests
     // The routes tab also reads the webhook signing status (#5998), second, after its routes, and the routes where nobody can
     // approve a proposal (#7109), third: the page draws a strip for each of those routes on purpose.
     [InlineData("routes", "Blocking Detected", "GET /api/read/get_notification_routes", "GET /api/webhook-signing", "GET /api/notification-routes/nobody-can-approve")]
-    [InlineData("settings", "CPU: threshold (%)", "GET /api/read/get_alert_settings")]
+    [InlineData("settings", "CPU: threshold (%)", "GET /api/read/get_alert_settings", "GET /api/service-flags")]
     public void EachTab_ReadsItsTool_AndDrawsTheRow(string tab, string expectedText, params string[] reads)
     {
         var page = Tab("tab:" + tab);
