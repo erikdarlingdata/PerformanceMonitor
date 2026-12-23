@@ -110,6 +110,25 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
 internal static class DarlingMcpWindowNotice
 {
     /// <summary>
+    /// The watched-range verdict of a Query Store read that found other runs in the range (#12948). <paramref name="heldElsewhere"/>: the
+    /// interval table or the daily rollup answered. They outlive raw's purge, so such an answer is judged on the collector's runs alone.
+    /// </summary>
+    internal static async Task<WatchVerdict> JudgeQueryStoreAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, bool heldElsewhere, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var range = await CollectorWatchReader.ReadAsync(postgres, serverId, null, "query_store", start, end, cancellationToken);
+            return range is null ? WatchVerdict.Unknown : (heldElsewhere ? range with { HeldFromUtc = range.StartUtc } : range).Judge();
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        {
+            /* A failed read keeps the unknown verdict, which claims nothing. */
+            return WatchVerdict.Unknown;
+        }
+    }
+
+    /// <summary>
     /// The notice for a probe's <paramref name="floor"/> (null: no coverage start). A null floor means NOT covered on an empty answer
     /// (<c>window_truncated</c> true, no <c>effective_start</c>) and covered at the requested start on an answer with rows.
     /// <paramref name="tail"/> is one more sentence for a truncated note. <paramref name="tailFor"/> (#6750) picks it from the

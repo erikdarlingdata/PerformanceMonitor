@@ -205,11 +205,15 @@ public sealed partial class DarlingMcpDataTools
                 var scopeText = databases.Names.Count > 1 ? " for " + DatabaseFilter.ManyDatabasesDescription : null;
                 if ((execution_type != null || module_name != null)
                     && await DarlingDataReader.QueryStoreWindowHasRowsAsync(postgres, resolved.ServerId, requestedStart, now, databases, cancellationToken))
+                {
+                    /* #12948: rows in part of the range do not make the filter's zero true for the part nobody watched. */
+                    var overRuns = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(
+                        postgres, resolved.ServerId, requestedStart, now, heldElsewhere: tablePlan is not null || read.DailyDaysUsed > 0, cancellationToken);
                     return module_name is null
                         /* #5094: whole days from the daily summary make a zero here "close, not exact" (a late write the
                            summary missed), so the empty answer carries the same flag as a populated one. */
                         ? McpHelpers.QueryStoreExecutionTypeEmpty(execution_type!, hours_back, scopeName,
-                            read.DailyDaysUsed > 0 ? new { approximate = true, approximation_note = QueryStoreApproximationNote } : null, scopeText)
+                            read.DailyDaysUsed > 0 ? new { approximate = true, approximation_note = QueryStoreApproximationNote } : null, scopeText, overRuns, now)
                         /* The module miss hands back the window it read: "did not run" is a claim about that window,
                            and the raw tier may not reach the whole of the one asked for. */
                         : McpHelpers.QueryStoreModuleEmpty(module_name, execution_type, hours_back, scopeName, truncated, read.DailyDaysUsed > 0
@@ -226,7 +230,8 @@ public sealed partial class DarlingMcpDataTools
                                 effective_start = McpHelpers.FormatEffectiveStart(effectiveStart),
                                 effective_hours_back = Math.Round((now - effectiveStart).TotalHours, 1),
                                 window_truncated = truncated
-                            }, scopeText);
+                            }, scopeText, overRuns, now);
+                }
 
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
                     /* #2546: the sentence below GUESSES ("may not be enabled"), and it has to, because the

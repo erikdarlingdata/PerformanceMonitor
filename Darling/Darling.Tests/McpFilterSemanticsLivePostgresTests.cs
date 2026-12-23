@@ -160,7 +160,8 @@ public sealed class McpFilterSemanticsLivePostgresTests
             Assert.Equal(5, target.GetProperty("execution_count").GetInt64());
             Assert.Equal("dbo.usp_Target", target.GetProperty("module_name").GetString());
 
-            /* A miss over a window that holds rows: a true negative, carrying the window actually read. */
+            /* A miss over a watched window that holds rows: a true negative, carrying the window actually read. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", now.AddHours(-2), DateTime.UtcNow, ct);
             var miss = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(postgres, ServerName, 1, 1, module_name: "dbo.usp_target")).RootElement;
             Assert.Equal("empty", miss.GetProperty("status").GetString());
             Assert.Contains("case-sensitive", miss.GetProperty("message").GetString(), StringComparison.Ordinal);

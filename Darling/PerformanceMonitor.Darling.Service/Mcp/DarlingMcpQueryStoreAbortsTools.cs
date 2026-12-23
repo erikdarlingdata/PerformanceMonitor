@@ -145,17 +145,7 @@ public sealed class DarlingMcpQueryStoreAbortsTools
 
             if (page.Count == 0)
             {
-                /* #12948: the interval table outlives raw's purge, so an answer from it is judged on the collector's runs alone. */
-                var watched = WatchVerdict.Unknown;
-                try
-                {
-                    var range = await CollectorWatchReader.ReadAsync(postgres, resolved.ServerId, null, "query_store", requestedStart, windowEnd, cancellationToken);
-                    if (range is not null) watched = (read.Table is null ? range : range with { HeldFromUtc = range.StartUtc }).Judge();
-                }
-                catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
-                {
-                    /* A failed read keeps the unknown verdict, which claims nothing. */
-                }
+                var watched = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, requestedStart, windowEnd, heldElsewhere: read.Table is not null, cancellationToken);
 
                 DateTime? effectiveEnd = null;
                 if (!watched.IsAllClear)

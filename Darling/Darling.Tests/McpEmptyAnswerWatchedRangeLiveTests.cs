@@ -148,9 +148,9 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
     /// rows counted in the log are not rows a filter was tried on.
     /// </summary>
     [Theory]
-    [InlineData("wait_trend", "wait_stats", "have been collected")]
-    [InlineData("queries", "query_stats", "none of them match")]
-    public async Task AMiss_OverRowsThatAreGone_DoesNotSpeakForThem_AgainstDevPostgres(string read, string collector, string falseClaim)
+    [InlineData("wait_trend", "wait_stats", "have been collected", "are no longer stored")]
+    [InlineData("queries", "query_stats", "none of them match", "The store no longer holds the query stats rows")]
+    public async Task AMiss_OverRowsThatAreGone_DoesNotSpeakForThem_AgainstDevPostgres(string read, string collector, string falseClaim, string says)
     {
         var name = $"darling-mcp-watched-{read}-gone";
         await WindowFloorLiveHarness.RunAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG"), [collector], [name], Tables, async (connection, postgres, _) =>
@@ -166,7 +166,7 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
             var message = JsonDocument.Parse(await CallAsync(postgres, name, read, ct, end.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture))).RootElement.GetProperty("message").GetString()!;
 
             Assert.DoesNotContain(falseClaim, message, StringComparison.Ordinal);
-            Assert.Contains("are no longer stored", message, StringComparison.Ordinal);
+            Assert.Contains(says, message, StringComparison.Ordinal);
         });
     }
 

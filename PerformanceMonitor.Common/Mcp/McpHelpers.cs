@@ -495,41 +495,73 @@ internal static class McpHelpers
     /// <summary>
     /// The <c>empty</c> answer for an <c>execution_type</c> filter that matched nothing while the same read without it returns
     /// rows, a measured zero. <paramref name="scopeText"/> (#5245) replaces the <c>in database 'X'</c> text for a multi-database read.
+    /// <paramref name="watched"/>, judged to <paramref name="windowEnd"/>, limits the zero to what was watched (#12948). The status stays
+    /// <c>empty</c> here: <see cref="WatchedStatus"/> changes it after the offline check.
     /// </summary>
-    public static string QueryStoreExecutionTypeEmpty(string executionType, int hoursBack, string? databaseName, object? hints = null, string? scopeText = null)
+    public static string QueryStoreExecutionTypeEmpty(
+        string executionType, int hoursBack, string? databaseName, object? hints, string? scopeText, WatchVerdict watched, DateTime windowEnd)
     {
         var scope = scopeText ?? (string.IsNullOrWhiteSpace(databaseName) ? "" : $" in database '{databaseName}'");
         return Status(
             "empty",
             $"No {executionType} executions{scope} in the {hoursBack}-hour window searched. The same read without "
-            + "execution_type returns rows, so Query Store is collecting and this is a measured zero, not missing "
-            + "data. Omit execution_type to see the other outcomes.",
-            hints);
+            + "execution_type returns rows" + ZeroOverWatched(watched, ", so Query Store is collecting and this is a measured zero, not missing data.")
+            + " Omit execution_type to see the other outcomes.",
+            WatchedHints(hints, watched, windowEnd));
     }
 
     /// <summary>
     /// The <c>empty</c> answer for a <c>module_name</c> filter (#4057) that matched nothing while the same read without it returns
     /// rows. Names an <c>execution_type</c> filter too when one rode along. <paramref name="windowTruncated"/> and
     /// <paramref name="hints"/> carry the window floor, because the raw tier can stop short of the window asked for (#2364, #4231).
-    /// <paramref name="scopeText"/> (#5245) is as on <see cref="QueryStoreExecutionTypeEmpty"/>.
+    /// <paramref name="scopeText"/> (#5245) and <paramref name="watched"/> are as on <see cref="QueryStoreExecutionTypeEmpty"/>.
     /// </summary>
     public static string QueryStoreModuleEmpty(
         string moduleName, string? executionType, int hoursBack, string? databaseName,
-        bool windowTruncated = false, object? hints = null, string? scopeText = null)
+        bool windowTruncated, object? hints, string? scopeText, WatchVerdict watched, DateTime windowEnd)
     {
         var outcome = executionType is null ? "" : $" with execution_type {executionType}";
         var scope = scopeText ?? (string.IsNullOrWhiteSpace(databaseName) ? "" : $" in database '{databaseName}'");
         return Status(
             "empty",
             $"No Query Store rows matched module_name '{moduleName}'{outcome}{scope} in the {hoursBack}-hour window "
-            + "searched. The same read without the filters returns rows, so Query Store is collecting and this is a "
-            + "measured zero. The match is exact and case-sensitive on the schema-qualified name the collector records "
+            + "searched. The same read without the filters returns rows" + ZeroOverWatched(watched, ", so Query Store is collecting and this is a measured zero.")
+            + " The match is exact and case-sensitive on the schema-qualified name the collector records "
             + "(the full_name get_top_procedures_by_cpu returns), applied after interval deduplication and before ranking."
-            + (windowTruncated
+            + (windowTruncated && watched.IsAllClear
                 ? " The raw tier did not reach the whole window (window_truncated), so the module may have run before "
                   + "effective_start."
                 : ""),
-            hints);
+            WatchedHints(hints, watched, windowEnd));
+    }
+
+    /// <summary>#12948: what a filtered zero claims: <paramref name="claim"/> over a fully watched range, else only what was watched.</summary>
+    private static string ZeroOverWatched(WatchVerdict watched, string claim) =>
+        watched.IsAllClear ? claim
+        : watched.Kind == WatchKind.PartlyWatched ? ", so this is a measured zero only over what was watched. " + watched.Sentence
+        : ". " + watched.Sentence;
+
+    /// <summary>#12948: <paramref name="hints"/> with the verdict's window keys in them. An all-clear leaves them as they are.</summary>
+    private static object? WatchedHints(object? hints, WatchVerdict watched, DateTime windowEnd)
+    {
+        if (watched.IsAllClear)
+        {
+            return hints;
+        }
+
+        var node = hints is null ? new System.Text.Json.Nodes.JsonObject() : JsonSerializer.SerializeToNode(hints, JsonOptions)!.AsObject();
+        var partly = watched is { Kind: WatchKind.PartlyWatched, FromUtc: not null };
+        node["effective_start"] = partly ? FormatEffectiveStart(watched.FromUtc!.Value) : null;
+        node["effective_end"] = partly && watched.ToUtc < windowEnd ? FormatEffectiveStart(watched.ToUtc!.Value) : null;
+        if (node.ContainsKey("effective_hours_back"))
+        {
+            node["effective_hours_back"] = partly ? Math.Round((windowEnd - watched.FromUtc!.Value).TotalHours, 1) : null;
+        }
+
+        node["window_truncated"] = true;
+        node["window_state"] = watched.State;
+        node["truncation_note"] = watched.Sentence;
+        return node;
     }
 
     /// <summary>
