@@ -123,35 +123,6 @@ public sealed class ArchiveViewConcurrentRebuildTests : IDisposable
         Assert.Equal(1L, await CountAsync("v_wait_stats", _guard.Token));
     }
 
-    /// <summary>A rebuild called by a write-lock holder does not queue behind one that waits for that holder's lock.</summary>
-    [Fact]
-    public async Task ARebuildUnderTheWriteLock_DoesNotWaitForOneThatWaitsForTheLock()
-    {
-        var token = _guard.Token;
-        using var initializer = new DuckDbInitializer(_dbPath);
-        await initializer.InitializeAsync();
-
-        Task waiting;
-        Task nested;
-        bool nestedRan;
-        using (initializer.AcquireWriteLock())
-        {
-            waiting = Task.Run(() => initializer.CreateArchiveViewsAsync(), token);
-            while (DuckDbInitializer.WaitingReadCountForTests == 0)
-            {
-                token.ThrowIfCancellationRequested();
-                Thread.Yield();
-            }
-
-            nested = initializer.CreateArchiveViewsAsync();
-            nestedRan = nested.IsCompletedSuccessfully;
-        }
-
-        await waiting.WaitAsync(token);
-        await nested.WaitAsync(token);
-        Assert.True(nestedRan, "the rebuild under the write lock waited for the queued one");
-    }
-
     /* One row that exists only in the archive. */
     private async Task ArchiveOneWaitStatsRowAsync(CancellationToken token)
     {

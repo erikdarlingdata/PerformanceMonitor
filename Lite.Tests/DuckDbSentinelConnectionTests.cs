@@ -703,6 +703,32 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
         initializer.Dispose();
     }
 
+    /// <summary>#12954: a rebuild called by a write-lock holder does not queue behind one that waits for that holder's lock.</summary>
+    [Fact]
+    public async Task CreateArchiveViewsAsync_UnderTheWriteLock_DoesNotWaitForOneThatWaitsForTheLock()
+    {
+        using var initializer = new DuckDbInitializer(_dbPath);
+        await initializer.InitializeAsync();
+
+        Task waiting;
+        Task nested;
+        bool queued;
+        bool nestedRan;
+        using (initializer.AcquireWriteLock())
+        {
+            waiting = Task.Run(() => initializer.CreateArchiveViewsAsync());
+            queued = SpinWait.SpinUntil(() => DuckDbInitializer.WaitingReadCountForTests > 0, TimeSpan.FromSeconds(30));
+
+            nested = initializer.CreateArchiveViewsAsync();
+            nestedRan = nested.IsCompletedSuccessfully;
+        }
+
+        await waiting.WaitAsync(TimeSpan.FromSeconds(30));
+        await nested.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(queued, "no rebuild waited for the lock");
+        Assert.True(nestedRan, "the rebuild under the write lock waited for the queued one");
+    }
+
     /// <summary>
     /// #4262 round 1 finding 1, measured rather than only unit-asserted: seeds a synthetic table large
     /// enough to genuinely inflate DuckDB's buffer pool, reads it wide-open (the shape of the hazard —
