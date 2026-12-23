@@ -99,7 +99,7 @@ public sealed class ServerTabChartCardsTests
 
             typeof(ServerTab).GetField("_isAzureSqlDatabase", Instance)!.SetValue(tab, true);
             Draw(true);
-            Expect(found, "engine gap", block.Text, ServerTab.SystemHealthGapNote("chart-cards-test", isAzureSqlDatabase: true));
+            Expect(found, "engine gap", block.Text, ServerTab.SystemHealthGapNote("chart-cards-test", isAzureSqlDatabase: true)!);
             return found;
         });
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
