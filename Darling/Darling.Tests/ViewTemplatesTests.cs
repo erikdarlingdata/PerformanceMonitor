@@ -306,10 +306,10 @@ public sealed class ViewTemplatesTests
         /* The two reads whose EMPTY ARRAY means "it did not happen" say exactly that, rather than inheriting a
            sentence about collection. Absence and non-occurrence are the distinction this whole codebase keeps
            closing, and a starter dashboard is the worst place to blur it. */
-        /* The blocking trend counts blocked process REPORTS (or DMV snapshot rows), so its sentence says "captured" (#5644 W16);
+        /* The blocking trend counts blocked process REPORTS (or DMV snapshot rows), so its sentence says "recorded" (#5644 W16);
            the deadlock trend panel spreads READ_FIELDS and keeps "happened". */
         Assert.Contains("No blocked process reports were recorded in this window.", js, StringComparison.Ordinal);
-        Assert.Contains("an empty trend here means none happened, not that nothing was collected",
+        Assert.Contains("No deadlocks happened in this window.",
             ReadRepoFileLf(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "read-fields.js")), StringComparison.Ordinal);
 
         /* And the two reads that CANNOT be honest on day one are deliberately absent, not merely unused: the
