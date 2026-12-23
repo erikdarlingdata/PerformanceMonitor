@@ -34,6 +34,22 @@ public static partial class PgTargetAdvice
         ArgumentNullException.ThrowIfNull(rootFactKey);
         ArgumentNullException.ThrowIfNull(factsByKey);
 
+        var block = ComposeByKey(rootFactKey, factsByKey);
+        /* shared_buffers and effective_cache_size place the sizing sentence inside their own block. */
+        if (block is null || rootFactKey is not (PgTargetFactKeys.ConfigMaintWorkMem or PgTargetFactKeys.ConfigRandomPageCost
+                or PgTargetFactKeys.ConfigMaxWalSize or PgTargetFactKeys.ConfigWalCompression or PgTargetFactKeys.ConfigWorkMem))
+            return block;
+        return SizingSentence(factsByKey, rootFactKey) is { } why ? block with { Remediation = why + " " + block.Remediation } : block;
+    }
+
+    /// <summary>The sizing sentence worth showing for a setting: a suggestion, a value out of range, or a missing input.</summary>
+    private static string? SizingSentence(IReadOnlyDictionary<string, Fact> facts, string key) =>
+        PgConfigSizing.Suggest(facts).TryGetValue(key, out var s) && (s.Text is not null || s.OutOfRange || s.Missing is not null)
+            ? s.Why
+            : null;
+
+    private static AdviceBlock? ComposeByKey(string rootFactKey, IReadOnlyDictionary<string, Fact> factsByKey)
+    {
         if (PgTargetFactKeys.IsPgAnomalyKey(rootFactKey))
             return ComposeAnomaly(rootFactKey, factsByKey);
         if (rootFactKey.StartsWith(PgTargetFactKeys.WaitKeyPrefix, StringComparison.Ordinal))

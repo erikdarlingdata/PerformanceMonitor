@@ -69,7 +69,7 @@ public sealed class PgTargetAuditConfigTests
     /// <c>suggested_value</c> anywhere in the payload.
     /// </summary>
     [Fact]
-    public async Task APostgresTarget_ProjectsItsConfigPgFacts_WithUnitsAndNoSuggestedValue()
+    public async Task APostgresTarget_ProjectsItsConfigPgFacts_WithUnitsAndSuggestions()
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the audit_config projection e2e.");
@@ -111,7 +111,7 @@ public sealed class PgTargetAuditConfigTests
             Assert.NotEmpty(rows);
 
             /* Every row: a setting name that is not the fact key, a STRING current_value, a status from the
-               vocabulary, a recommendation with both halves of the advice, an absent suggested_value, and
+               vocabulary, a recommendation with both halves of the advice, an null suggested_value (no host memory), and
                threshold_lineage null rather than 0 (the config family stamps no lineage — the bar is
                PostgreSQL's own default). */
             foreach (var row in rows)
@@ -122,12 +122,9 @@ public sealed class PgTargetAuditConfigTests
                 Assert.Equal(JsonValueKind.String, row.GetProperty("current_value").ValueKind);
                 Assert.Contains(row.GetProperty("status").GetString(), new[] { "ok", "review", "warning", "not_applicable" });
                 Assert.False(string.IsNullOrWhiteSpace(row.GetProperty("recommendation").GetString()));
-                Assert.False(row.TryGetProperty("suggested_value", out _), $"{factKey} carries a suggested_value — the PostgreSQL arm's remediation sentence IS the recommendation");
+                Assert.Equal(JsonValueKind.Null, row.GetProperty("suggested_value").ValueKind);
                 Assert.Equal(JsonValueKind.Null, row.GetProperty("threshold_lineage").ValueKind);
             }
-
-            /* No key in the whole payload is suggested_value, at any depth. */
-            Assert.DoesNotContain("suggested_value", json, StringComparison.Ordinal);
 
             JsonElement Row(string key) => rows.Single(r => r.GetProperty("fact_key").GetString() == key);
 
@@ -176,6 +173,25 @@ public sealed class PgTargetAuditConfigTests
             Assert.Equal(rows.Count(r => r.GetProperty("status").GetString() == "review"), summary.GetProperty("needs_review").GetInt32());
             Assert.Equal(0, summary.GetProperty("not_applicable").GetInt32());
             Assert.True(summary.GetProperty("needs_review").GetInt32() >= 2, "both shipped-default knobs are advisory rows on this snapshot");
+
+            /* With host memory, a severity 0 row outside its range reads review and carries the value. */
+            await using (var host = new NpgsqlCommand(
+                "INSERT INTO pg_host_stats (collection_id, collection_time, server_id, server_name, memory_total_bytes, memory_free_bytes, memory_cache_bytes) VALUES ($1, $2, $3, $4, $5, $5 / 4, $5 / 4)", connection))
+            {
+                host.Parameters.AddWithValue(CollectionIdGenerator.Next());
+                host.Parameters.AddWithValue(DarlingMcpTestData.Naive(windowEnd.AddMinutes(-30)));
+                host.Parameters.AddWithValue(StockServerId);
+                host.Parameters.AddWithValue(StockServerName);
+                host.Parameters.AddWithValue(64L * 1024 * 1024 * 1024);
+                await host.ExecuteNonQueryAsync(ct);
+            }
+
+            using var sized = JsonDocument.Parse(await DarlingMcpTools.AuditConfig(service, postgres, StockServerName));
+            var cacheRow = sized.RootElement.GetProperty("recommendations").EnumerateArray()
+                .Single(r => r.GetProperty("fact_key").GetString() == PgTargetFactKeys.ConfigEffectiveCacheSize);
+            Assert.Equal("review", cacheRow.GetProperty("status").GetString());
+            Assert.Equal("48 GB", cacheRow.GetProperty("suggested_value").GetString());
+            Assert.Contains("75 percent", cacheRow.GetProperty("recommendation").GetString()!, StringComparison.Ordinal);
 
             bodySucceeded = true;
         }
@@ -333,6 +349,7 @@ VALUES ($1,$2,$3,'pg_server_config',$4,0,'PERMISSIONS',$5,0,0,0)",
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM pg_database_stats WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}); " +
             $"DELETE FROM pg_server_config WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}); " +
+            $"DELETE FROM pg_host_stats WHERE server_id = {StockServerId}; " +
             $"DELETE FROM collection_log WHERE server_id IN ({NoFactsServerId}); " +
             $"DELETE FROM analysis_findings WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}); " +
             $"DELETE FROM analysis_muted WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}); " +

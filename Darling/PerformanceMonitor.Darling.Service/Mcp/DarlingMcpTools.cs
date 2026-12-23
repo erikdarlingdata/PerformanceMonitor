@@ -893,7 +893,7 @@ public sealed class DarlingMcpTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "audit_config"), Description("Evaluates SQL Server configuration settings against best practices and the server's resources (memory, cores per socket, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns current values, recommended values, and reasoning. Edition is reported for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). Darling also audits PostgreSQL targets. <<GUIDE>> Evaluates SQL Server configuration settings against best practices and the server's resources (memory, cores per socket, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns specific recommendations with current values, recommended values, and reasoning. The payload reports the server's edition for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). For a PostgreSQL target it projects the analysis pass's CONFIG_PG_* setting facts into the same recommendations shape (setting, current_value with unit, status, recommendation; no suggested_value - the recommendation sentence carries the evidence), reports engine in place of edition, and renders checkpoint_timeout / max_wal_size / shared_buffers as not_applicable on Aurora, where the engine manages checkpointing and sizes shared_buffers from the instance's capacity. A row with status ok only states the setting and its value, and advice appears on the rows that fired plus the context settings (checkpoint_timeout, wal_compression, work_mem). get_analysis_facts has each setting's full investigation; get_pg_server_config has the raw snapshot.")]
+    [McpServerTool(Name = "audit_config"), Description("Evaluates SQL Server configuration settings against best practices and the server's resources (memory, cores per socket, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns current values, recommended values, and reasoning. Edition is reported for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). Darling also audits PostgreSQL targets. <<GUIDE>> Evaluates SQL Server configuration settings against best practices and the server's resources (memory, cores per socket, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns specific recommendations with current values, recommended values, and reasoning. The payload reports the server's edition for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). For a PostgreSQL target it projects the analysis pass's CONFIG_PG_* setting facts into the same recommendations shape (setting, current_value with unit, suggested_value from host memory and workload or null, status, recommendation), reports engine in place of edition, and renders checkpoint_timeout / max_wal_size / shared_buffers as not_applicable on Aurora, where the engine manages checkpointing and sizes shared_buffers from the instance's capacity. A row with status ok only states the setting and its value, and advice appears on the rows that fired plus the context settings (checkpoint_timeout, wal_compression, work_mem). get_analysis_facts has each setting's full investigation; get_pg_server_config has the raw snapshot.")]
     public static async Task<string> AuditConfig(
         DarlingAnalysisService analysisService,
         NpgsqlDataSource postgres,
@@ -958,6 +958,8 @@ public sealed class DarlingMcpTools
                    that are not settings snapshots. Iterated as a LIST rather than through the lookup because
                    the reloption check is per table and may legitimately repeat its key; ordered by key so
                    two calls on one server read alike. */
+                var suggestions = PgConfigSizing.Suggest(pgFactsByKey);
+
                 var pgRecommendations = pgFacts
                     .Where(f => f.Key.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal))
                     .OrderBy(f => f.Key, StringComparer.Ordinal)
@@ -980,6 +982,7 @@ public sealed class DarlingMcpTools
 
                         var settingName = PgTargetFactKeys.ConfigPgSettingName(fact.Key) ?? fact.Key;
                         var currentValue = FormatConfigPgValue(fact);
+                        var suggested = notApplicable ? null : suggestions.GetValueOrDefault(fact.Key)?.Text;
 
                         return new PgConfigRecommendation(
                             Setting: settingName,
@@ -987,7 +990,7 @@ public sealed class DarlingMcpTools
                             CurrentValue: currentValue,
                             Status: notApplicable ? "not_applicable"
                                 : fact.Severity >= 0.5 ? "warning"
-                                : fact.Severity > 0 ? "review"
+                                : fact.Severity > 0 || suggested is not null ? "review"
                                 : "ok",
                             /* #7447: a row at severity 0 states the setting and its value in plain words, because most
                                advice blocks are written for the fired case and would say something false beside a healthy
@@ -1001,14 +1004,16 @@ public sealed class DarlingMcpTools
                                rider 1 exists to guarantee. */
                             Recommendation: PgConfigAuditText.Compose(
                                 fact, settingName, currentValue, advice, notApplicable,
-                                isAuroraCheckpointTimeout: notApplicable && fact.Key == PgTargetFactKeys.ConfigCheckpointTimeout),
+                                isAuroraCheckpointTimeout: notApplicable && fact.Key == PgTargetFactKeys.ConfigCheckpointTimeout,
+                                hasSuggestion: suggested is not null),
                             /* The fact's own lineage stamp, passed through: 0 = the bar was chosen, not
                                measured; 1 = measured against the dogfood PostgreSQL fleet. ABSENT (null) is
                                the config family's normal case and means neither — the bar IS PostgreSQL's own
                                shipped default, so there is no chosen number to disclose (PgTargetScorer.Config
                                says exactly this in its class summary). */
                             ThresholdLineage: fact.Metadata.TryGetValue("threshold_lineage", out var lineage) ? lineage : null,
-                            ObjectName: fact.ObjectName);
+                            ObjectName: fact.ObjectName,
+                            SuggestedValue: suggested);
                     })
                     .ToList();
 
@@ -2419,7 +2424,8 @@ internal record PgConfigRecommendation(
     string Status,
     string Recommendation,
     double? ThresholdLineage,
-    string? ObjectName)
+    string? ObjectName,
+    string? SuggestedValue = null)
 {
     /// <summary>The serialized row. <c>object_name</c> is OMITTED, not null, for the server-level settings:
     /// a null table name on a <c>shared_buffers</c> row invites a reader to wonder which table it meant, and
@@ -2431,6 +2437,7 @@ internal record PgConfigRecommendation(
             setting = Setting,
             fact_key = FactKey,
             current_value = CurrentValue,
+            suggested_value = SuggestedValue,
             status = Status,
             recommendation = Recommendation,
             threshold_lineage = ThresholdLineage
@@ -2440,6 +2447,7 @@ internal record PgConfigRecommendation(
             setting = Setting,
             fact_key = FactKey,
             current_value = CurrentValue,
+            suggested_value = SuggestedValue,
             status = Status,
             recommendation = Recommendation,
             threshold_lineage = ThresholdLineage,

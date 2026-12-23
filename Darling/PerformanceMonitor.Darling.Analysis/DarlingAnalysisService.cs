@@ -1185,6 +1185,12 @@ public sealed class DarlingAnalysisService
                no amplifiers that need wait-stats or blocking fire, and the config scorer's threshold
                checks (shared_buffers ≤ 128 MB → 0.4, max_wal_size ≤ 1 GB → 0.4) are self-contained. */
             _scorer.ScoreAll(facts);
+            if (engine.Collector is PgTargetFactCollector target)
+            {
+                var sizing = await target.CollectConfigSizingFactsAsync(context, facts);
+                _scorer.ScoreAll(sizing);
+                facts.AddRange(sizing);
+            }
             return facts;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

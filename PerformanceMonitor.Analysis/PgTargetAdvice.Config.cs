@@ -944,8 +944,9 @@ public static partial class PgTargetAdvice
                 "value indefinitely. This is a convention finding: it is not amplified by any workload evidence and roots " +
                 "only an advisory card (D5). It is NOT a memory figure and this product never treats it as one.",
             Remediation:
-                "Set effective_cache_size to roughly 50-75 % of the host's RAM (a planner hint; reloadable, no restart). This " +
-                "product does not collect host memory, so the number is yours. Counter-objective: set too high, the planner " +
+                (SizingSentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize)
+                    ?? "The usual range for effective_cache_size is 50 to 90 percent of the host's memory.") +
+                " It is a planner hint, reloadable with no restart. Counter-objective: set too high, the planner " +
                 "prefers index scans on data that is in fact cold and each one pays a real random read; set too low, it " +
                 "prefers sequential scans on data that was cached. Change it, then watch plan shapes on the top statements " +
                 "(get_pg_top_queries) rather than assuming the move was free.");

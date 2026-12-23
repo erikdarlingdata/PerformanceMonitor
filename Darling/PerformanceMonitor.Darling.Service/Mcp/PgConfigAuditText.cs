@@ -36,7 +36,7 @@ internal static class PgConfigAuditText
     /// <param name="notApplicable">The row's status is not_applicable.</param>
     /// <param name="isAuroraCheckpointTimeout">The row is checkpoint_timeout on an Aurora target.</param>
     public static string Compose(
-        Fact fact, string setting, string currentValue, AdviceBlock? advice, bool notApplicable, bool isAuroraCheckpointTimeout)
+        Fact fact, string setting, string currentValue, AdviceBlock? advice, bool notApplicable, bool isAuroraCheckpointTimeout, bool hasSuggestion = false)
     {
         ArgumentNullException.ThrowIfNull(fact);
 
@@ -49,7 +49,7 @@ internal static class PgConfigAuditText
                 ? $"{Plain(fact, setting, currentValue)} No advice is composed for this setting yet, and get_analysis_facts carries the fact and its metadata."
                 : Plain(fact, setting, currentValue);
         }
-        else if (fact.Severity > 0 || notApplicable || s_contextKeys.Contains(fact.Key))
+        else if (fact.Severity > 0 || notApplicable || hasSuggestion || s_contextKeys.Contains(fact.Key))
         {
             text = Join(advice.Headline, DropRestatedLead(advice.Headline, advice.Remediation));
         }

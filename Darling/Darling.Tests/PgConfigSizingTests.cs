@@ -1,0 +1,155 @@
+using System.Collections.Generic;
+using PerformanceMonitor.Analysis;
+using Xunit;
+
+namespace PerformanceMonitor.Darling.Tests;
+
+/// <summary>The suggested PostgreSQL settings: each rule at the edges of its range, and the inputs it refuses to guess.</summary>
+public sealed class PgConfigSizingTests
+{
+    private const double GbBytes = 1024.0 * 1024 * 1024;
+
+    private static Fact F(string key, double value, params (string Key, double Value)[] metadata)
+    {
+        var fact = new Fact { Key = key, Value = value, ServerId = 1 };
+        foreach (var (k, v) in metadata) fact.Metadata[k] = v;
+        return fact;
+    }
+
+    private static Fact Memory(double gb) =>
+        F(PgTargetFactKeys.HostMemoryPressure, 0, (PgTargetScorer.MemoryTotalMinBytesKey, gb * GbBytes));
+
+    private static Fact Overcommit(double ratio, double gb = 64, double peak = 10) =>
+        F(PgTargetFactKeys.ConfigMemoryOvercommit, ratio,
+            (PgTargetScorer.MemoryOvercommitRatioKey, ratio),
+            (PgTargetScorer.MemoryTotalMinBytesKey, gb * GbBytes),
+            (PgTargetScorer.MemoryPeakBackendsKey, peak),
+            (PgTargetScorer.MemoryParallelWorkersPerGatherKey, 1),
+            (PgTargetScorer.MemorySharedBuffersBytesKey, 16 * GbBytes),
+            (PgTargetScorer.MemoryAutovacuumMaxWorkersKey, 3));
+
+    private static PgSizingSuggestion? Suggest(string key, params Fact[] facts)
+    {
+        var map = new Dictionary<string, Fact>();
+        foreach (var fact in facts) map[fact.Key] = fact;
+        return PgConfigSizing.Suggest(map).GetValueOrDefault(key);
+    }
+
+    /* Memory rules on a 64 GB host. Values are MB; a null expectation means no suggestion. */
+    [Theory]
+    [InlineData(PgTargetFactKeys.ConfigSharedBuffers, 9830, "16 GB")]
+    [InlineData(PgTargetFactKeys.ConfigSharedBuffers, 9831, null)]
+    [InlineData(PgTargetFactKeys.ConfigSharedBuffers, 26214, null)]
+    [InlineData(PgTargetFactKeys.ConfigSharedBuffers, 26215, "16 GB")]
+    [InlineData(PgTargetFactKeys.ConfigEffectiveCacheSize, 32767, "48 GB")]
+    [InlineData(PgTargetFactKeys.ConfigEffectiveCacheSize, 32768, null)]
+    [InlineData(PgTargetFactKeys.ConfigEffectiveCacheSize, 58982, null)]
+    [InlineData(PgTargetFactKeys.ConfigEffectiveCacheSize, 58983, "48 GB")]
+    [InlineData(PgTargetFactKeys.ConfigMaintWorkMem, 511, "2 GB")]
+    [InlineData(PgTargetFactKeys.ConfigMaintWorkMem, 512, null)]
+    public void MemoryRules_SuggestOnlyOutsideTheRange(string key, double currentMb, string? expected)
+    {
+        var got = Suggest(key, F(key, currentMb), Memory(64), Overcommit(0.5));
+        Assert.Equal(expected, got!.Text);
+        Assert.Equal(expected is not null, got.OutOfRange);
+    }
+
+    [Theory]
+    [InlineData(PgTargetFactKeys.ConfigSharedBuffers)]
+    [InlineData(PgTargetFactKeys.ConfigEffectiveCacheSize)]
+    [InlineData(PgTargetFactKeys.ConfigMaintWorkMem)]
+    public void NoHostMemory_NamesWhatIsMissing(string key)
+    {
+        var got = Suggest(key, F(key, 1))!;
+        Assert.Null(got.Text);
+        Assert.Equal("host memory", got.Missing);
+    }
+
+    [Fact]
+    public void TheSmallestTotalInTheWindowSizesTheValue()
+    {
+        var memory = Memory(32);
+        memory.Metadata[PgTargetScorer.MemoryTotalMaxBytesKey] = 128 * GbBytes;
+        Assert.Equal("24 GB", Suggest(PgTargetFactKeys.ConfigEffectiveCacheSize, F(PgTargetFactKeys.ConfigEffectiveCacheSize, 4096), memory)!.Text);
+    }
+
+    [Fact]
+    public void AManyWorkerServer_HoldsMaintenanceWorkMemAtOneGigabyte()
+    {
+        var terms = Overcommit(0.5);
+        terms.Metadata[PgTargetScorer.MemoryAutovacuumMaxWorkersKey] = 4;
+        Assert.Equal("1 GB", Suggest(PgTargetFactKeys.ConfigMaintWorkMem, F(PgTargetFactKeys.ConfigMaintWorkMem, 64), Memory(64), terms)!.Text);
+    }
+
+    [Fact]
+    public void ASettingAuroraOwns_GetsNoSuggestion()
+    {
+        var shared = F(PgTargetFactKeys.ConfigSharedBuffers, 128, ("not_applicable_on_aurora", 1));
+        Assert.Null(Suggest(PgTargetFactKeys.ConfigSharedBuffers, shared, Memory(64), Overcommit(0.5)));
+    }
+
+    /* 0.9 of 64 GB is committed: 6.4 GB is free before the overcommit line. */
+    [Theory]
+    [InlineData(0.5, "16 GB")]
+    [InlineData(0.9, "6 GB")]
+    [InlineData(1.0, null)]
+    public void SharedBuffers_StopsShortOfTheOvercommitLine(double ratio, string? expected) =>
+        Assert.Equal(expected, Suggest(PgTargetFactKeys.ConfigSharedBuffers, F(PgTargetFactKeys.ConfigSharedBuffers, 128), Memory(64), Overcommit(ratio))!.Text);
+
+    [Theory]
+    [InlineData(1.9, 20000, "1.1")]
+    [InlineData(2.0, 20000, null)]
+    [InlineData(1.9, 9999, null)]
+    public void RandomPageCost_NeedsFastReadsAndEnoughOfThem(double latencyMs, double reads, string? expected)
+    {
+        var latency = F(PgTargetFactKeys.IoReadLatencyMs, latencyMs,
+            (PgTargetScorer.IoLatencyMeasuredKey, 1), (PgTargetScorer.IoOpsKey, reads));
+        Assert.Equal(expected, Suggest(PgTargetFactKeys.ConfigRandomPageCost, F(PgTargetFactKeys.ConfigRandomPageCost, 4), latency)!.Text);
+    }
+
+    [Theory]
+    [InlineData(2.0, "1.1")]
+    [InlineData(1.9, null)]
+    public void RandomPageCost_OnAuroraNeedsNoLatency(double current, string? expected)
+    {
+        var registry = F(PgTargetFactKeys.ServerMajorVersion, 16, ("is_aurora", 1));
+        Assert.Equal(expected, Suggest(PgTargetFactKeys.ConfigRandomPageCost, F(PgTargetFactKeys.ConfigRandomPageCost, current), registry)!.Text);
+    }
+
+    /* 4 MB/s over a 300 s timeout at completion 0.9, times 1.2, is 2.7 GB. */
+    [Theory]
+    [InlineData(0.51, 1024, "3 GB")]
+    [InlineData(0.50, 1024, null)]
+    [InlineData(0.51, 3072, null)]
+    public void MaxWalSize_FollowsTheWalRateWhenMostCheckpointsAreForced(double share, double currentMb, string? expected)
+    {
+        var knob = F(PgTargetFactKeys.ConfigMaxWalSize, currentMb, ("checkpoint_timeout_s", 300), ("checkpoint_completion_target", 0.9));
+        var pressure = F(PgTargetFactKeys.CheckpointPressure, share, ("requested_share", share), ("wal_bytes_per_sec", 4 * 1024 * 1024));
+        Assert.Equal(expected, Suggest(PgTargetFactKeys.ConfigMaxWalSize, knob, pressure)!.Text);
+    }
+
+    [Theory]
+    [InlineData(16, 0.5, "lz4")]
+    [InlineData(14, 0.5, "on")]
+    [InlineData(16, 0.4, null)]
+    public void WalCompression_NeedsAHighFullPageShare(int major, double share, string? expected)
+    {
+        var pressure = F(PgTargetFactKeys.CheckpointPressure, 1, ("wal_bytes", 8192 * 1000.0), ("wal_fpi", share * 1000));
+        var got = Suggest(PgTargetFactKeys.ConfigWalCompression, F(PgTargetFactKeys.ConfigWalCompression, 0), pressure, F(PgTargetFactKeys.ServerMajorVersion, major));
+        Assert.Equal(expected, got!.Text);
+    }
+
+    /* Cap on 64 GB with 16 GB shared_buffers: 32 GB over (peak x 2). */
+    [Theory]
+    [InlineData(1, 10, "8 MB")]
+    [InlineData(1, 3000, "5 MB")]
+    [InlineData(1, 5000, null)]
+    [InlineData(0, 10, null)]
+    public void WorkMem_DoublesUpToTheCapOnlyOnASpill(double spillSeverity, double peak, string? expected)
+    {
+        var spill = F(PgTargetFactKeys.TempSpill, 1);
+        spill.BaseSeverity = spillSeverity;
+        var got = Suggest(PgTargetFactKeys.ConfigWorkMem, F(PgTargetFactKeys.ConfigWorkMem, 4), spill, Memory(64), Overcommit(0.5, peak: peak));
+        Assert.Equal(expected, got!.Text);
+    }
+}

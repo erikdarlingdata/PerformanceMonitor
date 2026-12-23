@@ -268,6 +268,18 @@ public sealed partial class PgTargetFactCollector : IFactCollector
         return facts;
     }
 
+    /// <summary>The spill, checkpoint and read latency facts the setting suggestions read. Returned apart from
+    /// <paramref name="config"/> so they are scored on their own and no setting's severity moves.</summary>
+    public async Task<List<Fact>> CollectConfigSizingFactsAsync(AnalysisContext context, IReadOnlyList<Fact> config)
+    {
+        var facts = new List<Fact>(config);
+        await CollectDatabaseFactsAsync(context, facts);
+        await CollectWriteFactsAsync(context, facts);
+        await CollectIoFactsAsync(context, facts);
+        facts.RemoveRange(0, config.Count);
+        return facts;
+    }
+
     /// <summary>
     /// Every query this collector runs, for the dialect pins in Darling.Tests. Found by reflection over the
     /// <c>public const string *Sql</c> fields, and <c>PgTargetFactCollectorTests</c> pins that every command names one.
