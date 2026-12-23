@@ -299,7 +299,7 @@ public sealed class McpQueryTools
         return McpHelpers.Status(status, message);
     }
 
-    [McpServerTool(Name = "get_top_procedures_by_cpu"), Description("Gets the most expensive stored procedures ranked by total CPU time over a window ending at as_of. Delta-based: requires ~30 minutes after adding a new server before data appears. min/max_cpu_ms and min/max_elapsed_ms are LIFETIME extremes, not windowed (extremes_note flags a provably stale one); cpu_attribution's ratio is omitted, not invented, when its inputs are missing. window_truncated marks a window floor, not a page cut; effective_start / effective_hours_back give the reach actually served. <<GUIDE>> Shows execution counts, CPU/elapsed times, and I/O metrics. Delta-based: requires ~30 minutes after adding a new server before data appears. Reads the raw tier only, which can be shorter than hours_back when the store holds less history than the window (a young install, or a window older than the archive keeps). With no database_name, rows from a database the server no longer lists rank after the listed ones and carry database_dropped: true." + McpHelpers.WindowTruncatedDescription + " " + McpToolGuideTopics.CpuTimeExtremesAndAttribution)]
+    [McpServerTool(Name = "get_top_procedures_by_cpu"), Description("Gets the most expensive stored procedures ranked by total CPU time over a window ending at as_of. Delta-based: requires ~30 minutes after adding a new server before data appears. min/max_cpu_ms and min/max_elapsed_ms are LIFETIME extremes, not windowed (extremes_note flags a provably stale one); cpu_attribution's ratio is omitted, not invented, when its inputs are missing. window_truncated marks a window floor, not a page cut; effective_start / effective_hours_back give the reach actually served. <<GUIDE>> Shows execution counts, CPU/elapsed times, and I/O metrics. Delta-based: requires ~30 minutes after adding a new server before data appears. Reads the raw tier only, which can be shorter than hours_back when the store holds less history than the window (a young install, or a window older than the archive keeps). With no database_name, rows from a database the server no longer lists rank after the listed ones and carry database_dropped: true. The page is held to the 32,768-byte response budget, heaviest first, whole rows only: budget_truncated and budget_note appear only on a cut page, and budget_note names the offset that reads on." + McpHelpers.WindowTruncatedDescription + " " + McpToolGuideTopics.CpuTimeExtremesAndAttribution)]
     public static async Task<string> GetTopProceduresByCpu(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -308,7 +308,8 @@ public sealed class McpQueryTools
         [Description("Number of top procedures. Default 20.")] int top = 20,
         [Description("Filter to a specific database.")] string? database_name = null,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
-        [Description(QueryTagReadScope.ParameterDescription)] string? tag = null)
+        [Description(QueryTagReadScope.ParameterDescription)] string? tag = null,
+        [Description("Procedures to skip before the page, heaviest first (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0)
     {
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
@@ -327,6 +328,8 @@ public sealed class McpQueryTools
 
             var topError = McpHelpers.ValidateTop(top, "top");
             if (topError != null) return topError;
+            var offsetError = McpHelpers.ValidateOffset(offset, top);
+            if (offsetError != null) return offsetError;
 
             /* Same pre-read capture as the queries tool — the skew shrinks to call-entry overhead. */
             var nowUtc = windowEnd;
@@ -340,20 +343,26 @@ public sealed class McpQueryTools
             var droppedDatabases = string.IsNullOrEmpty(database_name)
                 ? await dataService.GetDroppedDatabasesAsync(resolved.ServerId, asOfUtc: string.IsNullOrWhiteSpace(as_of) ? null : nowUtc, windowStartUtc: requestedStart)
                 : null;
-            /* Read for top + 1 rows: the extra row is the observed signal that the window held more procedures than top, and the first top
-               rows are the same rows in the same order (Darling's twin reads the same way). */
-            var rows = await dataService.GetTopProceduresByCpuAsync(resolved.ServerId, hours_back, top + 1, serverClock: serverClock, databaseNames: string.IsNullOrEmpty(database_name) ? null : new[] { database_name }, asOfUtc: windowEnd, excludeDatabaseNames: droppedDatabases, tags: tagScope);
+            /* Read for offset + top + 1 rows: the extra row is the observed signal that the window held more procedures than the page reaches,
+               and the leading rows are the same rows in the same order (Darling's twin reads the same way). */
+            var fetch = offset + top + 1;
+            var rows = await dataService.GetTopProceduresByCpuAsync(resolved.ServerId, hours_back, fetch, serverClock: serverClock, databaseNames: string.IsNullOrEmpty(database_name) ? null : new[] { database_name }, asOfUtc: windowEnd, excludeDatabaseNames: droppedDatabases, tags: tagScope);
             /* #7725: the databases the server still lists rank first, as above. What the limit leaves is filled from the left-out databases,
                ranked the same way and marked database_dropped (Darling twin does the same), so a dropped database rows never push out a
-               listed row and the grid is not empty while the work is on record. databases_left_out then names only the databases with no row. */
-            if (droppedDatabases is { Count: > 0 } && rows.Count < top + 1)
+               listed row and the grid is not empty while the work is on record. databases_left_out then names only the databases with no row up to the page's end. */
+            if (droppedDatabases is { Count: > 0 } && rows.Count < fetch)
             {
-                var fill = await dataService.GetTopProceduresByCpuAsync(resolved.ServerId, hours_back, top + 1 - rows.Count, serverClock: serverClock, databaseNames: droppedDatabases, asOfUtc: windowEnd, tags: tagScope);
+                var fill = await dataService.GetTopProceduresByCpuAsync(resolved.ServerId, hours_back, fetch - rows.Count, serverClock: serverClock, databaseNames: droppedDatabases, asOfUtc: windowEnd, tags: tagScope);
                 rows = [.. rows, .. fill];
             }
 
-            var moreThanTop = rows.Count > top;
-            if (moreThanTop) rows = rows.GetRange(0, top);
+            var fetchedCount = rows.Count;
+            var moreThanTop = fetchedCount > offset + top;
+            /* The rows up to the page's end, so a later page does not name a database an earlier page showed (#12909). */
+            var shownDatabases = rows.Take(offset + top).Select(r => (string?)r.DatabaseName).ToList();
+            rows = rows.Skip(offset).Take(top).ToList();
+            if (rows.Count == 0 && offset > 0 && fetchedCount > 0)
+                return McpHelpers.Status("empty", $"No procedures past offset {offset}: the window holds {fetchedCount}.");
 
             /* #5633 review (finding D): the narrowing is disclosed, never silent (Darling's twin does the same, in the same words). The names
                it left out ride the envelope of an empty page and of a page with rows, and an empty page's sentence claims only the databases
@@ -428,8 +437,8 @@ public sealed class McpQueryTools
                 total_spills = r.TotalSpills
             });
 
-            var leftOutWithoutRows = DroppedDatabaseMark.WithoutRows(leftOut, rows.Select(r => (string?)r.DatabaseName));
-            return WithTagFilter(new
+            var leftOutWithoutRows = DroppedDatabaseMark.WithoutRows(leftOut, shownDatabases);
+            var reply = WithTagFilter(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -461,9 +470,11 @@ public sealed class McpQueryTools
                     DroppedDatabaseMark.Mark(procedureRows, rows.Select(r => (string?)r.DatabaseName).ToList(), droppedDatabases);
                 }
 
-                /* True when the window held more procedures than top; the page is the heaviest top of them. */
+                /* True when the window held more procedures than the page reaches. */
                 node["truncated"] = moreThanTop;
             });
+            /* #12909: the page ends at the last whole row that fits the response budget. */
+            return McpResponseBudget.CapProceduresReply(reply, offset, windowEnd, moreThanTop);
         }
         catch (Exception ex)
         {
