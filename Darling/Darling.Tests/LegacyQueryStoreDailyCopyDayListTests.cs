@@ -87,7 +87,7 @@ public sealed class LegacyQueryStoreDailyCopyDayListTests
         });
 
     /// <summary>With 3,001 rows a day in the corrected daily, over several chunks, the read of the missing days takes at most one row for
-    /// each day asked about, with every chunk but the newest two compressed and with none. An uncompressed chunk counts the rows a scan
+    /// each day asked about, with every chunk that ends by day 110 compressed and with none. An uncompressed chunk counts the rows a scan
     /// reads and throws away for a missing day too.</summary>
     [Fact]
     public Task TheMissingDays_ReadAtMostOneCorrectedRowADay()

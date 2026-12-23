@@ -625,7 +625,7 @@ AND   c.range_end::timestamp <= $3";
     /// <summary>The legacy daily's days in [<c>$1</c>, <c>$2</c>) that the materialization <paramref name="materialization"/> lacks
     /// (<paramref name="onlyMissing"/>), or every one of them, newest first, at most <c>$3</c>, each with the count of all of them.
     /// A series of days with one <c>LIMIT 1</c> probe a day on each side: the limit keeps the planner from joining the days to the
-    /// whole corrected daily (#12962), and the range pair, not an equality, keeps a missing day from scanning its chunk (#5521).</summary>
+    /// whole corrected daily (#12962), and the range pair, not an equality, keeps a missing day from scanning an uncompressed chunk (#5521).</summary>
     internal static string QueryStoreDailyCopyDaysSql(string materialization, bool onlyMissing) => $@"
 SELECT g.day, (count(*) OVER ())::integer
 FROM generate_series(date_trunc('day', $1::timestamp), $2::timestamp, interval '1 day') AS g(day)
