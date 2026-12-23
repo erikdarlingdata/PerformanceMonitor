@@ -2392,6 +2392,12 @@ WHERE i.hi >= (extract(epoch FROM $1::timestamp) * 1000000)::bigint
             var next = saved.Next < keepBelow ? saved.Next : keepBelow;
             from = next > healFirst ? next : healFirst;
             found = saved.Kept.Where(d => d >= healFirst && d < from).ToList();
+            if (saved.Next > keepBelow)
+            {
+                /* The days from the floor up can gain a key while it stands lower, so they are checked again once it has risen past them. */
+                await WriteQueryStoreDailyCopyStateAsync(
+                    connection, null, QueryStoreDailyCopyCheckKey, (saved with { Next = from, Kept = found }).Serialize(), cancellationToken);
+            }
         }
 
         var savedDays = 0;

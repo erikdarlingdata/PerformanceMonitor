@@ -1958,6 +1958,25 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Equal(onlyC, await CorrectedKeyValuesAsync(connection, day14, "onlyC", ct));
         });
 
+    /// <summary>
+    /// #12895: the source floor can fall below the saved next day (the backfill writes backdated rows). The days from the floor up can
+    /// gain a key while it stands lower, so the saved row goes down to the floor and a later pass checks those days again.
+    /// </summary>
+    [Fact]
+    public Task AFloorBelowTheSavedNextDay_LowersTheSavedDay()
+        => RunLiveAsync("floor below the saved day", async (connection, ct) =>
+        {
+            await FreezeWithBoundaryDay15Async(connection, ct);
+            await DropCorrectedDayAsync(connection, D0.AddDays(13), ct);
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, capSpent: () => true);
+            var saved = (await CheckProgressAsync(connection, ct))!;
+            await WriteCheckProgressAsync(connection, WithField(saved, "next", $"{D0.AddDays(17):yyyy-MM-dd}"), ct);
+
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, capSpent: () => true);
+
+            Assert.Equal(WithField(saved, "next", $"{D0.AddDays(15):yyyy-MM-dd}"), await CheckProgressAsync(connection, ct));
+        });
+
     /// <summary>#12895: a slice refresh of the corrected daily that reaches a checked day can add a key there, so it drops the saved
     /// progress. One that starts past the checked days leaves it, or the hole walk would restart the check every time.</summary>
     [Fact]
