@@ -760,10 +760,10 @@
                                 <TextBlock Text="Alert Severity Colors" FontWeight="SemiBold" FontSize="12"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,16,0,4"/>
                                 <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,2">
-                                    <Run Foreground="#DC2626" FontWeight="Bold" Text="&#x25A0; Red" />, critical: deadlocks, poison waits, server unreachable, critical runnable queue or client timeouts
+                                    <Run Foreground="#DC2626" FontWeight="Bold" Text="&#x25A0; Red" />: Critical (Deadlocks, Poison Waits, Runnable Queue and Client Timeouts at the Critical bar, Server Unreachable)
                                 </TextBlock>
                                 <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,2">
-                                    <Run Foreground="#D97706" FontWeight="Bold" Text="&#x25A0; Orange" />, warning: blocking, long-running queries, runnable queue, client timeouts, tempdb, jobs
+                                    <Run Foreground="#D97706" FontWeight="Bold" Text="&#x25A0; Orange" />: Alert / Warning (Blocking, Long-Running Queries, Runnable Queue, Client Timeouts, tempdb, Jobs)
                                 </TextBlock>
                                 <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,2">
                                     <Run Foreground="#F59E0B" FontWeight="Bold" Text="&#x25A0; Yellow" />: Warning (High CPU)

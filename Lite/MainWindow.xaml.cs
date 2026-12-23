@@ -76,7 +76,7 @@ public partial class MainWindow : Window
     /// once the server's first collection has finished. One wording for the moment the tab opens and every later switch to it.
     /// </summary>
     internal static string ConnectedStatusText(string displayName, string? suffix) =>
-        string.IsNullOrEmpty(suffix) ? $"Connected to {displayName}" : $"Connected to {displayName}, {suffix}";
+        string.IsNullOrEmpty(suffix) ? $"Connected to {displayName}" : $"Connected to {displayName} - {suffix}";
 
     /// <summary>
     /// The status bar text for a server tab whose server the last connection check could not reach (#8304): the server is named
