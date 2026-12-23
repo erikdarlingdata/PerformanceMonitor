@@ -57,10 +57,10 @@ public sealed class PgTimelineView : UserControl
         Func<Task<PgTimelineModel.Read<ViewerAlertRow>>> Alerts);
 
     /// <summary>Runs the reads a few at a time. A failed read says so in its own strip or row and costs no other.</summary>
-    internal async Task LoadAsync(Source source, DateTime startUtc, DateTime endUtc)
+    internal async Task LoadTimelineAsync(Source source, DateTime startUtc, DateTime endUtc)
     {
         var sections = new List<ViewerServerTab.PgSection>();
-        Func<PgTimelineModel.Read<T>> Add<T>(string label, Func<Task<PgTimelineModel.Read<T>>> load)
+        Func<PgTimelineModel.Read<T>> Slot<T>(string label, Func<Task<PgTimelineModel.Read<T>>> load)
         {
             var result = new PgTimelineModel.Read<T>([], $"{label} was not read.");
             sections.Add(new(
@@ -73,25 +73,25 @@ public sealed class PgTimelineView : UserControl
             return () => result;
         }
 
-        var waits = Add("wait load", source.Waits);
-        var cpu = Add("instance CPU", source.Cpu);
-        var server = Add("server transactions", source.Server);
-        var checkpoints = Add("checkpoints", source.Checkpoints);
-        var blocking = Add("blocking", source.Blocking);
-        var deadlocks = Add("deadlocks", source.Deadlocks);
-        var config = Add("configuration changes", source.Config);
-        var logs = Add("log errors", source.Logs);
-        var vacuum = Add("autovacuum runs", source.Vacuum);
-        var events = Add("instance events", source.Events);
-        var alerts = Add("alerts", source.Alerts);
+        var waits = Slot("wait load", source.Waits);
+        var cpu = Slot("instance CPU", source.Cpu);
+        var server = Slot("server transactions", source.Server);
+        var checkpoints = Slot("checkpoints", source.Checkpoints);
+        var blocking = Slot("blocking", source.Blocking);
+        var deadlocks = Slot("deadlocks", source.Deadlocks);
+        var config = Slot("configuration changes", source.Config);
+        var logs = Slot("log errors", source.Logs);
+        var vacuum = Slot("autovacuum runs", source.Vacuum);
+        var events = Slot("instance events", source.Events);
+        var alerts = Slot("alerts", source.Alerts);
 
         await ViewerServerTab.RunPgSectionsAsync(sections);
 
-        Show(PgTimelineModel.Build(new(waits(), cpu(), server(), checkpoints(), blocking(), deadlocks(), config(), logs(), vacuum(),
+        ShowTimeline(PgTimelineModel.Build(new(waits(), cpu(), server(), checkpoints(), blocking(), deadlocks(), config(), logs(), vacuum(),
             events(), alerts()), startUtc, endUtc), startUtc, endUtc);
     }
 
-    internal void Show(PgTimelineModel.Model model, DateTime startUtc, DateTime endUtc)
+    internal void ShowTimeline(PgTimelineModel.Model model, DateTime startUtc, DateTime endUtc)
     {
         _panel.Children.Clear();
         _panel.Children.Add(Muted("Hover a mark for its time and detail."));
@@ -119,17 +119,17 @@ public sealed class PgTimelineView : UserControl
                 }
             }
 
-            _panel.Children.Add(Chart(strip, startUtc, endUtc));
+            _panel.Children.Add(BuildStripChart(strip, startUtc, endUtc));
         }
 
         foreach (var row in model.Rows)
         {
             _panel.Children.Add(Title(row.Title + (row.CapNote is null ? "" : $" ({row.CapNote})")));
-            _panel.Children.Add(row.Note is not null ? Muted(row.Note) : Marks(row, startUtc, endUtc));
+            _panel.Children.Add(row.Note is not null ? Muted(row.Note) : BuildMarkCanvas(row, startUtc, endUtc));
         }
     }
 
-    private static ScottPlot.WPF.WpfPlot Chart(PgTimelineModel.Strip strip, DateTime startUtc, DateTime endUtc)
+    private static ScottPlot.WPF.WpfPlot BuildStripChart(PgTimelineModel.Strip strip, DateTime startUtc, DateTime endUtc)
     {
         var chart = new ScottPlot.WPF.WpfPlot { Height = StripHeight };
         var colors = ChartStyle.GetThemeColors();
@@ -159,7 +159,7 @@ public sealed class PgTimelineView : UserControl
     }
 
     /// <summary>The row's marks, placed on the charts' time scale and moved when the width changes.</summary>
-    private static Canvas Marks(PgTimelineModel.Row row, DateTime startUtc, DateTime endUtc)
+    private static Canvas BuildMarkCanvas(PgTimelineModel.Row row, DateTime startUtc, DateTime endUtc)
     {
         var canvas = new Canvas { Height = 16, Margin = new Thickness(0, 0, 0, 2), ClipToBounds = true };
         var span = Math.Max(1, (endUtc - startUtc).TotalSeconds);

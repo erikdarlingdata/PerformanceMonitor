@@ -66,7 +66,7 @@ public class ViewerPgTimelineTests
     public void View_DrawsFromFakeReads_AndAFailedReadCostsOnlyItsOwnPlace() => StaTestThread.Run(async () =>
     {
         var view = new PgTimelineView();
-        await view.LoadAsync(new PgTimelineView.Source(
+        await view.LoadTimelineAsync(new PgTimelineView.Source(
             () => throw new InvalidOperationException("boom"),
             () => Task.FromResult(new PgTimelineModel.Read<DarlingPgCpuUtilizationReader.CpuSample>(
                 [new(Start.AddHours(1), 40, null, null, null, null)])),

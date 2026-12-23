@@ -47,7 +47,7 @@ public partial class ViewerServerTab
             return Answer(rows, "pg_log_events", quiet, truncated);
         }
 
-        await PgTimelineContent.LoadAsync(new PgTimelineView.Source(
+        await PgTimelineContent.LoadTimelineAsync(new PgTimelineView.Source(
             async () =>
             {
                 var (arm, rows) = await data.GetPgTimelineWaitLoadAsync(serverId, startUtc, endUtc);
