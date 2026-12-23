@@ -110,7 +110,8 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
             "INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date) VALUES ($1, $2, $2, TRUE, 16, $3, $3)",
             ServerId, ServerName, Naive(start.AddDays(-30)));
         await DarlingMcpTestData.ExecAsync(connection, ct,
-            "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes, enabled) VALUES ($1, 'long_query_completions', 5, TRUE)", ServerId);
+            "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes, enabled) SELECT $1, c, 5, TRUE FROM unnest($2::text[]) AS c",
+            ServerId, AllCollectors);
         await seed(connection, start, end);
 
         InTheme(async () =>
@@ -169,7 +170,7 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
 
         foreach (var grid in grids)
         {
-            texts[grid] = (EmptyState.GetText(Named<DataGrid>(tab, grid)), ownGrid[grid]);
+            texts[grid] = (ShownText(tab, grid), ownGrid[grid]);
         }
 
         foreach (var message in messages)
@@ -177,23 +178,24 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
             texts[message] = (Named<TextBlock>(tab, message).Text, ownMessage[message]);
         }
 
-        texts["LongQueryCompletionsGrid"] = (EmptyState.GetText(Named<DataGrid>(tab, "LongQueryCompletionsGrid")), LongQueriesEmptyText.Text(traceEnabled: true));
+        texts["LongQueryCompletionsGrid"] = (ShownText(tab, "LongQueryCompletionsGrid"), LongQueriesEmptyText.Text(traceEnabled: true));
         texts["BlockingSlicer"] = (Named<TimeRangeSlicerControl>(tab, "BlockingSlicer").EmptyText, "No blocked process reports in the selected time window.");
         texts["DeadlockSlicer"] = (Named<TimeRangeSlicerControl>(tab, "DeadlockSlicer").EmptyText, "No deadlocks in the selected time window.");
         texts["ActiveQueriesSlicer"] = (Named<TimeRangeSlicerControl>(tab, "ActiveQueriesSlicer").EmptyText, "No active query samples in the selected time window.");
-        texts["BlockingTrendChart"] = (ChartText(tab, "BlockingTrendChart"),
+        texts["BlockingTrendChart"] = (ShownText(tab, "BlockingTrendChart"),
             "No lock wait lasted long enough to count as an incident. Shorter lock waits show only in the lock wait chart above.");
-        texts["DeadlockTrendChart"] = (ChartText(tab, "DeadlockTrendChart"), "No deadlocks in the selected time window.");
+        texts["DeadlockTrendChart"] = (ShownText(tab, "DeadlockTrendChart"), "No deadlocks in the selected time window.");
         return texts;
     }
 
-    private static string? ChartText(ViewerServerTab tab, string chart)
+    /// <summary>The empty sentence on screen over a chart or grid, or null when none is.</summary>
+    private static string? ShownText(ViewerServerTab tab, string surface)
     {
-        DependencyObject? at = Named<WpfPlot>(tab, chart);
+        DependencyObject? at = Named<FrameworkElement>(tab, surface);
         while (at is not null)
         {
-            if (at is Panel panel && panel.Children.OfType<TextBlock>().FirstOrDefault(t => t.Name.StartsWith(EmptyState.ElementName, StringComparison.Ordinal)
-                && t.Name.EndsWith(chart, StringComparison.Ordinal)) is { } text)
+            if (at is Panel panel && panel.Children.OfType<TextBlock>().FirstOrDefault(t => t.Name == EmptyState.ElementName + "_" + surface
+                && t.Visibility == Visibility.Visible) is { } text)
             {
                 return text.Text;
             }

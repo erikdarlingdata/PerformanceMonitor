@@ -2832,7 +2832,10 @@
                                        Background="#22FFAA00"/>
                             <Border Grid.Row="3" Margin="0,4,0,4">
                                 <ui:ChartPanel Title="Blocking">
-                                    <scottplot:WpfPlot x:Name="BlockingTrendChart"/>
+                                    <!-- The Grid is what EmptyState.Show puts an empty chart's sentence in (#12948). -->
+                                    <Grid>
+                                        <scottplot:WpfPlot x:Name="BlockingTrendChart"/>
+                                    </Grid>
                                 </ui:ChartPanel>
                             </Border>
                             <TextBlock Grid.Row="4" x:Name="DeadlockTrendTruncationBanner" Visibility="Collapsed"
@@ -2841,7 +2844,9 @@
                                        Background="#22FFAA00"/>
                             <Border Grid.Row="5" Margin="0,4,0,0">
                                 <ui:ChartPanel Title="Deadlocks">
-                                    <scottplot:WpfPlot x:Name="DeadlockTrendChart"/>
+                                    <Grid>
+                                        <scottplot:WpfPlot x:Name="DeadlockTrendChart"/>
+                                    </Grid>
                                 </ui:ChartPanel>
                             </Border>
                         </Grid>
