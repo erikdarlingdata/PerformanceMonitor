@@ -508,6 +508,9 @@ function vizTable(data, desc) {
   /* A grid whose natural order is not the one to open on (a calendar oldest first, collectors A to Z) names `orderRows`,
      a function from the rows to the rows in the order to show. A header click still sorts from there. */
   const rows = typeof desc.orderRows === "function" && Array.isArray(read) ? desc.orderRows(read) : read;
+  /* #12948: rows of another series make the reply data, so this table's own window says whether its zero was watched. */
+  const unwatched = desc.windowKey && !rows.length ? dataClaimStrip(data, desc) : null;
+  if (unwatched) return unwatched;
   /* #5244: a filtered read that has a snapshot but no row for the chosen databases must not say there is no snapshot. */
   const grid = gridTable(rows, rows.length ? desc : { ...desc, emptyText: dbFilteredEmptyText(desc.read, desc.emptyText, desc.dbScope) });
   /* #5506 part 3: `statusKey` names a live-state object in the payload (get_read_latency's admission, never stored) that

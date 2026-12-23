@@ -897,6 +897,7 @@ export const READ_FIELDS = {
   get_blocking_stats: {
     table: {
       rowsKey: "blocking_duration",
+      windowKey: "windows.blocking",
       emptyText: "No blocking in this window.",
       columns: [
         { key: "time", label: "Time", format: "time" },
@@ -908,6 +909,7 @@ export const READ_FIELDS = {
     },
     line: {
       rowsKey: "blocking_duration",
+      windowKey: "windows.blocking",
       xKey: "time",
       format: "ms",
       emptyText: "No blocking in this window.",

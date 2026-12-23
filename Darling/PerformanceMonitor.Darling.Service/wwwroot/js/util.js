@@ -291,6 +291,9 @@ export function claimBlockedBy(res, desc) {
   /* "ok" is data, whatever else the reply carries (#12912). */
   if (message && status && status !== "empty" && status !== "ok") return message;
   const hints = (res && res.hints) || body.hints;
+  /* One read can answer for two collectors. `desc.windowKey` names this panel's own window (`{ state, note }`), which alone decides. */
+  const own = desc && desc.windowKey ? getPath(body, desc.windowKey) || getPath(hints, desc.windowKey) : null;
+  if (own && said(own.state)) return own.state === "all_clear" ? null : said(own.note) || UNWATCHED_TEXT;
   const key = desc && desc.floorKey;
   const sources = [key ? getPath(body, key) : body, key ? getPath(hints, key) : null, hints];
   const cut = sources.find((s) => s && typeof s === "object" && ((said(s.window_state) && s.window_state !== "all_clear") || s.window_truncated === true));

@@ -893,6 +893,7 @@ public partial class ServerTab : UserControl
     {
         ClearChart(BlockingTrendChart);
         ApplyTheme(BlockingTrendChart);
+        GivePlotBack(BlockingTrendChart, data.Count > 0);
 
         /* Calculate X-axis range based on selected time window */
         DateTime rangeStart, rangeEnd;
@@ -978,6 +979,7 @@ public partial class ServerTab : UserControl
     {
         ClearChart(DeadlockTrendChart);
         ApplyTheme(DeadlockTrendChart);
+        GivePlotBack(DeadlockTrendChart, data.Count > 0);
 
         /* Calculate X-axis range based on selected time window */
         DateTime rangeStart, rangeEnd;
@@ -1073,6 +1075,7 @@ public partial class ServerTab : UserControl
     {
         ClearChart(CurrentWaitsDurationChart);
         ApplyTheme(CurrentWaitsDurationChart);
+        GivePlotBack(CurrentWaitsDurationChart, data.Count > 0);
 
         DateTime rangeStart, rangeEnd;
         if (fromDate.HasValue && toDate.HasValue)
@@ -1120,6 +1123,7 @@ public partial class ServerTab : UserControl
     {
         ClearChart(CurrentWaitsBlockedChart);
         ApplyTheme(CurrentWaitsBlockedChart);
+        GivePlotBack(CurrentWaitsBlockedChart, data.Count > 0);
 
         DateTime rangeStart, rangeEnd;
         if (fromDate.HasValue && toDate.HasValue)
