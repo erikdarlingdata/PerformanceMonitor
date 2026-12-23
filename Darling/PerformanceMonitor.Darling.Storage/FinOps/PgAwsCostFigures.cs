@@ -45,6 +45,25 @@ public static class PgAwsCostFigures
     public const string ReadersCheck = "readers";
     public const string ClassCheck = "instance_class";
 
+    /* The words both screens use (#12842). */
+    public const string NoFindingsText = "No cost findings.";
+    public const string NoEstimateText = "This check gives no estimate";
+
+    public static string CheckLabel(string check) => check switch
+    {
+        IoCheck => "I/O",
+        ServerlessCheck => "Serverless capacity",
+        ReadersCheck => "Idle readers",
+        ClassCheck => "Instance size",
+        _ => check,
+    };
+
+    /// <summary>One line per check that gives no answer or only information. An ok or finding check has no line: its rows say it.</summary>
+    public static IReadOnlyList<string> ScreenLines(IEnumerable<PgAwsCostCheck> checks) => checks
+        .Where(c => c.Status is Info or Unavailable or Precondition)
+        .Select(c => $"{CheckLabel(c.Check)}: {c.Message}")
+        .ToList();
+
     public const string ServerlessClass = "db.serverless";
     public const string IoOptimizedStorage = "aurora-iopt1";
 
@@ -131,7 +150,7 @@ public static class PgAwsCostFigures
         if (monthly <= 0m)
         {
             return (Check(IoCheck, Info,
-                $"Billed I/O is about {n} million requests per 30 days. I/O-Optimized usually costs less when I/O is over about 25% of the bill. Set Monthly Cost ($) to the whole cluster's AWS bill to see the break-even rate.",
+                $"Billed I/O is about {n} million requests per 30 days. Set Monthly Cost ($) to the whole cluster's AWS bill to see the break-even rate.",
                 window, coverage), null);
         }
 
