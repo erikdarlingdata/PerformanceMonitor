@@ -66,6 +66,7 @@ public sealed class McpTopQueriesSnapshotOnlyWindowTests : IClassFixture<SharedD
         await SeedAsync(now.AddMinutes(-70), "0xFIRST2", 0, 0, 0);
         await SeedAsync(now.AddMinutes(-20), "0xFIRST3", 0, 0, 0);
         await SeedAsync(measuredAt, "0xBUSY", 40, 8_000_000, 9_000_000);
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, "TestServer", "query_stats", 5);
 
         var json = await McpQueryTools.GetTopQueriesByCpu(
             new LocalDataService(_duckDb), _serverManager, "TestServer", hours_back: 4);

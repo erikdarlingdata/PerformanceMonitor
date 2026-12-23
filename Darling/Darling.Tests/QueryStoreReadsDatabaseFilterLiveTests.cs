@@ -157,6 +157,8 @@ public sealed class QueryStoreReadsDatabaseFilterLiveTests
             Assert.Contains("has Query Store history of the chosen databases from before this window but nothing of them collected IN the last 24 hours, so those databases' recent side is missing", noRecentText, StringComparison.Ordinal);
 
             // Both sides collected for every chosen database: the filtered answers fall through to the all-clear's own text.
+            /* #12948: the collector ran over the whole window, so the answer is the all-clear. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow.AddMinutes(-1), ct);
             var quiet = Root(await Regressions(postgres, Of(QuietH, QuietI)));
             Assert.Equal("empty", quiet.GetProperty("status").GetString());
             Assert.DoesNotContain("NOT the all-clear", quiet.GetProperty("message").GetString()!, StringComparison.Ordinal);
@@ -227,6 +229,8 @@ public sealed class QueryStoreReadsDatabaseFilterLiveTests
             Assert.Equal(C, Root(oneOverload).GetProperty("database_name").GetString());
 
             // The idle-grid answer: the covered claim names the filter, and the window floor does not speak for it.
+            /* #12948: the collector ran over the whole window, so the answer is the all-clear. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_stats", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow.AddMinutes(-1), ct);
             var twoIdle = Root(await Heatmap(postgres, Of(IdleX, IdleY)));
             Assert.Equal("empty", twoIdle.GetProperty("status").GetString());
             var twoIdleText = twoIdle.GetProperty("message").GetString()!;
@@ -297,6 +301,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_store_stats WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_stats WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);
     }

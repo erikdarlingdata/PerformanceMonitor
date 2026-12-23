@@ -117,6 +117,7 @@ public sealed class QueryStoreWindowHasRowsLiteTests : IClassFixture<SharedDuckD
     public async Task AnExecutionTypeThatMatchesNothing_UnderAHundredShells_IsAMeasuredZero()
     {
         await SeedShellsAboveAsync("TestDb", ordinary: true);
+        await PerformanceMonitorLite.Tests.WatchedRuns.SeedAsync(_duckDb, _serverId, "TestServer", "query_store", 25);
 
         var answer = JsonDocument.Parse(await McpQueryTools.GetQueryStoreTop(_dataService, _serverManager, execution_type: "Aborted")).RootElement;
 

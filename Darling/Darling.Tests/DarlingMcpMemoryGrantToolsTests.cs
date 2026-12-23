@@ -596,7 +596,7 @@ FROM generate_series(1, " + samples + ") g",
 
             var root = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "empty", 1, end));
 
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean());
             Assert.Equal(System.Text.Json.JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);

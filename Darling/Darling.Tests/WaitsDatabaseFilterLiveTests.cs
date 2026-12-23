@@ -342,6 +342,14 @@ public sealed class WaitsDatabaseFilterLiveTests
             Assert.Equal(JsonValueKind.Null, plain.GetProperty("database_name").ValueKind);
             Assert.Equal(2, plain.GetProperty("blocking_duration").GetArrayLength());
 
+            await using (var runs = await postgres.OpenConnectionAsync(ct))
+            {
+                foreach (var collector in new[] { "blocked_process_report", "dmv_blocking_snapshot", "deadlocks" })
+                {
+                    await WindowFloorLiveHarness.SeedWatchedAsync(runs, ServerName, collector, seed.End.AddHours(-2), seed.End, ct);
+                }
+            }
+
             /* [M4] A filtered blocking series with no deadlocks anywhere: the blocking collectors HAVE run, so the answer is empty, and the
                sentence says exactly which half was limited to the databases instead of "no blocking or deadlocks". */
             var oneMiss = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(

@@ -104,7 +104,7 @@ public sealed class WatchedRangeSqlServerToolsLiveTests
                 }
 
                 var (status, message, root) = await CallAsync(dataSource, tool);
-                Assert.Equal("empty", status);
+                Assert.Equal(state is "not_watched" or "every_run_failed" ? "unavailable" : "empty", status);
                 Assert.Equal(state, root.GetProperty("hints").GetProperty("window_state").GetString());
                 Assert.Contains(state == "all_clear" ? watchedWords : sentence, message, StringComparison.Ordinal);
                 if (state == "all_clear")

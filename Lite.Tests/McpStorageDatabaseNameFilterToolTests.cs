@@ -282,7 +282,7 @@ public sealed class McpStorageDatabaseNameFilterToolTests : IClassFixture<Shared
         /* A padded name is a different name: it matches nothing and says so, as on Darling. */
         var padded = await McpIoTools.GetFileIoTrend(_dataService, _serverManager, ServerName, database_name: " DbA ");
         using var doc = JsonDocument.Parse(padded);
-        Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+        Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());   /* no run is logged, so nothing was watched (#12948) */
     }
 
     /// <summary>#5244 PR5: every answer shape of the storage tools says which database it was limited to (null for every database).</summary>

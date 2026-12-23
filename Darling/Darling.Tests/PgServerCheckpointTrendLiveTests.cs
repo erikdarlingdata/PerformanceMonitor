@@ -184,6 +184,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $5, $7, $8, $9)",
             var unavailable = Root(await DarlingMcpPgTrendTools.GetPgCheckpointTrend(postgres, ServerName, 2, AsOf, bucket_minutes: 5));
             Assert.Equal("unavailable", unavailable.GetProperty("status").GetString());
 
+            /* #12948: the collector ran over the whole window, so one sample is too early and not a gap. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "pg_write_stats", new DateTime(2026, 3, 4, 8, 45, 0), new DateTime(2026, 3, 4, 11, 0, 0), ct);
             await SeedWriteAsync(connection, ct, new DateTime(2026, 3, 4, 10, 30, 0), 7);
             var tooEarly = Root(await DarlingMcpPgTrendTools.GetPgCheckpointTrend(postgres, ServerName, 2, AsOf, bucket_minutes: 5));
             Assert.Equal("empty", tooEarly.GetProperty("status").GetString());
@@ -253,7 +255,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 0, 0, $8, 0, NULL)",
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        foreach (var table in new[] { "pg_database_stats", "pg_write_stats", "servers" })
+        foreach (var table in new[] { "pg_database_stats", "pg_write_stats", "collection_log", "servers" })
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM {table} WHERE server_id = $1", ServerId);
         }

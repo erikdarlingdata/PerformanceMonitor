@@ -173,6 +173,12 @@ public sealed class QueryReadsWebDispatchLiveTests
         try
         {
             await QueryEventsDatabaseFilterLiveTests.SeedAsync(cs!, ct);
+            /* #12948: the collector ran over the whole hour, so an answer about a name with no rows is empty. */
+            await using (var runs = await postgres.OpenConnectionAsync(ct))
+            {
+                await WindowFloorLiveHarness.SeedWatchedAsync(runs, serverName, "long_query_completions", DateTime.UtcNow.AddHours(-2), DateTime.UtcNow.AddMinutes(-1), ct);
+            }
+
 
             foreach (var (read, phrase) in new[]
                      {

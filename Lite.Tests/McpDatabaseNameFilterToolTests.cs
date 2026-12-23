@@ -208,7 +208,7 @@ public sealed class McpDatabaseNameFilterToolTests : IClassFixture<SharedDuckDbF
         var unmapped = await McpHealthParserTools.GetSevereErrors(
             _dataService, _serverManager, ServerName, database_name: "database_id 99");
         using (var doc = JsonDocument.Parse(unmapped))
-            Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
 
         /* Ordinal, as on Darling: a different case is a different name. */
         var cased = await McpHealthParserTools.GetSevereErrors(

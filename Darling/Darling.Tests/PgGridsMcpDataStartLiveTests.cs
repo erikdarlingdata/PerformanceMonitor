@@ -287,7 +287,7 @@ VALUES ($1, $2, $3, $4, 'work_mem', $5, NULL, 'Resource Usage / Memory', 'user',
                 await WindowFloorLiveHarness.SeedWatchStateAsync(c, name, TableOf(tool), state, end, Tables, TestContext.Current.CancellationToken);
                 var root = WindowFloorLiveHarness.Parse(await Call(tool, ds, name, 24, end));
 
-                Assert.Equal("empty", root.GetProperty("status").GetString());
+                Assert.Equal(state == "failed" ? "unavailable" : "empty", root.GetProperty("status").GetString());
                 WindowFloorLiveHarness.AssertWatchState(root, root.GetProperty("message").GetString()!, state, coveredClaim);
             }
         });

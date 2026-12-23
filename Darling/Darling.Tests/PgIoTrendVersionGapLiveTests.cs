@@ -68,6 +68,8 @@ VALUES ($1, $2, $2, TRUE, $3, $4, $5, $5)",
             using var named = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgIoTrend(dataSource, "io-gap-15", "client backend", "normal", 24, null, null, null, ct));
             Assert.Equal("not_collected", named.RootElement.GetProperty("status").GetString());
 
+            /* #12948: the collector ran all day, so no I/O row is an idle server and not a gap. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(store, "io-gap-16", "pg_io_stats", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow.AddMinutes(-1), ct);
             using var current = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgIoTrend(dataSource, "io-gap-16", null, null, 24, null, null, null, ct));
             Assert.Equal("empty", current.RootElement.GetProperty("status").GetString());
             Assert.Contains("genuinely idle", current.RootElement.GetRawText(), StringComparison.Ordinal);
