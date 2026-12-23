@@ -94,6 +94,18 @@ VALUES ($1, $2, $3, $4, $5, 'TestDb', $6, 'suspended', $7, $8, 10, 300000, 'Orde
             grid.Select(r => (r.CollectionTime, r.SessionId)).OrderBy(k => k).ToArray());
     }
 
+    [Fact]
+    public async Task ARowWithNoQueryText_IsInBothReads()
+    {
+        await InsertAsync(DateTime.UtcNow.AddMinutes(-5), Reader, text: null!, blockedBy: 0);
+
+        var grid = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, hoursBack: 1);
+        var (page, _) = await _dataService.GetActiveQueriesPageAsync(_serverId, 1, 100);
+
+        Assert.Equal(Reader, Assert.Single(grid).SessionId);
+        Assert.Equal(Reader, Assert.Single(page).SessionId);
+    }
+
     private async Task ExecAsync(string sql, params object?[] values)
     {
         using var readLock = _duckDb.AcquireReadLock();

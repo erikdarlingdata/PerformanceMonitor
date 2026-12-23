@@ -120,4 +120,13 @@ public sealed class PgIndexCandidatesPageBehaviourTests
         Assert.Equal(0, r.GetProperty("controls").GetInt32());
         Assert.DoesNotContain("select", r.GetProperty("columns").EnumerateArray().Select(c => c.GetString()));
     }
+
+    /// <summary>#12912: an ok answer with candidates also carries a message, and the page still gets its rows.</summary>
+    [Fact]
+    public void AnOkAnswerThatCarriesAMessage_GivesThePageItsCandidates()
+    {
+        var r = Run("answer");
+        Assert.Equal("data", Str(r, "kind"));
+        Assert.Equal(1, r.GetProperty("rows").GetInt32());
+    }
 }
