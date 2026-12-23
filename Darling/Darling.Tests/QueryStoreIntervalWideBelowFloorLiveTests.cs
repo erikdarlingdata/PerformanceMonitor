@@ -470,10 +470,10 @@ AND   hypertable_name = 'query_store_stats';";
         Assert.Contains(start, answer.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
     }
 
-    /// <summary>#12963: a short read of every database reads raw alone, so its empty answer over a window the interval table still holds points at
-    /// the two calls that read the table, and both return rows.</summary>
+    /// <summary>#12998: a short read of every database is answered from the interval table once raw has lost the window, as the long read and the
+    /// read of one database are.</summary>
     [Fact]
-    public async Task AShortWindowRawLost_WhileTheTableHoldsIt_PointsAtTheCallsThatReadTheTable()
+    public async Task AShortWindowRawLost_WhileTheTableHoldsIt_IsAnsweredFromTheTable()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(timescale: true, ct);
@@ -481,13 +481,7 @@ AND   hypertable_name = 'query_store_stats';";
         await DropRawChunksOlderThanAsync(rig, S.AddDays(2), ct);
 
         var end = S.AddHours(27);
-        var answer = await TopAsync(rig, end, hours: 6, database: null, ct);
-
-        await AssertWindowNotReadAsync(rig, answer, end, hours: 6, notHeld: false, ct);
-        var message = answer.GetProperty("message").GetString();
-        Assert.Contains("hours_back", message, StringComparison.Ordinal);
-        Assert.Contains("database_name", message, StringComparison.Ordinal);
-        Assert.Equal(message, answer.GetProperty("hints").GetProperty("truncation_note").GetString());
+        Assert.NotEqual(0, (await TopAsync(rig, end, hours: 6, database: null, ct)).GetProperty("queries").GetArrayLength());
         Assert.NotEqual(0, (await TopAsync(rig, end, hours: 24, database: null, ct)).GetProperty("queries").GetArrayLength());
         Assert.NotEqual(0, (await TopAsync(rig, end, hours: 6, database: "qsA", ct)).GetProperty("queries").GetArrayLength());
     }
