@@ -104,7 +104,9 @@ SELECT
         SELECT pg_catalog.pg_get_userbyid(d.datdba)
         FROM pg_catalog.pg_database AS d
         WHERE d.datname = pg_catalog.current_database()
-    ) AS connected_as_owner";
+    ) AS connected_as_owner,
+    COALESCE(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('{PgSchemaGenerator.ConfigSchema}.{StoreStatementStats.WriteCounterFunctionName}()'), 'EXECUTE'), false)
+    AND COALESCE(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('{PgSchemaGenerator.ConfigSchema}.{StoreStatementStats.TextFunctionName}(bigint[])'), 'EXECUTE'), false) AS split_readers";
 
     /// <summary>When the counters were last reset and how many eviction passes the module has run since.</summary>
     public static readonly string InfoSql =
@@ -154,6 +156,51 @@ WHERE $1::text IS NULL
 OR    ranked.role_key = $1
 ORDER BY ranked.{orderColumn} DESC NULLS LAST, ranked.queryid
 LIMIT $2";
+
+    /* #12866: the same totals and ranking without statement text, for a store that has the text reader. pg_stat_statements answers a NULL
+       query id for a statement the reader's definer may not read, which counts the hidden ones without their text. */
+    public static readonly string SplitByRoleSql = ByRoleSql
+        .Replace($"{StoreStatementStats.FunctionName}()", $"{StoreStatementStats.WriteCounterFunctionName}()", StringComparison.Ordinal)
+        .Replace($"f.query = '{InsufficientPrivilegeText}'", "f.queryid IS NULL", StringComparison.Ordinal);
+
+    /// <summary>The ranked statements of <see cref="BuildStatementsSql"/> without their text, which <see cref="TextRowsSql"/> reads for
+    /// the returned rows. <c>nth</c> numbers the top-level and nested rows one role holds for one query id, busiest first.</summary>
+    public static string BuildSplitStatementsSql(string orderColumn) => $@"
+SELECT
+    ranked.role_key,
+    ranked.queryid,
+    ranked.calls,
+    ranked.total_exec_ms,
+    ranked.mean_exec_ms,
+    ranked.max_exec_ms,
+    ranked.rows_returned,
+    ranked.shared_blks_hit,
+    ranked.shared_blks_read,
+    ranked.temp_blks_written,
+    ranked.nth
+FROM
+(
+    SELECT
+        {RoleKeySql} AS role_key,
+        f.*,
+        COALESCE(f.total_exec_ms / NULLIF(f.calls, 0), 0) AS mean_exec_ms,
+        pg_catalog.row_number() OVER (PARTITION BY f.role_name, f.queryid ORDER BY f.calls DESC, f.total_exec_ms DESC) AS nth
+    FROM {PgSchemaGenerator.ConfigSchema}.{StoreStatementStats.WriteCounterFunctionName}() AS f
+) AS ranked
+WHERE $1::text IS NULL
+OR    ranked.role_key = $1
+ORDER BY ranked.{orderColumn} DESC NULLS LAST, ranked.queryid
+LIMIT $2";
+
+    /// <summary>The text of each row of the query ids <c>$1</c>, numbered as <see cref="BuildSplitStatementsSql"/> numbers them, under
+    /// the same second layer as the ranked text.</summary>
+    public static readonly string TextRowsSql = $@"
+SELECT
+    {RoleKeySql} AS role_key,
+    f.queryid,
+    pg_catalog.row_number() OVER (PARTITION BY f.role_name, f.queryid ORDER BY f.calls DESC, f.total_exec_ms DESC) AS nth,
+    {PgSensitiveStatementFilter.SqlPredicate("f.query")} AS query
+FROM {PgSchemaGenerator.ConfigSchema}.{StoreStatementStats.TextFunctionName}($1) AS f";
 
     [FrontDoorClass(FrontDoorToolClass.FanOut)]
     [DarlingToolAccess(ToolAccess.Read)]
@@ -212,7 +259,8 @@ LIMIT $2";
                     ExtensionVersion: reader.IsDBNull(2) ? null : reader.GetString(2),
                     Loaded: reader.GetBoolean(3),
                     TrackUtility: reader.IsDBNull(4) ? null : reader.GetString(4),
-                    ConnectedAsOwner: !reader.IsDBNull(5) && reader.GetBoolean(5));
+                    ConnectedAsOwner: !reader.IsDBNull(5) && reader.GetBoolean(5),
+                    SplitReaders: reader.GetBoolean(6));
             }
 
             if (PreconditionReason(state) is { } reason)
@@ -235,7 +283,7 @@ LIMIT $2";
 
             var byRole = new List<(string Role, long Statements, long Calls, double TotalMs, double StoreTotalMs)>();
             long hiddenText = 0;
-            await using (var command = postgres.CreateCommand(ByRoleSql))
+            await using (var command = postgres.CreateCommand(state.SplitReaders ? SplitByRoleSql : ByRoleSql))
             {
                 command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -252,7 +300,8 @@ LIMIT $2";
             }
 
             var fetched = new List<StatementRow>();
-            await using (var command = postgres.CreateCommand(BuildStatementsSql(orderColumn)))
+            var textKeys = new List<(string Role, long? QueryId, long Nth)>();
+            await using (var command = postgres.CreateCommand(state.SplitReaders ? BuildSplitStatementsSql(orderColumn) : BuildStatementsSql(orderColumn)))
             {
                 command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
                 command.Parameters.Add(new NpgsqlParameter { Value = (object?)roleKey ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
@@ -260,7 +309,16 @@ LIMIT $2";
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
-                    var text = ShownText(reader.IsDBNull(10) ? "" : reader.GetString(10));
+                    var text = "";
+                    if (state.SplitReaders)
+                    {
+                        textKeys.Add((reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetInt64(1), reader.GetInt64(10)));
+                    }
+                    else
+                    {
+                        text = ShownText(reader.IsDBNull(10) ? "" : reader.GetString(10));
+                    }
+
                     fetched.Add(new StatementRow(
                         Role: reader.GetString(0),
                         QueryId: reader.IsDBNull(1) ? null : reader.GetInt64(1),
@@ -272,7 +330,22 @@ LIMIT $2";
                         SharedBlksHit: reader.GetInt64(7),
                         SharedBlksRead: reader.GetInt64(8),
                         TempBlksWritten: reader.GetInt64(9),
-                        Query: full_text ? text : StoreStatementStats.CompactStatementText(text, PreviewLength)));
+                        Query: state.SplitReaders ? "" : Preview(text, full_text)));
+                }
+            }
+
+            if (state.SplitReaders)
+            {
+                var texts = await ReadTextRowsAsync(postgres, textKeys.Take(top).Where(k => k.QueryId is not null).Select(k => k.QueryId!.Value).Distinct().ToArray(), cancellationToken);
+                for (var i = 0; i < fetched.Count; i++)
+                {
+                    var key = textKeys[i];
+                    /* No query id is the module's own "may not read" row, which the reader by id cannot return. A statement can
+                       leave the counters between the ranking and this read. */
+                    var query = key.QueryId is not long id ? Preview(ShownText(InsufficientPrivilegeText), full_text)
+                        : texts.TryGetValue((key.Role, id, key.Nth), out var text) ? Preview(ShownText(text), full_text)
+                        : DarlingMcpStoreQueryHistoryTools.TextGone;
+                    fetched[i] = fetched[i] with { Query = query };
                 }
             }
 
@@ -327,6 +400,28 @@ LIMIT $2";
         }
     }
 
+    private static string Preview(string text, bool fullText) =>
+        fullText ? text : StoreStatementStats.CompactStatementText(text, PreviewLength);
+
+    private static async Task<Dictionary<(string Role, long QueryId, long Nth), string>> ReadTextRowsAsync(
+        NpgsqlDataSource postgres, long[] ids, CancellationToken cancellationToken)
+    {
+        var texts = new Dictionary<(string Role, long QueryId, long Nth), string>();
+        await using var command = postgres.CreateCommand(TextRowsSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter { Value = ids, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (!reader.IsDBNull(3))
+            {
+                texts[(reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2))] = reader.GetString(3);
+            }
+        }
+
+        return texts;
+    }
+
     /// <summary>What <see cref="StateSql"/> read.</summary>
     internal sealed record StatsState(
         bool ReaderExists,
@@ -334,7 +429,8 @@ LIMIT $2";
         string? ExtensionVersion,
         bool Loaded,
         string? TrackUtility,
-        bool ConnectedAsOwner);
+        bool ConnectedAsOwner,
+        bool SplitReaders = false);
 
     /// <summary>
     /// The remedy for each way a store can lack statement statistics, in the order they have to be fixed, or null when the read can

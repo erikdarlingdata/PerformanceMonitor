@@ -257,8 +257,8 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_store_maintenance_readiness` | PostgreSQL's own `pg_stat_activity`, `pg_stat_progress_vacuum` and `pg_class` |
 | `get_store_metrics` | `collect.store_metrics`<br>`collect.query_store_compose_stamp_failures`<br>`collect.store_table_activity`<br>`collect.store_table_activity_baseline`<br>`collect.service_starts` (the build markers) |
 | `get_store_pass_steps` | `collect.store_pass_steps` |
-| `get_store_query_history` | `collect.store_statement_history`<br>`collect.store_statement_captures`<br>`collect.service_starts` (the build markers)<br>`config.store_statement_stats()` (function over pg_stat_statements) |
-| `get_store_query_stats` | `config.store_statement_stats()` (function over pg_stat_statements)<br>`config.store_statement_stats_info()` (function over pg_stat_statements_info) |
+| `get_store_query_history` | `collect.store_statement_history`<br>`collect.store_statement_captures`<br>`collect.service_starts` (the build markers)<br>`config.store_statement_texts()` (function over pg_stat_statements)<br>`config.store_statement_stats()` (function over pg_stat_statements, on a store without the text reader) |
+| `get_store_query_stats` | `config.store_statement_stats_v2()` (function over pg_stat_statements)<br>`config.store_statement_texts()` (function over pg_stat_statements)<br>`config.store_statement_stats()` (function over pg_stat_statements, on a store without the text reader)<br>`config.store_statement_stats_info()` (function over pg_stat_statements_info) |
 | `get_store_setting_changes` | `collect.store_setting_changes`<br>`collect.store_setting_state` |
 | `get_store_table_health` | `collect.store_metrics`<br>`collect.store_log_events`<br>PostgreSQL's own `pg_stat_all_tables`, `pg_stat_all_indexes`, `pg_stat_database` and `pg_stat_activity`<br>TimescaleDB's `timescaledb_information` views |
 | `get_tool_guide` | None. The guides are built into the service. |
