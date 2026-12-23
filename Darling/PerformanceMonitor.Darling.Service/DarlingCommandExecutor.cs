@@ -647,7 +647,7 @@ WHERE status = 'in_progress'
                 /* #12805: answered from this process's memory, so no connection to the monitored server. */
                 return command.TargetServerId is int
                     ? new CommandPlan(CommandKind.FetchAlertReadHealth, null, null, "alert read health fetched", null)
-                    : new CommandPlan(CommandKind.FetchAlertReadHealth, null, null, "x", null);
+                    : Fail("fetch_alert_read_health requires target_server_id");
 
             default:
                 return Fail("unknown command_type");

@@ -61,7 +61,7 @@ public sealed partial class ViewerDataService
         {
             var older = result.ResultStatus == "unknown command_type"
                 || ReadStringField(result.ResultJson, "error") == "unknown command_type";
-            return new AlertReadHealthAnswer(null, AlertReadsFailedText);
+            return new AlertReadHealthAnswer(null, older ? AlertReadsOlderServiceText : AlertReadsFailedText);
         }
 
         try
