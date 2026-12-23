@@ -155,6 +155,7 @@ internal static class WebReadReach
         ["get_spinlock_stats"] = List("spinlock_stats"),
         ["get_memory_pressure_events"] = List("memory_pressure_events"),
         ["get_resource_semaphore"] = List("memory_grant_stats"),
+        ["get_headroom_projection"] = Snapshot("cpu_utilization_stats"),
         ["get_plan_cache_bloat"] = List("plan_cache_stats"),
         ["get_job_history"] = List("job_history"),
         ["get_identity_capacity"] = List("identity_capacity"),

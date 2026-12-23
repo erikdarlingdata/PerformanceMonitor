@@ -195,6 +195,7 @@ public static partial class CustomViewValidation
         "get_memory_grants",
         "get_memory_pressure_events",
         "get_resource_semaphore",
+        "get_headroom_projection",
         "get_database_sizes",
         "get_database_protection",
         "get_pvs_stats",
