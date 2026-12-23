@@ -130,14 +130,16 @@ WHERE status = 'in_progress'
     private readonly PerformanceMonitor.Common.McpDataDetail _dataDetail;
     private readonly Func<string>? _webBaseUrl;
     private readonly NpgsqlDataSource? _customAlertStore;
+    private readonly PersonalTokenCommands _personalTokens;
 
     /// <param name="dataDetail">#7109: the <c>mcp.dataDetail</c> level the proposal commands' statement text follows (full unless told).</param>
     /// <param name="webBaseUrl">#7109: the web dashboard's public base URL (empty for no links), read per proposal command.</param>
     /// <param name="customAlertStore">#12805: the restricted login's pool that custom alert rules are read with. Null when this deployment has none.</param>
     public DarlingCommandExecutor(NpgsqlDataSource postgres, IDarlingCommandHost host, string serviceInstance, ILogger? logger = null,
         PerformanceMonitor.Common.McpDataDetail dataDetail = PerformanceMonitor.Common.McpDataDetail.Full, Func<string>? webBaseUrl = null,
-        NpgsqlDataSource? customAlertStore = null)
+        NpgsqlDataSource? customAlertStore = null, PersonalTokenCommands? personalTokens = null)
     {
+        _personalTokens = personalTokens ?? new PersonalTokenCommands(null, null, null);
         _dataDetail = dataDetail;
         _webBaseUrl = webBaseUrl;
         _customAlertStore = customAlertStore;
@@ -458,6 +460,16 @@ WHERE status = 'in_progress'
                 return new CommandOutcome(result.Succeeded, result.Code ?? result.Status, result.ToJson().ToJsonString());
             }
 
+            case CommandKind.ListPersonalTokens:
+                return PersonalTokenCommands.TryParseList(command.ArgsJson, out var listKey)
+                    ? await _personalTokens.ListAsync(listKey, cancellationToken)
+                    : new CommandOutcome(false, "invalid args_json", ErrorJson("invalid args_json"));
+
+            case CommandKind.RevokePersonalToken:
+                return PersonalTokenCommands.TryParseRevoke(command.ArgsJson, out var tokenId)
+                    ? await _personalTokens.RevokeAsync(tokenId, command.RequestedBy ?? string.Empty, _logger, cancellationToken)
+                    : new CommandOutcome(false, "invalid args_json", ErrorJson("invalid args_json"));
+
             default:
                 return new CommandOutcome(false, "unknown command_type", ErrorJson("unknown command_type"));
         }
@@ -662,6 +674,18 @@ WHERE status = 'in_progress'
                 return command.TargetServerId is int
                     ? new CommandPlan(CommandKind.FetchActiveQueries, null, null, "active queries fetched", null)
                     : Fail("fetch_active_queries requires target_server_id");
+
+            case PersonalTokenCommands.ListType:
+                /* #12805: an administrator's token list. The arguments hold the key the answer is sealed with. */
+                return PersonalTokenCommands.TryParseList(command.ArgsJson, out _)
+                    ? new CommandPlan(CommandKind.ListPersonalTokens, null, null, "personal tokens listed", null)
+                    : Fail("list_personal_tokens needs args_json {key}");
+
+            case PersonalTokenCommands.RevokeType:
+                /* #12805: requested_by is the administrator who is recorded as the revoker. */
+                return PersonalTokenCommands.TryParseRevoke(command.ArgsJson, out _) && UndoPlanChangeArgs.LoginIsValid(command.RequestedBy)
+                    ? new CommandPlan(CommandKind.RevokePersonalToken, null, null, "personal token revoked", null)
+                    : Fail("revoke_personal_token needs args_json {token_id} and requested_by");
 
             case "fetch_alert_read_health":
                 /* #12805: answered from this process's memory, so no connection to the monitored server. */
@@ -1285,6 +1309,12 @@ public enum CommandKind
     /// <summary><c>fetch_alert_read_health</c> (#12805): this service's alert read counts for one server, as
     /// <c>get_collection_health</c> gives them, in result_json. Read-only.</summary>
     FetchAlertReadHealth,
+
+    /// <summary><c>list_personal_tokens</c> (#12805): every personal MCP token, sealed to the requester.</summary>
+    ListPersonalTokens,
+
+    /// <summary><c>revoke_personal_token</c> (#12805): revokes one, and the MCP gate refuses it from then on.</summary>
+    RevokePersonalToken,
 
     /// <summary><c>test_custom_alert_rule</c> (#12805): evaluate a saved or unsaved rule once, as the web's Test does, in result_json. Read-only.</summary>
     TestCustomAlertRule,

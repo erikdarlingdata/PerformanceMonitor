@@ -419,6 +419,15 @@
                                 <TextBlock Text="Web Access Groups" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
+                        <Button x:Name="McpTokensSidebarButton" Click="McpTokens_Click"
+                                AutomationProperties.Name="List and revoke MCP tokens"
+                                Style="{StaticResource DarkButton}" Padding="8,5" Margin="0,8,0,0"
+                                ToolTip="Administrator: list and revoke personal MCP tokens">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE8D7;" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="MCP Tokens" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
                         <Button AutomationProperties.AutomationId="OpenPlanViewerSidebarButton" AutomationProperties.Name="Open or paste an execution plan (independent of any server)" Click="OpenPlanViewerButton_Click"
                                 Style="{StaticResource DarkButton}"
                                 Padding="8,5"
