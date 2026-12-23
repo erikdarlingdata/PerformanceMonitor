@@ -929,12 +929,18 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             Assert.Equal("empty", root.GetProperty("status").GetString());
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean(), tool.Name);
-            Assert.Equal(System.Text.Json.JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
-            /* #12948: a judged tool names the reason, another keeps the store's own note. */
+            /* #12948: a tool whose collector ran once in the range names that run. One with no run says nothing was watched, and a tool the
+               rule does not judge keeps the store's own note. */
             var note = hints.GetProperty("truncation_note").GetString()!;
-            Assert.True(
-                note.Contains("so nothing was watched.", StringComparison.Ordinal) || note.Contains("no collection of " + tool.Label, StringComparison.Ordinal),
-                tool.Name + ": " + note);
+            var start = hints.GetProperty("effective_start").ValueKind;
+            var (startKind, words) = tool.Name switch
+            {
+                "get_deadlocks" or "get_deadlock_detail" or "get_blocked_process_xml" => (System.Text.Json.JsonValueKind.String, "was watched, and nothing was found in it."),
+                "get_long_query_completions" => (System.Text.Json.JsonValueKind.Null, "no collection of " + tool.Label),
+                _ => (System.Text.Json.JsonValueKind.Null, "so nothing was watched."),
+            };
+            Assert.True(startKind == start, tool.Name + ": " + note);
+            Assert.Contains(words, note, StringComparison.Ordinal);
             Assert.False(root.TryGetProperty("window_truncated", out _), tool.Name);
         });
     }

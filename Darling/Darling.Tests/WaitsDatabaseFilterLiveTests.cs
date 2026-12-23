@@ -356,10 +356,11 @@ public sealed class WaitsDatabaseFilterLiveTests
             Assert.Contains("No blocking for the chosen databases (and no deadlocks", manyMessage, StringComparison.Ordinal);
             Assert.DoesNotContain("database '", manyMessage, StringComparison.Ordinal);
 
-            /* Unfiltered, a window with no rows keeps the sentence it always had. */
+            /* #12948: unfiltered, a range from before the server was added was watched by neither half, so it is unavailable, as in get_blocking_trend. */
             var farBack = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(
                 postgres, ServerName, 1, DatabaseFilter.All, seed.End.AddDays(-30).ToString("o"), null, ct)).RootElement;
-            Assert.Equal("empty", farBack.GetProperty("status").GetString());
+            Assert.Equal("unavailable", farBack.GetProperty("status").GetString());
+            Assert.Contains("so nothing was watched.", farBack.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.StartsWith($"No blocking or deadlocks recorded for {ServerName} in the 1 hour ending at {seed.End.AddDays(-30):yyyy-MM-dd HH:mm} UTC", farBack.GetProperty("message").GetString(), StringComparison.Ordinal);
 
             bodySucceeded = true;
