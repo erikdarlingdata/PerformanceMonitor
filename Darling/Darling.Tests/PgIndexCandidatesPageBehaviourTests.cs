@@ -131,6 +131,41 @@ public sealed class PgIndexCandidatesPageBehaviourTests
         Assert.DoesNotContain("select", r.GetProperty("columns").EnumerateArray().Select(c => c.GetString()));
     }
 
+    private static int Count(string? text, string part) => text!.Split(part).Length - 1;
+
+    /// <summary>#12989: the page has no <c>sources</c> to look at, so an answer with no candidate names each source and gives its reason itself.</summary>
+    [Fact]
+    public void AnAnswerWithNoCandidate_NamesEachSourceAndItsReasonOnce_AndPointsAtNothing()
+    {
+        var r = Run("panels");
+        foreach (var name in new[] { "engine", "unavailable", "precondition", "notCollected" })
+        {
+            Assert.Equal(1, Count(Str(r, name), "Sampled predicates (pg_qualstats)"));
+            Assert.Equal(1, Count(Str(r, name), "Foreign keys without an index"));
+            Assert.DoesNotContain("see sources", Str(r, name), StringComparison.Ordinal);
+        }
+
+        Assert.Equal(1, Count(Str(r, "engine"), "is not collected on this server"));
+        Assert.DoesNotContain("not an all-clear", Str(r, "engine"), StringComparison.Ordinal);
+        Assert.Equal(1, Count(Str(r, "unavailable"), "Reason for unavailable."));
+        Assert.Equal(1, Count(Str(r, "precondition"), "Reason for precondition."));
+        Assert.Contains("not an all-clear", Str(r, "precondition"), StringComparison.Ordinal);
+        Assert.Equal(1, Count(Str(r, "notCollected"), "Reason A."));
+        Assert.Equal(1, Count(Str(r, "notCollected"), "Reason B."));
+    }
+
+    /// <summary>#12989: an answer that names no source, one with candidates, and another panel that composes a note all draw what they drew.</summary>
+    [Fact]
+    public void OnlyAnAnswerWithNoCandidateThatNamesItsSources_IsWordedByThePanel()
+    {
+        var r = Run("panels");
+        Assert.Equal("The server is offline.", Str(r, "noSources"));
+        Assert.Equal("Nothing was written.", Str(r, "other"));
+        Assert.StartsWith("Sampled predicates (pg_qualstats) is not collected on this server.", Str(r, "withCandidates"), StringComparison.Ordinal);
+        Assert.Contains("public.items", Str(r, "withCandidates"), StringComparison.Ordinal);
+        Assert.DoesNotContain("No index candidate", Str(r, "withCandidates"), StringComparison.Ordinal);
+    }
+
     /// <summary>#12912: an ok answer with candidates also carries a message, and the page still gets its rows.</summary>
     [Fact]
     public void AnOkAnswerThatCarriesAMessage_GivesThePageItsCandidates()

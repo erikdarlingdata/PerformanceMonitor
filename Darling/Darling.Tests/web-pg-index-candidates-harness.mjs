@@ -75,6 +75,37 @@ if (scenario === "rows") {
   const res = await util.apiGet("/api/read/get_pg_index_candidates");
   out.kind = res.kind;
   out.rows = page.candidateRows(res.data?.candidates || []).length;
+} else if (scenario === "panels") {
+  /* #12989: the shipped panels of a PostgreSQL server's tabs, each loaded with one stand-in answer, as the text its body drew. */
+  document.createElementNS = (_ns, t) => new FakeNode(t);
+  FakeNode.prototype.setAttribute = function (k, v) { this.attrs[k] = String(v); if (k === "class") this.className = String(v); };
+  let answer = null;
+  globalThis.fetch = async () => new Response(JSON.stringify(answer), { status: 200, headers: { "Content-Type": "application/json" } });
+  const { POSTGRES_TABS } = await import(pathToFileURL(root + "/pages/server-tabs.js").href);
+  const ctx = { hours: 48, label: "last 48 hours", card: {}, databases: [] };
+  const load = async (title, body) => {
+    answer = body;
+    for (const tab of POSTGRES_TABS) {
+      let nodes = [];
+      try { nodes = tab.build("s", ctx).flat(Infinity).filter(Boolean); } catch { continue; }
+      const panel = nodes.flatMap((n) => (n.all ? n.all((x) => x.attrs["data-title"] === title) : []))[0];
+      if (!panel) continue;
+      const drawn = panel.children[panel.children.length - 1];
+      for (let i = 0; i < 200 && /loading/i.test(drawn.className + " " + drawn.textContent); i++) await new Promise((r) => setImmediate(r));
+      return drawn.textContent;
+    }
+    throw new Error("no panel " + title);
+  };
+  const engine = "This server does not collect it, and never will. This is a permanent engine capability gap, not a collection outage.";
+  const sources = (state, reason) => [{ name: "qualstats", state, reason }, { name: "fk", state: "empty", reason: null }];
+  const message = "Service message. Not read clean: qualstats (see sources).";
+  out.engine = await load("Index Candidates", { status: "empty", message, sources: sources("not_collected", engine), warnings: [], candidates: [] });
+  for (const status of ["unavailable", "precondition"])
+    out[status] = await load("Index Candidates", { status, message, sources: sources(status, "Reason for " + status + "."), warnings: [], candidates: [] });
+  out.notCollected = await load("Index Candidates", { status: "not_collected", message, sources: [{ name: "qualstats", state: "not_collected", reason: "Reason A." }, { name: "fk", state: "not_collected", reason: "Reason B." }], warnings: [], candidates: [] });
+  out.noSources = await load("Index Candidates", { status: "unavailable", message: "The server is offline." });
+  out.withCandidates = await load("Index Candidates", { status: "ok", message, sources: [{ name: "qualstats", state: "not_collected", reason: engine }, { name: "fk", state: "used", reason: null }], warnings: [], candidates: [bare] });
+  out.other = await load("Checkpoints and WAL", { status: "empty", message: "Nothing was written.", sources: sources("unavailable", "Not for this panel.") });
 } else {
   throw new Error("unknown scenario " + scenario);
 }

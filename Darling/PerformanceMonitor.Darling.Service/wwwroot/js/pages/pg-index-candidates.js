@@ -136,6 +136,19 @@ export function sourceNotesText(data) {
   return lines.length ? lines.join(" ") : null;
 }
 
+/**
+ * #12989: what the panel says for an answer with no candidate, in place of the read's message, which points an MCP reader at `sources`. Each source
+ * and its reason follow the lead. Null for an answer that names no source (an offline server's), so the read's own message stays.
+ */
+export function noCandidateText(data) {
+  if (!data || !Array.isArray(data.sources) || !data.sources.length) return null;
+  const lead = data.status === "empty"
+    ? "No index candidate in this window: every source that can run was read clean and found nothing."
+    : "No index candidate in this window, and this is not an all-clear.";
+  const notes = sourceNotesText(data);
+  return notes ? lead + " " + notes : lead;
+}
+
 export const PG_INDEX_CANDIDATE_COLUMNS = [
   { key: "rank", label: "Rank", format: "int" },
   { key: "table", label: "Table" },
