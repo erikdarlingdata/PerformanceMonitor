@@ -138,7 +138,7 @@ public sealed class ViewerOfflineCardThemeFillTests
     private static Sample SampleCard(FrameworkElement host, RenderTargetBitmap pixels, FrameworkElement card, ServerSummaryItem item)
     {
         var border = Descendants<Border>(card).First(b => b.Width == CardWidth);
-        var status = Descendants<TextBlock>(card).First(t => t.Text == item.StatusDisplay);
+        var status = Descendants<TextBlock>(card).First(t => t.Text == item.StatusLine);
         var lastCollectLabel = Descendants<TextBlock>(card).First(t => t.Text == "Last Collect:");
         var lastCollect = Descendants<TextBlock>(card).First(t => t.Parent == lastCollectLabel.Parent && Grid.GetRow(t) == Grid.GetRow(lastCollectLabel) && Grid.GetColumn(t) == 2);
         var memory = Descendants<TextBlock>(card).First(t => t.Text == "Memory:");
@@ -163,7 +163,8 @@ public sealed class ViewerOfflineCardThemeFillTests
     {
         var (offline, healthy, background) = Rendered(theme);
 
-        Assert.Equal("Offline", offline.StatusText);
+        /* The word, then how many of the metrics have a reading, as the web card says it. */
+        Assert.Matches(@"^Offline(, \d of \d measured)?$", offline.StatusText);
         /* The stamp, and in Server Time its clock's offset in brackets after it. */
         Assert.Matches(@"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}( \(UTC\u2060[+-]\d{2}:\d{2}\))?$", offline.LastCollectText);
 

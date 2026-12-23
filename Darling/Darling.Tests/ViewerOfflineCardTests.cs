@@ -95,7 +95,7 @@ public sealed class ViewerOfflineCardTests
         var found = Shown(OfflineCard(), card =>
         {
             var visible = ClippedTextProbe.Descendants(card).OfType<TextBlock>().Where(t => t.IsVisible).Select(t => t.Text).ToList();
-            return (Offline: visible.Count(t => t == "Offline"), Cross: visible.Count(t => t == "✗"));
+            return (Offline: visible.Count(t => t.Contains("Offline", StringComparison.Ordinal)), Cross: visible.Count(t => t == "✗"));
         });
 
         Assert.Equal(1, found.Offline);

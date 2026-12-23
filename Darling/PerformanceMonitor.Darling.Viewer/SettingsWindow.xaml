@@ -1188,7 +1188,7 @@
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <TextBlock x:Name="DailyReportPreviewSubject" Margin="20,6,0,0" TextWrapping="Wrap" FontWeight="SemiBold" Visibility="Collapsed"
                                            Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBox x:Name="DailyReportPreviewText" Margin="20,4,0,0" IsReadOnly="True" FontFamily="Consolas" MaxHeight="300" Visibility="Collapsed"
+                                <TextBox AutomationProperties.Name="Report preview" x:Name="DailyReportPreviewText" Margin="20,4,0,0" IsReadOnly="True" FontFamily="Consolas" MaxHeight="300" Visibility="Collapsed"
                                          AcceptsReturn="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
                             </StackPanel>
                         </Border>
