@@ -36,6 +36,7 @@ public partial class FinOpsTab
                 /* #5558: databases this server holds only as an Availability Group secondary copy are left to the primary's findings. */
                 FinOpsRecommendationsSecondaryNote.Text = view.Note ?? "";
                 FinOpsRecommendationsSecondaryNote.Visibility = view.Note is null ? Visibility.Collapsed : Visibility.Visible;
+                FinOpsRecommendationsDataGrid.Tag = view.NoEstimateText;
                 _finopsRecommendationsFilterMgr!.UpdateData(view.Rows);
                 FinOpsRecommendationsNoDataMessage.Text = view.EmptyText ?? "";
                 FinOpsRecommendationsNoDataMessage.Visibility = view.Rows.Count == 0 && view.EmptyText is not null ? Visibility.Visible : Visibility.Collapsed;

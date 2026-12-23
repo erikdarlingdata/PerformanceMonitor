@@ -1345,7 +1345,7 @@
                                             <Style TargetType="TextBlock" BasedOn="{StaticResource NumericCell}">
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding EstMonthlySavings}" Value="{x:Null}">
-                                                        <Setter Property="ToolTip" Value="{Binding NoEstimateText}"/>
+                                                        <Setter Property="ToolTip" Value="{Binding Tag, RelativeSource={RelativeSource AncestorType=DataGrid}}"/>
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>

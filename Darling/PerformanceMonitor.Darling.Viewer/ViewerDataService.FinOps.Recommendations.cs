@@ -196,19 +196,19 @@ public sealed partial class ViewerDataService
         }
 
         var rows = answer.Recommendations.Select(RecommendationRow.From).ToList();
-        foreach (var row in rows)
-        {
-            row.NoEstimateText = PgAwsCostFigures.NoEstimateText;
-        }
-
         var lines = PgAwsCostFigures.ScreenLines(answer.Checks);
         return new(rows, lines.Count > 0 ? string.Join("\n", lines) : null,
-            answer.Checks.All(c => c.Status == PgAwsCostFigures.Ok) ? PgAwsCostFigures.NoFindingsText : null);
+            answer.Checks.All(c => c.Status == PgAwsCostFigures.Ok) ? PgAwsCostFigures.NoFindingsText : null,
+            PgAwsCostFigures.NoEstimateText);
     }
 }
 
 /// <summary>The Recommendations sub-tab's content. A null <c>EmptyText</c> shows nothing under an empty grid: the note says why.</summary>
-public sealed record RecommendationsView(List<RecommendationRow> Rows, string? Note, string? EmptyText, bool NotCollected = false);
+public sealed record RecommendationsView(List<RecommendationRow> Rows, string? Note, string? EmptyText,
+    string NoEstimateText = RecommendationsView.NoCostEstimateText, bool NotCollected = false)
+{
+    public const string NoCostEstimateText = "No estimate: set this server's Monthly Cost ($) in its server settings to see estimated savings.";
+}
 
 /// <summary>
 /// One FinOps recommendation row, a flat projection mirroring Lite's <c>RecommendationRow</c>, with a formatted savings string
@@ -222,10 +222,6 @@ public sealed class RecommendationRow
     public string Finding { get; set; } = "";
     public string Detail { get; set; } = "";
     public decimal? EstMonthlySavings { get; set; }
-
-    /// <summary>The tooltip on an empty savings cell.</summary>
-    [System.Text.Json.Serialization.JsonIgnore]
-    public string NoEstimateText { get; set; } = "No estimate: set this server's Monthly Cost ($) in its server settings to see estimated savings.";
 
     /// <summary>The savings as text ("$1,500"), or empty with no estimate. The grid binds the number itself (a dash with a tooltip when empty); this is the plain text form.</summary>
     public string EstMonthlySavingsDisplay => EstMonthlySavings.HasValue ? $"${EstMonthlySavings.Value:N0}" : "";
