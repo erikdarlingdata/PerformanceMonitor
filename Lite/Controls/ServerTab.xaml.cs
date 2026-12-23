@@ -337,7 +337,7 @@ public partial class ServerTab : UserControl
         foreach (var grid in new DataGrid[] { QuerySnapshotsGrid, QueryStatsGrid, ProcedureStatsGrid,
             QueryStoreGrid, PlanCorrectionGrid, BlockedProcessReportGrid, DeadlockGrid, RunningJobsGrid,
             ServerConfigGrid, DatabaseConfigGrid, DatabaseScopedConfigGrid, AutomaticTuningGrid, TraceFlagsGrid, ConfigAuditGrid,
-            CollectionHealthGrid, CollectionLogGrid, LatchStatsGrid, SpinlockStatsGrid,
+            CollectionHealthGrid, CollectionLogGrid, SweepPressureStatsGrid, HeaviestCollectorsGrid, AlertingReadsGrid, LatchStatsGrid, SpinlockStatsGrid,
             SchedulerIssuesGrid, SevereErrorsGrid, MemoryConditionsGrid,
             MemoryBrokerGrid, MemoryNodeOomGrid, SignificantWaitsGrid, CpuTasksGrid, IoIssuesGrid,
             DefaultTraceGrid, ServerConfigChangesGrid, DatabaseConfigChangesGrid, TraceFlagChangesGrid })
