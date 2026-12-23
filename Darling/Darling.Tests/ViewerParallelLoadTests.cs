@@ -22,6 +22,7 @@ using Xunit;
 
 namespace PerformanceMonitor.Darling.Tests;
 
+/* #1776 own-store: the one live fact mints its own scratch database through ScratchPostgres. */
 /// <summary>#12862: the fleet Overview's independent reads start together, and PerfCast draws its projection before the plan risks.</summary>
 public sealed class ViewerParallelLoadTests
 {
@@ -208,12 +209,32 @@ public sealed class ViewerParallelLoadTests
             var first = tab.LoadProjectionAsync();
 
             tab.ServerComboBox.SelectedItem = Two[1];
-            Assert.Contains(PerfCastTab.PlanRiskStoppedText, tab.PlanRiskNoteLine.Text, StringComparison.Ordinal);
-
             old.SetResult(new ViewerPerfCastPlanRisk("unavailable", "Old server sentence.", null));
             await first;
 
             Assert.DoesNotContain("Old server sentence.", tab.PlanRiskNoteLine.Text, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public void ANewRangeWhilePlanRiskRuns_SaysItStopped_AndDrawsNoOldAnswer()
+    {
+        StaTestThread.Run(async () =>
+        {
+            var tab = new PerfCastTab();
+            var old = Held<ViewerPerfCastPlanRisk>();
+            var next = Held<ViewerPerfCastRead>();
+            var calls = 0;
+            tab.InitializeWith(Two, (_, _) => ++calls == 1 ? Task.FromResult(Answer(old.Task)) : next.Task);
+            var first = tab.LoadProjectionAsync();
+
+            tab.LookbackComboBox.SelectedIndex = 0;
+            Assert.Equal(2, calls);
+            old.SetResult(new ViewerPerfCastPlanRisk("unavailable", "Old range sentence.", null));
+            await first;
+
+            Assert.Contains(PerfCastTab.PlanRiskStoppedText, tab.PlanRiskNoteLine.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("Old range sentence.", tab.PlanRiskNoteLine.Text, StringComparison.Ordinal);
         });
     }
 }
