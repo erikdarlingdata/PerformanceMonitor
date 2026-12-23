@@ -501,7 +501,7 @@ public sealed class DarlingMcpSessionTools
             WaitDrillDownHelper.WaitCategory.Correlated => "related",
             _ => "filtered",
         };
-        return new WaitView(kind, description + capNote, sortedBy, sortedBy + "_desc", page.PopulationCount, page.Rows.OrderByDescending(key).ToList(), noHeads);
+        return new WaitView(kind, description + capNote, sortedBy, sortedBy + "_desc", page.PopulationCount, page.Rows, noHeads);
     }
 
     private static WaitDrillDownHelper.SnapshotInfo ToSnapshotInfo(DarlingSessionReader.ActiveQueryRow row) => new()

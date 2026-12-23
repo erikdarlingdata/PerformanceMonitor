@@ -290,7 +290,7 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
   const waitText = wait ? el("span", { text: "Only requests waiting on " + wait + ". " }) : null;
   const describeWait = (data) => {
     const view = data && data.wait_view;
-    if (view && view.kind !== "filtered") waitText.textContent = wait + ". " + view.description + " ";
+    if (view && view.kind === "filtered") waitText.textContent = wait + ". " + view.description + " ";
     return null;
   };
   const panel = tablePanel(
