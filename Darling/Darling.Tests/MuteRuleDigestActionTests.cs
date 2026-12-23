@@ -305,4 +305,20 @@ public sealed class MuteRuleDigestActionTests
         Assert.True(mutedOutcome.Muted);
         Assert.Null(mutedOutcome.Hold);
     }
+
+    [Fact]
+    public void TheMuteList_WordsTheStatusAndTheButton_AsTheWebDoes()
+    {
+        var rule = new MuteRule();
+        Assert.Equal(("Enabled", "Pause"), (rule.StatusDisplay, rule.ToggleVerb));
+
+        rule.StartsAtUtc = DateTime.UtcNow.AddDays(1);
+        Assert.Equal("Upcoming", rule.StatusDisplay);
+
+        rule.Enabled = false;
+        Assert.Equal(("Paused", "Enable"), (rule.StatusDisplay, rule.ToggleVerb));
+
+        rule.ExpiresAtUtc = DateTime.UtcNow.AddDays(-1);
+        Assert.Equal("Expired", rule.StatusDisplay);
+    }
 }

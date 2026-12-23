@@ -79,8 +79,8 @@
         <TextBox Grid.Row="5" x:Name="NoteBox" AcceptsReturn="True" TextWrapping="Wrap" Height="80"
                  VerticalScrollBarVisibility="Auto" Margin="0,0,0,8"/>
 
-        <TextBlock Grid.Row="6" Text="Expires (UTC, yyyy-MM-dd or yyyy-MM-dd HH:mm; empty for never)" HorizontalAlignment="Left" Margin="0,0,0,4"/>
-        <TextBox Grid.Row="7" x:Name="ExpiresBox" Margin="0,0,0,8"/>
+        <TextBlock Grid.Row="6" Text="Expires (local time; blank = never)" HorizontalAlignment="Left" Margin="0,0,0,4"/>
+        <TextBox Grid.Row="7" x:Name="ExpiresBox" Margin="0,0,0,8" ToolTip="yyyy-MM-dd or yyyy-MM-dd HH:mm, in the time zone the Viewer displays."/>
 
         <StackPanel Grid.Row="8" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
             <!-- No IsDefault: a multi-line note makes Enter-to-submit a surprise, as in the mute rule dialog (#1828/#1859). -->

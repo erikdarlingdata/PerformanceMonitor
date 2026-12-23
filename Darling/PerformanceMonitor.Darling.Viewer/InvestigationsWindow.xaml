@@ -67,6 +67,7 @@
                             <DataGridTextColumn Header="Opened" Binding="{Binding OpenedDisplay}" Width="150" SortMemberPath="OpenedAtUtc"/>
                             <DataGridTextColumn Header="Server" Binding="{Binding ServerName}" Width="*"/>
                             <DataGridTextColumn Header="Family" Binding="{Binding Family}" Width="110"/>
+                            <DataGridTextColumn Header="Metric" Binding="{Binding FirstMetric}" Width="130"/>
                             <DataGridTextColumn Header="State" Binding="{Binding State}" Width="70"/>
                             <DataGridTextColumn Header="Alerts" Binding="{Binding AlertCount}" Width="50"/>
                             <DataGridTextColumn Header="Claimed by" Binding="{Binding ClaimedBy}" Width="100"/>

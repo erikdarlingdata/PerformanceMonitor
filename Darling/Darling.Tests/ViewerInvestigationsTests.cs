@@ -138,6 +138,22 @@ public sealed class ViewerInvestigationsValidationTests
             () => viewer.RecordInvestigationFeedbackAsync(Guid.NewGuid(), "fine", null, null, null, "erik"));
         Assert.StartsWith("The feedback was not recorded. verdict:", feedbackVerdict.Message, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void TheReportPane_ShowsEveryReport_WithItsQueriesAndFamily()
+    {
+        var family = Guid.NewGuid();
+        var text = InvestigationsWindow.FormatReports(
+        [
+            new InvestigationReportViewRow { RootCause = "newest cause", QueriesRunJson = "[\"select 1\",\"select 2\"]", FamilyOf = family },
+            new InvestigationReportViewRow { RootCause = "older cause" },
+        ]);
+
+        Assert.True(text.IndexOf("newest cause", StringComparison.Ordinal) < text.IndexOf("older cause", StringComparison.Ordinal));
+        Assert.Contains("Queries run (2):" + Environment.NewLine + "select 1" + Environment.NewLine + "select 2", text, StringComparison.Ordinal);
+        Assert.Contains("Family of: " + family, text, StringComparison.Ordinal);
+        Assert.Equal("No report yet.", InvestigationsWindow.FormatReports([]));
+    }
 }
 
 /// <summary>

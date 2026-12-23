@@ -111,6 +111,7 @@ public sealed class ViewerGridTimeColumnSortMemberTests
         { "AlertsHistoryTab.xaml", "AlertsDataGrid", "TimeLocal", Name(typeof(ViewerAlertRow)), "AlertTime" },
         { "JobHistoryTab.xaml", "JobHistoryDataGrid", "RunTimeLocal", Name(typeof(ViewerJobHistoryRow)), "RunDateTimeUtc" },
         { "MuteRulesWindow.xaml", "RulesGrid", "ExpiresDisplay", Name(typeof(MuteRule)), "ExpiresAtUtc" },
+        { "MuteRulesWindow.xaml", "RulesGrid", "CreatedDisplay", Name(typeof(MuteRule)), "CreatedAtUtc" },
         { "AlertRulesWindow.xaml", "RulesGrid", "ExpiryText", Name(typeof(AlertRuleRow)), "ExpiresAtUtc" },
         { "FleetSweepsTab.xaml", "WatchItemsDataGrid", "FirstSeen", Name(typeof(FleetSweepWatchRow)), "FirstSeenUtc" },
         { "FleetSweepsTab.xaml", "WatchItemsDataGrid", "LastSeen", Name(typeof(FleetSweepWatchRow)), "LastSeenUtc" },
@@ -228,6 +229,7 @@ public sealed class ViewerGridTimeColumnSortMemberTests
         { "AgentChangesTab.xaml", "ChangesGrid", "WhenDisplay", Name(typeof(AgentChangeViewRow)), "CalledAtUtc" },
         { "AgentChangesTab.xaml", "RefusalsGrid", "WhenDisplay", Name(typeof(AgentRefusalViewRow)), "AtUtc" },
         { "AgentChangesTab.xaml", "ProposalsGrid", "ExpiresDisplay", Name(typeof(ProposalViewRow)), "ExpiresAtUtc" },
+        { "AgentChangesTab.xaml", "ProposalsGrid", "ProposedDisplay", Name(typeof(ProposalViewRow)), "ProposedAtUtc" },
         { "ServerActionsTab.xaml", "ServersGrid", "ChangedDisplay", Name(typeof(ServerActionViewRow)), "ChangedAtUtc" },
 
         /* #7213: the People window's Changed column and the identities grid's Added column (its text ends in " by name"). */

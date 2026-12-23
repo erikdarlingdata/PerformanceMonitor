@@ -37,6 +37,7 @@
                       CanUserDeleteRows="False"
                       MouseDoubleClick="PatternsGrid_MouseDoubleClick">
                 <DataGrid.Columns>
+                    <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="70"/>
                     <DataGridTextColumn Header="Server" Binding="{Binding ServerDisplay}" Width="120"/>
                     <DataGridTextColumn Header="Metric" Binding="{Binding MetricDisplay}" Width="130"/>
                     <DataGridTextColumn Header="Time" Binding="{Binding TimeDisplay}" SortMemberPath="TimeOfDaySortKey" Width="60"/>

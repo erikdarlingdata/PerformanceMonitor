@@ -37,25 +37,19 @@
             <DataGrid x:Name="RulesGrid"
                       Style="{StaticResource DarkGrid}"
                       CanUserDeleteRows="False"
+                      SelectionChanged="RulesGrid_SelectionChanged"
                       MouseDoubleClick="RulesGrid_MouseDoubleClick">
                 <DataGrid.Columns>
-                    <DataGridTemplateColumn Header="Enabled" Width="60">
-                        <DataGridTemplateColumn.CellTemplate>
-                            <DataTemplate>
-                                <CheckBox IsChecked="{Binding Enabled, UpdateSourceTrigger=PropertyChanged}"
-                                          IsEnabled="{Binding RulesAreEditable, RelativeSource={RelativeSource AncestorType=Window}}"
-                                          HorizontalAlignment="Center" VerticalAlignment="Center"
-                                          Click="EnabledCheckBox_Click"/>
-                            </DataTemplate>
-                        </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
+                    <DataGridTextColumn Header="Status" Binding="{Binding StatusDisplay, Mode=OneWay}" Width="80"/>
                     <DataGridTextColumn Header="Metric" Binding="{Binding MetricName}" Width="130"/>
                     <DataGridTextColumn Header="Server" Binding="{Binding ServerName}" Width="130"/>
+                    <DataGridTextColumn Header="Matches" Binding="{Binding Summary, Mode=OneWay}" Width="220"/>
                     <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="*"/>
                     <DataGridTextColumn Header="Action" Binding="{Binding ActionDisplay}" Width="90"/>
                     <DataGridTextColumn Header="Schedule" Binding="{Binding Converter={StaticResource ScheduleConverter}, Mode=OneWay}" Width="200"/>
                     <DataGridTextColumn Header="Starts" Binding="{Binding StartsDisplay}" Width="140" SortMemberPath="StartsAtUtc"/>
                     <DataGridTextColumn Header="Expires" Binding="{Binding ExpiresDisplay}" Width="140" SortMemberPath="ExpiresAtUtc"/>
+                    <DataGridTextColumn Header="Created" Binding="{Binding CreatedDisplay, Mode=OneWay}" Width="140" SortMemberPath="CreatedAtUtc"/>
                 </DataGrid.Columns>
             </DataGrid>
             <TextBlock x:Name="NoRulesMessage"
@@ -69,7 +63,7 @@
         <StackPanel x:Name="ActionButtonsPanel" Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Left" Margin="0,12,0,0">
             <Button AutomationProperties.AutomationId="AddRuleButton" Content="_Add Rule..." Width="100" Height="28" Margin="0,0,8,0" Click="AddRule_Click"/>
             <Button Content="_Edit" Width="80" Height="28" Margin="0,0,8,0" Click="EditRule_Click"/>
-            <Button Content="_Toggle" Width="80" Height="28" Margin="0,0,8,0" Click="ToggleRule_Click"/>
+            <Button x:Name="ToggleButton" Content="Pa_use" Width="80" Height="28" Margin="0,0,8,0" Click="ToggleRule_Click"/>
             <Button Content="_Delete" Width="80" Height="28" Margin="0,0,8,0" Click="DeleteRule_Click"/>
             <Button Content="_Purge Expired" Width="110" Height="28" Click="PurgeExpired_Click"/>
         </StackPanel>

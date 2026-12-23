@@ -63,7 +63,10 @@ public partial class KnownPatternEditDialog : Window
             TimeZoneBox.Text = existing.TimeZone ?? "";
             WindowBox.Text = existing.WindowMinutes.ToString(CultureInfo.InvariantCulture);
             NoteBox.Text = existing.Note;
-            ExpiresBox.Text = existing.ExpiresAtUtc is { } at ? at.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "";
+            ExpiresBox.Text = existing.ExpiresAtUtc is { } at
+                ? TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(at, DateTimeKind.Utc), ViewerTimeHelper.FleetWideZone())
+                    .ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+                : "";
         }
     }
 

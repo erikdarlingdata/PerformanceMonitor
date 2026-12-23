@@ -123,25 +123,11 @@ public partial class ManageMuteRulesWindow : Window
         }
     }
 
-    private async void EnabledCheckBox_Click(object sender, RoutedEventArgs e)
+    /* The button says what it will do to the selected rule (#12805). The access key avoids Edit's and Purge's. */
+    private void RulesGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (sender is not CheckBox cb || cb.DataContext is not MuteRule rule) return;
-        if (PendingRestoreNotice.Refuse("config_mute_rules", this))
-        {
-            /* The two-way binding already flipped the shared rule object; put it back, then the box (MuteRule raises no change events). */
-            rule.Enabled = !(cb.IsChecked == true);
-            cb.IsChecked = rule.Enabled;
-            return;
-        }
-
-        var saved = await _muteRuleService.SetRuleEnabledAsync(rule.Id, cb.IsChecked == true);
-        if (!saved)
-        {
-            /* The store refused it: the shared rule object is flipped but the cache must not be; put both back. */
-            rule.Enabled = !(cb.IsChecked == true);
-            cb.IsChecked = rule.Enabled;
-            PendingRestoreNotice.SaveFailed(this);
-        }
+        var verb = (RulesGrid.SelectedItem as MuteRule)?.ToggleVerb ?? "Pause";
+        ToggleButton.Content = verb.Insert(verb == "Pause" ? 2 : 1, "_");
     }
 
     private void RulesGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)

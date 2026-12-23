@@ -73,6 +73,20 @@ public partial class NotificationRoutesWindow : Window
             }
 
             ViewerNotificationRouteScope.Annotate(routes, _scopeInputs);
+
+            /* A failed read leaves the use null, which reads "use unknown". */
+            try
+            {
+                var use = await _dataService.GetNotificationRouteAgentUseAsync();
+                foreach (var route in routes)
+                {
+                    route.AgentUse = use.TryGetValue(route.RouteId, out var counts) ? counts : (0, 0);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+            }
+
             _routes.Clear();
             foreach (var route in routes.OrderByDescending(r => r.RouteId))
             {

@@ -153,6 +153,10 @@ public sealed class ProposalViewRow
     /// <summary>The agent's own words, labelled as the agent's wherever they are shown.</summary>
     public string Reason { get; init; } = "";
 
+    public DateTime ProposedAtUtc { get; init; }
+
+    public string ProposedDisplay => ViewerTimeHelper.FormatFleetWide(ProposedAtUtc, "yyyy-MM-dd HH:mm");
+
     public DateTime ExpiresAtUtc { get; init; }
 
     public bool SinglePerson { get; init; }
@@ -210,6 +214,7 @@ public sealed class ProposalViewRow
                     if (!Guid.TryParse(Text(item, "proposal_id"), out var id))
                         continue;
                     _ = DateTime.TryParse(Text(item, "expires_at"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var expires);
+                    _ = DateTime.TryParse(Text(item, "proposed_at"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var proposed);
                     rows.Add(new ProposalViewRow
                     {
                         ProposalId = id,
@@ -220,6 +225,7 @@ public sealed class ProposalViewRow
                         State = Text(item, "state") ?? "",
                         Agent = Text(item, "agent") ?? "",
                         Reason = Text(item, "reason") ?? "",
+                        ProposedAtUtc = DateTime.SpecifyKind(proposed, DateTimeKind.Utc),
                         ExpiresAtUtc = DateTime.SpecifyKind(expires, DateTimeKind.Utc),
                         SinglePerson = Flag(item, "single_person"),
                         CanApproveHere = Flag(item, "can_approve_here"),
