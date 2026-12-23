@@ -131,14 +131,24 @@ public sealed class McpBlockingTools
     private const int DeadlockGraphPreviewLength = 2000;
 
     [McpServerTool(Name = "get_deadlock_detail"), Description("Gets the deadlock graph XML for a specific time range, NEWEST FIRST. Returns the raw XML that can be analyzed for lock resources, process details, and deadlock chains. Only deadlocks that CARRY a graph are counted against limit, so the page is limit graphs rather than limit rows; deadlocks_returned, truncated and oldest_returned_deadlock_time / newest_returned_deadlock_time describe the page the same way get_deadlocks does, and truncated means the window held more graphs than limit. deadlock_graph_xml is a preview by default (deadlock_graph_xml_truncated: true), pass full_graph for the whole graph." + McpHelpers.UtcStampsDescription)]
-    public static async Task<string> GetDeadlockDetail(
+    public static Task<string> GetDeadlockDetail(
         LocalDataService dataService,
         ServerManager serverManager,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history. Default 24.")] int hours_back = 24,
         [Description("Maximum deadlocks WITH a graph to return, newest first. Default 5. Read truncated to know whether the window held more.")] int limit = 5,
         [Description("Return each graph's full XML instead of a 2000-character preview. Default false.")] bool full_graph = false,
-        [Description(McpHelpers.AsOfDescription)] string? as_of = null)
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0) =>
+        GetDeadlockDetailPage(dataService, serverManager, server_name, hours_back, limit, full_graph, as_of, offset, McpResponseBudget.DefaultBytes);
+
+    /// <summary>
+    /// <c>get_deadlock_detail</c>'s read. <paramref name="responseByteBudget"/> holds the MCP page to the response budget
+    /// (#12930); null returns every row.
+    /// </summary>
+    internal static async Task<string> GetDeadlockDetailPage(
+        LocalDataService dataService, ServerManager serverManager, string? server_name = null, int hours_back = 24, int limit = 5,
+        bool full_graph = false, string? as_of = null, int offset = 0, int? responseByteBudget = null)
     {
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
@@ -148,7 +158,7 @@ public sealed class McpBlockingTools
             var hoursError = McpHelpers.ValidateWindow(hours_back, as_of, out var windowEnd);
             if (hoursError != null) return hoursError;
 
-            var limitError = McpHelpers.ValidateTop(limit);
+            var limitError = McpHelpers.ValidateTop(limit) ?? McpHelpers.ValidateOffset(offset, limit, "limit");
             if (limitError != null) return limitError;
 
             /* #3541 A3: the graph predicate moved INTO the SQL (graphOnly), so the fetch can be the caller's
@@ -156,9 +166,12 @@ public sealed class McpBlockingTools
                50 for XML in C#, so a caller asking for five graphs had at most fifty rows to find them in,
                and a run of graph-less rows at the newest end read as "no deadlock XML in the window" while
                older graphs sat behind the cap. */
-            var candidates = await dataService.GetRecentDeadlocksAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd, limit: limit + 1, graphOnly: true);
-            var truncated = candidates.Count > limit;
-            var withXml = truncated ? candidates.Take(limit).ToList() : candidates;
+            var candidates = await dataService.GetRecentDeadlocksAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd, limit: offset + limit + 1, graphOnly: true);
+            var fromOffset = candidates.Skip(offset).ToList();
+            var truncated = fromOffset.Count > limit;
+            var withXml = fromOffset.Take(limit).ToList();
+            if (offset > 0 && candidates.Count > 0 && candidates.Count <= offset)
+                return McpHelpers.Status("empty", $"No deadlocks with a graph past offset {offset}: the window holds {candidates.Count}.");
             if (withXml.Count == 0)
             {
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "deadlocks")
@@ -173,11 +186,12 @@ public sealed class McpBlockingTools
             }
 
             /* #4966: where this server's deadlocks data starts for the window. An event list, so the floor is the
-               earlier of the coverage probe and the oldest event the page shows. */
+               earlier of the coverage probe and the oldest event the page shows. A cut page claims only the reach of the
+               deadlocks it keeps (#12930), so there is a notice for every length it can be cut to. */
             var requestedStart = windowEnd.AddHours(-hours_back);
-            var notice = await McpQueryTools.EventWindowNoticeAsync(
-                () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.Deadlocks, resolved.ServerId, requestedStart, windowEnd),
-                withXml.Min(r => r.DeadlockTime), requestedStart, windowEnd, "deadlocks");
+            var notices = await McpQueryTools.EventWindowNoticePrefixesAsync(
+                dataService, QueryWindowRelation.Deadlocks, resolved.ServerId, withXml.Select(r => r.DeadlockTime).ToList(), requestedStart, windowEnd, "deadlocks");
+            var notice = notices[withXml.Count];
 
             var result = withXml.Select(r =>
             {
@@ -197,7 +211,7 @@ public sealed class McpBlockingTools
                 };
             });
 
-            return JsonSerializer.Serialize(new
+            var reply = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -217,6 +231,21 @@ public sealed class McpBlockingTools
                 order = "deadlock_time_desc",
                 deadlocks = result
             }, McpHelpers.JsonOptions);
+
+            /* #12930: the MCP page is held to the response budget, oldest deadlocks left off. */
+            return responseByteBudget is int budget
+                ? McpResponseBudget.CapOffsetReply(reply, "deadlocks", "newest first", "deadlocks", "limit", offset, McpResponseBudget.AsOfArgument(windowEnd),
+                    (payload, kept, inScope) =>
+                    {
+                        payload["deadlocks_returned"] = kept;
+                        payload["truncated"] = truncated || kept < inScope;
+                        payload["oldest_returned_deadlock_time"] = McpHelpers.FormatEffectiveStart(withXml.Take(kept).Min(r => r.DeadlockTime));
+                        payload["newest_returned_deadlock_time"] = McpHelpers.FormatEffectiveStart(withXml.Take(kept).Max(r => r.DeadlockTime));
+                        payload["effective_start"] = notices[kept].EffectiveStart;
+                        payload["window_truncated"] = notices[kept].WindowTruncated;
+                        payload["truncation_note"] = notices[kept].TruncationNote;
+                    }, budget, " A deadlock collected between the calls can move the pages, so one can repeat and the new one be missed.")
+                : reply;
         }
         catch (Exception ex)
         {

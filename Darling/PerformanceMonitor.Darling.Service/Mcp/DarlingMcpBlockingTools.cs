@@ -599,7 +599,7 @@ public sealed class DarlingMcpBlockingTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_deadlock_detail"), Description("Gets the deadlock graph XML for a specific time range, NEWEST FIRST, for lock resources, process details and deadlock chains, with each deadlock's parsed per-process rows in processes[] (absent values left off; sql_text is a preview). processes[] holds at most 12 rows per deadlock and a default page shares 24 rows across its deadlocks; processes_truncated counts the rows cut. Only deadlocks that CARRY a graph count against limit; deadlocks_returned, truncated and oldest/newest_returned_deadlock_time describe the page as get_deadlocks does, and truncated means the window held more graphs than limit. deadlock_graph_xml is a preview (deadlock_graph_xml_truncated: true) unless full_graph; a dedup_key call gets the whole graph, every process row up to the cap, and longer sql_text." + McpHelpers.UtcStampsDescription)]
-    public static async Task<string> GetDeadlockDetail(
+    public static Task<string> GetDeadlockDetail(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history. Default 24.")] int hours_back = 24,
@@ -608,14 +608,27 @@ public sealed class DarlingMcpBlockingTools
         [Description("Return each graph's full XML instead of a 2000-character preview. Default false. A dedup_key call ignores this and always returns the full graph.")] bool full_graph = false,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0) =>
+        GetDeadlockDetailPage(postgres, server_name, hours_back, limit, dedup_key, full_graph, as_of, logger, cancellationToken, offset, McpResponseBudget.DefaultBytes);
+
+    /// <summary>
+    /// <c>get_deadlock_detail</c>'s read. <paramref name="responseByteBudget"/> holds the MCP page to the response budget
+    /// (#12930); null returns every row. A <c>dedup_key</c> call is never cut.
+    /// </summary>
+#pragma warning disable CA1068
+    internal static async Task<string> GetDeadlockDetailPage(
+        NpgsqlDataSource postgres, string? server_name = null, int hours_back = 24, int limit = 5, string? dedup_key = null,
+        bool full_graph = false, string? as_of = null, ILogger? logger = null, CancellationToken cancellationToken = default,
+        int offset = 0, int? responseByteBudget = null)
+#pragma warning restore CA1068
     {
         var (resolved, error) = await DarlingServerResolver.ResolveWithFingerprintNameAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
         var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd);
         if (validation != null) return validation;
-        validation = McpHelpers.ValidateTop(limit);
+        validation = McpHelpers.ValidateTop(limit) ?? McpHelpers.ValidateOffset(offset, limit, "limit");
         if (validation != null) return validation;
 
         try
@@ -633,7 +646,7 @@ public sealed class DarlingMcpBlockingTools
                 "no deadlock XML in the window" while older graphs sat behind the cap. Under a dedup_key the
                 fetch is the stated fingerprint scan ceiling + 1, as on get_deadlocks.
             */
-            var fetch = filtering ? DarlingBlockingReader.FingerprintScanCeiling + 1 : limit + 1;
+            var fetch = filtering ? DarlingBlockingReader.FingerprintScanCeiling + 1 : offset + limit + 1;
             var candidates = await DarlingBlockingReader.GetRecentDeadlocksAsync(
                 postgres, resolved.ServerId, now.AddHours(-hours_back), now, fetch, graphOnly: true, cancellationToken: cancellationToken);
             var scanTruncated = filtering && candidates.Count > DarlingBlockingReader.FingerprintScanCeiling;
@@ -676,13 +689,20 @@ public sealed class DarlingMcpBlockingTools
                 candidates = kept;
             }
 
-            var truncated = candidates.Count > limit;
-            var withXml = candidates.Take(limit).ToList();
+            if (offset > 0 && candidates.Count <= offset)
+                return McpHelpers.Status("empty", $"No deadlocks with a graph past offset {offset}: the window holds {candidates.Count}."
+                    + (filtering ? ScanCeilingClause(scanTruncated) : string.Empty));
 
-            /* #4966: as get_deadlocks, over the deadlocks that carry a graph. */
-            var notice = await DarlingMcpWindowNotice.ReadEventAsync(
+            var fromOffset = candidates.Skip(offset).ToList();
+            var truncated = fromOffset.Count > limit;
+            var withXml = fromOffset.Take(limit).ToList();
+
+            /* #4966: as get_deadlocks, over the deadlocks that carry a graph. A cut page claims only the reach of the deadlocks
+               it keeps (#12930), so there is a notice for every length it can be cut to; the last one is the whole page's. */
+            var notices = await DarlingMcpWindowNotice.ReadEventPrefixesAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, "deadlocks", resolved.ServerName, windowStart, now, cancellationToken),
-                withXml.Min(r => r.DeadlockTime), windowStart, now, "deadlocks", logger: logger, cancellationToken: cancellationToken);
+                withXml.Select(r => (DateTime?)r.DeadlockTime).ToList(), windowStart, now, "deadlocks", logger: logger, cancellationToken: cancellationToken);
+            var notice = notices[withXml.Count];
 
             /* #4198: filtering (a dedup_key) already narrowed the page to one named incident, so that call
                is exempt from the preview cut — see DeadlockGraphPreviewLength's doc comment. */
@@ -692,6 +712,14 @@ public sealed class DarlingMcpBlockingTools
                (full_graph or a dedup_key) keeps the per-deadlock cap and the longer preview. */
             var rowBudget = DarlingDeadlockProcessRows.DefaultPageRowBudget;
             var statementLength = showFullGraph ? DarlingDeadlockProcessRows.StatementPreviewLength : DarlingDeadlockProcessRows.DefaultStatementPreviewLength;
+            /* #12930: the shared rows are spent from the read's first deadlock, so a deadlock has the same rows on a later
+               page as on the page that held it from the start. */
+            if (!showFullGraph)
+            {
+                foreach (var skipped in candidates.Take(offset))
+                    rowBudget -= DarlingDeadlockProcessRows.Build(skipped.DeadlockGraphXml, skipped.DeadlockTime, rowBudget, statementLength).Processes.Count;
+            }
+
             var result = withXml.Select((r, i) =>
             {
                 var (processes, processesTruncated) = DarlingDeadlockProcessRows.Build(
@@ -710,7 +738,7 @@ public sealed class DarlingMcpBlockingTools
                 collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 deadlock_time = McpHelpers.FormatUtcInstant(r.DeadlockTime),
                 victim_process_id = r.VictimProcessId,
-                dedup_key = keys[i],
+                dedup_key = keys[offset + i],
                 processes,
                 processes_truncated = processesTruncated,
                 deadlock_graph_xml = showFullGraph ? filteredGraph : McpHelpers.Truncate(filteredGraph, DeadlockGraphPreviewLength),
@@ -743,7 +771,26 @@ public sealed class DarlingMcpBlockingTools
             }, McpHelpers.JsonOptions);
 
             /* A failed probe costs the notice, never the rows (see DarlingMcpWindowNotice.ReadAsync). */
-            return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            var reply = notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+
+            /* #12930: the MCP page is held to the response budget, oldest deadlocks left off. A dedup_key call names one
+               incident and is returned whole. */
+            return responseByteBudget is int budget && !filtering
+                ? McpResponseBudget.CapOffsetReply(reply, "deadlocks", "newest first", "deadlocks", "limit", offset, McpResponseBudget.AsOfArgument(windowEnd),
+                    (payload, kept, inScope) =>
+                    {
+                        payload["deadlocks_returned"] = kept;
+                        payload["truncated"] = truncated || kept < inScope;
+                        payload["oldest_returned_deadlock_time"] = McpHelpers.FormatEffectiveStart(withXml.Take(kept).Min(r => r.DeadlockTime));
+                        payload["newest_returned_deadlock_time"] = McpHelpers.FormatEffectiveStart(withXml.Take(kept).Max(r => r.DeadlockTime));
+                        if (!notices[kept].IsUnavailable)
+                        {
+                            payload["effective_start"] = notices[kept].EffectiveStart;
+                            payload["window_truncated"] = notices[kept].WindowTruncated;
+                            payload["truncation_note"] = notices[kept].TruncationNote;
+                        }
+                    }, budget, " A deadlock collected between the calls can move the pages, so one can repeat and the new one be missed.")
+                : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
