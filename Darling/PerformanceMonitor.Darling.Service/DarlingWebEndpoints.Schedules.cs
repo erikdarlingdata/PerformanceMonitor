@@ -33,11 +33,11 @@ public static partial class DarlingWebEndpoints
     /// </summary>
     internal static void MapScheduleAndStateEditors(WebApplication app, NpgsqlDataSource postgres, ILogger logger, WebAdminArm? adminArm = null)
     {
-        app.MapGet("/api/database-states", (HttpContext context) => AnswerEditorAsync(context, "/api/database-states", logger, async () =>
+        app.MapGet("/api/database-states", async (HttpContext context) => await AnswerEditorAsync(context, "/api/database-states", logger, async () =>
             ToolAnswer(await DarlingMcpDatabaseStateTools.GetDatabaseStateExpectations(
                 postgres, context.Request.Query["server_name"].ToString(), null, context.RequestAborted))));
 
-        app.MapPut("/api/database-states", (HttpContext context) => WriteEditorAsync(context, "/api/database-states", logger, async body =>
+        app.MapPut("/api/database-states", async (HttpContext context) => await WriteEditorAsync(context, "/api/database-states", logger, async body =>
         {
             var source = WebAdminArm.SourceFor(adminArm, context, postgres);
             var server = Text(body, "server_name") ?? string.Empty;
@@ -60,7 +60,7 @@ public static partial class DarlingWebEndpoints
             return (StatusCodes.Status200OK, new JsonObject { ["status"] = "set" });
         }));
 
-        app.MapGet("/api/collector-schedules", (HttpContext context) => AnswerEditorAsync(context, "/api/collector-schedules", logger, async () =>
+        app.MapGet("/api/collector-schedules", async (HttpContext context) => await AnswerEditorAsync(context, "/api/collector-schedules", logger, async () =>
         {
             var server = context.Request.Query["server_name"].ToString();
             using var scopeError = new System.IO.StringWriter();
@@ -76,14 +76,14 @@ public static partial class DarlingWebEndpoints
                 scope.ServerId));
         }));
 
-        app.MapPut("/api/collector-schedules", (HttpContext context) => WriteEditorAsync(context, "/api/collector-schedules", logger, async body =>
+        app.MapPut("/api/collector-schedules", async (HttpContext context) => await WriteEditorAsync(context, "/api/collector-schedules", logger, async body =>
             await ApplyScheduleChangesAsync(WebAdminArm.SourceFor(adminArm, context, postgres), body, logger, context.RequestAborted)));
 
-        app.MapPost("/api/collector-schedules/reset", (HttpContext context) => WriteEditorAsync(context, "/api/collector-schedules/reset", logger, async body =>
+        app.MapPost("/api/collector-schedules/reset", async (HttpContext context) => await WriteEditorAsync(context, "/api/collector-schedules/reset", logger, async body =>
             ToolAnswer(await DarlingMcpCollectorScheduleTools.ResetCollectorSchedules(
                 WebAdminArm.SourceFor(adminArm, context, postgres), Text(body, "server_name"), logger, context.RequestAborted))));
 
-        app.MapPost("/api/collector-schedules/apply-default-to-all", (HttpContext context) => WriteEditorAsync(context, "/api/collector-schedules/apply-default-to-all", logger, async _ =>
+        app.MapPost("/api/collector-schedules/apply-default-to-all", async (HttpContext context) => await WriteEditorAsync(context, "/api/collector-schedules/apply-default-to-all", logger, async _ =>
         {
             var source = WebAdminArm.SourceFor(adminArm, context, postgres);
             var rows = await DarlingCliCommands.ReadCollectorScheduleRowsAsync(source, null, context.RequestAborted);
