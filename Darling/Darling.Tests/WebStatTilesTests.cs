@@ -34,6 +34,8 @@ public sealed class WebStatTilesTests
         var columns = loading.GetProperty("columns").GetString();
         Assert.Equal("repeat(5, minmax(0, 1fr))", columns);
 
+        Assert.True(doc.RootElement.GetProperty("swapped").GetProperty("newGrid").GetBoolean(), "the poll's swap did not happen");
+
         foreach (var way in new[] { "loaded", "shown", "swapped" })
         {
             var grid = doc.RootElement.GetProperty(way);

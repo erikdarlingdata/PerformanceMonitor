@@ -97,9 +97,12 @@ try {
   const old = renderPanel(desc());
   live.appendChild(old);
   await settle();
-  refreshUnit(live, old, renderPanel(desc()));
+  const fresh = renderPanel(desc());
   await settle();
-  out.swapped = look(live);
+  const before = live.byClass("stats")[0];
+  refreshUnit(live, old, fresh);
+  await settle();
+  out.swapped = { ...look(live), newGrid: live.byClass("stats")[0] !== before };
   console.log(JSON.stringify(out));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
