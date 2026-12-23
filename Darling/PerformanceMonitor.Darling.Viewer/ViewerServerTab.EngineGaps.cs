@@ -132,12 +132,14 @@ public partial class ViewerServerTab
         DateTime? serviceStartedUtc = null;
         var needsRead = NeedsCollectorRunRead(serverName, engineEdition, engineKind, collectorName, rowCount, awsRdsKind, sqlMajorVersion);
         var seenToRun = collectorsSeenToRun?.Contains(collectorName) == true;
+        var lastRunRead = false;
 
         if (!seenToRun && needsRead)
         {
             try
             {
                 (collectorLastRunUtc, serverLastCollectedUtc, serverFirstCollectedUtc) = await readLastRun(serverId, collectorName);
+                lastRunRead = true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -183,6 +185,14 @@ public partial class ViewerServerTab
             {
                 outcomeNote = null;
             }
+        }
+
+        /* #12900: a read that answered with no collection at all for the server: nothing here is an all-clear. A named skip says
+           more, and a failed read says nothing. */
+        if (lastRunRead && serverLastCollectedUtc is null && outcomeNote is null)
+        {
+            return EngineGapState(serverName, engineEdition, engineKind, collectorName, rowCount, awsRdsKind, collectorNeverRan: true,
+                neverRanNote: $"Nothing has been collected from {serverName} yet.", sqlMajorVersion);
         }
 
         return EngineGapStateFromRuns(

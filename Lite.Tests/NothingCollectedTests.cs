@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Controls;
@@ -53,5 +55,13 @@ public sealed class NothingCollectedTests
     {
         Assert.Equal("Collection is off for s, and nothing was collected before.", ServerTab.NothingCollectedNote("s", isEnabled: false));
         Assert.Equal("Nothing has been collected from s yet.", ServerTab.NothingCollectedNote("s", isEnabled: true));
+    }
+
+    [Fact]
+    public void EverySystemEventsGrid_AsksForASkippedRunBeforeItsAllClear([CallerFilePath] string thisFile = "")
+    {
+        var source = File.ReadAllText(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls", "ServerTab.SystemEvents.cs"));
+        Assert.Equal(8, Regex.Matches(source, @"await ShowSkipNoteAsync\(\w+NoDataMessage, ""system_health_events""").Count);
+        Assert.Contains("await ShowSkipNoteAsync(DefaultTraceNoDataMessage, \"default_trace_events\"", source, StringComparison.Ordinal);
     }
 }
