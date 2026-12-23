@@ -80,7 +80,8 @@ public sealed class ManageQueryTagsWindowTests
             window.PatternBox.Text = "typed*";
             window.RuleTagBox.SelectedItem = window.RuleTagBox.Items.Cast<QueryTagRow>().Single(t => t.Id == beta);
 
-            /* Someone else changes the priority and the enabled state meanwhile. */
+            /* Someone else renames the chosen tag and changes the rule's priority and enabled state meanwhile. */
+            await ExecAsync(source, $"UPDATE config.query_tags SET name = 'Gamma' WHERE id = {beta}", ct);
             await ExecAsync(source, $"UPDATE config.query_tag_rules SET priority = 7, enabled = false WHERE id = {rule.Id}", ct);
             await window.ReloadAsync();
             Assert.Equal(("typed*", (int?)beta, "7", (bool?)false),
