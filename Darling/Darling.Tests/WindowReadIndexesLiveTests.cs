@@ -19,7 +19,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #12859: the start pass builds the wait index on its hypertable, and the background step rebuilds the plain tables' indexes
-/// that a stop left invalid.
+/// that a stop left invalid. #1776 own-store: the test mints its own scratch database.
 /// </summary>
 public sealed class WindowReadIndexesLiveTests
 {
