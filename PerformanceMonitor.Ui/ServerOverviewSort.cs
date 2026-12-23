@@ -57,7 +57,7 @@ public static class ServerOverviewSort
                 : mode == ServerOverviewSortMode.Severity
                 ? items
                     .OrderBy(x => severityRank?.Invoke(x) ?? 0)          // 0 = worst
-                    .ThenByDescending(x => false)
+                    .ThenByDescending(x => advisorySelector?.Invoke(x) ?? false)
                     .ThenBy(x => nameSelector(x) ?? string.Empty, StringComparer.OrdinalIgnoreCase)
                 : items
                     .OrderByDescending(x => cpuSelector(x).HasValue)      // no-sample sinks last
