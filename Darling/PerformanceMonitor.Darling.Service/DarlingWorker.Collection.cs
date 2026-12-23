@@ -1348,7 +1348,11 @@ public sealed partial class DarlingWorker
                 }
             },
             compute: (serverId, now, token) => PgCapacityForecastPass.ComputeAsync(postgres, serverId, now, token),
-            prune: token => PgCapacityForecastStore.PruneAsync(postgres, token),
+            prune: async token =>
+            {
+                await PgCapacityForecastStore.PruneAsync(postgres, token);
+                await PgSchemaStateStore.PruneAsync(postgres, token);
+            },
             enabled: () => ShouldRunCollection(_paused),
             logger: _logger).RunAsync(stoppingToken);
 
