@@ -679,7 +679,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
 
         var ran = Root(await McpSessionTools.GetActiveQueries(Service(), _serverManager, ServerName, hours_back: 168));
 
-        Assert.Equal("empty", ran.GetProperty("status").GetString());
+        Assert.Equal("unavailable", ran.GetProperty("status").GetString());
         AssertNotWatched(EmptyHints(ran), "query_snapshots");
     }
 
@@ -711,7 +711,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
 
         var root = Root(await McpWaitTools.GetWaitingTasks(Service(), _serverManager, ServerName, hours_back: 1));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         AssertNotWatched(EmptyHints(root), "waiting_tasks");
     }
 
@@ -1046,7 +1046,9 @@ public sealed class McpWindowNoticeToolTests : IDisposable
     /// </summary>
     private static JsonElement EmptyHints(JsonElement root)
     {
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        var nothingWatched = root.GetProperty("hints").TryGetProperty("window_state", out var state)
+            && state.GetString() is not ("all_clear" or "partly_watched");
+        Assert.Equal(nothingWatched ? "unavailable" : "empty", root.GetProperty("status").GetString());
         return root.GetProperty("hints");
     }
 

@@ -254,7 +254,7 @@ public sealed class McpTopReadsCollectorRanEmptyTests : IClassFixture<SharedDuck
         var root = JsonDocument.Parse(await McpQueryTools.GetQueryDurationTrend(
             new LocalDataService(_duckDb), _serverManager, "TestServer", 1)).RootElement;
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal(state is "all_clear" or "partly_watched" ? "empty" : "unavailable", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
         Assert.Contains(expected, message, StringComparison.Ordinal);
         Assert.Equal(state == "all_clear", message.Contains("genuinely quiet", StringComparison.Ordinal));

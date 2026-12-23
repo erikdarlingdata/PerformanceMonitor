@@ -535,7 +535,7 @@ VALUES ($1, $2, $3, $4, $2, $5, $6)",
 
         var root = Root(await CallAsync(tool));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         AssertNothingHeld(root.GetProperty("hints"));
     }
 
@@ -551,7 +551,7 @@ VALUES ($1, $2, $3, $4, $2, $5, $6)",
 
         var root = Root(await CallAsync(tool, hoursBack: 1));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         AssertNothingHeld(root.GetProperty("hints"));
     }
 
@@ -884,7 +884,7 @@ VALUES ($1, $2, $3, 'system_health_events', $4, 12, 'SUCCESS', 0, $5)",
 
         var root = Root(await CallAsync(tool, hoursBack: 1));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
         Assert.DoesNotContain("NOT an all-clear", message, StringComparison.Ordinal);
         var hints = root.GetProperty("hints");

@@ -968,5 +968,7 @@ internal static class WebDataStartNote
         NothingFoundStatusByRead.TryGetValue(tool, out var expected)
         && payload["status"] is JsonValue word
         && word.TryGetValue<string>(out var status)
-        && string.Equals(status, expected, StringComparison.Ordinal);
+        && (string.Equals(status, expected, StringComparison.Ordinal)
+            /* #12948: an empty range nobody watched says "unavailable", and where the data starts is still worth a note. */
+            || (expected == "empty" && McpHelpers.IsEmptyEnvelope(payload.ToJsonString())));
 }

@@ -140,7 +140,7 @@ public sealed class LiteQueryTagRollupStatusTests : IDisposable
         using var doc = JsonDocument.Parse(await McpQueryTagUsageTools.GetResourceUseByTag(_service, _serverManager, ServerName, 1));
         var root = doc.RootElement;
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal(state is "all_clear" or "partly_watched" ? "empty" : "unavailable", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
         Assert.StartsWith("No resource use was collected in the window on this server.", message, StringComparison.Ordinal);
         Assert.Equal(state, root.GetProperty("hints").GetProperty("window_state").GetString());
@@ -155,7 +155,7 @@ public sealed class LiteQueryTagRollupStatusTests : IDisposable
     }
 
     [Fact]
-    public async Task OneSectionUnavailable_OthersEmpty_IsEmptyAndStillCarriesTheSections()
+    public async Task OneSectionUnavailable_OthersEmpty_StillCarriesTheSections()
     {
         await DropDeadlocksAsync();
 
@@ -163,7 +163,7 @@ public sealed class LiteQueryTagRollupStatusTests : IDisposable
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         Assert.Equal(6, root.GetProperty("sections").GetArrayLength());
         Assert.Contains("deadlocks is unavailable", root.GetProperty("message").GetString(), StringComparison.Ordinal);
     }

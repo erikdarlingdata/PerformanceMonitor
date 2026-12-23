@@ -926,7 +926,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
 
             var root = ParseEvent(await CallEventAsync(postgres, tool, name, 1, end.AddDays(-5)));
 
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean(), tool.Name);
             /* #12948: a tool whose collector ran once in the range names that run. One with no run says nothing was watched, and a tool the

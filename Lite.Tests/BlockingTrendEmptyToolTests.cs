@@ -266,7 +266,7 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
         var root = JsonDocument.Parse(await McpHealthTools.GetCurrentWaitsTrend(
             service, _serverManager, ServerName, 4, null, as_of: DateTime.UtcNow.AddDays(-5).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture))).RootElement;
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
         Assert.DoesNotContain("all-clear", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
     }

@@ -80,6 +80,7 @@ public sealed class DarlingBlockingStatsReadTests
                 healthy server its collection is broken, sending someone to fix what is working.
             */
             await SeedCollectorRunAsync(connection, ct, "blocked_process_report", MinutesAgo(20));
+            await SeedCollectorRunAsync(connection, ct, "deadlocks", MinutesAgo(20));
 
             var healthy = await DarlingMcpDataTools.GetBlockingStats(dataSource, ServerName, 24);
             var healthyDoc = JsonDocument.Parse(healthy);
