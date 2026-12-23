@@ -55,6 +55,11 @@ const built = model.buildTimeline({
   server: envelope("not_collected", "This server does not collect server counters."),
 }, null);
 const row = (k) => built.rows.find((r) => r.key === k);
+/* One checkpoint sample beside a server trend whose collector did not run: nothing was measured, so no restart count. */
+const unmeasured = model.buildTimeline({
+  checkpoints: envelope("empty", "Only one snapshot exists, so this is too early rather than quiet."),
+  server: envelope("unavailable", "The collector did not run."),
+}, null);
 const strip = (k) => built.strips.find((s) => s.key === k);
 const drawn = timeline.drawTimeline(built, { from: T0, to: T0 + 3600000 }, 900, null).node;
 const noneText = (attr, key) => {
@@ -100,6 +105,7 @@ console.log(JSON.stringify({
   events: row("events").note,
   logs: row("logs").note,
   cpu: noneText("data-strip", "cpu"),
+  restarts: unmeasured.rows.find((r) => r.key === "restarts").note,
   tps: strip("tps").note,
   touching,
   fewest: Math.min(...counts),

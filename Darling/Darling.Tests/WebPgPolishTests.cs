@@ -54,12 +54,13 @@ public sealed class WebPgPolishTests
     {
         var r = Run();
 
-        foreach (var key in new[] { "deadlocks", "cpu" })
-        {
-            var cell = r.GetProperty(key);
-            Assert.True(cell.GetProperty("shown").GetString()!.Length < 45, cell.GetProperty("shown").GetString());
-            Assert.True(cell.GetProperty("hover").GetString()!.Length > cell.GetProperty("shown").GetString()!.Length);
-        }
+        var deadlocks = r.GetProperty("deadlocks");
+        Assert.Equal("None reported in this window.", deadlocks.GetProperty("shown").GetString());
+        Assert.StartsWith("No deadlock was reported.", deadlocks.GetProperty("hover").GetString(), StringComparison.Ordinal);
+
+        /* A trend answers "empty" when nothing was measured, so the strip and the Restarts row keep the read's sentence. */
+        Assert.Equal("No CPU sample was stored for this server.", r.GetProperty("cpu").GetProperty("shown").GetString());
+        Assert.DoesNotContain("None", r.GetProperty("restarts").GetString(), StringComparison.Ordinal);
 
         Assert.Equal("The collector did not run.", r.GetProperty("events").GetString());
         Assert.Equal("Log capture needs a setup step.", r.GetProperty("logs").GetString());
