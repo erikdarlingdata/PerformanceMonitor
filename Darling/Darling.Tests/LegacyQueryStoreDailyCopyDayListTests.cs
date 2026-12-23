@@ -194,7 +194,7 @@ WHERE m.bucket >= '{D0.AddDays(13):yyyy-MM-dd}'::timestamp", ct);
 
     private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
     {
-        /* The seed insert writes a few hundred thousand rows, which can pass the driver's 30 seconds on a busy runner. */
+        /* The set-up fills and compresses hundreds of thousands of rows, which can pass the default 30 seconds on a busy machine. */
         await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 180 };
         await command.ExecuteNonQueryAsync(ct);
     }
