@@ -406,7 +406,7 @@ public sealed class McpHealthTools
                 collector = r.CollectorName,
                 status = r.HealthStatus,
                 total_runs = r.TotalRuns,
-                successes = r.SuccessCount,
+                
                 errors = r.ErrorCount,
                 /* #3754: runs whose XE session was missing or could not be created (SESSION_MISSING). Its
                    own number rather than folded into errors, because it is not one: it feeds no band (the
