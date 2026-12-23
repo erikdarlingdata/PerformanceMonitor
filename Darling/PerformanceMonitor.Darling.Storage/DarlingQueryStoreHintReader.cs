@@ -138,19 +138,17 @@ GROUP BY h.database_name";
 newest AS MATERIALIZED (
     SELECT database_name, collection_time AS newest_capture FROM marks WHERE mr = 1),
 live AS MATERIALIZED (
-    SELECT n.database_name, h.*
+    SELECT h.database_name, h.collection_time, h.query_hint_id, h.query_id, h.query_hint_text, h.last_query_hint_failure_reason,
+           h.query_hint_failure_count, h.source_desc
     FROM newest AS n
-    CROSS JOIN LATERAL (
-        SELECT collection_time, query_hint_id, query_id, query_hint_text, last_query_hint_failure_reason, query_hint_failure_count, source_desc
-        FROM collect.query_store_hints
-        WHERE server_id = $1 AND database_name = n.database_name AND collection_time = n.newest_capture
-          AND query_hint_id IS NOT NULL AND ($5::bigint IS NULL OR query_id = $5)
-        OFFSET 0) AS h),
+    JOIN collect.query_store_hints AS h ON h.database_name = n.database_name AND h.collection_time = n.newest_capture
+    WHERE h.server_id = $1 AND h.collection_time = ANY(ARRAY(SELECT newest_capture FROM newest))
+      AND h.query_hint_id IS NOT NULL AND ($5::bigint IS NULL OR h.query_id = $5)),
 hints AS MATERIALIZED (
     SELECT database_name, query_id, query_hint_id, collection_time
     FROM collect.query_store_hints
     WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND query_hint_id IS NOT NULL
-      AND database_name = ANY(ARRAY(SELECT database_name FROM newest)) AND query_id = ANY(ARRAY(SELECT query_id FROM live))),
+      AND database_name = ANY(ARRAY(SELECT database_name FROM live)) AND query_id = ANY(ARRAY(SELECT query_id FROM live))),
 {AbsentCtes}";
 
     /// <summary>
