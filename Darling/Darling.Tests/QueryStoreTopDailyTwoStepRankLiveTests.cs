@@ -428,8 +428,8 @@ FROM generate_series(0, 5) AS i;";
     /// <summary>
     /// The window's length decides whether the daily statement runs at all: a window with whole built days inside it is answered by the
     /// daily statement (through its hourly edges), and its rows are the single aggregate's. A window under a day holds no whole day, so
-    /// the read returns rows with no day taken from the summary and the ranking here is not in its statement: from the raw table over
-    /// every database, from the interval table for a named one. Each for every combination of the three filters.
+    /// the read returns rows with no day taken from the summary and the ranking here is not in its statement. Each for every combination
+    /// of the three filters.
     /// </summary>
     [Theory]
     [MemberData(nameof(Filters))]

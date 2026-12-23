@@ -443,6 +443,13 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
+    /// Whether raw reaches back to a history window's start for one server. $1 server_id, $2 the start (naive UTC). A store without raw
+    /// chunks has no other sign of what its purge deleted (#12998).
+    /// </summary>
+    private const string RawReachesStartSql =
+        "SELECT EXISTS (SELECT 1 FROM query_store_stats WHERE server_id = $1 AND collection_time <= $2)";
+
+    /// <summary>
     /// The interval-table tier: gate and read in one read-only REPEATABLE READ transaction, as the grid's. Null when raw holds the window's
     /// start, when the table is not proven, or on any fault except cancellation, and raw answers then.
     /// </summary>
@@ -457,6 +464,16 @@ public sealed partial class ViewerDataService
             await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
             {
                 await readOnly.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await using (var probe = new NpgsqlCommand(RawReachesStartSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
+            {
+                probe.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+                probe.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
+                if (await probe.ExecuteScalarAsync(cancellationToken) is true)
+                {
+                    return null;
+                }
             }
 
             /* No window is long enough by length alone: raw lists every snapshot, so the table serves only what raw dropped. */

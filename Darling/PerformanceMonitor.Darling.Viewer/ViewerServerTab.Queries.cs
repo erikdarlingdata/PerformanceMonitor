@@ -451,28 +451,30 @@ public partial class ViewerServerTab
     /// #4231: the Queries-tab grid header's "Showing since &lt;effective start&gt;" disclosure, shown when <paramref name="floor"/>
     /// sits past <see cref="RawWindowFloor.IsTruncated"/>'s slack after <paramref name="requestedStartUtc"/>, collapsed otherwise.
     /// The time is <c>yyyy-MM-dd HH:mm:ss</c> in the display zone on the invariant culture (<see cref="BannerTime"/>).
-    /// <para>#12998: a plan whose start is at or after <paramref name="rangeEndUtc"/> covers none of the range, so the banner says the
-    /// store no longer holds it and names no start.</para>
+    /// <para>#12998: a plan whose start is at or after <paramref name="rangeEndUtc"/> covers none of the range. The table can still
+    /// hold rows of it that the gate cannot prove, so the banner says no complete history, and names where that starts and why.</para>
     /// </summary>
     internal static void UpdateTruncationBanner(TextBlock banner, DateTime? floor, DateTime requestedStartUtc, string? tierSuffix = null,
         HourlyServed? hourly = null, QueryStoreIntervalWide.WideReadPlan? widePlan = null, QueryStoreIntervalWide.WideReadPlan? slicerPlan = null,
         DateTime? rangeEndUtc = null)
     {
-        const string NotHeld = "The store no longer holds this range";
-        if (widePlan?.EffectiveStart >= rangeEndUtc)
+        static string StartsAt(QueryStoreIntervalWide.WideReadPlan plan) =>
+            $"it starts {BannerTime(plan.ReadStart)}{QueryStoreIntervalWide.BannerReason(plan.StartBound)}";
+
+        if (widePlan is { UseTable: true } gridPlan && gridPlan.ReadStart >= rangeEndUtc)
         {
-            banner.Text = NotHeld;
+            banner.Text = $"No complete Query Store history for this range, {StartsAt(gridPlan)}";
             banner.Visibility = Visibility.Visible;
             return;
         }
 
-        if (slicerPlan?.EffectiveStart >= rangeEndUtc)
+        if (slicerPlan is { UseTable: true } sliced && sliced.ReadStart >= rangeEndUtc)
         {
             /* The slicer has no start in the range. Raw's floor is the grid's own only when raw served the grid. */
             UpdateTruncationBanner(banner, widePlan is null ? floor : null, requestedStartUtc, tierSuffix, hourly, widePlan);
             banner.Text = banner.Visibility == Visibility.Visible
-                ? $"{banner.Text} · slicer: the store no longer holds this range"
-                : "Slicer: the store no longer holds this range";
+                ? $"{banner.Text} · slicer: no complete history for this range, {StartsAt(sliced)}"
+                : $"Slicer: no complete history for this range, {StartsAt(sliced)}";
             banner.Visibility = Visibility.Visible;
             return;
         }
@@ -618,7 +620,7 @@ public partial class ViewerServerTab
     /// banner and the web's notice are: a non-Gregorian calendar would print another year. It shows seconds, since a
     /// whole-minute note could print the range's own start minute. Every such note on the server tab uses this.
     /// </summary>
-    private static string BannerTime(DateTime naiveUtc) =>
+    internal static string BannerTime(DateTime naiveUtc) =>
         PerformanceMonitor.Ui.DisplayZone.Format(naiveUtc, ViewerTimeHelper.CurrentDisplayZone(), "yyyy-MM-dd HH:mm:ss");
 
     /// <summary>

@@ -21,23 +21,24 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #12998: the Query Store grid's banner over a custom range the interval table cannot answer. The plan then starts at or after the
-/// range's end, and the banner says the range is no longer held instead of naming that start. Driven through the tab's own load.
+/// range's end, and the banner says the range has no complete history, where that starts and why. Driven through the tab's own load.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test works inside its own ScratchPostgres database. */
 [Collection("viewer-time-statics")]
 [Trait("Cost", "Slow")]
 public sealed class ViewerQueryStoreNotHeldBannerLiveTests
 {
-    private const string NotHeld = "The store no longer holds this range";
+    private const string Grid = "No complete Query Store history for this range, it starts ";
+    private const string Slicer = "Slicer: no complete history for this range, it starts ";
 
     [Theory]
-    [InlineData("slow cadence", 0, false, NotHeld)]
-    [InlineData("purge edge", -6, false, NotHeld)]
-    [InlineData("coverage began later", -6, false, NotHeld)]
-    [InlineData("held", 0, false, null)]
-    [InlineData("slow cadence", 0, true, "Slicer: the store no longer holds this range")]
-    [InlineData("held", 0, true, null)]
-    public async Task ACustomRange_NamesNoStartAtOrAfterItsEnd(string why, int startDay, bool rawServesTheGrid, string? expected)
+    [InlineData("slow cadence", 0, false, Grid, " (slow Query Store cadence)")]
+    [InlineData("purge edge", -6, false, Grid, " (interval table keeps 10 days)")]
+    [InlineData("coverage began later", -6, false, Grid, " (interval table complete from then)")]
+    [InlineData("held", 0, false, null, null)]
+    [InlineData("slow cadence", 0, true, Slicer, " (slow Query Store cadence)")]
+    [InlineData("held", 0, true, null, null)]
+    public async Task ACustomRange_WithoutCompleteHistory_SaysWhereItStartsAndWhy(string why, int startDay, bool rawServesTheGrid, string? sentence, string? reason)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(ct, cadenceMinutes: why == "slow cadence" ? 61 : null);
@@ -53,7 +54,7 @@ public sealed class ViewerQueryStoreNotHeldBannerLiveTests
         await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
         var (start, end) = (S.AddDays(startDay), S.AddDays(startDay).AddHours(6));
         var plan = (await viewer.GetQueryStoreTopQueriesWithReachAsync(ServerId, start, end, literalEndUtc: end, cancellationToken: ct)).Plan;
-        Assert.True(plan is { } served && served.ReadStart >= end == (expected is not null), $"the case must set up its plan, but it is {plan}");
+        Assert.True(plan is { } served && served.ReadStart >= end == (sentence is not null), $"the case must set up its plan, but it is {plan}");
 
         string? shown = null;
         StaTestThread.Run(async () =>
@@ -94,6 +95,6 @@ public sealed class ViewerQueryStoreNotHeldBannerLiveTests
             }
         });
 
-        Assert.Equal(expected, shown);
+        Assert.Equal(sentence is null ? null : sentence + ViewerServerTab.BannerTime(plan!.Value.ReadStart) + reason, shown);
     }
 }

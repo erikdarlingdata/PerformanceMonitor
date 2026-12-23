@@ -81,9 +81,8 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
         await WriteAsync(rig, 4, S.AddHours(3), ct);
         await WriteAsync(rig, 4, S.AddHours(3), ct, collectedAfterMinutes: 20, executions: 9);
 
-        /* A plain store cannot say what raw still holds, so its old range asks the table from the start. */
         var before = await viewer.GetQueryStoreHistoryAsync(ServerId, "qsA", 4, S, End, ct);
-        Assert.Equal(timescale ? [3L, 9L] : [9L], before.Select(r => r.ExecutionCount));
+        Assert.Equal([3L, 9L], before.Select(r => r.ExecutionCount));
         await DropDaySFromRawAsync(rig, ct);
 
         var after = Assert.Single(await viewer.GetQueryStoreHistoryAsync(ServerId, "qsA", 4, S, End, ct));
