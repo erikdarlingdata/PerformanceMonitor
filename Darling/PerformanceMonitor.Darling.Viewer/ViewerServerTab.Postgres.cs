@@ -918,10 +918,10 @@ public partial class ViewerServerTab
         readFanOut.Release();
 
         ClientStep(timer, "PostgreSQL log events grid build", () => PgLogEventsGrid.ItemsSource = page.Rows);
-        await ShowEventDataStartAsync(PgLogEventsDataStartBanner, dataStartTask, "PostgreSQL Log Events", startUtc,
+        var dataStart = await ShowEventDataStartAsync(PgLogEventsDataStartBanner, dataStartTask, "PostgreSQL Log Events", startUtc,
             page.Rows.Select(r => (DateTime?)r.OccurredAtUtc), ViewerDataService.PgLogEventsRowCap);
 
-        ShowNote(PgLogEventsNote, PanelNoteParts("pg_log_events", page.Rows.Count,
+        var (logShort, logFull) = PgRangeNote(dataStart, startUtc, endUtc,
             "No log event was stored in this window.",
             "No classified log event was stored in this window. That is the healthy answer for the error "
             + "and lock-wait families, and it is also what a target with the relevant settings off looks "
@@ -929,7 +929,8 @@ public partial class ViewerServerTab
             + "log_lock_waits, spills need log_temp_files, autovacuum runs need log_autovacuum_min_duration (and PostgreSQL 19 and later "
             + "also needs log_autoanalyze_min_duration for automatic analyze runs). "
             + "It is also what an unreadable log, a log_timezone that is neither UTC nor a named zone, or a non-English lc_messages looks "
-            + "like. The Vacuum tab's plan-capture readiness panel reads the same file and reports those."),
+            + "like. The Vacuum tab's plan-capture readiness panel reads the same file and reports those.");
+        ShowNote(PgLogEventsNote, PanelNoteParts("pg_log_events", page.Rows.Count, logShort, logFull),
             page.Rows.Count == 0
                 ? string.Empty
                 : $"  Showing {page.Rows.Count} of {page.WindowTotal} distinct entries in the window, newest "
@@ -1053,7 +1054,8 @@ public partial class ViewerServerTab
         var view = rowsTask.Result;
         var rows = view.SamplerRows;
         readFanOut.Release();
-        UpdateTruncationBanner(PgWaitSamplingDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Wait Sampling"), startUtc);
+        var dataStart = await DataStartAnswerAsync(dataStartTask, "PostgreSQL Wait Sampling");
+        UpdateTruncationBanner(PgWaitSamplingDataStartBanner, dataStart.Start, startUtc);
         if (view.FromInsights)
         {
             ClientStep(timer, "PostgreSQL wait sampling grid build", () => PgWaitInsightsGrid.ItemsSource = view.InsightsRows);
@@ -1088,7 +1090,8 @@ public partial class ViewerServerTab
                       + "grid means the server waited on nothing worth sampling, which is the healthy answer.";
         if (rows.Count == 0)
         {
-            ShowNote(PgWaitSamplingNote, PanelNoteParts("pg_wait_sampling", 0, waitSamplingEmptyShort, waitSamplingEmptyFull));
+            var (waitShort, waitFull) = PgRangeNote(dataStart, startUtc, endUtc, waitSamplingEmptyShort, waitSamplingEmptyFull);
+            ShowNote(PgWaitSamplingNote, PanelNoteParts("pg_wait_sampling", 0, waitShort, waitFull));
         }
         else
         {
@@ -1294,16 +1297,17 @@ public partial class ViewerServerTab
         readFanOut.Release();
 
         ClientStep(timer, "PostgreSQL deadlocks grid build", () => PgDeadlocksGrid.ItemsSource = rows);
-        await ShowEventDataStartAsync(PgDeadlocksDataStartBanner, dataStartTask, "PostgreSQL Deadlocks", startUtc,
+        var dataStart = await ShowEventDataStartAsync(PgDeadlocksDataStartBanner, dataStartTask, "PostgreSQL Deadlocks", startUtc,
             rows.Select(r => (DateTime?)r.OccurredAtUtc), ViewerDataService.PgDeadlocksRowCap);
 
-        ShowNote(PgDeadlocksNote, PanelNoteParts("pg_deadlocks", rows.Count,
+        var (deadlockShort, deadlockFull) = PgRangeNote(dataStart, startUtc, endUtc,
             "No deadlock was reported in this window.",
             "No deadlock was reported in this window. That is the healthy answer, and it is also what an "
             + "unreadable server log looks like, or one PostgreSQL wrote in another language, since this "
             + "grid is filled by matching English message text. The Vacuum tab's plan-capture readiness "
             + "panel reads the same file and reports both: whether it can be read, and whether "
-            + "lc_messages leaves the messages in English."),
+            + "lc_messages leaves the messages in English.");
+        ShowNote(PgDeadlocksNote, PanelNoteParts("pg_deadlocks", rows.Count, deadlockShort, deadlockFull),
             rows.Count == 0
                 ? string.Empty
                 : "  Sightings counts how often the collector saw the SAME report while it stayed inside "
@@ -1367,9 +1371,12 @@ public partial class ViewerServerTab
         /* Released before the first banner await: the reads and probes are done or detached by here. */
         readFanOut.Release();
 
-        UpdateTruncationBanner(PgSessionStatesDataStartBanner, await DataStartOrNullAsync(sessionsStartTask, "PostgreSQL Session States"), startUtc);
-        UpdateTruncationBanner(PgXminDataStartBanner, await DataStartOrNullAsync(xminStartTask, "PostgreSQL Xmin Horizon"), startUtc);
-        UpdateTruncationBanner(PgAutovacuumDataStartBanner, await DataStartOrNullAsync(autovacuumStartTask, "PostgreSQL Autovacuum"), startUtc);
+        var sessionsStart = await DataStartAnswerAsync(sessionsStartTask, "PostgreSQL Session States");
+        var xminStart = await DataStartAnswerAsync(xminStartTask, "PostgreSQL Xmin Horizon");
+        var autovacuumStart = await DataStartAnswerAsync(autovacuumStartTask, "PostgreSQL Autovacuum");
+        UpdateTruncationBanner(PgSessionStatesDataStartBanner, sessionsStart.Start, startUtc);
+        UpdateTruncationBanner(PgXminDataStartBanner, xminStart.Start, startUtc);
+        UpdateTruncationBanner(PgAutovacuumDataStartBanner, autovacuumStart.Start, startUtc);
 
         ClientStep(timer, "PostgreSQL session states grid build", () => PgSessionStatesGrid.ItemsSource = sessionsTask.Result.Select(PgDisplay.SessionState).ToList());
 
@@ -1377,15 +1384,18 @@ public partial class ViewerServerTab
            collector stores nothing when every transaction is short — and it is an all-clear about a SAMPLE,
            so a transaction that opened and closed between two captures left no trace to find. Saying only
            the first half would overstate it; saying only the second would read as broken collection. */
+        var sessionsQuiet = PgRangeNote(sessionsStart, startUtc, endUtc,
+            "No session held a transaction open past the collector's floor in this window. Zero rows "
+                + "is the HEALTHY answer here rather than a missing read: the collector stores nothing "
+                + "when every transaction is short. It is also a SAMPLE taken once per collection cycle, "
+                + "not an event log: PostgreSQL records nothing about session state unless something "
+                + "asks, so a transaction that opened and closed between two captures is genuinely "
+                + "invisible here.",
+            string.Empty).Short;
         PgSessionStatesNote.Text = PgCollectorIsGatedOff("pg_session_states")
             ? PanelNote("pg_session_states", 0, string.Empty)
             : sessionsTask.Result.Count == 0
-                ? "No session held a transaction open past the collector's floor in this window. Zero rows "
-                  + "is the HEALTHY answer here rather than a missing read: the collector stores nothing "
-                  + "when every transaction is short. It is also a SAMPLE taken once per collection cycle, "
-                  + "not an event log: PostgreSQL records nothing about session state unless something "
-                  + "asks, so a transaction that opened and closed between two captures is genuinely "
-                  + "invisible here."
+                ? sessionsQuiet
                 : "Duration is NOT evidence that a session is starving vacuum. Read the Pinned Horizon "
                   + "column, where \"" + PgDisplay.PinsNothingText + "\" means the session held neither a "
                   + "snapshot nor a transaction id in any sample and terminating it would not reclaim one "
@@ -1397,20 +1407,22 @@ public partial class ViewerServerTab
         var (xminRows, xminCapturesInWindow) = xminTask.Result;
         var xminCurrent = xminRows.Where(r => r.IsCurrent).ToList();
         ClientStep(timer, "PostgreSQL xmin horizon grid build", () => PgXminHorizonGrid.ItemsSource = xminCurrent.Select(r => PgDisplay.Xmin(r, xminCapturesInWindow)).ToList());
-        ShowNote(PgXminNote, PanelNoteParts("pg_xmin_horizon", xminCurrent.Count,
+        var (xminShort, xminFull) = PgRangeNote(xminStart, startUtc, endUtc,
             "Nothing held the xmin horizon back in this window.",
             "Nothing held the xmin horizon back in this window: no long-running transaction, replication "
             + "slot, standby feedback or prepared transaction pinned an old xmin. Zero rows is the healthy "
-            + "answer here, not a missing read.",
+            + "answer here, not a missing read.");
+        ShowNote(PgXminNote, PanelNoteParts("pg_xmin_horizon", xminCurrent.Count, xminShort, xminFull,
             ClearedRows.Xmin(xminRows.Count - xminCurrent.Count)));
 
         var autovacuumCurrent = autovacuumTask.Result.Where(r => r.IsCurrent).ToList();
         ClientStep(timer, "PostgreSQL autovacuum grid build", () => PgAutovacuumGrid.ItemsSource = autovacuumCurrent.Select(PgDisplay.Autovacuum).ToList());
-        ShowNote(PgAutovacuumNote, PanelNoteParts("pg_autovacuum_stats", autovacuumCurrent.Count,
+        var (autovacuumShort, autovacuumFull) = PgRangeNote(autovacuumStart, startUtc, endUtc,
             "No table reported an autovacuum backlog in this window.",
             "No table reported an autovacuum backlog in this window. This collector runs on the WRITER "
             + "only (pg_stat_user_tables reports zeros on a replica), so an empty grid on a reader is "
-            + "expected rather than informative.",
+            + "expected rather than informative.");
+        ShowNote(PgAutovacuumNote, PanelNoteParts("pg_autovacuum_stats", autovacuumCurrent.Count, autovacuumShort, autovacuumFull,
             /* Current tables sort first, so a full page may have stopped before every cleared one: the count is then a floor. */
             ClearedRows.Autovacuum(autovacuumTask.Result.Count - autovacuumCurrent.Count, autovacuumTask.Result.Count >= PgGridRowLimit)));
 
@@ -1915,8 +1927,10 @@ public partial class ViewerServerTab
         readFanOut.Release();
         ViewerReadScope.Current.ThrowIfCancellationRequested(); // an answer for a range no longer shown is not drawn
 
-        UpdateTruncationBanner(PgTableBloatDataStartBanner, await DataStartOrNullAsync(bloatStartTask, "PostgreSQL Table Bloat"), startUtc);
-        UpdateTruncationBanner(PgIndexUsageDataStartBanner, await DataStartOrNullAsync(indexStartTask, "PostgreSQL Index Usage"), startUtc);
+        var bloatStart = await DataStartAnswerAsync(bloatStartTask, "PostgreSQL Table Bloat");
+        var indexStart = await DataStartAnswerAsync(indexStartTask, "PostgreSQL Index Usage");
+        UpdateTruncationBanner(PgTableBloatDataStartBanner, bloatStart.Start, startUtc);
+        UpdateTruncationBanner(PgIndexUsageDataStartBanner, indexStart.Start, startUtc);
 
         var bloat = bloatTask.Result;
         var indexes = indexTask.Result;
@@ -1928,6 +1942,9 @@ public partial class ViewerServerTab
            say which empty panels come from a collector that ran (a primary with nothing over the floor) and which from one that never did. */
         var storageEmpty = StorageEmptyTexts(
             bloatRows.Count == 0 || indexes.Count == 0 ? await Timed(timer, "PostgreSQL storage collector runs read", ReadStorageCollectorRunsAsync(startUtc, endUtc)) : null, _pgOffline);
+        /* #12943: the healthy sentence is cut to what the store holds; a writer-only sentence is no all-clear and stays. */
+        string Held((bool Failed, DateTime? Start) probe, string text) =>
+            text is TableBloatHealthyEmptyText or IndexUsageHealthyEmptyText ? PgRangeNote(probe, startUtc, endUtc, text, string.Empty).Short : text;
 
         /* The suppression count is stated ON THE PANEL rather than left to the per-row Confidence column,
            because the usual cause is a single instance-wide permissions gap: every row is suppressed for
@@ -1939,7 +1956,7 @@ public partial class ViewerServerTab
             ? PanelNote("pg_table_bloat_stats", 0, string.Empty)
             : bloatRows.Count == 0
                 /* #12033: the replica sentence is this panel's empty-state note, and only when no rows are stored: a failover moves the role. */
-                ? PanelGap(null, PgCollectorReplicaGap("pg_table_bloat_stats"), bloatRows.Count) ?? storageEmpty.TableBloat
+                ? PanelGap(null, PgCollectorReplicaGap("pg_table_bloat_stats"), bloatRows.Count) ?? Held(bloatStart, storageEmpty.TableBloat)
                 : suppressed == 0
                     ? "Bloat figures are ESTIMATES computed from column-width statistics - the table itself "
                       + "is never read. Confirm one with pgstattuple before rewriting anything."
@@ -1954,7 +1971,7 @@ public partial class ViewerServerTab
         PgIndexUsageNote.Text = PgCollectorIsGatedOff("pg_index_usage_stats")
             ? PanelNote("pg_index_usage_stats", 0, string.Empty)
             : indexes.Count == 0
-                ? PanelGap(null, PgCollectorReplicaGap("pg_index_usage_stats"), indexes.Count) ?? storageEmpty.IndexUsage
+                ? PanelGap(null, PgCollectorReplicaGap("pg_index_usage_stats"), indexes.Count) ?? Held(indexStart, storageEmpty.IndexUsage)
                 : "Scans are cumulative since each database's statistics were last reset. An index with no "
                   + "scans is a CANDIDATE, never a conclusion: check the Can It Go? column, and widen the "
                   + "window past the slowest scheduled job you have before acting - a monthly report looks "

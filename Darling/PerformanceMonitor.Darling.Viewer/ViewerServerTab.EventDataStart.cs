@@ -31,7 +31,7 @@ public partial class ViewerServerTab
     /// whatever the store covers (<see cref="ViewerEventDataStart.ReadHitCap"/>).</param>
     /// <param name="cappedSourceOldestUtc">For a merged grid, the oldest row of the read that filled its own cap
     /// (<see cref="ViewerEventDataStart.CappedSourceStart"/>), or null. It bounds the grid like the cap, with no slack.</param>
-    internal static async Task ShowEventDataStartAsync(
+    internal static async Task<(bool Failed, DateTime? Start)> ShowEventDataStartAsync(
         TextBlock banner, Task<DateTime?> probe, string surface, DateTime startUtc, IEnumerable<DateTime?> shownEventTimesUtc, int? rowCap = null,
         DateTime? cappedSourceOldestUtc = null)
     {
@@ -51,5 +51,6 @@ public partial class ViewerServerTab
         var comparedStartUtc = capped ? startUtc - DurationTrendRouting.TruncationSlack : startUtc;
         UpdateTruncationBanner(
             banner, ViewerEventDataStart.Of(coverageStart, earliestShown, readHitCap, probeFailed, cappedSourceOldestUtc), comparedStartUtc);
+        return (probeFailed, coverageStart);
     }
 }
