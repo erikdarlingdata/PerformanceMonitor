@@ -313,7 +313,7 @@ public partial class ViewerServerTab
 
         /* Two sections share this note: each load starts from the tab's own words, so a failure does not outlive it. */
         ShowNote(PgOverviewNote, new PanelNoteText(ViewerPostgresTabs.NoteFor("overview"), null));
-        PgOverviewNote.Visibility = Visibility.Visible;
+        PgOverviewNote.Visibility = PgOverviewNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         await RunPgSectionsAsync(
         [
