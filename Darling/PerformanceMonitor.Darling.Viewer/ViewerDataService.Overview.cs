@@ -1414,12 +1414,12 @@ public sealed class ServerSummaryItem
     /// semaphore to read (every PostgreSQL target).</summary>
     public bool? MemoryPressureForBand => ServerMetricSources.DmvSourced(HasMemoryPressure, IsPostgres);
 
-    /// <summary>Blocking as a BANDABLE reading - null when this card reads no blocking source for this engine. It is
+    /// <summary>Blocking as a BANDABLE reading - null when this card reads no blocking source for this engine, or when it counted zero over a window nothing watched (#12948). It is
     /// the wait count the card shows (<see cref="BlockingCount"/>, #5644 W1 and #7028): the unit the blocking alerts
     /// count, so a tier set to the alert's number means the same thing on the card.</summary>
     public int? BlockingCountForBand => IsPostgres
         ? (PgBlockingMeasured ? (int)Math.Min(PgBlockingCapturesWithBlocking, int.MaxValue) : null)
-        : BlockingCount;
+        : BlockingCount > 0 || BlockingWatched ? BlockingCount : null;
 
     /// <summary>#7028: the blocking band's snapshot arm in milliseconds, the largest total blocked wait of one DMV
     /// snapshot in the window after the Blocking Wait Time alert's persistence gate. 0 when the window holds no
@@ -1429,11 +1429,12 @@ public sealed class ServerSummaryItem
     /// <summary>The snapshot arm as a BANDABLE reading in seconds - null on a card that reads no blocking source.</summary>
     public double? PeakSnapshotWaitSecondsForBand => BlockingCountForBand.HasValue ? PeakSnapshotWaitMs / 1000.0 : null;
 
-    /// <summary>Deadlocks as a bandable reading (#3539). On a SQL Server card it is the count itself (an observation even at zero, #3272). On a
+    /// <summary>Deadlocks as a bandable reading (#3539). On a SQL Server card it is the count itself, and a zero is an observation only over a watched window (#12948). On a
     /// PostgreSQL card it is the <c>pg_stat_database</c> counter differenced over the window, a measurement only when at least one difference was taken
     /// (<see cref="PgDeadlockIntervals"/>), so an empty set reads Unknown rather than a measured zero (#3539 A6). <see cref="DeadlockSource"/> names the
     /// instrument and whether its collector ran (#3017).</summary>
-    public int? DeadlockCountForBand => !IsPostgres || PgDeadlockIntervals > 0 ? DeadlockCount : null;
+    public int? DeadlockCountForBand =>
+        (IsPostgres ? PgDeadlockIntervals > 0 : DeadlockCount > 0 || DeadlocksWatched) ? DeadlockCount : null;
 
     /// <summary>Memory band — Critical on any resource-semaphore pressure, else Healthy; no source Unknown.</summary>
     public HealthSeverity MemorySeverity => ServerHealthClassifier.MemorySeverity(MemoryPressureForBand);
@@ -1484,8 +1485,8 @@ public sealed class ServerSummaryItem
     /// legible.</summary>
     /* Through DeadlockCountForBand rather than the raw int so the rate and DeadlockSeverity below derive
        from ONE value - DeadlockDetail renders this on non-null alone, and a rate published for a count the
-       band did not see is the #3017 confusion one field over. Null exactly when the PostgreSQL arm took
-       no difference (#3539). */
+       band did not see is the #3017 confusion one field over. Null when the PostgreSQL arm took no
+       difference (#3539) or a zero was not watched (#12948). */
     public double? DeadlockRatePerHour =>
         DeadlockCountForBand.HasValue
             ? ServerHealthClassifier.DeadlockRatePerHour(DeadlockCountForBand.Value, DeadlockWindow)

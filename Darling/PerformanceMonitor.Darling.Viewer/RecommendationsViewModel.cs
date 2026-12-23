@@ -367,6 +367,8 @@ public sealed class RecommendationsViewModel
 
     internal const string NoAnalysisYetMessage = "No analysis has finished yet.";
 
+    internal const string StateUnreadMessage = "The analysis state could not be read.";
+
     /// <summary>
     /// #5558: the one-sentence note shown above a Loaded or Empty list when the monitored node holds a secondary copy
     /// of some databases in an availability group (their per-database findings are the primary's), or null for none.
@@ -446,10 +448,10 @@ public sealed class RecommendationsViewModel
         bool windowEmpty = false, string? windowEmptyMessage = null, bool isPostgres = false,
         IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? forcePlanStates = null,
         string? forcePlanStateUnavailableReason = null, PerformanceMonitor.Notifications.FindingRoutingLens? routingLens = null,
-        bool noPassYet = false)
+        bool noPassYet = false, bool stateReadFailed = false)
     {
         if (rows is null || rows.Count == 0)
-            return ZeroFindingState(insufficientData, insufficientDataMessage, windowEmpty, windowEmptyMessage, noPassYet);
+            return ZeroFindingState(insufficientData, insufficientDataMessage, windowEmpty, windowEmptyMessage, noPassYet, stateReadFailed);
 
         var items = new List<RecommendationItem>(rows.Count);
         foreach (var row in rows)
@@ -460,7 +462,7 @@ public sealed class RecommendationsViewModel
         }
 
         if (items.Count == 0)
-            return ZeroFindingState(insufficientData, insufficientDataMessage, windowEmpty, windowEmptyMessage, noPassYet);
+            return ZeroFindingState(insufficientData, insufficientDataMessage, windowEmpty, windowEmptyMessage, noPassYet, stateReadFailed);
 
         AppendCoFired(items);
         return new(GroupByIncident(items, serverClock ?? ServerClock.Utc), RecommendationsState.Loaded, string.Empty);
@@ -473,13 +475,16 @@ public sealed class RecommendationsViewModel
     /// and insufficient-data is checked first defensively.
     /// </summary>
     private static RecommendationsViewModel ZeroFindingState(
-        bool insufficientData, string? insufficientMessage, bool windowEmpty, string? windowEmptyMessage, bool noPassYet)
+        bool insufficientData, string? insufficientMessage, bool windowEmpty, string? windowEmptyMessage, bool noPassYet, bool stateReadFailed)
     {
         if (insufficientData)
             return InsufficientData(insufficientMessage);
         if (windowEmpty)
             return WindowEmpty(windowEmptyMessage);
-        return new(Array.Empty<RecommendationSectionViewModel>(), RecommendationsState.Empty, string.Empty) { EmptyMessage = noPassYet ? NoAnalysisYetMessage : AllClearMessage };
+        return new(Array.Empty<RecommendationSectionViewModel>(), RecommendationsState.Empty, string.Empty)
+        {
+            EmptyMessage = stateReadFailed ? StateUnreadMessage : noPassYet ? NoAnalysisYetMessage : AllClearMessage
+        };
     }
 
     /// <summary>

@@ -8,9 +8,13 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -80,6 +84,15 @@ public sealed class ViewerEmptyClaimsLiveTests
                     cards(card);
                     Assert.Equal(zero, card.DeadlockDisplay);
                     Assert.Equal(isPostgres ? "--" : zero, card.BlockingDisplay);
+                    if (!isPostgres)
+                    {
+                        card.BlockingWindow = card.DeadlockWindow = TimeSpan.FromHours(1);
+                        var measured = zero == "0";
+                        var band = measured ? HealthSeverity.Healthy : HealthSeverity.Unknown;
+                        Assert.Equal((band, band), (card.BlockingSeverity, card.DeadlockSeverity));
+                        Assert.Equal((measured, measured), (card.BlockingRatePerHour.HasValue, card.DeadlockRatePerHour.HasValue));
+                    }
+
                     card.DeadlockCount = 2;
                     Assert.Equal("2", card.DeadlockDisplay);
                 }
@@ -90,6 +103,17 @@ public sealed class ViewerEmptyClaimsLiveTests
             Assert.StartsWith("s-failed: The job_history collector ran", await viewer.JobHistoryEmptyClaimAsync(null, servers, start, end, ct), StringComparison.Ordinal);
             /* A server with no SQL Agent has no collector to judge. */
             Assert.Null(await viewer.JobHistoryEmptyClaimAsync(null, servers with { AzureSqlDatabaseIds = new HashSet<int> { Failed } }, start, end, ct));
+
+            await AssertServiceCardsAsync(connection, scratch.ConnectionString, end, ct);
+
+            /* A store whose marker cannot be read says so, and a server with no pass yet stays null. */
+            Assert.Null(await viewer.GetAnalysisStateAsync(Watched));
+            await using (var drop = new NpgsqlCommand("ALTER TABLE collect.analysis_state RENAME TO analysis_state_gone", connection))
+            {
+                await drop.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.True((await viewer.GetAnalysisStateAsync(Watched))?.ReadFailed);
 
             bodySucceeded = true;
         }
@@ -105,6 +129,34 @@ public sealed class ViewerEmptyClaimsLiveTests
     {
         Assert.Equal("All clear. No current recommendations.", RecommendationsViewModel.FromFindings([], "s").EmptyMessage);
         Assert.Equal("No analysis has finished yet.", RecommendationsViewModel.FromFindings([], "s", noPassYet: true).EmptyMessage);
+        Assert.Equal("The analysis state could not be read.", RecommendationsViewModel.FromFindings([], "s", stateReadFailed: true).EmptyMessage);
+    }
+
+    /// <summary>The fleet cards and get_server_summary call a zero measured only for the server that was watched.</summary>
+    private static async Task AssertServiceCardsAsync(NpgsqlConnection connection, string connectionString, DateTime end, CancellationToken ct)
+    {
+        await using var postgres = NpgsqlDataSource.Create(connectionString);
+        async Task<FleetOverviewResult> FleetAsync() =>
+            await DarlingFleetReader.GetFleetOverviewAsync(postgres, end.AddHours(-1), end, nowUtc: end, cancellationToken: ct);
+
+        var fleet = await FleetAsync();
+        Assert.Equal((0L, 0L), ((long)fleet.TotalBlockingEvents, (long)fleet.TotalDeadlocks));
+        foreach (var (id, measured) in new[] { (Watched, true), (Stopped, false), (Failed, false) })
+        {
+            var card = JsonSerializer.SerializeToElement(fleet.Cards.Single(c => c.ServerId == id), McpHelpers.JsonOptions);
+            foreach (var metric in new[] { "blocking", "deadlock" })
+            {
+                Assert.Equal(measured, card.GetProperty(metric + "_measured").GetBoolean());
+                Assert.Equal(0, card.GetProperty(metric + "_count").GetInt32());
+                Assert.Equal(measured ? "Healthy" : "Unknown", card.GetProperty(metric + "_severity").GetString());
+                Assert.Equal(measured, card.TryGetProperty(metric + "_rate_per_hour", out var rate) && rate.ValueKind == JsonValueKind.Number);
+            }
+
+            var reply = await DarlingMcpHealthTools.GetServerSummary(postgres, "s" + id, cancellationToken: ct);
+            using var summary = JsonDocument.Parse(reply);
+            Assert.True(summary.RootElement.TryGetProperty("blocking_measured", out var blockingMeasured), reply);
+            Assert.Equal((measured, measured), (blockingMeasured.GetBoolean(), summary.RootElement.GetProperty("deadlocks_measured").GetBoolean()));
+        }
     }
 
     /// <summary>Hourly runs over the day (both ends) for the range screens, and a run every five minutes for the cards' hour.</summary>

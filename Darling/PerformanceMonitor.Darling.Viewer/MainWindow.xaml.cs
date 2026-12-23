@@ -2046,8 +2046,8 @@ public partial class MainWindow : Window
            a zero-finding read on a young deployment renders "still collecting" (the engine skipped for its
            24h data-span gate) instead of a false all-clear, and a window-empty pass (#3524/#3551 — the
            marker's false-with-a-message shape) renders "collection appears broken". The marker only decides
-           the ZERO-finding case; a server with findings shows them regardless. Null (no pass yet / pre-V19
-           store) = no pass has finished, which is no all-clear (#12948). */
+           the ZERO-finding case; a server with findings shows them regardless. Null (no pass
+           has finished) and a failed read are no all-clear (#12948). */
         var analysisState = await _dataService.GetAnalysisStateAsync(server.ServerId);
 
         /* #4766: the Ask-AI prompt names each finding's window in the SELECTED server's local time, so the cards
@@ -2080,7 +2080,8 @@ public partial class MainWindow : Window
                 forcePlanStates: forcePlanStates,
                 forcePlanStateUnavailableReason: forcePlanStateUnavailableReason,
                 routingLens: _recommendationsRoutingLens,
-                noPassYet: analysisState is null).WithReplicaNote(replicaNote));
+                noPassYet: analysisState is null,
+                stateReadFailed: analysisState?.ReadFailed == true).WithReplicaNote(replicaNote));
 
         /* #4766: the status line's time and the zone named after it both come from the selected server's clock in
            the display mode now in force. It used to end in a fixed "(local)" on a time that follows the display
