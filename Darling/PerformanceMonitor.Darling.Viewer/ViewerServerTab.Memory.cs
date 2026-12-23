@@ -269,6 +269,13 @@ public partial class ViewerServerTab
         ChartStyle.StyleScatter(bpPlot);
         _memoryHover?.Add(bpPlot, "Buffer Pool");
 
+        var planCache = data.Select(d => d.PlanCacheMb / 1024.0).ToArray();
+        var planCachePlot = MemoryChart.Plot.Add.TimeSeries(times, planCache);
+        planCachePlot.LegendText = "Plan Cache";
+        planCachePlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("PlanCache"));
+        ChartStyle.StyleScatter(planCachePlot);
+        _memoryHover?.Add(planCachePlot, "Plan Cache");
+
         /* Memory grants trend line — show zero line when no grant data */
         double[] grantTimes, grantMb;
         if (grantData.Count > 0)
@@ -293,7 +300,7 @@ public partial class ViewerServerTab
         ReapplyAxisColors(MemoryChart);
         MemoryChart.Plot.YLabel("GB");
 
-        var maxVal = MemoryOverviewYMax(totalMem, targetMem, bufferPool, grantMb);
+        var maxVal = MemoryOverviewYMax(totalMem, targetMem, bufferPool, planCache, grantMb);
         SetChartYLimitsWithLegendPadding(MemoryChart, 0, maxVal);
 
         ShowChartLegend(MemoryChart);
