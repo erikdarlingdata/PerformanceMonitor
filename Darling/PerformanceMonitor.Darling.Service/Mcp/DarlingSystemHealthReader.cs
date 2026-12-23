@@ -297,7 +297,7 @@ internal static class DarlingSystemHealthReader
     /// been stored for the server.</summary>
     public static Task<DateTime?> GetLastCaptureAsync(
         NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)
-        => ReadNullableTimestampAsync(postgres, LastCaptureSql, serverId, eventType: null, cancellationToken);
+        => ReadNullableTimestampAsync(postgres, LastCaptureSql, serverId, eventTypes: null, cancellationToken);
 
     /// <summary>
     /// The host platform of the newest <c>server_properties</c> row that carries one (#7416): the stored fact that says whether this is SQL
