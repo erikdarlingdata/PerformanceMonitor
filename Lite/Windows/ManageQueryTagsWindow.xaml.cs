@@ -213,8 +213,11 @@ public partial class ManageQueryTagsWindow : Window
     /* The prompt stays open until the write is saved, so a refused name can be corrected in place. */
     private void PromptName(string title, string prompt, string initial, string doing, string logAction, Func<string, Task<QueryTagWriteOutcome>> write)
     {
-        var dialog = new TagNameDialog(title, prompt, initial,
-            async name => (await TryWriteAsync(doing, logAction, () => Task.Run(() => write(name))))?.Text) { Owner = this };
+        var dialog = new TagNameDialog(title, prompt, initial)
+        {
+            Owner = this,
+            Save = async name => (await TryWriteAsync(doing, logAction, () => Task.Run(() => write(name))))?.Text,
+        };
         dialog.ShowDialog();
     }
 

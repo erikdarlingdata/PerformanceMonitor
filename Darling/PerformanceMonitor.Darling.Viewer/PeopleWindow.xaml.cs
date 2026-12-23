@@ -124,14 +124,17 @@ public partial class PeopleWindow : Window
         }
     }
 
-    private async void AddPerson_Click(object sender, RoutedEventArgs e)
+    private void AddPerson_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new TagNameDialog("Add person", "Display name:", "", PersonDirectory.MaxDisplayNameLength) { Owner = this };
-        if (dialog.ShowDialog() == true)
-            await RunAsync(() => _dataService.AddPersonAsync(dialog.TagName, _login));
+        var dialog = new TagNameDialog("Add person", "Display name:", "", PersonDirectory.MaxDisplayNameLength)
+        {
+            Owner = this,
+            Save = async name => await RunAsync(() => _dataService.AddPersonAsync(name, _login)) ? null : StatusText.Text,
+        };
+        dialog.ShowDialog();
     }
 
-    private async void RenamePerson_Click(object sender, RoutedEventArgs e)
+    private void RenamePerson_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedPerson is not { } person)
         {
@@ -139,9 +142,12 @@ public partial class PeopleWindow : Window
             return;
         }
 
-        var dialog = new TagNameDialog("Rename person", "Display name:", person.DisplayName, PersonDirectory.MaxDisplayNameLength) { Owner = this };
-        if (dialog.ShowDialog() == true)
-            await RunAsync(() => _dataService.RenamePersonAsync(person.PersonId, dialog.TagName, _login));
+        var dialog = new TagNameDialog("Rename person", "Display name:", person.DisplayName, PersonDirectory.MaxDisplayNameLength)
+        {
+            Owner = this,
+            Save = async name => await RunAsync(() => _dataService.RenamePersonAsync(person.PersonId, name, _login)) ? null : StatusText.Text,
+        };
+        dialog.ShowDialog();
     }
 
     private async void TogglePerson_Click(object sender, RoutedEventArgs e)

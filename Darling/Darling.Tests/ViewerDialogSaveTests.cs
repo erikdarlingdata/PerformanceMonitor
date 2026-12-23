@@ -95,6 +95,7 @@ public sealed class ViewerDialogSaveTests
     [InlineData("mute rule")]
     [InlineData("identity")]
     [InlineData("grant")]
+    [InlineData("name")]
     public void AnEditDialog_StaysOpenWithTheReason_UntilTheSaveWorks(string which)
     {
         StaTestThread.Run(() =>
@@ -150,6 +151,10 @@ public sealed class ViewerDialogSaveTests
                 var mute = new MuteRuleEditDialog(scheduleSupported: false) { Save = save };
                 ((TextBox)mute.FindName("ServerNameBox")).Text = "sql01";
                 return (mute, "StatusText");
+            case "name":
+                var prompt = new TagNameDialog("Add person", "Display name:") { Save = _ => save() };
+                ((TextBox)prompt.FindName("NameBox")).Text = "Example Person";
+                return (prompt, "StatusText");
             case "identity":
                 var identity = new PersonIdentityDialog("Example Person") { Save = save };
                 ((RadioButton)identity.FindName("SlackRadio")).IsChecked = true;
@@ -161,6 +166,25 @@ public sealed class ViewerDialogSaveTests
                 ((StackPanel)grant.FindName("KindsList")).Children.OfType<CheckBox>().First().IsChecked = true;
                 return (grant, "ErrorText");
         }
+    }
+
+    /// <summary>#12968: OK on a blank name says what is missing.</summary>
+    [Fact]
+    public void ABlankName_IsRefusedInTheNamePrompt()
+    {
+        StaTestThread.Run(() =>
+        {
+            using var theme = new Theme();
+            var saves = 0;
+            var prompt = new TagNameDialog("Rename Tag", "New name:", "Reports") { Save = _ => { saves++; return Task.FromResult<string?>(null); } };
+            ((TextBox)prompt.FindName("NameBox")).Text = "  ";
+
+            ClickSave(prompt);
+
+            var status = (TextBlock)prompt.FindName("StatusText");
+            Assert.Equal(("A name is required.", Visibility.Visible, 0), (status.Text, status.Visibility, saves));
+            prompt.Close();
+        });
     }
 
     [Fact]

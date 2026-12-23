@@ -79,31 +79,62 @@ public sealed class ManageQueryTagsWindowTests : IClassFixture<SharedDuckDbFixtu
         });
     }
 
-    [Fact]
-    public void ARefusedTagName_StaysInTheOpenPrompt_WithTheRefusalUnderIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARefusedTagName_StaysInTheOpenPrompt(bool serverTags)
     {
-        StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
+        await _data.CreateQueryTagAsync("Reports", null);
+        await _data.CreateServerTagAsync("Reports", null);
+        await _data.AddQueryTagRuleAsync(new QueryTagRuleInput(QueryTagRuleField.TextTag, null, null));
+
+        if (!serverTags)
         {
-            var dialog = new TagNameDialog("New Query Tag", "Tag name:", "", _ => Task.FromResult<string?>("That name is taken."));
-            DialogWalkTestHost.Show(dialog);
+            WithWindow(window => RefuseThenSaveAsync(window, "Reports", "Fresh"));
+            Assert.Contains(await _data.GetQueryTagsAsync(), t => t.Name == "Fresh");
+            return;
+        }
+
+        StaTestThread.Run(() => DialogWalkTestHost.WithTheme(async () =>
+        {
+            var window = new ManageTagsWindow(_data, []);
+            StaTestThread.ShowOffScreen(window);
             try
             {
-                dialog.NameBox.Text = "Reports";
-                Click(dialog, "_OK");
-                dialog.UpdateLayout();
-
-                Assert.True(dialog.IsVisible);
-                Assert.True(dialog.IsEnabled);
-                Assert.Equal("Reports", dialog.NameBox.Text);
-                Assert.Single(DialogWalkTestHost.VisibleTextStarting(dialog, "That name is taken."));
+                await RefuseThenSaveAsync(window, "Reports", "Fresh");
             }
             finally
             {
-                dialog.Close();
+                window.Close();
             }
-
-            return true;
         }));
+    }
+
+    /// <summary>Opens the window's New Tag prompt, tries a blank and a taken name, then saves a free one.</summary>
+    private static async Task RefuseThenSaveAsync(Window window, string taken, string free)
+    {
+        _ = window.Dispatcher.BeginInvoke(() => Click(window, "_New Tag"));
+        TagNameDialog? prompt = null;
+        Assert.True(await PumpUntilAsync(() => (prompt = window.OwnedWindows.OfType<TagNameDialog>().FirstOrDefault()) is { IsLoaded: true }), "the prompt did not open");
+        try
+        {
+            Click(prompt!, "_OK");
+            Assert.Equal("A name is required.", prompt!.StatusText.Text);
+
+            prompt.NameBox.Text = taken;
+            Click(prompt, "_OK");
+            Assert.True(await PumpUntilAsync(() => prompt.StatusText.Text.Contains("already", StringComparison.OrdinalIgnoreCase)), "the refusal did not show: " + prompt.StatusText.Text);
+            Assert.True(prompt.IsVisible);
+            Assert.Equal(taken, prompt.NameBox.Text);
+
+            prompt.NameBox.Text = free;
+            Click(prompt, "_OK");
+            Assert.True(await PumpUntilAsync(() => !prompt.IsVisible), "the saved name did not close the prompt: " + prompt.StatusText.Text);
+        }
+        finally
+        {
+            prompt!.Close();
+        }
     }
 
     private void WithWindow(Func<ManageQueryTagsWindow, Task> body) =>
