@@ -1,0 +1,203 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #12963: a window whose rows were purged while the collector's runs are still logged is not held, and the reads say so. A window
+/// in which the collector stored nothing keeps its answer.
+/// </summary>
+/* #1776 own-store: the fixture mints one scratch database through ScratchPostgres and each case seeds its own server in it. */
+public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloorStore>
+{
+    private const int TimeoutSeconds = 30;
+    private static readonly DateTime Now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+    private static int s_nextServerId = -1296300;
+
+    private readonly ScheduleFloorStore _store;
+
+    public RawRelationsDataStartLiveTests(ScheduleFloorStore store) => _store = store;
+
+    [Theory]
+    [InlineData("query_stats", true)]
+    [InlineData("procedure_stats", true)]
+    [InlineData("query_store_stats", true)]
+    /* A stopped server: every raw row is purged, so no later row shows that the server ever had any. */
+    [InlineData("query_stats", false)]
+    public async Task APurgedWindowWhoseRunsStoredRows_IsNotHeld_AgainstDevPostgres(string table, bool keepsLaterRows)
+    {
+        await using var c = await OpenAsync();
+        var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
+        await RunAsync(c, id, name, table, Now.AddDays(-10), rows: 5);
+        if (keepsLaterRows)
+        {
+            await RowAsync(c, id, name, table, Now.AddDays(-2));
+        }
+
+        Assert.Null(await ProbeAsync(table, id, Now.AddDays(-11), Now.AddDays(-9)));
+    }
+
+    [Theory]
+    [InlineData("query_stats", "SUCCESS", false)]
+    [InlineData("query_store_stats", "SUCCESS", true)]
+    [InlineData("query_stats", "ERROR", true)]
+    public async Task AWindowInWhichTheCollectorStoredNothing_KeepsItsAnswer_AgainstDevPostgres(string table, string runStatus, bool firstRowLater)
+    {
+        await using var c = await OpenAsync();
+        var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
+        await RunAsync(c, id, name, table, Now.AddDays(-10), rows: 0, runStatus);
+        if (firstRowLater)
+        {
+            await RunAsync(c, id, name, table, Now.AddDays(-2), rows: 1);
+            await RowAsync(c, id, name, table, Now.AddDays(-2));
+        }
+
+        var start = Now.AddDays(-11);
+        var floor = await ProbeAsync(table, id, start, Now.AddDays(-9));
+
+        Assert.NotNull(floor);
+        Assert.False(RawWindowFloor.IsTruncated(floor, start));
+    }
+
+    [Fact]
+    public async Task AWindowPartlyBeforeTheOldestRow_StartsAtThatRow_AgainstDevPostgres()
+    {
+        await using var c = await OpenAsync();
+        var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
+        await RunAsync(c, id, name, "query_stats", Now.AddDays(-10), rows: 5);
+        await RowAsync(c, id, name, "query_stats", Now.AddDays(-3));
+        await RowAsync(c, id, name, "query_stats", Now.AddDays(-2));
+
+        Assert.Equal(Now.AddDays(-3), await ProbeAsync("query_stats", id, Now.AddDays(-11), Now.AddDays(-1)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheHeatmap_ForAPurgedDay_SaysTheWindowIsCut_AgainstDevPostgres(bool keepsLaterRows)
+    {
+        await using var c = await OpenAsync();
+        var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
+        var end = Now.AddDays(-10);
+        await RunAsync(c, id, name, "query_stats", end.AddHours(-3), rows: 5);
+        await RunAsync(c, id, name, "query_stats", end, rows: 5);
+        if (keepsLaterRows)
+        {
+            await RowAsync(c, id, name, "query_stats", Now.AddDays(-2));
+        }
+
+        AssertNotHeld(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(
+            _store.DataSource!, name, hours_back: 24, metric: "logical_reads", as_of: AsOf(end), cancellationToken: Ct), "unavailable");
+    }
+
+    [Fact]
+    public async Task ThePostgresReads_ForAPurgedWindow_SayItIsCut_AndNotThatSetupIsMissing_AgainstDevPostgres()
+    {
+        await using var c = await OpenAsync();
+        var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
+        var end = Now.AddDays(-45);
+        foreach (var collector in new[] { "pg_wait_stats", "pg_statement_stats", "pg_index_gaps", "pg_predicate_stats" })
+        {
+            await RunAsync(c, id, name, collector, end.AddHours(-3), rows: 5);
+            await RunAsync(c, id, name, collector, end, rows: 5);
+        }
+
+        AssertNotHeld(await DarlingMcpPgWaitTools.GetPgWaitStats(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct), "empty");
+        AssertNotHeld(await DarlingMcpPgStatementTools.GetPgTopQueries(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct), "empty");
+
+        var candidates = await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidates(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct);
+        AssertNotHeld(candidates, "empty");
+        using var doc = JsonDocument.Parse(candidates);
+        Assert.All(doc.RootElement.GetProperty("sources").EnumerateArray(), s => Assert.Equal("unavailable", s.GetProperty("state").GetString()));
+    }
+
+    [Fact]
+    public async Task ThePostgresReads_ForAServerThatNeverHadRows_KeepTheirAnswer_AgainstDevPostgres()
+    {
+        await using var c = await OpenAsync();
+        var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
+        var end = Now.AddDays(-45);
+        await RunAsync(c, id, name, "pg_wait_stats", end, rows: 0);
+        await RunAsync(c, id, name, "pg_index_gaps", end, rows: 0);
+        await RunAsync(c, id, name, "pg_predicate_stats", end, rows: 0);
+
+        Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(
+            await DarlingMcpPgWaitTools.GetPgWaitStats(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct)));
+
+        using var doc = JsonDocument.Parse(
+            await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidates(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct));
+        Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+        Assert.False(doc.RootElement.TryGetProperty("hints", out _));
+        Assert.All(doc.RootElement.GetProperty("sources").EnumerateArray(), s => Assert.Equal("empty", s.GetProperty("state").GetString()));
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static string AsOf(DateTime naiveUtc) => WebDataStartNote.FormatWindowEnd(DateTime.SpecifyKind(naiveUtc, DateTimeKind.Utc));
+
+    private static void AssertNotHeld(string json, string status)
+    {
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.GetProperty("status").GetString() == status, json);
+        Assert.True(doc.RootElement.TryGetProperty("hints", out var hints) && hints.ValueKind == JsonValueKind.Object, json);
+        Assert.True(hints.GetProperty("window_truncated").GetBoolean(), json);
+        Assert.True(hints.GetProperty("effective_start").ValueKind == JsonValueKind.Null, json);
+    }
+
+    private async Task<NpgsqlConnection> OpenAsync()
+    {
+        Assert.SkipWhen(_store.DataSource is null, "Set DARLING_TEST_PG to a Postgres connection string to run the live data-start tests.");
+        return await _store.DataSource!.OpenConnectionAsync(Ct);
+    }
+
+    private static async Task<(int Id, string Name)> ServerAsync(NpgsqlConnection c, int createdDaysAgo)
+    {
+        var id = Interlocked.Decrement(ref s_nextServerId);
+        var name = "raw-start" + id;
+        await DarlingMcpTestData.RegisterServerAsync(c, id, name, Ct);
+        await DarlingMcpTestData.ExecAsync(c, Ct, "UPDATE collect.servers SET created_date = $2 WHERE server_id = $1", id, Now.AddDays(-createdDaysAgo));
+        return (id, name);
+    }
+
+    private static Task RunAsync(NpgsqlConnection c, int id, string name, string table, DateTime at, int rows, string status = "SUCCESS") =>
+        DarlingMcpTestData.ExecAsync(c, Ct,
+            "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) "
+            + "VALUES ($1, $2, $3, $4, $5, 12, $6, $7)",
+            CollectionIdGenerator.Next(), id, name,
+            CollectorCatalog.All.Single(s => s.TargetTable == table).Name, at, status, rows);
+
+    private static Task RowAsync(NpgsqlConnection c, int id, string name, string table, DateTime at) =>
+        DarlingMcpTestData.ExecAsync(c, Ct, table switch
+        {
+            "query_stats" => @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
+                    delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, total_logical_reads, min_dop, max_dop, query_plan_hash, sample_interval_seconds)
+                VALUES ($1, $2, $3, $4, 'app', '0xQ', '0xH', 1, 1, 1, 1, 1, 1, 1, '0xP', 60)",
+            "procedure_stats" => @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle,
+                    delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds)
+                VALUES ($1, $2, $3, $4, 'app', 'dbo', 'usp_Work', '0xH', 1, 1, 1, 0, 60)",
+            _ => @"INSERT INTO collect.query_store_stats (collection_id, collection_time, server_id, server_name, database_name, module_name, query_hash, query_id, plan_id,
+                    execution_type_desc, replica_role, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, last_execution_time,
+                    execution_count, avg_duration_us, avg_cpu_time_us, min_duration_us, max_duration_us)
+                VALUES ($1, $2, $3, $4, 'app', 'dbo.GetOrders', '0xQ', 91, 111, 'Regular', 'Primary', 1, $2, $2, $2, 1, 100, 100, 100, 100)",
+        }, CollectionIdGenerator.Next(), at, id, name);
+
+    private Task<DateTime?> ProbeAsync(string table, int id, DateTime start, DateTime end) =>
+        DataWindowFloor.GetForServerAsync(_store.DataSource!, DataWindowFloor.Source.ForCollectorTable(table), id, start, end, TimeoutSeconds, Ct);
+}
