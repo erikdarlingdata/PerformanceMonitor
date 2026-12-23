@@ -222,9 +222,8 @@ public sealed partial class DarlingMcpDataTools
                     reports a healthy server as uncollected -- the reassuring-answer failure inverted, and
                     a false alarm sends someone to fix collection that is working.
 
-                    So this asks collection_log for a SUCCESSFUL run of either capture path. Both are
-                    checked because either can be off alone, and the deadlock collector is separate from
-                    both -- the verdict covers its series too.
+                    So the watched-range rule (#12948) is asked for each half: the deadlock collector, and either of the
+                    two blocking collectors.
                 */
                 var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", cancellationToken);
                 if (gated != null)
@@ -241,17 +240,20 @@ public sealed partial class DarlingMcpDataTools
                     return precondition;
                 }
 
-                var everRan =
-                    await DarlingBlockingTrendReader.HasAnyBlockingCollectorRunAsync(postgres, resolved.ServerId, cancellationToken)
-                    || await DarlingBlockingTrendReader.HasAnyDeadlockCollectorRunAsync(postgres, resolved.ServerId, cancellationToken);
-                var emptyNotice = everRan
-                    ? await BlockingStatsNoticeAsync(postgres, resolved.ServerName, start, end, null, null, emptyAnswer: true, logger, cancellationToken)
-                    : default;
+                var blockingWatch = await WatchVerdictAsync(postgres, resolved.ServerName, start, end, false, logger, cancellationToken, "blocked_process_report", "dmv_blocking_snapshot");
+                var deadlockWatch = await WatchVerdictAsync(postgres, resolved.ServerName, start, end, false, logger, cancellationToken, "deadlocks");
+                /* #12948: the sentence claims both halves, so both have to be watched. */
+                var emptyNotice = await BlockingStatsNoticeAsync(
+                    postgres, resolved.ServerName, start, end, null, null, emptyAnswer: true, logger, cancellationToken, WatchVerdict.Both(deadlockWatch, blockingWatch));
                 /* #8146: this read spans the blocked-process reports and the deadlocks, so the ring-buffer loss of either collector counts. */
-                var emptyLoss = everRan ? await ReadBlockingStatsLossAsync(postgres, resolved.ServerId, start, end, cancellationToken) : null;
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, end, everRan
-                    ? McpHelpers.Status(
-                        "empty",
+                var emptyLoss = await ReadBlockingStatsLossAsync(postgres, resolved.ServerId, start, end, cancellationToken);
+                /* #12948: "unavailable" only when neither half had a good run. One watched half is still an answer. */
+                var nothingLooked = NothingLooked(blockingWatch) && NothingLooked(deadlockWatch);
+                var emptyHints = JsonSerializer.SerializeToNode(emptyNotice.AsHints(), McpHelpers.JsonOptions) as JsonObject ?? new JsonObject();
+                emptyHints["windows"] = JsonSerializer.SerializeToNode(BlockingStatsWindows(blockingWatch, deadlockWatch), McpHelpers.JsonOptions);
+                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, end,
+                    McpHelpers.Status(
+                        nothingLooked ? "unavailable" : "empty",
                         emptyNotice.QuietUnlessCut(
                             /* #5244: with a database filter only the blocking half was limited to it (deadlocks are not
                                split by database here), so the sentence says exactly that instead of "no blocking". */
@@ -262,11 +264,11 @@ public sealed partial class DarlingMcpDataTools
                             /* #8146: a lossy window keeps the runs but not the all-clear; the lost events were never read. */
                             coveredClaim: emptyLoss is null
                                 ? ". The blocking collectors have run successfully for this server, so there was no blocking or deadlock in this window."
-                                : ". The blocking collectors have run successfully for this server, but " + RingBufferLossAnswer.LostEventsClaim + "."),
-                        RingBufferLossAnswer.WithLoss(emptyNotice.AsHints(), emptyLoss))
-                    : McpHelpers.Status(
-                        "unavailable",
-                        $"The blocking collectors have NEVER run successfully for {resolved.DisplayName}, so this is NOT a clean bill of health: nothing looked. Blocked-process reports need the XE session running, or the DMV blocking snapshot collector enabled; check those before concluding this server does not block."), cancellationToken, start);
+                                : ". The blocking collectors have run successfully for this server, but " + RingBufferLossAnswer.LostEventsClaim + ".",
+                            tail: nothingLooked
+                                ? " This is NOT a clean bill of health. Blocked-process reports need the XE session running, or the DMV blocking snapshot collector enabled; check those before concluding this server does not block."
+                                : emptyNotice.WindowTruncated && emptyLoss is not null ? " Also, " + RingBufferLossAnswer.LostEventsClaim + "." : ""),
+                        RingBufferLossAnswer.WithLoss(emptyHints, emptyLoss)), cancellationToken, start);
             }
 
             /* #4966: one notice for two separate series; see BlockingStatsNoticeAsync. */
@@ -274,6 +276,10 @@ public sealed partial class DarlingMcpDataTools
                 postgres, resolved.ServerName, start, end,
                 blocking.Count == 0 ? null : blocking.Min(b => b.Time), deadlocks.Count == 0 ? null : deadlocks.Min(d => d.Time),
                 emptyAnswer: false, logger, cancellationToken);
+            /* #12948: a series without rows is a zero only where its own collector was watched. */
+            var windows = BlockingStatsWindows(
+                await WatchVerdictAsync(postgres, resolved.ServerName, start, end, blocking.Count > 0, logger, cancellationToken, "blocked_process_report", "dmv_blocking_snapshot"),
+                await WatchVerdictAsync(postgres, resolved.ServerName, start, end, deadlocks.Count > 0, logger, cancellationToken, "deadlocks"));
 
             var json = JsonSerializer.Serialize(new
             {
@@ -289,6 +295,7 @@ public sealed partial class DarlingMcpDataTools
                 /* #5244: which collector the blocking series came from (null when it has no rows): the blocked-process reports, or the
                    DMV snapshot when those have no rows for the chosen databases. One source per answer. */
                 source = blocking.Count == 0 ? null : blocking[0].Source,
+                windows,
                 /*
                     Severity, not counts. get_blocking_trend already answers how OFTEN; ten one-second
                     blocks and one ten-minute block share a count and are different problems.
@@ -338,7 +345,7 @@ public sealed partial class DarlingMcpDataTools
     /// </summary>
     private static Task<McpWindowNotice> BlockingStatsNoticeAsync(
         NpgsqlDataSource postgres, string serverName, DateTime start, DateTime end, DateTime? oldestBlocking, DateTime? oldestDeadlock,
-        bool emptyAnswer, ILogger? logger, CancellationToken cancellationToken) =>
+        bool emptyAnswer, ILogger? logger, CancellationToken cancellationToken, WatchVerdict? watched = null) =>
         DarlingMcpWindowNotice.ReadAsync(
             async () =>
             {
@@ -348,5 +355,33 @@ public sealed partial class DarlingMcpDataTools
                     await DarlingMcpWindowNotice.Probe(postgres, "deadlocks", serverName, start, end, cancellationToken), oldestDeadlock);
                 return DarlingMcpWindowNotice.Later(blocking, deadlock);
             },
-            start, end, "blocked_process_reports, dmv_blocking_snapshots and deadlocks", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken);
+            start, end, "blocked_process_reports, dmv_blocking_snapshots and deadlocks", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken,
+            watched: watched is { } verdict ? () => Task.FromResult(verdict) : null);
+
+    /// <summary>What the watched-range rule says of a series any one of <paramref name="collectors"/> can fill (#12948).</summary>
+    private static async Task<WatchVerdict> WatchVerdictAsync(
+        NpgsqlDataSource postgres, string serverName, DateTime start, DateTime end, bool overRows, ILogger? logger, CancellationToken cancellationToken,
+        params string[] collectors)
+    {
+        WatchVerdict? best = null;
+        foreach (var collector in collectors)
+        {
+            var verdict = await CollectorWatchReader.JudgeAsync(
+                postgres, null, serverName, collector, start, end, overRows: overRows,
+                onFailure: ex => logger?.LogWarning(ex, "The watched range of {Collector} could not be read.", collector),
+                cancellationToken: cancellationToken);
+            best = best is null ? verdict : WatchVerdict.Either(best, verdict);
+        }
+
+        return best ?? WatchVerdict.Unknown;
+    }
+
+    private static bool NothingLooked(WatchVerdict verdict) => verdict.State is "not_watched" or "every_run_failed";
+
+    /// <summary>The state of each half of get_blocking_stats, so a zero of one that did not run is not read as a zero (#12948).</summary>
+    private static object BlockingStatsWindows(WatchVerdict blocking, WatchVerdict deadlocks) => new
+    {
+        blocking = new { state = blocking.State, note = blocking.Sentence },
+        deadlocks = new { state = deadlocks.State, note = deadlocks.Sentence },
+    };
 }

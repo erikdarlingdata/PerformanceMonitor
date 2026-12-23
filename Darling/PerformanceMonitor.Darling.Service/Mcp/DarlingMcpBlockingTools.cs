@@ -161,16 +161,16 @@ public sealed class DarlingMcpBlockingTools
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", cancellationToken)
                     /* #4966: an empty answer over a window the store may not reach back to is not a true negative, so the window keys
                        ride on it under hints. The page is fed by two collectors, so the probe is both (the earlier of the two). */
-                    ?? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", $"No blocking events found in this window{ForChosenDatabases(databases)}.",
+                    ?? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyEvents($"No blocking events found in this window{ForChosenDatabases(databases)}",
                         /* #9518: a server whose 'blocked process threshold (s)' is 0 raises no report, so the report collector reads
                            nothing there. The answer stays empty when the DMV blocking snapshots covered the window (they looked and
                            found nothing), and a hint names the threshold so the reader knows which of the two collectors answered. */
-                        BlockedProcessThresholdOffNote.WithHint(
                         /* #8146: the loss of the blocked-process-report collector's runs rides beside the window keys (the DMV collector has no ring buffer). */
-                        RingBufferLossAnswer.WithLoss((await DarlingMcpWindowNotice.ReadEventAsync(
+                        await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, BlockingPageSources, resolved.ServerName, windowStart, now, cancellationToken),
-                            null, windowStart, now, BlockingPageTables, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints(),
-                            await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowStart, now, cancellationToken), !databases.IsAll),
+                            null, windowStart, now, BlockingPageTables, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+                            watched: DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, windowStart, now, logger, cancellationToken, "blocked_process_report", "dmv_blocking_snapshot")),
+                            await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowStart, now, cancellationToken), !databases.IsAll,
                             await DarlingBlockingReader.ReportsOffWithSnapshotCoverAsync(postgres, resolved.ServerId, windowStart, now, cancellationToken))), cancellationToken, windowStart);
 
             var scanTruncated = filtering && rows.Count > DarlingBlockingReader.FingerprintScanCeiling;
@@ -365,6 +365,14 @@ public sealed class DarlingMcpBlockingTools
     private static readonly DataWindowFloor.Source[] BlockingPageSources =
         [DataWindowFloor.Source.ForCollectorTable("blocked_process_reports"), DataWindowFloor.Source.ForCollectorTable("dmv_blocking_snapshots")];
 
+    /// <summary>An event read's empty answer (#12948): only a range watched to its end says plainly that nothing was found in it.</summary>
+    private static string EmptyEvents(
+        string factual, McpWindowNotice notice, RingBufferLossNote.LossWindow? loss = null, bool databaseFiltered = false, bool reportsOff = false) =>
+        McpHelpers.Status(
+            "empty",
+            notice.QuietUnlessCut(factual: factual, coveredClaim: "."),
+            BlockedProcessThresholdOffNote.WithHint(RingBufferLossAnswer.WithLoss(notice.AsHints(), loss, databaseFiltered), reportsOff));
+
     /// <summary>The table names <see cref="BlockingPageSources"/> probes, as the truncation note names them.</summary>
     private const string BlockingPageTables = "blocked_process_reports and dmv_blocking_snapshots";
 
@@ -453,11 +461,12 @@ public sealed class DarlingMcpBlockingTools
                        offline server's answer still comes first (NeverRanAsync leaves anything but an empty answer alone). Lite's twin. */
                     ?? await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks",
                     /* #4966: the window keys ride on an empty answer under hints; not_collected and the precondition stay bare. */
-                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", "No deadlocks found in this window.",
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyEvents("No deadlocks found in this window",
                         /* #8146: the deadlock collector's ring-buffer loss rides beside the window keys. */
-                        RingBufferLossAnswer.WithLoss((await DarlingMcpWindowNotice.ReadEventAsync(
+                        await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "deadlocks", resolved.ServerName, windowStart, now, cancellationToken),
-                            null, windowStart, now, "deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints(),
+                            null, windowStart, now, "deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "deadlocks", resolved.ServerName, windowStart, now, logger, cancellationToken)),
                             await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, DeadlocksCollector.Instance.Name, windowStart, now, cancellationToken))), cancellationToken, windowStart), cancellationToken);
 
             var scanTruncated = filtering && rows.Count > DarlingBlockingReader.FingerprintScanCeiling;
@@ -665,10 +674,11 @@ public sealed class DarlingMcpBlockingTools
                     /* #10250: no run of the collector ever logged is `unavailable`, as get_deadlocks answers it. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks",
                     /* #4966: the window keys ride on an empty answer under hints; not_collected stays bare. */
-                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", "No deadlock XML available in this window.",
-                        (await DarlingMcpWindowNotice.ReadEventAsync(
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyEvents("No deadlock XML available in this window",
+                        await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "deadlocks", resolved.ServerName, windowStart, now, cancellationToken),
-                            null, windowStart, now, "deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()), cancellationToken, windowStart), cancellationToken);
+                            null, windowStart, now, "deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "deadlocks", resolved.ServerName, windowStart, now, logger, cancellationToken))), cancellationToken, windowStart), cancellationToken);
 
             var examined = candidates.Count;
             var keys = DarlingIncidentFingerprint.DeadlockKeys(
@@ -852,10 +862,11 @@ public sealed class DarlingMcpBlockingTools
                     ?? await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report",
                     /* #4966: the report XML exists only in the XE arm, so the probe is the XE collector's alone: the DMV snapshots are
                        not a source of these rows, and their longer history must not read as coverage of reports they cannot hold. */
-                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", $"No blocked process report XML available in this window{ForChosenDatabases(databases)}.",
-                        (await DarlingMcpWindowNotice.ReadEventAsync(
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyEvents($"No blocked process report XML available in this window{ForChosenDatabases(databases)}",
+                        await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "blocked_process_reports", resolved.ServerName, windowStart, now, cancellationToken),
-                            null, windowStart, now, "blocked_process_reports", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()), cancellationToken, windowStart), cancellationToken);
+                            null, windowStart, now, "blocked_process_reports", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "blocked_process_reports", resolved.ServerName, windowStart, now, logger, cancellationToken))), cancellationToken, windowStart), cancellationToken);
 
             /* #4966: the XE collector's coverage, earlier-of the oldest report shown (see get_deadlocks).
                #6180: "shown" is the reports the page SERVES, and the size target decides how many that is after this point, so the
@@ -1222,7 +1233,8 @@ public sealed class DarlingMcpBlockingTools
                 /* #7010: the window keys ride on either empty answer under hints; the family reads wait_stats, so that is the probe. */
                 var emptyNotice = await DarlingMcpWindowNotice.ReadAsync(
                     () => DarlingMcpWindowNotice.Probe(postgres, "wait_stats", resolved.ServerName, start, end, cancellationToken),
-                    start, end, "wait_stats", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken);
+                    start, end, "wait_stats", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+                    watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "wait_stats", resolved.ServerName, start, end, logger, cancellationToken));
                 var emptyHints = emptyNotice.AsHints();
                 /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, end, await DarlingDataReader.HasAnyWaitStatAsync(postgres, resolved.ServerId, cancellationToken)
@@ -1329,6 +1341,11 @@ public sealed class DarlingMcpBlockingTools
         if (loss is { } lost)
         {
             hints[RingBufferLossAnswer.Key] = lost.ToPayload(!databases.IsAll);
+            /* #12948: the web page shows only truncation_note, so the loss is said there too. */
+            var lostSentence = "Also, " + RingBufferLossAnswer.LostEventsClaim + ".";
+            hints["truncation_note"] = window?.TruncationNote is { } cut
+                ? cut + " " + lostSentence
+                : "T" + RingBufferLossAnswer.LostEventsClaim[1..] + ".";
         }
 
         /* #8146: runs that saw nothing say nothing about the events the ring buffer lost before they read it, so a lossy window
@@ -1343,6 +1360,15 @@ public sealed class DarlingMcpBlockingTools
                     coveredClaim: (loss is null ? ", so this is a genuine all-clear rather than missing data" : ", but " + RingBufferLossAnswer.LostEventsClaim)
                         + ": see hints.captures for which collectors ran and when.",
                     tail: window?.WindowTruncated == true && loss is not null ? " Also, " + RingBufferLossAnswer.LostEventsClaim + "." : ""),
+                hints);
+        }
+
+        /* #12948: runs that all failed are not "no runs recorded". */
+        if (window is { WindowState: "every_run_failed", WatchSentence: { } failed })
+        {
+            return McpHelpers.Status(
+                "unavailable",
+                $"This is NOT an all-clear for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. {failed}",
                 hints);
         }
 

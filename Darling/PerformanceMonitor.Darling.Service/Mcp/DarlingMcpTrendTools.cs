@@ -359,9 +359,11 @@ public sealed class DarlingMcpTrendTools
                 {
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase(
                         "empty",
-                        scope is not null
+                        /* #12948: a range that was not watched to its end says so here too. */
+                        (scope is not null
                             ? TrendPayloads.FileIoScopeEmptyMessage(resolved.DisplayName, scope, hours_back)
-                            : FileIoChosenDatabasesEmptyMessage(resolved.DisplayName, hours_back),
+                            : FileIoChosenDatabasesEmptyMessage(resolved.DisplayName, hours_back))
+                        + (emptyNotice.WatchSentence is { } scopedWatch ? " " + scopedWatch : string.Empty),
                         echo,
                         emptyNotice.AsHints()), cancellationToken, start);
                 }
@@ -1043,13 +1045,15 @@ public sealed class DarlingMcpTrendTools
                 */
                 if (route.UseRollup && route.RollupFloorUtc is DateTime head && head > startUtc)
                 {
+                    var servedWatch = await JudgeAsync(postgres, resolved.ServerName, "query_store", head, now, cancellationToken);
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus(
                         "empty",
-                        $"No Query Store samples were recorded for {ScopedServer(resolved.DisplayName, databases)} between {head:o} (the oldest hour the corrected rollup has materialized), and the end of the window. This server HAS been sampled before, so that stretch is genuinely quiet; the part of the window before {head:o} is unserved rather than quiet (the rollup has not materialized it and this read no longer ranks the raw slab for it): run --backfill-rollups to materialize it. Widening hours_back finds newer samples only; it cannot reach the unserved head.",
-                        disclosure, databases), cancellationToken, startUtc);
+                        $"No Query Store samples were recorded for {ScopedServer(resolved.DisplayName, databases)} between {head:o} (the oldest hour the corrected rollup has materialized), and the end of the window. {QuietStretch(servedWatch)}; the part of the window before {head:o} is unserved rather than quiet (the rollup has not materialized it and this read no longer ranks the raw slab for it): run --backfill-rollups to materialize it. Widening hours_back finds newer samples only; it cannot reach the unserved head.",
+                        WithWatch(disclosure, servedWatch), databases), cancellationToken, startUtc);
                 }
 
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus("empty", QuietWindowMessage(ScopedServer(resolved.DisplayName, databases), hours_back, "Query Store"), disclosure, databases), cancellationToken, startUtc);
+                var watch = await JudgeAsync(postgres, resolved.ServerName, "query_store", startUtc, now, cancellationToken);
+                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus("empty", QuietWindowMessage(ScopedServer(resolved.DisplayName, databases), hours_back, "Query Store", watch), WithWatch(disclosure, watch), databases), cancellationToken, startUtc);
             }
 
             var trendReply = SerializeTrend(resolved.DisplayName, hours_back, points, disclosure,
@@ -1449,8 +1453,31 @@ public sealed class DarlingMcpTrendTools
         serverName + DarlingMcpBlockingTools.ForChosenDatabases(databases);
 
     /// <summary>The two-state sentence pair the trio shares with Lite's twins, word for word (#2484, #2485).</summary>
-    private static string QuietWindowMessage(string serverName, int hours_back, string what) =>
-        $"No {what} samples were recorded for {serverName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. This server HAS been sampled before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples.";
+    private static string QuietWindowMessage(string serverName, int hours_back, string what, WatchVerdict watch) =>
+        $"No {what} samples were recorded for {serverName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. "
+        + (watch.IsAllClear
+            ? "This server HAS been sampled before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples."
+            : watch.Sentence);
+
+    /// <summary>What an empty stretch of a window says of itself (#12948): quiet only when this server's collector watched it to its end.</summary>
+    private static string QuietStretch(WatchVerdict watch) =>
+        watch.IsAllClear ? "This server HAS been sampled before, so that stretch is genuinely quiet" : watch.Sentence!.TrimEnd('.');
+
+    private static Task<WatchVerdict> JudgeAsync(
+        NpgsqlDataSource postgres, string serverName, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken) =>
+        CollectorWatchReader.JudgeAsync(postgres, null, serverName, collectorName, startUtc, endUtc, cancellationToken: cancellationToken);
+
+    /// <summary>The disclosure of an empty answer, made to agree with the watched-range sentence beside it (#12948).</summary>
+    private static TrendDisclosure WithWatch(TrendDisclosure disclosure, WatchVerdict watch)
+    {
+        if (watch.IsAllClear)
+        {
+            return disclosure;
+        }
+
+        var from = watch.FromUtc ?? disclosure.WindowEndUtc;
+        return disclosure with { Truncated = true, EffectiveStartUtc = from > disclosure.EffectiveStartUtc ? from : disclosure.EffectiveStartUtc };
+    }
 
     private static string NeverSampledMessage(string serverName, string what, string checkThis) =>
         $"No {what} samples have EVER been recorded for {serverName}. This is not an empty window: nothing at all has been stored for this server, so it is NOT a quiet server. {checkThis}";
@@ -1530,15 +1557,17 @@ public sealed class DarlingMcpTrendTools
         var rawReaches = route.RawReaches(startUtc) ?? !pastRawHorizon;
         if (rawReaches)
         {
-            return EmptyStatus("empty", QuietWindowMessage(scoped, hours_back, what), disclosure, databases);
+            var watch = await JudgeAsync(postgres, probeServerName, collectorName, startUtc, windowEndUtc, cancellationToken);
+            return EmptyStatus("empty", QuietWindowMessage(scoped, hours_back, what, watch), WithWatch(disclosure, watch), databases);
         }
 
         if (!pastRawHorizon && route.Coverage.RawOldestUtc is DateTime storeOldest)
         {
+            var heldWatch = await JudgeAsync(postgres, probeServerName, collectorName, storeOldest, windowEndUtc, cancellationToken);
             return EmptyStatus(
                 "empty",
-                $"No {what} samples were recorded for {scoped} between {storeOldest:o}: the oldest {route.RawTable} row this store holds for any server, and the end of the window. This server HAS been sampled before, so that stretch is genuinely quiet; the part of the window before {storeOldest:o} predates the store's history rather than being quiet, and widening hours_back cannot reach it.",
-                disclosure, databases);
+                $"No {what} samples were recorded for {scoped} between {storeOldest:o}: the oldest {route.RawTable} row this store holds for any server, and the end of the window. {QuietStretch(heldWatch)}; the part of the window before {storeOldest:o} predates the store's history rather than being quiet, and widening hours_back cannot reach it.",
+                WithWatch(disclosure, heldWatch), databases);
         }
 
         /* Past the horizon on the raw route with the rollup present: coverage put the read here because the
