@@ -65,6 +65,7 @@ public sealed class WebWindowNotHeldBehaviourTests
     [Theory]
     [InlineData("pastWindow", "The store holds no data for this window")]
     [InlineData("nothingKept", "Nothing was read for this window.")]
+    [InlineData("nothingWatched", "Nothing was read for this window.")]
     public void AWindowThatIsNotHeld_SaysSo_AndDrawsNoAllClear(string shape, string sentence)
     {
         var answer = Run().GetProperty(shape);

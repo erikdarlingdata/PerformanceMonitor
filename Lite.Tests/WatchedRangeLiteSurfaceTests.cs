@@ -172,7 +172,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
 
         var root = Root(await McpHealthTools.GetBlockingStats(Service(), _serverManager, ServerName, 24, _end.ToString("yyyy-MM-ddTHH:mm:ssZ")));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal(blocking == Failed || deadlocks == Failed ? "unavailable" : "empty", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
         var windows = root.GetProperty("hints").GetProperty("windows");
         Assert.Equal(State(blocking), windows.GetProperty("blocking").GetProperty("state").GetString());
@@ -216,7 +216,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
 
         var root = Root(await McpHealthTools.GetCollectionLog(Service(), _serverManager, "*", 24, as_of: _end.AddDays(-3).ToString("yyyy-MM-ddTHH:mm:ssZ")));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         Assert.DoesNotContain("genuinely quiet", root.GetProperty("message").GetString(), StringComparison.Ordinal);
         Assert.Equal("not_held", root.GetProperty("hints").GetProperty("window_state").GetString());
     }

@@ -73,7 +73,7 @@ public sealed class WatchedRangeSqlServerToolsLiveTests
         {
             await SeedRunsAsync(connection, ct, 0, "SUCCESS", "dmv_blocking_snapshot");
             var (status, message, root) = await CallAsync(dataSource, "get_blocking_stats");
-            Assert.Equal("empty", status);
+            Assert.Equal("unavailable", status);
             Assert.DoesNotContain("there was no blocking or deadlock", message, StringComparison.Ordinal);
             var windows = root.GetProperty("hints").GetProperty("windows");
             Assert.Equal("all_clear", windows.GetProperty("blocking").GetProperty("state").GetString());
