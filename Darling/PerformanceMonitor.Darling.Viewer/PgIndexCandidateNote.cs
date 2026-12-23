@@ -13,7 +13,7 @@ using PerformanceMonitor.Darling.Analysis;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #12277: the sentence above the Index candidates grid. It words each source state as the web panel does, so an empty list
+/// #12277: the sentence above the Index candidates grid. It gives each source its state in words and its reason, so an empty list
 /// says "no candidate" only when every source that can run read clean, and a list cut at the panel's limit says how many exist.
 /// </summary>
 public static class PgIndexCandidateNote
@@ -22,7 +22,7 @@ public static class PgIndexCandidateNote
     private static string? StateText(string state) => state switch
     {
         "empty" => "was read clean and found nothing",
-        "unavailable" => "could not be read, so this is not an all-clear",
+        "unavailable" => "gave no answer for this range, so this is not an all-clear",
         "not_collected" => "is not collected on this server",
         "precondition" => "is waiting on a setup step on the monitored server",
         _ => null,

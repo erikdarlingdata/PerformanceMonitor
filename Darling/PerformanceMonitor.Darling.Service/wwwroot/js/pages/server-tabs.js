@@ -41,7 +41,7 @@
 
 import { el, makeActivatable, captionStrip, daysText, activeRangeEnd } from "../util.js";
 import { worstFirst, emptyShare, VIZ } from "../panels.js";
-import { PG_INDEX_CANDIDATE_COLUMNS, candidateRows, sourceNotesText, indexCandidatesRender } from "./pg-index-candidates.js";
+import { PG_INDEX_CANDIDATE_COLUMNS, candidateRows, sourceNotesText, noCandidateText, indexCandidatesRender } from "./pg-index-candidates.js";
 import { lazyPanel, lazyPanels } from "../lazy-panels.js";
 import { memoryGrantChartPanels } from "./memory-grant-charts.js";
 import { statsHistoryColumn } from "./stats-history.js";
@@ -2284,7 +2284,7 @@ export const POSTGRES_TABS = [
         "No index candidate in this window. The sources are the pg_qualstats predicate samples and the daily foreign key capture.",
         2,
         null, null, null, null, null, null, false, null,
-        false, { orderRows: candidateRows, noteFrom: sourceNotesText, render: indexCandidatesRender(VIZ.table), loadingViz: "table" }
+        false, { orderRows: candidateRows, noteFrom: sourceNotesText, emptyFrom: noCandidateText, render: indexCandidatesRender(VIZ.table), loadingViz: "table" }
       ),
       ];
     },
