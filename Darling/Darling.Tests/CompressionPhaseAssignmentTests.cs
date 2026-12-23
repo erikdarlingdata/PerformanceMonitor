@@ -69,7 +69,7 @@ public sealed class CompressionPhaseAssignmentTests
             Assert.Equal(before[index - 1] + 1, before[index]);
         }
 
-        /* AFTER: slots 0, 8 and 17 of the same band, in the list's own order — longest run first, which is
+        /* AFTER: slots 0, 9 and 18 of the same band, in the list's own order — longest run first, which is
            the band's widest clearance first. */
         Assert.Equal(3, TimescaleSupport.HeaviestCompressionTables.Count);
         var after = TimescaleSupport.HeaviestCompressionTables
@@ -80,8 +80,8 @@ public sealed class CompressionPhaseAssignmentTests
             })
             .ToArray();
 
-        Assert.Equal(new[] { minutes[0], minutes[8], minutes[17] }, after);
-        Assert.Equal(new[] { 33, 41, 50 }, after);
+        Assert.Equal(new[] { minutes[0], minutes[9], minutes[18] }, after);
+        Assert.Equal(new[] { 32, 41, 50 }, after);
     }
 
     /// <summary>
