@@ -307,6 +307,9 @@ ORDER BY s.d";
     /// in that gap.</summary>
     internal Func<Task>? DailyArchiveListedForTests { get; set; }
 
+    /// <summary>#12805: the horizon as of now, for the calendar's day detail.</summary>
+    public DateTime GetDailySummaryHorizon() => DailySummaryRetentionHorizon(ReaderUtcNow());
+
     /// <summary>
     /// The oldest UTC day every daily-summary source still holds on Lite (#3541 A9): <see cref="RetentionService.OldestRetainedInstant"/>,
     /// the first month start at or after the archive retention's cutoff. Not the cutoff day itself: cleanup deletes an archive file whole once

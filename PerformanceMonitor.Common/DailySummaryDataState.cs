@@ -90,6 +90,12 @@ namespace PerformanceMonitor.Common
             _ => "no_run_record",
         };
 
+        /// <summary>#12805: what a single day before the horizon says in place of a verdict: <c>get_daily_summary</c>'s message and both
+        /// calendars' day detail.</summary>
+        public static string PurgedDayMessage(DateTime summaryDate, string serverName, DateTime? retentionHorizon) => string.Create(
+            CultureInfo.InvariantCulture,
+            $"{summaryDate:yyyy-MM-dd} is before {serverName}'s retention_horizon ({retentionHorizon:yyyy-MM-dd}): the per-signal tables the health band reads (deadlocks, blocking, CPU, memory, waits) have been purged for that day, so no health verdict is possible and the counts would be zeros by construction, not by measurement. Longer-lived sources may still record the day: collection_runs and alert_count below are real where non-zero.");
+
         /// <summary>The one-sentence reason a non-collected day carries on its row, <c>null</c> for a collected day.
         /// It says what the zeros are, so a reader seeing <c>deadlock_count: 0</c> beside <c>health_band: NoData</c>
         /// need not guess which to believe.</summary>

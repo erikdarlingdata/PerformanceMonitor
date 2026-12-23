@@ -1578,6 +1578,9 @@ public class CollectorHealthRow
         ? $"{AvgDurationMs:F0} ms"
         : $"{AvgDurationMs / 1000:F1} s";
 
+    /// <summary>#12805: the grid's p95 cell, worded as <see cref="AvgDurationFormatted"/> is.</summary>
+    public string P95DurationFormatted => P95DurationMs < 1000 ? $"{P95DurationMs:F0} ms" : $"{P95DurationMs / 1000:F1} s";
+
     /// <summary>
     /// The clock of the server this row belongs to (#4766), stamped by the tab that lists it. Null (a row built without one)
     /// falls back to the active tab's. The three time columns below read on it, so Server mode shows the row's own server's

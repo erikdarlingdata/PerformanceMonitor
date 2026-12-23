@@ -32,6 +32,12 @@ namespace PerformanceMonitor.Ui
         /// <see cref="DailyHealthBandCalculator.AvailableDrills"/>).</summary>
         public DailyHealthSignals Signals { get; init; }
 
+        /// <summary>#12805: the day's data is past the retention horizon and gone.</summary>
+        public bool Purged { get; init; }
+
+        /// <summary>#12805: <see cref="DailySummaryRetention.Note"/> for the day, or null for a collected one.</summary>
+        public string? DataNote { get; init; }
+
         /// <summary>The day's top wait type (for the panel's key-metrics line).</summary>
         public string TopWaitType { get; init; } = string.Empty;
 

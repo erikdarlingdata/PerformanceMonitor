@@ -101,6 +101,27 @@ public sealed class PerformanceCalendarDayDetailLayoutTests
         Assert.Empty(violations);
     }
 
+    /// <summary>#12805: a day with no row before the retention horizon says its data was purged, not that nothing was collected.</summary>
+    [Fact]
+    public void ADayBeforeTheHorizon_SaysItWasPurged()
+    {
+        var texts = StaTestThread.Run(() =>
+        {
+            var calendar = new PerformanceCalendar { RetentionHorizon = new DateTime(2026, 8, 10), ServerName = "alpha", DisplayMonth = Month };
+            string Note(DateTime day)
+            {
+                calendar.SelectedDate = day;
+                var note = (TextBlock)calendar.FindName("DayDetailNote");
+                return note.Visibility == Visibility.Visible ? note.Text : "";
+            }
+
+            return new List<string> { Note(DoubleClicked), Note(Clicked) };
+        });
+
+        Assert.Equal(DailySummaryRetention.PurgedDayMessage(DoubleClicked, "alpha", new DateTime(2026, 8, 10)), texts[0]);
+        Assert.Equal("", texts[1]);
+    }
+
     /// <summary>A room shorter than the day-detail panel shows the panel from its top edge, so its header and first
     /// reasons are the part in view.</summary>
     [Fact]
