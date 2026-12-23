@@ -146,6 +146,20 @@ const scenarios = {
     const waits = sectionsOf(body).find((s) => s.attrs["data-part"] === "Waits");
     out.rows = waits.all((n) => n.tag === "tr").map((r) => r.all((c) => c.tag === "td").map((c) => c.textContent)).filter((cells) => cells.length > 0);
   },
+  /* #12897: an answer whose statement statistics start inside the window says so in the header card only, or above the "nothing found" message. */
+  lateStart() {
+    const note = { window_truncated: true, truncation_note: "Statistics start late.", data_start_utc: "2026-12-19T12:00:00Z" };
+    const has = (n) => n.textContent.includes("Statistics start late.");
+    const page = (d) => parts.buildPgQueryBody(d, spies().deps).children;
+    const late = page({ ...ok, ...note });
+    out.withNote = late.filter(has).map((n) => n.className);
+    out.children = late.length;
+    out.coveredWithNote = page(ok).filter(has).length;
+    const nothing = (data) => parts.pgQueryNothingFound({ kind: "empty", message: "No statistics.", data }).filter(Boolean).map((n) => n.textContent);
+    out.nothingLate = nothing({ status: "empty", message: "No statistics.", series_status: "empty", ...note });
+    out.neverCollected = ["precondition", "unavailable"].map((s) => nothing({ status: "empty", message: "No statistics.", series_status: s, ...note }).join("|"));
+    out.nothingCovered = nothing({ status: "empty", message: "No statistics." });
+  },
   /* The same page with every part ok draws them, so the check above is not vacuous. */
   allOk() {
     const { calls, deps } = spies();

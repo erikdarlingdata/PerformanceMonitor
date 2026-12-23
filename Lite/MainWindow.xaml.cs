@@ -79,7 +79,7 @@ public partial class MainWindow : Window
         suffix == CollectionOffSuffix ? $"Collection is off for {displayName}"
         : string.IsNullOrEmpty(suffix) ? $"Connected to {displayName}" : $"Connected to {displayName} - {suffix}";
 
-    /// <summary>#12805: the suffix of a server whose collection is off and that has no data: the bar says only that.</summary>
+    /// <summary>#12900: the suffix of a server whose collection is off and that has no data: the bar says only that.</summary>
     internal const string CollectionOffSuffix = "Collection is off";
 
     /// <summary>

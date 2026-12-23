@@ -1528,6 +1528,20 @@ public partial class ServerTab : UserControl
         MarkAllZero(chart); // #8144: a cleared chart has drawn nothing, so the card stops saying "0 throughout"
     }
 
+    /* While the note's box is over the charts, they say nothing of their own. The note shows only with no rows. */
+    private void SilenceChartsUnder(System.Windows.Controls.TextBlock note, params ScottPlot.WPF.WpfPlot[] charts)
+    {
+        if (note.Visibility != Visibility.Visible)
+            return;
+
+        foreach (var chart in charts)
+        {
+            ClearChart(chart);
+            ApplyTheme(chart);
+            chart.Refresh();
+        }
+    }
+
     /// <summary>
     /// Sets up an empty chart with dark theme, Y-axis label, legend, and "No Data" annotation.
     /// Matches Full Dashboard behavior for consistent UX.

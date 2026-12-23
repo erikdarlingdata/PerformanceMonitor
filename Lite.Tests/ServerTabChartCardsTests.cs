@@ -71,14 +71,23 @@ public sealed class ServerTabChartCardsTests
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
-    /// <summary>#12805: a panel with a fixed sentence says nothing was collected while that holds, and its own sentence after.</summary>
+    /// <summary>#12805: a panel shows a long sentence of its own shortened, and still gives way to the note and takes it back.</summary>
     [Fact]
-    public void AFixedPanelSentence_IsReplacedWhileNothingWasEverCollected_AndComesBack()
+    public void APanelShowingItsShortenedSentence_StillGivesWayToTheNothingCollectedNote()
     {
+        const string own = "The trace_flags collector found no trace flags enabled on this server in this window. "
+            + "A flag set for one session only is not listed.";
+
         var problems = WithTab(tab =>
         {
             var found = new List<string>();
             var block = (TextBlock)tab.FindName("TraceFlagsNoDataMessage");
+            block.Text = own;
+            typeof(ServerTab).GetMethod("KeepOwnEmptyTexts", Instance)!.Invoke(tab, null);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(block, own);
+            var shortened = block.Text;
+            Assert.NotEqual(own, shortened);
+
             var apply = typeof(ServerTab).GetMethod("ApplyNothingCollectedNote", Instance)!;
             var nothing = typeof(ServerTab).GetField("_nothingCollected", Instance)!;
 
@@ -88,7 +97,63 @@ public sealed class ServerTabChartCardsTests
 
             nothing.SetValue(tab, false);
             apply.Invoke(tab, null);
-            Expect(found, "collected", block.Text, "No trace flags are enabled on this server.");
+            Expect(found, "collected", block.Text, shortened);
+            return found;
+        });
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    /// <summary>#12900: the severe errors panel says nothing was collected while that holds, its own sentence after, and the engine's
+    /// sentence whatever was collected.</summary>
+    [Fact]
+    public void TheSevereErrorsPanel_GivesNoAllClear_WhileNothingWasEverCollected()
+    {
+        var problems = WithTab(tab =>
+        {
+            var found = new List<string>();
+            var block = (TextBlock)tab.FindName("SevereErrorsNoDataMessage");
+            var own = block.Text;
+            var load = typeof(ServerTab).GetMethod("ShowSystemHealthEmptyState", Instance)!;
+            var apply = typeof(ServerTab).GetMethod("ApplyNothingCollectedNote", Instance)!;
+            var nothing = typeof(ServerTab).GetField("_nothingCollected", Instance)!;
+            typeof(ServerTab).GetMethod("KeepOwnEmptyTexts", Instance)!.Invoke(tab, null);
+            void Draw(bool nothingCollected)
+            {
+                nothing.SetValue(tab, nothingCollected);
+                load.Invoke(tab, new object[] { block, 0 });
+                apply.Invoke(tab, null);
+            }
+
+            Draw(true);
+            Expect(found, "nothing collected", block.Text, ServerTab.NothingCollectedNote("chart-cards-test", isEnabled: true));
+
+            var skip = typeof(ServerTab).GetMethod("SetSkipNote", Instance)!;
+            skip.Invoke(tab, new object?[] { block, null });
+            Expect(found, "nothing collected, after the sub-tab's own refresh", block.Text, ServerTab.NothingCollectedNote("chart-cards-test", isEnabled: true));
+
+            skip.Invoke(tab, new object?[] { block, "skipped" });
+            Draw(true);
+            Expect(found, "skipped run", block.Text, "skipped");
+            skip.Invoke(tab, new object?[] { block, null });
+
+            /* The note and its removal leave alone whatever else a loader wrote: the engine's sentence on one panel, a skipped
+               run on another that said the note before. */
+            var scheduler = (TextBlock)tab.FindName("CpuSchedulerNoDataMessage");
+            scheduler.Text = "engine";
+            var tempDb = (TextBlock)tab.FindName("TempDbNoDataMessage");
+            tempDb.Text = ServerTab.NothingCollectedNote("chart-cards-test", isEnabled: true);
+            Draw(true);
+            Expect(found, "engine sentence", scheduler.Text, "engine");
+            tempDb.Text = "skipped";
+
+            Draw(false);
+            Expect(found, "collected", block.Text, own);
+            Expect(found, "skipped run after the first collection", tempDb.Text, "skipped");
+
+            typeof(ServerTab).GetField("_engineEdition", Instance)!.SetValue(tab, PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
+            Draw(true);
+            Expect(found, "engine gap", block.Text,
+                PerformanceMonitor.Ui.EmptyState.ShownText(ServerTab.SystemHealthGapNote("chart-cards-test", isAzureSqlDatabase: true)!));
             return found;
         });
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));

@@ -114,6 +114,25 @@ public sealed class PgQueryPageBehaviourTests
         Assert.All(ok.GetProperty("tables").EnumerateArray().Skip(1), t => Assert.Equal(1, t.GetInt32()));
     }
 
+    /// <summary>#12897: the note is about the statement statistics, so only the card that shows them carries it, and a statement with none still says where they start.</summary>
+    [Fact]
+    public void AStatementWhoseStatisticsStartInsideTheWindow_SaysSo_WithAndWithoutRows()
+    {
+        var r = Run("lateStart");
+        string[] Texts(string name) => [.. r.GetProperty(name).EnumerateArray().Select(t => t.GetString()!)];
+
+        Assert.Contains("pg-query-head", Assert.Single(Texts("withNote")));
+        Assert.True(r.GetProperty("children").GetInt32() > 1);
+        Assert.Equal(0, r.GetProperty("coveredWithNote").GetInt32());
+
+        var late = Texts("nothingLate");
+        Assert.Equal(2, late.Length);
+        Assert.Contains("Statistics start late.", late[0]);
+        Assert.Contains("No statistics.", late[1]);
+        Assert.Contains("No statistics.", Assert.Single(Texts("nothingCovered")));
+        Assert.Equal(["No statistics.", "No statistics."], Texts("neverCollected"));
+    }
+
     [Fact]
     public void AnEstimatedShapeWithNoDurations_ShowsNoZeroMilliseconds()
     {
