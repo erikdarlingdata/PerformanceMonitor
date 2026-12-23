@@ -19,6 +19,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: each live test mints its own database. */
 /// <summary>#12805: a PostgreSQL panel says nothing happened only when its collector ran in the window, and the long-query grid shows no second message while the trace is off.</summary>
 [Collection("application-theme")]
 public sealed class ViewerPgNotCollectedLiveTests
@@ -47,7 +48,7 @@ public sealed class ViewerPgNotCollectedLiveTests
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, MonitoredEngineKind.Postgres);
 
             var before = LoadVacuum(scratch.ConnectionString);
-            Assert.Equal(ViewerServerTab.NotCollectedInWindowText.Split(". ")[0] + ".", before.Sessions);
+            Assert.Equal(ViewerServerTab.NotCollectedInWindowText, before.Sessions);
             Assert.Equal(before.Sessions, before.Xmin);
 
             foreach (var collector in new[] { "pg_session_states", "pg_xmin_horizon" })
