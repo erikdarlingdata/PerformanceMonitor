@@ -129,14 +129,18 @@ WHERE status = 'in_progress'
 
     private readonly PerformanceMonitor.Common.McpDataDetail _dataDetail;
     private readonly Func<string>? _webBaseUrl;
+    private readonly NpgsqlDataSource? _customAlertStore;
 
     /// <param name="dataDetail">#7109: the <c>mcp.dataDetail</c> level the proposal commands' statement text follows (full unless told).</param>
     /// <param name="webBaseUrl">#7109: the web dashboard's public base URL (empty for no links), read per proposal command.</param>
+    /// <param name="customAlertStore">#12805: the restricted login's pool that custom alert rules are read with. Null when this deployment has none.</param>
     public DarlingCommandExecutor(NpgsqlDataSource postgres, IDarlingCommandHost host, string serviceInstance, ILogger? logger = null,
-        PerformanceMonitor.Common.McpDataDetail dataDetail = PerformanceMonitor.Common.McpDataDetail.Full, Func<string>? webBaseUrl = null)
+        PerformanceMonitor.Common.McpDataDetail dataDetail = PerformanceMonitor.Common.McpDataDetail.Full, Func<string>? webBaseUrl = null,
+        NpgsqlDataSource? customAlertStore = null)
     {
         _dataDetail = dataDetail;
         _webBaseUrl = webBaseUrl;
+        _customAlertStore = customAlertStore;
         _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _serviceInstance = serviceInstance ?? throw new ArgumentNullException(nameof(serviceInstance));
@@ -367,9 +371,17 @@ WHERE status = 'in_progress'
 
             case CommandKind.TestCustomAlertRule:
             {
-                /* The web route's tool method, so the viewer's answer cannot differ from the web's (#12805). */
+                /* The web route's tool method, so the viewer's answer cannot differ from the web's (#12805). A rule's metric is read only with
+                   the restricted login the evaluator uses, never with this executor's own pool. */
+                if (_customAlertStore is null)
+                {
+                    return new CommandOutcome(true, "no login for custom alerts", JsonSerializer.Serialize(
+                        new { status = "error", message = "This deployment has no web login to read custom alert rules with, so they are neither tested nor evaluated." },
+                        McpHelpers.JsonOptions));
+                }
+
                 TestCustomAlertRuleArgs.TryParse(command.ArgsJson, out var testRuleId, out var testDefinition);
-                var tested = await Mcp.DarlingMcpCustomAlertTools.TestCustomAlertRule(_postgres, testRuleId, testDefinition);
+                var tested = await Mcp.DarlingMcpCustomAlertTools.TestCustomAlertRule(_customAlertStore, testRuleId, testDefinition);
                 return new CommandOutcome(true, "alert rule tested", tested);
             }
 

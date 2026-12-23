@@ -26,7 +26,7 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer x:Name="FormScroll" Grid.Row="0" VerticalScrollBarVisibility="Auto">
             <StackPanel Margin="20,20,20,0">
                 <TextBlock x:Name="HeaderText" Text="Add Alert Rule" FontSize="18" FontWeight="Bold" HorizontalAlignment="Left" Margin="0,0,0,8"/>
 

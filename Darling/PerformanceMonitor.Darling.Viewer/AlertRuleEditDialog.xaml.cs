@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Ui;
 
@@ -92,7 +93,14 @@ public partial class AlertRuleEditDialog : Window
         GroupsNote.Visibility = AlertRuleEditorModel.HasGroups(existing?.DefinitionJson) ? Visibility.Visible : Visibility.Collapsed;
         _loading = false;
         RefreshOpFields();
+
+        /* A test answers for the form it was asked with, so the next edit clears it. */
+        FormScroll.AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) => ClearTest()));
+        FormScroll.AddHandler(Selector.SelectionChangedEvent, new SelectionChangedEventHandler((_, _) => ClearTest()));
+        FormScroll.AddHandler(ToggleButton.CheckedEvent, new RoutedEventHandler((_, _) => ClearTest()));
     }
+
+    private void ClearTest() => ShowTest(new AlertRuleTestAnswer("", Array.Empty<AlertRuleTestRow>()));
 
     private ComposeMeasure? SelectedMeasure =>
         MeasureCombo.SelectedIndex >= 0 ? AlertRuleEditorModel.Measures[MeasureCombo.SelectedIndex] : null;
