@@ -123,6 +123,7 @@ public sealed class ServerPageTabsTests
         ["get_pg_checkpoint_trend"] = "pg_write_stats",
         ["get_pg_deadlock_detail"] = "pg_deadlocks",
         ["get_pg_log_events"] = "pg_log_events",
+        ["get_pg_log_summary"] = "pg_log_events",
         ["get_pg_instance_events"] = "pg_instance_events",
         ["get_pg_server_config_changes"] = "pg_server_config",
         ["get_pg_replication_stats"] = "pg_replication_stats",
