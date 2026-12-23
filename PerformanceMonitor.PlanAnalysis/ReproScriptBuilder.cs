@@ -148,7 +148,7 @@ public static partial class ReproScriptBuilder
         if (VariableReferenceScanner.OpensWithHeader(cleanedQuery))
         {
             var undeclared = headerNames.Except(safeParameters.Select(p => p.Name), StringComparer.OrdinalIgnoreCase).ToList();
-            var declare = undeclared.Count > 0 ? $" and declare {string.Join(", ", undeclared)}" : "";
+            var declare = undeclared.Count > 0 ? $" and declare {string.Join(", ", undeclared)} with values" : "";
             warnings.Add($"Query text starts with a procedure or function header, so this script does not run as it is. Remove the header{declare} before executing.");
         }
 
