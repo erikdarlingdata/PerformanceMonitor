@@ -9,6 +9,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Npgsql;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
 
@@ -25,11 +26,16 @@ public sealed class StoreHostProfileCacheTests
 {
     private static readonly DateTime T0 = new(2026, 9, 25, 12, 0, 0, DateTimeKind.Utc);
 
+    /* Never opened: the cache reads only the login role from a data source. */
+    private static readonly NpgsqlDataSource Store = NpgsqlDataSource.Create("Host=localhost;Username=role_one");
+    private static readonly NpgsqlDataSource SameRole = NpgsqlDataSource.Create("Host=localhost;Username=role_one;Application Name=web");
+    private static readonly NpgsqlDataSource OtherRole = NpgsqlDataSource.Create("Host=localhost;Username=role_two");
+
     /// <summary>A minimal, valid <see cref="HostProfile"/> — the cache never reads into its fields, only
     /// caches/returns the reference, so the values themselves are arbitrary.</summary>
-    private static HostProfile FixtureProfile() => new()
+    private static HostProfile FixtureProfile(string platform = "linux") => new()
     {
-        Platform = "linux",
+        Platform = platform,
         IsContainerized = false,
         ProcessorCount = 4,
         Memory = new HostMemoryProfile(8_589_934_592, null, 8_589_934_592, true, "GlobalMemoryStatusEx"),
@@ -68,10 +74,10 @@ public sealed class StoreHostProfileCacheTests
             return Task.FromResult(FixtureProfile());
         }
 
-        var call1 = cache.GetOrGatherAsync(Gather1, CancellationToken.None);
+        var call1 = cache.GetOrGatherAsync(Store, Gather1, CancellationToken.None);
         await started.Task;
 
-        var call2 = cache.GetOrGatherAsync(Gather2, CancellationToken.None);
+        var call2 = cache.GetOrGatherAsync(Store, Gather2, CancellationToken.None);
 
         Assert.False(call2.IsCompleted);
         Assert.Equal(1, counter);
@@ -82,6 +88,49 @@ public sealed class StoreHostProfileCacheTests
         Assert.Equal(1, counter);
         Assert.Same(results[0].Profile, results[1].Profile);
         Assert.Equal(results[0].GatheredAtUtc, results[1].GatheredAtUtc);
+    }
+
+    [Fact]
+    public async Task TwoLoginRoles_EachGetTheProfileReadOnTheirOwnConnection()
+    {
+        var counter = 0;
+        var cache = new StoreHostProfileCache(TimeSpan.FromMinutes(5), () => T0);
+
+        Func<CancellationToken, Task<HostProfile>> GatherAs(string role) => _ =>
+        {
+            Interlocked.Increment(ref counter);
+            return Task.FromResult(FixtureProfile(role));
+        };
+
+        var one = await cache.GetOrGatherAsync(Store, GatherAs("role_one"), CancellationToken.None);
+        var two = await cache.GetOrGatherAsync(OtherRole, GatherAs("role_two"), CancellationToken.None);
+        var oneAgain = await cache.GetOrGatherAsync(Store, GatherAs("unused"), CancellationToken.None);
+
+        Assert.Equal(("role_one", "role_two", "role_one"), (one.Profile.Platform, two.Profile.Platform, oneAgain.Profile.Platform));
+        Assert.Equal(2, counter);
+    }
+
+    [Fact]
+    public async Task TwoCallersOfOneRole_ShareOneRead()
+    {
+        var counter = 0;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cache = new StoreHostProfileCache(TimeSpan.FromMinutes(5), () => T0);
+
+        async Task<HostProfile> Gather(CancellationToken token)
+        {
+            Interlocked.Increment(ref counter);
+            await release.Task;
+            return FixtureProfile();
+        }
+
+        var first = cache.GetOrGatherAsync(Store, Gather, CancellationToken.None);
+        var second = cache.GetOrGatherAsync(SameRole, Gather, CancellationToken.None);
+        release.SetResult();
+        var results = await Task.WhenAll(first, second);
+
+        Assert.Equal(1, counter);
+        Assert.Same(results[0].Profile, results[1].Profile);
     }
 
     /// <summary>A call inside the 5-minute TTL is served the cached entry: no second gather, and the same
@@ -99,10 +148,10 @@ public sealed class StoreHostProfileCacheTests
             return Task.FromResult(FixtureProfile());
         }
 
-        var first = await cache.GetOrGatherAsync(Gather, CancellationToken.None);
+        var first = await cache.GetOrGatherAsync(Store, Gather, CancellationToken.None);
 
         now = now.AddMinutes(4);
-        var second = await cache.GetOrGatherAsync(Gather, CancellationToken.None);
+        var second = await cache.GetOrGatherAsync(Store, Gather, CancellationToken.None);
 
         Assert.Equal(1, counter);
         Assert.Same(first.Profile, second.Profile);
@@ -125,10 +174,10 @@ public sealed class StoreHostProfileCacheTests
             return Task.FromResult(FixtureProfile());
         }
 
-        await cache.GetOrGatherAsync(Gather, CancellationToken.None);
+        await cache.GetOrGatherAsync(Store, Gather, CancellationToken.None);
 
         now = now.AddMinutes(5);
-        var second = await cache.GetOrGatherAsync(Gather, CancellationToken.None);
+        var second = await cache.GetOrGatherAsync(Store, Gather, CancellationToken.None);
 
         Assert.Equal(2, counter);
         Assert.Equal(now, second.GatheredAtUtc);
@@ -157,9 +206,9 @@ public sealed class StoreHostProfileCacheTests
         }
 
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => cache.GetOrGatherAsync(ThrowingGather, CancellationToken.None));
+            () => cache.GetOrGatherAsync(Store, ThrowingGather, CancellationToken.None));
 
-        var second = await cache.GetOrGatherAsync(Gather, CancellationToken.None);
+        var second = await cache.GetOrGatherAsync(Store, Gather, CancellationToken.None);
 
         Assert.Equal(2, counter);
         Assert.NotNull(second.Profile);
@@ -190,9 +239,9 @@ public sealed class StoreHostProfileCacheTests
         }
 
         await Assert.ThrowsAsync<OperationCanceledException>(
-            () => cache.GetOrGatherAsync(CancellingGather, CancellationToken.None));
+            () => cache.GetOrGatherAsync(Store, CancellingGather, CancellationToken.None));
 
-        var second = await cache.GetOrGatherAsync(Gather, CancellationToken.None);
+        var second = await cache.GetOrGatherAsync(Store, Gather, CancellationToken.None);
 
         Assert.Equal(2, counter);
         Assert.NotNull(second.Profile);

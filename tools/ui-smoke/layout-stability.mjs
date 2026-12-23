@@ -37,6 +37,10 @@ const bodies = {
   get_top_procedures_by_cpu: { procedures: rows(20) },
   get_query_store_top: { queries: rows(20) },
   get_query_store_regressions: { regressions: rows(50) },
+  get_server_properties: {
+    engine_edition: 3, product_version: "16.0.4175.1", edition: "Enterprise Edition: Core-based Licensing (64-bit)", product_level: "RTM", product_update_level: "CU16", cpu_count: 32,
+    socket_count: 2, cores_per_socket: 8, hyperthread_ratio: 16, physical_memory_mb: 262144, is_clustered: false, is_hadr_enabled: true,
+  },
   get_top_queries_by_cpu: { queries: rows(20) },
 };
 
@@ -220,6 +224,27 @@ const browser = await chromium.launch({ channel, headless: true });
     await page.close();
     stub.close();
   }
+}
+
+/* 5. The Server Properties tiles keep their columns and height when a long edition name lands (#12839). */
+for (const width of [600, 1280, 1440, 2560]) {
+  const stub = await startStub({ holdReads: true });
+  const page = await browser.newPage({ viewport: { width, height: 900 } });
+  await page.goto(stub.url.replace("/queries", "/overview"));
+  await page.waitForSelector('.panel[data-title="Server Properties"] .stats.loading', { timeout: 10000 });
+  await page.waitForTimeout(500);
+  const measure = () => page.evaluate(() => {
+    const p = document.querySelector('.panel[data-title="Server Properties"]');
+    return { height: p.getBoundingClientRect().height, columns: getComputedStyle(p.querySelector(".stats")).gridTemplateColumns.split(" ").length };
+  });
+  const loading = await measure();
+  stub.release();
+  await page.waitForSelector('.panel[data-title="Server Properties"] .stats:not(.loading)', { timeout: 10000 });
+  const filled = await measure();
+  check(loading.height === filled.height && loading.columns === filled.columns,
+    `Server Properties at ${width}: ${loading.columns} columns, ${loading.height} px loading; ${filled.columns} columns, ${filled.height} px filled`);
+  await page.close();
+  stub.close();
 }
 
 await browser.close();
