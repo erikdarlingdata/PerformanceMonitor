@@ -222,7 +222,7 @@ public partial class ViewerServerTab
     internal static void ShowTrendCoverageTitle(ScottPlot.WPF.WpfPlot chart, string shortText, string fullText)
     {
         ShowTrendCoverageTitle(chart, shortText);
-        chart.ToolTip = new System.Windows.Controls.TextBlock { Text = fullText, TextWrapping = TextWrapping.Wrap, MaxWidth = 480 };
+        chart.ToolTip = new System.Windows.Controls.TextBlock { Text = fullText, TextWrapping = System.Windows.TextWrapping.Wrap, MaxWidth = 480 };
         System.Windows.Controls.ToolTipService.SetInitialShowDelay(chart, 1500);
         System.Windows.Automation.AutomationProperties.SetHelpText(chart, fullText);
     }
