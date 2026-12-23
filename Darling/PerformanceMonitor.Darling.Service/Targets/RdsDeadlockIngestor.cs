@@ -89,7 +89,8 @@ public sealed class RdsDeadlockIngestor
 
         /* #4708: a rotated file is finished and the newest file opened in the SAME cycle (bounded), rather than
            the old file on one cycle and the new one on the next. */
-        var outcome = await RdsLogSource.RunPassesAsync(
+        var outcome = await _logs.RunPassesAsync(
+            nameof(RdsDeadlockIngestor), serverId, host,
             () => IngestPassAsync(serverId, storageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, loginConnectionString, role, zoneCheck, store, cancellationToken));
 
         /* #9523: the store time of the whole cycle (the restore above, each pass's COPY and position save) goes out
@@ -168,7 +169,7 @@ public sealed class RdsDeadlockIngestor
 
         var (carry, carryKey, droppedByRotation, currentFileName) = pgLogUsesCsvlog
             ? _csvCarry.CarryFor(chunk.Value.Resume.Key, chunk.Value.StartsAtFileStart)
-            : (RdsCsvlogCarry.CsvCarry.Empty, null, 0, null);
+            : (RdsCsvlogCarry.CsvCarry.Empty, null, default(CsvDiscardCounts), null);
 
         var (heldReport, reportKey, reportFileName, abandonedReport) = pgLogUsesCsvlog
             ? (string.Empty, null, null, string.Empty)
@@ -201,7 +202,7 @@ public sealed class RdsDeadlockIngestor
            The portion's discards and the rotation drop count only with that commit (#12603). */
         if (carryKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
-            csvDiscards = portionDiscards with { RotationDrop = _csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation) };
+            csvDiscards = portionDiscards.Plus(_csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation));
         }
 
         /* The held report moves with the position for the same reason, and only when it moved: on a replay the same
