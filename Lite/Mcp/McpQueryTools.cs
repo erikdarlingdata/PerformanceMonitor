@@ -138,9 +138,11 @@ public sealed class McpQueryTools
                     resolved.ServerId, hours_back, asOfUtc: windowEnd, databaseNames: string.IsNullOrEmpty(database_name) ? null : new[] { database_name });
                 if (snapshots > 0)
                 {
+                    /* #12948: snapshots in one part of the range say nothing for the part nobody watched. */
+                    var watched = await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "query_stats", windowEnd.AddHours(-hours_back), windowEnd);
                     return McpHelpers.Status(
                         "empty",
-                        McpHelpers.SnapshotsWithoutDeltaMessage(resolved.DisplayName, hours_back, snapshots, newestMeasured, windowEnd),
+                        McpHelpers.SnapshotsWithoutDeltaMessage(resolved.DisplayName, hours_back, snapshots, newestMeasured, windowEnd, watched),
                         new
                         {
                             snapshots_in_window = snapshots,
