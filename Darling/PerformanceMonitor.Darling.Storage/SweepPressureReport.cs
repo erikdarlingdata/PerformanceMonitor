@@ -32,24 +32,6 @@ public sealed record SweepCollectorCost(
     public double P95ChargedMs => P95Bucketed ? CollectionLogHourly.P95FloorMs(P95DurationMs) : P95DurationMs;
 }
 
-/// <summary>One row of the Heaviest Collectors panel, rounded the way <c>get_collection_health</c> rounds its
-/// <c>sweep_pressure.heaviest_collectors</c> (milliseconds to whole numbers, the budget share to one decimal).</summary>
-/// <param name="Collector">The collector.</param>
-/// <param name="AvgDurationMs">Average run duration.</param>
-/// <param name="P95DurationMs">p95 run duration.</param>
-/// <param name="MaxDurationMs">Slowest run.</param>
-/// <param name="FrequencyMinutes">Cadence in minutes.</param>
-/// <param name="AmortizedMsPerMinute">Average duration over cadence: the ranking key.</param>
-/// <param name="PctOfSweepBudgetPerRun">One heavy run against one sweep's budget.</param>
-public sealed record HeaviestCollectorRow(
-    string Collector,
-    double AvgDurationMs,
-    double P95DurationMs,
-    double MaxDurationMs,
-    int FrequencyMinutes,
-    double AmortizedMsPerMinute,
-    double PctOfSweepBudgetPerRun);
-
 /// <summary>
 /// The sweep-pressure roll-up and the heaviest-collector ranking (#2296, #2446, #4999), shared by the web's
 /// <c>get_collection_health</c> and the viewer's Collection Health tab (#6384).
@@ -63,7 +45,7 @@ public sealed record SweepPressureReport(SweepPressure Pressure, IReadOnlyList<H
     public const int DailyCollectorIntervalMinutes = 1440;
 
     /// <summary>The most collectors the Heaviest Collectors panel lists.</summary>
-    public const int HeaviestCount = 3;
+    public const int HeaviestCount = SweepHeaviest.Count;
 
     /// <summary>Whether the interval is a daily one (#4938), over the EFFECTIVE interval.</summary>
     public static bool IsDailyInterval(int effectiveIntervalMinutes) =>
@@ -97,19 +79,8 @@ public sealed record SweepPressureReport(SweepPressure Pressure, IReadOnlyList<H
     /// <see cref="HeaviestCount"/>. "% of run budget" is the p95 floored at the mean against one sweep's budget (#2460).
     /// </summary>
     public static IReadOnlyList<HeaviestCollectorRow> HeaviestOf(IEnumerable<SweepCollectorCost> rows) =>
-        BodyRows(rows)
-            .Where(r => r.FrequencyMinutes > 0 && r.AvgDurationMs > 0)
-            .OrderByDescending(r => r.AvgDurationMs / r.FrequencyMinutes)
-            .Take(HeaviestCount)
-            .Select(r => new HeaviestCollectorRow(
-                r.CollectorName,
-                Math.Round(r.AvgDurationMs, 0),
-                Math.Round(r.P95DurationMs, 0),
-                Math.Round(r.MaxDurationMs, 0),
-                r.FrequencyMinutes,
-                Math.Round(r.AvgDurationMs / r.FrequencyMinutes, 0),
-                Math.Round(SweepPressureClassifier.PeakRunMs(r.AvgDurationMs, r.P95ChargedMs) / SweepPressureClassifier.SweepBudgetMs * 100.0, 1)))
-            .ToList();
+        SweepHeaviest.Of(BodyRows(rows).Select(r =>
+            (r.CollectorName, r.AvgDurationMs, r.P95DurationMs, r.P95ChargedMs, r.MaxDurationMs, r.FrequencyMinutes)));
 
     /// <summary>Both halves from one set of rows.</summary>
     /// <param name="rows">Every collector's cost on the server.</param>

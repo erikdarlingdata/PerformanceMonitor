@@ -237,7 +237,7 @@ public partial class ViewerServerTab
         }
 
         SweepPressureStatsGrid.ItemsSource = SweepPressurePanel.StatRows(report.Pressure);
-        var rows = SweepPressurePanel.GridRows(report);
+        var rows = SweepPressurePanel.GridRows(report.Heaviest);
         HeaviestCollectorsGrid.ItemsSource = rows;
         SweepPressureNoDataMessage.Text = SweepPressurePanel.NoTimings;
         SweepPressureNoDataMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;

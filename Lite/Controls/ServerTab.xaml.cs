@@ -338,7 +338,7 @@ public partial class ServerTab : UserControl
             QueryStoreGrid, QueryStoreRegressionsGrid, ResourceSemaphorePressureGrid, ResourceSemaphoreGrid,
             PlanCorrectionGrid, BlockedProcessReportGrid, DeadlockGrid, RunningJobsGrid,
             ServerConfigGrid, DatabaseConfigGrid, DatabaseScopedConfigGrid, AutomaticTuningGrid, TraceFlagsGrid, ConfigAuditGrid,
-            CollectionHealthGrid, CollectionLogGrid, LatchStatsGrid, SpinlockStatsGrid,
+            CollectionHealthGrid, CollectionLogGrid, SweepPressureStatsGrid, HeaviestCollectorsGrid, AlertingReadsGrid, LatchStatsGrid, SpinlockStatsGrid,
             SchedulerIssuesGrid, SevereErrorsGrid, MemoryConditionsGrid,
             MemoryBrokerGrid, MemoryNodeOomGrid, SignificantWaitsGrid, CpuTasksGrid, IoIssuesGrid,
             DefaultTraceGrid, ServerConfigChangesGrid, DatabaseConfigChangesGrid, TraceFlagChangesGrid })
