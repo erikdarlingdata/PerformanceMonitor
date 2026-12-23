@@ -380,20 +380,20 @@ public sealed partial class DarlingMcpDataTools
     /// <see cref="CollectorRunFacts.RanFoundNothing"/>, shared with Lite. Names the database when the read was scoped to one.</summary>
     internal static string? EmptyCollectorRan(
         CollectorRunFacts facts, string collectorName, int hoursBack, string found, DatabaseFilter databases, bool requireDeltaBaseline = false,
-        string? storedRowsExplanation = null)
+        string? storedRowsExplanation = null, WatchVerdict? watched = null)
     {
         var chosen = databases.Describe();
         var scope = chosen is null ? null : chosen == DatabaseFilter.ManyDatabasesDescription ? chosen : $"database '{chosen}'";
-        var message = facts.RanFoundNothing(collectorName, hoursBack, found, scope, requireDeltaBaseline, storedRowsExplanation);
+        var message = facts.RanFoundNothing(collectorName, hoursBack, found, scope, requireDeltaBaseline, storedRowsExplanation, watched);
         /* #9341: when the runs stored rows, the count beside the run count says what the sentence rests on. */
         return message is null ? null : McpHelpers.Status("empty", message, new { successful_runs_in_window = facts.SuccessfulRunsInWindow, rows_collected_in_window = facts.RowsCollectedInWindow });
     }
 
     /// <summary>#5633 item 3: the empty-page envelope of the procedure tools, from the collector's own run history. Two cycles only while
     /// the collector is new; <c>empty</c> once it has run and found no procedure in the window. Words in <see cref="CollectorRunFacts"/>.</summary>
-    internal static string EmptyProcedureStatsStatus(CollectorRunFacts facts, int hoursBack, int databasesLeftOut = 0)
+    internal static string EmptyProcedureStatsStatus(CollectorRunFacts facts, int hoursBack, int databasesLeftOut = 0, WatchVerdict? watched = null)
     {
-        var (status, message) = facts.ProcedureStatsEmpty(hoursBack, databasesLeftOut);
+        var (status, message) = facts.ProcedureStatsEmpty(hoursBack, databasesLeftOut, watched);
         return McpHelpers.Status(status, message);
     }
 

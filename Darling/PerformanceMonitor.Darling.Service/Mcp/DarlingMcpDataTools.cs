@@ -91,9 +91,11 @@ public sealed partial class DarlingMcpDataTools
     /// <para>An <c>empty</c> answer counting successful runs (<paramref name="ran"/>, <paramref name="requestedStart"/>,
     /// <paramref name="table"/>) must not say the store holds no collection, since a run that stored nothing leaves no row (#7442).
     /// Coverage starts at the earliest run: within <see cref="DurationTrendRouting.TruncationSlack"/> of the start is covered,
-    /// later is truncated. The procedure tools pass none: their probe counts logged runs (#5449).</para>
+    /// later is truncated. <paramref name="watched"/>, judged to <paramref name="windowEnd"/>, then says whether the runs reached the
+    /// range's end (#12948). The procedure tools pass none: their probe counts logged runs (#5449).</para>
     /// </summary>
-    private static string WithWindowHints(string statusJson, McpWindowNotice notice, CollectorRunFacts? ran = null, DateTime requestedStart = default, string table = "")
+    private static string WithWindowHints(string statusJson, McpWindowNotice notice, CollectorRunFacts? ran = null, DateTime requestedStart = default, string table = "",
+        WatchVerdict? watched = null, DateTime windowEnd = default)
     {
         if (notice.IsUnavailable
             || JsonNode.Parse(statusJson) is not JsonObject node
@@ -107,12 +109,22 @@ public sealed partial class DarlingMcpDataTools
             && node["hints"] is JsonObject { } runs && runs.ContainsKey("successful_runs_in_window"))
         {
             notice = DarlingMcpWindowNotice.Build(firstRun, requestedStart, table, emptyAnswer: false);
+            if (watched is not null)
+            {
+                notice = notice.Judged(watched, windowEnd);
+            }
         }
 
         var hints = node["hints"] as JsonObject ?? new JsonObject();
         hints["effective_start"] = notice.EffectiveStart;
         hints["window_truncated"] = notice.WindowTruncated;
         hints["truncation_note"] = notice.TruncationNote;
+        if (notice.WindowState is not null)
+        {
+            hints["effective_end"] = notice.EffectiveEnd;
+            hints["window_state"] = notice.WindowState;
+        }
+
         node["hints"] = hints;
         return node.ToJsonString(McpHelpers.JsonOptions);
     }

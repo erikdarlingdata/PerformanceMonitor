@@ -58,10 +58,13 @@ public sealed record CollectorRunFacts(
     /// <item>Two or more, none inside: <c>unavailable</c>, because the collector did not look at this window.</item>
     /// </list>
     /// A positive <paramref name="databasesLeftOut"/> (dropped databases, #5633) limits the <c>empty</c> claim to the databases
-    /// the server still has.
+    /// the server still has. A <paramref name="watched"/> verdict that is not an all-clear ends the <c>empty</c> sentence (#12948).
     /// </summary>
-    public (string Status, string Message) ProcedureStatsEmpty(int hoursBack, int databasesLeftOut = 0)
+    public (string Status, string Message) ProcedureStatsEmpty(int hoursBack, int databasesLeftOut = 0, WatchVerdict? watched = null)
     {
+        /* #12948: runs in one part of the range say nothing for the part nobody watched. */
+        var notWatched = watched is { IsAllClear: false } ? " " + watched.Sentence : "";
+
         if (!HasDeltaBaseline)
         {
             return ("unavailable",
@@ -74,14 +77,14 @@ public sealed record CollectorRunFacts(
                deny rows the collector did record there. Say what was measured: nothing in the databases it still has. */
             return ("empty",
                 string.Create(CultureInfo.InvariantCulture,
-                    $"No procedure ran in the last {hoursBack}h in a database this server still has: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for them."));
+                    $"No procedure ran in the last {hoursBack}h in a database this server still has: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for them.{notWatched}"));
         }
 
         if (SuccessfulRunsInWindow is > 0)
         {
             return ("empty",
                 string.Create(CultureInfo.InvariantCulture,
-                    $"No procedure executed in the last {hoursBack}h that matches this request: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for it."));
+                    $"No procedure executed in the last {hoursBack}h that matches this request: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for it.{notWatched}"));
         }
 
         var last = LastSuccessUtc is { } at ? string.Create(CultureInfo.InvariantCulture, $" (its last successful run was {at:yyyy-MM-dd HH:mm:ss} UTC)") : "";

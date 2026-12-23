@@ -211,6 +211,31 @@ public sealed class McpTopReadsCollectorRanEmptyTests : IClassFixture<SharedDuck
         Assert.NotNull(hints.GetProperty("effective_end").GetString());
     }
 
+    /// <summary>#12948: the empty procedure page claims the whole range only when the runs reach its end. Darling's twin.</summary>
+    [Theory]
+    [InlineData("SUCCESS", 0, "all_clear")]
+    [InlineData("SUCCESS", 35, "partly_watched")]
+    [InlineData("ERROR", 0, "every_run_failed")]
+    public async Task TopProcedures_EmptyPage_IsAnAllClearOnlyWhenWatchedToItsEnd(string status, int newestMinutesAgo, string state)
+    {
+        var now = DateTime.UtcNow;
+        await SeedRunAsync("wait_stats", now.AddMinutes(-1), "SUCCESS", 0);
+        await SeedRunAsync("procedure_stats", now.AddHours(-5), "SUCCESS", 0);
+        await SeedRunAsync("procedure_stats", now.AddHours(-4), "SUCCESS", 0);
+        for (var minutes = 55; minutes >= newestMinutesAgo; minutes -= 5)
+        {
+            await SeedRunAsync("procedure_stats", now.AddMinutes(-minutes), status, 0);
+        }
+
+        var root = JsonDocument.Parse(await McpQueryTools.GetTopProceduresByCpu(
+            new LocalDataService(_duckDb), _serverManager, "TestServer", hours_back: 1)).RootElement;
+
+        Assert.Equal(state == "every_run_failed" ? "unavailable" : "empty", root.GetProperty("status").GetString());
+        var message = root.GetProperty("message").GetString()!;
+        Assert.Equal(state == "all_clear", message.EndsWith("in the window and recorded nothing for it.", StringComparison.Ordinal));
+        Assert.Equal(state == "partly_watched", message.Contains(" was watched, and nothing was found in it.", StringComparison.Ordinal));
+    }
+
     /// <summary>#12948: the trend's quiet-window sentence needs a range watched to its end.</summary>
     [Theory]
     [InlineData("SUCCESS", 0, "all_clear", "this window is genuinely quiet rather than broken")]
