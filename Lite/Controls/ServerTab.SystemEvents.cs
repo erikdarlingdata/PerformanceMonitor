@@ -226,11 +226,7 @@ public partial class ServerTab : UserControl
     private void ShowSystemHealthEmptyState(TextBlock message, int rowCount)
     {
         if (SystemHealthGapNote(_server.DisplayName, _isAzureSqlDatabase) is { } gap)
-        {
             message.Text = gap;
-            /* #12900: the engine's own sentence stays over the nothing-collected note. */
-            _engineGapShown.Add(message);
-        }
         message.Visibility = rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -275,16 +271,6 @@ public partial class ServerTab : UserControl
             message.Tag = ownText = message.Text;
 
         message.Text = skip ?? NothingNote ?? ownText;
-
-        if (skip is null)
-            _engineGapShown.Remove(message);
-        else
-            _engineGapShown.Add(message);
-
-        if (skip is null && NothingNote is not null)
-            _nothingCollectedShown.Add(message);
-        else
-            _nothingCollectedShown.Remove(message);
     }
 
     /// <summary>The per-sub-tab Refresh button reloads the active System Events sub-tab over the toolbar's

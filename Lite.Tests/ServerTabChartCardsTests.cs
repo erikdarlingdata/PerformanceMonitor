@@ -84,6 +84,7 @@ public sealed class ServerTabChartCardsTests
             var load = typeof(ServerTab).GetMethod("ShowSystemHealthEmptyState", Instance)!;
             var apply = typeof(ServerTab).GetMethod("ApplyNothingCollectedNote", Instance)!;
             var nothing = typeof(ServerTab).GetField("_nothingCollected", Instance)!;
+            typeof(ServerTab).GetMethod("KeepOwnEmptyTexts", Instance)!.Invoke(tab, null);
             void Draw(bool nothingCollected)
             {
                 nothing.SetValue(tab, nothingCollected);
@@ -103,8 +104,19 @@ public sealed class ServerTabChartCardsTests
             Expect(found, "skipped run", block.Text, "skipped");
             skip.Invoke(tab, new object?[] { block, null });
 
+            /* The note and its removal leave alone whatever else a loader wrote: the engine's sentence on one panel, a skipped
+               run on another that said the note before. */
+            var scheduler = (TextBlock)tab.FindName("CpuSchedulerNoDataMessage");
+            scheduler.Text = "engine";
+            var tempDb = (TextBlock)tab.FindName("TempDbNoDataMessage");
+            tempDb.Text = ServerTab.NothingCollectedNote("chart-cards-test", isEnabled: true);
+            Draw(true);
+            Expect(found, "engine sentence", scheduler.Text, "engine");
+            tempDb.Text = "skipped";
+
             Draw(false);
             Expect(found, "collected", block.Text, own);
+            Expect(found, "skipped run after the first collection", tempDb.Text, "skipped");
 
             typeof(ServerTab).GetField("_engineEdition", Instance)!.SetValue(tab, PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
             Draw(true);
