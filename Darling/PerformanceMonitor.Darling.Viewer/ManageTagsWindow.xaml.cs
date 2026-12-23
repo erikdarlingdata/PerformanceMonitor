@@ -219,9 +219,9 @@ public partial class ManageTagsWindow : Window
 
         TagTree.ItemsSource = nodes;
         NoTagsMessage.Visibility = nodes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (nodes.Count == 0)
+        if (reselect is null)
         {
-            MembersHeader.Text = "No tags yet, so there is nothing to assign servers to.";
+            MembersHeader.Text = nodes.Count == 0 ? "No tags yet, so there is nothing to assign servers to." : "Select a tag to assign servers";
         }
 
         _selectedNode = reselect;

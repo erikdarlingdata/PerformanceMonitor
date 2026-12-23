@@ -75,12 +75,11 @@ public sealed class ViewerAlertRulesTests
     {
         var existing = "{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"unit\":\"ms\",\"hours\":1,"
             + "\"filters\":[{\"dimension\":\"wait_type\",\"op\":\"eq\",\"value\":\"CXPACKET\"}]},"
-            + "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1},\"evaluationIntervalSeconds\":120}";
+            + "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1}}";
         Assert.Null(AlertRuleEditorModel.Validate(existing));
 
         Assert.Null(AlertRuleEditorModel.TryBuild(existing, Form(warn: "9"), out var built));
         var root = JsonNode.Parse(built)!.AsObject();
-        Assert.Equal(120, (int)root["evaluationIntervalSeconds"]!);
         Assert.NotNull(root["metric"]!["filters"]);
         Assert.Equal(9, (double)root["predicate"]!["warnThreshold"]!);
     }

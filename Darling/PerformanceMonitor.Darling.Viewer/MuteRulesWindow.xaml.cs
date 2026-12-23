@@ -115,10 +115,18 @@ public partial class MuteRulesWindow : Window
             return;
         }
 
+        var index = RulesGrid.SelectedIndex;
         try
         {
             await _dataService.SetMuteRuleEnabledAsync(selected.Id, !selected.Enabled);
             await LoadRulesAsync();
+            /* The rule stays selected, so the button now offers the way back. */
+            if (index < _rules.Count)
+            {
+                RulesGrid.SelectedIndex = index;
+            }
+
+            RulesGrid.Focus();
         }
         catch (Exception ex)
         {
