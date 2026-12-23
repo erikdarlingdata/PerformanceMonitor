@@ -127,6 +127,8 @@ public static partial class DarlingManagedRoles
                 /* V390 (#12299): the Azure resource id of a flexible server. Non-secret: an ARM id is an identifier, as sensitive as the host
                    it must match, and the viewer has to be able to SHOW which resource a target reads. */
                 "azure_resource_id",
+                /* V406 (#12844): the PgBouncer addresses, login name and encrypt mode. Non-secret, like host and username. */
+                "pgbouncer_addresses", "pgbouncer_username", "pgbouncer_encrypt_mode",
             },
             /* remediation_encrypted_password is the same kind of thing as encrypted_password beside it: a
                DPAPI blob whose whole purpose is to authenticate a WRITE to a monitored server, so if
@@ -136,7 +138,7 @@ public static partial class DarlingManagedRoles
             /* aws_external_id (V169, #5452) is write-only for these roles. AWS does not treat an external ID as
                a secret, but a role that trusts a whole account plus an external ID is only as closed as that ID
                is private, so it is named here rather than left unclassified. */
-            SecretColumns: new[] { "encrypted_password", "remediation_encrypted_password", "aws_external_id", "hypothetical_index_encrypted_password" }),
+            SecretColumns: new[] { "encrypted_password", "remediation_encrypted_password", "aws_external_id", "hypothetical_index_encrypted_password", "pgbouncer_encrypted_password" }),
 
         new ViewerSecretTableAcl(
             "config_command",

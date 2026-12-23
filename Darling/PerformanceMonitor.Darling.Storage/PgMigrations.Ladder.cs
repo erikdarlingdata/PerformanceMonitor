@@ -1432,5 +1432,7 @@ END $$;";
         new Migration(PgInstanceClusterCost.Version, "pg-instance-cluster-cost", PgInstanceClusterCost.MigrationSql),
         /* V405 (#12817): collect.pg_log_events gains one nullable column with no default and no backfill, a catalog change only. */
         new Migration(PgLogClientAddressColumn.Version, "pg-log-client-address", PgLogClientAddressColumn.MigrationSql),
+        /* V406 (#12844): config.config_monitored_servers gains four nullable PgBouncer columns with no default and no backfill, a catalog change only. */
+        new Migration(PgBouncerSettingColumns.Version, "pgbouncer-settings", PgBouncerSettingColumns.MigrationSql),
     };
 }

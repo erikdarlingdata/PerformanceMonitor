@@ -147,6 +147,7 @@ DECLARE
    v_reference_main boolean;
    v_reference_remediation boolean;
    v_reference_hypothetical boolean;
+   v_reference_pgbouncer boolean;
    v_held boolean;
    v_moved boolean;
 BEGIN
@@ -164,11 +165,14 @@ BEGIN
    -- yet (a script run before the service migrated it): the value is then NULL and these checks do nothing.
    v_reference_hypothetical := COALESCE(left((to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password'), 4) = 'env:' OR left((to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password'), 5) = 'file:', false);
 
+   -- #12844: the PgBouncer password, read through to_jsonb for the same reason.
+   v_reference_pgbouncer := COALESCE(left((to_jsonb(NEW) ->> 'pgbouncer_encrypted_password'), 4) = 'env:' OR left((to_jsonb(NEW) ->> 'pgbouncer_encrypted_password'), 5) = 'file:', false);
+
    IF TG_OP = 'INSERT' THEN
       -- A new row never holds a reference. The one pass: an upsert's proposed row for a server whose stored value is
       -- already that exact reference (the row is locked, so it cannot go away before the write), which then meets the
       -- UPDATE rules below. A role that cannot read or lock the row (viewer, mcp) gets the refusal.
-      IF v_reference_main OR v_reference_remediation OR v_reference_hypothetical THEN
+      IF v_reference_main OR v_reference_remediation OR v_reference_hypothetical OR v_reference_pgbouncer THEN
          v_held := false;
          BEGIN
             PERFORM 1
@@ -177,6 +181,7 @@ BEGIN
               AND (NOT v_reference_main OR s.encrypted_password = NEW.encrypted_password)
               AND (NOT v_reference_remediation OR s.remediation_encrypted_password = NEW.remediation_encrypted_password)
               AND (NOT v_reference_hypothetical OR (to_jsonb(s) ->> 'hypothetical_index_encrypted_password') = (to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password'))
+              AND (NOT v_reference_pgbouncer OR (to_jsonb(s) ->> 'pgbouncer_encrypted_password') = (to_jsonb(NEW) ->> 'pgbouncer_encrypted_password'))
             FOR UPDATE OF s;
             v_held := FOUND;
          EXCEPTION WHEN insufficient_privilege THEN
@@ -194,7 +199,8 @@ BEGIN
    -- An update never sets a reference.
    IF (v_reference_main AND NEW.encrypted_password IS DISTINCT FROM OLD.encrypted_password)
       OR (v_reference_remediation AND NEW.remediation_encrypted_password IS DISTINCT FROM OLD.remediation_encrypted_password)
-      OR (v_reference_hypothetical AND (to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password') IS DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_encrypted_password')) THEN
+      OR (v_reference_hypothetical AND (to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password') IS DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_encrypted_password'))
+      OR (v_reference_pgbouncer AND (to_jsonb(NEW) ->> 'pgbouncer_encrypted_password') IS DISTINCT FROM (to_jsonb(OLD) ->> 'pgbouncer_encrypted_password')) THEN
       RAISE EXCEPTION '%', 'Enter the password itself. References (env: or file:) can only be set in the configuration file.' USING ERRCODE = 'PW001';
    END IF;
 
@@ -225,6 +231,18 @@ BEGIN
        AND (to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password') IS NOT DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_encrypted_password')
        AND (v_moved OR (to_jsonb(NEW) ->> 'hypothetical_index_username') IS DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_username'))) THEN
       RAISE EXCEPTION '%', 'This server has a remediation or hypothetical-index login stored. Change how it is reached on the service host, in the configuration file or with --add-server.' USING ERRCODE = 'PW003';
+   END IF;
+
+   -- A kept PgBouncer password (#12844) goes only where it was saved for: the addresses, the login, the TLS mode (the entry's
+   -- when PgBouncer's is blank) and the certificate trust. The main host is not one of them.
+   IF COALESCE((to_jsonb(OLD) ->> 'pgbouncer_encrypted_password'), '') <> ''
+      AND (to_jsonb(NEW) ->> 'pgbouncer_encrypted_password') IS NOT DISTINCT FROM (to_jsonb(OLD) ->> 'pgbouncer_encrypted_password')
+      AND ((to_jsonb(NEW) ->> 'pgbouncer_addresses') IS DISTINCT FROM (to_jsonb(OLD) ->> 'pgbouncer_addresses')
+        OR (to_jsonb(NEW) ->> 'pgbouncer_username') IS DISTINCT FROM (to_jsonb(OLD) ->> 'pgbouncer_username')
+        OR lower(to_jsonb(NEW) ->> 'pgbouncer_encrypt_mode') IS DISTINCT FROM lower(to_jsonb(OLD) ->> 'pgbouncer_encrypt_mode')
+        OR (COALESCE(btrim(to_jsonb(NEW) ->> 'pgbouncer_encrypt_mode'), '') = '' AND lower(NEW.encrypt_mode) IS DISTINCT FROM lower(OLD.encrypt_mode))
+        OR NEW.trust_server_certificate IS DISTINCT FROM OLD.trust_server_certificate) THEN
+      RAISE EXCEPTION '%', 'This server has a PgBouncer password stored. Send the PgBouncer password again with a change to where or how it is sent.' USING ERRCODE = 'PW003';
    END IF;
 
    IF v_moved

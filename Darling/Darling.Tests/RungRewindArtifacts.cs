@@ -1346,6 +1346,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V405 (#12817): the client address of a log line, no probe sentinel. The rewind drops it.
         new(405, null,
             "ALTER TABLE IF EXISTS collect.pg_log_events DROP COLUMN IF EXISTS client_address;"),
+        // V406 (#12844): the PgBouncer settings of a server entry, no probe sentinel. The rewind drops them.
+        new(406, null,
+            "ALTER TABLE IF EXISTS config.config_monitored_servers DROP COLUMN IF EXISTS pgbouncer_addresses, DROP COLUMN IF EXISTS pgbouncer_username, DROP COLUMN IF EXISTS pgbouncer_encrypted_password, DROP COLUMN IF EXISTS pgbouncer_encrypt_mode;"),
     ];
 
     /// <summary>
