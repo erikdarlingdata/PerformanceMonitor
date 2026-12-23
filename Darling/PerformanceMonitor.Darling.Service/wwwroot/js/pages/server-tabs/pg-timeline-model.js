@@ -11,7 +11,7 @@
  * the strips and marker rows laid out from the reads' answers, the sentence a status word gets in place of a chart, and the window
  * parameters a brushed span gives get_pg_top_queries.
  */
-import { parseUtc } from "../../util.js";
+import { parseUtc, fmtBytes } from "../../util.js";
 
 const CLASS_COLORS = ["#2eaef1", "#ffb74d", "#ef5350", "#81c784", "#ce93d8", "#4db6ac", "#9aa5b1"];
 
@@ -129,9 +129,9 @@ export function buildTimeline(reads, window) {
     strip("tps", "Transactions per second", "tx/s", reads.server, "server transactions", [
       { label: "Transactions", color: "#81c784", points: toTimed(serverRows, "collection_time", (r) => r.transactions_per_second) },
     ]),
-    strip("temp", "Temp spill", "bytes/s", reads.server, "temp-file spill", [
+    strip("temp", "Temp spill", "per second", reads.server, "temp-file spill", [
       { label: "Temp bytes", color: "#ffb74d", points: toTimed(serverRows, "collection_time", (r) => r.temp_bytes_per_second) },
-    ]),
+    ], { format: fmtBytes }),
     strip("checkpoints", "Checkpoints", "per bucket", reads.checkpoints, "checkpoints", [
       { label: "Timed", color: "#9aa5b1", points: toTimed(checkpointRows, "collection_time", (r) => r.checkpoints_timed) },
       { label: "Requested", color: "#ef5350", points: toTimed(checkpointRows, "collection_time", (r) => r.checkpoints_requested) },

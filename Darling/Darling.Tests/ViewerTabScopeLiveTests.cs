@@ -181,7 +181,7 @@ public sealed class ViewerTabScopeLiveTests
             var tab = new FinOpsTab();
             tab.Initialize(viewer, store);
             tab.SetServers([new DarlingServer(ServerId, ServerName, ServerName, isEnabled: true, sqlMajorVersion: 16)], ServerId);
-            await Load(tab, "LoadFinOpsUtilizationAsync", []);
+            await Load(tab, "LoadFinOpsUtilizationAsync", [null]);
 
             foreach (var name in new[] { "FinOpsAvgCpuText", "FinOpsP95CpuText", "FinOpsMaxCpuText" })
             {

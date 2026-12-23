@@ -524,7 +524,7 @@ public sealed class DesktopDatabaseFilterTabLiveTests
                         var tab = new FinOpsTab();
                         tab.Initialize(viewer, store);
                         tab.SetServers([server], ServerId);
-                        await Load(tab, "LoadFinOpsUtilizationAsync");
+                        await Load(tab, "LoadFinOpsUtilizationAsync", [null]);
                         return (tab, Named<TextBlock>(tab, "FinOpsHealthScoreText").Text);
                     }
 

@@ -469,6 +469,26 @@ public static class DataWindowFloor
         return CoverageWithin(await command.ExecuteScalarAsync(cancellationToken), endUtc);
     }
 
+    /// <summary>
+    /// Whether <paramref name="source"/> holds a row of one server at or before <paramref name="instantUtc"/> (#12836): a logged run
+    /// for a <see cref="Source.ForCollectorRuns"/> source. One index descent per chunk.
+    /// </summary>
+    public static async Task<bool> HoldsRowAtOrBeforeAsync(
+        NpgsqlDataSource postgres, Source source, int serverId, DateTime instantUtc, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(source);
+
+        /* The names come from the collector catalog, never from a caller (Source's factories are the only constructors). */
+        var runs = source.LogCollectorName is { } collector ? $" AND f.collector_name = '{collector}'" : string.Empty;
+        await using var command = postgres.CreateCommand(
+            $"SELECT EXISTS (SELECT 1 FROM {PgSchemaGenerator.CollectSchema}.{source.Relation} AS f WHERE f.server_id = $1{runs} AND f.{source.TimeColumn} <= $2)");
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(instantUtc, DateTimeKind.Unspecified));
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     /* The probe's answer when it starts before the window's end, null otherwise (and for no answer at all). */
     private static DateTime? CoverageWithin(object? value, DateTime endUtc) =>
         value is DateTime start && start < endUtc ? start : null;
