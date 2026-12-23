@@ -170,7 +170,7 @@ public sealed class RdsPlanIngestor
 
         var (carry, carryKey, droppedByRotation, currentFileName) = pgLogUsesCsvlog
             ? _csvCarry.CarryFor(chunk.Value.Resume.Key, chunk.Value.StartsAtFileStart)
-            : (RdsCsvlogCarry.CsvCarry.Empty, null, 0, null);
+            : (RdsCsvlogCarry.CsvCarry.Empty, null, default(CsvDiscardCounts), null);
 
         var (heldPlan, planKey, planFileName, abandonedPlan) = pgLogUsesCsvlog
             ? (string.Empty, null, null, string.Empty)
@@ -213,7 +213,7 @@ public sealed class RdsPlanIngestor
            The portion's discards and the rotation drop count only with that commit (#12603). */
         if (carryKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
-            csvDiscards = portionDiscards with { RotationDrop = _csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation) };
+            csvDiscards = portionDiscards.Plus(_csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation));
         }
 
         /* The held plan moves with the marker, and only when it advanced: on a replay the same chunk comes back, and
