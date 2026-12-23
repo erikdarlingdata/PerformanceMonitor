@@ -155,6 +155,11 @@ public sealed partial class DarlingMcpDataTools
                 notice = notice.Judged(watched, windowEnd);
             }
         }
+        else if (watched is not null)
+        {
+            /* #12948: an answer without a run count is judged too. An all-clear holds the range from its start. */
+            notice = (watched.IsAllClear ? DarlingMcpWindowNotice.Build(requestedStart, requestedStart, table, emptyAnswer: true) : notice).Judged(watched, windowEnd);
+        }
 
         var hints = node["hints"] as JsonObject ?? new JsonObject();
         hints["effective_start"] = notice.EffectiveStart;
