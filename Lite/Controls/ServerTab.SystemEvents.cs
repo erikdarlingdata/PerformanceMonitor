@@ -217,7 +217,11 @@ public partial class ServerTab : UserControl
     private void ShowSystemHealthEmptyState(TextBlock message, int rowCount)
     {
         if (SystemHealthGapNote(_server.DisplayName, _isAzureSqlDatabase) is { } gap)
+        {
             message.Text = gap;
+            /* #12900: the engine's own sentence stays over the nothing-collected note. */
+            _engineGapShown.Add(message);
+        }
         message.Visibility = rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 

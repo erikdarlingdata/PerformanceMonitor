@@ -71,6 +71,40 @@ public sealed class ServerTabChartCardsTests
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
+    /// <summary>#12900: the severe errors panel says nothing was collected while that holds, its own sentence after, and the engine's
+    /// sentence whatever was collected.</summary>
+    [Fact]
+    public void TheSevereErrorsPanel_GivesNoAllClear_WhileNothingWasEverCollected()
+    {
+        var problems = WithTab(tab =>
+        {
+            var found = new List<string>();
+            var block = (TextBlock)tab.FindName("SevereErrorsNoDataMessage");
+            var own = block.Text;
+            var load = typeof(ServerTab).GetMethod("ShowSystemHealthEmptyState", Instance)!;
+            var apply = typeof(ServerTab).GetMethod("ApplyNothingCollectedNote", Instance)!;
+            var nothing = typeof(ServerTab).GetField("_nothingCollected", Instance)!;
+            void Draw(bool nothingCollected)
+            {
+                nothing.SetValue(tab, nothingCollected);
+                load.Invoke(tab, new object[] { block, 0 });
+                apply.Invoke(tab, null);
+            }
+
+            Draw(true);
+            Expect(found, "nothing collected", block.Text, ServerTab.NothingCollectedNote("chart-cards-test", isEnabled: true));
+
+            Draw(false);
+            Expect(found, "collected", block.Text, own);
+
+            typeof(ServerTab).GetField("_isAzureSqlDatabase", Instance)!.SetValue(tab, true);
+            Draw(true);
+            Expect(found, "engine gap", block.Text, ServerTab.SystemHealthGapNote("chart-cards-test", isAzureSqlDatabase: true));
+            return found;
+        });
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
     /// <summary>A card whose chart drew only zeros says so in its header, and says nothing once a value is drawn.</summary>
     [Fact]
     public void AChartOfAllZeros_ShowsZeroThroughoutInItsCardHeader()
