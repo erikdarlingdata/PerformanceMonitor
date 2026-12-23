@@ -162,7 +162,7 @@ public sealed class ViewerFleetSweepsReadTests
 
         /* The tab's rows over those nodes. */
         var runs = FleetSweepsRows.Runs(timeline);
-        Assert.Equal(new[] { "", "INSTRUMENTS DEAD, MUTED" }, runs.Select(r => r.Flags));
+        Assert.Equal(new[] { "", "INSTRUMENTS DEAD, Muted" }, runs.Select(r => r.Flags));
         Assert.Equal("1 would have paged", runs[1].WouldHavePagedText);
         Assert.Equal("+1 watch", runs[1].WatchText);
         Assert.Equal("−1 watch", runs[0].WatchText);

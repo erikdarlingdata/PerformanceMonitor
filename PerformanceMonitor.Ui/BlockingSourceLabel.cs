@@ -16,6 +16,9 @@ internal static class BlockingSourceLabel
     /// <summary>The tag on rows the always-on DMV snapshot answered (the same text as <c>BlockedProcessAlertRow.DmvSnapshotSource</c>).</summary>
     internal const string DmvSnapshot = "DMV snapshot";
 
+    /// <summary>#12805: the words a screen shows for a source tag. The stored and compared tag stays as it is.</summary>
+    internal static string? Words(string? source) => source == BlockedProcessReport ? "blocked process report" : source;
+
     /// <summary>
     /// <paramref name="baseLabel"/> with the answering arm appended. Reads answer from one arm, so the first recognized tag
     /// names the chart. No rows or no recognized tag (deadlock reads leave it null) returns <paramref name="baseLabel"/>.
@@ -30,7 +33,7 @@ internal static class BlockingSourceLabel
         foreach (var source in sources)
         {
             if (source is BlockedProcessReport or DmvSnapshot)
-                return baseLabel + " (" + source + ")";
+                return baseLabel + " (" + Words(source) + ")";
         }
 
         return baseLabel;

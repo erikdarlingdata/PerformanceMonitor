@@ -65,7 +65,7 @@ public partial class ViewerServerTab
         var text = QueryStatsGrid.Visibility == Visibility.Visible
             ? TopQueriesEmptyText.Text(_queryStatsRowCount, QueryStatsSlicer.HasData)
             : null;
-        QueryStatsEmptyMessage.Text = text ?? "";
+        PerformanceMonitor.Ui.EmptyState.SetMessage(QueryStatsEmptyMessage, text ?? "");
         QueryStatsEmptyMessage.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
     }
     private string _procStatsSlicerMetric = "TotalCpu";

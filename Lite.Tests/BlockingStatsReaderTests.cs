@@ -197,7 +197,7 @@ public sealed class BlockingStatsReaderTests : IClassFixture<SharedDuckDbFixture
         await SeedBlockedProcessReportAsync(MinuteA.AddSeconds(5), "DB1", 1000);
         var reportSources = (await service.GetBlockingTrendAsync(ServerId)).Select(p => p.Source).ToList();
         Assert.Equal("blocked-process-report", Assert.Single(reportSources));
-        Assert.Equal("Blocked-process reports per minute (blocked-process-report)", PerformanceMonitor.Ui.BlockingTrendLabels.LegendFor(reportSources));
+        Assert.Equal("Blocked-process reports per minute (blocked process report)", PerformanceMonitor.Ui.BlockingTrendLabels.LegendFor(reportSources));
         Assert.Equal("reports", PerformanceMonitor.Ui.BlockingTrendLabels.UnitFor(reportSources));
     }
 

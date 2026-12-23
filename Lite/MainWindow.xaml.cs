@@ -76,7 +76,11 @@ public partial class MainWindow : Window
     /// once the server's first collection has finished. One wording for the moment the tab opens and every later switch to it.
     /// </summary>
     internal static string ConnectedStatusText(string displayName, string? suffix) =>
-        string.IsNullOrEmpty(suffix) ? $"Connected to {displayName}" : $"Connected to {displayName} - {suffix}";
+        suffix == CollectionOffSuffix ? $"Collection is off for {displayName}"
+        : string.IsNullOrEmpty(suffix) ? $"Connected to {displayName}" : $"Connected to {displayName} - {suffix}";
+
+    /// <summary>#12805: the suffix of a server whose collection is off and that has no data: the bar says only that.</summary>
+    internal const string CollectionOffSuffix = "Collection is off";
 
     /// <summary>
     /// The status bar text for a server tab whose server the last connection check could not reach (#8304): the server is named
@@ -92,7 +96,7 @@ public partial class MainWindow : Window
     /// word the bar (a tab switch, the end of the tab's first collection, and the 30-second connection check) cannot disagree.
     /// </summary>
     internal static string ServerTabStatusText(bool? isOnline, string displayName, string? suffix) =>
-        isOnline == false ? OfflineStatusText(displayName) : ConnectedStatusText(displayName, suffix);
+        isOnline == false && suffix != CollectionOffSuffix ? OfflineStatusText(displayName) : ConnectedStatusText(displayName, suffix);
 
     /// <summary>The server list and connection-status cache this window reads; the status bar is worded from it.</summary>
     internal ServerManager ServerManager => _serverManager;
@@ -112,6 +116,8 @@ public partial class MainWindow : Window
         if (ServerTabControl.SelectedItem is TabItem { Content: ServerTab serverTab })
         {
             _serverStatusSuffix.TryGetValue(serverTab.Server.Id, out var suffix);
+            if (suffix == CollectionOffSuffix && serverTab.Server.IsEnabled)
+                suffix = null;
             _wordedStatusIsOnline = _serverManager.GetConnectionStatus(serverTab.Server.Id).IsOnline;
             _wordedStatusText = ServerTabStatusText(_wordedStatusIsOnline, serverTab.Server.DisplayNameWithIntent, suffix);
             StatusText.Text = _wordedStatusText;
@@ -1855,7 +1861,8 @@ public partial class MainWindow : Window
                    now: the status bar, the Overview card and the sidebar dot then say the same thing about this server. */
                 if (_serverManager.GetConnectionStatus(server.Id).IsOnline is null)
                     await _serverManager.CheckConnectionAsync(server.Id);
-                _serverStatusSuffix[server.Id] = "Data loaded";
+                var collectionOff = !server.IsEnabled && !await serverTab.HasCollectedAsync();
+                _serverStatusSuffix[server.Id] = collectionOff ? CollectionOffSuffix : "Data loaded";
                 /* #8304: worded from the connection check, so a server the check could not reach is called offline, not connected:
                    its collectors just ran and reached nothing, and the tab shows stored data. When the person has moved to another
                    tab meanwhile, the collecting line is replaced only while it is still what the bar shows. */
@@ -1865,7 +1872,7 @@ public partial class MainWindow : Window
                 }
                 else if (StatusText.Text == collecting)
                 {
-                    StatusText.Text = ServerTabStatusText(_serverManager.GetConnectionStatus(server.Id).IsOnline, server.DisplayNameWithIntent, "Data loaded");
+                    StatusText.Text = ServerTabStatusText(_serverManager.GetConnectionStatus(server.Id).IsOnline, server.DisplayNameWithIntent, _serverStatusSuffix[server.Id]);
                 }
                 serverTab.RefreshData();
                 UpdateCollectorHealth();
