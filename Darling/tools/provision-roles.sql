@@ -1552,6 +1552,8 @@ DECLARE
    v_secret_set boolean;
    v_secret text;
    v_remediation_held boolean;
+   v_pgbouncer_held boolean;
+   v_pgbouncer_mode_blank boolean;
    v_connection_changed boolean;
    v_old_role text;
    v_old_ext text;
@@ -1563,10 +1565,13 @@ BEGIN
    SELECT s.modified_at, s.host, s.port, s.auth, s.database, s.read_only_intent, s.username, s.encrypt_mode,
           s.trust_server_certificate, s.multi_subnet_failover,
           (COALESCE(s.remediation_encrypted_password, '') <> '' OR COALESCE((to_jsonb(s) ->> 'hypothetical_index_encrypted_password'), '') <> ''),
-          s.aws_role_arn, s.aws_external_id, NULLIF(btrim(to_jsonb(s) ->> 'query_store_replica'), '')
+          s.aws_role_arn, s.aws_external_id, NULLIF(btrim(to_jsonb(s) ->> 'query_store_replica'), ''),
+          COALESCE(to_jsonb(s) ->> 'pgbouncer_encrypted_password', '') <> '',
+          COALESCE(btrim(to_jsonb(s) ->> 'pgbouncer_encrypt_mode'), '') = ''
    INTO v_old_modified_at, v_old_host, v_old_port, v_old_auth, v_old_database, v_old_read_only_intent,
         v_old_username, v_old_encrypt_mode, v_old_trust_server_certificate, v_old_multi_subnet_failover,
-        v_remediation_held, v_old_role, v_old_ext, v_old_query_store_replica
+        v_remediation_held, v_old_role, v_old_ext, v_old_query_store_replica,
+        v_pgbouncer_held, v_pgbouncer_mode_blank
    FROM config.config_monitored_servers AS s
    WHERE s.server_id = p_server_id
    FOR UPDATE OF s;
@@ -1652,6 +1657,15 @@ BEGIN
    -- whatever else the call sends: that secret is set and changed on the service host, and a new main password
    -- does not replace it.
    IF v_connection_changed AND v_remediation_held THEN
+      RETURN QUERY SELECT 'remediation_kept'::text, NULL::timestamp;
+      RETURN;
+   END IF;
+
+   -- A kept PgBouncer password (#12844) is not sent over weaker TLS from here: certificate trust, and the entry's mode when
+   -- PgBouncer's own is blank. The trigger does not hold the owner, which this function runs as.
+   IF v_pgbouncer_held
+      AND (v_trust_server_certificate IS DISTINCT FROM v_old_trust_server_certificate
+        OR (v_pgbouncer_mode_blank AND lower(v_encrypt_mode) IS DISTINCT FROM lower(v_old_encrypt_mode))) THEN
       RETURN QUERY SELECT 'remediation_kept'::text, NULL::timestamp;
       RETURN;
    END IF;
@@ -3133,7 +3147,7 @@ BEGIN
       OR (COALESCE((to_jsonb(OLD) ->> 'hypothetical_index_encrypted_password'), '') <> ''
        AND (to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password') IS NOT DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_encrypted_password')
        AND (v_moved OR (to_jsonb(NEW) ->> 'hypothetical_index_username') IS DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_username'))) THEN
-      RAISE EXCEPTION '%', 'This server has a remediation or hypothetical-index login stored. Change how it is reached on the service host, in the configuration file or with --add-server.' USING ERRCODE = 'PW003';
+      RAISE EXCEPTION '%', 'This server has a remediation, hypothetical-index or PgBouncer login stored. Change how it is reached on the service host, in the configuration file or with --add-server.' USING ERRCODE = 'PW003';
    END IF;
 
    -- A kept PgBouncer password (#12844) goes only where it was saved for: the addresses, the login, the TLS mode (the entry's
@@ -3145,7 +3159,7 @@ BEGIN
         OR lower(to_jsonb(NEW) ->> 'pgbouncer_encrypt_mode') IS DISTINCT FROM lower(to_jsonb(OLD) ->> 'pgbouncer_encrypt_mode')
         OR (COALESCE(btrim(to_jsonb(NEW) ->> 'pgbouncer_encrypt_mode'), '') = '' AND lower(NEW.encrypt_mode) IS DISTINCT FROM lower(OLD.encrypt_mode))
         OR NEW.trust_server_certificate IS DISTINCT FROM OLD.trust_server_certificate) THEN
-      RAISE EXCEPTION '%', 'This server has a PgBouncer password stored. Send the PgBouncer password again with a change to where or how it is sent.' USING ERRCODE = 'PW003';
+      RAISE EXCEPTION '%', 'This server has a remediation, hypothetical-index or PgBouncer login stored. Change how it is reached on the service host, in the configuration file or with --add-server.' USING ERRCODE = 'PW003';
    END IF;
 
    IF v_moved

@@ -598,13 +598,15 @@ GROUP BY s.server_id";
 
     /// <summary>The stored connection settings (host, port, engine, database, read-only intent, auth, username, encrypt mode,
     /// trust certificate, multi-subnet failover), whether the stored blob is the one a row carries, and whether the row holds a
-    /// remediation or hypothetical-index login secret (#6170), for one server id ($1 id, $2 the row's blob). Reads the two secret columns only to compare them
+    /// remediation or hypothetical-index login secret (#6170) or a PgBouncer password (#12844), for one server id ($1 id, $2 the row's blob). Reads the two secret columns only to compare them
     /// and test for a value, in the write's own transaction: an <c>admin</c>-role write, like the upsert it guards.</summary>
     public const string MonitoredServerStoredReachSql = @"
 SELECT host, COALESCE(port, 0), engine, database, read_only_intent, auth, username, encrypt_mode, trust_server_certificate,
        multi_subnet_failover, COALESCE(encrypted_password = $2, false),
        (COALESCE(remediation_encrypted_password, '') <> '' OR COALESCE(hypothetical_index_encrypted_password, '') <> ''),
-       query_store_replica
+       query_store_replica,
+       COALESCE(to_jsonb(config_monitored_servers) ->> 'pgbouncer_encrypted_password', '') <> '',
+       COALESCE(btrim(to_jsonb(config_monitored_servers) ->> 'pgbouncer_encrypt_mode'), '') = ''
 FROM config_monitored_servers
 WHERE server_id = $1";
 
@@ -619,7 +621,7 @@ WHERE server_id = $1";
 
     /// <summary>
     /// Refuses, before any write, a change to how a stored server is reached (<see cref="ServerConnectionIdentity.Differ"/>)
-    /// that would reuse secrets: any row holding a remediation secret (<see cref="RemediationKeptText"/>), and a SQL or
+    /// that would reuse secrets: any row holding a remediation secret, or a PgBouncer password whose TLS would change (<see cref="RemediationKeptText"/>), and a SQL or
     /// service-principal row without a newly entered password. Windows, managed-identity and new rows pass.
     /// Runs inside the caller's transaction, after the identity lock.
     /// </summary>
@@ -629,6 +631,7 @@ WHERE server_id = $1";
         ServerConnectionIdentity stored;
         bool carriesStoredBlob;
         bool holdsRemediationSecret;
+        bool pgBouncerTlsChanged;
         try
         {
             await using var command = new NpgsqlCommand(MonitoredServerStoredReachSql, connection, transaction);
@@ -651,6 +654,10 @@ WHERE server_id = $1";
                 !reader.IsDBNull(9) && reader.GetBoolean(9), reader.IsDBNull(12) ? null : reader.GetString(12));
             carriesStoredBlob = reader.GetBoolean(10);
             holdsRemediationSecret = reader.GetBoolean(11);
+            /* #12844: certificate trust, and the entry's TLS mode when PgBouncer's own is blank. */
+            pgBouncerTlsChanged = reader.GetBoolean(13)
+                && (row.TrustServerCertificate != (!reader.IsDBNull(8) && reader.GetBoolean(8))
+                    || (reader.GetBoolean(14) && !string.Equals(row.EncryptMode, reader.IsDBNull(7) ? null : reader.GetString(7), StringComparison.OrdinalIgnoreCase)));
         }
         catch (PostgresException ex) when (ex.SqlState == InsufficientPrivilegeSqlState)
         {
@@ -667,7 +674,7 @@ WHERE server_id = $1";
         var incoming = ViewerPasswordSealer.IdentityOf(row);
         var connectionChanged = ServerConnectionIdentity.Differ(incoming, stored);
 
-        if (holdsRemediationSecret && connectionChanged)
+        if ((holdsRemediationSecret && connectionChanged) || pgBouncerTlsChanged)
         {
             throw new MonitoredServerPasswordNeededException(RemediationKeptText);
         }
