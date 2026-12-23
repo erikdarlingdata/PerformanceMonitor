@@ -177,7 +177,15 @@ jobs:
       - name: Run the kind tests
         timeout-minutes: 25
         shell: bash
-        run: bash "${CHART_DIR}/tests/kind-tests.sh" performancemonitor-darling:pr
+        run: |
+          set -euo pipefail
+          # The pods pull these references: Docker Hub, or its mirror when Hub refuses the pull (#11895).
+          store_image="$(tr -d '\r' < "${CHART_DIR}/values.yaml" | sed -n 's/^    image: \(timescale\/timescaledb:.*\)$/\1/p')"
+          [ -n "${store_image}" ] || { echo "::error::No bundled store image in values.yaml"; exit 1; }
+          KIND_STORE_IMAGE="$(bash .github/scripts/pull-hub-image.sh "${store_image}")"
+          KIND_PG_IMAGE="$(bash .github/scripts/pull-hub-image.sh postgres:17)"
+          export KIND_STORE_IMAGE KIND_PG_IMAGE
+          bash "${CHART_DIR}/tests/kind-tests.sh" performancemonitor-darling:pr
 
       # The store-roles Job on PostgreSQL 15 as well: before 16, CREATEROLE can grant membership in any role, and the guard's
       # ADMIN OPTION checks differ. The same cluster and image; only the store image and the two cases change.
