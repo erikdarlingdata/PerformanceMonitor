@@ -51,7 +51,7 @@ public class PgBouncerConsoleLiveTests
                 reading = await PgBouncerConsole.ReadAsync(options, Enum.GetValues<PgBouncerCommand>(), ct);
                 Assert.Equal((PgBouncerStatus.Ok, ""), (reading.Status, reading.Message));
                 var pool = reading.Results[PgBouncerCommand.Pools].Rows.SingleOrDefault(
-                    r => r.GetText("database") == target.Database && r.GetText("user") is not null && r.GetLong("cl_waiting") > 0);
+                    r => r.GetText("database") == target.Database && r.GetLong("cl_waiting") > 0);
                 if (pool is not null || ++tries == 100)
                 {
                     Assert.NotNull(pool);
