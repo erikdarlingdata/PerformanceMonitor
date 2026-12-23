@@ -22,8 +22,8 @@
         <!-- Lane 1: CPU -->
         <Grid Grid.Row="0" Margin="0,0,0,2">
             <ScottPlot:WpfPlot x:Name="CpuChart"/>
-            <TextBlock x:Name="CpuCaption" Text="CPU %" Style="{DynamicResource PanelSubtitleText}"
-                       HorizontalAlignment="Left" VerticalAlignment="Top" Margin="56,3,0,0" IsHitTestVisible="False"/>
+            <TextBlock x:Name="CpuCaption" Style="{DynamicResource PanelSubtitleText}"
+                       HorizontalAlignment="Left" VerticalAlignment="Top" Margin="56,3,0,0" IsHitTestVisible="False"><Run Text="CPU %  "/><Run x:Name="CpuCaptionSql" Text="SQL"/><Run Text="  "/><Run x:Name="CpuCaptionTotal" Text="Total"/></TextBlock>
             <!-- Release walk V12d: said when Compare found nothing in the comparison window, so a missing dashed line is explained. -->
             <TextBlock x:Name="ComparisonEmptyBanner" Visibility="Collapsed" IsHitTestVisible="False"
                        HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,4,12,0"
@@ -51,8 +51,8 @@
                        Foreground="{DynamicResource ForegroundBrush}"
                        Background="#22FFAA00"/>
             <ScottPlot:WpfPlot Grid.Row="1" x:Name="BlockingChart"/>
-            <TextBlock x:Name="BlockingCaption" Grid.Row="1" Text="Blocking &amp; Deadlocking events" Style="{DynamicResource PanelSubtitleText}"
-                       HorizontalAlignment="Left" VerticalAlignment="Top" Margin="56,3,0,0" IsHitTestVisible="False"/>
+            <TextBlock x:Name="BlockingCaption" Grid.Row="1" Style="{DynamicResource PanelSubtitleText}"
+                       HorizontalAlignment="Left" VerticalAlignment="Top" Margin="56,3,0,0" IsHitTestVisible="False"><Run x:Name="BlockingCaptionBlocking" Text="Blocking"/><Run Text=" &amp; "/><Run x:Name="BlockingCaptionDeadlocks" Text="Deadlocking"/><Run Text=" events"/></TextBlock>
         </Grid>
 
         <!-- Lane 4: Buffer Pool -->

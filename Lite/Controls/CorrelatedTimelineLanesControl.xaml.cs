@@ -47,6 +47,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
            the viewport is shorter, instead of clipping the last lane under the window with no scrollbar. */
         LanesGrid.MinHeight = LanesGrid.RowDefinitions.Sum(r => r.MinHeight);
         BackCaptions();
+        ColorSeriesNames();
         /* No Unloaded → Dispose() handler: WPF fires Unloaded for transient
            reasons (tab virtualization, layout rebuilds) and Dispose() clears
            the crosshair manager's lane list, permanently breaking the crosshair
@@ -904,6 +905,23 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             caption.Background = brush;
             caption.Padding = new Thickness(4, 0, 4, 0);
         }
+    }
+
+    /// <summary>#12805: a two-series lane has no legend, so each name in its caption takes its series' own color.</summary>
+    private void ColorSeriesNames()
+    {
+        CpuCaptionSql.Foreground = SeriesBrush("SqlCpu");
+        CpuCaptionTotal.Foreground = SeriesBrush("TotalCpu");
+        BlockingCaptionBlocking.Foreground = SeriesBrush("Blocking");
+        BlockingCaptionDeadlocks.Foreground = SeriesBrush("Deadlocks");
+    }
+
+    private static System.Windows.Media.SolidColorBrush SeriesBrush(string series)
+    {
+        var c = ScottPlot.Color.FromHex(ChartPalette.SeriesColor(series));
+        var brush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(c.R, c.G, c.B));
+        brush.Freeze();
+        return brush;
     }
 
     /// <summary>#8162: the height a lane that shows no X labels keeps under its plot: its tick marks.</summary>
