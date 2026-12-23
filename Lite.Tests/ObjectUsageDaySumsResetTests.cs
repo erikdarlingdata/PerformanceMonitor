@@ -97,9 +97,9 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         }
     }
 
-    /// <summary>Opens a new store with 16 KB blocks (#12815). The sums are measured in whole blocks. At 256 KB a day of the full-store tests is about one block and
+    /// <summary>Opens a full-store test's store with 16 KB blocks (#12815). The sums are measured in whole blocks. At 256 KB a day of these tests is about one block and
     /// the room SpareShare leaves about five, so the partly filled blocks, laid out differently from run to run, decide which pass removes days.</summary>
-    private async Task CreateStoreAsync()
+    private async Task CreateSmallBlockStoreAsync()
     {
         var path = Path.Combine(_root, "monitor.duckdb");
         using (var create = new DuckDBConnection($"Data Source={path};default_block_size=16384"))
@@ -116,9 +116,10 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
     private async Task<DateTime> SeedSixDaysAsync(int fillerRows = 0)
     {
         Directory.CreateDirectory(_root);
-        await CreateStoreAsync();
-        using (_store!.AcquireReadLock())
-        using (var connection = _store!.CreateConnection())
+        _store = new DuckDbInitializer(Path.Combine(_root, "monitor.duckdb"));
+        await _store.InitializeFromTemplateAsync();
+        using (_store.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
         {
             connection.Open();
             for (var d = 2; d <= 7; d++)
@@ -262,8 +263,8 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         return UnaskedPassAsync(limit, log, afterStep);
     }
 
-    private Task<int> UnaskedPassAsync(HotStoreResetLimit limit, ILogger? log = null, Action<string>? afterStep = null) =>
-        ObjectUsageDaySums.BuildAsync(_store!, log, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken, afterStep: afterStep, resetPoint: limit);
+    private Task<int> UnaskedPassAsync(HotStoreResetLimit limit, ILogger? log = null, Action<string>? afterStep = null, TimeSpan after = default) =>
+        ObjectUsageDaySums.BuildAsync(_store!, log, maxDays: 100, nowUtc: _today.AddHours(12) + after, cancellationToken: TestContext.Current.CancellationToken, afterStep: afterStep, resetPoint: limit);
 
     /// <summary>Passes with ample room and a CHECKPOINT after each, until one builds nothing. Returns the days built.</summary>
     private async Task<int> BuildTheRestWithRoomAsync()
@@ -759,9 +760,10 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
     {
         const int Large = ServerId + 2;
         Directory.CreateDirectory(_root);
-        await CreateStoreAsync();
-        using (_store!.AcquireReadLock())
-        using (var connection = _store!.CreateConnection())
+        _store = new DuckDbInitializer(Path.Combine(_root, "monitor.duckdb"));
+        await _store.InitializeFromTemplateAsync();
+        using (_store.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
         {
             connection.Open();
             Snapshot(connection, _today.AddDays(-2).AddHours(3), 1, 7, "Adhoc");
@@ -771,7 +773,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
 
         AddFiller(Large, _today.AddDays(-35).AddHours(5), 20000, 900_000_000);
         /* Both servers were asked about, so each may fill the whole target. */
-        ObjectUsageDaySums.NoteAsked(_store!, Large, _today.AddHours(12));
+        ObjectUsageDaySums.NoteAsked(_store, Large, _today.AddHours(12));
         var start = _today.AddDays(-9);
 
         /* The small server's day is in the last 30 days and the large one's is older (#12565), so it is the day built from empty sums and the one the measure holds. */
@@ -788,7 +790,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         Assert.Equal(1, await PassAsync(LimitWithTarget(20000.0 * oneDay)));
         Assert.Equal(1L, CountOf($"SELECT count(*) FROM object_usage_day_catalog WHERE server_id = {Large}"));
 
-        var service = new LocalDataService(_store!);
+        var service = new LocalDataService(_store);
         var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
         Assert.Equal(new[] { DateOnly.FromDateTime(_today.AddDays(-2)) }, plan.SummedDays);
         await AssertReadEqualsScanAsync(service, start, plan);
@@ -1261,7 +1263,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
     private async Task OpenStoreAsync()
     {
         Directory.CreateDirectory(_root);
-        await CreateStoreAsync();
+        await CreateSmallBlockStoreAsync();
     }
 
     /// <summary>One snapshot of the server on each of the days.</summary>
@@ -1378,13 +1380,13 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
             var before = CatalogDays();
             _ = await PassAtAsync(now.AddHours(1), limit);
             _ = CheckpointedSumsBytes();
-            if (before.Except(CatalogDays()).Any())
+            var removed = before.Except(CatalogDays()).Count();
+            if (removed > 0)
             {
                 removingNights++;
+                removedDays += removed;
                 _ = await PassAtAsync(now.AddHours(2), limit);
                 _ = CheckpointedSumsBytes();
-                /* Spare days may fill what the rewrite freed below SpareShare, so a day counts when it is still gone after that pass. */
-                removedDays += before.Except(CatalogDays()).Count();
             }
 
             ObjectUsageDaySums.NoteAsked(_store!, ServerId, now.AddHours(12));
@@ -1553,11 +1555,19 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         var kept = CatalogDays();
         Assert.True(kept.Count < 25);
 
+        /* Inside the wait after a failure, a pass neither rewrites nor removes. */
+        var waiting = new List<string>();
+        _ = await PassAsync(limit, afterStep: waiting.Add);
+        _ = CheckpointedSumsBytes();
+        Assert.DoesNotContain(waiting, s => s is "room prune" or "rewrite" or "make room");
+        Assert.All(kept, d => Assert.Contains(d, CatalogDays()));
+        kept = CatalogDays();
+
         /* Measured right after the rewrite, so a day the same pass builds is not in the figure. */
         var steps = new List<string>();
         var atRewrite = CatalogDays();
         var freed = long.MaxValue;
-        _ = await PassAsync(limit, afterStep: step =>
+        _ = await UnaskedPassAsync(limit, after: ObjectUsageDaySums.RewriteRetryWait, afterStep: step =>
         {
             steps.Add(step);
             if (step == "rewrite")
@@ -1573,5 +1583,77 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         Assert.DoesNotContain(steps.Take(rewritten), s => s == "make room" || s.StartsWith("day ", StringComparison.Ordinal));
         Assert.All(kept, d => Assert.Contains(d, atRewrite));
         Assert.True(freed <= 0.9 * full, $"the sums take {freed} bytes of {full}");
+    }
+
+    [Fact]
+    public async Task ARewriteOwedAtARestart_RunsBeforeAnyMoreDaysGo_AndOnlyOnce()
+    {
+        await OpenStoreAsync();
+        AddFullDays(ServerId, 2000, Enumerable.Range(2, 25).ToArray());
+        ObjectUsageDaySums.NoteAsked(_store!, ServerId, _today.AddHours(11));
+        Assert.Equal(25, await UnboundedPassAsync());
+        var limit = LimitWithTarget(CheckpointedSumsBytes());
+        AddFullDays(ServerId, 2000, 1);
+
+        _ = await PassAsync(limit, afterStep: step =>
+        {
+            if (step == "room prune")
+            {
+                throw new InvalidOperationException("rewrite failed");
+            }
+        });
+        _ = CheckpointedSumsBytes();
+        var kept = CatalogDays();
+        Assert.True(kept.Count < 25);
+
+        await RestartStoreAsync();
+        var steps = new List<string>();
+        var atRewrite = new List<(int Server, int DaysAgo)>();
+        _ = await PassAsync(limit, afterStep: step =>
+        {
+            steps.Add(step);
+            if (step == "rewrite")
+            {
+                atRewrite = CatalogDays();
+            }
+        });
+        _ = CheckpointedSumsBytes();
+
+        var rewritten = steps.IndexOf("rewrite");
+        Assert.True(rewritten >= 0, "the pass after the restart ran no rewrite");
+        Assert.DoesNotContain(steps.Take(rewritten), s => s == "make room" || s.StartsWith("day ", StringComparison.Ordinal));
+        Assert.All(kept, d => Assert.Contains(d, atRewrite));
+
+        await RestartStoreAsync();
+        steps.Clear();
+        _ = await PassAsync(limit, afterStep: steps.Add);
+        Assert.DoesNotContain("rewrite", steps);
+    }
+
+    [Fact]
+    public async Task MakingRoomAmongSmallAndLargeDays_RemovesNoDayTheNextPassBuildsAgain()
+    {
+        await OpenStoreAsync();
+        /* A full target of 100 units: 64 in the newest 17 days, one small day of 1 unit as the oldest, and 9 large days of 4 between them. */
+        const int Unit = 1000;
+        AddFullDays(ServerId, 3 * Unit, 2);
+        AddFullDays(ServerId, 4 * Unit, Enumerable.Range(3, 15).ToArray());
+        AddFullDays(ServerId, 4 * Unit, Enumerable.Range(18, 9).ToArray());
+        AddFullDays(ServerId, Unit, 27);
+        ObjectUsageDaySums.NoteAsked(_store!, ServerId, _today.AddHours(11));
+        Assert.Equal(26, await UnboundedPassAsync());
+        var limit = LimitWithTarget(CheckpointedSumsBytes());
+        AddFullDays(ServerId, 4 * Unit, 1);
+
+        var before = CatalogDays();
+        _ = await PassAsync(limit);
+        _ = CheckpointedSumsBytes();
+        var removed = before.Except(CatalogDays()).ToArray();
+        Assert.NotEmpty(removed);
+
+        _ = await PassAsync(limit);
+        _ = CheckpointedSumsBytes();
+        Assert.Contains((ServerId, 1), CatalogDays());
+        Assert.Empty(removed.Intersect(CatalogDays()));
     }
 }
