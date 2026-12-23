@@ -1713,6 +1713,8 @@ public partial class MainWindow : Window
             summary.ApplyFreshness(nowUtc);
         }
 
+        /* #12948: one read for the page. It never throws but for a cancel, and every path that builds a card stamps from it. */
+        var cardsWatched = service.ReadCardsWatchedAsync(list.Select(s => s.ServerId).ToList(), nowUtc);
         var reads = new FleetOverviewLoad.Reads(
             () => service.GetDeadlockRateThresholdsAsync(),
             () => service.GetBlockingBandThresholdsAsync(),
@@ -1720,11 +1722,13 @@ public partial class MainWindow : Window
             async (fleetServers, deadlockTiers, blockingTiers) =>
             {
                 var read = await service.GetServerSummariesAsync(fleetServers, nowUtc, deadlockTiers);
+                var stampWatched = await cardsWatched;
                 foreach (var server in fleetServers)
                 {
                     if (read.Cards.TryGetValue(server.ServerId, out var card))
                     {
                         StampCard(card, server, blockingTiers);
+                        stampWatched(card);
                     }
                 }
 
@@ -1742,6 +1746,7 @@ public partial class MainWindow : Window
             {
                 var summary = await service.GetServerSummaryAsync(server.ServerId, server.DisplayName, deadlockTiers);
                 StampCard(summary, server, blockingTiers);
+                (await cardsWatched)(summary);
                 return summary;
             },
             () => service.GetFleetTotalsAsync(nowUtc.AddHours(-1), nowUtc));
@@ -2042,7 +2047,7 @@ public partial class MainWindow : Window
            24h data-span gate) instead of a false all-clear, and a window-empty pass (#3524/#3551 — the
            marker's false-with-a-message shape) renders "collection appears broken". The marker only decides
            the ZERO-finding case; a server with findings shows them regardless. Null (no pass yet / pre-V19
-           store) = neither. */
+           store) = no pass has finished, which is no all-clear (#12948). */
         var analysisState = await _dataService.GetAnalysisStateAsync(server.ServerId);
 
         /* #4766: the Ask-AI prompt names each finding's window in the SELECTED server's local time, so the cards
@@ -2074,7 +2079,8 @@ public partial class MainWindow : Window
                 isPostgres: server.IsPostgres,
                 forcePlanStates: forcePlanStates,
                 forcePlanStateUnavailableReason: forcePlanStateUnavailableReason,
-                routingLens: _recommendationsRoutingLens).WithReplicaNote(replicaNote));
+                routingLens: _recommendationsRoutingLens,
+                noPassYet: analysisState is null).WithReplicaNote(replicaNote));
 
         /* #4766: the status line's time and the zone named after it both come from the selected server's clock in
            the display mode now in force. It used to end in a fixed "(local)" on a time that follows the display
@@ -2134,6 +2140,7 @@ public partial class MainWindow : Window
                 RecommendationsScroll.Visibility = Visibility.Collapsed;
                 RecommendationsInsufficientText.Visibility = Visibility.Collapsed;
                 RecommendationsWindowEmptyText.Visibility = Visibility.Collapsed;
+                RecommendationsEmptyText.Text = vm.EmptyMessage;
                 RecommendationsEmptyText.Visibility = Visibility.Visible;
                 break;
 

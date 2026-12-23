@@ -67,7 +67,7 @@ public partial class ViewerServerTab : UserControl
         /* Empty-state wording (F15): a grid that comes back with no rows says what is missing, in the words the System Events
            sub-tabs use, instead of showing a bare header row. Grids without wording here say EmptyState.DefaultGridText. */
         EmptyState.SetText(QuerySnapshotsGrid, "No active queries in the selected time window.");
-        EmptyState.SetText(ProcedureStatsGrid, "No procedure executions in the selected time window.");
+        EmptyState.SetText(ProcedureStatsGrid, ProcedureStatsEmptyText);
         EmptyState.SetText(BlockedProcessReportGrid, "No blocked process reports in the selected time window.");
         EmptyState.SetText(DeadlockGrid, "No deadlocks in the selected time window.");
         /* The two plan-correction grids are worded by the server's registered version. */
@@ -160,6 +160,12 @@ public partial class ViewerServerTab : UserControl
            unfiltered row count. */
         await Timed(timer, "Server Configuration engine gap read", ShowEngineGapAsync(ServerConfigNoDataMessage, "server_config", serverConfigTask.Result.Count));
         await Timed(timer, "Trace Flags engine gap read", ShowEngineGapAsync(TraceFlagsNoDataMessage, "trace_flags", traceFlagsTask.Result.Count, keepsOwnEmptyText: true));
+        /* #12948: "none enabled" needs a successful run that found none. An engine gap's note goes first. */
+        if (traceFlagsTask.Result.Count == 0 && TraceFlagsNoDataMessage.Text == _ownNoDataText[TraceFlagsNoDataMessage]
+            && await Timed(timer, "Trace Flags run read", _dataService.TraceFlagsEmptyClaimAsync(_server.ServerId)) is { } unread)
+        {
+            TraceFlagsNoDataMessage.Text = unread;
+        }
     }
 
     /* Host/apply plumbing lives in the shared Ui controller. Lazy (a field initializer can't reference the

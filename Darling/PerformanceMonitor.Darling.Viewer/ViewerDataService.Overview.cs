@@ -1133,7 +1133,13 @@ public sealed class ServerSummaryItem
        not have: a target with no capture in the window (#7654), and an offline server. */
     public string BlockingDisplay => IsOffline ? "--"
         : IsPostgres ? (PgBlockingMeasured ? PgBlockingCapturesWithBlocking + (PgBlockingCapturesWithBlocking == 1 ? " capture" : " captures") : "--")
-        : BlockingCount > 0 ? BlockingCount.ToString() : "0";
+        : BlockingCount > 0 ? BlockingCount.ToString() : BlockingWatched ? "0" : "--";
+
+    /// <summary>#12948: whether a blocking collector watched the card's window to its end. A zero shows only then.</summary>
+    public bool BlockingWatched { get; set; } = true;
+
+    /// <summary>#12948: <see cref="BlockingWatched"/> for the deadlock count.</summary>
+    public bool DeadlocksWatched { get; set; } = true;
 
     /// <summary>
     /// The blocking detail (Dashboard's BlockingDetailText): while blocking is present in the window, the banded rate then the worst wait ("2.0/hr,
@@ -1176,7 +1182,7 @@ public sealed class ServerSummaryItem
     /// <summary>The worst blocking wait in the window, in seconds.</summary>
     public double MaxBlockedSeconds => MaxBlockingWaitMs / 1000.0;
 
-    public string DeadlockDisplay => IsOffline ? "--" : DeadlockCount > 0 ? DeadlockCount.ToString() : "0";
+    public string DeadlockDisplay => IsOffline ? "--" : DeadlockCount > 0 ? DeadlockCount.ToString() : DeadlocksWatched ? "0" : "--";
 
     /// <summary>
     /// The deadlock detail: the banded rate, then how long since the last deadlock ever ("Last: N ago"). The rate leads because it is what coloured the dot

@@ -1,0 +1,135 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#12948: a Viewer screen with no rows says nothing happened only when the collector behind it watched the range.</summary>
+/* #1776 own-store: this fact mints its own scratch database through ScratchPostgres. */
+[Collection("live-postgres")]
+public sealed class ViewerEmptyClaimsLiveTests
+{
+    private const int Watched = 9301;
+    private const int Stopped = 9302;
+    private const int Failed = 9303;
+    private const string NoJobs = "No job runs recorded in the selected time range";
+
+    [Fact]
+    public async Task AnEmptyScreen_ClaimsNothingHappened_OnlyForAWatchedRange()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live Viewer empty-claim cases.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+
+            var now = DateTime.UtcNow;
+            var end = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Utc);
+            var start = end.AddHours(-24);
+            await SeedAsync(connection, end, ct);
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+
+            var cards = await viewer.ReadCardsWatchedAsync([Watched, Stopped, Failed], end, ct);
+            foreach (var (id, job, procedures, zero, flagsRead) in new (int, string, string?, string, bool)[]
+            {
+                (Watched, NoJobs, null, "0", true),
+                (Stopped, "Only ", null, "--", true),
+                (Failed, "The job_history collector ran 24 times in this range and no run succeeded", "The {0} collector ran 24 times in this range and no run succeeded", "--", false),
+            })
+            {
+                var note = JobHistoryTab.EmptyNote(id, null, await viewer.JobHistoryEmptyClaimAsync(id, null, start, end, ct));
+                Assert.StartsWith(job, note, StringComparison.Ordinal);
+
+                foreach (var collector in new[] { "procedure_stats", "query_stats" })
+                {
+                    var claim = await viewer.NoGoodRunClaimAsync(id, collector, start, end, ct);
+                    if (procedures is null)
+                    {
+                        Assert.Null(claim);
+                    }
+                    else
+                    {
+                        Assert.StartsWith(procedures.Replace("{0}", collector, StringComparison.Ordinal), claim, StringComparison.Ordinal);
+                    }
+                }
+
+                Assert.Equal(flagsRead, await viewer.TraceFlagsEmptyClaimAsync(id, ct) is null);
+
+                foreach (var isPostgres in new[] { false, true })
+                {
+                    var card = new ServerSummaryItem { ServerId = id, IsPostgres = isPostgres };
+                    cards(card);
+                    Assert.Equal(zero, card.DeadlockDisplay);
+                    Assert.Equal(isPostgres ? "--" : zero, card.BlockingDisplay);
+                    card.DeadlockCount = 2;
+                    Assert.Equal("2", card.DeadlockDisplay);
+                }
+            }
+
+            /* All Servers: the first server that was not watched to the end is named. */
+            var servers = new ViewerDataService.JobHistoryServers([new(Watched, "s-watched"), new(Failed, "s-failed")], new HashSet<int>());
+            Assert.StartsWith("s-failed: The job_history collector ran", await viewer.JobHistoryEmptyClaimAsync(null, servers, start, end, ct), StringComparison.Ordinal);
+            /* A server with no SQL Agent has no collector to judge. */
+            Assert.Null(await viewer.JobHistoryEmptyClaimAsync(null, servers with { AzureSqlDatabaseIds = new HashSet<int> { Failed } }, start, end, ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public void Recommendations_AreAllClear_OnlyAfterAnAnalysisPass()
+    {
+        Assert.Equal("All clear. No current recommendations.", RecommendationsViewModel.FromFindings([], "s").EmptyMessage);
+        Assert.Equal("No analysis has finished yet.", RecommendationsViewModel.FromFindings([], "s", noPassYet: true).EmptyMessage);
+    }
+
+    /// <summary>Hourly runs over the day (both ends) for the range screens, and a run every five minutes for the cards' hour.</summary>
+    private static async Task SeedAsync(NpgsqlConnection connection, DateTime end, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("""
+            WITH s AS (
+                INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
+                SELECT id, 's' || id, 's' || id, TRUE, 16, $1 - INTERVAL '30 days', $1 - INTERVAL '30 days'
+                FROM unnest(ARRAY[9301, 9302, 9303]) AS id
+                RETURNING server_id
+            ), runs AS (
+                SELECT c AS collector, $1 - make_interval(hours => h) AS at, h >= 12 AS early
+                FROM unnest(ARRAY['job_history', 'procedure_stats', 'query_stats', 'trace_flags']) AS c, generate_series(0, 24) AS h
+                UNION ALL
+                SELECT c, $1 - make_interval(mins => m), m >= 30
+                FROM unnest(ARRAY['blocked_process_report', 'dmv_blocking_snapshot', 'deadlocks', 'pg_database_stats']) AS c, generate_series(0, 60, 5) AS m
+            )
+            INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
+            SELECT row_number() OVER (), s.server_id, 's' || s.server_id, runs.collector, runs.at, 10,
+                   CASE WHEN s.server_id = 9303 THEN 'ERROR' ELSE 'SUCCESS' END, NULL, 0
+            FROM s CROSS JOIN runs
+            WHERE s.server_id <> 9302 OR runs.early
+            """, connection);
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
+        await command.ExecuteNonQueryAsync(ct);
+    }
+}
