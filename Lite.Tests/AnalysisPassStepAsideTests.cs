@@ -150,6 +150,7 @@ public sealed class AnalysisPassStepAsideTests : IDisposable
         }
 
         Assert.True(stepAside.WaitAsync(token).IsCompleted);
+        Assert.Equal(AnalysisPassStepAside.PerPass, stepAside.Waited);
     }
 
     [Fact]

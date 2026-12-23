@@ -72,13 +72,14 @@ internal sealed class AnalysisPassStepAside(PersonCallGate gate, TimeProvider cl
     internal static readonly TimeSpan PerWait = TimeSpan.FromSeconds(30);
     internal static readonly TimeSpan PerPass = TimeSpan.FromSeconds(60);
 
-    private TimeSpan _waited;
+    /// <summary>How long this pass has waited so far.</summary>
+    public TimeSpan Waited { get; private set; }
 
     /// <summary>Returns when no call is running, a limit is reached or the token fires. Holds no lock or connection.</summary>
     public async Task WaitAsync(CancellationToken stoppingToken)
     {
         var idle = gate.Idle;
-        var left = PerPass - _waited;
+        var left = PerPass - Waited;
         if (idle.IsCompleted || left <= TimeSpan.Zero) return;
 
         var started = clock.GetTimestamp();
@@ -96,7 +97,7 @@ internal sealed class AnalysisPassStepAside(PersonCallGate gate, TimeProvider cl
         }
         finally
         {
-            _waited += clock.GetElapsedTime(started);
+            Waited += clock.GetElapsedTime(started);
         }
     }
 }
