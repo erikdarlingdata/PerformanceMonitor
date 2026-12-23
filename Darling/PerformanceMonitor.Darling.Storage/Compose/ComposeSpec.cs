@@ -626,7 +626,7 @@ public static class ComposeSpec
     /// aggregate (the measure's ValidAggs and legal for the archetype), unit family, each filter and groupBy dimension, LIKE only on a
     /// LIKE-able dimension, each variable ref, and the per-panel caps.
     /// </summary>
-    public static (PanelPlan? Plan, string? Error) TryParsePanel(JsonObject panel, IReadOnlyCollection<string> declaredVariables)
+    public static (PanelPlan? Plan, string? Error) TryParsePanel(JsonObject panel, IReadOnlyCollection<string> declaredVariables, bool rankGroupedTable = true)
     {
         var source = Str(panel, "source");
         if (string.IsNullOrEmpty(source))
@@ -755,6 +755,13 @@ public static class ComposeSpec
         if (mode == PanelMode.RankedTimeSeries && groupBy!.Count == 0)
         {
             return (null, "'timeBucket' with 'topN' ranks a group-by dimension's members over the window; add 'groupBy' (the series to keep).");
+        }
+
+        /* #12833: a grouped table with no topN ranks every group, since a single value returns one arbitrary group. */
+        if (rankGroupedTable && mode == PanelMode.Scalar && groupBy!.Count > 0 && viz == "table")
+        {
+            mode = PanelMode.Ranked;
+            topN = ComposeLimits.MaxTopN;
         }
 
         /* viz ↔ mode coherence, so a stored def can never be un-renderable (design §4): line/area/stacked are

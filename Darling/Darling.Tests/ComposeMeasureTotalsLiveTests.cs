@@ -170,6 +170,54 @@ public sealed class ComposeMeasureTotalsLiveTests
         Assert.Equal(0L, retained);
     }
 
+    [Fact]
+    public async Task AGroupedTableWithNoTopN_ReturnsEveryGroupHighestFirst_AndATopNIsStillObeyed()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #12833 table test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenAsync(scratch.ConnectionString);
+
+        foreach (var (clerk, mb) in new[] { ("clerk_a", 50m), ("clerk_b", 300m), ("clerk_c", 100m) })
+        {
+            await InsertAsync(connection, "memory_clerks", C1, ("clerk_type", clerk), ("memory_mb", mb));
+        }
+
+        Assert.Equal(new[] { "clerk_b=300", "clerk_c=100", "clerk_a=50" }, await TableAsync(connection, ",\"groupBy\":[\"clerk_type\"]"));
+        Assert.Equal(new[] { "clerk_b=300", "clerk_c=100" }, await TableAsync(connection, ",\"groupBy\":[\"clerk_type\"],\"topN\":2"));
+        Assert.Equal(new[] { "450" }, await TableAsync(connection, string.Empty));
+    }
+
+    private static async Task<List<string>> TableAsync(NpgsqlConnection connection, string shape)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var json = "{\"source\":\"memory_clerks\",\"measure\":\"clerk_memory_mb\",\"aggregate\":\"avg\",\"viz\":\"table\"" + shape + "}";
+        var (plan, parseError) = ComposeSpec.TryParsePanel((JsonObject)JsonNode.Parse(json)!, Array.Empty<string>());
+        Assert.True(parseError is null, parseError);
+
+        var context = new ComposeRunContext(null, WindowStart, WindowEnd, ComposeRunContext.NoVariables, RollupAvailability.None, WindowEnd, RollupCoverage.Unknown);
+        var (compiled, compileError) = ComposeCompiler.Compile(plan!, context);
+        Assert.True(compileError is null, compileError);
+
+        await using var command = new NpgsqlCommand(compiled!.Sql, connection);
+        foreach (var parameter in compiled.Parameters)
+        {
+            command.Parameters.Add(parameter);
+        }
+
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var value = Convert.ToDouble(reader["value"], CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
+            rows.Add(reader.FieldCount > 1 ? reader["clerk_type"] + "=" + value : value);
+        }
+
+        return rows;
+    }
+
     private static async Task<NpgsqlConnection> OpenAsync(string connectionString)
     {
         var ct = TestContext.Current.CancellationToken;

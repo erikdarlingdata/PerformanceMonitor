@@ -277,7 +277,8 @@ public sealed record CustomAlertRuleDefinition(
             panel["viz"] = "stat";
         }
 
-        var (plan, planError) = ComposeSpec.TryParsePanel(panel, Array.Empty<string>());
+        /* #12833: a metric is one value whatever its viz says, so a grouped table is not ranked here. */
+        var (plan, planError) = ComposeSpec.TryParsePanel(panel, Array.Empty<string>(), rankGroupedTable: false);
         if (planError is not null || plan is null)
         {
             return (null, $"invalid metric: {planError}");
