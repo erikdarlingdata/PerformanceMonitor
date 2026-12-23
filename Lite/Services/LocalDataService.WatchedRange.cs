@@ -161,11 +161,10 @@ FROM g";
     internal static string CollectorWatchSqlOver(bool hotRuns, bool hotLogStart)
     {
         const string logStart = "(SELECT MIN(collection_time) FROM v_collection_log)";
-        var at = CollectorWatchSql.LastIndexOf(logStart, StringComparison.Ordinal);
-        var runs = CollectorWatchSql[..at];
-        return (hotRuns ? runs.Replace("v_collection_log", "collection_log", StringComparison.Ordinal) : runs)
-            + (hotLogStart ? logStart.Replace("v_", "", StringComparison.Ordinal) : logStart)
-            + CollectorWatchSql[(at + logStart.Length)..];
+        const string logStartMark = "{log start}";
+        var sql = CollectorWatchSql.Replace(logStart, logStartMark, StringComparison.Ordinal);
+        sql = hotRuns ? sql.Replace("v_collection_log", "collection_log", StringComparison.Ordinal) : sql;
+        return sql.Replace(logStartMark, hotLogStart ? "(SELECT MIN(collection_time) FROM collection_log)" : logStart, StringComparison.Ordinal);
     }
 
     /// <summary>The window relation whose rows <paramref name="collectorName"/> stores, or null when no probe covers it.</summary>
