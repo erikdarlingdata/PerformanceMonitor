@@ -90,7 +90,7 @@ public sealed class FinOpsAwsCostScreenTests
     [Fact]
     public void TheOptimizationTab_DrawsTheAwsSectionAndOnlyIt()
     {
-        var text = Run("optimization", $$"""{"monthly_cost_usd":null,"aws_cost":{"status":"ok","checks":[{{Info}}],"recommendations":[{{Row}}]}}""");
+        var text = Run("optimization", $$$"""{"monthly_cost_usd":null,"aws_cost":{"status":"ok","checks":[{{{Info}}}],"recommendations":[{{{Row}}}]}}""");
 
         Assert.Contains("I/O: Billed I/O is small.", text);
         Assert.Contains("A finding row", text);
