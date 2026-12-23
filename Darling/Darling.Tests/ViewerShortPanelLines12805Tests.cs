@@ -70,11 +70,22 @@ public sealed class ViewerShortPanelLines12805Tests
     [Fact]
     public void RecommendationsFindingCell_Wraps() => StaTestThread.Run(() =>
     {
-        var grid = (DataGrid)new FinOpsTab().FindName("FinOpsRecommendationsDataGrid");
-        var finding = grid.Columns.OfType<DataGridTextColumn>().Single(c => ((Binding)c.Binding).Path.Path == "Finding");
+        /* The tab resolves the theme's StaticResources at load. */
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var theme = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") };
+        app.Resources.MergedDictionaries.Add(theme);
+        try
+        {
+            var grid = (DataGrid)new FinOpsTab().FindName("FinOpsRecommendationsDataGrid");
+            var finding = grid.Columns.OfType<DataGridTextColumn>().Single(c => ((Binding)c.Binding).Path.Path == "Finding");
 
-        Assert.Contains(finding.ElementStyle.Setters.OfType<Setter>(),
-            s => s.Property == TextBlock.TextWrappingProperty && Equals(s.Value, TextWrapping.Wrap));
+            Assert.Contains(finding.ElementStyle.Setters.OfType<Setter>(),
+                s => s.Property == TextBlock.TextWrappingProperty && Equals(s.Value, TextWrapping.Wrap));
+        }
+        finally
+        {
+            app.Resources.MergedDictionaries.Remove(theme);
+        }
     });
 
     [Fact]
