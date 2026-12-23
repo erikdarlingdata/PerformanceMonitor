@@ -1617,9 +1617,7 @@ export const POSTGRES_TABS = [
         "columns",
         PG_COLUMN_STATS_COLUMNS,
         "planner statistics, a negative n_distinct is a ratio",
-        "No column statistics in this window.",
-        2, null, null, null, null, null, null, false, null, false,
-        { emptyLine: true }
+        "No column statistics in this window."
       ),
       tablePanel(
         "Disk Usage and WAL Archiving",
