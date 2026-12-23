@@ -86,6 +86,44 @@ public sealed partial class DarlingMcpDataTools
 
 
     /// <summary>
+    /// A filtered miss over a range nobody watched to its end (#12948), or null when the miss stands as it is. <paramref name="rolledUp"/>: a rollup
+    /// answered, so raw rows that are gone take nothing from the miss and only a range without a successful run does.
+    /// </summary>
+    private static async Task<string?> UnwatchedMissAsync(
+        NpgsqlDataSource postgres, string serverName, string table, DateTime start, DateTime end,
+        Func<Task<string?>> whyNothingRan, bool rolledUp, string factual, string filterNote, CancellationToken cancellationToken, object? filterApplied = null)
+    {
+        var notice = await TableNoticeAsync(postgres, table, serverName, start, end, emptyAnswer: true, cancellationToken);
+        var nothingRan = notice.WindowState is "not_watched" or "every_run_failed";
+        if (notice.WatchSentence is not { } unwatched || (rolledUp && !nothingRan))
+        {
+            return null;
+        }
+
+        /* #12948: an engine gap or a named skip says why nothing ran, so it answers before the range does. */
+        if (nothingRan && await whyNothingRan() is { } cause)
+        {
+            return cause;
+        }
+
+        return McpHelpers.Status(
+            "empty",
+            $"{factual}. {unwatched} {filterNote}",
+            filterApplied is null
+                ? notice.AsHints()
+                : new
+                {
+                    filter_applied = filterApplied,
+                    effective_start = notice.EffectiveStart,
+                    effective_end = notice.EffectiveEnd,
+                    effective_hours_back = (double?)null,
+                    window_truncated = notice.WindowTruncated,
+                    window_state = notice.WindowState,
+                    truncation_note = notice.TruncationNote
+                });
+    }
+
+    /// <summary>
     /// An <c>empty</c> or <c>unavailable</c> answer with the window floor under <c>hints</c> (#7010). Other statuses, hints already
     /// saying <c>window_truncated</c>, and a failed probe are left alone.
     /// <para>An <c>empty</c> answer counting successful runs (<paramref name="ran"/>, <paramref name="requestedStart"/>,

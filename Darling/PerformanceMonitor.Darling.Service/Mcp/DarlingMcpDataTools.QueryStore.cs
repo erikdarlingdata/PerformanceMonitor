@@ -177,7 +177,14 @@ public sealed partial class DarlingMcpDataTools
                 /* #5984: a tag that matched nothing is an answer, not a missing collection. */
                 if (tagFilter.Active)
                 {
-                    return McpHelpers.Status(
+                    return await UnwatchedMissAsync(
+                        postgres, resolved.ServerName, "query_store_stats", requestedStart, now,
+                        async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
+                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken),
+                        rolledUp: tablePlan is not null || read.DailyDaysUsed > 0,
+                        $"No Query Store query on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'",
+                        $"The tag filter was applied in SQL before the top-{top} ranking.", cancellationToken)
+                    ?? McpHelpers.Status(
                         "empty",
                         $"No Query Store query on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'. The tag filter was applied in SQL before the top-{top} ranking.");
                 }

@@ -979,11 +979,16 @@ public sealed class DarlingMcpHealthParserTools
 
         if (c.LastCapturedAt is DateTime alive)
         {
+            var notice = await NoticeAsync(postgres, c, hoursBack, null, emptyAnswer: true, logger, cancellationToken);
+            var quiet = $"No {eventType} events were captured for {c.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}";
+            /* #12948: an event of another type proves the session is read, not that this range was watched to its end. */
             return await DarlingServerOfflineNote.EmptyAsync(postgres, c.ServerId, c.DisplayName, c.WindowEnd, WitnessStatus(
                 "empty",
-                $"No {eventType} events have been captured for {c.DisplayName} at any time, but its system_health session is being read (the collector last stored an event of another type at {Stamp(alive)}), so for this category the absence is a measurement: the engine has not recorded one. Not a blind spot, and a wider window would not change it.",
+                notice.WatchSentence is { } unwatched
+                    ? $"{quiet}. {unwatched}"
+                    : $"{quiet}, but its system_health session is being read (the collector last stored an event of another type at {Stamp(alive)}), so for this category the absence is a measurement: the engine did not record one in this window. Not a blind spot.",
                 sourceObserved: true, alive, lastCapturedOfTypeAt: null, eventsInWindow: 0,
-                hints: (await NoticeAsync(postgres, c, hoursBack, null, emptyAnswer: true, logger, cancellationToken)).AsHints()), cancellationToken, c.WindowEnd.AddHours(-hoursBack));
+                hints: notice.AsHints()), cancellationToken, c.WindowEnd.AddHours(-hoursBack));
         }
 
         /* #6453: nothing of any type ever, but the collector's newest run is SUCCESS and read the live session through its
@@ -994,11 +999,16 @@ public sealed class DarlingMcpHealthParserTools
         var runNote = await DarlingSystemHealthReader.GetLatestRunNoteAsync(postgres, c.ServerId, SystemHealthCollectorName, cancellationToken);
         if (SystemHealthSourceNote.ReadThroughEventFile(runNote))
         {
+            var notice = await NoticeAsync(postgres, c, hoursBack, null, emptyAnswer: true, logger, cancellationToken);
+            var quiet = $"No system_health events of ANY type were captured for {c.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}";
+            /* #12948: the newest run speaks for its own read, so the all-clear also needs the range watched to its end. */
             return await DarlingServerOfflineNote.EmptyAsync(postgres, c.ServerId, c.DisplayName, c.WindowEnd, WitnessStatus(
                 "empty",
-                $"No system_health events of ANY type have been captured for {c.DisplayName}, and that is a true negative rather than missing data: the system_health collector's newest run read the live session through its event_file target and found no events. get_collection_health shows the run history.",
+                notice.WatchSentence is { } unwatched
+                    ? $"{quiet}. {unwatched}"
+                    : $"{quiet}, and that is a true negative rather than missing data: the system_health collector's newest run read the live session through its event_file target and found no events. get_collection_health shows the run history.",
                 sourceObserved: true, lastCapturedAt: null, lastCapturedOfTypeAt: null, eventsInWindow: 0,
-                hints: (await NoticeAsync(postgres, c, hoursBack, null, emptyAnswer: true, logger, cancellationToken)).AsHints()), cancellationToken, c.WindowEnd.AddHours(-hoursBack));
+                hints: notice.AsHints()), cancellationToken, c.WindowEnd.AddHours(-hoursBack));
         }
 
         /* #10212: get_health_parser_significant_waits only. system_health_events can finish a run with nothing to store, so a newest run that
@@ -1065,7 +1075,8 @@ public sealed class DarlingMcpHealthParserTools
                 /* The earlier of the two, and the earliest event alone when the probe found no coverage in the window. */
                 return floor is DateTime covered && earliestShown is DateTime shown && shown < covered ? shown : floor ?? earliestShown;
             },
-            windowStart, windowEnd, SystemHealthTable, emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken);
+            windowStart, windowEnd, SystemHealthTable, emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken,
+            watched: emptyAnswer ? DarlingMcpWindowNotice.WatchedBy(postgres, c.ServerName, windowStart, windowEnd, logger, cancellationToken, SystemHealthCollectorName) : null);
         return notice;
     }
 
