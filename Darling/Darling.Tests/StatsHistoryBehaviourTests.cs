@@ -154,7 +154,7 @@ public sealed class StatsHistoryBehaviourTests
         // reader can do neither). The panel states the width from the read's bucket fields instead.
         var r = Run("mcpAdviceNote");
         Assert.Equal(
-            new[] { "Each point covers 1 hour. A bucket the window cuts short holds smaller counts; rates are true rates over the time the bucket covers." },
+            new[] { "Each point covers 1 hour." },
             r.GetProperty("notices").EnumerateArray().Select(s => s.GetString()));
         Assert.Equal(new[] { "Each point is one collection." }, r.GetProperty("queryNotices").EnumerateArray().Select(s => s.GetString()));
         Assert.Equal(
@@ -171,16 +171,16 @@ public sealed class StatsHistoryBehaviourTests
         const string trail = "The newest two or three hours are not in this chart yet: an hour's totals are added one to two hours after it ends.";
         var r = Run("hourlyTierTrail");
         Assert.Equal(
-            new[] { "Each point covers 1 hour. A bucket the window cuts short holds smaller counts; rates are true rates over the time the bucket covers. " + trail },
+            new[] { "Each point covers 1 hour. " + trail },
             r.GetProperty("hourly").EnumerateArray().Select(s => s.GetString()));
 
         // #8801: a query's history sums the hours the rollup has not built from the raw rows, so its chart reaches the window's
         // end and the panel owes no such sentence.
         Assert.Equal(
-            new[] { "Each point covers 1 hour. A bucket the window cuts short holds smaller counts; rates are true rates over the time the bucket covers." },
+            new[] { "Each point covers 1 hour." },
             r.GetProperty("hourlyQuery").EnumerateArray().Select(s => s.GetString()));
         Assert.Equal(
-            new[] { "Each point covers 5 minutes. A bucket the window cuts short holds smaller counts; rates are true rates over the time the bucket covers." },
+            new[] { "Each point covers 5 minutes." },
             r.GetProperty("raw").EnumerateArray().Select(s => s.GetString()));
     }
 
@@ -223,11 +223,13 @@ public sealed class StatsHistoryBehaviourTests
 
         foreach (var late in new[] { Note("lateProcedure"), Note("lateQuery") })
         {
-            Assert.Contains("starts 4.9 hours back, short of the 24 asked for. The store holds nothing earlier in this window at this tier.", late);
+            Assert.Contains("starts 4.9 hours back.", late);
+            Assert.Contains("Short of the 24 hours asked for. The store holds nothing earlier in this window at this tier.", late);
             Assert.DoesNotContain("aged out", late);
         }
 
-        Assert.Contains("History starts 90 hours back, short of the 168 asked for. The earlier part has aged out of this tier, which keeps 4 days of data.", Note("oldProcedure"));
+        Assert.Contains("History starts 90 hours back.", Note("oldProcedure"));
+        Assert.Contains("Short of the 168 hours asked for. The earlier part has aged out of this tier, which keeps 4 days of data.", Note("oldProcedure"));
         Assert.Contains("The earlier part has aged out of this tier, which keeps 90 days of data.", Note("oldQuery"));
         Assert.EndsWith("The earlier part has aged out of this tier.", Note("oldQueryNoDays"));
     }

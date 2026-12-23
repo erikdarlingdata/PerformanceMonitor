@@ -25,6 +25,16 @@ public sealed class WebNoticesAndRangeStripBehaviourTests
 {
     private static readonly Lazy<JsonElement> Result = new(Run);
 
+    [Fact]
+    public void ALongWindowOrRestartNote_ShowsOneShortSentence_AndKeepsTheWholeNote()
+    {
+        var notes = Result.Value.GetProperty("shortNotes").EnumerateArray().ToArray();
+        Assert.Equal("Older data in this range was not read.", notes[0].GetProperty("shown").GetString());
+        Assert.Contains("raw query statistics retains", notes[0].GetProperty("all").GetString());
+        Assert.Equal("PostgreSQL restarted in this window, so checkpoint details are blank. The WAL tiles are blank.", notes[1].GetProperty("shown").GetString());
+        Assert.Contains("a checkpoint figure is not stated across a restart.", notes[1].GetProperty("all").GetString());
+    }
+
     private static JsonElement Run()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
@@ -189,12 +199,14 @@ public sealed class WebNoticesAndRangeStripBehaviourTests
     {
         var notes = Result.Value.GetProperty("queryTrendNotes");
         var late = Assert.Single(notes.GetProperty("late").EnumerateArray()).GetString()!;
-        Assert.Contains("History for this query starts 4.9 hours back, short of the 24 asked for.", late);
+        Assert.Contains("History for this query starts 4.9 hours back.", late);
+        Assert.Contains("Short of the 24 hours asked for.", late);
         Assert.Contains("The store holds nothing earlier in this window at this tier.", late);
         Assert.DoesNotContain("aged out", late);
 
         var old = Assert.Single(notes.GetProperty("old").EnumerateArray()).GetString()!;
-        Assert.Contains("History for this query starts 90 hours back, short of the 168 asked for.", old);
+        Assert.Contains("History for this query starts 90 hours back.", old);
+        Assert.Contains("Short of the 168 hours asked for.", old);
         Assert.Contains("The earlier part has aged out of this tier, which keeps 4 days of data.", old);
         Assert.DoesNotContain("holds nothing earlier", old);
 

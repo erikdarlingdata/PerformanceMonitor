@@ -157,8 +157,8 @@ export function buildStrips(reads) {
   const blocking = {
     key: "blocking", title: "Blocking", unit: "per min", event: true, min: 0,
     series: [
-      { label: blockingBySnapshot ? "Blocking snapshot rows" : "Blocked-process reports", color: "#ef5350", points: toTimed(rowsOf(reads.blocking, "trend"), "time", (r) => r.count) },
-      { label: "Deadlocks", color: "#ab47bc", points: toTimed(rowsOf(reads.deadlocks, "trend"), "time", (r) => r.count) },
+      { label: blockingBySnapshot ? "Blocking snapshot rows" : "Blocked-process reports", color: "#2a78d6", points: toTimed(rowsOf(reads.blocking, "trend"), "time", (r) => r.count) },
+      { label: "Deadlocks", color: "#ef5350", points: toTimed(rowsOf(reads.deadlocks, "trend"), "time", (r) => r.count) },
     ],
     note: null,
   };

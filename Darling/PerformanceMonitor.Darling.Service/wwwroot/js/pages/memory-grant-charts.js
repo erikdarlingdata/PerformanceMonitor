@@ -98,8 +98,8 @@ const ACTIVITY_EMPTY = "No memory grant snapshots in this window, so there is no
  * their own reads (grants[] and window[]). `ctx` is the page's `{ hours, label, signal }`.
  */
 export function memoryGrantChartPanels(server, ctx) {
-  const sizing = chartPanel("Memory Grant Sizing", ctx.label + ", every snapshot in the window, per resource pool");
-  const activity = chartPanel("Memory Grant Activity", ctx.label + ", every snapshot in the window, per resource pool");
+  const sizing = chartPanel("Memory Grant Sizing", "per resource pool");
+  const activity = chartPanel("Memory Grant Activity", "per resource pool");
   (async () => {
     const res = await readToolWithinKeptHistory("get_memory_grants", { server, hours: ctx.hours, chart: true }, ctx && ctx.signal);
     if (res.kind === "aborted") return;

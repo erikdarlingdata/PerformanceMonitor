@@ -1690,7 +1690,7 @@ function vizStat(data, desc) {
     const hasValue = raw != null || (why != null && why !== "");
     /* A small text value (an edition name) stays on one line, so the row is as tall as its loading tile; the title has the whole text. A wait name, a sentence
        that says why the value is missing, and text made by `display(data)` (an error message a touch screen could not read from a title) wrap instead. */
-    const cut = !!(s.small && raw != null && made == null && !s.breakAfterUnderscore);
+    const cut = !!(s.small && raw != null && made == null && !s.breakAfterUnderscore && !s.wrap);
     const valueClass = "value" + (s.small && hasValue ? " small" : "") + (cut ? " cut" : "") + (sev ? " " + sevClass(sev) : "");
     /* `appendKey` adds a second field of the payload after the value, when it has one: the product level "RTM" and its update level "CU20" read "RTM CU20" (#6159). */
     const extra = raw != null && s.appendKey ? getPath(data, s.appendKey) : null;

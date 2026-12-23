@@ -198,6 +198,10 @@ const trendNotes = async (server) => {
   await flush();
   return all(slot).filter((n) => /(^|\s)notice(\s|$)/.test(cls(n))).map((n) => n.textContent);
 };
+/* #12805: a long window or restart note is one short sentence, with the whole note behind "More detail". */
+const windowNote = M.util.noticeStrip("The window reaches further back than this server's raw query statistics retains, so the older part of it was not read.");
+const restartNote = M.util.noticeStrip("PostgreSQL restarted in this window, so Requested is blank: a checkpoint figure is not stated across a restart. The WAL tiles are blank.");
+out.shortNotes = [windowNote, restartNote].map((n) => ({ shown: n.childNodes ? n.childNodes[0].textContent : n.children[0].textContent, all: n.textContent }));
 out.queryTrendNotes = { late: await trendNotes("late"), old: await trendNotes("old"), whole: await trendNotes("whole") };
 
 console.log(JSON.stringify(out));

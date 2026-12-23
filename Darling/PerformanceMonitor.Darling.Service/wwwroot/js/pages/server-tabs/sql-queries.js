@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, readToolWithinKeptHistory, keptWindowStrip, mount, truncate, loadingStrip, readErrorStrip, emptyStrip, plainEmptyStrip, disclosure, noticeStrip, leftOutNoteStrip, chartNoteText, trendHeadNote, fmtInt, fmtMs, localTime, windowFromHours, queryWaitFilter, setQueryWaitFilter } from "../../util.js";
+import { el, readToolWithinKeptHistory, keptWindowStrip, mount, truncate, loadingStrip, readErrorStrip, emptyStrip, plainEmptyStrip, disclosure, noticeStrip, leftOutNoteStrip, chartNoteText, chartNoteDetail, trendHeadReason, trendHeadNote, fmtInt, fmtMs, localTime, windowFromHours, queryWaitFilter, setQueryWaitFilter } from "../../util.js";
 import { setPanelSignal, getPanelSignal, VIZ } from "../../panels.js";
 import { activeQueriesSnapshotSlot, SNAPSHOT_ROW_CAP } from "../active-snapshots.js";
 import { activeQueriesLiveBar } from "../active-live.js";
@@ -162,16 +162,20 @@ export async function drawQueryTrend(slot, server, ctx, query, signal) {
   /* #6359: what a point covers, from the read's own width fields: its `aggregate_note` is written for an MCP caller. */
   const pointNote = chartNoteText(trend.data, "summed", true);
   if (pointNote) notes.push(pointNote);
+  const why = [chartNoteDetail(trend.data, "summed")];
   /* #3653 item 17: the window floor is `window_truncated` — the page dialect's `truncated` (a limit biting,
      which this read has none of) is a different fact with the opposite remedy, and the two used to share a
      spelling. Reading the old key here would silently drop this notice: undefined is falsy. */
   if (trend.data.window_truncated) {
     notes.push(trendHeadNote(trend.data, "History for this query"));
+    why.push(trendHeadReason(trend.data));
   }
+  const head = notes.length ? noticeStrip(notes.join(" ")) : null;
+  if (head) head.setAttribute("title", why.filter(Boolean).join(" "));
 
   mount(slot, [
     keptWindowStrip(trend),
-    notes.length ? noticeStrip(notes.join(" ")) : null,
+    head,
     /* #3653 A5, #7416: the payload's baseline discontinuities, beside the #2353 coverage notes above. */
     discontinuityStrip(trend.data),
     zoomableLineChart({

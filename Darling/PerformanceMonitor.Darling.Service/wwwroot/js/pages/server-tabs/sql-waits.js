@@ -135,7 +135,6 @@ export async function drawWaitTrends(slot, server, ctx, checked, metric) {
          read spans the hours it answered for. */
       ...windowFromHours(keptHours || ctx.hours),
     }, "wait-trend|" + server + "|" + metric, chartZoomScope(ctx.hours)),
-    el("div", { class: "mp-metric-note", text: metricLabel + ", one line per checked wait." }),
   ]);
 }
 

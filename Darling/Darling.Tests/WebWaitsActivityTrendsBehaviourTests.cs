@@ -92,7 +92,7 @@ public sealed class WebWaitsActivityTrendsBehaviourTests
         // A SUMMED read (latch waits) says what a short bucket holds; a LEVEL read (session counts) says each point is an average.
         var summed = Strings(Run("latch").GetProperty("notes"));
         Assert.Contains(
-            "Each point covers 1 hour. A bucket the window cuts short holds smaller counts; rates are true rates over the time the bucket covers.",
+            "Each point covers 1 hour.",
             summed);
         var level = Strings(Run("session").GetProperty("notes"));
         Assert.Contains("Each point covers 1 hour and is the average of the samples in it.", level);

@@ -343,10 +343,31 @@ export function noValuesText(data) {
   return "No point in this period holds a value, so there is nothing to draw.";
 }
 
+/* #12805: long sentences a notice says short, by how each begins and ends. The whole note stays behind "More detail". */
+const RESTART_HEAD = "PostgreSQL restarted in this window, so Requested";
+const RESTART_SHORT = "PostgreSQL restarted in this window, so checkpoint details are blank.";
+const SHORT_NOTES = [
+  ["The window reaches further back than ", "so the older part of it was not read.", "Older data in this range was not read."],
+  [RESTART_HEAD, "across a restart.", RESTART_SHORT],
+  [RESTART_HEAD, "the same counters.", RESTART_SHORT],
+];
+
+function shortNote(text) {
+  if (typeof text !== "string") return text;
+  for (const [head, tail, short] of SHORT_NOTES) {
+    const from = text.indexOf(head);
+    const to = from < 0 ? -1 : text.indexOf(tail, from);
+    if (to >= 0) return text.slice(0, from) + short + text.slice(to + tail.length);
+  }
+  return text;
+}
+
 /** A non-fatal caveat about otherwise-good data (e.g. the #1665 partial-window notice). The sentence may be one the service
     wrote for an MCP caller (a width note, a truncation note), so it passes through plainText like every message (#5644 W8). */
 export function noticeStrip(message) {
   const text = startOfSentence(localizeIsoText(plainText(message)));
+  const short = shortNote(text);
+  if (short !== text) return noticeStripWithDetail(short, message);
   /* A late data start is a routine fact, so it is the quiet caption. */
   return el("div", { class: "strip notice", role: "status", ...(text.startsWith("Data starts ") ? { "data-quiet": "1" } : {}) }, [text]);
 }
@@ -414,9 +435,16 @@ export function chartNoteText(data, kind, readsNewestHours = false) {
   const width = bucketWidthText(data);
   if (!width) return null;
   if (width === "is one collection") return "Each point is one collection.";
-  const sentence = (kind === "level" ? "Each point " + width + " and is the average of the samples in it." : "Each point " + width + ".") +
-    (kind === "summed" ? " A bucket the window cuts short holds smaller counts; rates are true rates over the time the bucket covers." : "");
+  const sentence = kind === "level" ? "Each point " + width + " and is the average of the samples in it." : "Each point " + width + ".";
   return data.source === "hourly" && !readsNewestHours ? sentence + " " + HOURLY_TRAIL_TEXT : sentence;
+}
+
+/** #12805: the part of a summed chart's note the page keeps off the line, for the title; null for any other chart. */
+export function chartNoteDetail(data, kind) {
+  const width = bucketWidthText(data);
+  return kind === "summed" && width && width !== "is one collection"
+    ? "A bucket the window cuts short holds smaller counts; rates are true rates over the time the bucket covers."
+    : null;
 }
 
 /**
@@ -434,7 +462,12 @@ const HOURLY_TRAIL_TEXT = "The newest two or three hours are not in this chart y
  * `subject` is the lead ("History", "History for this query").
  */
 export function trendHeadNote(d, subject) {
-  const head = subject + " starts " + d.effective_hours_back + " hours back, short of the " + d.hours_back + " asked for. ";
+  return subject + " starts " + d.effective_hours_back + " hours back.";
+}
+
+/** #12805: why trendHeadNote's history starts late, for the title. */
+export function trendHeadReason(d) {
+  const head = "Short of the " + d.hours_back + " hours asked for. ";
   if (d.start_older_than_tier === true) {
     const days = Number(d.tier_keeps_days);
     return head + "The earlier part has aged out of this tier" + (days > 0 ? ", which keeps " + days + (days === 1 ? " day" : " days") + " of data." : ".");
@@ -445,7 +478,7 @@ export function trendHeadNote(d, subject) {
 /** The note line under a chart for a trend read (see chartNoteText), or null when the read states no width. */
 export function chartNote(data, kind) {
   const text = chartNoteText(data, kind);
-  return text ? el("div", { class: "mp-metric-note", text }) : null;
+  return text ? el("div", { class: "mp-metric-note", text, title: chartNoteDetail(data, kind) }) : null;
 }
 
 /**

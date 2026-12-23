@@ -229,7 +229,7 @@ const scenarios = {
       const cell = mod.statsHistoryColumn(kind, "srv-a", 24).render(row);
       cell.byText("History").click();
       await flush();
-      return cell.all((n) => n.className === "strip notice").map((n) => n.textContent);
+      return cell.all((n) => n.className === "strip notice").map((n) => n.textContent + (n.attrs.title ? " | " + n.attrs.title : ""));
     };
     const proc = { ...procTrend(), window_truncated: true, effective_hours_back: 4.9 };
     const qry = { hours_back: 24, window_truncated: true, effective_hours_back: 4.9, trend: [{ collection_time: "2026-03-04T05:00:00", avg_cpu_ms: 40, avg_elapsed_ms: 100 }] };

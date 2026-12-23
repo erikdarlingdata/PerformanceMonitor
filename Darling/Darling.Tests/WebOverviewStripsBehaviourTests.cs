@@ -431,7 +431,7 @@ public sealed class WebOverviewStripsBehaviourTests
         static string[] Keys(JsonElement list) => list.EnumerateArray()
             .Select(e => e.GetProperty("text").GetString() + "|" + e.GetProperty("style").GetString()).ToArray();
         Assert.Equal(["SQL|fill:#2eaef1", "Total|fill:#9aa5b1"], Keys(r.GetProperty("cpuKeys")));
-        Assert.Equal(["Blocked-process reports|fill:#ef5350", "Deadlocks|fill:#ab47bc"], Keys(r.GetProperty("blockingKeys")));
+        Assert.Equal(["Blocked-process reports|fill:#2a78d6", "Deadlocks|fill:#ef5350"], Keys(r.GetProperty("blockingKeys")));
         Assert.Empty(Keys(r.GetProperty("waitKeys")));
     }
 

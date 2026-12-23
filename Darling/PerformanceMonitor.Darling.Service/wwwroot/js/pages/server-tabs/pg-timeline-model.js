@@ -158,9 +158,9 @@ export function buildTimeline(reads, window) {
   autovacuumMarks.sort((a, b) => a.t - b.t);
 
   const rows = [
-    markerRow("blocking", "Blocking roots", "#ef5350", reads.blocking, "blocking",
+    markerRow("blocking", "Blocking roots", "#2a78d6", reads.blocking, "blocking",
       marksOf(rowsOf(reads.blocking, "chains"), "captured_at", (r) => "Root PID " + r.root_pid + (r.total_victims != null ? ", " + r.total_victims + " blocked" : ""))),
-    markerRow("deadlocks", "Deadlocks", "#ab47bc", reads.deadlocks, "deadlocks",
+    markerRow("deadlocks", "Deadlocks", "#ef5350", reads.deadlocks, "deadlocks",
       marksOf(rowsOf(reads.deadlocks, "deadlocks"), "occurred_at", () => "Deadlock")),
     markerRow("config", "Config changes", "#ffb74d", reads.config, "configuration changes",
       marksOf(rowsOf(reads.config, "changes"), "changed_at", (r) => r.name + (r.new_value != null ? " = " + r.new_value : ""))),

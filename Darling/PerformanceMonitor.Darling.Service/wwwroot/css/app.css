@@ -372,6 +372,8 @@ a:hover { text-decoration: underline; }
   padding: 1rem;
 }
 .panel { margin-bottom: 1.25rem; }
+/* #12805: a section that holds only a message strip keeps the panel gap. */
+.finops-utilization > .finops-section { margin-bottom: 1.25rem; }
 
 /* Custom-views renderer grid (#1563): stored panels tile responsively, capped at two columns on wide screens so a
    dense view no longer crams 4-across; a span-2 panel spans the full width via .panel.span-2 { grid-column: 1 / -1 }

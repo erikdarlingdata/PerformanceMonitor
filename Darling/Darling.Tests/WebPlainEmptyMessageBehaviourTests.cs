@@ -105,7 +105,7 @@ public sealed class WebPlainEmptyMessageBehaviourTests
 
         AssertShort(r, "longLossy", First + " Events were lost before collection, so this is incomplete.", lossy);
         AssertShort(r, "longLossyWins", First + " Events were lost before collection, so this is incomplete.", lossy);
-        AssertShort(r, "longCut", First + " The collected data does not cover the whole range.", m.GetProperty("quiet").GetString()!);
+        AssertShort(r, "longCut", First.TrimEnd('.') + ", and the collected data does not cover the whole range.", m.GetProperty("quiet").GetString()!);
     }
 
     [Fact]

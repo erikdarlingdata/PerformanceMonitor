@@ -20,7 +20,7 @@
  * An open panel is kept at module scope under its row's key, so the page's 60 s rebuild draws it again without a second read. The
  * entry remembers the window it was read for, and a rebuild under a different window reads it again. Every string is drawn as text.
  */
-import { el, readTool, fmtMs, fmtInt, fmtRate, tickDecimals, wholeWindowFromHours, widenedWindowNote, activeRangeStamp, chartNoteText, trendHeadNote } from "../util.js";
+import { el, readTool, fmtMs, fmtInt, fmtRate, tickDecimals, wholeWindowFromHours, widenedWindowNote, activeRangeStamp, chartNoteText, chartNoteDetail, trendHeadReason, trendHeadNote } from "../util.js";
 import { estimatedPlotPx } from "../trend-points.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS } from "../charts.js";
 import { dockPanelUnderRow, undockPanel } from "../plan-row.js";
@@ -154,16 +154,20 @@ function panelFor(kind, key, state, hours, onMetric) {
     ]);
   }
   const notes = [];
+  const why = [chartNoteDetail(d, "summed")];
   if (state.widened) notes.push(state.widened);
   if (d.window_truncated) {
     notes.push(trendHeadNote(d, "History"));
+    why.push(trendHeadReason(d));
   }
   /* #6359: the facts only. The read's own `aggregate_note` is written for an MCP caller ("pass bucket_minutes (1-1440) for
      another width, or narrow hours_back"), advice a browser reader cannot act on, so the panel says what a point covers itself (util.js chartNoteText). */
   /* #8801: a query's history reads the hours the hourly rollup has not built from the raw rows, so only a procedure's owes the trailing-edge sentence. */
   const width = chartNoteText(d, "summed", kind === "queries");
   if (width) notes.push(width);
-  const parts = [notes.length ? strip("notice", notes.join(" ")) : null];
+  const head = notes.length ? strip("notice", notes.join(" ")) : null;
+  if (head) head.setAttribute("title", why.filter(Boolean).join(" "));
+  const parts = [head];
   if (kind === "procedures") {
     const select = el("select", { class: "stats-history-metric", "aria-label": "Metric" }, PROCEDURE_METRICS.map((m) => el("option", { value: m.value, text: m.label })));
     select.value = state.metric;

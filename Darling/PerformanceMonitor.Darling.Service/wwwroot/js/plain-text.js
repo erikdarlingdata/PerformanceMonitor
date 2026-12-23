@@ -579,7 +579,11 @@ export function longEmptyLine(res, emptyText) {
   }
   if (res.status === "empty") {
     const caveat = emptyCaveat(res);
-    if (caveat) return first + " " + caveat;
+    if (caveat) {
+      /* #12805: one sentence. A first sentence too long for a panel gives way to the panel's own, unless it says it is not an all-clear. */
+      const lead = first.length > LONG_EMPTY && emptyText && !OWN_SENTENCE.some((words) => message.toLowerCase().includes(words)) ? emptyText : first;
+      return lead.replace(/\.$/, "") + ", and " + caveat.charAt(0).toLowerCase() + caveat.slice(1);
+    }
     /* A read that says it is not an all-clear, or that nothing was collected, keeps its own sentence: the panel's would claim more. */
     return OWN_SENTENCE.some((words) => message.toLowerCase().includes(words)) ? first : emptyText || first;
   }

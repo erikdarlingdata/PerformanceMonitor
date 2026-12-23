@@ -1112,7 +1112,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "events",
         MEMORY_CONDITION_COLUMNS,
-        "",
+        "Low physical memory",
         "No memory condition events in this window.",
         2, null, null, MEMORY_CONDITION_GROUPS
       ),
@@ -1122,7 +1122,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "events",
         MEMORY_BROKER_COLUMNS,
-        "",
+        "Target shrinks",
         "No memory broker events in this window."
       ),
       tablePanel(
@@ -1342,7 +1342,7 @@ export const POSTGRES_TABS = [
         PG_AUTOVACUUM_STATS,
         "worst 20 tables",
         1,
-        "No table has dead tuples, pending analyze work, inserts since its last vacuum, or autovacuum disabled. The collector records only tables with pending work, so this is the healthy answer rather than missing data."
+        "No table has pending vacuum or analyze work."
       ),
       stat(
         "Replication Slots",
@@ -1514,7 +1514,7 @@ export const POSTGRES_TABS = [
         "plans",
         [...withPgQueryLinks(PG_PLAN_COLUMNS, server), pgPlanColumn(server)],
         "grouped by plan shape, plans are redacted",
-        "No captured plans. Usually auto_explain is not loaded, or the monitoring login cannot read the server log; on Aurora and RDS there is no log file to read at all."
+        "No captured plans in this window."
       ),
       /* #3070: directly under the plans, because it is the answer to the grid above being empty and to the
          deadlock grid further down being empty. The Windows Viewer puts this panel on its Vacuum tab, which
@@ -1611,7 +1611,7 @@ export const POSTGRES_TABS = [
         "predicates",
         withPgQueryLinks(PG_PREDICATE_COLUMNS, server),
         "sampled counts, multiply by 1/sample rate to estimate",
-        "No predicate statistics in this window. pg_qualstats samples executions and needs a restart to load, so an empty panel here usually means it is not loaded."
+        "No predicate statistics in this window."
       ),
       tablePanel(
         "Column Statistics",

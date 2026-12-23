@@ -26,7 +26,7 @@ export const MEMORY_STATS = [
   { key: "target_server_memory_mb", label: "Target server", format: "mb" },
   { key: "buffer_pool_mb", label: "Buffer pool", format: "mb" },
   { key: "plan_cache_mb", label: "Plan cache (all cache stores)", format: "mb" },
-  { key: "system_memory_state", label: "System state", format: "text", small: true, nullKey: "system_memory_state_note" },
+  { key: "system_memory_state", label: "System state", format: "text", small: true, wrap: true, nullKey: "system_memory_state_note" },
   { key: "sql_memory_model", label: "Memory model", format: "text", small: true },
 ];
 
@@ -323,15 +323,16 @@ export function memoryPressurePanels(server, ctx) {
       mount(chart.body, readErrorStrip(res.message));
       return mount(grid.body, readErrorStrip(res.message));
     }
-    const empty = "No memory pressure events in this window, which is the healthy state. " + PRESSURE_COVERAGE_CAVEAT;
+    const empty = "No memory pressure events in this window.";
+    const emptyDetail = () => plainEmptyStrip({ message: empty + " This is the healthy state. " + PRESSURE_COVERAGE_CAVEAT }, empty);
     if (res.kind === "empty") {
-      mount(chart.body, [keptWindowStrip(res), emptyStrip(empty)]);
+      mount(chart.body, [keptWindowStrip(res), emptyDetail()]);
       return mount(grid.body, [keptWindowStrip(res), windowFloorStrip(res.data, { viz: "table" }), plainEmptyStrip(res)]);
     }
     renderInto(chart.body, () => {
       const hours = res.keptHours || ctx.hours;
       const { points, drawn } = pressureEventBuckets(res.data.events, windowFromHours(hours));
-      if (!drawn) return [keptWindowStrip(res), emptyStrip("No sample in this window reached medium pressure (an indicator of 2 or more); the table beside this lists every sample the collector stored. " + PRESSURE_COVERAGE_CAVEAT)];
+      if (!drawn) return [keptWindowStrip(res), plainEmptyStrip({ message: "No sample in this window reached medium pressure (an indicator of 2 or more). The table beside this lists every sample the collector stored. " + PRESSURE_COVERAGE_CAVEAT }, "No sample in this window reached medium pressure.")];
       const lines = PRESSURE_LINES.filter((l) => points.some((p) => p[l.key] > 0));
       return [
         keptWindowStrip(res),
