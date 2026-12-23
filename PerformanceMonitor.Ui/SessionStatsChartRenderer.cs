@@ -96,7 +96,7 @@ internal sealed class SessionStatsChartRenderer
 
         if (data.Count == 0)
         {
-            _chartHelper.RefreshEmptyChart(chart, "Session Stats", "");
+            _chartHelper.RefreshEmptyChart(chart, "Fault", "");
             return;
         }
 

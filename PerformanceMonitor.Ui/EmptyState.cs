@@ -60,6 +60,7 @@ public static class EmptyState
         var row = Grid.GetRow(anchor);
         var column = Grid.GetColumn(anchor);
 
+        if (parent.Children.OfType<TextBlock>().Any(t => t.Name.EndsWith("Message", System.StringComparison.Ordinal))) { return; }
         var existing = parent.Children.OfType<TextBlock>().FirstOrDefault(t => t.Name == ElementName + "_" + SurfaceKey(surface));
 
         if (existing is null)
