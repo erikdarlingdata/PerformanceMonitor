@@ -165,7 +165,17 @@ public partial class CollectorScheduleEditorWindow : Window
         /* The re-read below drops what is typed and not saved. */
         if (CellsChanged() && !ConfirmLeave()) return;
 
-        var removed = _scheduleManager.RemoveAllServerOverrides();
+        int removed;
+        try
+        {
+            removed = _scheduleManager.RemoveAllServerOverrides();
+        }
+        catch (Exception ex)
+        {
+            ShowSaveMessage($"Could not save the collector schedules: {ex.Message}");
+            return;
+        }
+
         Saved = true;
 
         if (_isEditingDefault)

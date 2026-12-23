@@ -222,7 +222,7 @@ public sealed class CollectorScheduleEditorUnsavedTests
             File.SetAttributes(file, FileAttributes.ReadOnly);
             try
             {
-                Assert.ThrowsAny<Exception>(() => h.Schedules.RemoveServerOverrides([ServerId, "second"]));
+                Assert.ThrowsAny<Exception>(() => h.Schedules.RemoveAllServerOverrides());
             }
             finally
             {
@@ -232,7 +232,7 @@ public sealed class CollectorScheduleEditorUnsavedTests
             Assert.True(h.Schedules.HasServerOverride(ServerId));
             Assert.True(h.Schedules.HasServerOverride("second"));
 
-            h.Schedules.RemoveServerOverrides([ServerId, "second"]);
+            Assert.Equal(2, h.Schedules.RemoveAllServerOverrides());
             Assert.False(h.Schedules.HasServerOverride(ServerId));
             Assert.False(h.Schedules.HasServerOverride("second"));
         });

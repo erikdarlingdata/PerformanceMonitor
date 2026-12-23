@@ -957,15 +957,9 @@ public class ScheduleManager
     {
         lock (_lock)
         {
-            var count = _serverOverrides.Count;
-            if (count > 0)
-            {
-                _serverOverrides.Clear();
-                SaveSchedules();
-                _logger?.LogInformation("Removed all {Count} schedule overrides", count);
-            }
-
-            return count;
+            var serverIds = _serverOverrides.Keys.ToList();
+            RemoveServerOverrides(serverIds);
+            return serverIds.Count;
         }
     }
 
