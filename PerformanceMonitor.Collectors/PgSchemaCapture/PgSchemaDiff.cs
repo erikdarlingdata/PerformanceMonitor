@@ -366,6 +366,7 @@ public static class PgSchemaDiff
         private readonly Dictionary<PgSchemaObject, Definition?> _parsed = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<PgSchemaObject, Difference?> _differences = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<long, Pair> _staying = [];
+        private readonly Dictionary<long, long> _replaced = [];
         private readonly Dictionary<long, PgSchemaObject> _created = [];
         private readonly Dictionary<long, PgSchemaObject> _dropped = [];
         private readonly Dictionary<long, Counted> _onCreated = [];
@@ -393,6 +394,12 @@ public static class PgSchemaDiff
             foreach (var o in match.Removed.Where(o => IsRelation(o.Kind)))
             {
                 _dropped[o.Oid] = o;
+            }
+
+            // A table dropped and created again has a new oid. What did not come back still names the old one.
+            foreach (var pair in match.Pairs.Where(p => p.Recreated && IsRelation(p.New.Kind)))
+            {
+                _replaced[pair.Old.Oid] = pair.New.Oid;
             }
 
             // Counting runs first: the rows of created and dropped tables carry the totals.
@@ -549,6 +556,11 @@ public static class PgSchemaDiff
             if (!IsPartition(o))
             {
                 return false;
+            }
+
+            if (!added && _replaced.TryGetValue(parent, out var replacement))
+            {
+                parent = replacement;
             }
 
             // A partition created or dropped with its own parent has no row for its sub-partitions: they go on the nearest one that has.

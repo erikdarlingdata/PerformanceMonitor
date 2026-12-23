@@ -154,6 +154,7 @@ public class ColumnPolicyTests
         Assert.DoesNotContain("context", policy.KeepOnly);
         Assert.DoesNotContain("user_name", policy.KeepOnly);
         Assert.DoesNotContain("application_name", policy.KeepOnly);
+        Assert.DoesNotContain("client_address", policy.KeepOnly);
         Assert.DoesNotContain("raw_line_hash", policy.KeepOnly);
     }
 

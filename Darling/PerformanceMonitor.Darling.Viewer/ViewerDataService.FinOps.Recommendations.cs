@@ -175,6 +175,39 @@ public sealed partial class ViewerDataService
         var rows = await GetRecommendationsAsync(serverId, monthlyCost, secondary, cancellationToken);
         return (rows, AgReplicaScope.SkippedNote(secondary));
     }
+
+    /// <summary>
+    /// What the Recommendations sub-tab shows for one server. A PostgreSQL target gets the AWS cost checks when it is on Aurora or
+    /// RDS (#12842), with the web page's words, and the not-collected line otherwise.
+    /// </summary>
+    public async Task<RecommendationsView> GetRecommendationsViewAsync(DarlingServer server, CancellationToken cancellationToken = default)
+    {
+        if (!server.IsPostgres)
+        {
+            var (sqlRows, note) = await GetRecommendationsWithNoteAsync(server.ServerId, server.MonthlyCostUsd, cancellationToken);
+            return new(sqlRows, note, "No recommendations: nothing needs attention, or not enough has been collected yet.");
+        }
+
+        var aws = await DarlingPgAwsCostReader.ReadIfAwsAsync(_dataSource, server.ServerId, server.DisplayName, server.EngineKind,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+        if (aws is not var (answer, _))
+        {
+            return new([], null, FinOpsServerChoice.PostgresNotCollected, NotCollected: true);
+        }
+
+        var rows = answer.Recommendations.Select(RecommendationRow.From).ToList();
+        var lines = PgAwsCostFigures.ScreenLines(answer.Checks);
+        return new(rows, lines.Count > 0 ? string.Join("\n", lines) : null,
+            answer.Checks.All(c => c.Status == PgAwsCostFigures.Ok) ? PgAwsCostFigures.NoFindingsText : null,
+            PgAwsCostFigures.NoEstimateText);
+    }
+}
+
+/// <summary>The Recommendations sub-tab's content. A null <c>EmptyText</c> shows nothing under an empty grid: the note says why.</summary>
+public sealed record RecommendationsView(List<RecommendationRow> Rows, string? Note, string? EmptyText,
+    string NoEstimateText = RecommendationsView.NoCostEstimateText, bool NotCollected = false)
+{
+    public const string NoCostEstimateText = "No estimate: set this server's Monthly Cost ($) in its server settings to see estimated savings.";
 }
 
 /// <summary>

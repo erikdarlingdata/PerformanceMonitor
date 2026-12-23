@@ -16,6 +16,7 @@ import { planColumn } from "../plan-viewer.js";
 import { el, mount, loadingStrip, emptyStrip, captionStrip, noticeStrip, readErrorStrip, errorStrip, readTool, applyFormat } from "../../util.js";
 import { gatedEmptyStrip, gatedSections } from "./gate.js";
 import { finopsWindowControl } from "./window.js";
+import { checkLines, checkedTable, displayRow } from "./recommendations.js";
 
 // The default window.
 const HOURS = 24;
@@ -153,6 +154,14 @@ export const tab = {
         if (res.kind === "error") return mount(body, readErrorStrip(res.message));
         if (res.kind === "empty") return mount(body, gatedEmptyStrip(res, ctx));
         const data = gatedSections(res.data || {}, ctx);
+        /* #12842: an Aurora or RDS PostgreSQL target has one section, with fixed windows, so the picker is hidden. */
+        const aws = data.aws_cost;
+        win.node.hidden = !!aws;
+        if (aws) {
+          const checks = aws.checks || [];
+          const rows = (aws.recommendations || []).map((r) => displayRow(r, true));
+          return mount(body, el("div", { class: "finops-section" }, [el("h3", { text: "AWS cost" }), ...checkLines(checks), ...checkedTable(checks, rows)]));
+        }
         mount(body, [
           noticeStrip(costLine(data)),
           sectionView("Idle Databases", data.idle_databases, IDLE_COLUMNS, "No idle databases detected", idleNotice),
