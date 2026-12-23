@@ -66,6 +66,13 @@ public sealed class PgAwsCostToolsLiveTests
             await DarlingMcpTestData.ExecAsync(connection, ct, Members, DarlingMcpTestData.Naive(now.AddDays(-daysAgo)), ServerId, ServerName, "w");
         }
 
+        for (var run = 0; run < 2; run++)
+        {
+            var read = Stopwatch.StartNew();
+            await PerformanceMonitor.Darling.Storage.FinOps.DarlingPgAwsCostReader.ReadAsync(postgres, ServerId, aurora: true, 1000m, DateTime.UtcNow, null, 30, ct);
+            Console.WriteLine($"PGAWS read ms {read.ElapsedMilliseconds}");
+        }
+
         var watch = Stopwatch.StartNew();
         using (var doc = JsonDocument.Parse(await DarlingMcpFinOpsRecommendationsTools.GetFinOpsRecommendations(postgres, ServerName, cancellationToken: ct)))
         {
