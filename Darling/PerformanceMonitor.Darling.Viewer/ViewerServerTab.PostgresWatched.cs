@@ -9,30 +9,39 @@
 using System;
 using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
 public partial class ViewerServerTab
 {
     /// <summary>
-    /// #12948: <see cref="PanelNoteParts"/> for a panel whose healthy sentence speaks for the whole range. An empty panel asks whether
-    /// its collector watched the range and shows the judge's sentence when it did not. An engine gap and an offline server answer first.
+    /// #12948: whether the collector behind an empty panel watched the range. Null when nothing is asked: the panel has rows, or an
+    /// engine gap or an offline server answers first. A load superseded during the read stops here (#8549).
     /// </summary>
+    private async Task<WatchVerdict?> PgWatchedAsync(string collectorName, int rowCount, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
+        if (rowCount > 0 || _pgOffline || PgCollectorGap(collectorName, rowCount) is not null)
+        {
+            return null;
+        }
+
+        var verdict = await Timed(timer, $"{collectorName} watched range read",
+            _dataService.JudgePgWatchedAsync(collectorName, _server.ServerId, startUtc, endUtc, BannerTime));
+        ViewerReadScope.Current.ThrowIfCancellationRequested();
+        return verdict;
+    }
+
+    /// <summary>#12948: a healthy note's short and full text, both replaced by the judge's sentence when the range was not watched to its end.</summary>
+    internal static (string Short, string Full) PgRangeNote(WatchVerdict? watched, string shortText, string fullText) =>
+        watched?.Sentence is { } sentence ? (sentence, sentence) : (shortText, fullText);
+
+    /// <summary>#12948: <see cref="PanelNoteParts"/> for a panel whose healthy sentence speaks for the whole range.</summary>
     private async Task<PanelNoteText> WatchedPanelNotePartsAsync(
         string collectorName, int rowCount, string shortText, string fullText, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
-        if (rowCount == 0 && !_pgOffline && PgCollectorGap(collectorName, rowCount) is null)
-        {
-            var verdict = await Timed(timer, $"{collectorName} watched range read",
-                _dataService.JudgePgWatchedAsync(collectorName, _server.ServerId, startUtc, endUtc, BannerTime));
-            ViewerReadScope.Current.ThrowIfCancellationRequested();
-            if (verdict.Sentence is { } sentence)
-            {
-                (shortText, fullText) = (sentence, sentence);
-            }
-        }
-
-        return PanelNoteParts(collectorName, rowCount, shortText, fullText);
+        var (shortNote, fullNote) = PgRangeNote(await PgWatchedAsync(collectorName, rowCount, startUtc, endUtc, timer), shortText, fullText);
+        return PanelNoteParts(collectorName, rowCount, shortNote, fullNote);
     }
 
     /// <summary>#12948: <see cref="WatchedPanelNotePartsAsync"/> for a panel with one sentence.</summary>

@@ -33,7 +33,9 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
     private const int ServerId = -1294831;
     private const string ServerName = "pg-viewer-watched";
 
-    private static readonly string[] Collectors = ["pg_database_stats", "pg_statement_stats", "pg_wait_stats", "pg_io_stats", "pg_replication_stats"];
+    private static readonly string[] Collectors = ["pg_database_stats", "pg_statement_stats", "pg_wait_stats", "pg_io_stats", "pg_replication_stats",
+        "pg_server_config", "pg_log_events", "pg_deadlocks", "pg_session_states", "pg_xmin_horizon", "pg_autovacuum_stats", "pg_replication_slots",
+        "pg_subscription_stats", "pg_table_bloat_stats", "pg_index_usage_stats"];
 
     /// <summary>Each load, its note, the start of the sentence it keeps for a watched range, and whether only Aurora has it.</summary>
     private static readonly (string Load, string Note, string Healthy, bool Aurora)[] Panels =
@@ -45,6 +47,16 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         ("LoadPgActivityTrendsAsync", "PgDatabaseTrendNote", "No differenced intervals for the busiest database in this window.", false),
         ("LoadPgActivityTrendsAsync", "PgQueryDurationTrendNote", "No statement recorded execution time in this window, so there is nothing to follow.", false),
         ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window. On a REPLICA", false),
+        ("LoadPgVacuumMainAsync", "PgSessionStatesNote", "No session held a transaction open", false),
+        ("LoadPgVacuumMainAsync", "PgXminNote", "Nothing held the xmin horizon back in this window.", false),
+        ("LoadPgVacuumMainAsync", "PgAutovacuumNote", "No table reported an autovacuum backlog in this window.", false),
+        ("LoadPgSlotsAsync", "PgReplicationNote", "This server has no replication slots.", false),
+        ("LoadPgSubscriptionsAsync", "PgSubscriptionsNote", "This server has no logical replication subscription in this window.", false),
+        ("LoadPgConfigChangesAsync", "PgConfigChangesNote", "No setting changed value in this window.", false),
+        ("LoadPgLogEventsAsync", "PgLogEventsNote", "No log event was stored in this window.", false),
+        ("LoadPgDeadlocksAsync", "PgDeadlocksNote", "No deadlock was reported in this window.", false),
+        ("LoadPgStorageMainAsync", "PgTableBloatNote", "No table of at least 1 MB was measured on this server in this window.", false),
+        ("LoadPgStorageMainAsync", "PgIndexUsageNote", "No index of at least 64 KB was recorded on this server in this window.", false),
         ("LoadPgWaitStatsAsync", "PgWaitsNote", "No wait time was recorded for this server in this window.", true),
         ("LoadPgWaitTrendAsync", "PgWaitTrendNote", "There is no wait time to chart in this window.", true),
         ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window. Aurora readers", true),
