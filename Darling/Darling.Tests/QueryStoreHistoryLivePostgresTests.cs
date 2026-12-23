@@ -141,7 +141,7 @@ public sealed class QueryStoreHistoryLivePostgresTests
                 Assert.False(plans.RootElement.TryGetProperty("snapshots", out _));
             }
 
-            var executions = new List<long>();
+            var executions = new System.Collections.Generic.List<long>();
             var offset = 0;
             var cuts = 0;
             for (var call = 0; call < 5 && executions.Count < 5; call++)
