@@ -286,7 +286,7 @@ public partial class ViewerServerTab
             return;
         }
 
-        PerformanceMonitor.Ui.EmptyState.SetText(grid, visibility == Visibility.Visible ? text : ownText);
+        PerformanceMonitor.Ui.EmptyState.SetText(grid, ownText);
         PerformanceMonitor.Ui.EmptyState.Show(grid, true);
     }
 

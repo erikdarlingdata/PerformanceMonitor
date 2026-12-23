@@ -306,7 +306,7 @@ public partial class ServerTab : UserControl
         if (grid.Items.Count > 0)
             return;
 
-        PerformanceMonitor.Ui.EmptyState.SetText(grid, note ?? ownText);
+        PerformanceMonitor.Ui.EmptyState.SetText(grid, ownText);
         PerformanceMonitor.Ui.EmptyState.Show(grid, true);
     }
 
