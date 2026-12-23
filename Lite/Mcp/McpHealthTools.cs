@@ -1594,7 +1594,10 @@ public sealed class McpHealthTools
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(everCollected
                     ? McpHelpers.Status(
                         "empty",
-                        $"Nothing was waiting on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}. The collector HAS sampled this server, so this is a genuine all-clear for the window rather than missing data.")
+                        /* #12940: the all-clear only for a window the store holds. */
+                        await McpQueryTools.QuietWindowMessageAsync(dataService, QueryWindowRelation.WaitingTasks, resolved.ServerId, windowEnd.AddHours(-hours), windowEnd, "waiting_tasks",
+                            $"Nothing was waiting on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
+                            ". The collector HAS sampled this server, so this is a genuine all-clear for the window rather than missing data."))
                     : McpHelpers.Status(
                         "unavailable",
                         $"No waiting-task samples have EVER been recorded for {resolved.DisplayName}, so this is NOT an all-clear: there is nothing to read. Check that collection is running for this server before concluding it was quiet."),

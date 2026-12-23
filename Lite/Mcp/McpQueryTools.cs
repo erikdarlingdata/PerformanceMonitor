@@ -1909,7 +1909,11 @@ public sealed class McpQueryTools
         if (oldest is null
             && (LocalDataService.QueryWindowRelationStoresEveryCycle(relation)
                 || LocalDataService.QueryWindowRelationCollector(relation) is not { } ranCollector
-                || !await dataService.HasCollectorRunAsync(serverId, ranCollector)))
+                || !await dataService.HasCollectorRunAsync(serverId, ranCollector))
+            /* #12940: the second source of the blocked-process relation counts too (a server with only DMV snapshots). */
+            && !(LocalDataService.QueryWindowRelationAlsoCoveredBy(relation) is { } also
+                && LocalDataService.QueryWindowRelationCollector(also) is { } alsoCollector
+                && await dataService.HasCollectorRunAsync(serverId, alsoCollector)))
         {
             return null;
         }

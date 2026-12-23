@@ -111,6 +111,8 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
     public async Task CapturesRanAndSawNothing_IsAGenuineAllClear_AndSaysSoDifferently()
     {
         var service = new LocalDataService(_duckDb);
+        /* A run before the window, so the store holds all of it (#12940); it is not one of the window's captures. */
+        await SeedRunAsync("blocked_process_report", DateTime.UtcNow.AddHours(-5));
         await SeedRunAsync("blocked_process_report", DateTime.UtcNow.AddMinutes(-10));
         await SeedRunAsync("dmv_blocking_snapshot", DateTime.UtcNow.AddMinutes(-10));
 
@@ -143,6 +145,7 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
     public async Task DmvOnlyCapture_StillCountsAsHavingLooked()
     {
         var service = new LocalDataService(_duckDb);
+        await SeedRunAsync("dmv_blocking_snapshot", DateTime.UtcNow.AddHours(-5));
         await SeedRunAsync("dmv_blocking_snapshot", DateTime.UtcNow.AddMinutes(-10));
 
         var root = JsonDocument.Parse(
@@ -175,6 +178,7 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
     public async Task DeadlockTrend_WithItsOwnCapture_IsAGenuineAllClear()
     {
         var service = new LocalDataService(_duckDb);
+        await SeedRunAsync("deadlocks", DateTime.UtcNow.AddHours(-5));
         await SeedRunAsync("deadlocks", DateTime.UtcNow.AddMinutes(-10));
 
         var root = JsonDocument.Parse(
@@ -220,6 +224,58 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
 
         Assert.False(root.TryGetProperty("status", out _));
         Assert.Equal(1, root.GetProperty("trend").GetArrayLength());
+    }
+
+    /// <summary>#12940: the first run is inside the window, so the store holds only its newer part and no all-clear is claimed.</summary>
+    [Theory]
+    [InlineData("blocked_process_report", false)]
+    [InlineData("dmv_blocking_snapshot", false)]
+    [InlineData("deadlocks", true)]
+    public async Task ACutWindow_ClaimsNoAllClear(string collector, bool deadlockTrend)
+    {
+        var service = new LocalDataService(_duckDb);
+        await SeedRunAsync(collector, DateTime.UtcNow.AddMinutes(-10));
+
+        var root = JsonDocument.Parse(deadlockTrend
+            ? await McpBlockingTools.GetDeadlockTrend(service, _serverManager, ServerName, 4)
+            : await McpBlockingTools.GetBlockingTrend(service, _serverManager, ServerName, 4)).RootElement;
+
+        Assert.Equal("empty", root.GetProperty("status").GetString());
+        var hints = root.GetProperty("hints");
+        Assert.Equal(1, hints.GetProperty("capture_count").GetInt64());
+        Assert.True(hints.GetProperty("window_truncated").GetBoolean());
+        Assert.DoesNotContain("all-clear", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
+    }
+
+    /// <summary>#12940: get_current_waits_trend over a window that ends before anything the store holds says nothing was read.</summary>
+    [Fact]
+    public async Task CurrentWaitsTrend_AWindowTheStoreDoesNotHold_ClaimsNoAllClear()
+    {
+        var service = new LocalDataService(_duckDb);
+        await SeedWaitingTaskAsync(DateTime.UtcNow.AddMinutes(-10));
+
+        var root = JsonDocument.Parse(await McpHealthTools.GetCurrentWaitsTrend(
+            service, _serverManager, ServerName, 4, null, as_of: DateTime.UtcNow.AddDays(-5).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture))).RootElement;
+
+        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
+        Assert.DoesNotContain("all-clear", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
+    }
+
+    private async Task SeedWaitingTaskAsync(DateTime collectionTimeUtc)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        var connection = await SeedConnectionAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO waiting_tasks
+    (collection_id, collection_time, server_id, server_name, session_id, wait_type, wait_duration_ms)
+VALUES ($1, $2, $3, $4, 55, 'LCK_M_X', 1000)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(collectionTimeUtc, DateTimeKind.Unspecified) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private async Task<DuckDBConnection> SeedConnectionAsync()

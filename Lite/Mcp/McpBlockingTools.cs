@@ -629,7 +629,8 @@ public sealed class McpBlockingTools
                 return RingBufferLossAnswer.AttachToHints(await McpQueryTools.WithEmptyWindowNoticeAsync(WithNullSource(await EmptyTrend(
                     "blocking", resolved.DisplayName, hours_back, captures,
                     () => dataService.HasAnyBlockingCollectorRunAsync(resolved.ServerId),
-                    database, emptyLoss)),
+                    database, emptyLoss,
+                    await McpQueryTools.EmptyWindowNoticeAsync(dataService, QueryWindowRelation.BlockedProcessReports, resolved.ServerId, anchorEnd.AddHours(-hours_back), anchorEnd, "blocked_process_report"))),
                     dataService, QueryWindowRelation.BlockedProcessReports, resolved.ServerId, anchorEnd.AddHours(-hours_back), anchorEnd, "blocked_process_report"),
                     emptyLoss, database != null);
             }
@@ -702,7 +703,8 @@ public sealed class McpBlockingTools
                        where it modifies the collector rather than the event. */
                     "deadlock", resolved.DisplayName, hours_back, captures,
                     () => dataService.HasAnyDeadlockCollectorRunAsync(resolved.ServerId),
-                    loss: emptyLoss),
+                    loss: emptyLoss,
+                    window: await McpQueryTools.EmptyWindowNoticeAsync(dataService, QueryWindowRelation.Deadlocks, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "deadlocks")),
                     dataService, QueryWindowRelation.Deadlocks, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "deadlocks"),
                     emptyLoss);
             }
@@ -827,7 +829,8 @@ public sealed class McpBlockingTools
         List<CollectorCaptureCount> captures,
         Func<Task<bool>> hasEverCapturedAsync,
         string? database = null,
-        RingBufferLossNote.LossWindow? loss = null)
+        RingBufferLossNote.LossWindow? loss = null,
+        McpQueryTools.McpWindowNotice? window = null)
     {
         var captureCount = captures.Sum(c => c.Runs);
         var hints = new
@@ -846,13 +849,17 @@ public sealed class McpBlockingTools
 
         /* #8146: runs that saw nothing say nothing about the events the ring buffer lost before they read it, so a lossy window
            keeps the run count but not the all-clear. The caller attaches hints.ring_buffer_loss. */
+        /* #12940: a window the store does not hold gets no all-clear; the caller writes the window keys under hints. */
         if (captureCount > 0)
         {
             return McpHelpers.Status(
                 "empty",
-                $"No {subject} was recorded for {serverName}{ForChosenDatabase(database)} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. {CountText.Plural(captureCount, "collector run")} DID execute over this window, "
-                    + (loss is null ? "so this is a genuine all-clear rather than missing data" : "but " + RingBufferLossAnswer.LostEventsClaim)
-                    + ": see hints.captures for which collectors ran and when.",
+                McpHelpers.QuietUnlessCut(
+                    window?.WindowTruncated == true, window?.EffectiveStart,
+                    factual: $"No {subject} was recorded for {serverName}{ForChosenDatabase(database)} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. {CountText.Plural(captureCount, "collector run")} DID execute over this window",
+                    coveredClaim: (loss is null ? ", so this is a genuine all-clear rather than missing data" : ", but " + RingBufferLossAnswer.LostEventsClaim)
+                        + ": see hints.captures for which collectors ran and when.",
+                    tail: window?.WindowTruncated == true && loss is not null ? " Also, " + RingBufferLossAnswer.LostEventsClaim + "." : ""),
                 hints);
         }
 
