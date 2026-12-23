@@ -357,7 +357,7 @@ public sealed class DarlingBlockingTrendEmptyTests
             await SeedRunAsync(connection, ct, "blocked_process_report", run, note);
             await SeedRunAsync(connection, ct, "deadlocks", run, note);
 
-            var asOf = windowEndHoursAgo == 0 ? null : WebDataStartNote.FormatWindowEnd(HoursAgo(windowEndHoursAgo));
+            var asOf = windowEndHoursAgo == 0 ? null : WebDataStartNote.FormatWindowEnd(DateTime.SpecifyKind(HoursAgo(windowEndHoursAgo), DateTimeKind.Utc));
             foreach (var answer in new[]
             {
                 await DarlingMcpBlockingTools.GetBlockingTrend(dataSource, ServerName, 4, as_of: asOf),
