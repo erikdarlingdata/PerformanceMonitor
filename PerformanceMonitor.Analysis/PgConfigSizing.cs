@@ -1,3 +1,11 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -71,10 +79,11 @@ public static class PgConfigSizing
     private static double? Meta(Fact? fact, string key) =>
         fact is not null && fact.Metadata.TryGetValue(key, out var value) ? value : null;
 
+    /* The facts do not tell an RDS instance from a self-hosted server, and RDS cannot install system_stats: the second text names both ways. */
     private static PgSizingSuggestion NoMemory(Host host) => new(null, null,
         host.IsManaged
             ? "No host memory is stored for this server. Set up the cloud provider's metrics read to size it."
-            : "No host memory is stored for this server. Install the system_stats extension to size it.",
+            : "No host memory is stored for this server. To size it, install the system_stats extension, or on a managed service set up the cloud provider's metrics read.",
         false, "host memory");
 
     private static PgSizingSuggestion Fine() => new(null, null, "The current value is in the suggested range.", false);
@@ -84,7 +93,8 @@ public static class PgConfigSizing
     private static PgSizingSuggestion Memory(double mb, string why, Host host)
     {
         var text = Size(mb);
-        var group = host.IsManaged ? " On this managed service, set it in the parameter group." : string.Empty;
+        var group = host.IsAurora ? " On Aurora, set it in the parameter group."
+            : host.IsManaged ? " On Azure, set it in the server parameters." : string.Empty;
         return new(text, mb, why + group, true);
     }
 
@@ -148,9 +158,9 @@ public static class PgConfigSizing
         if (latency is null || Meta(latency, PgTargetScorer.IoLatencyMeasuredKey) is not > 0 || reads < MinLatencyReads)
             return Missing("a measured read latency over at least 10,000 reads (needs track_io_timing and PostgreSQL 16)");
         if (latency.Value >= SsdReadLatencyMs)
-            return new(null, null, $"Reads averaged {latency.Value.ToString("0.0", CultureInfo.InvariantCulture)} ms, too slow to show SSD storage, so no value is suggested.", false);
+            return new(null, null, $"Reads averaged {latency.Value.ToString("0.0", CultureInfo.InvariantCulture)} ms, so a random read costs more than a sequential one and no value is suggested.", false);
         return new("1.1", 1.1,
-            $"Set random_page_cost to 1.1: {N(reads)} reads averaged {latency.Value.ToString("0.0#", CultureInfo.InvariantCulture)} ms, which is SSD speed.", true);
+            $"Set random_page_cost to 1.1: {N(reads)} reads averaged {latency.Value.ToString("0.0#", CultureInfo.InvariantCulture)} ms, so a random read costs about the same as a sequential one.", true);
     }
 
     private static PgSizingSuggestion MaxWalSize(Fact fact, Host host)

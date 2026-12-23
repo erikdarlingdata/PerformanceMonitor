@@ -65,8 +65,8 @@ public sealed class PgTargetAuditConfigTests
 
     /// <summary>
     /// The stock arm: <c>engine</c> present and <c>edition</c> absent, one row per planted <c>CONFIG_PG_*</c> fact
-    /// with its setting name and a unit-carrying string value, statuses off the pass's severities, and no
-    /// <c>suggested_value</c> anywhere in the payload.
+    /// with its setting name and a unit-carrying string value, statuses off the pass's severities, and a
+    /// <c>suggested_value</c> only once the host's memory is stored.
     /// </summary>
     [Fact]
     public async Task APostgresTarget_ProjectsItsConfigPgFacts_WithUnitsAndSuggestions()
@@ -111,7 +111,7 @@ public sealed class PgTargetAuditConfigTests
             Assert.NotEmpty(rows);
 
             /* Every row: a setting name that is not the fact key, a STRING current_value, a status from the
-               vocabulary, a recommendation with both halves of the advice, an null suggested_value (no host memory), and
+               vocabulary, a recommendation with both halves of the advice, a null suggested_value (no host memory), and
                threshold_lineage null rather than 0 (the config family stamps no lineage — the bar is
                PostgreSQL's own default). */
             foreach (var row in rows)
