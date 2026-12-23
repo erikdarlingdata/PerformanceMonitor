@@ -149,6 +149,8 @@ export function panelEmptyStrip(desc, res) {
   /* #8577: a read pinned with `as_of` words its window in the message ("in the last 4 hours"), which says "ending now"; name the pinned one. */
   const pin = desc.asOfIgnored ? null : readPinWindow(desc.params, res.keptHours != null ? res.keptHours : desc.windowHours);
   if (pin && typeof res.message === "string") res = { ...res, message: pinnedWindowText(res.message, pin) };
+  /* #12805: an opt-in collector that is off says why and where to turn it on; the read's text says it is off. */
+  if (desc.offLine && /It is off by default|\(default OFF\)/.test(res.message || "") && !emptyCaveat(res)) return plainEmptyStrip(res, desc.offLine);
   if (emptyHeadline(desc, res) !== res.message) return emptyStrip(emptyHeadline(desc, res));
   /* A panel with `emptyLine` says that plain sentence for a true negative and keeps the tool's own text behind "More detail" (#7410). */
   if (desc.emptyLine && res.status === "empty" && !emptyCaveat(res)) return plainEmptyStrip(res, desc.emptyLine === true ? desc.emptyText : desc.emptyLine);

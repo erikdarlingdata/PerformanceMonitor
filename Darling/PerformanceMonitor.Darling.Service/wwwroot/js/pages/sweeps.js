@@ -24,7 +24,7 @@
  */
 
 import { countWord } from "../plain-text.js";
-import { el, mount, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, localTime, relTime, parseUtc, rollupTextId,
+import { el, mount, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, replyStrip, localTime, relTime, parseUtc, rollupTextId,
          fmtInt, fmtMb, fmtMs, fmtPct, fmtBool, fmtText, bandClass, disclosure, localizeIsoText } from "../util.js";
 import { gridTable } from "../panels.js";
 import { pageRangePicker, windowOfSpec } from "../page-range.js";
@@ -494,7 +494,7 @@ async function renderStoreHost(box, opts) {
   mount(box, loadingStrip("Loading store host…"));
   const res = await readTool("get_store_host", {});
   if (res.kind === "error") return mount(box, errorStrip(res.message));
-  if (res.kind !== "data") return mount(box, emptyStrip(res.message || "Store host profile not available."));
+  if (res.kind !== "data") return mount(box, replyStrip(res, "Store host profile not available."));
 
   lastStoreHostPayload = res.data || {};
   renderStoreHostPayload(box, lastStoreHostPayload);

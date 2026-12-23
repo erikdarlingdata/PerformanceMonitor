@@ -277,6 +277,10 @@ export function plainEmptyStrip(res, line) {
   }
   return el("div", { class: "strip empty plain-empty" }, nodes);
 }
+/** #12805: a reply's own message as a strip, a long one shortened as plainEmptyStrip does. `fallback` is the page's sentence for a reply with none. */
+export function replyStrip(res, fallback) {
+  return res && res.message ? plainEmptyStrip(res) : emptyStrip(fallback);
+}
 /** #6445: the note a page that lists only shows. The advice depends on the store: a managed store refuses postgres.webConnectionString,
     so it says only that this dashboard lists and the Viewer app makes the change; a store you brought yourself also says the web's login
     should be the web role provision-roles.sql creates, never an admin or owner login (#9894). `lists` finishes "so ..." and `toChange`

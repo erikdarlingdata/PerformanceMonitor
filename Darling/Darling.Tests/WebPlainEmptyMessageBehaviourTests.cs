@@ -369,4 +369,27 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Equal("0 MB", fit.GetProperty("zero").GetString());
         Assert.Equal("—", fit.GetProperty("none").GetString());
     }
+
+    [Fact]
+    public void APagesOwnReadMessage_IsShortenedWhenLong_AndFallsBackWhenThereIsNone()
+    {
+        var r = Run();
+        AssertShort(r, "replyLong", "No alerts were recorded for example-sql-01 in the last 4 hours.", r.GetProperty("replyLongMessage").GetString()!);
+        Assert.Equal("No data for this statement.", r.GetProperty("replyNone").GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void TheWaitingTasksChart_SaysWhatAGapMeans()
+    {
+        Assert.Contains("A gap means no task was waiting when it was sampled.", Run().GetProperty("waitingChart").GetString()!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LongQueryCompletionsOff_SaysWhy_AndWhereToTurnItOn()
+    {
+        var r = Run();
+        var strip = r.GetProperty("longQueryOff");
+        Assert.Equal("Off: it adds load on busy servers. Turn it on in Collector Schedules (Viewer app).", strip.GetProperty("text").GetString()!.Split("More detail")[0]);
+        Assert.Contains("It is off by default", strip.GetProperty("detailBody").GetString()!, StringComparison.Ordinal);
+    }
 }

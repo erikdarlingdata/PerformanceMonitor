@@ -233,4 +233,34 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
   out.settingsOtherReply = settingsUnavailableStrip({ kind: "empty", status: "empty", message: "x", hints: null }) === null;
 }
 
+/* #12805: a page that draws a read's own message shortens a long one and keeps it behind "More detail"; a short one and a reply with none stay as they were. */
+{
+  const { emptyAlertsStrip } = await import(pathToFileURL(root + "/pages/alerts.js").href);
+  const { replyStrip } = await import(pathToFileURL(root + "/util.js").href);
+  const long = "No alerts were recorded for example-sql-01 in the last 4 hours. The evaluator ran over the whole window, so the list is empty rather than unread: see hints.";
+  out.replyLongMessage = long;
+  out.replyLong = describe(emptyAlertsStrip({ kind: "empty", status: "empty", message: long, hints: null }));
+  out.replyNone = describe(replyStrip({ kind: "empty", message: "" }, "No data for this statement."));
+}
+
+/* #12805: the Waiting Tasks chart says what a gap means, and Long Query Completions on a server with the collector off says why and where to turn it on. */
+{
+  const { SERVER_TABS } = await import(pathToFileURL(root + "/pages/server-tabs.js").href);
+  const off = "Long query completions have not been collected for this server: the long_query_completions collector has never run for it. It is off by default; turn it on with enable_collector (collector long_query_completions) and read again after its first pass.";
+  globalThis.fetch = async (url) => {
+    const body = String(url).includes("get_long_query_completions") ? { status: "not_collected", message: off } : { status: "unavailable", message: "n/a" };
+    return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(body) };
+  };
+  const panelsOf = async (id, title) => {
+    const built = SERVER_TABS.find((t) => t.id === id).build("example-sql-01", { hours: 6, label: "last 6 hours", server: "example-sql-01" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const flat = [built].flat(Infinity).filter(Boolean);
+    return flat.flatMap((n) => n.findAll((x) => x.attrs && x.attrs["data-title"] === title));
+  };
+  const waiting = await panelsOf("blocking", "Waiting Tasks");
+  out.waitingChart = waiting.length ? waiting[0].textContent : null;
+  const longQuery = await panelsOf("queries", "Long Query Completions");
+  out.longQueryOff = longQuery.length ? describe(longQuery[0].findAll((x) => String(x.className).includes("panel-body"))[0]) : null;
+}
+
 console.log(JSON.stringify(out));

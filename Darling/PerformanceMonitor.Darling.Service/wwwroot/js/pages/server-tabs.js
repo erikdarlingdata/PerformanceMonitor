@@ -412,6 +412,7 @@ export const SERVER_TABS = [
           /* #7571: one row per (time, wait type), so one bar per time with a segment per wait type, not a line through every row. */
           mode: "stacked-bar",
           groupKey: "wait_type",
+          subtitle: "A gap means no task was waiting when it was sampled.",
           rowsKey: "waiting_tasks",
           xKey: "collection_time",
           series: WAITING_TASK_SERIES,
@@ -842,7 +843,7 @@ export const SERVER_TABS = [
           false,
           null,
           false,
-          { loadingViz: GRID_LOADING_VIZ }
+          { loadingViz: GRID_LOADING_VIZ, offLine: "Off: it adds load on busy servers. Turn it on in Collector Schedules (Viewer app)." }
         );
       })),
       /* One read, two panels. get_plan_corrections returns both arrays, and automatic_tuning comes from an

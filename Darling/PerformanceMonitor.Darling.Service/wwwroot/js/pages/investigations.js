@@ -29,7 +29,7 @@ import { VIZ } from "../panels.js";
 import { READ_FIELDS } from "../read-fields.js";
 import { getSession } from "../views-api.js";
 import { canCloseState, closeRequest, writeAccess, SIGN_IN_SENTENCE, CLOSE_REASON_MAX_LENGTH } from "../investigation-writes.js";
-import { el, mount, onPageLeave, loadingStrip, emptyStrip, noticeStrip, listOnlyNote, errorStrip, readErrorStrip, readTool, apiGet, localTime, makeActivatable, rowsUnder } from "../util.js";
+import { el, mount, onPageLeave, loadingStrip, emptyStrip, replyStrip, noticeStrip, listOnlyNote, errorStrip, readErrorStrip, readTool, apiGet, localTime, makeActivatable, rowsUnder } from "../util.js";
 
 /** The states the list read takes; an empty value is every state. */
 export const STATES = [
@@ -351,7 +351,7 @@ async function loadDetail(row, reveal = false) {
   if (ticket !== detailSeq) return;
   if (res.kind === "aborted" || res.kind === "auth") return;
   if (res.kind === "error") return mount(slot, [readErrorStrip(res.message)]);
-  if (res.kind === "empty") return mount(slot, [emptyStrip(res.message || "This request has no stored report or journal.")]);
+  if (res.kind === "empty") return mount(slot, [replyStrip(res, "This request has no stored report or journal.")]);
   try {
     mount(slot, detailPane(row, res.data || {}, writeAccess(session), false, closeOffNote(session)));
     focusCloseReason();
@@ -380,7 +380,7 @@ export const REQUEST_CHANGE_COLUMNS = [
 function changesSection(res) {
   const link = el("a", { href: "#/admin/agent-changes", text: "Open the Agent changes tab" });
   if (res.kind === "error") return section("Agent changes", [errorStrip("Could not read the agent changes: " + res.message), link]);
-  if (res.kind !== "data") return section("Agent changes", [emptyStrip(res.message || "The agent changes are not available."), link]);
+  if (res.kind !== "data") return section("Agent changes", [replyStrip(res, "The agent changes are not available."), link]);
   const changes = res.data && Array.isArray(res.data.changes) ? res.data.changes : [];
   if (!changes.length) return section("Agent changes", [emptyStrip("No agent change on this request."), link]);
   return section("Agent changes (" + changes.length + ")", [
@@ -417,7 +417,7 @@ function renderOneRequest(main, requestId) {
     if (mine !== pageSeq || res.kind === "aborted" || res.kind === "auth") return;
     if (res.kind === "error") return mount(slot, [readErrorStrip(res.message)]);
     /* An id that is not a request: the read answers not_found with a sentence, which is shown as it is. */
-    if (res.kind === "empty") return mount(slot, [emptyStrip(res.message || "No investigation request has this id.")]);
+    if (res.kind === "empty") return mount(slot, [replyStrip(res, "No investigation request has this id.")]);
     const data = res.data || {};
     const row = rowsUnder(data, "requests").find((r) => r && String(r.request_id).toLowerCase() === requestId.toLowerCase());
     if (!row) return mount(slot, [emptyStrip("No investigation request has the id " + requestId + ".")]);
@@ -474,7 +474,7 @@ export function renderInvestigations(main, requestId) {
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
     if (res.kind === "empty") {
       dropRequest();
-      return mount(body, emptyStrip(res.message || "No investigation requests."));
+      return mount(body, replyStrip(res, "No investigation requests."));
     }
     const data = res.data || {};
     const rows = rowsUnder(data, "requests");

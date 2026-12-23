@@ -904,7 +904,7 @@ async function refreshInvestigations(state) {
   ]);
   if (seq !== state.seq) return;
   if (list.kind === "error" || list.kind === "empty") {
-    mount(state.box, list.kind === "error" ? errorStrip(list.message) : emptyStrip(list.message));
+    mount(state.box, list.kind === "error" ? errorStrip(list.message) : plainEmptyStrip(list));
     return;
   }
   const rows = investigationRows(list.data, reports.kind === "error" || reports.kind === "empty" ? null : reports.data);
@@ -929,7 +929,7 @@ async function refreshInvestigations(state) {
 export function emptyAlertsStrip(res) {
   const n = res.hints && Number(res.hints.dismissed_excluded_count);
   if (n > 0) return plainEmptyStrip(res, n + (n === 1 ? " alert in this range was dismissed, so it is hidden." : " alerts in this range were dismissed, so they are hidden.") + " Tick Show dismissed to see them.");
-  return emptyStrip(res.message);
+  return plainEmptyStrip(res);
 }
 
 async function refreshAlerts(state) {

@@ -802,7 +802,7 @@ function failure(res, emptyPrefix) {
   if (res.kind === "error") {
     return emptyPrefix && res.message && res.message.startsWith(emptyPrefix) ? emptyStrip(res.message) : errorStrip(res.message);
   }
-  if (res.kind === "empty") return emptyStrip(res.message);
+  if (res.kind === "empty") return plainEmptyStrip(res);
   return null;
 }
 

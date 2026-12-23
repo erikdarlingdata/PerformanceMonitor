@@ -11,7 +11,7 @@
    The range picker is the one the other pages use (page-range.js); the chosen range is kept at module scope so the 60 s poll redraws
    the same window. The Plan cell is the PostgreSQL plan viewer's, fed from get_pg_plans for this one query id. */
 
-import { el, mount, readTool, loadingStrip, errorStrip, emptyStrip, storeHash } from "../util.js";
+import { el, mount, readTool, loadingStrip, errorStrip, emptyStrip, replyStrip, storeHash } from "../util.js";
 import { pageRangePicker, windowOfSpec } from "../page-range.js";
 import { relativeSpec } from "../time-range.js";
 import { zoomableLineChart, chartZoomScope } from "../charts.js";
@@ -75,7 +75,7 @@ async function load(body, route) {
     return;
   }
   if (res.kind !== "data" || !res.data) {
-    mount(body, emptyStrip(res.message || "No data for this statement."));
+    mount(body, replyStrip(res, "No data for this statement."));
     return;
   }
   const d = res.data;

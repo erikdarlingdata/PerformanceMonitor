@@ -68,7 +68,7 @@ export function dailySummaryPanels(server) {
       /* The range's "empty" sentence is about the span and ends in MCP parameter advice (widen days_back, move
          as_of); for today's tile the fact is simpler. "unavailable" (nothing ever collected) says the same thing
          to both panels, so it is the server's sentence on both. */
-      mount(tile.body, emptyStrip(res.status === "empty" ? "Nothing has been collected for this server today (UTC)." : res.message));
+      mount(tile.body, res.status === "empty" ? emptyStrip("Nothing has been collected for this server today (UTC).") : plainEmptyStrip(res));
       /* "empty" is a span with no day while the server has history elsewhere, so the calendar still opens, every day "no data", and an
          earlier month can be stepped to (#6294); "unavailable" is a server nothing was ever collected for, which has no month to show. */
       if (res.status !== "empty") return mount(calendar.body, plainEmptyStrip(res));
