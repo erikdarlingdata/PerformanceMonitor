@@ -1723,7 +1723,7 @@ export const NOTE_COLUMNS = [
 ];
 
 const NOTES_NOTE_EDITING =
-  "Proposed notes awaiting a decision. Approved notes go into agent briefs. Rejected notes never do.";
+  "Proposed notes awaiting a decision. Approved notes are sent to agents. Rejected notes never are.";
 const NOTES_NOTE_LISTED = "Proposed notes awaiting a decision.";
 const NOTES_NOTE_READ_ONLY = "Proposed notes awaiting a decision. This sign-in is read-only.";
 const NOTES_NOTE_UNCONFIRMED = "Proposed notes awaiting a decision. Could not check whether this sign-in can decide them. Reload the page.";
@@ -1892,7 +1892,7 @@ function noteWriteForm(servers) {
   });
   return el("section", { class: "feedback-card", "data-note-write": "1" }, [
     el("h4", { text: "Write a note" }),
-    el("p", { class: "mute-label", text: "Approved as written. It goes into agent briefs until it expires." }),
+    el("p", { class: "mute-label", text: "Approved as written. Sent to agents until it expires." }),
     field("About", server),
     field("Metric", metric),
     field("Note (" + NOTE_MAX_LENGTH + " characters at most)", text),

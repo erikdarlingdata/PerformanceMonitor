@@ -426,7 +426,7 @@ export async function readAgentSetupAccess(session) {
 
 export const profilesListOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "profiles are listed only", "To change one", adminWritesOff);
 export const PROFILES_NOTE =
-  "Text that agent briefs carry for the fleet, a server or a tag: role, business hours, owners, limits, noisy patterns. Blank removes the profile.";
+  "Sent to agents working on the fleet, a server or a tag: role, business hours, owners, limits, noisy patterns. Blank removes the profile.";
 
 export const PROFILE_COLUMNS = [
   { key: "scope", label: "Scope" },
