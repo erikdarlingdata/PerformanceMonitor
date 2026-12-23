@@ -76,7 +76,7 @@ export const PG_BLOAT_COLUMNS = [
      gives this grid the cue the WPF grid gets from its row-style triggers. A suppressed row comes back
      "Unknown" rather than a severity, so it renders neutral - colouring it would assert the very thing the
      suppression denies. */
-  { key: "severity", label: "Severity", sevKey: "severity" },
+  { key: "severity", label: "Severity", format: "status", sevKey: "severity" },
   { key: "heap_bytes", label: "Heap", format: "bytes" },
   { key: "bloat_bytes_estimate", label: "Bloat (est.)", format: "bytes" },
   { key: "bloat_pct_estimate", label: "Bloat % (est.)", format: "num2" },
@@ -136,7 +136,7 @@ export const PG_INDEX_USAGE_COLUMNS = [
   /* Server-computed, same as the bloat grid: INVALID is Critical, an unscanned index with no structural
      blocker is Warning, and an index we have not watched for two samples is Healthy rather than Warning -
      too-early-to-say must not look like a finding. */
-  { key: "severity", label: "Severity", sevKey: "severity" },
+  { key: "severity", label: "Severity", format: "status", sevKey: "severity" },
   { key: "index_bytes", label: "Size", format: "bytes" },
   { key: "scans_in_window", label: "Scans in Window", format: "int", hint: "Scans of the index across the window, counted from the difference between its samples. A dash means this index has only one sample so far: it needs two samples before a windowed count exists." },
   { key: "total_scans_since_stats_reset", label: "Lifetime Scans", format: "int" },

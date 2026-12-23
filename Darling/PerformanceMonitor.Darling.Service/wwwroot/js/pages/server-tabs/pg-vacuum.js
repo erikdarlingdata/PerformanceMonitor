@@ -184,7 +184,7 @@ export const PG_SESSION_STATE_COLUMNS = [
      attached sev-critical / sev-info / sev-none - classes that match no rule, so the badge would have
      rendered UNSTYLED rather than failing. That is the kind of defect that ships, so the fix went into
      the read rather than being worked around here. */
-  { key: "severity", label: "Severity", sevKey: "severity" },
+  { key: "severity", label: "Severity", format: "status", sevKey: "severity" },
   { key: "database", label: "Database" },
   { key: "username", label: "User" },
   { key: "application_name", label: "App" },

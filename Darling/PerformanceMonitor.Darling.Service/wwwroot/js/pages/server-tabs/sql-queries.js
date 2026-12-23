@@ -370,7 +370,7 @@ export function orderRegressionRows(rows) {
 }
 
 export const QUERY_STORE_REGRESSION_COLUMNS = [
-  { key: "severity", label: "Severity" },
+  { key: "severity", label: "Severity", format: "status" },
   { key: "regression_reason", label: "Why" },
   { key: "database_name", label: "Database", name: true },
   { key: "query_text", label: "Query", valueList: false, render: (r) => codeDisclosure(r.query_text) },

@@ -324,7 +324,7 @@ export const PG_DEADLOCK_COLUMNS = [
 export const PG_LOG_EVENT_COLUMNS = [
   { key: "occurred_at", label: "When", format: "time" },
   { key: "family", label: "Family", small: true },
-  { key: "severity", label: "Severity", small: true },
+  { key: "severity", label: "Severity", format: "status", small: true },
   { key: "sqlstate", label: "SQLSTATE", small: true },
   { key: "database_name", label: "Database" },
   { key: "user_name", label: "User" },

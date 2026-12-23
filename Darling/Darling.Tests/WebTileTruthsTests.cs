@@ -503,7 +503,7 @@ public sealed class WebTileTruthsTests
         var engines = Run().GetProperty("engineChips");
         var pg = engines.GetProperty("postgres");
         Assert.False(pg.TryGetProperty("Memory", out _), "a PostgreSQL card has no Memory tile");
-        Assert.StartsWith("Blockingn/a", pg.GetProperty("Blocking").GetString(), StringComparison.Ordinal);
+        Assert.StartsWith("Blocking--", pg.GetProperty("Blocking").GetString(), StringComparison.Ordinal);
 
         var sql = engines.GetProperty("sqlServer");
         Assert.StartsWith("MemoryOK", sql.GetProperty("Memory").GetString(), StringComparison.Ordinal);
@@ -518,7 +518,7 @@ public sealed class WebTileTruthsTests
         Assert.StartsWith("Blocking2 captures", engines.GetProperty("postgresBlocking").GetProperty("Blocking").GetString(), StringComparison.Ordinal);
         Assert.StartsWith("Blocking0 captures", engines.GetProperty("postgresQuiet").GetProperty("Blocking").GetString(), StringComparison.Ordinal);
         var none = engines.GetProperty("postgresNoCapture").GetProperty("Blocking").GetString();
-        Assert.StartsWith("Blockingn/a", none, StringComparison.Ordinal);
+        Assert.StartsWith("Blocking--", none, StringComparison.Ordinal);
         Assert.Contains("not checked", none, StringComparison.Ordinal);
 
         /* Two captures is too few to band: the count shows, and the chip carries the service's reason. */

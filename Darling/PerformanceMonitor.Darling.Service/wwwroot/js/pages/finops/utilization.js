@@ -16,14 +16,14 @@
 
 import { renderPanel, VIZ } from "../../panels.js";
 import { READ_FIELDS } from "../../read-fields.js";
-import { el, mount, loadingStrip, readErrorStrip, errorStrip, readTool, fmtInt } from "../../util.js";
+import { el, mount, loadingStrip, readErrorStrip, errorStrip, readTool, fmtInt, snapshotAgeSubtitle } from "../../util.js";
 import { plainText } from "../../plain-text.js";
 import { gatedEmptyStrip, PG_NOT_COLLECTED } from "./gate.js";
 const CPU_HOURS = 24;
 const TOP_HOURS = 24;
 const TOP_LIMIT = 5;
 /* The summary tiles are a 24-hour aggregate; the Memory panel below shows the latest snapshot under some of the same labels. */
-const SUMMARY_TITLE = "Summary";
+const SUMMARY_TITLE = "Utilization Efficiency";
 const SUMMARY_SUBTITLE = "Last 24 hours";
 
 /* The service names the verdict and the band; the browser only picks a colour for the label it was sent. */
@@ -186,7 +186,7 @@ function loadTopDatabases(body, server, ctx) {
       const res = await readTool("get_finops", { server, view: "database_resources", hours: TOP_HOURS, limit: TOP_LIMIT }, ctx && ctx.signal);
       if (res.kind === "aborted" || res.kind === "auth") return;
       if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-      if (res.kind === "empty") return mount(body, [el("h3", { text: "Top Databases by CPU" }), gatedEmptyStrip(res, ctx)]);
+      if (res.kind === "empty") return mount(body, [el("h3", { text: "Top Databases by Total CPU" }), gatedEmptyStrip(res, ctx)]);
       const data = res.data || {};
       mount(body, [
         el("h3", { text: "Top Databases by Total CPU" }),
@@ -251,7 +251,11 @@ export const tab = {
       section("sizes", [
         renderPanel({
           title: "Database Sizes",
-          subtitle: "latest snapshot",
+          subtitle: "Allocated against used",
+          subtitleFrom: (data) => {
+            const aged = snapshotAgeSubtitle("latest snapshot", data);
+            return aged ? "Allocated against used, " + aged : null;
+          },
           read: "get_database_sizes",
           notCollectedLine: ctx && ctx.postgres ? PG_NOT_COLLECTED : null,
           params: { server },

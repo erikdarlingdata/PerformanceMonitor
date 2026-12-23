@@ -25,7 +25,7 @@
 
 import { countWord } from "../plain-text.js";
 import { el, mount, readTool, apiSend, buildQuery, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, disclosure,
-         ALERT_STATE_LABELS, applyFormat, alertDeliveryState, parseUtc, localizeAlertDetail, rowsUnder, storeHash, NO_MESSAGE_TEXT_PREFIX, isStateZero } from "../util.js";
+         ALERT_STATE_LABELS, applyFormat, alertDeliveryState, alertValueText, parseUtc, localizeAlertDetail, rowsUnder, storeHash, NO_MESSAGE_TEXT_PREFIX, isStateZero, fmtStatusWord } from "../util.js";
 import { VIZ, reapplyGridSort, gridRowOf, gridRowShown } from "../panels.js";
 import { copyText } from "../grid-tools.js";
 import { pageRangePicker, windowResultOfSpec } from "../page-range.js";
@@ -47,9 +47,7 @@ const SEVERITY_RANK = { critical: 0, warning: 1, info: 2, resolution: 3 };
    its stored 0 shows as a dash, as the Viewer's grid does, not as "0.0". A nonzero value on such a row is a real measurement and
    stays a number. The rule is util.js's isStateZero, shared with the triage card and the notebook. The CSV export and the copy
    commands carry the same dash (copyValue), and the raw number on every other row. */
-function stateOrNumber(a, key) {
-  return isStateZero(a, key) ? "—" : applyFormat("num1", a[key]);
-}
+const bareNumber = (v) => applyFormat("num1", v);
 function stateOrRaw(a, key) {
   return isStateZero(a, key) ? "—" : a[key];
 }
@@ -57,11 +55,11 @@ function stateOrRaw(a, key) {
 const ALERT_COLUMNS = [
   { key: "alert_time", label: "Time", format: "time" },
   { key: "server_name", label: "Server" },
-  { key: "metric_name", label: "Metric" },
+  { key: "metric_name", label: "Alert Type" },
   { key: "severity", label: "Severity", sortValue: (a) => (a.severity == null ? null : (SEVERITY_RANK[a.severity] ?? 9)), render: (a) => severityCell(a) },
-  { key: "current_value", label: "Value", format: "num1", display: (a) => stateOrNumber(a, "current_value"), copyValue: (a) => stateOrRaw(a, "current_value") },
-  { key: "threshold_value", label: "Threshold", format: "num1", display: (a) => stateOrNumber(a, "threshold_value"), copyValue: (a) => stateOrRaw(a, "threshold_value") },
-  { key: "status", label: "Status", render: (a) => statusCell(a) },
+  { key: "current_value", label: "Value", format: "num1", display: (a) => alertValueText(a, "current_value", bareNumber), copyValue: (a) => stateOrRaw(a, "current_value") },
+  { key: "threshold_value", label: "Threshold", format: "num1", display: (a) => alertValueText(a, "threshold_value", bareNumber), copyValue: (a) => stateOrRaw(a, "threshold_value") },
+  { key: "status", label: "Channel", render: (a) => statusCell(a) },
   { key: "detail_text", label: "Detail", render: (a) => detailCell(a), copyValue: (a) => detailFullText(a) },
 ];
 
@@ -159,7 +157,7 @@ function severityCell(a) {
   if (a.severity == null) return el("span", { class: "muted", text: "—" });
   return el("span", {
     class: "status-cell sev-" + (SEVERITY_TONE[a.severity] || "Unknown"),
-    text: String(a.severity),
+    text: fmtStatusWord(a.severity),
     title: SEVERITY_SOURCE_TITLE[a.severity_source] || null,
   });
 }
@@ -741,7 +739,7 @@ export async function renderAlerts(main) {
     el("h2", { text: "Alert History" }),
     meta,
     el("div", { class: "spacer" }),
-    el("div", { class: "range-control" }, [el("span", { text: "Range" }), rangePicker.node]),
+    el("div", { class: "range-control" }, [el("span", { text: "Time Range" }), rangePicker.node]),
     control("Rows", limitSel),
     control("Server", serverSel),
     el("label", { class: "range-control" }, [dismissedBox, el("span", { text: "Show dismissed" })]),
@@ -986,7 +984,7 @@ function drawAlerts(state) {
   if (!rows.length) {
     state.tbody = null;
     state.rowMap = null;
-    mount(state.tableBox, emptyStrip(q ? 'No alerts match "' + state.filter.value + '".' : "No alerts in this window."));
+    mount(state.tableBox, emptyStrip(q ? 'No alerts match "' + state.filter.value + '".' : "No alerts recorded in this window"));
     return;
   }
 

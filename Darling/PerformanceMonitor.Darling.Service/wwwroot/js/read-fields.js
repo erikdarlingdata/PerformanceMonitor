@@ -349,7 +349,7 @@ export const READ_FIELDS = {
       emptyText: "No freeze-headroom samples in this window.",
       columns: [
         { key: "database_name", label: "Database" },
-        { key: "severity", label: "Severity" },
+        { key: "severity", label: "Severity", format: "status" },
         { key: "frozen_xid_age", label: "Frozen XID Age", format: "int" },
         { key: "xids_remaining", label: "XIDs Left", format: "int" },
         { key: "pct_toward_wraparound", label: "% to Wraparound", format: "num2" },
@@ -381,7 +381,7 @@ export const READ_FIELDS = {
       columns: [
         { key: "database_name", label: "Database" },
         { key: "table_name", label: "Table" },
-        { key: "severity", label: "Severity" },
+        { key: "severity", label: "Severity", format: "status" },
         { key: "dead_tuples", label: "Dead Tuples", format: "int" },
         { key: "vacuum_threshold", label: "Vacuum At", format: "int" },
         { key: "threshold_ratio", label: "× Vacuum Threshold", format: "num2" },
@@ -441,7 +441,7 @@ export const READ_FIELDS = {
         { key: "is_active", label: "Active", format: "bool" },
         { key: "wal_status", label: "WAL Status" },
         { key: "retained_wal_gb", label: "Retained WAL GB", format: "num2" },
-        { key: "severity", label: "Severity" },
+        { key: "severity", label: "Severity", format: "status" },
       ],
     },
   },
@@ -829,16 +829,16 @@ export const READ_FIELDS = {
   get_alert_history: {
     table: {
       rowsKey: "alerts",
-      emptyText: "No alerts in this window.",
+      emptyText: "No alerts recorded in this window",
       columns: [
         { key: "alert_time", label: "Time", format: "time" },
         { key: "server_name", label: "Server" },
-        { key: "metric_name", label: "Metric" },
+        { key: "metric_name", label: "Alert Type" },
         /* stateZeroDash: a state-only row's stored 0 (the row's state_only: a resolution, Database State, Agent Not Running) is not a
            reading and shows as the dash Alert History shows, not 0.00; a measured row keeps its number. */
         { key: "current_value", label: "Value", format: "num2", stateZeroDash: true },
         { key: "threshold_value", label: "Threshold", format: "num2", stateZeroDash: true },
-        { key: "notification_type", label: "Notification" },
+        { key: "notification_type", label: "Channel" },
         { key: "muted", label: "Muted", format: "bool" },
         { key: "detail_text", label: "Detail", wrap: true, localizeAlertDetail: true },
       ],
@@ -952,7 +952,7 @@ export const READ_FIELDS = {
       columns: [
         { key: "database_name", label: "Database", name: true },
         { key: "query_id", label: "Query id" },
-        { key: "severity", label: "Severity" },
+        { key: "severity", label: "Severity", format: "status" },
         { key: "baseline_cpu_ms", label: "Baseline CPU", format: "ms" },
         { key: "recent_cpu_ms", label: "Recent CPU", format: "ms" },
         { key: "cpu_regression_percent", label: "CPU change %", format: "num1" },

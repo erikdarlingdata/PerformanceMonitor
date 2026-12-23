@@ -38,7 +38,7 @@ function displayRow(r) {
 
 export const tab = {
   id: "recommendations",
-  label: "Recommendations",
+  label: "Cost Savings",
   build(server, ctx) {
     const body = el("div", {}, [loadingStrip()]);
     (async () => {
@@ -61,6 +61,6 @@ export const tab = {
         if (e?.name !== "AbortError") mount(body, errorStrip("Could not render this tab: " + (e && e.message ? e.message : String(e))));
       }
     })();
-    return body;
+    return el("div", {}, [el("h3", { text: "Cost-Saving Recommendations" }), body]);
   },
 };

@@ -255,7 +255,7 @@ function sweepDocument(d) {
   /* The would-have-paged ledger — rendered whenever the document carries one (every master-off sweep),
      empty included: the operator sees what silence cost, or that it cost nothing. */
   if (whp) {
-    nodes.push(el("h4", { class: "sweep-section", text: "Would have paged (master switch off)" }));
+    nodes.push(el("h4", { class: "sweep-section", text: "Would have paged" }));
     nodes.push(whp.length
       ? sweepGrid("would-have-paged", [
           { key: "server", label: "Server", display: serverText, sortValue: serverText, copyValue: serverText },

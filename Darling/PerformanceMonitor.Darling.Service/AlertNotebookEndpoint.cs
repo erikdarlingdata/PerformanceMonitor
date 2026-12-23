@@ -1530,6 +1530,8 @@ internal static partial class AlertNotebookEndpoint
             ["server_name"] = row.ServerName,
             ["metric_name"] = row.MetricName,
             ["current_value"] = row.CurrentValue,
+            ["current_value_text"] = AlertMetricClassifier.FormatHistoryValue(row.MetricName, row.CurrentValue),
+            ["threshold_value_text"] = AlertMetricClassifier.FormatHistoryValue(row.MetricName, row.ThresholdValue),
             ["threshold_value"] = row.ThresholdValue,
             /* The flag get_alert_history carries: a row whose alert reports a state, not a measurement (a resolution, Database State,
                Agent Not Running), so its stored 0 is not a reading and the header shows the dash Alert History shows for it. */
