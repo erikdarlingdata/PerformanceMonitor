@@ -129,7 +129,7 @@ export const tab = {
       showRemoved = box.checked;
       load();
     });
-    const root = el("div", {}, [el("label", { class: "range-control" }, [box, el("span", { text: "Show removed servers" })]), body]);
+    const root = el("div", {}, [el("h3", { text: "Server Inventory (All Servers)" }), el("label", { class: "range-control" }, [box, el("span", { text: "Show removed servers" })]), body]);
     load();
     return root;
   },

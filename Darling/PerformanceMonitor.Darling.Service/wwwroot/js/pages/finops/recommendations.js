@@ -55,7 +55,7 @@ export const tab = {
         /* Databases this server holds only as an availability group secondary copy are left to the primary's findings (#5558). */
         if (data.secondary_replica_note) parts.push(noticeStrip(data.secondary_replica_note));
         if (skipped.length) parts.push(noticeStrip("Some checks could not run, so their findings are missing: " + skipped.join(", ") + "."));
-        parts.push(VIZ.table({ rows }, { rowsKey: "rows", columns: COLUMNS, emptyText: "No recommendations: nothing needs attention, or not enough has been collected yet." }));
+        parts.push(VIZ.table({ rows }, { rowsKey: "rows", columns: COLUMNS, emptyText: "No recommendations, or not enough data yet." }));
         mount(body, parts);
       } catch (e) {
         if (e?.name !== "AbortError") mount(body, errorStrip("Could not render this tab: " + (e && e.message ? e.message : String(e))));

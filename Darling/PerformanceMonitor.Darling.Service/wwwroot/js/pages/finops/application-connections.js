@@ -59,9 +59,9 @@ export const tab = {
         if (res.kind === "empty") return mount(body, gatedEmptyStrip(res, ctx));
         const data = res.data || {};
         mount(body, [
-          el("h3", { text: "Application Connections (24h)" }),
+          el("h3", { text: "Application Connections, last 24 hours" }),
           captionStrip(noticeText(data), data.truncated === true),
-          VIZ.table(data, { rowsKey: "rows", columns: COLUMNS, emptyText: "No application connection data was recorded for this server." }),
+          VIZ.table(data, { rowsKey: "rows", columns: COLUMNS, emptyText: "No application connection data yet." }),
         ]);
       } catch (e) {
         if (e?.name !== "AbortError") mount(body, errorStrip("Could not render this tab: " + (e && e.message ? e.message : String(e))));

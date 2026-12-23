@@ -274,8 +274,8 @@ export const tab = {
           const s = data.objects || {};
           const parts = [el("h3", { text: "Objects by Growth" })];
           if (data.database && data.database.status === "empty") parts.push(noticeStrip("This database is not in the latest snapshot."));
-          if (s.status === "ok") parts.push(captionStrip(objectNotice(s), s.truncated === true), noticeStrip(OBJECT_GROWTH_NOTE), heatmap(s), VIZ.table(s, { rowsKey: "rows", columns: [drillColumn("Show indexes", openIndexes), ...OBJECT_COLUMNS], emptyText: "No object size data for this database yet." }));
-          else parts.push(...sectionContent(s, OBJECT_COLUMNS, "No object size data for this database yet.", objectNotice));
+          if (s.status === "ok") parts.push(captionStrip(objectNotice(s), s.truncated === true), noticeStrip(OBJECT_GROWTH_NOTE), heatmap(s), VIZ.table(s, { rowsKey: "rows", columns: [drillColumn("Show indexes", openIndexes), ...OBJECT_COLUMNS], emptyText: "No object size data yet. It is collected daily." }));
+          else parts.push(...sectionContent(s, OBJECT_COLUMNS, "No object size data yet. It is collected daily.", objectNotice));
           chrome(parts);
         } else {
           chrome([el("h3", { text: "Indexes" }), ...sectionContent(data.indexes && data.indexes.rows ? { ...data.indexes, rows: data.indexes.rows.map((r) => ({ ...r, last_user_access_server_local: accessText(r.last_user_access_server_local), captured_at: data.indexes.captured_at ?? null })) } : data.indexes, INDEX_COLUMNS, "No index detail for this object.", indexNotice)]);
