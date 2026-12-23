@@ -384,7 +384,14 @@ public sealed class OlderSkuEmptyStatesTests
     {
         if (grid.Parent is not Grid parent) return null;
         var text = parent.Children.OfType<TextBlock>().FirstOrDefault(t => t.Name == EmptyState.ElementName + "_" + grid.Name);
-        return text is { Visibility: Visibility.Visible } ? text.Text : null;
+        if (text is not { Visibility: Visibility.Visible })
+        {
+            return null;
+        }
+
+        /* #12805: a long sentence shows cut short, and the whole of it is the help text. */
+        var whole = System.Windows.Automation.AutomationProperties.GetHelpText(text);
+        return whole.Length > 0 ? whole : text.Text;
     }
 
     private static T WithServerTab<T>(string theme, Func<ServerTab, T> body)
