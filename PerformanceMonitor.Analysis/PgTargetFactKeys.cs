@@ -182,6 +182,14 @@ public static class PgTargetFactKeys
     /// <c>Metadata["bytes"]</c> its exact size, <c>Metadata["huge_pages_needed"]</c> = <c>shared_memory_size_in_huge_pages</c> (PostgreSQL 15 and later).
     /// A convention-style advisory like <see cref="ConfigSharedBuffers"/>, so it is in <see cref="ConfigAdvisoryRoots"/>.</summary>
     public const string ConfigHugePages = "CONFIG_PG_HUGE_PAGES";
+    /// <summary>#12816: a <c>pg_security_checks</c> check whose state is <c>warning</c> in the newest stored rows, one fact per check. No CONFIG_PG_ prefix, so
+    /// <c>audit_config</c> lists no setting row. In <see cref="ConfigAdvisoryRoots"/>. Value = rules (hba), databases (the two per-database checks) or 1.
+    /// <c>ObjectName</c> = where: the first rule's line, or the database names.</summary>
+    public const string SecurityHbaNoPassword = "PG_SECURITY_HBA_NO_PASSWORD";
+    public const string SecurityHbaClearPassword = "PG_SECURITY_HBA_CLEAR_PASSWORD";
+    public const string SecurityPasswordEncryption = "PG_SECURITY_PASSWORD_ENCRYPTION";
+    public const string SecurityUnencryptedSessions = "PG_SECURITY_UNENCRYPTED_SESSIONS";
+    public const string SecurityPublicSchemaCreate = "PG_SECURITY_PUBLIC_SCHEMA_CREATE";
     /// <summary>#12054: a statement spent at least <see cref="JitShareFinding.MinShare"/> of its execution plus JIT time, and <see cref="JitShareFinding.MinJitMs"/>, compiling with JIT.
     /// A measured finding with no CONFIG_PG_ prefix (that prefix makes <c>audit_config</c> list a setting row), scoring <see cref="PgTargetScorer.JitShareSeverity"/>, so it roots a card.
     /// Value = the worst statement's JIT share (a fraction), <c>ObjectName</c> = its queryid, <c>Metadata["statements"]</c> = how many met the bars.
@@ -678,6 +686,11 @@ public static class PgTargetFactKeys
         ConfigStatStatementsEviction,
         PendingRestart,
         ConfigHugePages,
+        SecurityHbaNoPassword,
+        SecurityHbaClearPassword,
+        SecurityPasswordEncryption,
+        SecurityUnencryptedSessions,
+        SecurityPublicSchemaCreate,
         ConfigAutovacuumOff,
         PostureFsync,
         PostureFullPageWrites,

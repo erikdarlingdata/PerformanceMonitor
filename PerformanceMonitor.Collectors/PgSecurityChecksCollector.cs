@@ -69,7 +69,7 @@ WITH env AS (
     SELECT
         current_setting('server_version_num')::int / 10000 AS major,
         coalesce(pg_catalog.has_function_privilege(current_user, pg_catalog.to_regprocedure('pg_catalog.pg_hba_file_rules()'), 'EXECUTE'), false) AS hba_can,
-        EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname IN ('rdsadmin', 'azuresu', 'azure_pg_admin')) AS managed
+        EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname IN ('rdsadmin', 'azuresu', 'azure_pg_admin', 'cloudsqladmin')) AS managed
 ),
 hba_doc AS (
     SELECT CASE WHEN e.hba_can AND e.major >= 10
@@ -91,7 +91,7 @@ rules AS (
 rule_hits AS (
     SELECT 'hba_no_password' AS check_name, CASE WHEN near THEN 1 ELSE 2 END AS severity, r.* FROM rules AS r WHERE auth_method = 'trust'
     UNION ALL
-    SELECT 'hba_clear_password', CASE WHEN type IN ('host', 'hostnossl', 'hostnogssenc') THEN 2 ELSE 1 END, r.* FROM rules AS r WHERE auth_method = 'password'
+    SELECT 'hba_clear_password', CASE WHEN NOT near AND type IN ('host', 'hostnossl', 'hostnogssenc') THEN 2 ELSE 1 END, r.* FROM rules AS r WHERE auth_method = 'password'
     UNION ALL
     SELECT 'hba_md5', 1, r.* FROM rules AS r WHERE auth_method = 'md5'
     UNION ALL

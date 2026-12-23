@@ -105,6 +105,8 @@ public static partial class PgTargetAdvice
                 or PgTargetFactKeys.StandbyConflicts or PgTargetFactKeys.SyncStandbyMissing
                 or PgTargetFactKeys.DuplicateIndex or PgTargetFactKeys.FkWithoutIndex
                 or PgTargetFactKeys.LockTableHeadroom or PgTargetFactKeys.BackgroundWorkerHeadroom or PgTargetFactKeys.PreparedTransactionHeadroom or PgTargetFactKeys.PreparedTransactionAge
+                or PgTargetFactKeys.SecurityHbaNoPassword or PgTargetFactKeys.SecurityHbaClearPassword or PgTargetFactKeys.SecurityPasswordEncryption
+                or PgTargetFactKeys.SecurityUnencryptedSessions or PgTargetFactKeys.SecurityPublicSchemaCreate
                 => ComposeConfig(rootFactKey, factsByKey),
             _ when rootFactKey.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal)
                 => ComposeConfig(rootFactKey, factsByKey),

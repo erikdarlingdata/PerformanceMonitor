@@ -40,6 +40,8 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.PendingRestart => ComposePendingRestart(factsByKey),
             PgTargetFactKeys.ConfigHugePages => ComposeHugePages(factsByKey),
             PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
+            PgTargetFactKeys.SecurityHbaNoPassword or PgTargetFactKeys.SecurityHbaClearPassword or PgTargetFactKeys.SecurityPasswordEncryption
+                or PgTargetFactKeys.SecurityUnencryptedSessions or PgTargetFactKeys.SecurityPublicSchemaCreate => ComposeSecurityCheck(key, factsByKey),
             PgTargetFactKeys.StandbyStalled => ComposeStandbyStalled(factsByKey),
             PgTargetFactKeys.StandbyConflicts => ComposeStandbyConflicts(factsByKey),
             PgTargetFactKeys.SyncStandbyMissing => ComposeSyncStandbyMissing(factsByKey),
@@ -908,6 +910,38 @@ public static partial class PgTargetAdvice
                 "Counter-objective: with `huge_pages = on` the server refuses to start when the reserved pages are not enough, so reserve first, or use `try` until the reservation is proven. " +
                 "Reserved huge pages are taken from the host whether or not the server uses them, " +
                 "and a restart drops every connection and empties shared_buffers.");
+    }
+
+    /// <summary>#12816: the five warning security checks. <c>ObjectName</c> says where: the first rule's line, or the database names.</summary>
+    private static AdviceBlock ComposeSecurityCheck(string key, IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(key, out var fact);
+        var where = string.IsNullOrEmpty(fact?.ObjectName) ? null : fact.ObjectName;
+        var (headline, open, fix) = key switch
+        {
+            PgTargetFactKeys.SecurityHbaNoPassword => (
+                "A pg_hba.conf rule lets other machines connect without a password",
+                "A trust rule for a remote address is in pg_hba.conf." + (where is null ? "" : $" The first one is at {where}."),
+                "Change trust to scram-sha-256 in pg_hba.conf, then reload."),
+            PgTargetFactKeys.SecurityHbaClearPassword => (
+                "A pg_hba.conf rule sends passwords as clear text",
+                "A password rule for unencrypted remote connections is in pg_hba.conf." + (where is null ? "" : $" The first one is at {where}."),
+                "Change password to scram-sha-256 in pg_hba.conf, or use hostssl, then reload."),
+            PgTargetFactKeys.SecurityPasswordEncryption => (
+                "New passwords are not stored as SCRAM",
+                "password_encryption is not scram-sha-256.",
+                "Set password_encryption to scram-sha-256 (in the parameter group on a managed service), reload, then set each password again. A stored password keeps its old form until then."),
+            PgTargetFactKeys.SecurityUnencryptedSessions => (
+                "Client sessions are not encrypted",
+                "Sessions from other machines use neither TLS nor GSSAPI encryption." + (where is null ? "" : $" Databases: {where}."),
+                "Enable TLS on the server, require it with hostssl rules, and set sslmode=require or stronger in the client."),
+            _ => (
+                "Every role can create objects in the public schema",
+                "PUBLIC has CREATE on schema public." + (where is null ? "" : $" Databases: {where}."),
+                "In each of those databases run REVOKE CREATE ON SCHEMA public FROM PUBLIC;"),
+        };
+
+        return new AdviceBlock(Headline: headline, Investigation: open, Remediation: fix);
     }
 
     private static AdviceBlock ComposePendingRestart(IReadOnlyDictionary<string, Fact> facts)

@@ -84,6 +84,7 @@ public sealed class PgSecurityChecksLiveTests
 
         Assert.Equal("review", await StateAsync("hba_clear_password",
             Rule(1, "hostssl", "all", null, "password"), Rule(2, "hostgssenc", "all", null, "password"), Rule(3, "local", null, null, "password")));
+        Assert.Equal("review", await StateAsync("hba_clear_password", Rule(1, "host", "127.0.0.1", "255.255.255.255", "password")));
         Assert.Equal("warning", await StateAsync("hba_clear_password", Rule(1, "host", "all", null, "password")));
         Assert.Equal("warning", await StateAsync("hba_clear_password", Rule(1, "hostnossl", "all", null, "password")));
 

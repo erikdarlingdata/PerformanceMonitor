@@ -135,6 +135,7 @@ Each collector sends a query that works on the version of the target it connects
 | `pg_session_states` | 10 | Parallel workers are left out by `leader_pid` from 13. Below 13 they are left out by `backend_type`, which names them from 11. On 10 they can not be told apart from other background workers, so they add to the session total only. |
 | `pg_deadlocks`, `pg_log_events`, `pg_plan_capture` | 10 | The server log query leaves out `MATERIALIZED` below 12, because older servers already materialize those CTEs. |
 | `pg_write_stats` | 10 | The WAL columns need 14 and are NULL below it. The checkpoint and background writer columns are collected on every version. |
+| `pg_security_checks` | 10 | `server_access_logins` needs 11 and is `not_applicable` below it. GSSAPI encryption is read from 12. |
 | `pg_io_stats` | 16 | `pg_stat_io` does not exist before 16. The collector does not run below 16, and `get_pg_io_stats` answers `not_collected` with the server's version. |
 | `pg_wait_sampling` | 10 | `query_id` needs 14 and is NULL below it, which every read shows as not reported and never as 0 (0 means the wait belongs to no query). Rows that an earlier build stored for these targets hold 0. |
 | Every other PostgreSQL collector | 10 | No version difference. `pg_wait_stats` runs on Aurora only, and `pg_cpu_utilization` and `pg_wait_insights` run on Aurora and plain RDS. |

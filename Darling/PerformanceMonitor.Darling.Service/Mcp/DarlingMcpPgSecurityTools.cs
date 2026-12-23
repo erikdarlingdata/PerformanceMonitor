@@ -104,7 +104,7 @@ public sealed class DarlingMcpPgSecurityTools
         "hba_clear_password" => "Change password to scram-sha-256 in pg_hba.conf, or use hostssl, then reload.",
         "hba_md5" => "Set password_encryption to scram-sha-256, set each login's password again, then change md5 to scram-sha-256 in pg_hba.conf and reload.",
         "hba_errors" => "Correct the named lines in pg_hba.conf, then reload.",
-        "password_encryption" => "ALTER SYSTEM SET password_encryption = 'scram-sha-256'; then reload, and set the passwords again.",
+        "password_encryption" => "Set password_encryption to scram-sha-256 (in the parameter group on a managed service), reload, then set each password again. A stored password keeps its old form until then.",
         "unencrypted_sessions" => "Enable TLS on the server, require it with hostssl rules, and set sslmode=require or stronger in the client.",
         "superuser_logins" => "Remove superuser with ALTER ROLE name NOSUPERUSER where the login does not need it.",
         "server_access_logins" => "Revoke the role with REVOKE role_name FROM login_name where the login does not need it.",
