@@ -32,4 +32,26 @@ public sealed partial class ViewerDataService
             onFailure: ex => ViewerLogger.Warn("ViewerDataService", $"The {collector} watched-range read failed | {ex.GetType().Name}: {ex.Message}"),
             cancellationToken: ViewerReadScope.Effective(default));
     }
+
+    /// <summary>
+    /// Why the Blocking Stats figures with no rows are not zeros (#12948), or null for figures that have rows or were watched to the end.
+    /// The blocking figures read the reports and the DMV snapshots, so either collector watches them.
+    /// </summary>
+    internal async Task<(string? Blocking, string? Deadlocks)> BlockingStatsUnwatchedAsync(
+        int serverId, bool hasBlocking, bool hasDeadlocks, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
+        (hasBlocking ? null : (await JudgeWatchedRangeAsync(serverId, "blocked_process_report", "dmv_blocking_snapshot", startUtc, endUtc, formatTime)).Sentence,
+         hasDeadlocks ? null : (await JudgeWatchedRangeAsync(serverId, "deadlocks", null, startUtc, endUtc, formatTime)).Sentence);
+
+    /// <summary><see cref="BlockingStatsUnwatchedAsync"/> for the two Current Waits charts, which both read <c>waiting_tasks</c>.</summary>
+    internal async Task<(string? Duration, string? Blocked)> CurrentWaitsUnwatchedAsync(
+        int serverId, bool hasDuration, bool hasBlocked, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime)
+    {
+        if (hasDuration && hasBlocked)
+        {
+            return (null, null);
+        }
+
+        var sentence = (await JudgeWatchedRangeAsync(serverId, "waiting_tasks", null, startUtc, endUtc, formatTime)).Sentence;
+        return (hasDuration ? null : sentence, hasBlocked ? null : sentence);
+    }
 }

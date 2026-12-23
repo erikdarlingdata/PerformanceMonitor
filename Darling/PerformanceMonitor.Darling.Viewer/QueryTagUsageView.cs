@@ -192,7 +192,7 @@ public static class QueryTagUsageView
                 SetNote(block, note);
             }
 
-            Add(tables, block, section);
+            Add(tables, PerformanceMonitor.Common.QueryTagSectionWatch.Apply(block, scope, allServers, data.Unwatched), section);
         }
 
         if (!pgOnly)
@@ -203,7 +203,7 @@ public static class QueryTagUsageView
                 notServed.Add($"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(QueryTagRollupSection.Deadlocks.Name)} is unavailable: {deadlockWhy}");
             }
 
-            Add(tables, WrapDeadlocks(data.Deadlocks, scope, allServers, data.Tags, tagFilter, limit, data.ScanTruncated, deadlockWhy, notCollected), QueryTagRollupSection.Deadlocks);
+            Add(tables, PerformanceMonitor.Common.QueryTagSectionWatch.Apply(WrapDeadlocks(data.Deadlocks, scope, allServers, data.Tags, tagFilter, limit, data.ScanTruncated, deadlockWhy, notCollected), scope, allServers, data.Unwatched), QueryTagRollupSection.Deadlocks);
         }
 
         /* #12363: the PostgreSQL table, last, in its own unit (sampled active sessions, never CPU or time) and added to no other section. */

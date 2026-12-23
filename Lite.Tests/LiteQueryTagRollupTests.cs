@@ -133,6 +133,47 @@ public sealed class LiteQueryTagRollupTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(5000, Fig(section["total"], "cpu_ms"));
     }
 
+    /// <summary>#12948: an empty blocking or deadlock section is an all-clear only for a server whose collector watched the window.</summary>
+    [Fact]
+    public async Task AnEmptyEventSection_SaysWhatWasWatched()
+    {
+        /* Server one watched all three. Server two: every blocked process report run failed, the snapshots stopped an hour ago, deadlocks never ran. */
+        foreach (var (server, collector, status, newest) in new[]
+        {
+            (ServerOne, "blocked_process_report", "SUCCESS", 0), (ServerOne, "dmv_blocking_snapshot", "SUCCESS", 0), (ServerOne, "deadlocks", "SUCCESS", 0),
+            (ServerTwo, "blocked_process_report", "ERROR", 0), (ServerTwo, "dmv_blocking_snapshot", "SUCCESS", 60),
+        })
+        {
+            for (var minutes = newest; minutes <= 120; minutes += 5)
+            {
+                await ExecAsync(
+                    "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) VALUES ($1, $2, 'x', $3, $4, $5, 0)",
+                    _nextId++, server, collector, Ago(minutes), status);
+            }
+        }
+
+        var data = await ReadAsync();
+        var one = PerformanceMonitorLite.Helpers.QueryTagUsageView.Build(data, [Scope[1]], allServers: false, tagFilter: null).Tables;
+        var all = PerformanceMonitorLite.Helpers.QueryTagUsageView.Build(data, Scope, allServers: true, tagFilter: null).Tables;
+        foreach (var (name, quiet, status, starts) in new[]
+        {
+            ("blocking_reports", "No rows in the window.", "unavailable", "The blocked_process_report collector ran"),
+            ("blocking_snapshots", "No rows in the window.", "empty", "Only "),
+            ("deadlocks", "No deadlock graphs in the window.", "unavailable", "The deadlocks collector did not run in this range"),
+        })
+        {
+            var alone = one.Single(t => t.Section == name);
+            Assert.Equal(status, alone.Status);
+            Assert.StartsWith(starts, alone.Message, StringComparison.Ordinal);
+
+            var shown = all.Where(t => t.Section == name).ToList();
+            Assert.Equal(["empty", status, status], shown.Select(t => t.Status));
+            Assert.Equal(quiet, shown[0].Message);
+            Assert.StartsWith(starts, shown[1].Message, StringComparison.Ordinal);
+            Assert.StartsWith("two: " + starts, shown[2].Message, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public async Task Deadlock_CountsOnceForEachTagAmongItsProcesses()
     {
