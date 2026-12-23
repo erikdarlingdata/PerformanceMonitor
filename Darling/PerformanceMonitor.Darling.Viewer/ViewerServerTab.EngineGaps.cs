@@ -113,6 +113,9 @@ public partial class ViewerServerTab
         return EngineGapState(serverName, engineEdition, engineKind, collectorName, rowCount, awsRdsKind, note is not null, note, sqlMajorVersion);
     }
 
+    /// <summary>The sentence for a server with no collection at all (#12900).</summary>
+    internal static string NothingCollectedNote(string serverName) => $"Nothing has been collected from {serverName} yet.";
+
     /// <summary>
     /// <see cref="EngineGapStateFromRuns"/> for one server. It reads <c>collection_log</c> only when
     /// <see cref="NeedsCollectorRunRead"/> says, and not for a collector in <paramref name="collectorsSeenToRun"/>, to which it
@@ -192,7 +195,7 @@ public partial class ViewerServerTab
         if (lastRunRead && serverLastCollectedUtc is null && outcomeNote is null)
         {
             return EngineGapState(serverName, engineEdition, engineKind, collectorName, rowCount, awsRdsKind, collectorNeverRan: true,
-                neverRanNote: $"Nothing has been collected from {serverName} yet.", sqlMajorVersion);
+                neverRanNote: NothingCollectedNote(serverName), sqlMajorVersion);
         }
 
         return EngineGapStateFromRuns(
