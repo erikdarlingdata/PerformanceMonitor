@@ -56,12 +56,22 @@ public sealed class DarlingMcpPgPatroniTools
 
             if (snapshot is null)
             {
-                /* The collector runs only for a server with an address, so no run and no snapshot means none is set. */
-                if (run is null)
+                await using var urls = postgres.CreateCommand("SELECT patroni_urls FROM config_monitored_servers WHERE server_id = $1");
+                urls.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+                urls.Parameters.Add(new NpgsqlParameter<int> { TypedValue = resolved.ServerId });
+                if (await urls.ExecuteScalarAsync(cancellationToken) is not string)
                 {
                     return McpHelpers.Status(
                         "not_collected",
-                        $"No Patroni address is set for {resolved.DisplayName}. Set patroni_urls if it runs under Patroni.");
+                        $"No Patroni address is set for {resolved.DisplayName}. If it runs under Patroni, set patroni_urls with edit_server, "
+                        + "or \"Patroni addresses\" in the server's settings.");
+                }
+
+                if (run is null)
+                {
+                    return McpHelpers.Status(
+                        "unavailable",
+                        $"The Patroni addresses of {resolved.DisplayName} are set and nothing is collected yet.");
                 }
 
                 if (run.Value.Status == "PERMISSIONS")

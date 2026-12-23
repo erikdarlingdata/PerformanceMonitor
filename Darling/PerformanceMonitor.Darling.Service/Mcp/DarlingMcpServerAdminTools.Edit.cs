@@ -59,7 +59,7 @@ public sealed partial class DarlingMcpServerAdminTools
     [
         "display_name", "host", "port", "database", "read_only_intent", "auth", "username", "password",
         "encrypt_mode", "trust_server_certificate", "multi_subnet_failover", "query_store_replica", "monthly_cost_usd", "aws_role_arn", "aws_external_id",
-        "azure_resource_id", "expected_modified_at",
+        "azure_resource_id", "patroni_urls", "expected_modified_at",
     ];
 
     /// <summary>The two per-server settings only the MCP surface may set (#9635): the web route's role cannot write them.</summary>
@@ -97,6 +97,7 @@ public sealed partial class DarlingMcpServerAdminTools
         ["aws_role_arn"] = "aws_role_arn",
         ["aws_external_id"] = "aws_external_id",
         ["azure_resource_id"] = "azure_resource_id",
+        ["patroni_urls"] = "patroni_urls",
         ["capture_plans"] = "capture_plans",
         ["alert_delivery_mode_override"] = "alert_delivery_mode_override",
     };
@@ -624,6 +625,8 @@ LIMIT 1";
             case ServerEditWriteKind.AzureResourceRefused:
                 /* The store's own check of an Azure resource id the app-side rules let through (#12315): the app's refusal text. */
                 return Outcome(EditStatus.Invalid, AzureResourceSettings.InvalidResourceIdMessage);
+            case ServerEditWriteKind.PatroniUrlsRefused:
+                return Outcome(EditStatus.Invalid, PatroniUrlsSetting.InvalidMessage);
             case ServerEditWriteKind.Conflict:
                 /* Same shape as the pre-probe conflict: the current non-secret values, so the caller can retry. */
                 if (await store.ReadRowAsync(serverId, cancellationToken) is { } currentRow)
@@ -694,6 +697,7 @@ LIMIT 1";
                 case "alert_delivery_mode_override": previous[field] = row.AlertDeliveryModeOverride; break;
                 case "aws_role_arn": previous[field] = row.AwsRoleArn; break;
                 case "azure_resource_id": previous[field] = row.AzureResourceId; break;
+                case "patroni_urls": previous[field] = row.PatroniUrls; break;
             }
         }
 
@@ -847,6 +851,7 @@ LIMIT 1";
         aws_role_arn = row.AwsRoleArn,
         aws_external_id_set = row.AwsExternalIdSet,
         azure_resource_id = row.AzureResourceId,
+        patroni_urls = row.PatroniUrls,
         modified_at = ModifiedAtToken(row.ModifiedAt),
     };
 
@@ -934,6 +939,9 @@ LIMIT 1";
         /// <summary>True when the request names the Azure resource id (#12299): null in <see cref="AzureResourceId"/> then means "remove it". An id left out is kept.</summary>
         public bool HasAzureResourceId { get; set; }
         public string? AzureResourceId { get; set; }
+        /// <summary>True when the request names the Patroni addresses (#12875): null in <see cref="PatroniUrls"/> then means "remove them". Left out, they are kept.</summary>
+        public bool HasPatroniUrls { get; set; }
+        public string? PatroniUrls { get; set; }
         public string? ExpectedModifiedAt { get; set; }
     }
 
@@ -1232,6 +1240,26 @@ LIMIT 1";
                     }
 
                     break;
+                case "patroni_urls":
+                    if (node is not null && !TryEditString(node, out _))
+                    {
+                        return (null, "patroni_urls must be text, or null to remove it.");
+                    }
+
+                    /* #12875: absent or blank keeps the stored addresses; only an explicit null removes them. */
+                    var patroniText = node is null ? null : PatroniUrlsSetting.Normalize(TryGetString(body, "patroni_urls"));
+                    if (node is null || patroniText is not null)
+                    {
+                        if (PatroniUrlsSetting.Validate(patroniText, isPostgres: true) is { } patroniShapeError)
+                        {
+                            return (null, patroniShapeError);
+                        }
+
+                        changes.HasPatroniUrls = true;
+                        changes.PatroniUrls = patroniText;
+                    }
+
+                    break;
                 case "expected_modified_at":
                     if (!TryEditString(node, out var token) || string.IsNullOrWhiteSpace(token))
                     {
@@ -1460,6 +1488,12 @@ LIMIT 1";
             return (null, azureListRefusal);
         }
 
+        var newPatroni = c.HasPatroniUrls ? c.PatroniUrls : row.PatroniUrls;
+        if (PatroniUrlsSetting.Validate(newPatroni, isPostgres) is { } patroniRefusal)
+        {
+            return (null, patroniRefusal);
+        }
+
         if (secretMode)
         {
             if (string.IsNullOrWhiteSpace(username))
@@ -1542,6 +1576,8 @@ LIMIT 1";
         Set("aws_role_arn", NpgsqlDbType.Text, newRole, !string.Equals(newRole, row.AwsRoleArn, StringComparison.Ordinal));
         Set("azure_resource_id", NpgsqlDbType.Text, newAzure, !string.Equals(newAzure, row.AzureResourceId, StringComparison.Ordinal));
 
+        Set("patroni_urls", NpgsqlDbType.Text, newPatroni, !string.Equals(newPatroni, row.PatroniUrls, StringComparison.Ordinal));
+
         /* The external ID rides with a role that stays: a typed one replaces the stored one (it cannot be compared, so it
            always counts as a change), null clears it, and a cleared role takes it along inside the store's function. */
         if (newRole is not null && c.HasAwsExternalId && (c.AwsExternalId is not null || row.AwsExternalIdSet))
@@ -1623,6 +1659,7 @@ LIMIT 1";
         HasCapturePlans = c.HasCapturePlans, CapturePlans = c.CapturePlans,
         HasAlertDeliveryModeOverride = c.HasAlertDeliveryModeOverride, AlertDeliveryModeOverride = c.AlertDeliveryModeOverride,
         HasAwsRole = c.HasAwsRole, AwsRoleArn = c.AwsRoleArn, HasAwsExternalId = c.HasAwsExternalId, AwsExternalId = c.AwsExternalId, HasAzureResourceId = c.HasAzureResourceId, AzureResourceId = c.AzureResourceId,
+        HasPatroniUrls = c.HasPatroniUrls, PatroniUrls = c.PatroniUrls,
         HasQueryStoreReplica = c.HasQueryStoreReplica, QueryStoreReplica = c.QueryStoreReplica,
     };
 
@@ -1634,12 +1671,12 @@ LIMIT 1";
         string? Username, string EncryptMode, bool TrustServerCertificate, bool MultiSubnetFailover, decimal MonthlyCostUsd,
         DateTime ModifiedAt, string? AwsRoleArn = null, bool AwsExternalIdSet = false, string? QueryStoreReplica = null,
         bool? CapturePlans = null, string? AlertDeliveryModeOverride = null, string? AzureResourceId = null,
-        bool IsEnabled = true, IReadOnlyList<string>? ExcludedDatabases = null);
+        bool IsEnabled = true, IReadOnlyList<string>? ExcludedDatabases = null, string? PatroniUrls = null);
 
     /// <summary><c>Occupied</c>: another definition holds the address the edit moves to. <c>ActualOccupied</c>: another
     /// definition holds the storage key the probe's connected database gives (#5240), the refusal
     /// <see cref="ActualIdentityCollision"/> gives before the write. Neither commits.</summary>
-    internal enum ServerEditWriteKind { Written, NotFound, Conflict, Occupied, PasswordNeeded, ActualOccupied, ReferenceRefused, RemediationKept, ExternalIdNeeded, ExternalIdNeedsRole, InvalidValue, TargetHeld, AzureResourceRefused }
+    internal enum ServerEditWriteKind { Written, NotFound, Conflict, Occupied, PasswordNeeded, ActualOccupied, ReferenceRefused, RemediationKept, ExternalIdNeeded, ExternalIdNeedsRole, InvalidValue, TargetHeld, AzureResourceRefused, PatroniUrlsRefused }
 
     internal sealed record ServerEditWrite(ServerEditWriteKind Kind, DateTime ModifiedAt, string? Detail = null);
 
@@ -1674,7 +1711,7 @@ LIMIT 1";
     internal const string ReadEditRowSql = @"
 SELECT server_id, name, host, port, database, read_only_intent, engine, auth, username, encrypt_mode,
        trust_server_certificate, multi_subnet_failover, monthly_cost_usd, modified_at, aws_role_arn, aws_external_id_set,
-       query_store_replica, capture_plans, alert_delivery_mode_override, azure_resource_id, is_enabled, excluded_databases
+       query_store_replica, capture_plans, alert_delivery_mode_override, azure_resource_id, is_enabled, excluded_databases, patroni_urls
 FROM config_monitored_servers WHERE server_id = $1";
 
     internal const string OtherServersSql =
@@ -1720,7 +1757,7 @@ FROM config_monitored_servers WHERE server_id = $1";
         {
             new NpgsqlParameter<int> { TypedValue = serverId }, // $1
             new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = expectedModifiedAt }, // $2
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = sets.Select(s => s.Column).Where(c => !IsSettingColumn(c) && c != AzureResourceColumn).ToArray() }, // $3
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = sets.Select(s => s.Column).Where(c => !IsSettingColumn(c) && c != AzureResourceColumn && c != PatroniUrlsColumn).ToArray() }, // $3
         };
         foreach (var (column, dbType) in EditFunctionColumns)
         {
@@ -1740,6 +1777,12 @@ FROM config_monitored_servers WHERE server_id = $1";
     /// <c>invalid_value</c> (#12315).
     /// </summary>
     internal const string SetAzureResourceIdSql = "SELECT config.set_monitored_server_azure_resource_id($1, $2)";
+
+    /// <summary>The Patroni addresses column (#12875), written like <see cref="AzureResourceColumn"/> by its own function.</summary>
+    internal const string PatroniUrlsColumn = "patroni_urls";
+
+    /// <summary><c>$1</c> is the id, <c>$2</c> the new value (null clears it). The answer is <c>saved</c> or a refusal.</summary>
+    internal const string SetPatroniUrlsSql = "SELECT config.set_monitored_server_patroni_urls($1, $2)";
 
     /// <summary>The two columns the edit writes by UPDATE instead of through the function (#9635): the function knows neither.</summary>
     private static bool IsSettingColumn(string column) =>
@@ -1780,7 +1823,8 @@ FROM config_monitored_servers WHERE server_id = $1";
                 reader.IsDBNull(16) ? null : reader.GetString(16),
                 reader.IsDBNull(17) ? null : reader.GetBoolean(17), reader.IsDBNull(18) ? null : reader.GetString(18),
                 reader.IsDBNull(19) ? null : reader.GetString(19),
-                reader.IsDBNull(20) || reader.GetBoolean(20), reader.IsDBNull(21) ? null : reader.GetFieldValue<string[]>(21));
+                reader.IsDBNull(20) || reader.GetBoolean(20), reader.IsDBNull(21) ? null : reader.GetFieldValue<string[]>(21),
+                reader.IsDBNull(22) ? null : reader.GetString(22));
         }
 
         public async Task<List<string>> LoadOtherStorageKeysAsync(int serverId, CancellationToken cancellationToken)
@@ -1801,6 +1845,30 @@ FROM config_monitored_servers WHERE server_id = $1";
 
         public async Task<IReadOnlyList<RegisteredServer>> LoadOtherRegistrationsAsync(int serverId, CancellationToken cancellationToken) =>
             [.. (await LoadDefinitionsForRemovalAsync(_postgres)).Select(d => d.Server).Where(s => s.ServerId != serverId)];
+
+        /// <summary>Writes one column the edit function does not know, through its own function. False when the store refuses the value.</summary>
+        private static async Task<bool> WriteOwnColumnAsync(
+            NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, IReadOnlyList<EditColumnValue> sets, string column, string sql,
+            CancellationToken cancellationToken)
+        {
+            if (sets.FirstOrDefault(set => set.Column == column) is not { } own)
+            {
+                return true;
+            }
+
+            try
+            {
+                await using var call = new NpgsqlCommand(sql, connection) { Transaction = transaction };
+                call.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+                call.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId }); // $1
+                call.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = own.Value ?? DBNull.Value }); // $2
+                return string.Equals(await call.ExecuteScalarAsync(cancellationToken) as string, "saved", StringComparison.Ordinal);
+            }
+            catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedFunction or PostgresErrorCodes.InsufficientPrivilege)
+            {
+                throw new InvalidOperationException(EditStoreNeedsRolesText, ex);
+            }
+        }
 
         public async Task<ServerEditWrite> WriteAsync(
             int serverId, DateTime expectedModifiedAt, IReadOnlyList<EditColumnValue> sets, string? newStorageKey, string? actualStorageKey, HeldCheck? heldCheck, CancellationToken cancellationToken)
@@ -1877,24 +1945,15 @@ FROM config_monitored_servers WHERE server_id = $1";
                     throw new InvalidOperationException("The edit function answered an outcome this build does not know.");
             }
 
-            if (sets.FirstOrDefault(set => set.Column == AzureResourceColumn) is { } azureSet)
+            /* A refusal returns without a commit, so the edit function's write is undone with it (#12315). */
+            if (!await WriteOwnColumnAsync(connection, transaction, serverId, sets, AzureResourceColumn, SetAzureResourceIdSql, cancellationToken))
             {
-                try
-                {
-                    await using var azureCall = new NpgsqlCommand(SetAzureResourceIdSql, connection) { Transaction = transaction };
-                    azureCall.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-                    azureCall.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId }); // $1
-                    azureCall.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = azureSet.Value ?? DBNull.Value }); // $2
-                    if (!string.Equals(await azureCall.ExecuteScalarAsync(cancellationToken) as string, "saved", StringComparison.Ordinal))
-                    {
-                        /* Returns without a commit, so the edit function's write is undone with it (#12315). */
-                        return new ServerEditWrite(ServerEditWriteKind.AzureResourceRefused, expectedModifiedAt);
-                    }
-                }
-                catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedFunction or PostgresErrorCodes.InsufficientPrivilege)
-                {
-                    throw new InvalidOperationException(EditStoreNeedsRolesText, ex);
-                }
+                return new ServerEditWrite(ServerEditWriteKind.AzureResourceRefused, expectedModifiedAt);
+            }
+
+            if (!await WriteOwnColumnAsync(connection, transaction, serverId, sets, PatroniUrlsColumn, SetPatroniUrlsSql, cancellationToken))
+            {
+                return new ServerEditWrite(ServerEditWriteKind.PatroniUrlsRefused, expectedModifiedAt);
             }
 
             if (sets.Any(set => IsSettingColumn(set.Column)))
