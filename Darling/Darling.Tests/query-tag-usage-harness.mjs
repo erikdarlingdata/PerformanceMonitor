@@ -80,10 +80,12 @@ const QS_NOTE = "hourly buckets start on the hour: no bucket before 2026-10-26T2
 const asks = [];
 /* #8083: when set, list_query_tags answers as the service does on a store with no tag (the empty envelope). */
 let noTags = false;
+/* #12912: when set, the tag list answers ok with its tags and also carries a top-level message. */
+let cutList = false;
 const answerFor = (name, q) => {
   if (name === "list_servers") return { servers: [{ server_name: "a", display_name: "Server A", engine_kind: "sqlserver" }, { server_name: "b" }] };
   if (name === "list_query_tags" && noTags) return { status: "empty", message: "No query tags exist. create_query_tag adds one.", tags: [] };
-  if (name === "list_query_tags") return { status: "ok", tags: [{ tag_id: 3, name: "Prod", path: "Prod", colour: "#4E79A7" }, { tag_id: 7, name: "Web", path: "Prod / Web", colour: "#59A14F" }, { tag_id: 8, name: "Batch", path: "Batch", colour: null }] };
+  if (name === "list_query_tags") return { status: "ok", ...(cutList ? { truncated: true, message: "Some assignments are not listed." } : {}), tags: [{ tag_id: 3, name: "Prod", path: "Prod", colour: "#4E79A7" }, { tag_id: 7, name: "Web", path: "Prod / Web", colour: "#59A14F" }, { tag_id: 8, name: "Batch", path: "Batch", colour: null }] };
   if (name === "get_resource_use_by_tag") {
     const tagOnly = !!q.get("tag");
     const fleet = !q.get("server");
@@ -355,6 +357,22 @@ for (const [label, refusals] of [["busyOnce", 1], ["busyTwice", 2]]) {
   out.agSubtitleNoDisplayName = sub("b", cards);
   out.agSubtitleUnknown = sub("zz", cards);
   out.agSubtitleNoFleet = sub("a", []);
+}
+
+/* #12912: an ok answer that carries a message is data: the page asks for the usage and draws its sections. The grid below reads the same answer
+   first, so its filter offers the tags of it. */
+cutList = true;
+{
+  const main = new FakeNode("main");
+  main.isRoot = true;
+  asks.length = 0;
+  modules.page.renderQueryTagUsage(main);
+  await flush();
+  out.cutList = {
+    byTagReads: readsOf("get_resource_use_by_tag").length,
+    panels: all(main).filter((n) => n.attrs["data-section"]).length,
+    noTagsStrips: all(main).filter((n) => /\bno-tags\b/.test(n.className || "")).length,
+  };
 }
 
 /* The grid. */

@@ -71,6 +71,15 @@ public sealed class ManageQueryTagsBehaviourTests
         Assert.Contains("The tag map is current.", r.GetProperty("text").GetString());
     }
 
+    /// <summary>#12912: a cut hand assignment list is said on the page.</summary>
+    [Fact]
+    public void ACutAssignmentList_IsSaidOnThePage()
+    {
+        if (!TryRun("cutList", out var r)) return;
+
+        Assert.Contains("Only the first 2 hand assignments are listed.", r.GetProperty("text").GetString());
+    }
+
     [Fact]
     public void ACreate_PostsTheTrimmedName_AndAnAnswerOf400_KeepsTheFormOpenWithTheServersText()
     {

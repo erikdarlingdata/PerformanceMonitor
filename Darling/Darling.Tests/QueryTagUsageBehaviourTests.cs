@@ -283,6 +283,18 @@ public sealed class QueryTagUsageBehaviourTests
         Assert.Equal(1, run.GetProperty("gridUntagged").GetArrayLength());
     }
 
+    /// <summary>#12912: an ok tag list that carries a message is data, so the page reads the usage and the grid filter offers the tags.</summary>
+    [Fact]
+    public void AnOkTagListThatCarriesAMessage_DrawsTheSections_AndTheGridFilterOffersItsTags()
+    {
+        var run = Run();
+        var page = run.GetProperty("cutList");
+        Assert.Equal(1, page.GetProperty("byTagReads").GetInt32());
+        Assert.Equal(0, page.GetProperty("noTagsStrips").GetInt32());
+        Assert.True(page.GetProperty("panels").GetInt32() > 0);
+        Assert.Contains("Prod / Web", run.GetProperty("tagOptions").EnumerateArray().Select(o => o.GetString()));
+    }
+
     [Fact]
     public void ARowWithNoTag_ShowsNoPill_AndATaggedRowShowsItsPath()
     {

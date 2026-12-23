@@ -64,6 +64,14 @@ if (scenario === "rows") {
   out.controls = node.all((n) => ["input", "button", "select", "a"].includes(n.tag)).length;
   out.tablesInside = node.all((n) => n.tag === "table").length;
   out.columns = page.PG_INDEX_CANDIDATE_COLUMNS.map((c) => c.key);
+} else if (scenario === "answer") {
+  /* #12912: the service answers ok with candidates and a top-level message. The shared reader hands the page the candidates. */
+  const body = JSON.stringify({ status: "ok", message: "1 candidate.", candidates: [full] });
+  globalThis.fetch = async () => new Response(body, { status: 200, headers: { "Content-Type": "application/json" } });
+  const util = await import(pathToFileURL(root + "/util.js").href);
+  const res = await util.apiGet("/api/read/get_pg_index_candidates");
+  out.kind = res.kind;
+  out.rows = page.candidateRows(res.data?.candidates || []).length;
 } else {
   throw new Error("unknown scenario " + scenario);
 }
