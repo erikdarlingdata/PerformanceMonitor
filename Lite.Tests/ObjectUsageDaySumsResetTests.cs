@@ -1416,11 +1416,12 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         AddFullDays(ServerId, 3000, Enumerable.Range(1, 40).ToArray());
         ObjectUsageDaySums.NoteAsked(_store!, ServerId, _today.AddHours(11));
         Assert.Equal(40, await UnboundedPassAsync());
-        var limit = LimitWithTarget(CheckpointedSumsBytes());
+        /* Room above the first server's days for the blocks' granularity, which shifts with the threads the machine has free. */
+        var limit = LimitWithTarget(CheckpointedSumsBytes() * 1.1);
         AddFullDays(OtherServerId, 3000, Enumerable.Range(1, ObjectUsageDaySums.AskedDays).ToArray());
         ObjectUsageDaySums.NoteAsked(_store!, OtherServerId, _today.AddHours(12));
 
-        for (var pass = 0; pass < 3; pass++)
+        for (var pass = 0; pass < 6; pass++)
         {
             _ = await PassAtAsync(_today.AddHours(12), limit);
             _ = CheckpointedSumsBytes();

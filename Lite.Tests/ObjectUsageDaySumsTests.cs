@@ -1862,7 +1862,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             }
         }
 
-        /* Five days with sums on disk fill more than half of a target that has room for four more. */
+        /* Five days with sums on disk fill more than half of a target whose share for days no read needs has room for four more (#12496). */
         Seed(ServerId, 40, 44);
         await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
         double target;
@@ -1871,7 +1871,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         {
             c.Open();
             Run(c, "CHECKPOINT");
-            target = 1.9 * ObjectUsageDaySums.UsedBytes(c);
+            target = 2.3 * ObjectUsageDaySums.UsedBytes(c);
         }
 
         /* The other server's recent day comes before the older days of the server that was read, and is held at half of the target. */
