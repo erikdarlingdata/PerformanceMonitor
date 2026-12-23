@@ -39,6 +39,16 @@ public sealed class QueryStoreRegressionAndSemaphoreGridTests
     }
 
     [Fact]
+    public void RegressionsNote_SaysTheCapAShortBaselineAndTheDroppedDatabases()
+    {
+        Assert.Equal("", ServerTab.RegressionsNote(3, 3, null, null));
+        Assert.Equal("Showing the top 50 of 1,200, ranked by total added duration.", ServerTab.RegressionsNote(50, 1200, null, []));
+        Assert.Equal(
+            "The baseline starts at 2026-03-04 05:06: older data is not stored. Dropped databases left out: OldOne, OldTwo.",
+            ServerTab.RegressionsNote(3, 3, "2026-03-04 05:06", ["OldOne", "OldTwo"]));
+    }
+
+    [Fact]
     public void RegressionsEmptyText_TellsNoBaselineFromNothingRegressed()
     {
         Assert.Equal("No Query Store data before the selected range to compare with.", ServerTab.RegressionsEmptyText(false, true));
