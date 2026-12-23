@@ -1979,7 +1979,7 @@ public partial class ViewerServerTab
                 "No duplicate index, overlapping index or foreign key without an index was stored in this window.",
                 "No finding was stored in this window. The collector runs once a day and stores a row only for a finding, so an empty list is either a schema with none or a collector "
                 + "that has not run yet: Collection Health shows its runs.")
-            : new PanelNoteText($"{CountText.Plural(rows.Count - foreignKeys, "redundant index")} ({droppable} droppable), {CountText.Plural(foreignKeys, "foreign key")} without an index"
+            : new PanelNoteText($"{CountText.Plural(rows.Count - foreignKeys, "redundant index", "redundant indexes")} ({droppable} droppable), {CountText.Plural(foreignKeys, "foreign key")} without an index"
               + ". Scans count from the last statistics reset. Check an index's use before you drop it with DROP INDEX CONCURRENTLY.",
                 "A count of 0 right after a reset says little. A blank count means the usage collector has no row for the index."));
     }
