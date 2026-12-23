@@ -42,6 +42,7 @@ public sealed class ViewerDialogSaveTests
     {
         StaTestThread.Run(() =>
         {
+            using var theme = new Theme();
             var dialog = NewRuleDialog(_ => throws
                 ? throw new InvalidOperationException("the store said no")
                 : Task.FromResult<string?>("the store said no"));
@@ -62,6 +63,7 @@ public sealed class ViewerDialogSaveTests
     {
         StaTestThread.Run(() =>
         {
+            using var theme = new Theme();
             var answer = new TaskCompletionSource<string?>();
             var dialog = NewRuleDialog(_ => answer.Task);
             var enabledDuringSave = true;
@@ -115,6 +117,7 @@ public sealed class ViewerDialogSaveTests
         /* The dialog builds the row it saves from the form, so it has to carry what the open read. */
         var built = StaTestThread.Run(() =>
         {
+            using var theme = new Theme();
             var dir = Directory.CreateTempSubdirectory("darling-12951-");
             var secrets = new NoSecrets();
             var servers = new ViewerServerStore(Path.Combine(dir.FullName, "servers.json"), secrets);
@@ -158,6 +161,19 @@ public sealed class ViewerDialogSaveTests
 
         await Assert.ThrowsAsync<MonitoredServerChangedException>(() => viewer.UpsertMonitoredServerAsync(opened, ct));
         Assert.Null(await viewer.GetMonitoredServerAsync(ServerId, ct));
+    }
+
+    /// <summary>The app's Dark theme, merged as App.xaml supplies it and taken out again.</summary>
+    private sealed class Theme : IDisposable
+    {
+        private readonly ResourceDictionary _theme = new()
+        {
+            Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml"),
+        };
+
+        public Theme() => Application.Current!.Resources.MergedDictionaries.Add(_theme);
+
+        public void Dispose() => Application.Current!.Resources.MergedDictionaries.Remove(_theme);
     }
 
     private static MonitoredServerRow Row() => new()
