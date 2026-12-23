@@ -510,7 +510,7 @@ public partial class TimeRangeSlicerControl : UserControl
         var spanHours = (UtcAtNorm(_rangeEnd) - UtcAtNorm(_rangeStart)).TotalHours;
         var spanLabel = spanHours >= 1 ? $"{spanHours:F0}h" : $"{spanHours * 60:F0}m";
         /* #12805: a selection that covers the whole loaded window is the page's own range, which the page already states. */
-        RangeLabel.Text = _rangeStart <= 0 && _rangeEnd >= 1.0 ? $"({spanLabel})" : $"{startDisplay} \u2192 {endDisplay}  ({spanLabel})";
+        RangeLabel.Text = _rangeStart <= 0 && _rangeEnd >= 1.0 ? "" : $"{startDisplay} \u2192 {endDisplay}  ({spanLabel})";
     }
 
     // ── Mouse interaction ──
