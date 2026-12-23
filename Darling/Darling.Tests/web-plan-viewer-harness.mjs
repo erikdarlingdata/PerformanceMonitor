@@ -91,6 +91,33 @@ const scenarios = {
     out.closed = pre(cell) === null;
     out.closedClass = cell.className;
   },
+  async tree() {
+    const op = (label, extra) => ({ depth: 0, label, costPercent: 100, estimatedRows: 1, actualRows: 1, executions: 1, ownMs: 5, ownCpuMs: null, warnings: [], hottest: true, ...extra });
+    const statement = (text, cost, extra) => ({ text, textCut: false, type: "SELECT", cost, dop: null, actual: true, memoryGrant: null, warnings: [], missingIndexes: [], parameters: [], operatorsTotal: 1, operators: [op("Scan")], ...extra });
+    const tree = {
+      statements: [
+        statement("select cheap", 1, {}),
+        statement("select expensive", 9, { warnings: [{ severity: "Warning", text: "<script>w</script>" }], missingIndexes: [{ impact: 99.5, createStatement: "CREATE INDEX ix ON t (a);" }] }),
+      ],
+      operatorsTotal: 2,
+      operatorsShown: 2,
+    };
+    reply = { status: 200, body: JSON.stringify({ query_hash: "H1", database_name: null, plan_xml: XML, truncated: false, tree }) };
+    const cell = viewer.storedPlanCell("srv-a", row);
+    cell.byText("Plan").click();
+    await flush();
+    out.view = params().searchParams.get("view");
+    out.drawn = cell.textContent;
+    out.scriptElements = cell.all((n) => n.tag === "script").length;
+    out.selected = pre(cell).textContent;
+    cell.byText("Copy index").click();
+    await flush();
+    out.copied = clip[clip.length - 1];
+    cell.all((n) => n.tag === "button" && n.textContent.startsWith("Cost 1:"))[0].click();
+    out.picked = pre(cell).textContent;
+    cell.byText("XML").click();
+    out.xml = pre(cell).textContent;
+  },
   async textOnly() {
     planReply(XML);
     const cell = viewer.storedPlanCell("srv-a", row);
