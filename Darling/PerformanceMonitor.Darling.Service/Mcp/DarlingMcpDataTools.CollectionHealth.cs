@@ -811,7 +811,7 @@ ORDER BY server_name";
             }, "collectors_total", "collectors_omitted", leftOffEntries.Select(e => e.Name).ToList(), McpHelpers.JsonOptions), resolved.ServerId, McpHelpers.JsonOptions), McpHelpers.JsonOptions), collectionCaveats), readSources), planFetchPending);
             return responseByteBudget is int budget
                 ? McpResponseBudget.FitPrefixByRank(cutEntries, e => e.Rank, healthReply, budget).Json
-                : healthReply(cutEntries.Count);
+                : healthReply(cutEntries, []);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

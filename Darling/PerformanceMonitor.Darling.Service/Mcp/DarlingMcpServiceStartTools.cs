@@ -130,7 +130,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
 
             if (rung is { } rungVersion)
             {
-                return await ReadRungObjectsAsync(postgres, rungVersion, limit, host, hours_back, sinceUtc, cancellationToken);
+                return await ReadRungObjectsAsync(postgres, rungVersion, limit, host, hours_back, sinceUtc, responseByteBudget, cancellationToken);
             }
 
             /* One more than asked, so the extra row proves the page was cut (the page contract). */
@@ -182,7 +182,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
 
     /// <summary>The objects one rung created, changed or dropped, for each start that applied it (#9438).</summary>
     private static async Task<string> ReadRungObjectsAsync(
-        NpgsqlDataSource postgres, int rung, int limit, string? host, int? hoursBack, DateTime? sinceUtc, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int rung, int limit, string? host, int? hoursBack, DateTime? sinceUtc, int? responseByteBudget, CancellationToken cancellationToken)
     {
         /* One more than asked, so the extra row proves the page was cut (the page contract). */
         var fetched = await ServiceStartRungObjects.ReadRungAsync(postgres, rung, limit + 1, host, sinceUtc, cancellationToken);
