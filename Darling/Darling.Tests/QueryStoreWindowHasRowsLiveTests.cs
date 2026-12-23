@@ -573,14 +573,14 @@ VALUES (@collected, {serverId}, '{database}', {queryId}, {queryId}, 'Regular', @
             Assert.Equal("not_held", unwatched.GetProperty("hints").GetProperty("window_state").GetString());
             Assert.DoesNotContain(MeasuredZero, Message(unwatched), StringComparison.Ordinal);
 
-            /* Runs over the older half of the window only: the zero holds for that half, and the reply says where it ends. */
-            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "query_store", End.AddHours(-24), End.AddHours(-12), ct);
+            /* Runs over the older half of the window only: the zero holds for that half, and the reply says where it ends. The tool asks for 6 hours. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "query_store", End.AddHours(-24), End.AddHours(-3), ct);
             var half = await TopToolAsync(source, "srv1", DatabaseFilter.All, null, "dbo.nothing_matches_this", ct);
             Assert.Equal("empty", half.GetProperty("status").GetString());
             Assert.Equal("partly_watched", half.GetProperty("hints").GetProperty("window_state").GetString());
             Assert.Equal(JsonValueKind.String, half.GetProperty("hints").GetProperty("effective_end").ValueKind);
             Assert.Contains("only over what was watched", Message(half), StringComparison.Ordinal);
-            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "query_store", End.AddHours(-12), End, ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "query_store", End.AddHours(-3), End, ct);
 
             /* Runs in the window, none matching the filter: a measured zero. */
             var outcome = await TopToolAsync(source, "srv1", DatabaseFilter.All, "Exception", null, ct);

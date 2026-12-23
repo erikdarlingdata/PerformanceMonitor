@@ -564,7 +564,8 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         /* #12948: "no query regressed" is a claim about the recent window, so that is the range asked for. The answers above keep the data's own start. */
         if (!notice.IsUnavailable)
         {
-            notice = notice.Judged(await CollectorWatchReader.JudgeAsync(postgres, serverId, null, "query_store", start, end, cancellationToken: cancellationToken), end);
+            notice = notice.Judged(await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, serverId, start, end, heldElsewhere: tableSpans is not null, cancellationToken,
+                tableSpans is null ? null : DarlingMcpWindowNotice.Later(tableSpans.CostStart, tableSpans.FailureStart)), end);
         }
 
         return McpHelpers.Status(

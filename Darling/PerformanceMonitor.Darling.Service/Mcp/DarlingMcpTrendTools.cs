@@ -1046,14 +1046,14 @@ public sealed class DarlingMcpTrendTools
                 */
                 if (route.UseRollup && route.RollupFloorUtc is DateTime head && head > startUtc)
                 {
-                    var servedWatch = await JudgeAsync(postgres, resolved.ServerName, "query_store", head, now, cancellationToken);
+                    var servedWatch = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, head, now, heldElsewhere: true, cancellationToken);
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus(
                         "empty",
                         $"No Query Store samples were recorded for {ScopedServer(resolved.DisplayName, databases)} between {head:o} (the oldest hour the corrected rollup has materialized), and the end of the window. {QuietStretch(servedWatch)}; the part of the window before {head:o} is unserved rather than quiet (the rollup has not materialized it and this read no longer ranks the raw slab for it): run --backfill-rollups to materialize it. Widening hours_back finds newer samples only; it cannot reach the unserved head.",
                         WithWatch(disclosure, servedWatch), databases), cancellationToken, startUtc);
                 }
 
-                var watch = await JudgeAsync(postgres, resolved.ServerName, "query_store", startUtc, now, cancellationToken);
+                var watch = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, startUtc, now, heldElsewhere: route is { UseRollup: true, RollupFloorUtc: not null }, cancellationToken);
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus("empty", QuietWindowMessage(ScopedServer(resolved.DisplayName, databases), hours_back, "Query Store", watch), WithWatch(disclosure, watch), databases), cancellationToken, startUtc);
             }
 

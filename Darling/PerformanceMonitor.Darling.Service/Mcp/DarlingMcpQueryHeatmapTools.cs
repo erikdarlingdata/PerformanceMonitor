@@ -300,7 +300,8 @@ public sealed class DarlingMcpQueryHeatmapTools
                 /* #7167: an offline server's empty grid answers unavailable, as Lite's twin does. */
                 return await DarlingServerOfflineNote.EmptyAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, end,
-                    await EmptyAsync(postgres, resolved.DisplayName, resolved.ServerId, start, end, hours_back, notice, databaseFilter, cancellationToken: cancellationToken),
+                    await EmptyAsync(postgres, resolved.DisplayName, resolved.ServerId, start, end, hours_back, notice, databaseFilter,
+                        heldInRollup: plan is not null && plan.FromUtc <= start.AddHours(1), cancellationToken: cancellationToken),
                     cancellationToken, start);
             }
 
@@ -323,7 +324,7 @@ public sealed class DarlingMcpQueryHeatmapTools
     /// </summary>
     private static async Task<string> EmptyAsync(
         NpgsqlDataSource postgres, string serverName, int serverId, DateTime start, DateTime end, int hours_back,
-        McpWindowNotice notice, DatabaseFilter databaseFilter, CancellationToken cancellationToken)
+        McpWindowNotice notice, DatabaseFilter databaseFilter, bool heldInRollup, CancellationToken cancellationToken)
     {
         /* #10212: the engine gate first (permanent outranks fixable). Lite's twin does the same. */
         if (await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken) is { } engineGap)
@@ -378,7 +379,7 @@ public sealed class DarlingMcpQueryHeatmapTools
 
         if (!notice.IsUnavailable)
         {
-            notice = notice.Judged(await CollectorWatchReader.JudgeAsync(postgres, serverId, null, "query_stats", start, end, cancellationToken: cancellationToken), end);
+            notice = notice.Judged(await DarlingMcpWindowNotice.JudgeHeldAsync(postgres, serverId, "query_stats", start, end, heldInRollup, cancellationToken), end);
         }
 
         /* #12948: a filtered answer keeps its own sentence, and the part of the range nobody watched is said after it. */

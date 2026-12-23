@@ -246,14 +246,15 @@ public sealed partial class DarlingMcpDataTools
                 }
 
                 return McpHelpers.Status(
-                    "empty",
+                    "unavailable",
                     "raw query_stats holds nothing in this window; the hourly rollup, which covers this window, cannot " + string.Join(" or ", cannot),
                     new
                     {
                         filter_applied = filterApplied,
                         effective_start = (string?)null,
                         effective_hours_back = (double?)null,
-                        window_truncated = true
+                        window_truncated = true,
+                        window_state = "not_held"
                     });
             }
 
@@ -266,7 +267,7 @@ public sealed partial class DarlingMcpDataTools
                 if (tagFilter.Active)
                 {
                     return await UnwatchedMissAsync(
-                        postgres, resolved.ServerName, "query_stats", requestedStart, now,
+                        postgres, resolved.ServerId, resolved.ServerName, "query_stats", requestedStart, now,
                         async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
                             ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken),
                         rolledUp: hourly,
@@ -283,7 +284,7 @@ public sealed partial class DarlingMcpDataTools
                 if (minMaxDop > 0)
                 {
                     return await UnwatchedMissAsync(
-                        postgres, resolved.ServerName, "query_stats", requestedStart, now,
+                        postgres, resolved.ServerId, resolved.ServerName, "query_stats", requestedStart, now,
                         async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
                             ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken),
                         rolledUp: hourly,
@@ -313,9 +314,11 @@ public sealed partial class DarlingMcpDataTools
                     var probe = await DarlingDataReader.GetQueryStatsSnapshotProbeAsync(postgres, resolved.ServerId, requestedStart, now, databases, cancellationToken);
                     if (probe.SnapshotsInWindow > 0)
                     {
+                        /* #12948: snapshots in one part of the range say nothing for the part nobody watched. */
+                        watched = await CollectorWatchReader.JudgeAsync(postgres, resolved.ServerId, null, "query_stats", requestedStart, now, cancellationToken: cancellationToken);
                         return McpHelpers.Status(
                             "empty",
-                            McpHelpers.SnapshotsWithoutDeltaMessage(resolved.DisplayName, hours_back, probe.SnapshotsInWindow, probe.NewestMeasuredDeltaAt, now),
+                            McpHelpers.SnapshotsWithoutDeltaMessage(resolved.DisplayName, hours_back, probe.SnapshotsInWindow, probe.NewestMeasuredDeltaAt, now, watched),
                             new
                             {
                                 snapshots_in_window = probe.SnapshotsInWindow,
@@ -357,10 +360,8 @@ public sealed partial class DarlingMcpDataTools
             if (rows.Count == 0)
             {
                 var emptyPage = await EmptyPageAsync();
-                /* #12948: "not_held" is about the raw rows, and an hourly read was served from the rollup, which holds the range. */
-                var heldInRollup = hourly && watched?.State == "not_held";
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now,
-                    WithWindowHints(emptyPage, DarlingMcpWindowNotice.Build(floor, requestedStart, "query_stats", emptyAnswer: true), ranFacts, requestedStart, "query_stats", heldInRollup ? null : watched, now), cancellationToken, requestedStart);
+                    WithWindowHints(emptyPage, DarlingMcpWindowNotice.Build(floor, requestedStart, "query_stats", emptyAnswer: true), ranFacts, requestedStart, "query_stats", watched, now), cancellationToken, requestedStart);
             }
 
             /* #2320: what fraction of the box's measured CPU the RETURNED rows explain — numerator is
@@ -724,7 +725,7 @@ public sealed partial class DarlingMcpDataTools
                 if (tagFilter.Active)
                 {
                     var miss = await UnwatchedMissAsync(
-                        postgres, resolved.ServerName, "procedure_stats", requestedStart, now,
+                        postgres, resolved.ServerId, resolved.ServerName, "procedure_stats", requestedStart, now,
                         async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
                             ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken),
                         rolledUp: routed.Tier == RetentionTier.Hourly,
@@ -738,27 +739,36 @@ public sealed partial class DarlingMcpDataTools
                 }
 
                 WatchVerdict? watched = null;
+                async Task<WatchVerdict> JudgeServedAsync() => watched ??= await DarlingMcpWindowNotice.JudgeHeldAsync(
+                    postgres, resolved.ServerId, "procedure_stats", requestedStart, now, heldElsewhere: routed.Tier == RetentionTier.Hourly, cancellationToken);
+                /* #12948: raw rows that are held but do not match the request are not a purged range. */
                 var emptyPage = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
-                    ?? (routed.RawForced
+                    ?? (routed.RawForced && (await JudgeServedAsync()).State is not ("all_clear" or "partly_watched")
                         /* #5226: a reads ranking that read raw (the io rollup, procedure_stats_io_hourly, did not reach back further
                            than raw), so an empty page here means raw holds nothing in the window while the stitched hourly rollups
                            (which cannot rank by reads) may — not that nothing was collected. */
                         ? McpHelpers.Status(
-                            "empty",
+                            "unavailable",
                             "raw procedure_stats holds nothing in this window; the hourly rollup, which covers this window, cannot rank by reads (the stitched rollups carry no per-procedure logical reads, and the io hourly rollup, procedure_stats_io_hourly, does not reach this window's start on this store). Rank by cpu, duration or executions to read the rollup.",
-                            new { window_truncated = true })
+                            new { effective_start = (string?)null, window_truncated = true, window_state = "not_held" })
                         /* #5633 item 3: the two-cycles reason is true only while the collector is new. Past two successful runs an
                            empty page means the collector looked and no procedure ran, so say that (shared words, Lite says the same). */
                         : EmptyProcedureStatsStatus(
-                            ranFacts ?? await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "procedure_stats", requestedStart, now, cancellationToken),
+                            ranFacts ??= await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "procedure_stats", requestedStart, now, cancellationToken),
                             hours_back, leftOut?.Count ?? 0,
-                            watched = await CollectorWatchReader.JudgeAsync(postgres, resolved.ServerId, null, "procedure_stats", requestedStart, now, cancellationToken: cancellationToken)));
+                            await JudgeServedAsync()));
                 /* #7724: the collector's no-run answers (no baseline yet, or no successful run inside the window) are unavailable, which EmptyAsync
                    below leaves alone. For a server that is offline by the SUCCESS-run rule the lead goes in front of them, so "check collection health"
                    is not the first thing an 8-day-offline server's caller reads. An empty or not_collected page is not touched here. */
                 emptyPage = await DarlingServerOfflineNote.WithLeadAsync(emptyPage!, postgres, resolved.ServerId, resolved.DisplayName, cancellationToken, now);
+                /* #12948: runs that stored nothing leave the rollup no bucket, and the range is still covered. */
+                if (emptyFloor is null && routed.Tier == RetentionTier.Hourly && ranFacts is { RowsCollectedInWindow: 0 } && watched is { IsAllClear: true })
+                {
+                    emptyFloor = requestedStart;
+                }
+
                 var emptyNotice = DarlingMcpWindowNotice.Build(emptyFloor, requestedStart, "procedure_stats", emptyAnswer: true);
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.WithDatabasesLeftOut(
                     WithWindowHints(emptyPage!, watched is null ? emptyNotice : emptyNotice.Judged(watched, now)), leftOut)!, cancellationToken, requestedStart);

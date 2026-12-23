@@ -114,20 +114,20 @@ internal static class DarlingMcpWindowNotice
     /// interval table or the daily rollup answered. They outlive raw's purge, so such an answer is judged on the collector's runs alone.
     /// </summary>
     internal static Task<WatchVerdict> JudgeQueryStoreAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, bool heldElsewhere, CancellationToken cancellationToken) =>
-        JudgeHeldAsync(postgres, serverId, "query_store", start, end, heldElsewhere, cancellationToken);
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, bool heldElsewhere, CancellationToken cancellationToken, DateTime? heldFrom = null) =>
+        JudgeHeldAsync(postgres, serverId, "query_store", start, end, heldElsewhere, cancellationToken, heldFrom);
 
     /// <summary>
     /// The verdict for a read that a rollup can serve: with <paramref name="heldElsewhere"/> the runs alone decide, because the rows the raw
-    /// table lost are still in the rollup.
+    /// table lost are still in the rollup. <paramref name="heldFrom"/>: where that tier's proven history starts, when the caller knows it.
     /// </summary>
     internal static async Task<WatchVerdict> JudgeHeldAsync(
-        NpgsqlDataSource postgres, int serverId, string collector, DateTime start, DateTime end, bool heldElsewhere, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, string collector, DateTime start, DateTime end, bool heldElsewhere, CancellationToken cancellationToken, DateTime? heldFrom = null)
     {
         try
         {
             var range = await CollectorWatchReader.ReadAsync(postgres, serverId, null, collector, start, end, cancellationToken);
-            return range is null ? WatchVerdict.Unknown : (heldElsewhere ? range with { HeldFromUtc = range.StartUtc } : range).Judge();
+            return range is null ? WatchVerdict.Unknown : (heldElsewhere ? range with { HeldFromUtc = heldFrom ?? range.StartUtc } : range).Judge();
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {

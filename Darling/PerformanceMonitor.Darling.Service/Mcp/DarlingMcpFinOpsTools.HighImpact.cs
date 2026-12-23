@@ -48,7 +48,10 @@ public sealed partial class DarlingMcpFinOpsTools
         Task<McpWindowNotice> NoticeAsync(bool emptyAnswer) => DarlingMcpWindowNotice.ReadAsync(
             () => DarlingMcpWindowNotice.Probe(postgres, sources, resolved.ServerName, start, now, ct),
             start, now, "query_stats", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: ct,
-            watched: emptyAnswer ? DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, start, now, logger, ct, "query_stats") : null);
+            watched: !emptyAnswer ? null
+                /* #12948: the hourly rollup holds what raw lost, so the runs alone decide. */
+                : route is not null ? () => DarlingMcpWindowNotice.JudgeHeldAsync(postgres, resolved.ServerId, "query_stats", start, now, heldElsewhere: true, ct)
+                : DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, start, now, logger, ct, "query_stats"));
 
         if (rows.Count == 0)
         {
