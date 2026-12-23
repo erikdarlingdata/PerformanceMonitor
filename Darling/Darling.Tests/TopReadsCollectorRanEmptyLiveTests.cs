@@ -223,12 +223,12 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
         Assert.Equal(JsonValueKind.Null, hints.GetProperty("truncation_note").ValueKind);
     }
 
-    private static void AssertNotCovered(JsonElement answer)
+    private static void AssertNotCovered(JsonElement answer, string note = "The store holds no collection of ")
     {
         var hints = answer.GetProperty("hints");
         Assert.Equal(JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
         Assert.True(hints.GetProperty("window_truncated").GetBoolean());
-        Assert.StartsWith("The store holds no collection of ", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+        Assert.StartsWith(note, hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -272,7 +272,7 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
             await PlantRunAsync(connection, ct, "procedure_stats", now.AddHours(-4), "SUCCESS", rows: 0);
             var none = JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresByCpu(postgres, ServerName, 1, as_of: now.ToString("o"))).RootElement;
             Assert.Equal("unavailable", none.GetProperty("status").GetString());
-            AssertNotCovered(none);
+            AssertNotCovered(none, "The procedure_stats collector did not run in this range");
 
             await PlantRunsAsync(connection, ct, "procedure_stats", now, 55, 0, 5);
             var ran = JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresByCpu(postgres, ServerName, 1, as_of: now.ToString("o"))).RootElement;

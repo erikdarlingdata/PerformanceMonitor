@@ -48,6 +48,7 @@ public sealed class ViewerPgQueryDetailGateLiveTests
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, MonitoredEngineKind.Postgres);
 
             var now = DateTime.UtcNow;
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(now.AddDays(-60)));
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "INSERT INTO pg_statement_stats (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel, calls, total_exec_time_ms, min_exec_time_ms, max_exec_time_ms, mean_exec_time_ms, rows_returned, shared_blks_hit, shared_blks_read, shared_blks_dirtied, shared_blks_written, temp_blks_read, temp_blks_written, blk_read_time_ms, blk_write_time_ms, wal_records, wal_fpi, wal_bytes, delta_calls, delta_total_exec_time_ms, delta_rows, sample_interval_seconds) "
                 + "VALUES ($1, $2, $3, $4, $5, 1, 10, TRUE, 100, 1000, 1.0, 20.0, 10.0, 100, 100, 10, 0, 0, 0, 0, 1.0, 0.0, 0, 0, 0, 100, 1000, 5, 60)",
@@ -73,7 +74,6 @@ public sealed class ViewerPgQueryDetailGateLiveTests
             /* #12948: one run says nothing for the rest of the range. Runs across all of it bring back the all-clear words. */
             Assert.Contains(" was watched, and nothing was found in it.", ran.Kcache.Message);
             Assert.DoesNotContain("This is not a collection gap", ran.Kcache.Message);
-            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(now.AddDays(-60)));
             for (var minutes = 115; minutes >= 0; minutes -= 5)
             {
                 await DarlingMcpTestData.ExecAsync(connection, ct,
