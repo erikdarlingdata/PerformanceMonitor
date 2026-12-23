@@ -110,7 +110,7 @@ public static class DataWindowFloor
 
         /// <summary>
         /// The collector's default retention days when the probe reads the retention edge from the schedule, or the collection
-        /// log's fixed horizon. Null when the schedule gives no edge (a rollup, a raw relation the gated purge owns, a collector
+        /// log's fixed horizon. Null when the schedule gives no edge (a rollup, a raw relation the gated purge owns, a dense collector
         /// floored at the baseline window): the probe walks to the oldest row at or before the window's end instead.
         /// </summary>
         public int? RetentionDefaultDays { get; }
@@ -334,7 +334,7 @@ public static class DataWindowFloor
             }
             else
             {
-                /* No schedule edge (a rollup, a raw relation the gated purge owns, a baseline-floored collector): the
+                /* No schedule edge (a rollup, a raw relation the gated purge owns, a dense baseline-floored collector): the
                    edge is the oldest row the server holds at or before the window's end, the rule before this probe
                    read coverage. Right for these dense tables, where a running server writes a row every collection
                    (every hour, for a rollup), so the oldest row IS where the table's coverage starts and a quiet

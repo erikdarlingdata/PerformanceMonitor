@@ -24,7 +24,7 @@ public sealed class ViewerSparseBaselineDataStartLiveTests
         await using var store = await SparseBaselineStore.CreateAsync(ct);
         var end = store.End;
         var start = end.AddDays(-7);
-        var viewer = new ViewerDataService(store.ConnectionString);
+        await using var viewer = new ViewerDataService(store.ConnectionString);
 
         await store.SeedServerAsync(-128874, "sparse-viewer", "pg_blocking", end.AddDays(-45), ct);
         await store.SeedRowAsync("pg_blocking_edges", -128874, "sparse-viewer", end.AddHours(-1), ct);
