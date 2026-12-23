@@ -44,6 +44,7 @@ public sealed class WatchedRangeSqlServerToolsLiveTests
     [InlineData("get_file_io_trend:db", "")]
     [InlineData("get_query_duration_trend", "so this window is genuinely quiet rather than broken")]
     [InlineData("get_query_store_duration_trend", "so this window is genuinely quiet rather than broken")]
+    [InlineData("get_procedure_duration_trend", "so this window is genuinely quiet rather than broken")]
     [InlineData("get_server_trend", "so this window is genuinely quiet rather than broken")]
     public async Task AnEmptyAnswer_IsQuietOnlyWhereItsCollectorWatchedToTheEnd_AgainstDevPostgres(string tool, string quietWords) =>
         await RunAsync(async (connection, dataSource, ct) =>
@@ -61,7 +62,8 @@ public sealed class WatchedRangeSqlServerToolsLiveTests
 
             await ClearRunsAsync(connection, ct);
             await SeedRunsAsync(connection, ct, 0, "ERROR");
-            var (_, failed, _) = await CallAsync(dataSource, tool);
+            var (failedStatus, failed, _) = await CallAsync(dataSource, tool);
+            Assert.Equal("unavailable", failedStatus);
             Assert.Contains("no run succeeded", failed, StringComparison.Ordinal);
             AssertNotQuiet(quietWords, failed);
         });
@@ -214,6 +216,7 @@ public sealed class WatchedRangeSqlServerToolsLiveTests
             "get_file_io_trend" => await DarlingMcpTrendTools.GetFileIoTrend(ds, ServerName, 24),
             "get_file_io_trend:db" => await DarlingMcpTrendTools.GetFileIoTrend(ds, ServerName, 24, database_name: "AppDb"),
             "get_query_duration_trend" => await DarlingMcpTrendTools.GetQueryDurationTrend(ds, ServerName, 24),
+            "get_procedure_duration_trend" => await DarlingMcpTrendTools.GetProcedureDurationTrend(ds, ServerName, 24),
             "get_query_store_duration_trend" => await DarlingMcpTrendTools.GetQueryStoreDurationTrend(ds, ServerName, 24),
             "get_server_trend" => await DarlingMcpServerTrendTools.GetServerTrend(ds, "total_waits", ServerName, 24),
             "get_long_query_completions" => await DarlingMcpLongQueryTools.GetLongQueryCompletions(ds, ServerName, 24),
@@ -231,7 +234,7 @@ public sealed class WatchedRangeSqlServerToolsLiveTests
     }
 
     private static readonly string[] Collectors =
-        ["blocked_process_report", "dmv_blocking_snapshot", "deadlocks", "wait_stats", "memory_stats", "file_io_stats", "query_stats", "query_store"];
+        ["blocked_process_report", "dmv_blocking_snapshot", "deadlocks", "wait_stats", "memory_stats", "file_io_stats", "query_stats", "procedure_stats", "query_store"];
 
     /// <summary>Half-hourly runs from before the 24 hour range until <paramref name="stoppedHoursAgo"/>, for every collector or for one.</summary>
     private static async Task SeedRunsAsync(NpgsqlConnection connection, CancellationToken ct, int stoppedHoursAgo, string status, string? only = null)
@@ -304,6 +307,9 @@ public sealed class WatchedRangeSqlServerToolsLiveTests
         await DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, delta_execution_count, delta_elapsed_time, delta_worker_time) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             CollectionIdGenerator.Next(), t, ServerId, ServerName, "AppDb", "0xWATCHED", 10L, 20000L, 10000L);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, delta_execution_count, delta_worker_time, delta_elapsed_time) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+            CollectionIdGenerator.Next(), t, ServerId, ServerName, "AppDb", "dbo", "Watched", 10L, 10000L, 20000L);
         await SeedQueryStoreRowAsync(connection, ct, at);
     }
 
@@ -331,7 +337,7 @@ public sealed class WatchedRangeSqlServerToolsLiveTests
     {
         foreach (var table in new[]
                  {
-                     "collection_log", "wait_stats", "memory_stats", "file_io_stats", "query_stats", "query_store_stats", "server_config", "trace_flags", "servers", "config_monitored_servers",
+                     "collection_log", "wait_stats", "memory_stats", "file_io_stats", "query_stats", "procedure_stats", "query_store_stats", "server_config", "trace_flags", "servers", "config_monitored_servers",
                  })
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM {table} WHERE server_id = $1", ServerId);

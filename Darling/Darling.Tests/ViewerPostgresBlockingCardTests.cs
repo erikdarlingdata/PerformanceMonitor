@@ -53,7 +53,7 @@ public sealed class ViewerPostgresBlockingCardTests
     {
         var quiet = Card(15, 0);
         quiet.BlockingWatched = false;
-        Assert.Equal(("--", "not watched in the past hour", HealthSeverity.Unknown), (quiet.BlockingDisplay, quiet.BlockingDetail, quiet.BlockingSeverity));
+        Assert.Equal(("--", "not measured in the past hour", HealthSeverity.Unknown), (quiet.BlockingDisplay, quiet.BlockingDetail, quiet.BlockingSeverity));
 
         var blocked = Card(15, 2);
         blocked.BlockingWatched = false;

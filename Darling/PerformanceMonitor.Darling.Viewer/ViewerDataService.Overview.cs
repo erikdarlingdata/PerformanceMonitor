@@ -1154,7 +1154,7 @@ public sealed class ServerSummaryItem
             /* #7616: PostgreSQL has captures, not waits, so no longest wait and no "Last"; the rate it banded on, then the sample size. */
             if (IsPostgres)
             {
-                if (!PgBlockingMeasured) return PgBlockingCapturesTotal > 0 ? "not watched in the past hour" : "no capture in the hour";
+                if (!PgBlockingMeasured) return PgBlockingCapturesTotal > 0 ? "not measured in the past hour" : "no capture in the hour";
                 if (PgBlockingCapturesTotal < ServerHealthClassifier.PostgresBlockingMinimumCaptures)
                 {
                     return ServerHealthClassifier.PostgresBlockingTooFewCapturesDetail;

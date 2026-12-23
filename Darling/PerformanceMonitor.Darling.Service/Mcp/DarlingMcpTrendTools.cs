@@ -1050,11 +1050,11 @@ public sealed class DarlingMcpTrendTools
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus(
                         "empty",
                         $"No Query Store samples were recorded for {ScopedServer(resolved.DisplayName, databases)} between {head:o} (the oldest hour the corrected rollup has materialized), and the end of the window. {QuietStretch(servedWatch)}; the part of the window before {head:o} is unserved rather than quiet (the rollup has not materialized it and this read no longer ranks the raw slab for it): run --backfill-rollups to materialize it. Widening hours_back finds newer samples only; it cannot reach the unserved head.",
-                        WithWatch(disclosure, servedWatch), databases), cancellationToken, startUtc);
+                        WithWatch(disclosure, servedWatch), databases, WatchedState(servedWatch)), cancellationToken, startUtc);
                 }
 
                 var watch = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, startUtc, now, heldElsewhere: route is { UseRollup: true, RollupFloorUtc: not null }, cancellationToken);
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus("empty", QuietWindowMessage(ScopedServer(resolved.DisplayName, databases), hours_back, "Query Store", watch), WithWatch(disclosure, watch), databases), cancellationToken, startUtc);
+                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus("empty", QuietWindowMessage(ScopedServer(resolved.DisplayName, databases), hours_back, "Query Store", watch), WithWatch(disclosure, watch), databases, WatchedState(watch)), cancellationToken, startUtc);
             }
 
             var trendReply = SerializeTrend(resolved.DisplayName, hours_back, points, disclosure,
@@ -1473,6 +1473,9 @@ public sealed class DarlingMcpTrendTools
         NpgsqlDataSource postgres, string serverName, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken) =>
         CollectorWatchReader.JudgeAsync(postgres, null, serverName, collectorName, startUtc, endUtc, cancellationToken: cancellationToken);
 
+    /// <summary>The <c>window_state</c> of an empty answer, null for an all-clear. <see cref="McpHelpers.WatchedStatus"/> reads it to change the status word (#12948).</summary>
+    private static string? WatchedState(WatchVerdict watch) => watch.IsAllClear ? null : watch.State;
+
     /// <summary>The disclosure of an empty answer, made to agree with the watched-range sentence beside it (#12948).</summary>
     private static TrendDisclosure WithWatch(TrendDisclosure disclosure, WatchVerdict watch)
     {
@@ -1564,7 +1567,7 @@ public sealed class DarlingMcpTrendTools
         if (rawReaches)
         {
             var watch = await JudgeAsync(postgres, probeServerName, collectorName, startUtc, windowEndUtc, cancellationToken);
-            return EmptyStatus("empty", QuietWindowMessage(scoped, hours_back, what, watch), WithWatch(disclosure, watch), databases);
+            return EmptyStatus("empty", QuietWindowMessage(scoped, hours_back, what, watch), WithWatch(disclosure, watch), databases, WatchedState(watch));
         }
 
         if (!pastRawHorizon && route.Coverage.RawOldestUtc is DateTime storeOldest)
@@ -1573,7 +1576,7 @@ public sealed class DarlingMcpTrendTools
             return EmptyStatus(
                 "empty",
                 $"No {what} samples were recorded for {scoped} between {storeOldest:o}: the oldest {route.RawTable} row this store holds for any server, and the end of the window. {QuietStretch(heldWatch)}; the part of the window before {storeOldest:o} predates the store's history rather than being quiet, and widening hours_back cannot reach it.",
-                WithWatch(disclosure, heldWatch), databases);
+                WithWatch(disclosure, heldWatch), databases, WatchedState(heldWatch));
         }
 
         /* Past the horizon on the raw route with the rollup present: coverage put the read here because the
