@@ -346,7 +346,9 @@ public sealed class DarlingMcpQueryHeatmapTools
         if (!hasInWindow && await DarlingMcpWindowNotice.NotHeldAsync(
             postgres, serverId, "query_stats", start, end, () => Task.FromResult(notice), "query stats", "the grid cannot be drawn", cancellationToken) is { } notHeld)
         {
-            return McpHelpers.Status("unavailable", notHeld.Finding, notHeld.Notice.AsHints());
+            /* The offline sentence goes in front: the finding holds for an offline server too, and the caller learns that nothing new arrives. */
+            return await DarlingServerOfflineNote.WithLeadAsync(
+                McpHelpers.Status("unavailable", notHeld.Finding, notHeld.Notice.AsHints()), postgres, serverId, serverName, cancellationToken, end);
         }
 
         if (!hasAny)

@@ -324,7 +324,8 @@ public sealed partial class DarlingMcpDataTools
                     ?? McpHelpers.Status("unavailable", "No query stats available for the specified time range.");
             }
 
-            if (rows.Count == 0 && !hourly)
+            /* A floor means raw holds a row at or before the window's end, so nothing of it was purged whole. */
+            if (rows.Count == 0 && !hourly && floor is null)
             {
                 ranFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_stats", requestedStart, now, cancellationToken);
                 if (await PurgedRawAnswerAsync(

@@ -271,6 +271,46 @@ public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloor
         Assert.Equal(DarlingMcpWindowNotice.NotHeldFinding("query stats", "no query can be ranked", 1), MessageOf(json));
     }
 
+    /// <summary>A live read of a server that stopped days ago: its rows of the window are purged, and the answer opens with the offline sentence.</summary>
+    [Fact]
+    public async Task TheHeatmap_OfAnOfflineServer_SaysSoBeforeTheFinding_AgainstDevPostgres()
+    {
+        await using var c = await OpenAsync();
+        var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
+        var last = Now.AddDays(-5);
+        await RunAsync(c, id, name, "query_stats", last, rows: 5);
+
+        var json = await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(_store.DataSource!, name, hours_back: 168, metric: "logical_reads", cancellationToken: Ct);
+
+        AssertNotHeld(json, "unavailable");
+        Assert.Equal(
+            DarlingServerOfflineNote.LeadFor(name, last, Now.AddDays(-100), Now) + " " + DarlingMcpWindowNotice.NotHeldFinding("query stats", "the grid cannot be drawn", 1),
+            MessageOf(json));
+    }
+
+    [Theory]
+    [InlineData("query_stats")]
+    [InlineData("procedure_stats")]
+    [InlineData("query_store_stats")]
+    public async Task ATopRead_OfAPastWindowInWhichNothingRan_NamesThatWindow_AgainstDevPostgres(string table)
+    {
+        await using var c = await OpenAsync();
+        var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
+        var end = Now.AddDays(-6);
+        await RunAsync(c, id, name, table, end.AddHours(-2), rows: 0);
+        await RunAsync(c, id, name, table, end, rows: 0);
+
+        var source = _store.DataSource!;
+        var message = MessageOf(table switch
+        {
+            "query_stats" => await DarlingMcpDataTools.GetTopQueriesByCpu(source, name, hours_back: 6, as_of: AsOf(end), cancellationToken: Ct),
+            "procedure_stats" => await DarlingMcpDataTools.GetTopProceduresByCpu(source, name, hours_back: 6, as_of: AsOf(end), cancellationToken: Ct),
+            _ => await DarlingMcpDataTools.GetQueryStoreTop(source, name, hours_back: 6, as_of: AsOf(end), cancellationToken: Ct),
+        });
+
+        Assert.Contains(end.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture), message, StringComparison.Ordinal);
+    }
+
     private static string? MessageOf(string json)
     {
         using var doc = JsonDocument.Parse(json);

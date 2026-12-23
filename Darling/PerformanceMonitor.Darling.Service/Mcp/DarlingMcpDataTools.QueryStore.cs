@@ -152,7 +152,8 @@ public sealed partial class DarlingMcpDataTools
             if (tablePlan is { } plan)
             {
                 effectiveStart = plan.ReadStart;
-                coverageFloor = plan.ReadStart;
+                /* #12963: a read start at or after the window's end reached none of the window, so no start is named. */
+                coverageFloor = plan.ReadStart < now ? plan.ReadStart : null;
                 /* The table's proven-complete history starts at its read bound. */
                 truncated = RawWindowFloor.IsTruncated(effectiveStart, requestedStart);
             }
@@ -254,7 +255,8 @@ public sealed partial class DarlingMcpDataTools
                         "queries did not run.");
             }
 
-            if (rows.Count == 0 && tablePlan is null && read.DailyDaysUsed == 0)
+            /* #12963: a floor means the tier that answered holds something of the window, so only an answer without one can be a purged window. */
+            if (rows.Count == 0 && coverageFloor is null && read.DailyDaysUsed == 0)
             {
                 ranFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_store", requestedStart, now, cancellationToken);
                 if (await PurgedRawAnswerAsync(
@@ -262,7 +264,8 @@ public sealed partial class DarlingMcpDataTools
                     async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
                         ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken)
                         ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken),
-                    cancellationToken) is { } purged)
+                    cancellationToken,
+                    () => IntervalTableFindingAsync(postgres, resolved.ServerId, requestedStart, now, databases, tablePlan, ranFacts.SuccessfulRunsInWindow ?? 0, cancellationToken)) is { } purged)
                 {
                     return purged;
                 }
@@ -387,6 +390,47 @@ public sealed partial class DarlingMcpDataTools
         {
             return McpHelpers.FormatError("get_query_store_top", ex);
         }
+    }
+
+    /// <summary>
+    /// #12963: the finding for a window whose raw rows are gone while the interval table may still hold it, or null when the table cannot.
+    /// A read of every database under <see cref="DarlingDataReader.QueryStoreTopMinWindow"/> never asks the table, so the gate is asked here
+    /// for the shortest window that would, ending at the same instant. Its answer decides whether that advice returns this window.
+    /// </summary>
+    private static async Task<string?> IntervalTableFindingAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, DatabaseFilter databases,
+        QueryStoreIntervalWide.WideReadPlan? served, long captures, CancellationToken cancellationToken)
+    {
+        if (served is null && !DarlingDataReader.QueryStoreTopMayReadTableFor(start, end, databases))
+        {
+            served = await DarlingDataReader.QueryStoreTopShortestTablePlanAsync(postgres, serverId, end, cancellationToken);
+        }
+
+        if (served is not { } plan)
+        {
+            return null;
+        }
+
+        var counted = $"The collection log counts {CountText.Plural(captures, "successful capture")} in it.";
+        if (plan.ReadStart < end)
+        {
+            return $"A read of every database over less than {DarlingDataReader.QueryStoreTopMinWindow.TotalHours:0} hours reads only the raw Query Store rows, and those are gone for this window, "
+                + $"so no query can be ranked. The interval table still holds this window{(plan.ReadStart > start ? " from " + McpHelpers.FormatEffectiveStart(plan.ReadStart) : "")}: "
+                + $"set hours_back to {DarlingDataReader.QueryStoreTopMinWindow.TotalHours:0} or more, or name a database_name. {counted}";
+        }
+
+        /* The read start is not the table's oldest row in two cases: a slow cadence or an unsettled log holds it at raw's floor, and the purge
+           edge keeps a margin above that row. */
+        var mayHoldRows = plan.StartBound switch
+        {
+            QueryStoreIntervalWide.WideStartBound.RawFloorSlowCadence or QueryStoreIntervalWide.WideStartBound.RawFloorLogNotYetCovering => true,
+            QueryStoreIntervalWide.WideStartBound.TablePurgeEdge => end > plan.ReadStart - QueryStoreIntervalWide.PurgeEdgeMargin,
+            _ => false,
+        };
+        return mayHoldRows
+            ? $"The raw Query Store rows of this window are gone, and the interval table is read for this server only from {McpHelpers.FormatEffectiveStart(plan.ReadStart)}, "
+                + $"after the window ends, so no query can be ranked. {counted}"
+            : null;
     }
 
     /// <summary>

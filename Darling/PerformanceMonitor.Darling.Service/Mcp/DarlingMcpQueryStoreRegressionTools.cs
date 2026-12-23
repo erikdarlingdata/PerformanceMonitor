@@ -476,9 +476,12 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                 return McpHelpers.Status("unavailable", aged.Message, DarlingMcpWindowNotice.Build(aged.Floor, baselineStart, "query_store_stats").AsHints());
             }
 
-            /* #12963: no later row is kept either, but the log shows that the window's runs stored some. */
+            /* #12963: no later row is kept either, but the log shows that the window's runs stored some. Arms of the interval tables that both
+               start at or after the window's end reached none of it, so their start is not the window's. */
+            var reachedNothing = tableSpans is not null && tableSpans.CostStart >= end && tableSpans.FailureStart >= end;
+            var windowNotice = reachedNothing ? DarlingMcpWindowNotice.Build(null, baselineStart, "query_store_stats", emptyAnswer: true) : notice;
             if (await DarlingMcpWindowNotice.NotHeldAsync(
-                postgres, serverId, "query_store", baselineStart, end, () => Task.FromResult(notice), "Query Store", "there is nothing to compare", cancellationToken) is { } notHeld)
+                postgres, serverId, "query_store", baselineStart, end, () => Task.FromResult(windowNotice), "Query Store", "there is nothing to compare", cancellationToken) is { } notHeld)
             {
                 return McpHelpers.Status("unavailable", notHeld.Finding, notHeld.Notice.AsHints());
             }
