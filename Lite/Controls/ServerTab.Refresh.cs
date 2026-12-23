@@ -1569,6 +1569,9 @@ public partial class ServerTab : UserControl
             ConnectionFailureSummary.Text = connectionFailureLine ?? string.Empty;
             ConnectionFailureSummary.Visibility = connectionFailureLine is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
             _collectionHealthFilterMgr!.UpdateData(collectionHealthTask.Result);
+            /* #12805: Recovered and Read source are hidden while no row fills them, as the web's hideWhenEmpty columns are. */
+            CollectorRecoveredColumn.Visibility = collectionHealthTask.Result.Any(row => !string.IsNullOrEmpty(row.RecoveredNote)) ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+            CollectorReadSourceColumn.Visibility = collectionHealthTask.Result.Any(row => !string.IsNullOrEmpty(row.ReadSource)) ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
             _collectionLogFilterMgr!.UpdateData(collectionLogTask.Result);
             ShowSweepPressure(collectionHealthTask.Result, healthReadFailed);
             ShowAlertingReads(AlertReadFailureCounter.Shared.ReadFor(_serverId.ToString()), tabClock);

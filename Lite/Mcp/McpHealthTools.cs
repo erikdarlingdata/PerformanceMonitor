@@ -106,7 +106,7 @@ public sealed class McpHealthTools
             if (row is { DataState: DailySummaryDataState.Purged })
                 return McpHelpers.Status(
                     "unavailable",
-                    $"{row.SummaryDate:yyyy-MM-dd} is before {resolved.DisplayName}'s retention_horizon ({row.RetentionHorizon:yyyy-MM-dd}): the per-signal tables the health band reads (deadlocks, blocking, CPU, memory, waits) have been purged for that day, so no health verdict is possible and the counts would be zeros by construction, not by measurement. Longer-lived sources may still record the day: collection_runs and alert_count below are real where non-zero.",
+                    DailySummaryRetention.PurgedDayMessage(row.SummaryDate, resolved.DisplayName, row.RetentionHorizon),
                     new
                     {
                         summary_date = row.SummaryDate.ToString("yyyy-MM-dd"),

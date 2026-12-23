@@ -80,6 +80,8 @@ public partial class ViewerServerTab
            await is not priced against contention that has already finished. */
         readFanOut.Release();
 
+        /* #12805: after the declared width ends, like the role read below, so it adds no lane to it. */
+        await Timed(timer, "collector cost read", _dataService.ApplyCollectorCostAsync(_server.ServerId, healthTask.Result));
         _extensionsNotOffered = notOfferedTask.Result;
         /* #12027: a PostgreSQL target's stored role is one keyed row, read on its own after the width above ends, so it adds no lane to the reads priced there. */
         var roleTask = ReadPostgresRoleAsync();
@@ -92,6 +94,7 @@ public partial class ViewerServerTab
         await ShowCollectionHealthAsync(
             healthTask.Result, logTask.Result, durationTask.Result, caveatsTask.Result, dataStartTask, startUtc, CollectionLogTruncationBanner,
             _collectionHealthFilterMgr!.UpdateData, _collectionLogFilterMgr!.UpdateData, RenderCollectorDurationChart, ShowCollectionCaveats);
+        CollapseEmptyCollectorColumns(healthTask.Result);
 
         ShowServerConnectionState();
         ShowConnectionFailures(healthTask.Result);
@@ -99,6 +102,13 @@ public partial class ViewerServerTab
         /* #8549: the two reads that follow the join are store reads too, so they are named rather than counted as client work. */
         await Timed(timer, "skipped slots read", ShowSkippedCyclesAsync());
         await Timed(timer, "sweep pressure read", ShowSweepPressureAsync());
+    }
+
+    /// <summary>#12805: Recovered and Read source are hidden while no row fills them, as the web's <c>hideWhenEmpty</c> columns are.</summary>
+    private void CollapseEmptyCollectorColumns(IReadOnlyCollection<CollectorHealthRow> rows)
+    {
+        CollectorRecoveredColumn.Visibility = rows.Any(r => !string.IsNullOrEmpty(r.RecoveredNote)) ? Visibility.Visible : Visibility.Collapsed;
+        CollectorReadSourceColumn.Visibility = rows.Any(r => !string.IsNullOrEmpty(r.ReadSource)) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>The PostgreSQL role the store holds for this server (<c>servers.is_in_recovery</c>), read with each Collection Health load. Null until read, for a server no connect has reported a role for, and when the read fails, which makes no claim (#12027).</summary>

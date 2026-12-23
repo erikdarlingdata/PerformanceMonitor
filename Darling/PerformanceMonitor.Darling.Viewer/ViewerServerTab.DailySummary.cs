@@ -49,6 +49,10 @@ public partial class ViewerServerTab
         /* #8549: the one store read is booked by name, and the calendar's cell build is a client step, so a slow Daily Summary says which it was. */
         var rows = await Timed(timer, "daily summary read", _dataService.GetDailySummaryRangeAsync(_server.ServerId, start, end));
 
+        /* #12805: a day with no row before this horizon reads as purged in the day detail. */
+        DailyCalendar.RetentionHorizon = await Timed(timer, "retention horizon read", _dataService.ReadRetentionHorizonAsync(System.Threading.CancellationToken.None));
+        DailyCalendar.ServerName = _server.DisplayName;
+
         ClientStep(timer, "calendar days build", () => DailyCalendar.Days = rows.Select(r => new PerformanceCalendarDay
         {
             Date = r.SummaryDate.Date,
@@ -59,6 +63,8 @@ public partial class ViewerServerTab
             TotalWaitSeconds = r.TotalWaitTimeSec,
             UniqueQueries = r.UniqueQueries,
             PeakBlockMs = r.MaxBlockDurationMs,
+            Purged = r.DataState == DailySummaryDataState.Purged,
+            DataNote = r.RetentionHorizon is { } horizon ? DailySummaryRetention.Note(r.DataState, horizon, r.SignalSourcesPresent) : null,
         }).ToList());
     }
 

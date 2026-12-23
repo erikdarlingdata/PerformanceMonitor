@@ -319,6 +319,12 @@ namespace PerformanceMonitor.Ui
             }
         }
 
+        /// <summary>#12805: the store's retention horizon, so a day with no row before it reads as purged, not as never collected.</summary>
+        public DateTime? RetentionHorizon { get; set; }
+
+        /// <summary>#12805: the server name the purged-day sentence names.</summary>
+        public string ServerName { get; set; } = string.Empty;
+
         /// <summary>
         /// (Re)populates the day-detail panel for <see cref="SelectedDate"/> from <see cref="DailyHealthBandCalculator"/>.
         /// Hidden when no day is selected or the selection is outside the displayed month. A selected day with no collection
@@ -355,6 +361,20 @@ namespace PerformanceMonitor.Ui
 
             DayDetailWhyLabel.Text = $"Why this day is {bandLabel}:";
             DayDetailReasons.ItemsSource = DailyHealthBandCalculator.BuildReasons(signals, day?.PeakBlockMs ?? 0);
+            DayDetailWhyLabel.Visibility = Visibility.Visible;
+
+            var note = day?.DataNote;
+            var purged = day?.Purged ?? (RetentionHorizon is { } horizon
+                && DailySummaryRetention.StateFor(selected.Value, 0, 0, horizon) == DailySummaryDataState.Purged);
+            if (purged)
+            {
+                DayDetailWhyLabel.Visibility = Visibility.Collapsed;
+                DayDetailReasons.ItemsSource = null;
+                note = DailySummaryRetention.PurgedDayMessage(selected.Value, ServerName, RetentionHorizon);
+            }
+
+            DayDetailNote.Text = note ?? string.Empty;
+            DayDetailNote.Visibility = note == null ? Visibility.Collapsed : Visibility.Visible;
 
             // Key metrics only make sense for a collected day.
             if (hasData)

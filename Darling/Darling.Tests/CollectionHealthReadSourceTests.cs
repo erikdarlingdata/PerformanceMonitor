@@ -279,4 +279,31 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
         Assert.Equal("read source: replica 12, primary 2", drill.Single(r => r.ReadSource != null).MessageFormatted);
         Assert.Equal("", drill.Single(r => r.ReadSource == null).MessageFormatted);
     });
+
+    /// <summary>#12805: the viewer's grid reads the web's p95, rows and runs with rows, and the Collection Log its in-SQL store time.</summary>
+    [Fact]
+    public Task ViewerReadsCarryTheCollectorCostAndTheStoreTimeInsideSql() => RunAsync(async (connection, postgres, ct) =>
+    {
+        var now = DateTime.UtcNow;
+        await InsertRunAsync(connection, "query_store", now.AddMinutes(-5), null, ct);
+        await InsertRunAsync(connection, "query_store", now.AddMinutes(-9), null, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE collection_log SET plan_fetch_probe_ms = 7, plan_fetch_write_ms = 4 WHERE server_id = $1 AND collection_time > (now() AT TIME ZONE 'utc') - INTERVAL '7 minutes'",
+            ServerId);
+
+        await using var viewer = new ViewerDataService(ConnectionString!);
+        var rows = await viewer.GetCollectionHealthAsync(ServerId, ct);
+        var before = rows.Single(r => r.CollectorName == "query_store");
+        Assert.Equal("--", before.P95DurationFormatted);
+        Assert.Null(before.RowsStored);
+
+        await viewer.ApplyCollectorCostAsync(ServerId, rows, ct);
+        Assert.Equal(10, before.RowsStored);
+        Assert.Equal(2, before.RunsWithRows);
+        Assert.NotNull(before.P95DurationMs);
+        Assert.Null(before.OutputFinding);
+
+        var log = await viewer.GetCollectionLogByCollectorAsync(ServerId, "query_store", now.AddHours(-1), now.AddMinutes(1), ct);
+        Assert.Equal(new long?[] { 11, null }, log.Select(r => r.SqlStoreMs).ToArray());
+    });
 }

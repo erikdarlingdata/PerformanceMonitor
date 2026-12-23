@@ -4464,6 +4464,15 @@
                                 <DataGridTextColumn Binding="{Binding AvgDurationFormatted}" Width="120" MinWidth="120" SortMemberPath="AvgDurationMs">
                                     <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgDurationFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Avg Duration" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                 </DataGridTextColumn>
+                                <DataGridTextColumn Binding="{Binding P95DurationFormatted}" ElementStyle="{StaticResource NumericCell}" Width="120" MinWidth="120" SortMemberPath="P95DurationMs">
+                                    <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="P95DurationFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="p95 Duration" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
+                                </DataGridTextColumn>
+                                <DataGridTextColumn Binding="{Binding RowsStored, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="90" MinWidth="90">
+                                    <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="RowsStored" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Rows" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
+                                </DataGridTextColumn>
+                                <DataGridTextColumn Binding="{Binding RunsWithRows, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="120" MinWidth="120">
+                                    <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="RunsWithRows" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Runs w/ Rows" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
+                                </DataGridTextColumn>
                                 <DataGridTextColumn Binding="{Binding LastSuccessFormatted}" Width="140" MinWidth="140" SortMemberPath="LastSuccessTime">
                                     <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="LastSuccessFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Last Success" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                 </DataGridTextColumn>
@@ -4474,6 +4483,38 @@
                                 <DataGridTextColumn Binding="{Binding NoteFormatted}" Width="*" MinWidth="160">
                                     <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="NoteFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Note" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap" ToolTip="What a non-failing run reported: an enumeration that came back with 0 items, or items whose enumeration probe failed. Not an error - an empty target is legitimately empty. A collector's label=value counts are its latest noted run's, not a window total."/></DockPanel></DataGridTextColumn.Header>
                                 </DataGridTextColumn>
+                                <DataGridTemplateColumn x:Name="CollectorRecoveredColumn" Width="220" MinWidth="160" SortMemberPath="RecoveredNote">
+                                    <DataGridTemplateColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="RecoveredNote" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Recovered" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTemplateColumn.Header>
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding RecoveredNote}" TextTrimming="CharacterEllipsis" ToolTip="{Binding RecoveredNote}"/>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTemplateColumn x:Name="CollectorReadSourceColumn" Width="160" MinWidth="160" SortMemberPath="ReadSource">
+                                    <DataGridTemplateColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="ReadSource" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Read source" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTemplateColumn.Header>
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding ReadSource}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ReadSource}"/>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTemplateColumn Width="220" MinWidth="160" SortMemberPath="OutputFinding">
+                                    <DataGridTemplateColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="OutputFinding" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Output" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTemplateColumn.Header>
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding OutputFinding}" TextTrimming="CharacterEllipsis" ToolTip="{Binding OutputFinding}"/>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTemplateColumn Width="220" MinWidth="160" SortMemberPath="AnyRegressionFinding">
+                                    <DataGridTemplateColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AnyRegressionFinding" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Regression" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTemplateColumn.Header>
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding AnyRegressionFinding}" TextTrimming="CharacterEllipsis" ToolTip="{Binding AnyRegressionFinding}"/>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
                             </DataGrid.Columns>
                         </DataGrid>
                         </Grid>
@@ -4549,20 +4590,13 @@
                                 <DataGridTextColumn Binding="{Binding DurationFormatted}" Width="90" SortMemberPath="DurationMs">
                                     <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="DurationFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Duration" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                 </DataGridTextColumn>
-                                <!-- #3192: "SQL (ms)" names the PHASE and deliberately not the side. On a collector
-                                     that fetches plan XML or statement text the driver's SQL slice contains the
-                                     monitoring store's own probe and write-back, so a header naming the monitored
-                                     server would be false here - which is why the web grid's "On Server" was
-                                     renamed rather than annotated. The web grid also carries a "Store (in SQL)"
-                                     breakout; this grid does NOT, and the reason is the row type rather than an
-                                     oversight: CollectionLogRow and both backing queries are verbatim copies of
-                                     Lite's, Lite runs no deferred fetch, and Lite's store has no V110 columns - so
-                                     the breakout would either fork a deliberately-verbatim type or add
-                                     permanently-NULL DuckDB columns, which is the outcome the two-store parity
-                                     rule prevents (V110 declined a Lite twin on the same ground).
-                                     get_collection_log's sql_store_ms is the attribution. -->
+                                <!-- #3192: "SQL (ms)" names the phase, not the side. #12805: "Store (in SQL)" is the part of it spent against the
+                                     monitoring store (get_collection_log's sql_store_ms). Lite has no such fetch, so it has no such column. -->
                                 <DataGridTextColumn Binding="{Binding SqlDurationFormatted}" Width="90" SortMemberPath="SqlDurationMs">
                                     <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="SqlDurationFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="SQL (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
+                                </DataGridTextColumn>
+                                <DataGridTextColumn Binding="{Binding SqlStoreFormatted}" Width="120" SortMemberPath="SqlStoreMs">
+                                    <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="SqlStoreFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Store (in SQL)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                 </DataGridTextColumn>
                                 <!-- Store phase: the store column is duckdb_duration_ms, but on the Darling
                                      side it records the Postgres write time — labelled "Store (ms)". -->

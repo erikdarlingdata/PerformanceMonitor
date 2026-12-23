@@ -201,6 +201,8 @@
                 </ItemsControl>
 
                 <!-- Key metrics line -->
+                <TextBlock x:Name="DayDetailNote" FontSize="12" Margin="0,0,0,10" TextWrapping="Wrap" Visibility="Collapsed"
+                           Foreground="{DynamicResource ForegroundBrush}"/>
                 <TextBlock x:Name="DayDetailMetrics" FontSize="12" Margin="0,0,0,10" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundDimBrush}"/>
 
