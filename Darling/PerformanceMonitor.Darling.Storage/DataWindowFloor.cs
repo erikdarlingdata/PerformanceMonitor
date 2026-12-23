@@ -546,8 +546,8 @@ public static class DataWindowFloor
 
     /// <summary>
     /// Whether <paramref name="source"/> holds a row of one server at or before <paramref name="instantUtc"/> (#12836): a logged run
-    /// for a <see cref="Source.ForCollectorRuns"/> source, and only from the purge edge up for a sparse one (#12880). One index
-    /// descent per chunk.
+    /// for a <see cref="Source.ForCollectorRuns"/> source. For a sparse one (#12880), a run from the purge edge up, or a row the purge
+    /// has not taken yet: chunks go oldest first, so what follows that row is still stored. One index descent per chunk.
     /// </summary>
     public static async Task<bool> HoldsRowAtOrBeforeAsync(
         NpgsqlDataSource postgres, Source source, int serverId, DateTime instantUtc, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
@@ -560,8 +560,11 @@ public static class DataWindowFloor
         var edge = source is { RetentionFloorDays: not null, RetentionDefaultDays: int days }
             ? $" AND f.{source.TimeColumn} >= $3 - make_interval(days => {HorizonSql(source, days)})"
             : string.Empty;
+        var kept = source.RowsRelation is { } rows
+            ? $" OR EXISTS (SELECT 1 FROM {PgSchemaGenerator.CollectSchema}.{rows} AS h WHERE h.server_id = $1 AND h.collection_time <= $2)"
+            : string.Empty;
         await using var command = postgres.CreateCommand(
-            $"SELECT EXISTS (SELECT 1 FROM {PgSchemaGenerator.CollectSchema}.{source.Relation} AS f WHERE f.server_id = $1{runs} AND f.{source.TimeColumn} <= $2{edge})");
+            $"SELECT EXISTS (SELECT 1 FROM {PgSchemaGenerator.CollectSchema}.{source.Relation} AS f WHERE f.server_id = $1{runs} AND f.{source.TimeColumn} <= $2{edge}){kept}");
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(instantUtc, DateTimeKind.Unspecified));
