@@ -168,7 +168,7 @@ export function perfcastLimitRows(data) {
       limit: limitText || "not known",
       basis: f.limit.basis,
       state: f.state,
-      state_text: (f.use_note === "not_checked" ? "unchecked" : perfcastWords(f.state)) + (f.untested ? ", untested" : ""),
+      state_text: (f.use_note === "not_checked" ? "not checked" : perfcastWords(f.state)) + (f.untested ? ", untested" : ""),
       headroom: f.sentence,
     });
   }

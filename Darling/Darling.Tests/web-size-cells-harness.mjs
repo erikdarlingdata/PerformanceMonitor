@@ -125,7 +125,7 @@ out.r2 = {
   finopsUsed: cells(dbSizes.COLUMNS, [{ used_size_mb: 0.25 }], "Used Size"),
   finopsFree: cells(dbSizes.COLUMNS, [{ free_space_mb: 0.25 }], "Free Space"),
   finopsVolumeFree: cells(dbSizes.COLUMNS, [{ volume_free_mb: 0.5 }], "Volume free"),
-  versionStoreData: cells(versionStore.COLUMNS, [{ database_data_size_mb: 4.5 }], "Database data size"),
+  versionStoreData: cells(versionStore.COLUMNS, [{ database_data_size_mb: 4.5 }], "Data Files"),
   /* #7945: the volume's total reads as its free space beside it does; a PostgreSQL byte column reads in bytes, not as a bare count. */
   finopsVolumeTotal: cells(dbSizes.COLUMNS, [{ volume_total_mb: 500 }, { volume_total_mb: 80000 }], "Volume total"),
   pgTempBytes: cells(pg.PG_DATABASE_COLUMNS, [{ database: "d", temp_bytes: 2 * 1024 * 1024, avg_temp_file_bytes: 1536 }], "Temp Bytes"),
