@@ -124,7 +124,7 @@ internal static class DarlingMcpHeadroomPlanRisk
             var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException || ex is OperationCanceledException;
             return new(Status(StateFailed, timedOut
                 ? string.Create(Inv, $"The plan risk read timed out after {commandTimeoutSeconds} s, so no plan risks are given. The CPU answer is complete.")
-                : $"The plan risk read failed ({ex.GetType().Name}), so no plan risks are given. The CPU answer is complete."), null);
+                : $"The plan risk read failed ({DarlingPlanRiskRead.FailureName(ex)}), so no plan risks are given. The CPU answer is complete."), null);
         }
     }
 

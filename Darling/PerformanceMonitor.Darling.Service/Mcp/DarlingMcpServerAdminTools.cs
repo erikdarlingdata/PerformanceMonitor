@@ -1021,6 +1021,11 @@ ORDER BY d.host, d.database";
             return (null, Invalid(hostRefusal));
         }
 
+        if (engine != EngineSqlServer && PostgresHostSetting.Refusal(host) is { } postgresHostRefusal)
+        {
+            return (null, Invalid(postgresHostRefusal));
+        }
+
         /* The same rule DarlingConfig.Validate enforces for a file entry, enforced here so the two onboarding
            paths cannot disagree: PostgreSQL has no integrated-auth path, and defaulting auth to Windows means
            an entry that just says {"host": ..., "engine": "postgres"} would otherwise be accepted and then
