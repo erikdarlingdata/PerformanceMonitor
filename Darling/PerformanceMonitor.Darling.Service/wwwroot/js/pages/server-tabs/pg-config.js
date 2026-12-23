@@ -75,12 +75,14 @@ export function pgSchemaWhatChanged(r) {
   if (d.indexes) parts.push(counted(d.indexes, "index", "indexes"));
   if (d.constraints) parts.push(counted(d.constraints, "constraint", "constraints"));
   if (d.triggers) parts.push(counted(d.triggers, "trigger", "triggers"));
-  /* The stored names are one list for both directions, so they are written only when the row has one direction. */
-  const names = !(d.partitions_added && d.partitions_dropped) && d.partition_names && d.partition_names.length ? d.partition_names : null;
+  /* The stored names are one list: the added partitions first, then the dropped ones, cut at a cap. */
+  let names = d.partition_names || [];
   for (const [count, verb] of [[d.partitions_added, "added"], [d.partitions_dropped, "dropped"]]) {
     if (!count) continue;
-    const more = names && count > names.length ? " and " + (count - names.length) + " more" : "";
-    parts.push(counted(count, "partition", "partitions") + " " + verb + (names ? " (" + names.join(", ") + more + ")" : ""));
+    const shown = names.slice(0, count);
+    names = names.slice(count);
+    const more = count > shown.length ? " and " + (count - shown.length) + " more" : "";
+    parts.push(counted(count, "partition", "partitions") + " " + verb + (shown.length ? " (" + shown.join(", ") + more + ")" : ""));
   }
   if (d.bytes_before != null && d.bytes_after != null) parts.push(fmtBytes(d.bytes_before) + " to " + fmtBytes(d.bytes_after));
   if (d.not_listed) parts.push(counted(d.not_listed, "more change", "more changes"));

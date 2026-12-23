@@ -72,7 +72,7 @@ public sealed class PgSchemaChangesPageTests
         Assert.Equal("2 indexes, 1 constraint, 3 triggers", Line("counts"));
         Assert.Equal("3 partitions added (p1, p2, p3)", Line("partitionsNamed"));
         Assert.Equal("22 partitions dropped (p1, p2 and 20 more)", Line("partitionsMore"));
-        Assert.Equal("1 partition added, 2 partitions dropped", Line("partitionsBoth"));
+        Assert.Equal("1 partition added (p1), 2 partitions dropped (p2, p3)", Line("partitionsBoth"));
         Assert.Equal("1.2 GB to 3.4 GB", Line("bytes"));
         Assert.Equal("120 more changes", Line("notListed"));
         Assert.Equal("was public.old_name, dropped and created again, added a, body changed", Line("ordered"));
