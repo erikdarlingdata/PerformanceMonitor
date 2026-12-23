@@ -126,8 +126,8 @@ public sealed class ViewerStoreHealthTests
         Assert.Contains("0 tables without a usable empty space estimate", header);
         Assert.Contains("1 table without a usable empty space estimate", StoreHealthRows.HeaderText(oneWithoutEstimate));
 
-        Assert.StartsWith("1 store index.", StoreHealthRows.IndexHeaderText(new[] { IndexRow("ix_only", 100) }));
-        Assert.StartsWith("2 store indexes.", StoreHealthRows.IndexHeaderText(new[] { IndexRow("ix_one", 100), IndexRow("ix_two", 200) }));
+        Assert.StartsWith("1 index:", StoreHealthRows.IndexHeaderText(new[] { IndexRow("ix_only", 100) }));
+        Assert.StartsWith("2 indexes:", StoreHealthRows.IndexHeaderText(new[] { IndexRow("ix_one", 100), IndexRow("ix_two", 200) }));
 
         var measure = new StoreTableMeasure("collect.store_things", 1, 1, 0, 0.0, 1, 1.0, 0, 0, 0, 1, 0, 0, 0, 100, 8000, 0.9, 100, false,
             VerdictDense, "Dense.", 5);
@@ -488,5 +488,15 @@ public sealed class ViewerStoreHealthTests
         await cancelled.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ViewerDataService.ReadLastSizesHealthAsync(
             store, (_, token) => Task.FromCanceled<MeasuredSizePass?>(token), now, cancelled.Token));
+    }
+
+    [Fact]
+    public void KindAndIndexRatio_ReadAsTheWebPageWordsThem()
+    {
+        Assert.Equal("Table", StoreHealthRows.Table(TableRow()).Kind);
+        Assert.Equal("Hypertable, 6 chunks", StoreHealthRows.Table(TableRow(kind: KindHypertable) with { ChunkCount = 6 }).Kind);
+        Assert.Equal("Partitioned table, 1 partition", StoreHealthRows.Table(TableRow(kind: KindPartitioned) with { LeafCount = 1 }).Kind);
+        Assert.Equal("Continuous aggregate", StoreHealthRows.Table(TableRow(kind: KindContinuousAggregate)).Kind);
+        Assert.Equal(string.Create(CultureInfo.CurrentCulture, $"{50.0:N1}%"), StoreHealthRows.Index(IndexRow("ix_half", 100)).Ratio);
     }
 }

@@ -134,7 +134,7 @@ internal static class StoreHealthRows
 
     /// <summary>Why the per-day columns are empty when the statistics were never reset (#8823).</summary>
     internal const string RatesUnknownText =
-        "The per-day columns are empty because the statistics were never reset: the counters are older than the last start, so their age is not known. A statistics reset gives rates.";
+        "Per-day columns are empty because statistics were never reset. A statistics reset gives rates.";
 
     /// <summary>The "Counted since" cell. A statistics reset dates the counters, so the rates beside it are worked out from it. With no reset the
     /// counters are older than the last start by an unknown amount: the cell reads "before" that start and the rates are empty (#8823).</summary>
@@ -209,6 +209,17 @@ internal static class StoreHealthRows
         : r.VacuumTriggerRows is { } trigger ? $"At {Number((long)trigger)} dead rows"
         : PgDisplay.NotApplicableText;
 
+    /// <summary>The "Kind" cell in the web page's words (#12805), with the chunk or partition count where there is one.</summary>
+    internal static string KindText(StoreTableHealthRow r) => r.Kind switch
+    {
+        "table" => "Table",
+        "partitioned" => r.LeafCount > 0 ? "Partitioned table, " + CountText.Plural(r.LeafCount, "partition") : "Partitioned table",
+        "hypertable" => r.ChunkCount > 0 ? "Hypertable, " + CountText.Plural(r.ChunkCount, "chunk") : "Hypertable",
+        "continuous_aggregate" => "Continuous aggregate",
+        "materialized_view" => "Materialized view",
+        _ => r.Kind.Replace('_', ' '),
+    };
+
     internal static StoreTableRow Table(StoreTableHealthRow r)
     {
         var lastVacuum = Latest(r.LastVacuum, r.LastAutovacuum);
@@ -216,7 +227,7 @@ internal static class StoreHealthRows
         return new StoreTableRow
         {
             Table = QualifiedName(r.SchemaName, r.TableName),
-            Kind = r.Kind.Replace('_', ' '),
+            Kind = KindText(r),
             Flag = FlagText(r),
             IsFlagged = r.RewriteCandidate || r.Behind || r.RepeatedlyCancelled,
             TotalSize = PgDisplay.Bytes(r.TotalBytes),
@@ -327,7 +338,7 @@ internal static class StoreHealthRows
             SizeSort = r.Bytes,
             TableSize = PgDisplay.Bytes(r.HeapBytes),
             TableSizeSort = r.HeapBytes,
-            Ratio = r.IndexToHeapRatio is { } ratio ? string.Create(CultureInfo.CurrentCulture, $"{ratio:N2}") : PgDisplay.NotApplicableText,
+            Ratio = r.IndexToHeapRatio is { } ratio ? Share(ratio) : PgDisplay.NotApplicableText,
             RatioSort = r.IndexToHeapRatio,
             Scans = Number(r.IndexScans),
             ScansSort = r.IndexScans,
@@ -448,13 +459,15 @@ internal static class StoreHealthRows
         return rows.Any(r => !r.RatesKnown) ? text + " " + RatesUnknownText : text;
     }
 
-    /// <summary>The settings line's short form (#12805): the write budget sentence, with autovacuum off and cancels kept.</summary>
+    /// <summary>The settings line's short form (#12805): the write budget, autovacuum on or off with its workers, and the cancels. Off comes first.</summary>
     internal static string AutovacuumSettingsShortText(StoreAutovacuumSettings s)
     {
         var full = AutovacuumSettingsText(s);
         var budgetEnd = full.IndexOf(s.AutovacuumOn ? "Autovacuum is on" : "Autovacuum is off", StringComparison.Ordinal);
-        var text = (s.AutovacuumOn ? "" : "Autovacuum is off. ") + full[..budgetEnd].TrimEnd();
-        return s.CancelsInWindow == 0 ? text : text + " " + full[full.IndexOf("The store log has", StringComparison.Ordinal)..];
+        var budget = full[..budgetEnd].TrimEnd();
+        var state = (s.AutovacuumOn ? "Autovacuum is on" : "Autovacuum is off") + $": {Number(s.WorkersRunning)} of {Number(s.MaxWorkers)} workers running.";
+        var cancels = full[full.IndexOf("The store log has", StringComparison.Ordinal)..];
+        return s.AutovacuumOn ? $"{budget} {state} {cancels}" : $"{state} {budget} {cancels}";
     }
 
     /// <summary>A duration in seconds the way the web page writes it: "30 s", "1 min", "2 h".</summary>
@@ -517,8 +530,8 @@ internal static class StoreHealthRows
 
     /// <summary>The index section's header line.</summary>
     internal static string IndexHeaderText(IReadOnlyList<StoreIndexHealthRow> indexes) =>
-        $"{CountText.Plural(indexes.Count, "store index", "store indexes")}. {Number(indexes.Count(r => r.LargerThanHeap))} larger than their table, "
-        + $"{Number(indexes.Count(r => r.RarelyUsed))} rarely used, {Number(indexes.Count(r => !r.Valid))} invalid.";
+        $"{CountText.Plural(indexes.Count, "index", "indexes")}: {Number(indexes.Count(r => !r.Valid))} invalid, "
+        + $"{Number(indexes.Count(r => r.LargerThanHeap))} larger than their table, {Number(indexes.Count(r => r.RarelyUsed))} rarely used. Flagged indexes come first.";
 
     /// <summary>#9364: what a tables or indexes read did, written after its time in the slow-load line: how many relations it sized, and
     /// whether the store measured them for this call or the call took the measurement the Viewer already held, with that measurement's age.

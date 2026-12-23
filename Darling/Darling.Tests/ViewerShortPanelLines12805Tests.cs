@@ -29,7 +29,7 @@ public sealed class ViewerShortPanelLines12805Tests
     {
         var off = new StoreAutovacuumSettings(false, 3, 0, 60, 200, "autovacuum_vacuum_cost_limit", 2, "autovacuum_vacuum_cost_delay", 65536, "maintenance_work_mem", 20, 8192, 8.0, 2, 0);
         var line = StoreHealthRows.AutovacuumSettingsShortText(off);
-        Assert.StartsWith("Autovacuum is off. Autovacuum write budget ", line, StringComparison.Ordinal);
+        Assert.StartsWith("Autovacuum is off: 0 of 3 workers running. Autovacuum write budget ", line, StringComparison.Ordinal);
         Assert.Contains("2 cancelled autovacuum", line, StringComparison.Ordinal);
         Assert.DoesNotContain("cost limit", line, StringComparison.Ordinal);
         Assert.Contains("cost limit", StoreHealthRows.AutovacuumSettingsText(off), StringComparison.Ordinal);

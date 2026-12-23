@@ -216,4 +216,18 @@ public sealed class ViewerFleetSweepsReadTests
         Assert.Equal("server 7", rows[1].Server);
         Assert.Equal($"1 of {FleetSweepWatchStateMachine.ExitConsecutiveSweeps} quiet to close", rows[1].Position);
     }
+
+    [Fact]
+    public void Liveness_ReadsInTheWebPagesWords()
+    {
+        var detail = (JsonObject)JsonNode.Parse("""
+            {"instruments_alive": true, "instrument_liveness": {"alert_passes_total": 0, "alert_read_failures_total": 0, "notes": []}}
+            """)!;
+
+        var text = FleetSweepsRows.Liveness(detail);
+
+        Assert.StartsWith("Yes, alerts and collection were running", text, StringComparison.Ordinal);
+        Assert.Contains("Alert checks run: 0 (no earlier count to compare)", text, StringComparison.Ordinal);
+        Assert.Contains("Alert checks that could not read: 0", text, StringComparison.Ordinal);
+    }
 }

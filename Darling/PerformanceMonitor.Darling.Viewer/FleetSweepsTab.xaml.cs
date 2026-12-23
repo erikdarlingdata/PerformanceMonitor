@@ -229,7 +229,7 @@ public partial class FleetSweepsTab : UserControl
 
             var rows = FleetSweepsRows.WatchItems(node);
             WatchItemsDataGrid.ItemsSource = rows;
-            WatchLabel.Text = closed ? "Closed watch items" : "Open right now (open + carried)";
+            WatchLabel.Text = closed ? "Closed watch items" : "Open and carried";
             PerformanceMonitor.Ui.EmptyState.SetMessage(NoWatchMessage, closed
                 ? "No closed watch items."
                 : "No watch items are open or carried.");

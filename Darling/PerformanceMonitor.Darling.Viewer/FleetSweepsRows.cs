@@ -215,20 +215,20 @@ internal static class FleetSweepsRows
         return string.Join(", ", parts);
     }
 
-    /// <summary>The liveness block as text: the verdict, the counters and every note, as the web's liveness table words them.</summary>
+    /// <summary>"Did monitoring keep running?" as text: the answer, the counters and every note, in the web page's words (#12805).</summary>
     internal static string Liveness(JsonObject detail)
     {
         var lv = Obj(detail["instrument_liveness"]);
         var lines = new List<string>
         {
-            "Verdict: " + (Bool(detail, "instruments_alive", true) ? "alive" : "DEAD"),
+            Bool(detail, "instruments_alive", true) ? "Yes, alerts and collection were running" : "No, something stopped",
             "Service started: " + Local(Str(lv, "service_started_at")),
         };
-        if (Bool(lv, "baseline_reset", false)) lines.Add("Pass-counter baseline: reset by restart, so the advance is not judgeable this sweep");
-        var previous = lv["alert_passes_previous"] is JsonValue ? $" (previous {Num(Int(lv, "alert_passes_previous"))})" : " (no baseline)";
-        var advancing = lv["alert_passes_advancing"] is JsonValue av && av.TryGetValue<bool>(out var ab) ? (ab ? ", advancing" : ", frozen") : "";
-        lines.Add("Alert passes: " + Num(Int(lv, "alert_passes_total")) + previous + advancing);
-        lines.Add("Alert read failures: " + Num(Int(lv, "alert_read_failures_total")));
+        if (Bool(lv, "baseline_reset", false)) lines.Add("Service restart: The service restarted, so this sweep cannot tell whether alerts kept running");
+        var previous = lv["alert_passes_previous"] is JsonValue ? $" (previous sweep {Num(Int(lv, "alert_passes_previous"))})" : " (no earlier count to compare)";
+        var advancing = lv["alert_passes_advancing"] is JsonValue av && av.TryGetValue<bool>(out var ab) ? (ab ? ", still counting up" : ", not counting up") : "";
+        lines.Add("Alert checks run: " + Num(Int(lv, "alert_passes_total")) + previous + advancing);
+        lines.Add("Alert checks that could not read: " + Num(Int(lv, "alert_read_failures_total")));
         var faults = Objects(lv["server_read_faults"]).ToList();
         if (faults.Count > 0)
         {
