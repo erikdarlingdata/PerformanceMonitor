@@ -58,8 +58,8 @@ public sealed class AlertEditorScopeBehaviourTests
     private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()!).ToArray();
 
     [Theory]
-    [InlineData("breach", "Breach samples must be at least 1.")]
-    [InlineData("clear", "Clear samples must be at least 1.")]
+    [InlineData("breach", "Samples to fire must be at least 1.")]
+    [InlineData("clear", "Samples to resolve must be at least 1.")]
     [InlineData("interval", "The evaluation interval must be at least 30 seconds.")]
     public void TextThatIsNotAWholeNumberInRange_BlocksTheSaveAndThePreview(string box, string message)
     {

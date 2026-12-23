@@ -420,8 +420,8 @@ function alertSaveBlocker(model) {
 
 /** Why the sample counts or the interval cannot be sent, or null: each is digits only, at or above its floor. */
 function cadenceProblem(model) {
-  if (!wholeAtLeast(model.breachSamples, 1)) return "Breach samples must be at least 1.";
-  if (!wholeAtLeast(model.clearSamples, 1)) return "Clear samples must be at least 1.";
+  if (!wholeAtLeast(model.breachSamples, 1)) return "Samples to fire must be at least 1.";
+  if (!wholeAtLeast(model.clearSamples, 1)) return "Samples to resolve must be at least 1.";
   const interval = model.intervalSeconds.trim();
   if (interval !== "" && !wholeAtLeast(interval, MIN_INTERVAL_SECONDS)) {
     return "The evaluation interval must be at least " + MIN_INTERVAL_SECONDS + " seconds.";
