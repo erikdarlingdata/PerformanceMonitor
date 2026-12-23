@@ -97,6 +97,7 @@ public sealed class PgSchemaCatalogSqlLiveTests
         CREATE INDEX t_code_ix ON app.t (code) WHERE made > '2020-01-01 00:00:00+00';
         CREATE FUNCTION app.trg() RETURNS trigger LANGUAGE plpgsql SET work_mem = '4MB' AS $$ BEGIN /* secretbody */ RETURN NEW; END $$;
         CREATE TRIGGER t_trg BEFORE INSERT ON app.t FOR EACH ROW EXECUTE PROCEDURE app.trg();
+        CREATE FUNCTION app.m(app.mood) RETURNS app.mood LANGUAGE sql AS 'SELECT $1';
         CREATE VIEW app.v AS SELECT id, 'secretview'::text AS tag FROM app.t;
         CREATE MATERIALIZED VIEW app.mv AS SELECT id FROM app.t;
         CREATE TABLE app.ranged (k int, v int) PARTITION BY RANGE (k);
@@ -178,8 +179,12 @@ public sealed class PgSchemaCatalogSqlLiveTests
             ("ALTER TABLE app.t ALTER COLUMN ratio TYPE numeric", "table", "t"),
             ("ALTER TABLE app.t ALTER COLUMN code SET DEFAULT 'y'", "table", "t"),
             ("ALTER TABLE app.t SET (fillfactor = 70)", "table", "t"),
+            ("ALTER TABLE app.t RENAME COLUMN feeling TO mood_now", "table", "t"),
+            ("ALTER TABLE app.t ALTER COLUMN code SET NOT NULL", "table", "t"),
+            ("ALTER TABLE app.t ENABLE ROW LEVEL SECURITY", "table", "t"),
             ("DROP INDEX app.t_code_ix; CREATE INDEX t_code_ix ON app.t (code, id)", "index", "t_code_ix"),
             ("ALTER TABLE app.t DROP CONSTRAINT t_amount_check, ADD CONSTRAINT t_amount_check CHECK (amount > 1)", "constraint", "t_amount_check"),
+            ("ALTER INDEX app.t_code_ix SET (fillfactor = 60)", "index", "t_code_ix"),
             ("ALTER TABLE app.t DISABLE TRIGGER t_trg", "trigger", "t_trg"),
             ("CREATE OR REPLACE FUNCTION app.trg() RETURNS trigger LANGUAGE plpgsql SET work_mem = '4MB' AS $$ BEGIN RETURN NEW; END $$", "function", "trg()"),
             ("CREATE OR REPLACE VIEW app.v AS SELECT id, 'other'::text AS tag FROM app.t", "view", "v"),
@@ -207,35 +212,41 @@ public sealed class PgSchemaCatalogSqlLiveTests
 
         await PgSchemaReads.ExecuteAsync(connection, "SET search_path TO app, public; SET TimeZone TO 'Asia/Kolkata'; SET DateStyle TO 'German'", ct);
         var first = await HashesAsync(connection, major, ct);
+        var firstText = await PgSchemaReads.DefinitionsAsync(connection, major, first, server: false, ct);
         await PgSchemaReads.ExecuteAsync(connection,
             "SET search_path TO public; SET TimeZone TO 'America/Lima'; SET DateStyle TO 'SQL, DMY'; SET IntervalStyle TO 'iso_8601'; "
             + "SET extra_float_digits TO -3; SET quote_all_identifiers TO on; SET bytea_output TO 'escape'", ct);
         var second = await HashesAsync(connection, major, ct);
 
+        var secondText = await PgSchemaReads.DefinitionsAsync(connection, major, second, server: false, ct);
+
         Assert.Equal(first.OrderBy(f => f.Kind).ThenBy(f => f.Oid), second.OrderBy(s => s.Kind).ThenBy(s => s.Oid));
+        Assert.Equal(firstText.OrderBy(f => f.Kind).ThenBy(f => f.Oid), secondText.OrderBy(s => s.Kind).ThenBy(s => s.Oid));
 
         await using var path = new NpgsqlCommand("SHOW search_path", connection);
         Assert.Equal("public", await path.ExecuteScalarAsync(ct));
     }
 
     [Fact]
-    public async Task AnAccessExclusiveLockNeverHangsTheReads_AViewLockDoesNotHoldThemUp_ATableLockFailsThem()
+    public async Task TheHashesReadReturnsUnderAccessExclusiveLocks_AndTheDefinitionsReadNeverHangs()
     {
         var ct = TestContext.Current.CancellationToken;
         var (scratch, connection, major) = await StartAsync(ct);
         await using var _ = scratch;
         await using var __ = connection;
 
+        var unlocked = await HashesAsync(connection, major, ct);
         await using var holder = await PgSchemaReads.OpenAsync(scratch.ConnectionString, ct);
-        await PgSchemaReads.ExecuteAsync(holder, "BEGIN; LOCK TABLE ONLY app.v IN ACCESS EXCLUSIVE MODE", ct);
-        var hashes = await HashesAsync(connection, major, ct);
-        Assert.Contains(hashes, h => h.Kind == "view" && h.Name == "v");
+        await PgSchemaReads.ExecuteAsync(holder, "BEGIN; LOCK TABLE app.t, app.v, app.mv, app.ranged IN ACCESS EXCLUSIVE MODE", ct);
+        await PgSchemaReads.ExecuteAsync(connection, "SET statement_timeout TO '5s'", ct);
 
+        var locked = await HashesAsync(connection, major, ct);
+
+        Assert.Equal(unlocked.OrderBy(u => u.Kind).ThenBy(u => u.Oid), locked.OrderBy(l => l.Kind).ThenBy(l => l.Oid));
         /* pg_get_indexdef and its siblings lock the table on some releases. There the read fails in seconds, elsewhere it returns. */
-        await PgSchemaReads.ExecuteAsync(holder, "LOCK TABLE app.t IN ACCESS EXCLUSIVE MODE", ct);
         try
         {
-            Assert.Equal(hashes.Count, (await HashesAsync(connection, major, ct)).Count);
+            Assert.NotEmpty(await PgSchemaReads.DefinitionsAsync(connection, major, locked, server: false, ct));
         }
         catch (PostgresException ex)
         {

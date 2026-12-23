@@ -11,15 +11,16 @@ using System;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #12809: the catalog reads. Each statement returns the fields of <see cref="PgSchemaObject"/> in order, and its batch pins the
-/// session settings that change catalog text (search_path, time zone, date style and the like), so no caller's session changes a hash.
+/// #12809: the catalog reads, each returning the fields of <see cref="PgSchemaObject"/> in order. A batch pins the session settings
+/// that change catalog text. A table's, index's, constraint's and trigger's hash is of raw columns, so the hashes read takes no lock.
 /// </summary>
 public static class PgSchemaCatalogSql
 {
     /// <summary>Every object of the connected database with its hash and a NULL definition.</summary>
     public static string DatabaseHashes(int majorVersion) =>
         Batch(majorVersion, Relations(rows: ""), Hashes(
-            RelationBody(majorVersion), IndexBody(""), ConstraintBody(""), TriggerBody(""), FunctionBody(majorVersion, "")));
+            RelationBody(majorVersion, false), IndexBody(majorVersion, false, ""), ConstraintBody(majorVersion, false, ""),
+            TriggerBody(false, ""), FunctionBody(majorVersion, "")));
 
     /// <summary>The objects of one kind whose oid is in <c>@oids</c> (<c>bigint[]</c>), with hash and definition.</summary>
     public static string DatabaseDefinitions(int majorVersion, string kind)
@@ -31,9 +32,9 @@ public static class PgSchemaCatalogSql
             "foreign_table" => RelationDefinitions("f"),
             "view" => RelationDefinitions("v"),
             "materialized_view" => RelationDefinitions("m"),
-            "index" => Batch(majorVersion, Relations(""), Definitions(IndexBody(" AND i.indexrelid::bigint = ANY(@oids)"))),
-            "constraint" => Batch(majorVersion, Relations(""), Definitions(ConstraintBody(" AND k.oid::bigint = ANY(@oids)"))),
-            "trigger" => Batch(majorVersion, Relations(""), Definitions(TriggerBody(" AND t.oid::bigint = ANY(@oids)"))),
+            "index" => Batch(majorVersion, Relations(""), Definitions(IndexBody(majorVersion, true, " AND i.indexrelid::bigint = ANY(@oids)"))),
+            "constraint" => Batch(majorVersion, Relations(""), Definitions(ConstraintBody(majorVersion, true, " AND k.oid::bigint = ANY(@oids)"))),
+            "trigger" => Batch(majorVersion, Relations(""), Definitions(TriggerBody(true, " AND t.oid::bigint = ANY(@oids)"))),
             "function" => Batch(majorVersion, Relations(""), Definitions(FunctionBody(majorVersion, " AND p.oid::bigint = ANY(@oids)"))),
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Not a kind of a database object."),
         };
@@ -41,7 +42,7 @@ public static class PgSchemaCatalogSql
         string RelationDefinitions(string relkind) => Batch(
             majorVersion,
             Relations($" AND c.relkind = '{relkind}' AND c.oid::bigint = ANY(@oids)"),
-            Definitions(RelationBody(majorVersion)));
+            Definitions(RelationBody(majorVersion, true)));
     }
 
     /// <summary>Every role and database of the server with its hash and a NULL definition.</summary>
@@ -55,8 +56,8 @@ public static class PgSchemaCatalogSql
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Not a kind of a server object."),
     }));
 
-    /* SET LOCAL in an explicit transaction leaves nothing on a pooled connection. pg_get_indexdef and its siblings lock the table,
-       so lock_timeout fails the read (and the pass diffs nothing) instead of waiting out a DDL lock. jit (11+) costs more than it saves. */
+    /* SET LOCAL in an explicit transaction leaves nothing on a pooled connection. The definitions' pg_get_* calls lock the table,
+       so lock_timeout fails that read instead of waiting out a DDL lock. jit (11+) costs more than it saves. */
     private static string Batch(int majorVersion, string with, string select) => $"""
         BEGIN READ ONLY;
         SET LOCAL search_path TO pg_catalog;
@@ -75,18 +76,31 @@ public static class PgSchemaCatalogSql
         COMMIT
         """;
 
-    /* OFFSET 0 keeps the planner from copying a pg_get_* call into both md5() and the NULL filter. */
+    /* OFFSET 0 keeps the planner from copying a body's expressions into the filter. */
     private static string Hashes(params string[] bodies) => $"""
-        SELECT x.kind, x.oid, x.schema, x.name, x.parent_oid, x.parent_name, pg_catalog.md5(x.definition), NULL::pg_catalog.text AS definition
+        SELECT x.kind, x.oid, x.schema, x.name, x.parent_oid, x.parent_name, x.hash, NULL::pg_catalog.text AS definition
         FROM (({string.Join(") UNION ALL (", bodies)}) OFFSET 0) AS x
-        WHERE x.definition IS NOT NULL
+        WHERE x.hash IS NOT NULL
         """;
 
     private static string Definitions(string body) => $"""
-        SELECT x.kind, x.oid, x.schema, x.name, x.parent_oid, x.parent_name, pg_catalog.md5(x.definition), x.definition
+        SELECT x.kind, x.oid, x.schema, x.name, x.parent_oid, x.parent_name, x.hash, x.definition
         FROM ({body} OFFSET 0) AS x
         WHERE x.definition IS NOT NULL
         """;
+
+    /* For the kinds whose definition takes no lock: the hash is the definition's md5. */
+    private static string HashedByDefinition(string body) => $"""
+        SELECT b.kind, b.oid, b.schema, b.name, b.parent_oid, b.parent_name, pg_catalog.md5(b.definition) AS hash, b.definition
+        FROM ({body} OFFSET 0) AS b
+        """;
+
+    /* A stored node tree without its parse positions. */
+    private static string Tree(string column) =>
+        $"pg_catalog.regexp_replace({column}::pg_catalog.text, ' :location -?[0-9]+', '', 'g')";
+
+    private static string Md5Of(params string[] columns) =>
+        $"pg_catalog.md5(pg_catalog.json_build_array({string.Join(", ", columns)})::pg_catalog.text)";
 
     /* Extension members (deptype 'e') are left out; children join to rel, so they go with their table. */
     private static string Relations(string rows) => $"""
@@ -110,17 +124,31 @@ public static class PgSchemaCatalogSql
         $"{alias}.nspname NOT IN ('pg_catalog', 'information_schema') AND {alias}.nspname !~ '^(pg_toast|pg_temp|_timescaledb)'";
 
     /* pg_get_expr locks the relation it is given, so it gets relid 0. A generated expression refers to columns and cannot be
-       deparsed that way, so it is an md5 of the stored tree, as a view's text is. Node locations are stripped from both. */
-    private static string RelationBody(int majorVersion)
+       deparsed that way, so it is an md5 of the stored tree, as a view's text is. */
+    private static string RelationBody(int majorVersion, bool withDefinition)
     {
         var generated = majorVersion >= 12 ? "a.attgenerated::pg_catalog.text" : "''::pg_catalog.text";
 
-        return $"""
-            SELECT CASE r.relkind WHEN 'r' THEN 'table' WHEN 'p' THEN 'partitioned_table' WHEN 'f' THEN 'foreign_table'
-                                  WHEN 'v' THEN 'view' ELSE 'materialized_view' END AS kind,
-                   r.oid::pg_catalog.int8 AS oid, r.schema, r.name,
-                   pc.oid::pg_catalog.int8 AS parent_oid,
-                   pn.nspname::pg_catalog.text || '.' || pc.relname::pg_catalog.text AS parent_name,
+        var columns = withDefinition
+            ? $"""
+,
+                       pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+                           'num', a.attnum,
+                           'name', a.attname,
+                           'type', pg_catalog.format_type(a.atttypid, a.atttypmod),
+                           'not_null', a.attnotnull,
+                           'default', CASE
+                               WHEN ad.adbin IS NULL THEN NULL
+                               WHEN {generated} = '' THEN pg_catalog.pg_get_expr(ad.adbin, 0)
+                               ELSE pg_catalog.md5({Tree("ad.adbin")})
+                           END,
+                           'identity', NULLIF(a.attidentity::pg_catalog.text, ''),
+                           'generated', NULLIF({generated}, ''),
+                           'collation', CASE WHEN a.attcollation <> ty.typcollation THEN cn.nspname::pg_catalog.text || '.' || co.collname::pg_catalog.text END
+                       ) ORDER BY a.attnum) AS columns
+"""
+            : "";
+        var definition = !withDefinition ? "NULL::pg_catalog.text" : $"""
                    CASE
                        WHEN (r.relkind = 'p' AND pg_catalog.pg_get_partkeydef(r.oid) IS NULL)
                        OR   (r.relkind IN ('v', 'm') AND rw.ev_action IS NULL) THEN NULL
@@ -134,28 +162,31 @@ public static class PgSchemaCatalogSql
                            'partition_key', CASE WHEN r.relkind = 'p' THEN pg_catalog.pg_get_partkeydef(r.oid) END,
                            'partition_bound', CASE WHEN c.relispartition THEN pg_catalog.pg_get_expr(c.relpartbound, 0) END,
                            'columns', COALESCE(cols.columns, '[]'::pg_catalog.jsonb),
-                           'body', pg_catalog.md5(pg_catalog.regexp_replace(rw.ev_action::pg_catalog.text, ' :location -?[0-9]+', '', 'g'))
+                           'body', pg_catalog.md5({Tree("rw.ev_action")})
                        )::pg_catalog.text
-                   END AS definition
+                   END
+""";
+        var hash = Md5Of(
+            "r.relkind", "c.relowner", "c.relpersistence", "c.reloptions", "c.relrowsecurity", "c.relforcerowsecurity",
+            "pt.partstrat", "pt.partattrs::pg_catalog.text", "pt.partclass::pg_catalog.text", "pt.partcollation::pg_catalog.text",
+            Tree("pt.partexprs"), Tree("c.relpartbound"), "cols.raw", $"pg_catalog.md5({Tree("rw.ev_action")})");
+
+        return $"""
+            SELECT CASE r.relkind WHEN 'r' THEN 'table' WHEN 'p' THEN 'partitioned_table' WHEN 'f' THEN 'foreign_table'
+                                  WHEN 'v' THEN 'view' ELSE 'materialized_view' END AS kind,
+                   r.oid::pg_catalog.int8 AS oid, r.schema, r.name,
+                   pc.oid::pg_catalog.int8 AS parent_oid,
+                   pn.nspname::pg_catalog.text || '.' || pc.relname::pg_catalog.text AS parent_name,
+                   {hash} AS hash,
+                   {definition} AS definition
             FROM rel AS r
             JOIN pg_catalog.pg_class AS c ON c.oid = r.oid
             LEFT JOIN
             (
                 SELECT a.attrelid,
-                       pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
-                           'num', a.attnum,
-                           'name', a.attname,
-                           'type', pg_catalog.format_type(a.atttypid, a.atttypmod),
-                           'not_null', a.attnotnull,
-                           'default', CASE
-                               WHEN ad.adbin IS NULL THEN NULL
-                               WHEN {generated} = '' THEN pg_catalog.pg_get_expr(ad.adbin, 0)
-                               ELSE pg_catalog.md5(pg_catalog.regexp_replace(ad.adbin::pg_catalog.text, ' :location -?[0-9]+', '', 'g'))
-                           END,
-                           'identity', NULLIF(a.attidentity::pg_catalog.text, ''),
-                           'generated', NULLIF({generated}, ''),
-                           'collation', CASE WHEN a.attcollation <> ty.typcollation THEN cn.nspname::pg_catalog.text || '.' || co.collname::pg_catalog.text END
-                       ) ORDER BY a.attnum) AS columns
+                       pg_catalog.json_agg(pg_catalog.json_build_array(
+                           a.attnum, a.attname, a.atttypid, a.atttypmod, a.attnotnull, {Tree("ad.adbin")}, a.attidentity, {generated}, a.attcollation
+                       ) ORDER BY a.attnum) AS raw{columns}
                 FROM rel AS r2
                 JOIN pg_catalog.pg_attribute AS a ON a.attrelid = r2.oid AND a.attnum > 0 AND NOT a.attisdropped
                 LEFT JOIN pg_catalog.pg_type AS ty ON ty.oid = a.atttypid
@@ -164,6 +195,7 @@ public static class PgSchemaCatalogSql
                 LEFT JOIN pg_catalog.pg_namespace AS cn ON cn.oid = co.collnamespace
                 GROUP BY a.attrelid
             ) AS cols ON cols.attrelid = r.oid
+            LEFT JOIN pg_catalog.pg_partitioned_table AS pt ON pt.partrelid = c.oid
             LEFT JOIN pg_catalog.pg_rewrite AS rw ON rw.ev_class = r.oid AND rw.rulename = '_RETURN' AND r.relkind IN ('v', 'm')
             LEFT JOIN pg_catalog.pg_inherits AS h ON h.inhrelid = c.oid AND c.relispartition
             LEFT JOIN pg_catalog.pg_class AS pc ON pc.oid = h.inhparent
@@ -173,40 +205,81 @@ public static class PgSchemaCatalogSql
 
     /* jsonb_set is strict: an object dropped mid-statement makes pg_get_* NULL, so the definition is NULL and the row is left out.
        An index behind a primary key, unique or exclusion constraint is left out: the constraint says it. */
-    private static string IndexBody(string rows) => $"""
-        SELECT 'index' AS kind, i.indexrelid::pg_catalog.int8 AS oid, r.schema, ic.relname::pg_catalog.text AS name,
-               r.oid::pg_catalog.int8 AS parent_oid, r.full_name AS parent_name,
-               pg_catalog.jsonb_set(pg_catalog.jsonb_build_object('valid', i.indisvalid), ARRAY['definition'],
-                   pg_catalog.to_jsonb(pg_catalog.pg_get_indexdef(i.indexrelid)))::pg_catalog.text AS definition
-        FROM rel AS r
-        JOIN pg_catalog.pg_index AS i ON i.indrelid = r.oid
-        JOIN pg_catalog.pg_class AS ic ON ic.oid = i.indexrelid
-        WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint AS uk WHERE uk.conrelid = i.indrelid AND uk.conindid = i.indexrelid AND uk.contype IN ('p', 'u', 'x'))
-        AND   NOT EXISTS (SELECT 1 FROM ext AS e WHERE e.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND e.objid = i.indexrelid){rows}
-        """;
+    private static string IndexBody(int majorVersion, bool withDefinition, string rows)
+    {
+        var definition = !withDefinition ? "NULL::pg_catalog.text" : """
+            pg_catalog.jsonb_set(pg_catalog.jsonb_build_object('valid', i.indisvalid), ARRAY['definition'],
+                pg_catalog.to_jsonb(pg_catalog.pg_get_indexdef(i.indexrelid)))::pg_catalog.text
+            """;
+
+        return $"""
+            SELECT 'index' AS kind, i.indexrelid::pg_catalog.int8 AS oid, r.schema, ic.relname::pg_catalog.text AS name,
+                   r.oid::pg_catalog.int8 AS parent_oid, r.full_name AS parent_name,
+                   {Md5Of([.. IndexColumns(majorVersion), "i.indisprimary", "i.indisvalid", "ic.relam", "ic.reloptions",
+                       "(SELECT pg_catalog.json_agg(ia.attoptions ORDER BY ia.attnum) FROM pg_catalog.pg_attribute AS ia WHERE ia.attrelid = i.indexrelid)"])} AS hash,
+                   {definition} AS definition
+            FROM rel AS r
+            JOIN pg_catalog.pg_index AS i ON i.indrelid = r.oid
+            JOIN pg_catalog.pg_class AS ic ON ic.oid = i.indexrelid
+            WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint AS uk WHERE uk.conrelid = i.indrelid AND uk.conindid = i.indexrelid AND uk.contype IN ('p', 'u', 'x'))
+            AND   NOT EXISTS (SELECT 1 FROM ext AS e WHERE e.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND e.objid = i.indexrelid){rows}
+            """;
+    }
+
+    /* What a pg_index row says about the index's shape, for an index and for the index behind a constraint. */
+    private static string[] IndexColumns(int majorVersion) =>
+    [
+        "i.indisunique", "i.indkey::pg_catalog.text", "i.indclass::pg_catalog.text", "i.indoption::pg_catalog.text",
+        "i.indcollation::pg_catalog.text", Tree("i.indexprs"), Tree("i.indpred"),
+        majorVersion >= 11 ? "i.indnkeyatts" : "NULL",
+        majorVersion >= 15 ? "i.indnullsnotdistinct" : "NULL",
+    ];
 
     /* 'n' (not null, 18+) is on the column; 't' (constraint trigger) is listed as its trigger. */
-    private static string ConstraintBody(string rows) => $"""
-        SELECT 'constraint' AS kind, k.oid::pg_catalog.int8 AS oid, r.schema, k.conname::pg_catalog.text AS name,
-               r.oid::pg_catalog.int8 AS parent_oid, r.full_name AS parent_name,
-               pg_catalog.jsonb_set(pg_catalog.jsonb_build_object('type', k.contype, 'validated', k.convalidated), ARRAY['definition'],
-                   pg_catalog.to_jsonb(pg_catalog.pg_get_constraintdef(k.oid)))::pg_catalog.text AS definition
-        FROM rel AS r
-        JOIN pg_catalog.pg_constraint AS k ON k.conrelid = r.oid
-        WHERE k.contype NOT IN ('n', 't')
-        AND   NOT EXISTS (SELECT 1 FROM ext AS e WHERE e.classid = 'pg_catalog.pg_constraint'::pg_catalog.regclass AND e.objid = k.oid){rows}
-        """;
+    private static string ConstraintBody(int majorVersion, bool withDefinition, string rows)
+    {
+        var definition = !withDefinition ? "NULL::pg_catalog.text" : """
+            pg_catalog.jsonb_set(pg_catalog.jsonb_build_object('type', k.contype, 'validated', k.convalidated), ARRAY['definition'],
+                pg_catalog.to_jsonb(pg_catalog.pg_get_constraintdef(k.oid)))::pg_catalog.text
+            """;
 
-    private static string TriggerBody(string rows) => $"""
-        SELECT 'trigger' AS kind, t.oid::pg_catalog.int8 AS oid, r.schema, t.tgname::pg_catalog.text AS name,
-               r.oid::pg_catalog.int8 AS parent_oid, r.full_name AS parent_name,
-               pg_catalog.jsonb_set(pg_catalog.jsonb_build_object('enabled', t.tgenabled), ARRAY['definition'],
-                   pg_catalog.to_jsonb(pg_catalog.pg_get_triggerdef(t.oid)))::pg_catalog.text AS definition
-        FROM rel AS r
-        JOIN pg_catalog.pg_trigger AS t ON t.tgrelid = r.oid
-        WHERE NOT t.tgisinternal
-        AND   NOT EXISTS (SELECT 1 FROM ext AS e WHERE e.classid = 'pg_catalog.pg_trigger'::pg_catalog.regclass AND e.objid = t.oid){rows}
-        """;
+        return $"""
+            SELECT 'constraint' AS kind, k.oid::pg_catalog.int8 AS oid, r.schema, k.conname::pg_catalog.text AS name,
+                   r.oid::pg_catalog.int8 AS parent_oid, r.full_name AS parent_name,
+                   {Md5Of(["k.contype", "k.conkey", "k.confrelid", "k.confkey", "k.confupdtype", "k.confdeltype", "k.confmatchtype",
+                       "k.condeferrable", "k.condeferred", "k.convalidated", "k.connoinherit", Tree("k.conbin"), "k.conexclop::pg_catalog.text",
+                       majorVersion >= 15 ? "k.confdelsetcols" : "NULL",
+                       majorVersion >= 18 ? "k.conenforced" : "NULL",
+                       majorVersion >= 18 ? "k.conperiod" : "NULL",
+                       .. IndexColumns(majorVersion)])} AS hash,
+                   {definition} AS definition
+            FROM rel AS r
+            JOIN pg_catalog.pg_constraint AS k ON k.conrelid = r.oid
+            LEFT JOIN pg_catalog.pg_index AS i ON i.indexrelid = k.conindid AND k.contype IN ('p', 'u', 'x')
+            WHERE k.contype NOT IN ('n', 't')
+            AND   NOT EXISTS (SELECT 1 FROM ext AS e WHERE e.classid = 'pg_catalog.pg_constraint'::pg_catalog.regclass AND e.objid = k.oid){rows}
+            """;
+    }
+
+    private static string TriggerBody(bool withDefinition, string rows)
+    {
+        var definition = !withDefinition ? "NULL::pg_catalog.text" : """
+            pg_catalog.jsonb_set(pg_catalog.jsonb_build_object('enabled', t.tgenabled), ARRAY['definition'],
+                pg_catalog.to_jsonb(pg_catalog.pg_get_triggerdef(t.oid)))::pg_catalog.text
+            """;
+
+        return $"""
+            SELECT 'trigger' AS kind, t.oid::pg_catalog.int8 AS oid, r.schema, t.tgname::pg_catalog.text AS name,
+                   r.oid::pg_catalog.int8 AS parent_oid, r.full_name AS parent_name,
+                   {Md5Of("t.tgfoid", "t.tgtype", "t.tgenabled", "t.tgattr::pg_catalog.text", "t.tgargs::pg_catalog.text", Tree("t.tgqual"),
+                       "t.tgdeferrable", "t.tginitdeferred", "t.tgoldtable", "t.tgnewtable", "t.tgconstraint <> 0", "t.tgconstrrelid")} AS hash,
+                   {definition} AS definition
+            FROM rel AS r
+            JOIN pg_catalog.pg_trigger AS t ON t.tgrelid = r.oid
+            WHERE NOT t.tgisinternal
+            AND   NOT EXISTS (SELECT 1 FROM ext AS e WHERE e.classid = 'pg_catalog.pg_trigger'::pg_catalog.regclass AND e.objid = t.oid){rows}
+            """;
+    }
 
     private static string FunctionBody(int majorVersion, string rows)
     {
@@ -218,7 +291,7 @@ public static class PgSchemaCatalogSql
             : "NULL::pg_catalog.text";
 
         /* The identity arguments are NULL for a function dropped mid-statement, which makes the name NULL and leaves the row out. */
-        return $"""
+        return HashedByDefinition($"""
             SELECT 'function' AS kind, p.oid::pg_catalog.int8 AS oid, n.nspname::pg_catalog.text AS schema,
                    p.proname::pg_catalog.text || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')' AS name,
                    NULL::pg_catalog.int8 AS parent_oid, NULL::pg_catalog.text AS parent_name,
@@ -240,11 +313,11 @@ public static class PgSchemaCatalogSql
             JOIN pg_catalog.pg_language AS l ON l.oid = p.prolang
             WHERE {UserSchema("n")}
             AND   NOT EXISTS (SELECT 1 FROM ext AS e WHERE e.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND e.objid = p.oid){rows}
-            """;
+            """);
     }
 
     /* pg_roles, never pg_authid: a plain login reads it, and it holds no password hash. Setting values are left out. */
-    private static string RoleBody(string rows) => $"""
+    private static string RoleBody(string rows) => HashedByDefinition($"""
         SELECT 'role' AS kind, r.oid::pg_catalog.int8 AS oid, ''::pg_catalog.text AS schema, r.rolname::pg_catalog.text AS name,
                NULL::pg_catalog.int8 AS parent_oid, NULL::pg_catalog.text AS parent_name,
                pg_catalog.jsonb_build_object(
@@ -274,9 +347,9 @@ public static class PgSchemaCatalogSql
             GROUP BY g.member
         ) AS m ON m.member = r.oid
         WHERE r.rolname !~ '^pg_'{rows}
-        """;
+        """);
 
-    private static string DatabaseBody(string rows) => $"""
+    private static string DatabaseBody(string rows) => HashedByDefinition($"""
         SELECT 'database' AS kind, d.oid::pg_catalog.int8 AS oid, ''::pg_catalog.text AS schema, d.datname::pg_catalog.text AS name,
                NULL::pg_catalog.int8 AS parent_oid, NULL::pg_catalog.text AS parent_name,
                pg_catalog.jsonb_build_object(
@@ -291,5 +364,5 @@ public static class PgSchemaCatalogSql
         FROM pg_catalog.pg_database AS d
         LEFT JOIN pg_catalog.pg_tablespace AS ts ON ts.oid = d.dattablespace
         WHERE NOT d.datistemplate{rows}
-        """;
+        """);
 }
