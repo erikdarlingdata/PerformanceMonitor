@@ -282,7 +282,15 @@ public sealed class ViewerServerTabMainTabChangeTests
                     var socket = await _listener.AcceptSocketAsync(_stopping.Token);
                     lock (_accepted)
                     {
-                        _accepted.Add(socket);
+                        /* The tab opens two connections at once, so one can be accepted while Release runs. It is closed here, or its read would hang. */
+                        if (_stopping.IsCancellationRequested)
+                        {
+                            socket.Close();
+                        }
+                        else
+                        {
+                            _accepted.Add(socket);
+                        }
                     }
 
                     _connected.Set();
