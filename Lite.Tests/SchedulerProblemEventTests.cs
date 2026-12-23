@@ -45,7 +45,7 @@ public sealed class SchedulerProblemEventTests : IDisposable
     private static string Data(string name, string value) => $@"<data name=""{name}""><value>{value}</value></data>";
 
     private static string Sample(DateTime at, int sqlCpu) => Event(SystemHealthParser.SchedulerMonitorEvent, at,
-        Data("process_utilization", sqlCpu.ToString()) + Data("system_idle", "1") + Data("memory_utilization", "100"));
+        Data("process_utilization", sqlCpu.ToString()) + Data("system_idle", (99 - sqlCpu).ToString()) + Data("memory_utilization", "100"));
 
     [Theory]
     [InlineData("scheduler_monitor_deadlock_ring_buffer_recorded", "deadlocked schedulers")]

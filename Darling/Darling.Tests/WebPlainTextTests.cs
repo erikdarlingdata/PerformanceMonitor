@@ -347,13 +347,13 @@ public sealed class WebPlainTextTests
     [Fact]
     public void TheSystemHealthEventNames_AreSaidInWords_WithTheCountsPlural()
     {
-        /* Every event type the parser names, read from its public constants, so a seventh type fails here until the page says it in words. */
+        /* Every event type the parser names, read from its public constants, so a new type fails here until the page says it in words. */
         var types = typeof(SystemHealthParser)
             .GetFields(BindingFlags.Public | BindingFlags.Static)
             .Where(f => f.IsLiteral && f.FieldType == typeof(string) && f.Name.EndsWith("Event", StringComparison.Ordinal))
             .Select(f => (string)f.GetRawConstantValue()!)
             .ToArray();
-        Assert.Equal(6, types.Length);
+        Assert.Equal(11, types.Length);
         var inputs = types.SelectMany(t => new[]
         {
             $"1431 {t} event(s) were captured for SQL2025 in the last 24 hour(s) and none qualified.",

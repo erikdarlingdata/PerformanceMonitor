@@ -326,16 +326,16 @@ internal static class DarlingSystemHealthReader
     /// has ever been stored for the server.</summary>
     public static Task<DateTime?> GetLastCaptureOfTypeAsync(
         NpgsqlDataSource postgres, int serverId, string eventType, CancellationToken cancellationToken = default)
-        => ReadNullableTimestampAsync(postgres, LastCaptureOfTypeSql, serverId, eventType, cancellationToken);
+        => ReadNullableTimestampAsync(postgres, LastCaptureOfTypeSql, serverId, SystemHealthParser.StoredTypes(eventType), cancellationToken);
 
     private static async Task<DateTime?> ReadNullableTimestampAsync(
-        NpgsqlDataSource postgres, string sql, int serverId, string? eventType, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string sql, int serverId, string[]? eventTypes, CancellationToken cancellationToken)
     {
         await using var command = postgres.CreateCommand(sql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddInt(command, serverId);
-        if (eventType is not null)
-            DarlingMcpReadParameters.AddText(command, eventType);
+        if (eventTypes is not null)
+            command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = eventTypes });
         /* MAX over zero rows is one row holding SQL NULL, which Npgsql surfaces as DBNull — the aggregate
            never returns no rows, so the null check is on the value rather than on the row. */
         var value = await command.ExecuteScalarAsync(cancellationToken);

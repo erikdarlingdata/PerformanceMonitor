@@ -41,7 +41,7 @@ public sealed class SchedulerProblemEventLiveTests
                 $@"<event name=""{name}"" timestamp=""{at:yyyy-MM-dd'T'HH:mm:ss.fff}Z"">{data}</event>";
             static string Data(string name, string value) => $@"<data name=""{name}""><value>{value}</value></data>";
             string Sample(DateTime at, int sqlCpu) => Event(SystemHealthParser.SchedulerMonitorEvent, at,
-                Data("process_utilization", sqlCpu.ToString()) + Data("system_idle", "1") + Data("memory_utilization", "100"));
+                Data("process_utilization", sqlCpu.ToString()) + Data("system_idle", (99 - sqlCpu).ToString()) + Data("memory_utilization", "100"));
 
             var rows = new[]
             {
