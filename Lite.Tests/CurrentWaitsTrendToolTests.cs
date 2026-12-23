@@ -87,7 +87,7 @@ public sealed class CurrentWaitsTrendToolTests : IClassFixture<SharedDuckDbFixtu
     {
         var service = new LocalDataService(_duckDb);
         await SeedWaitAsync(DateTime.UtcNow.AddHours(-48), "LCK_M_X", 500, blockingSessionId: 99, database: "AppDb");
-        for (var minutes = 10; minutes <= 250; minutes += 20)
+        for (var minutes = 10; minutes <= 250; minutes += 10)
         {
             await SeedCollectionLogAsync(DateTime.UtcNow.AddMinutes(-minutes), "SUCCESS", null);
         }

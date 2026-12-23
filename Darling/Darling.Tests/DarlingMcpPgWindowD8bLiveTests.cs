@@ -226,14 +226,14 @@ VALUES ($1, $2, $3, $4, 5, 500, 'appdb', 'u', 'app', NULL,
             await SeedServerAsync(c, t, name, began, began, end);
             var cut = WindowFloorLiveHarness.Parse(await t.Call(ds, name, 3, end));
             Assert.True(cut.GetProperty("hints").GetProperty("window_truncated").GetBoolean(), cut.ToString());
-            Assert.Contains(" was watched, and nothing was found in it.", Text(cut), StringComparison.Ordinal);
+            Assert.Contains(read == "get_pg_autovacuum_health" ? ". " + McpHelpers.CutWindowNothingMessage : " was watched, and nothing was found in it.", Text(cut), StringComparison.Ordinal);
             Assert.DoesNotContain(coveredClaim, Text(cut), StringComparison.Ordinal);
             if (read == "get_pg_xmin_horizon")
             {
                 /* The cut factual part claims only the captures the store holds, never the whole window. */
                 Assert.Contains("in the captures the store holds", Text(cut), StringComparison.Ordinal);
                 Assert.DoesNotContain("in this window", Text(cut), StringComparison.Ordinal);
-                Assert.EndsWith(" was watched, and nothing was found in it.", Text(cut), StringComparison.Ordinal);
+                Assert.EndsWith(read == "get_pg_autovacuum_health" ? ". " + McpHelpers.CutWindowNothingMessage : " was watched, and nothing was found in it.", Text(cut), StringComparison.Ordinal);
             }
 
             await SeedServerAsync(c, t, name, end.AddDays(-30), end.AddDays(-30), end);

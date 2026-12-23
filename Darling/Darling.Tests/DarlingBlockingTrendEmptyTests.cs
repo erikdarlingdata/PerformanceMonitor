@@ -365,7 +365,7 @@ public sealed class DarlingBlockingTrendEmptyTests
             })
             {
                 var root = JsonDocument.Parse(answer).RootElement;
-                Assert.Equal("empty", root.GetProperty("status").GetString());
+                Assert.True(root.GetProperty("status").GetString() == "empty", answer);
                 var hints = root.GetProperty("hints");
                 Assert.Equal(1, hints.GetProperty("capture_count").GetInt64());
                 Assert.True(hints.GetProperty("window_truncated").GetBoolean());

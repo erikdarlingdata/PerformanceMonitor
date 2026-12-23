@@ -279,7 +279,7 @@ public sealed class DarlingMcpPgWindowD8aLiveTests
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean());
             Assert.Equal(JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
-            Assert.Contains("no collection of " + t.Table, hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+            Assert.Contains("The " + t.Collector + " collector did not run in this range", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
         });
     }
 
