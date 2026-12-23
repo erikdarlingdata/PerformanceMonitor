@@ -1153,7 +1153,19 @@
                                             Margin="6"
                                             Width="300" MinHeight="210"
                                             Cursor="Hand"
-                                            MouseLeftButtonDown="OverviewCard_MouseLeftButtonDown">
+                                            MouseLeftButtonDown="OverviewCard_MouseLeftButtonDown"
+                                            ContextMenuOpening="OverviewCard_ContextMenuOpening">
+                                        <!-- #12805: the web card's Silence button, as the sidebar row's menu does it. -->
+                                        <Border.ContextMenu>
+                                            <ContextMenu>
+                                                <MenuItem Header="_Silence This Server" Tag="SilenceServer" Click="ServerContextMenu_Silence_Click">
+                                                    <MenuItem.Icon><TextBlock Text="&#x1F507;"/></MenuItem.Icon>
+                                                </MenuItem>
+                                                <MenuItem Header="_Unsilence" Tag="UnsilenceServer" Click="ServerContextMenu_Unsilence_Click">
+                                                    <MenuItem.Icon><TextBlock Text="&#x1F514;"/></MenuItem.Icon>
+                                                </MenuItem>
+                                            </ContextMenu>
+                                        </Border.ContextMenu>
                                         <Grid>
                                             <StackPanel Margin="16">
                                                 <!-- The dot is docked first so a long name cannot push it off the card; the name takes

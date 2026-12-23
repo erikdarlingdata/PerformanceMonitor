@@ -436,8 +436,8 @@ public partial class MainWindow
 
     // ── Server-row context menu (Toggle Favorite / Edit / Remove — no Connect/Disconnect) ─────
 
-    /// <summary>The <see cref="DarlingServer"/> behind a server-row context-menu click (mirrors Lite's resolver).</summary>
-    private static DarlingServer? GetServerFromContextMenu(object sender)
+    /// <summary>The <see cref="DarlingServer"/> behind a server-row or Overview-card context-menu click (mirrors Lite's resolver).</summary>
+    private DarlingServer? GetServerFromContextMenu(object sender)
     {
         if (sender is not MenuItem menuItem)
         {
@@ -446,7 +446,22 @@ public partial class MainWindow
 
         var contextMenu = menuItem.Parent as ContextMenu;
         var target = contextMenu?.PlacementTarget as FrameworkElement;
-        return (target?.DataContext as FleetServerRow)?.Server;
+        return target?.DataContext switch
+        {
+            FleetServerRow row => row.Server,
+            /* #12805: the Overview card's menu runs the sidebar row's handlers. */
+            ServerSummaryItem card => _fleet.Find(card.ServerId),
+            _ => null,
+        };
+    }
+
+    /// <summary>#12805: the Overview card's Silence / Unsilence pair, gated as the sidebar row's is.</summary>
+    private void OverviewCard_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ServerSummaryItem card, ContextMenu: { } menu })
+        {
+            ApplyServerRowWriteGate(menu, _fleet.Find(card.ServerId)?.IsSilenced == true, _dataService?.IsReadOnly == true);
+        }
     }
 
     private void ServerContextMenu_ToggleFavorite_Click(object sender, RoutedEventArgs e)

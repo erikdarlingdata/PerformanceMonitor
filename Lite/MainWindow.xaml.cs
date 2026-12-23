@@ -2182,6 +2182,22 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>#12805: points the Overview card's Silence / Unsilence pair at the card's server, so both run the badge menu's handlers.</summary>
+    private void OverviewCard_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: Services.ServerSummaryItem card, ContextMenu: { } menu })
+        {
+            return;
+        }
+
+        var server = card.FindServer(_serverManager.GetAllServers());
+        var silenced = server != null && _alertStateService.IsServerSilenced(server.Id);
+        var items = menu.Items.OfType<MenuItem>().ToList();
+        items[0].Tag = items[1].Tag = server?.Id;
+        items[0].IsEnabled = server != null && !silenced;
+        items[1].IsEnabled = silenced;
+    }
+
     private void SilenceServer_Click(object sender, RoutedEventArgs e)
     {
         if (sender is MenuItem menuItem && menuItem.Tag is string serverId)
