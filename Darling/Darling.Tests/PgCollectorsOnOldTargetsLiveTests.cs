@@ -435,7 +435,7 @@ public sealed class PgCollectorsOnOldTargetsLiveTests(ITestOutputHelper output)
             }
 
             var changes = await PassAsync();
-            Assert.Equal(new[] { "altered t", "created f", "created t_ix", "created trg", "created v" }, changes);
+            Assert.Equal(new[] { "altered t", "created f()", "created t_ix", "created trg", "created v" }, changes);
 
             await using (var again = await PgSchemaReads.OpenAsync(inDatabase, ct))
             {
@@ -446,6 +446,7 @@ public sealed class PgCollectorsOnOldTargetsLiveTests(ITestOutputHelper output)
         }
         finally
         {
+            await ScratchPostgres.QuiesceTimescaleJobsAsync(target.ConnectionString, database);
             await PgSchemaReads.ExecuteAsync(admin, $"SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE datname = '{database}'", CancellationToken.None);
             await PgSchemaReads.ExecuteAsync(admin, "DROP DATABASE IF EXISTS " + database, CancellationToken.None);
         }
