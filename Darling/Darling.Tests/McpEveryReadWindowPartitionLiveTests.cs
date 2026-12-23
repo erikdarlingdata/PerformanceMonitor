@@ -214,7 +214,7 @@ public sealed class McpEveryReadWindowPartitionLiveTests : IClassFixture<McpEver
 
                 if (McpEveryReadStore.Comparable((await ReadAsync(whole, McpEveryReadStore.Mid)).Text) == nothingInWhole)
                 {
-                    reason ??= "a seeded row in the middle of the window does not change its answer" + (empty.NotDataReason is { } said ? " (" + said + ")" : "");
+                    reason = (reason is null ? "" : reason + " | ") + engine + ": a seeded row in the middle of the window does not change its answer" + (empty.NotDataReason is { } said ? " (" + said + ")" : "");
                     continue;
                 }
 
@@ -228,7 +228,7 @@ public sealed class McpEveryReadWindowPartitionLiveTests : IClassFixture<McpEver
                     var wholeApartFromWhen = await CountedAsync(whole, McpEveryReadStore.WithoutTimes);
                     if (!wholeApartFromWhen.Contains('b'))
                     {
-                        reason ??= "a seeded row changes only a date or time in its answer, in the window asked for or outside it, so its answer shows no row being counted";
+                        reason = (reason is null ? "" : reason + " | ") + engine + ": a seeded row changes only a date or time in its answer, in the window asked for or outside it, so its answer shows no row being counted";
                         continue;
                     }
 
