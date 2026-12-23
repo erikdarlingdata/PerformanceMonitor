@@ -95,7 +95,7 @@ public sealed class DarlingMcpPgLogEventTools
                the cap (#3594). */
             var page = await DarlingPgLogEventReader.GetEventsAsync(
                 postgres, resolved.ServerId, windowStart, windowEnd,
-                familyFilter, minRank, limit + 1, cancellationToken, filters);
+                familyFilter, minRank, limit + 1, filters, cancellationToken);
 
             if (page.Rows.Count == 0)
             {

@@ -349,6 +349,18 @@ public static class DarlingPgLogEventReader
         return rows;
     }
 
+    public static Task<PgLogEventsPage> GetEventsAsync(
+        NpgsqlDataSource dataSource,
+        int serverId,
+        DateTime startUtc,
+        DateTime endUtc,
+        string? family,
+        int minSeverityRank,
+        int limit,
+        CancellationToken cancellationToken = default) =>
+        GetEventsAsync(dataSource, serverId, startUtc, endUtc, family, minSeverityRank, limit, default(PgLogFilters), cancellationToken);
+
+    /// <summary>The same read under the exact-match filters the log summary takes (#12817).</summary>
     public static async Task<PgLogEventsPage> GetEventsAsync(
         NpgsqlDataSource dataSource,
         int serverId,
@@ -357,8 +369,8 @@ public static class DarlingPgLogEventReader
         string? family,
         int minSeverityRank,
         int limit,
-        CancellationToken cancellationToken = default,
-        PgLogFilters filters = default)
+        PgLogFilters filters,
+        CancellationToken cancellationToken = default)
     {
         var rows = new List<PgLogEventRow>();
         var windowTotal = 0;
