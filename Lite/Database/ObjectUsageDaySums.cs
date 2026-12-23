@@ -54,7 +54,7 @@ internal static class ObjectUsageDaySums
     /// row. Raw days beside each other are one range (#12496), so their number does not count (#12913).</summary>
     internal const int MaxRawRanges = 14;
 
-    /// <summary>The newest days of an asked server, today one of them, that may take the last of the build target (#12496).</summary>
+    /// <summary>The newest whole days before today of an asked server that may take the last of the build target (#12496).</summary>
     internal const int NeededDays = 17;
 
     /// <summary>Days back from today the builder re-fingerprints every pass. Older days are re-fingerprinted only when their row count or newest
