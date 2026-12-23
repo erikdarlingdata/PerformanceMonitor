@@ -1,0 +1,84 @@
+/* #12810: runs the shipped wwwroot/js/pages/pg-compare-model.js, and pg-compare.js on a stand-in DOM with a stand-in fetch, and prints the
+   result of one scenario as one line of JSON. PgCompareWebBehaviourTests starts it as
+       node web-pg-compare-harness.mjs <path to the js folder> <scenario> */
+import { pathToFileURL } from "node:url";
+
+class FakeNode {
+  constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this._text = ""; this.className = ""; this.style = {}; this.dataset = {}; this.value = ""; }
+  get firstChild() { return this.children[0] || null; }
+  get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
+  set textContent(v) { this._text = String(v); this.children = []; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return this.attrs[k]; }
+  appendChild(c) { this.children.push(c); return c; }
+  removeChild(c) { this.children = this.children.filter((x) => x !== c); return c; }
+  addEventListener() {}
+}
+class FakeText extends FakeNode { constructor(t) { super("#text"); this._text = t; } }
+globalThis.Node = FakeNode;
+globalThis.document = { body: new FakeNode("body"), createElement: (t) => new FakeNode(t), createTextNode: (t) => new FakeText(t) };
+globalThis.location = { hash: "#/pg-compare?server=pg" };
+globalThis.history = { replaceState() {} };
+
+const root = process.argv[2];
+const scenario = process.argv[3];
+const model = await import(pathToFileURL(root + "/pages/pg-compare-model.js").href);
+const def = (id) => model.SECTIONS.find((s) => s.id === id);
+const good = (data) => model.sideOf({ kind: "data", data });
+const query = (queryid, calls, ms, text = "select " + queryid) => ({ database_name: "app", queryid, query_text: text, calls, total_exec_time_ms: ms });
+const queries = (before, after) => model.buildSection(def("queries"), good({ queries: before }), good({ queries: after }));
+const out = {};
+
+if (scenario === "periods") {
+  const end = Date.parse("2026-03-10T12:00:00Z");
+  for (const pick of ["previous", "yesterday", "lastweek"]) {
+    const p = model.periods(end, 6, pick);
+    out[pick] = [p.earlier.startMs, p.earlier.endMs, p.later.startMs, p.later.endMs].map((ms) => new Date(ms).toISOString().slice(0, 16));
+  }
+} else if (scenario === "matching") {
+  out.rows = queries([query("1", 10, 100), query("2", 1, 5), query("4", 0, 0)], [query("1", 20, 400), query("3", 2, 8), query("4", 0, 0)]).rows;
+  out.zeroThenSome = model.changeText(0, 5);
+} else if (scenario === "sides") {
+  const failed = model.buildSection(def("queries"), model.sideOf({ kind: "error", message: "boom" }), good({ queries: [query("1", 1, 1)] }));
+  const none = model.buildSection(def("waits"), good({ waits: [] }), model.sideOf({ kind: "empty", status: "unavailable", message: "not collected then" }));
+  const partly = model.buildSection(def("queries"), good({ window_truncated: true, queries: [query("1", 1, 1)] }), good({ queries: [query("1", 1, 2)] }));
+  out.failed = { notes: failed.notes, rows: failed.rows.length };
+  out.none = { notes: none.notes, rows: none.rows.length };
+  out.partly = { notes: partly.notes, rows: partly.rows.length };
+} else if (scenario === "cap") {
+  const before = [], after = [];
+  for (let i = 1; i <= 25; i++) { before.push(query(String(i), 1, 1000)); after.push(query(String(i), 1, 1000 + i * (i % 2 ? 1 : -1))); }
+  const s = queries(before, after);
+  out.labels = s.rows.map((r) => r[0]);
+  out.notes = s.notes;
+} else if (scenario === "markdown") {
+  const section = queries([], [query("1", 1, 1, "select a | b\nfrom t\\ " + "x".repeat(300))]);
+  out.md = model.reportMarkdown({ server: "pg|one", earlier: "e1 to e2 (Zone)", later: "l1 to l2 (Zone)", sections: [section] });
+} else if (scenario === "address") {
+  const state = { server: "a b&c", end: "2026-03-10T12:00:00.000Z", hours: 6, with: "lastweek" };
+  out.back = model.compareQueryRoute(model.compareHref(state));
+  out.odd = model.compareQueryRoute("#/pg-compare?server=s&hours=99&with=never&end=nonsense");
+  out.other = model.compareQueryRoute("#/pg-query?server=s");
+} else if (scenario === "page") {
+  const asked = [];
+  globalThis.fetch = async (path, init) => {
+    const u = new URL(path, "http://x");
+    const tool = u.pathname.split("/").pop();
+    const p = u.searchParams;
+    asked.push({ tool, asOf: p.get("as_of"), hours: p.get("hours"), signal: !!(init && init.signal) });
+    const later = p.get("as_of") === "2026-03-10T12:00:00.000Z";
+    let body = {};
+    if (tool === "get_pg_top_queries") body = { queries: [query("1", later ? 4 : 2, later ? 40 : 10, "<b>bold</b>")] };
+    if (tool === "get_pg_wait_stats" && later) body = { status: "error", message: "wait read broke" };
+    if (tool === "get_pg_server_config_changes") body = { changes: [{ changed_at: "2026-03-10T10:00:00Z", name: "work_mem", old_value: "4MB", new_value: "8MB" }] };
+    return { ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => JSON.stringify(body) };
+  };
+  const page = await import(pathToFileURL(root + "/pages/pg-compare.js").href);
+  const main = new FakeNode("main");
+  await page.renderPgCompare(main, { server: "pg", end: "2026-03-10T12:00:00.000Z", hours: 1, with: "previous" });
+  const all = (n, tag, found = []) => { if (n.tag === tag) found.push(n); n.children.forEach((c) => all(c, tag, found)); return found; };
+  out.sections = all(main, "section").map((s) => ({ id: s.attrs["data-section"], text: s.textContent, cells: all(s, "td").map((c) => c.textContent) }));
+  out.asked = asked;
+}
+
+console.log(JSON.stringify(out));

@@ -1,0 +1,139 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+/* #12810: #/pg-compare?server=&end=&hours=&with=, two periods of one PostgreSQL server side by side. All state is in the
+   address. Existing reads only, each made for both periods with hours and as_of. It reads once and does not refresh. */
+import { el, mount, loadingStrip, errorStrip, localTime, onPageLeave, readToolWithinKeptHistory, storeHash } from "../util.js";
+import { downloadText } from "../grid-tools.js";
+import {
+  WITH_OPTIONS, SECTIONS, CONFIG_SECTION, periods, sideOf, buildSection, buildConfigSection, periodText, reportMarkdown, compareHref, clampHours,
+} from "./pg-compare-model.js";
+
+let pageAbort = null;
+onPageLeave(() => {
+  if (pageAbort) pageAbort.abort();
+});
+
+const HOUR = 3600000;
+
+/* The sections a batch reads at once, two reads each, so a report has at most four reads out. */
+const AT_ONCE = 2;
+
+function zoneName() {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "local time";
+}
+
+function sectionNode(s) {
+  const children = [el("h3", { text: s.title })];
+  for (const n of s.notes) children.push(el("div", { class: "strip notice", role: "status", text: n }));
+  if (s.rows.length) {
+    children.push(el("div", { class: "table-wrap" }, [el("table", { class: "data" }, [
+      el("thead", {}, [el("tr", {}, s.headers.map((h) => el("th", { text: h })))]),
+      el("tbody", {}, s.rows.map((r) => el("tr", {}, r.map((c) => el("td", { text: c }))))),
+    ])]));
+  }
+  return el("section", { "data-section": s.id }, children);
+}
+
+function controls(state) {
+  const go = (change) => {
+    location.hash = storeHash(compareHref({ ...state, ...change }));
+  };
+  const endInput = el("input", { type: "datetime-local" });
+  const d = new Date(state.end);
+  endInput.value = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  endInput.addEventListener("change", () => {
+    const ms = Date.parse(endInput.value);
+    if (Number.isFinite(ms)) go({ end: new Date(ms).toISOString() });
+  });
+  const hours = el("input", { type: "number", min: "1", max: "24" });
+  hours.value = String(state.hours);
+  hours.addEventListener("change", () => go({ hours: clampHours(hours.value) }));
+  const pick = el("select", {}, WITH_OPTIONS.map((o) => el("option", { value: o.value, text: o.label })));
+  pick.value = state.with;
+  pick.addEventListener("change", () => go({ with: pick.value }));
+  return el("div", { class: "range-control" }, [
+    el("label", {}, ["End ", endInput]),
+    el("label", {}, ["Hours ", hours]),
+    el("label", {}, ["Compare with ", pick]),
+  ]);
+}
+
+export async function renderPgCompare(main, route) {
+  if (pageAbort) pageAbort.abort();
+  const signal = (pageAbort = new AbortController()).signal;
+  if (!route.server) {
+    mount(main, errorStrip("This page needs a server."));
+    return;
+  }
+  const state = { server: route.server, end: route.end, hours: route.hours, with: route.with };
+  if (!state.end) {
+    state.end = new Date().toISOString();
+    history.replaceState(null, "", storeHash(compareHref(state)));
+  }
+  const p = periods(Date.parse(state.end), state.hours, state.with);
+  const report = {
+    server: state.server,
+    earlier: periodText(p.earlier, localTime, zoneName()),
+    later: periodText(p.later, localTime, zoneName()),
+    sections: [],
+  };
+
+  const save = el("button", { type: "button", text: "Download Markdown" });
+  save.disabled = true;
+  save.addEventListener("click", () =>
+    downloadText("pg-compare-" + state.server.replace(/[^A-Za-z0-9_-]+/g, "_") + ".md", [reportMarkdown(report)], "text/markdown;charset=utf-8"));
+  const body = el("div", {}, [loadingStrip("Reading both periods…")]);
+  mount(main, el("div", {}, [
+    el("div", { class: "page-head pg-compare-head" }, [
+      el("a", { href: storeHash("#/server/") + encodeURIComponent(state.server), text: "Back to " + state.server }),
+      controls(state),
+      save,
+    ]),
+    el("h2", { text: state.server }),
+    el("div", { text: "Earlier: " + report.earlier }),
+    el("div", { text: "Later: " + report.later }),
+    el("p", { class: "muted", text: "Each value: earlier, later, change." }),
+    body,
+  ]));
+
+  const ask = (read, window, hours, limit) => {
+    const params = { server: state.server, hours, as_of: new Date(window.endMs).toISOString() };
+    if (limit) params.limit = limit;
+    return readToolWithinKeptHistory(read, params, signal).catch((e) => ({ kind: "error", message: String((e && e.message) || e) }));
+  };
+
+  const drawn = [];
+  const show = (section) => {
+    report.sections.push(section);
+    drawn.push(sectionNode(section));
+    mount(body, drawn);
+  };
+
+  for (let i = 0; i < SECTIONS.length; i += AT_ONCE) {
+    const batch = SECTIONS.slice(i, i + AT_ONCE);
+    const answers = await Promise.all(batch.map((def) =>
+      Promise.all([ask(def.read, p.earlier, state.hours, def.limit), ask(def.read, p.later, state.hours, def.limit)])));
+    if (signal.aborted) return;
+    batch.forEach((def, j) => {
+      const [earlier, later] = answers[j];
+      try {
+        show(buildSection(def, sideOf(earlier), sideOf(later)));
+      } catch (e) {
+        show({ id: def.id, title: def.title, headers: def.headers, notes: ["This section failed: " + ((e && e.message) || e)], rows: [] });
+      }
+    });
+  }
+
+  /* One read over everything from the earlier period's start to the later one's end. */
+  const span = Math.round((p.later.endMs - p.earlier.startMs) / HOUR);
+  const config = await ask(CONFIG_SECTION.read, p.later, span, 100);
+  if (signal.aborted) return;
+  show(buildConfigSection(sideOf(config), localTime));
+  save.disabled = false;
+}

@@ -19,7 +19,8 @@
  *
  * The alerts row is get_alert_history for this server (#12339), the engine-neutral alert log; each mark names the alert and its severity.
  */
-import { el, mount, axisTime, windowFromHours, readToolWithinKeptHistory, keptWindowStrip, emptyStrip, readErrorStrip } from "../../util.js";
+import { el, mount, axisTime, windowFromHours, readToolWithinKeptHistory, keptWindowStrip, emptyStrip, readErrorStrip, activeRangeEnd, storeHash } from "../../util.js";
+import { compareHref } from "../pg-compare-model.js";
 import { clipToSpan, sharedDomain } from "../overview-strips.js";
 import { buildTimeline, brushWindow, TIMELINE_READ_PARAMS } from "./pg-timeline-model.js";
 import { gapThresholdMs, splitAtGaps } from "../../chart-gaps.js";
@@ -273,5 +274,8 @@ export function fillPgTimeline(body, server, ctx, tools) {
 export function pgTimelinePanel(server, ctx, tools) {
   const { panel, body } = panelShell("PostgreSQL timeline", ctx.label + ", drag across the strips to see the top queries for that range", 2, tools.server, null, null, null, "line");
   fillPgTimeline(body, server, ctx, tools);
+  /* #12810: the report for the range shown here (the report takes at most its last 24 hours). */
+  const end = activeRangeEnd(server) || new Date().toISOString();
+  panel.appendChild(el("a", { href: storeHash(compareHref({ server, end, hours: ctx.hours, with: "previous" })), text: "Compare periods" }));
   return panel;
 }

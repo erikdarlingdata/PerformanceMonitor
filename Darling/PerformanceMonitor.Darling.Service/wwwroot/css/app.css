@@ -1929,3 +1929,9 @@ table.data tr[aria-pressed]:focus-visible { outline: 2px solid var(--accent); ou
 .store-health-measure table.kv { margin: 0.5rem 0; border-collapse: collapse; }
 .store-health-measure table.kv th { text-align: left; font-weight: 600; padding: 0.15rem 1rem 0.15rem 0; vertical-align: top; }
 .store-health-measure table.kv td { padding: 0.15rem 0; }
+
+/* #12810: the period comparison. Query text wraps, and paper has no controls. */
+section[data-section] table.data td { white-space: normal; overflow-wrap: anywhere; }
+@media print {
+  .pg-compare-head { display: none; }
+}

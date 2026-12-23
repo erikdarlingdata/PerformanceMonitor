@@ -1,0 +1,149 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Linq;
+using System.Text.Json;
+using Xunit;
+using static Darling.Tests.RepoFile;
+
+namespace Darling.Tests;
+
+/// <summary>#12810: the period comparison page, run in Node from the shipped scripts.</summary>
+public sealed class PgCompareWebBehaviourTests
+{
+    private static JsonElement Run(string scenario)
+    {
+        var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-pg-compare-harness.mjs"));
+        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
+        psi.ArgumentList.Add(scenario);
+
+        Process proc;
+        try
+        {
+            proc = Process.Start(psi)!;
+        }
+        catch (Win32Exception)
+        {
+            Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
+            return default;
+        }
+
+        using (proc)
+        {
+            var error = proc.StandardError.ReadToEndAsync();
+            var output = proc.StandardOutput.ReadToEnd().Trim();
+            if (!proc.WaitForExit(20000))
+            {
+                proc.Kill(entireProcessTree: true);
+                Assert.Fail("the comparison harness did not finish in 20 s for scenario " + scenario);
+            }
+
+            Assert.True(proc.ExitCode == 0, "the comparison harness failed for scenario " + scenario + ": " + error.Result);
+            using var doc = JsonDocument.Parse(output.Split('\n').First(l => l.StartsWith('{')));
+            return doc.RootElement.Clone();
+        }
+    }
+
+    private static string?[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()).ToArray();
+
+    [Fact]
+    public void TheTwoPeriodsHaveOneLength_AndNeverOverlap()
+    {
+        var r = Run("periods");
+
+        Assert.Equal(new[] { "2026-03-10T00:00", "2026-03-10T06:00", "2026-03-10T06:00", "2026-03-10T12:00" }, Strings(r.GetProperty("previous")));
+        Assert.Equal(new[] { "2026-03-09T06:00", "2026-03-09T12:00", "2026-03-10T06:00", "2026-03-10T12:00" }, Strings(r.GetProperty("yesterday")));
+        Assert.Equal(new[] { "2026-03-03T06:00", "2026-03-03T12:00", "2026-03-10T06:00", "2026-03-10T12:00" }, Strings(r.GetProperty("lastweek")));
+    }
+
+    [Fact]
+    public void QueriesAreMatched_NewAndGoneAreMarked_AndZeroHasNoPercent()
+    {
+        var r = Run("matching");
+        var rows = r.GetProperty("rows").EnumerateArray().Select(Strings).ToArray();
+
+        Assert.Equal(3, rows.Length);
+        Assert.Equal(new[] { "app: select 1", "", "100, 400, +300.0%", "10, 20, +100.0%", "10, 20, +100.0%" }, rows[0]);
+        Assert.Equal(new[] { "app: select 3", "new", "0, 8, new", "0, 2, new", "0, 4, new" }, rows[1]);
+        Assert.Equal(new[] { "app: select 2", "gone", "5, 0, -100.0%", "1, 0, -100.0%", "5, 0, -100.0%" }, rows[2]);
+        Assert.Equal("0, 5, new", r.GetProperty("zeroThenSome").GetString());
+    }
+
+    [Fact]
+    public void APeriodWithNoAnswerIsNamedAndNotCompared_AndAPartlyCollectedOneSaysSo()
+    {
+        var r = Run("sides");
+
+        Assert.Equal(new[] { "Earlier period: boom" }, Strings(r.GetProperty("failed").GetProperty("notes")));
+        Assert.Equal(0, r.GetProperty("failed").GetProperty("rows").GetInt32());
+        Assert.Equal(new[] { "Later period: not collected then" }, Strings(r.GetProperty("none").GetProperty("notes")));
+        Assert.Equal(new[] { "Earlier period: partly collected." }, Strings(r.GetProperty("partly").GetProperty("notes")));
+        Assert.Equal(1, r.GetProperty("partly").GetProperty("rows").GetInt32());
+    }
+
+    [Fact]
+    public void TheBiggestDifferencesComeFirst_AndAtMostTwentyRowsShow()
+    {
+        var r = Run("cap");
+        var labels = Strings(r.GetProperty("labels"));
+
+        Assert.Equal(Enumerable.Range(6, 20).Reverse().Select(i => "app: select " + i), labels);
+        Assert.Equal(new[] { "20 of 25 rows." }, Strings(r.GetProperty("notes")));
+    }
+
+    [Fact]
+    public void TheMarkdownHoldsTheReport_WithPipesAndLineBreaksEscaped_AndQueryTextCut()
+    {
+        var md = Run("markdown").GetProperty("md").GetString()!;
+        var lines = md.Split('\n');
+
+        Assert.Equal("# pg\\|one", lines[0]);
+        Assert.Contains("Earlier: e1 to e2 (Zone)", lines);
+        Assert.Contains("Later: l1 to l2 (Zone)", lines);
+        Assert.Contains("## Top queries", lines);
+        var row = lines.Single(l => l.StartsWith("| app: select"));
+        Assert.StartsWith("| app: select a \\| b from t\\\\ xxx", row);
+        Assert.Contains("x... | new |", row);
+        Assert.Equal(200 - "select a | b\nfrom t\\ ".Length, row.Count(c => c == 'x'));
+    }
+
+    [Fact]
+    public void TheAddressCarriesTheWholeState()
+    {
+        var r = Run("address");
+        var back = r.GetProperty("back");
+
+        Assert.Equal("a b&c", back.GetProperty("server").GetString());
+        Assert.Equal("2026-03-10T12:00:00.000Z", back.GetProperty("end").GetString());
+        Assert.Equal(6, back.GetProperty("hours").GetInt32());
+        Assert.Equal("lastweek", back.GetProperty("with").GetString());
+        var odd = r.GetProperty("odd");
+        Assert.Equal(24, odd.GetProperty("hours").GetInt32());
+        Assert.Equal("previous", odd.GetProperty("with").GetString());
+        Assert.Equal(JsonValueKind.Null, odd.GetProperty("end").ValueKind);
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("other").ValueKind);
+    }
+
+    [Fact]
+    public void ThePageDrawsEverySection_WhenOneReadFails()
+    {
+        var r = Run("page");
+        var sections = r.GetProperty("sections").EnumerateArray().ToArray();
+        var asked = r.GetProperty("asked").EnumerateArray().ToArray();
+
+        Assert.Equal(new[] { "activity", "queries", "waits", "io", "writes", "vacuum", "plans", "config" }, sections.Select(s => s.GetProperty("id").GetString()));
+        Assert.Contains("Later period: wait read broke", sections[2].GetProperty("text").GetString());
+        Assert.Contains("<b>bold</b>", sections[1].GetProperty("cells")[0].GetString());
+        Assert.Contains("work_mem", Strings(sections[7].GetProperty("cells")));
+        Assert.Equal(15, asked.Length);
+        Assert.All(asked, a => Assert.True(a.GetProperty("signal").GetBoolean()));
+    }
+}
