@@ -336,6 +336,7 @@ public partial class ViewerServerTab
 
         await LoadPgExtensionsAsync(startUtc, endUtc, timer);
         await LoadPgConfigChangesAsync(startUtc, endUtc, timer);
+        await LoadPgSchemaChangesAsync(startUtc, endUtc, timer);
         await LoadPgServerConfigAsync(timer);
         await LoadPgLoggingAuditAsync(timer);
         await LoadPgCpuUtilizationAsync(startUtc, endUtc, timer);
@@ -490,6 +491,55 @@ public partial class ViewerServerTab
         var truncated = fetched.Count > ViewerDataService.PgConfigChangesRowCap;
         var rows = truncated ? fetched.Take(ViewerDataService.PgConfigChangesRowCap).ToList() : fetched;
         return (rows, truncated, truncated ? (int?)ViewerDataService.PgConfigChangesRowCap : null);
+    }
+
+    /// <summary>
+    /// #12809: the schema changes seen in the window, the stored log <c>get_schema_changes</c> reads. One row past the cap is fetched
+    /// to tell "exactly full" from "more". The log has a row only for a change, so its data starts at the first baseline.
+    /// </summary>
+    private async Task LoadPgSchemaChangesAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_schema_changes"))
+        {
+            PgSchemaChangesGrid.ItemsSource = null;
+            ShowNote(PgSchemaChangesNote, PanelNoteParts("pg_schema_changes", 0, string.Empty, string.Empty));
+            PgSchemaChangesDataStartBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        using var readFanOut = ViewerReadFanOut.Of(2);
+        var coverageTask = Timed(timer, "PostgreSQL schema changes coverage read", _dataService.GetPgSchemaChangesCoverageAsync(_server.ServerId));
+        var fetchedTask = Timed(timer, "PostgreSQL schema changes read", _dataService.GetPgSchemaChangesAsync(
+            _server.ServerId, startUtc, endUtc, ViewerDataService.PgSchemaChangesRowCap + 1));
+        await Task.WhenAll(coverageTask, fetchedTask);
+        var (captured, sinceUtc) = coverageTask.Result;
+        var fetched = fetchedTask.Result;
+        readFanOut.Release();
+
+        var (rows, truncated, bannerRowCap) = TrimSchemaChanges(fetched);
+
+        ClientStep(timer, "PostgreSQL schema changes grid build", () => PgSchemaChangesGrid.ItemsSource = rows.Select(PgDisplay.SchemaChange).ToList());
+        await ShowEventDataStartAsync(PgSchemaChangesDataStartBanner, Task.FromResult(sinceUtc), "PostgreSQL Schema Changes", startUtc,
+            rows.Select(r => (DateTime?)r.DetectedAt), bannerRowCap);
+
+        var empty = SchemaChangesEmptyText(captured, _server.DisplayName);
+        ShowNote(PgSchemaChangesNote, PanelNoteParts("pg_schema_changes", rows.Count, empty, empty),
+            truncated ? $"Showing the newest {ViewerDataService.PgSchemaChangesRowCap}; narrow the window to see the rest." : string.Empty);
+    }
+
+    /// <summary>#12809: what an empty Schema Changes grid says. No pass having read the server is not "no change".</summary>
+    internal static string SchemaChangesEmptyText(bool captured, string serverName) =>
+        captured
+            ? "No schema change in this window."
+            : $"No pg_schema_changes pass has read {serverName} yet, so there is no history to show.";
+
+    /// <summary>Trims the one-past-cap read (#12809), as <see cref="TrimConfigChanges"/> does.</summary>
+    internal static (List<DarlingPgSchemaChangesReader.PgSchemaChangeRow> Rows, bool Truncated, int? BannerRowCap) TrimSchemaChanges(
+        List<DarlingPgSchemaChangesReader.PgSchemaChangeRow> fetched)
+    {
+        var truncated = fetched.Count > ViewerDataService.PgSchemaChangesRowCap;
+        var rows = truncated ? fetched.Take(ViewerDataService.PgSchemaChangesRowCap).ToList() : fetched;
+        return (rows, truncated, truncated ? (int?)ViewerDataService.PgSchemaChangesRowCap : null);
     }
 
     /// <summary>

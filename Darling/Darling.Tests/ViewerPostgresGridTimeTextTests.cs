@@ -383,6 +383,7 @@ public sealed class ViewerPostgresGridTimeTextTests
     [InlineData("PgPredicateStatsGrid")]
     [InlineData("PgWraparoundGrid")]
     [InlineData("PgPlanCaptureGrid")]
+    [InlineData("PgSchemaChangesGrid")]
     public void EveryBindingOfTheGrid_ResolvesOnItsDisplayRow(string grid)
     {
         var displayType = grid switch
@@ -393,6 +394,7 @@ public sealed class ViewerPostgresGridTimeTextTests
             "PgPredicateStatsGrid" => typeof(PgDisplay.PredicateStatRow),
             "PgWraparoundGrid" => typeof(PgDisplay.WraparoundRow),
             "PgPlanCaptureGrid" => typeof(PgDisplay.PlanCaptureRow),
+            "PgSchemaChangesGrid" => typeof(PgDisplay.SchemaChangeRow),
             _ => Pair(grid).DisplayType,
         };
         var xaml = ReadRepoFile("Darling", ViewerFolder, "ViewerServerTab.xaml");
