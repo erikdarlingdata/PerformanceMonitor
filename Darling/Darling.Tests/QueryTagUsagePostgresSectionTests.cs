@@ -48,7 +48,7 @@ public sealed class QueryTagUsagePostgresSectionTests
         var result = QueryTagUsageView.Build(data, Scope(servers), allServers: true, tagFilter: null, notCollected: QueryTagUsageView.NotCollectedReasons(servers, data));
 
         var pgTables = result.Tables.Where(t => t.Section == Pg).ToList();
-        Assert.Equal(["PostgreSQL - pg-one", "PostgreSQL - all servers"], pgTables.Select(t => t.Title));
+        Assert.Equal(["PostgreSQL - pg-one", "PostgreSQL - Fleet"], pgTables.Select(t => t.Title));
         var one = pgTables[0];
         Assert.Equal(["Tag", "Sampled active sessions", "Of which waiting"], one.Columns);
         Assert.Equal(["Web", "untagged", "Total"], one.Rows.Select(r => r.Label));
@@ -73,6 +73,20 @@ public sealed class QueryTagUsagePostgresSectionTests
 
         Assert.DoesNotContain(result.Tables, t => t.Section == Pg);
         Assert.Equal(6, result.Tables.Count);
+    }
+
+    /// <summary>#12805: an empty section says the range as the web page does, and only a tag row opens a tag.</summary>
+    [Fact]
+    public void EmptySections_SayTheRange_AndOnlyATagRowOpensItsTag()
+    {
+        var servers = new[] { Sql(1, "sql-one") };
+        var data = Data(new Dictionary<string, List<QueryTagRollupFact>>(), pgIds: null);
+
+        var result = QueryTagUsageView.Build(data, Scope(servers), allServers: false, tagFilter: null, rangeHours: 720);
+
+        Assert.All(result.Tables, t => Assert.Equal("None in the last 30 days.", t.Message));
+        Assert.Equal("Web", QueryTagUsageWindow.TagToOpen(new QueryTagUsageRow("tag", "Web", [])));
+        Assert.Null(QueryTagUsageWindow.TagToOpen(new QueryTagUsageRow("untagged", "untagged", [])));
     }
 
     [Fact]

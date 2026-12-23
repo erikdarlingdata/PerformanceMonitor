@@ -133,7 +133,8 @@ public static class QueryTagUsageView
     /// <param name="notCollected">#7374: servers in <paramref name="scope"/> that the read found no rows for and whose engine collects none of these sources (see <see cref="NotCollectedReasons"/>): each reads not_collected in every table, with the engine reason.</param>
     public static QueryTagUsageResult Build(
         QueryTagRollupData data, IReadOnlyList<(int Id, string Name)> scope, bool allServers, int? tagFilter, int limit = 200,
-        IReadOnlyDictionary<int, string>? notCollected = null, IReadOnlyDictionary<int, string>? queryStoreNotCollected = null)
+        IReadOnlyDictionary<int, string>? notCollected = null, IReadOnlyDictionary<int, string>? queryStoreNotCollected = null,
+        double rangeHours = 0)
     {
         /* #7376: a missing interval table is a gap that can close, so the section stays unavailable with the Missing reason, whatever a server reads (the tool's `!unavailable` guard). */
         var tableMissing = QueryStoreTableMissing(data);
@@ -242,6 +243,16 @@ public static class QueryTagUsageView
         if (notServed.Count > 0)
         {
             message = (message is null ? "" : message + " ") + "Sections not served: " + string.Join(" ", notServed);
+        }
+
+        /* #12805: an empty section says the range, as the web page does. The PostgreSQL table keeps its own sentence. */
+        var none = PerformanceMonitor.Common.QueryTagUsageLabels.NoneIn(rangeHours);
+        for (var i = 0; i < tables.Count; i++)
+        {
+            if (tables[i].Status == "empty" && tables[i].Section != "pg_active_sessions")
+            {
+                tables[i] = tables[i] with { Message = none };
+            }
         }
 
         return new QueryTagUsageResult(message, tables);
@@ -401,9 +412,9 @@ public static class QueryTagUsageView
 
             if (block.TryGetValue("fleet_total", out var fleet) && fleet is Dictionary<string, object> figures)
             {
-                tables.Add(new QueryTagUsageTable(section.Name, $"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(section.Name)} - all servers",
+                tables.Add(new QueryTagUsageTable(section.Name, $"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(section.Name)} - Fleet",
                     block["status"]?.ToString() ?? "ok", block.GetValueOrDefault("message") as string, Note(block), Columns(section),
-                    [new QueryTagUsageRow("total", "Total (all servers)", Cells(figures, section))]));
+                    [new QueryTagUsageRow("total", "Fleet total", Cells(figures, section))]));
             }
 
             return;

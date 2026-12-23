@@ -38,7 +38,7 @@ public static class QueryTagUsageView
     ];
 
     public static QueryTagUsageResult Build(
-        QueryTagRollupData data, IReadOnlyList<(int Id, string Name)> scope, bool allServers, int? tagFilter, int limit = 200)
+        QueryTagRollupData data, IReadOnlyList<(int Id, string Name)> scope, bool allServers, int? tagFilter, int limit = 200, double rangeHours = 0)
     {
         var tables = new List<QueryTagUsageTable>();
         var notServed = new List<string>();
@@ -74,6 +74,16 @@ public static class QueryTagUsageView
         if (notServed.Count > 0)
         {
             message = (message is null ? "" : message + " ") + "Sections not served: " + string.Join(" ", notServed);
+        }
+
+        /* #12805: an empty section says the range, as the web page does. The PostgreSQL table keeps its own sentence. */
+        var none = PerformanceMonitor.Common.QueryTagUsageLabels.NoneIn(rangeHours);
+        for (var i = 0; i < tables.Count; i++)
+        {
+            if (tables[i].Status == "empty" && tables[i].Section != "pg_active_sessions")
+            {
+                tables[i] = tables[i] with { Message = none };
+            }
         }
 
         return new QueryTagUsageResult(message, tables);

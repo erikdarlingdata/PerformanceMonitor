@@ -168,6 +168,22 @@ public sealed class LiteQueryTagGridTests : IClassFixture<SharedDuckDbFixture>
     private static double OwnCpu(QueryTagUsageRow row, QueryTagUsageTable table) =>
         double.Parse(row.Cells[table.Columns.ToList().IndexOf("CPU (ms)") - 1], System.Globalization.CultureInfo.InvariantCulture);
 
+    /// <summary>#12805: an empty section says the range, and a tag row's label is a choice of the tag picker.</summary>
+    [Fact]
+    public async Task ByTagView_SaysTheRange_AndATagRowOpensAPickerChoice()
+    {
+        await SeedAsync();
+        var data = await _service.GetQueryTagRollupDataAsync([Server], _now.AddHours(-2), _now);
+
+        var view = QueryTagUsageView.Build(data, [(Server, "s")], allServers: false, tagFilter: null, rangeHours: 168);
+
+        Assert.Equal("None in the last 7 days.", view.Tables.Single(t => t.Section == "query_store").Message);
+        var choices = QueryTagGrid.FilterChoices(data.Tags.ToList());
+        var opened = view.Tables.SelectMany(t => t.Rows).Select(PerformanceMonitorLite.Windows.QueryTagUsageWindow.TagToOpen).OfType<string>().ToList();
+        Assert.NotEmpty(opened);
+        Assert.All(opened, path => Assert.Contains(path, choices));
+    }
+
     [Fact]
     public async Task ByTagView_ATagThatMatchesNothing_SaysSoAtTheTop()
     {
