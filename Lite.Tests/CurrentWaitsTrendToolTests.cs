@@ -87,6 +87,7 @@ public sealed class CurrentWaitsTrendToolTests : IClassFixture<SharedDuckDbFixtu
     {
         var service = new LocalDataService(_duckDb);
         await SeedWaitAsync(DateTime.UtcNow.AddHours(-48), "LCK_M_X", 500, blockingSessionId: 99, database: "AppDb");
+        await SeedCollectionLogAsync(DateTime.UtcNow.AddMinutes(-5), "SUCCESS", null);
 
         var clear = await McpHealthTools.GetCurrentWaitsTrend(service, _serverManager, ServerName, 1, null);
         var root = JsonDocument.Parse(clear).RootElement;
@@ -97,6 +98,21 @@ public sealed class CurrentWaitsTrendToolTests : IClassFixture<SharedDuckDbFixtu
 
         /* Same zero rows as the never-sampled case, and it must not reach for the same word. */
         Assert.DoesNotContain("EVER", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>#12940: rows from before the window and no run inside it: nothing looked, so the answer is not an all-clear.</summary>
+    [Fact]
+    public async Task NoRunInTheWindow_IsNotAnAllClear()
+    {
+        var service = new LocalDataService(_duckDb);
+        await SeedWaitAsync(DateTime.UtcNow.AddHours(-48), "LCK_M_X", 500, blockingSessionId: 99, database: "AppDb");
+
+        var root = JsonDocument.Parse(await McpHealthTools.GetCurrentWaitsTrend(service, _serverManager, ServerName, 1, null)).RootElement;
+
+        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.DoesNotContain("all-clear", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("hints").GetProperty("effective_start").ValueKind);
     }
 
     /// <summary>

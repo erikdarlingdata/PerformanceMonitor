@@ -1280,7 +1280,7 @@ public sealed class DarlingMcpBlockingTools
 
     /// <summary>
     /// The empty answer both per-minute trends give (#2485): <c>trend: []</c> looks the same with no blocking and no collection.
-    /// <para><c>empty</c> means captures ran and none saw the event, an all-clear bounded by the sampling interval.
+    /// <para><c>empty</c> means captures ran and none saw the event, an all-clear bounded by the sampling interval when the store holds the whole window.
     /// <c>unavailable</c> means no capture ran, and the existence probe separates never collected from a gap.</para>
     /// <para><paramref name="hints"/> carries the per-collector run counts, since a count means something only against them.
     /// Lite's twin returns the same sentences.</para>
@@ -1326,14 +1326,17 @@ public sealed class DarlingMcpBlockingTools
         }
 
         /* #8146: runs that saw nothing say nothing about the events the ring buffer lost before they read it, so a lossy window
-           keeps the run count but not the all-clear. */
+           keeps the run count but not the all-clear. #12940: nor does a window the store does not hold. */
         if (captureCount > 0)
         {
             return McpHelpers.Status(
                 "empty",
-                $"No {subject} was recorded for {serverName}{ForChosenDatabases(databases)} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. {CountText.Plural(captureCount, "collector run")} did execute over this window, "
-                    + (loss is null ? "so this is a genuine all-clear rather than missing data" : "but " + RingBufferLossAnswer.LostEventsClaim)
-                    + ": see hints.captures for which collectors ran and when.",
+                McpHelpers.QuietUnlessCut(
+                    window?.WindowTruncated == true, window?.EffectiveStart,
+                    factual: $"No {subject} was recorded for {serverName}{ForChosenDatabases(databases)} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. {CountText.Plural(captureCount, "collector run")} did execute over this window",
+                    coveredClaim: (loss is null ? ", so this is a genuine all-clear rather than missing data" : ", but " + RingBufferLossAnswer.LostEventsClaim)
+                        + ": see hints.captures for which collectors ran and when.",
+                    tail: window?.WindowTruncated == true && loss is not null ? " Also, " + RingBufferLossAnswer.LostEventsClaim + "." : ""),
                 hints);
         }
 
