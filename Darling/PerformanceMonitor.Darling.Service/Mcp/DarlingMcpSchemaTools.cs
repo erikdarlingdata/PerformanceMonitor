@@ -561,7 +561,7 @@ public sealed class DarlingMcpSchemaTools
             {
                 return McpHelpers.Status(
                     "unavailable",
-                    $"No pg_schema_changes pass has read {displayName}{inDatabase} yet, so there is no history to show. get_collection_log shows the collector's runs.");
+                    $"The schema of {displayName}{inDatabase} has not been collected yet.");
             }
 
             return DarlingMcpWindowNotice.FinishEmpty(
