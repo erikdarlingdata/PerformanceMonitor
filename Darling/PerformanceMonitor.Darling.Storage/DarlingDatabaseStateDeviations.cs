@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -16,7 +15,6 @@ using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Alerting;
-using PerformanceMonitor.Notifications;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -106,7 +104,7 @@ ORDER BY d.database_name";
     /// <summary>How far back a database-state snapshot may be and still count for the fleet card and the Viewer's server card (#7647). It is the floor of
     /// <see cref="SinceSql"/>, so a server whose database_states collector has not written in this long reads as not collected, and the chunks the
     /// read touches stay the newest few. The collector runs every 1 to 30 minutes, so two snapshots (the two-sample rule) fit well inside it.</summary>
-    public static readonly TimeSpan Freshness = TimeSpan.FromHours(2);
+    public static readonly TimeSpan Freshness = DatabaseStateCardRules.Freshness;
 
     /// <summary>
     /// Reads one server's deviations for the fleet card (#7647) through <see cref="SinceSql"/>, the Database State alert's statement.
@@ -208,24 +206,14 @@ ORDER BY d.database_name";
 
     /// <summary>Which of the deviations the alert grades Critical (<see cref="DatabaseStateTokens.SeverityFor"/>), in the order the read returned them.</summary>
     public static IReadOnlyList<DatabaseStateDeviation> Critical(IReadOnlyList<DatabaseStateDeviation> deviations) =>
-        deviations.Where(d => DatabaseStateTokens.SeverityFor(d.State) == AlertSeverityLevel.Critical).ToList();
+        DatabaseStateCardRules.Critical(deviations, d => d.State);
 
-    /// <summary>
-    /// The Needs attention reason clause for the database-state tile. A Critical state bands the server, so it leads. At most
-    /// <see cref="NamesShown"/> databases are named, then "and N more".
-    /// </summary>
-    public static string Reason(IReadOnlyList<DatabaseStateDeviation> deviations)
-    {
-        var critical = Critical(deviations);
-        var ordered = critical.Concat(deviations.Where(d => !critical.Contains(d))).ToList();
-        var named = ordered.Take(NamesShown).Select(d => d.Database + " " + d.State).ToList();
-        var more = ordered.Count - named.Count;
-        var list = string.Join(", ", named) + (more > 0 ? string.Create(CultureInfo.InvariantCulture, $" and {more} more") : string.Empty);
-        return (critical.Count > 0 ? "Database state critical (" : "Database state deviates (") + list + ")";
-    }
+    /// <summary>The Needs attention reason clause, in <see cref="DatabaseStateCardRules.Reason"/>'s words.</summary>
+    public static string Reason(IReadOnlyList<DatabaseStateDeviation> deviations) =>
+        DatabaseStateCardRules.Reason(deviations, d => d.Database, d => d.State);
 
     /// <summary>How many database names the reason and the tile name before "and N more".</summary>
-    public const int NamesShown = 3;
+    public const int NamesShown = DatabaseStateCardRules.NamesShown;
 }
 
 /// <summary>One database whose state is not its expected state in both of the two newest snapshots (#7647). <see cref="State"/> is the effective state

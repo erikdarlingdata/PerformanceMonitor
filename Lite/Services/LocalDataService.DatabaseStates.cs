@@ -89,9 +89,11 @@ public partial class LocalDataService
     /// <summary>The table or view ONE database-state read takes its snapshots from, and what that source can support.</summary>
     /// <param name="Table">Named by every statement of the read: <see cref="HotDatabaseStates"/> or <see cref="ArchivedDatabaseStates"/>.</param>
     /// <param name="Newest">The newest collection time the source holds for the server, or null when it holds none.</param>
-    /// <param name="HasTwoSnapshots">Whether the source holds at least two distinct collection times for the server, the least the deviation rule compares.</param>
-    private sealed record DatabaseStatesSource(string Table, DateTime? Newest, bool HasTwoSnapshots)
+    /// <param name="Previous">The collection time before <paramref name="Newest"/>, or null when the source holds fewer than two, the least the deviation rule compares.</param>
+    private sealed record DatabaseStatesSource(string Table, DateTime? Newest, DateTime? Previous)
     {
+        public bool HasTwoSnapshots => Previous.HasValue;
+
         /// <summary>The newest snapshot is older than the age at which archival moves rows out of the hot tables
         /// (<see cref="ArchiveService.HotDataDays"/> days), so the archive's last rows are not the server's state now.</summary>
         public bool IsStale => Newest is { } newest && DateTime.UtcNow - newest > TimeSpan.FromDays(ArchiveService.HotDataDays);
@@ -109,35 +111,41 @@ public partial class LocalDataService
     /// <para>The caller holds a lock until its reads finish, so archive-and-reset cannot empty the source. A failed read
     /// throws and the check is skipped, never resolving an alert.</para>
     /// </summary>
-    private static async Task<DatabaseStatesSource> ChooseDatabaseStatesSourceAsync(LockedConnection connection, int serverId)
+    private static async Task<DatabaseStatesSource> ChooseDatabaseStatesSourceAsync(LockedConnection connection, int serverId, DateTime? since = null)
     {
-        var hot = await ProbeDatabaseStatesAsync(connection, HotDatabaseStates, serverId);
+        var hot = await ProbeDatabaseStatesAsync(connection, HotDatabaseStates, serverId, since);
         if (hot.HasTwoSnapshots)
         {
             return hot;
         }
 
-        var archived = await ProbeDatabaseStatesAsync(connection, ArchivedDatabaseStates, serverId);
+        var archived = await ProbeDatabaseStatesAsync(connection, ArchivedDatabaseStates, serverId, since);
         return archived.HasTwoSnapshots ? archived : hot;
     }
 
     /// <summary>The newest collection time in <paramref name="table"/> for the server, and whether an older one exists, the pair the deviation
     /// read compares. Finding a second time does not need a count of every distinct time.</summary>
-    private static async Task<DatabaseStatesSource> ProbeDatabaseStatesAsync(LockedConnection connection, string table, int serverId)
+    private static async Task<DatabaseStatesSource> ProbeDatabaseStatesAsync(LockedConnection connection, string table, int serverId, DateTime? since)
     {
         using var probe = connection.CreateCommand();
+        var floor = since is null ? "" : " AND collection_time >= $2";
         probe.CommandText = $@"
 WITH newest AS (
-    SELECT MAX(collection_time) AS t FROM {table} WHERE server_id = $1
+    SELECT MAX(collection_time) AS t FROM {table} WHERE server_id = $1{floor}
 )
 SELECT
     (SELECT t FROM newest),
-    (SELECT MAX(collection_time) FROM {table} WHERE server_id = $1 AND collection_time < (SELECT t FROM newest))";
+    (SELECT MAX(collection_time) FROM {table} WHERE server_id = $1 AND collection_time < (SELECT t FROM newest){floor})";
         probe.Parameters.Add(new DuckDBParameter { Value = serverId });
+        if (since is { } floorTime)
+        {
+            probe.Parameters.Add(new DuckDBParameter { Value = floorTime });
+        }
+
         using var reader = await probe.ExecuteReaderAsync();
         await reader.ReadAsync();
         DateTime? newest = reader.IsDBNull(0) ? null : reader.GetDateTime(0);
-        return new DatabaseStatesSource(table, newest, HasTwoSnapshots: !reader.IsDBNull(1));
+        return new DatabaseStatesSource(table, newest, reader.IsDBNull(1) ? null : reader.GetDateTime(1));
     }
 
     /// <summary>#9196: how this service's lines name a server: its quoted display name from the main window's map, else the MCP host's lookup.
@@ -404,6 +412,19 @@ AND   database_name NOT IN (
         }
 
         return await ReadDatabaseStateDeviationsAsync(maintenance, serverId, src);
+    }
+
+    /// <summary>
+    /// The Overview card's read (#12805): the alert's deviation select with none of its baseline maintenance, so it writes nothing and runs under
+    /// the caller's read lock. Not collected unless two snapshots lie within <see cref="DatabaseStateCardRules.Freshness"/>.
+    /// </summary>
+    internal static async Task<DatabaseStateCardRead> ReadCardDatabaseStatesAsync(LockedConnection connection, int serverId, DateTime nowUtc)
+    {
+        var since = DateTime.SpecifyKind(nowUtc - DatabaseStateCardRules.Freshness, DateTimeKind.Unspecified);
+        var source = await ChooseDatabaseStatesSourceAsync(connection, serverId, since);
+        return source.HasTwoSnapshots
+            ? new DatabaseStateCardRead(true, await ReadDatabaseStateDeviationsAsync(connection, serverId, source.Table))
+            : new DatabaseStateCardRead(false, []);
     }
 
     /// <summary>
