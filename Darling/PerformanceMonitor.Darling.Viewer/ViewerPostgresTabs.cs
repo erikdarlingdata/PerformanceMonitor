@@ -50,7 +50,7 @@ internal static class ViewerPostgresTabs
             ViewerServerTab.PgOverviewInnerTabIndex,
             "overview",
             "Overview",
-            new[] { "pg_extension_availability", "pg_server_config", "pg_cpu_utilization", "pg_host_stats" },
+            new[] { "pg_extension_availability", "pg_server_config", "pg_schema_changes", "pg_cpu_utilization", "pg_host_stats" },
             /* No collector of its own: it reports on every one of them, from collection_log joined to the
                catalog.
                That join is the point — a collector gated off for this engine writes NO collection_log row
@@ -68,7 +68,7 @@ internal static class ViewerPostgresTabs
             "activity",
             "Activity",
             /* pg_function_stats (V399, #12757) is drawn on the Functions sub-tab, ordered by self time. */
-            new[] { "pg_blocking", "pg_lock_stats", "pg_connection_stats", "pg_statement_stats", "pg_database_stats", "pg_kernel_stats", "pg_plan_capture", "pg_deadlocks", "pg_log_events", "pg_instance_events", "pg_schema_changes", "pg_instance_metrics", "pg_instance_cluster", "pg_function_stats" },
+            new[] { "pg_blocking", "pg_lock_stats", "pg_connection_stats", "pg_statement_stats", "pg_database_stats", "pg_kernel_stats", "pg_plan_capture", "pg_deadlocks", "pg_log_events", "pg_instance_events", "pg_instance_metrics", "pg_instance_cluster", "pg_function_stats" },
             /* pg_instance_events and pg_instance_metrics (V367, #12056) are the control plane's own events and the CloudWatch signals of an
                Aurora or RDS instance, and pg_instance_cluster (#12056) is the cluster shape and pending maintenance the web Activity tab and
                get_pg_instance_events serve. All three are drawn under the log events on the Blocking sub-tab (LoadPgInstanceEventsAsync). They are what no database

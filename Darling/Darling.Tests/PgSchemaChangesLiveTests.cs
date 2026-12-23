@@ -15,6 +15,7 @@ using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
@@ -139,6 +140,30 @@ VALUES (912809, 'appdb', 1, 17, $1, $1)", DarlingMcpTestData.Naive(baseline));
         using var otherDatabase = await AnswerAsync(dataSource, "other", null, 50, 0, ct);
         Assert.Equal("unavailable", otherDatabase.RootElement.GetProperty("status").GetString());
     }
+    [Fact]
+    public async Task TheViewerRead_ReturnsTheWindowsRows_AndSaysWhetherAPassHasReadTheServer()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await StoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+
+        var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        Assert.False((await viewer.GetPgSchemaChangesCoverageAsync(ServerId, ct)).Captured);
+
+        await CapturedAsync(connection, end.AddDays(-3), ct);
+        await ChangeAsync(connection, end.AddHours(-2), "appdb", "outside", "created", null, null, null, ct);
+        await ChangeAsync(connection, end.AddMinutes(-10), "appdb", "inside", "altered", null, null, """{"body_changed":true}""", ct);
+
+        var coverage = await viewer.GetPgSchemaChangesCoverageAsync(ServerId, ct);
+        var row = PgDisplay.SchemaChange(Assert.Single(await viewer.GetPgSchemaChangesAsync(ServerId, end.AddHours(-1), end, cancellationToken: ct)));
+
+        Assert.True(coverage.Captured);
+        Assert.Equal(end.AddDays(-3), coverage.SinceUtc);
+        Assert.Equal(("Altered", "table public.inside", "appdb", "body changed"), (row.Change, row.Object, row.Database, row.WhatChanged));
+    }
+
     [Fact]
     public void TheRung_IsTheSchemaChangeTables()
     {

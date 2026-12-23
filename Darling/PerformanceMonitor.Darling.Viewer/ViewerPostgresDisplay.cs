@@ -11,6 +11,7 @@ using PerformanceMonitor.Common;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 
@@ -2574,6 +2575,158 @@ internal static class PgDisplay
         if (!string.IsNullOrEmpty(row.RoleName)) parts.Add("role " + row.RoleName);
         return parts.Count == 0 ? "Server" : string.Join(", ", parts);
     }
+
+    /// <summary>One change of the Schema Changes grid (#12809).</summary>
+    internal sealed class SchemaChangeRow
+    {
+        public string SeenAt { get; init; } = "";
+        /// <summary>The UTC instant <see cref="SeenAt"/> is formatted from. The column sorts by it, not by that text.</summary>
+        public DateTime SeenAtUtc { get; init; }
+        public string Change { get; init; } = "";
+        public string Object { get; init; } = "";
+        public string Database { get; init; } = "";
+        public string WhatChanged { get; init; } = "";
+    }
+
+    internal static SchemaChangeRow SchemaChange(DarlingPgSchemaChangesReader.PgSchemaChangeRow row)
+    {
+        var seen = DateTime.SpecifyKind(row.DetectedAt, DateTimeKind.Unspecified);
+        return new SchemaChangeRow
+        {
+            SeenAt = SnapshotTime(seen),
+            SeenAtUtc = seen,
+            Change = SchemaChangeKind(row.ChangeKind),
+            Object = SchemaChangeObject(row),
+            Database = row.DatabaseName,
+            WhatChanged = SchemaWhatChanged(row.PreviousName, row.Detail),
+        };
+    }
+
+    internal static string SchemaChangeKind(string changeKind) => changeKind switch
+    {
+        "created" => "Created",
+        "altered" => "Altered",
+        "renamed" => "Renamed",
+        "dropped" => "Dropped",
+        "partitions_changed" => "Partitions changed",
+        "size_jump" => "Size jump",
+        "truncated_list" => "Not all listed",
+        _ => changeKind,
+    };
+
+    /// <summary>The kind in words and the name, "on" the parent when there is one. A role or a database has no schema.</summary>
+    internal static string SchemaChangeObject(DarlingPgSchemaChangesReader.PgSchemaChangeRow row)
+    {
+        if (row.ObjectName.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        var name = row.SchemaName.Length == 0 ? row.ObjectName : row.SchemaName + "." + row.ObjectName;
+        var text = row.ObjectKind.Replace('_', ' ') + " " + name;
+        return string.IsNullOrEmpty(row.ParentName) ? text : text + " on " + row.ParentName;
+    }
+
+    /// <summary>One line from the change's <c>detail</c> JSON (#12809). A detail that does not parse gives an empty cell.</summary>
+    internal static string SchemaWhatChanged(string? previousName, string? detail)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrEmpty(previousName)) parts.Add("was " + previousName);
+        if (!string.IsNullOrEmpty(detail))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(detail);
+                AddSchemaDetailParts(parts, document.RootElement);
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
+            {
+                return string.Empty;
+            }
+        }
+
+        return string.Join(", ", parts);
+    }
+
+    private static void AddSchemaDetailParts(List<string> parts, JsonElement detail)
+    {
+        if (IsTrue(detail, "recreated")) parts.Add("dropped and created again");
+
+        var added = Strings(detail, "columns_added");
+        if (added.Count > 0) parts.Add("added " + string.Join(", ", added));
+        var removed = Strings(detail, "columns_removed");
+        if (removed.Count > 0) parts.Add("removed " + string.Join(", ", removed));
+
+        foreach (var column in Items(detail, "columns_changed"))
+        {
+            var name = Value(column, "name");
+            var field = Value(column, "field");
+            parts.Add(field == "name"
+                ? $"column {Value(column, "from")} renamed to {Value(column, "to")}"
+                : $"{name} {FromTo(column, field)}");
+        }
+
+        foreach (var property in Items(detail, "properties_changed"))
+        {
+            parts.Add(FromTo(property, Value(property, "name").Replace('_', ' ')));
+        }
+
+        if (IsTrue(detail, "body_changed")) parts.Add("body changed");
+
+        if (Number(detail, "indexes") is > 0 and var indexes) parts.Add(CountText.Plural(indexes, "index", "indexes"));
+        if (Number(detail, "constraints") is > 0 and var constraints) parts.Add(CountText.Plural(constraints, "constraint"));
+        if (Number(detail, "triggers") is > 0 and var triggers) parts.Add(CountText.Plural(triggers, "trigger"));
+
+        var partitionsAdded = Number(detail, "partitions_added") ?? 0;
+        var partitionsDropped = Number(detail, "partitions_dropped") ?? 0;
+        /* partition_names is one list, so it names the partitions only when every one of them went the same way. */
+        var names = partitionsAdded > 0 && partitionsDropped > 0 ? new List<string>() : Strings(detail, "partition_names");
+        if (partitionsAdded > 0) parts.Add(Partitions(partitionsAdded, "added", names));
+        if (partitionsDropped > 0) parts.Add(Partitions(partitionsDropped, "dropped", names));
+
+        if (Number(detail, "bytes_before") is { } before && Number(detail, "bytes_after") is { } after)
+        {
+            parts.Add($"{Bytes(before)} to {Bytes(after)}");
+        }
+
+        if (Number(detail, "not_listed") is > 0 and var notListed) parts.Add(CountText.Plural(notListed, "more change"));
+    }
+
+    /// <summary>A generated column's expression is stored as "it changed", with neither side, so there is no from and to to show.</summary>
+    private static string FromTo(JsonElement item, string what)
+    {
+        var from = Value(item, "from");
+        var to = Value(item, "to");
+        return from == "none" && to == "none" ? what + " changed" : $"{what} {from} to {to}";
+    }
+
+    private static string Partitions(long count, string verb, List<string> names)
+    {
+        var text = CountText.Plural(count, "partition") + " " + verb;
+        if (names.Count == 0) return text;
+        var more = count > names.Count ? $" and {CountText.Grouped(count - names.Count)} more" : string.Empty;
+        return $"{text} ({string.Join(", ", names)}{more})";
+    }
+
+    private static bool IsTrue(JsonElement detail, string name) =>
+        detail.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+
+    private static long? Number(JsonElement detail, string name) =>
+        detail.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null ? value.GetInt64() : null;
+
+    private static IEnumerable<JsonElement> Items(JsonElement detail, string name) =>
+        detail.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null
+            ? value.EnumerateArray()
+            : Enumerable.Empty<JsonElement>();
+
+    private static List<string> Strings(JsonElement detail, string name) =>
+        Items(detail, name).Select(item => item.GetString() ?? string.Empty).ToList();
+
+    /// <summary>A from, to, name or field value as text. Null or absent reads "none".</summary>
+    private static string Value(JsonElement item, string name) =>
+        !item.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null ? "none"
+        : value.ValueKind == JsonValueKind.String ? value.GetString()!
+        : value.GetRawText();
 
     /// <summary>One logging setting of the Logging Settings Audit grid (#6387): the verdict on the lines it writes, what it
     /// unlocks, and the remedy worded for this server's hosting. A row whose file and running value disagree carries the
