@@ -25,45 +25,60 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// The window's baseline (<see cref="ObjectUsageWindowRead.BaselineCte"/>, else the first snapshot at or after the start),
-    /// the newest raw snapshot of one database and the distinct snapshot count between them, inclusive. The newest is read only
-    /// from the baseline's earliest possible time, so archive files before the window stay closed. The chain's fact count must
-    /// equal it: a late write or a clock stepped back leaves a hole the links do not show (#9596).
+    /// The window's baseline (the newest snapshot in <see cref="ObjectUsageWindowRead.BaselineReachDays"/> days up to the start, else the
+    /// first at or after it), the newest raw snapshot of one database and the distinct snapshot count between them, inclusive. One scan of
+    /// the view from the baseline's earliest possible time (#12496), so archive files before the window stay closed. The chain's fact count
+    /// must equal the count: a late write or a clock stepped back leaves a hole the links do not show (#9596).
     /// $1 server_id, $2 database_name, $3 window start.
     /// </summary>
-    internal static readonly string ObjectUsageBoundsSql = ObjectUsageWindowRead.BaselineCte + $"""
-    ,
+    internal static readonly string ObjectUsageBoundsSql = $"""
+    WITH times AS
+    (
+        SELECT DISTINCT
+            t.collection_time
+        FROM v_index_object_stats AS t
+        WHERE t.server_id = $1
+        AND   t.database_name = $2
+        AND   t.collection_time > $3 - interval '{ObjectUsageWindowRead.BaselineReachDays} days'
+    ),
+    baseline AS
+    (
+        SELECT max(collection_time) AS collection_time
+        FROM times
+        WHERE collection_time <= $3
+    ),
     span AS
     (
         SELECT
-            (
-                SELECT min(s.collection_time)
-                FROM v_index_object_stats AS s
-                WHERE s.server_id = $1
-                AND   s.database_name = $2
-                AND   s.collection_time >= COALESCE((SELECT collection_time FROM baseline), $3)
-            ) AS first_time,
-            (
-                SELECT max(n.collection_time)
-                FROM v_index_object_stats AS n
-                WHERE n.server_id = $1
-                AND   n.database_name = $2
-                AND   n.collection_time > $3 - interval '{ObjectUsageWindowRead.BaselineReachDays} days'
-            ) AS last_time
+            min(collection_time) FILTER (WHERE collection_time >= COALESCE((SELECT collection_time FROM baseline), $3)) AS first_time,
+            max(collection_time) AS last_time
+        FROM times
     )
     SELECT
         span.first_time,
         span.last_time,
         (
-            SELECT count(DISTINCT c.collection_time)
-            FROM v_index_object_stats AS c
-            WHERE c.server_id = $1
-            AND   c.database_name = $2
-            AND   c.collection_time >= span.first_time
+            SELECT count(*)
+            FROM times AS c
+            WHERE c.collection_time >= span.first_time
             AND   c.collection_time <= span.last_time
         )
     FROM span
     """;
+
+    /// <summary>The rows of the stretch before the chain's first facts row, in the fold's order. $1 server_id, $2 database_name,
+    /// $3 the baseline as the bounds read found it, $4 the last snapshot to take.</summary>
+    private static readonly string ObjectUsagePrefixRowsSql = "SELECT " + ObjectUsageWindowRead.Columns + """
+
+        FROM v_index_object_stats AS s
+        WHERE s.server_id = $1
+        AND   s.database_name = $2
+        AND   s.collection_time >= $3
+        AND   s.collection_time <= $4
+        ORDER BY
+            s.collection_time,
+            s.collection_id
+        """;
 
     /// <summary>The chain's per-snapshot facts of one database from the baseline to the newest snapshot, oldest first. $1 server_id, $2 database_name,
     /// $3 the baseline, $4 the newest snapshot.</summary>
@@ -268,7 +283,7 @@ public partial class LocalDataService
         string? partialReason = null;
         if (facts.Count > 0 && facts[0].CollectionTime > from)
         {
-            prefix = await ReadObjectUsageFoldPrefixAsync(connection, serverId, databaseName, start, facts[0].CollectionTime);
+            prefix = await ReadObjectUsageFoldPrefixAsync(connection, serverId, databaseName, from, facts[0].CollectionTime);
             partialReason = "the chain starts at " + facts[0].CollectionTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + ", after the baseline";
         }
 
@@ -357,14 +372,14 @@ public partial class LocalDataService
     /// <summary>The stretch of the window before the chain's first facts row, folded: the snapshots from the baseline through
     /// <paramref name="through"/>. Read on the caller's connection so it sees the same state as the chain tables (#11909).</summary>
     private static async Task<ObjectUsageFoldPrefix> ReadObjectUsageFoldPrefixAsync(
-        LockedConnection connection, int serverId, string databaseName, DateTime windowStart, DateTime through)
+        LockedConnection connection, int serverId, string databaseName, DateTime baseline, DateTime through)
     {
         var window = new ObjectUsageWindow();
         using var command = connection.CreateCommand();
-        command.CommandText = ObjectUsageWindowRead.SqlInCollectionIdOrderThrough;
+        command.CommandText = ObjectUsagePrefixRowsSql;
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = databaseName });
-        command.Parameters.Add(new DuckDBParameter { Value = windowStart });
+        command.Parameters.Add(new DuckDBParameter { Value = baseline });
         command.Parameters.Add(new DuckDBParameter { Value = through });
         using var reader = await command.ExecuteProfiledReaderAsync("object_usage_tables");
         while (await reader.ReadAsync())
