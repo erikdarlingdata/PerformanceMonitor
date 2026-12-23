@@ -1,0 +1,235 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+/* #12817: the body of the PostgreSQL log page, drawn from get_pg_log_summary and get_pg_log_events. It takes its reads and colors
+   through `deps`, so it draws without the chart module. Log text reaches the page as text only. */
+
+import { el, mount, errorStrip, emptyStrip, noticeStrip, loadingStrip, windowFloorStrip, fmtInt, fmtMs, fmtBytes, localTime, parseUtc } from "../util.js";
+import { PG_LOG_FILTERS, pgLogsHref, pgLogsReadParams } from "./pg-logs-link.js";
+
+const CHIP_LABELS = { family: "Family", sqlstate: "SQLSTATE", application: "Application", user: "User", database: "Database" };
+const EVENT_LIMIT = 200;
+
+const txt = (v) => (v == null || v === "" ? "—" : String(v));
+const when = (v) => (v ? localTime(v) : "—");
+const node = (v) => document.createTextNode(String(v));
+
+/** A link to the page with `changes` laid over the current address. */
+const filterLink = (route, changes, label, name) =>
+  el("a", { href: pgLogsHref({ ...route, ...changes }), "aria-label": name, title: name }, [String(label)]);
+
+/** The active filters, each with a remove link. The time step shows as one chip. */
+export function buildChips(route) {
+  const chips = [];
+  const chip = (label, changes) =>
+    chips.push(el("a", { class: "chip on", href: pgLogsHref({ ...route, ...changes }), "aria-label": "Remove filter " + label, title: "Remove this filter" }, [label + " ×"]));
+  if (route.from || route.to) chip("Time " + when(route.from) + " to " + when(route.to), { from: null, to: null });
+  for (const k of PG_LOG_FILTERS) if (route[k]) chip(CHIP_LABELS[k] + ": " + route[k], { [k]: null });
+  return chips.length ? el("div", { class: "chip-row", "data-part": "chips" }, chips) : null;
+}
+
+/** Events over time, one button per time step, stacked by family. A step's button narrows the page to it. */
+export function buildChart(d, route, deps) {
+  const buckets = Array.isArray(d.buckets) ? d.buckets : [];
+  const families = (Array.isArray(d.families) ? d.families : []).map((f) => f.family);
+  const total = (b) => families.reduce((n, f) => n + (Number(b.counts && b.counts[f]) || 0), 0);
+  const top = buckets.reduce((m, b) => Math.max(m, total(b)), 0);
+  if (!top) return null;
+  const stepMs = (Number(d.step_seconds) || 0) * 1000;
+  const bars = buckets.map((b) => {
+    const start = parseUtc(b.time);
+    const n = total(b);
+    const counted = families.filter((f) => b.counts && b.counts[f]);
+    const name = localTime(b.time) + ", " + fmtInt(n) + " events" + (counted.length ? ": " + counted.map((f) => f + " " + fmtInt(b.counts[f])).join(", ") : "");
+    const to = start ? new Date(start.getTime() + stepMs).toISOString() : null;
+    return el(
+      "a",
+      {
+        class: "pg-log-step",
+        href: pgLogsHref({ ...route, from: start ? start.toISOString() : null, to }),
+        "aria-label": name,
+        title: name,
+        style: "flex:1 1 0;min-width:2px;height:120px;display:flex;flex-direction:column-reverse",
+      },
+      counted.map((f) => el("span", { style: "display:block;height:" + ((100 * b.counts[f]) / top).toFixed(2) + "%;background:" + deps.color(families.indexOf(f)) }))
+    );
+  });
+  const key = families.map((f, i) =>
+    el("span", { style: "margin-right:1rem" }, [el("span", { style: "display:inline-block;width:0.7rem;height:0.7rem;margin-right:0.3rem;background:" + deps.color(i) }), filterLink(route, { family: f }, f, "Show only " + f + " events")])
+  );
+  return el("section", { class: "card", "data-part": "chart" }, [
+    el("h3", { class: "section-title", text: "Events over time" }),
+    el("div", { style: "display:flex;align-items:flex-end;gap:1px" }, bars),
+    el("div", {}, key),
+  ]);
+}
+
+/* A row's value links to its filter only when the log line carried it: the read has no filter for a missing value. */
+const linkCell = (route, changes, value, name, present) => (present ? filterLink(route, changes, value, name) : node(value));
+const inLine = (v) => v != null && v !== "not in the log line";
+
+function listSpecs(d, route) {
+  const named = (key, filter, label) => ({
+    key,
+    title: label + "s",
+    columns: [
+      { label, cell: (r) => linkCell(route, { [filter]: r.name }, r.name, "Filter to " + filter + " " + r.name, r.in_log_line) },
+      { label: "Events", cell: (r) => node(fmtInt(r.count)) },
+      { label: "Errors", error: true, cell: (r) => node(fmtInt(r.errors)) },
+    ],
+  });
+  return [
+    {
+      key: "errors",
+      title: "Errors",
+      columns: [
+        { label: "SQLSTATE", error: true, cell: (r) => linkCell(route, { sqlstate: r.sqlstate }, r.sqlstate, "Filter to SQLSTATE " + r.sqlstate, r.in_log_line) },
+        { label: "Example", cell: (r) => node(txt(r.example_message)) },
+        { label: "Events", cell: (r) => node(fmtInt(r.count)) },
+        { label: "Databases", cell: (r) => node(fmtInt(r.databases)) },
+        { label: "Last", cell: (r) => node(when(r.last)) },
+      ],
+    },
+    named("applications", "application", "Application"),
+    named("users", "user", "User"),
+    named("databases", "database", "Database"),
+    {
+      key: "failed_sign_ins",
+      title: "Failed sign-ins",
+      columns: [
+        {
+          label: "User",
+          cell: (r) =>
+            linkCell(route, { user: inLine(r.user) ? r.user : route.user, database: inLine(r.database) ? r.database : route.database }, r.user, "Filter to user " + r.user, inLine(r.user)),
+        },
+        { label: "Database", cell: (r) => node(txt(r.database)) },
+        { label: "Events", error: true, cell: (r) => node(fmtInt(r.count)) },
+        { label: "Last", cell: (r) => node(when(r.last)) },
+      ],
+    },
+    {
+      key: "lock_waits",
+      title: "Lock waits",
+      columns: [
+        { label: "Relation", cell: (r) => node(txt(r.relation_name)) },
+        { label: "Events", cell: (r) => node(fmtInt(r.count)) },
+      ],
+    },
+    {
+      key: "temp_files",
+      title: "Temp files",
+      columns: [
+        { label: "Statement", cell: (r) => node(r.statement) },
+        { label: "Database", cell: (r) => linkCell(route, { database: r.database }, r.database, "Filter to database " + r.database, inLine(r.database)) },
+        { label: "Files", cell: (r) => node(fmtInt(r.count)) },
+        { label: "Size", cell: (r) => node(r.bytes == null ? "—" : fmtBytes(r.bytes)) },
+      ],
+    },
+  ];
+}
+
+function table(columns, rows) {
+  return el("div", { class: "table-wrap" }, [
+    el("table", { class: "data" }, [
+      el("thead", {}, [el("tr", {}, columns.map((c) => el("th", { text: c.label })))]),
+      el("tbody", {}, rows.map((row) => el("tr", {}, columns.map((c) => el("td", { class: c.error ? "error-text" : null, style: c.error ? "color:var(--error, #e5534b)" : null }, [c.cell(row)]))))),
+    ]),
+  ]);
+}
+
+/** The top lists. A list with no row is left out, and a cut one says "10 of 34". */
+export function buildLists(d, route) {
+  const cut = d.other_groups_not_shown || {};
+  const cards = listSpecs(d, route)
+    .filter((s) => Array.isArray(d[s.key]) && d[s.key].length)
+    .map((s) => {
+      const rows = d[s.key];
+      const extra = Number(cut[s.key]) || 0;
+      return el("section", { class: "card", "data-part": s.key }, [
+        el("h3", { class: "section-title", text: s.title }),
+        extra > 0 ? el("div", { class: "muted", text: rows.length + " of " + (rows.length + extra) }) : null,
+        table(s.columns, rows),
+      ]);
+    });
+  const av = d.autovacuum || {};
+  const checkpoints = d.checkpoints ? Number(d.checkpoints.count) || 0 : 0;
+  if (checkpoints || av.runs) {
+    cards.push(
+      el("section", { class: "card", "data-part": "maintenance" }, [
+        el("h3", { class: "section-title", text: "Maintenance" }),
+        checkpoints ? el("div", {}, ["Checkpoints: " + fmtInt(checkpoints)]) : null,
+        av.runs ? el("div", {}, ["Autovacuum runs: " + fmtInt(av.runs) + (av.duration_ms == null ? "" : ", " + fmtMs(av.duration_ms))]) : null,
+      ])
+    );
+  }
+  return cards.length ? el("div", { style: "display:grid;grid-template-columns:repeat(auto-fit,minmax(20rem,1fr));gap:0.75rem" }, cards) : null;
+}
+
+/** The strip for an answer that is not data: the page's own words for a filtered empty window, else the service's. */
+function statusStrip(res, route) {
+  if (res.kind === "error") return errorStrip(res.message);
+  const filtered = route.from || route.to || PG_LOG_FILTERS.some((k) => route[k]);
+  if (res.status === "empty" && filtered) return emptyStrip("No event matches the filters.");
+  if (res.status === "precondition" || res.status === "unavailable") return noticeStrip(res.message);
+  return emptyStrip(res.message || "No log event in this window.");
+}
+
+export function buildSummary(res, route, deps) {
+  if (res.kind !== "data" || !res.data) return statusStrip(res, route);
+  const d = res.data;
+  return el("div", {}, [
+    windowFloorStrip(d, { viz: "table" }),
+    d.collector_cap_note ? noticeStrip(d.collector_cap_note) : null,
+    buildChart(d, route, deps),
+    buildLists(d, route),
+  ]);
+}
+
+const EVENT_COLUMNS = [
+  { label: "When", cell: (r) => node(when(r.occurred_at)) },
+  { label: "Family", cell: (r) => node(txt(r.family)) },
+  { label: "Severity", cell: (r) => node(txt(r.severity)) },
+  { label: "SQLSTATE", cell: (r) => node(txt(r.sqlstate)) },
+  { label: "Database", cell: (r) => node(txt(r.database_name)) },
+  { label: "User", cell: (r) => node(txt(r.user_name)) },
+  { label: "Application", cell: (r) => node(txt(r.application_name)) },
+  { label: "PID", cell: (r) => node(txt(r.pid)) },
+  { label: "Message", cell: (r) => node(txt(r.message)) },
+  { label: "Detail", cell: (r) => node(txt(r.detail)) },
+  { label: "Context", cell: (r) => node(txt(r.context)) },
+];
+
+export function buildEvents(res, route) {
+  if (res.kind !== "data" || !res.data) return statusStrip(res, route);
+  const d = res.data;
+  const rows = Array.isArray(d.events) ? d.events : [];
+  const total = Number(d.total_events) || rows.length;
+  return el("section", { class: "card", "data-part": "events" }, [
+    el("h3", { class: "section-title", text: "Events" }),
+    total > rows.length ? el("div", { class: "muted", title: "Newest first", text: fmtInt(rows.length) + " of " + fmtInt(total) }) : null,
+    windowFloorStrip(d, { viz: "table" }),
+    table(EVENT_COLUMNS, rows),
+  ]);
+}
+
+/**
+ * Reads the summary and the events side by side, each into its own host with its own loading and error state. `isCurrent`
+ * answers false once a later load started, and an older answer is then dropped.
+ */
+export function fillPgLogs(summaryHost, eventsHost, route, deps, isCurrent) {
+  const one = async (host, tool, params, draw) => {
+    mount(host, loadingStrip("Loading…"));
+    const res = await deps.read(tool, params);
+    if (isCurrent() && res.kind !== "aborted") mount(host, draw(res));
+  };
+  const p = pgLogsReadParams(route);
+  return Promise.all([
+    one(summaryHost, "get_pg_log_summary", p, (res) => buildSummary(res, route, deps)),
+    one(eventsHost, "get_pg_log_events", { ...p, limit: EVENT_LIMIT }, (res) => buildEvents(res, route)),
+  ]);
+}
