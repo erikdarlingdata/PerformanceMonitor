@@ -147,6 +147,10 @@ internal static class TrendBuckets
     /// <summary><c>get_memory_grants</c> with <c>chart: true</c> (#6299): about 250 bytes a point, one per resource pool per bucket.</summary>
     public const int MemoryGrantChartMaxPoints = 1000;
 
+    /// <summary>The MCP auto-sizing target of that chart over two or more pools (#12829): total points that stay under
+    /// <see cref="McpResponseBudget.DefaultBytes"/>. One pool keeps <see cref="McpPointBudget"/>.</summary>
+    public const int MemoryGrantMcpMultiPoolAutoPoints = 90;
+
     /// <summary><c>get_perfmon_trend</c>: about 140 bytes a point.</summary>
     public const int PerfmonMaxPoints = 1800;
 
