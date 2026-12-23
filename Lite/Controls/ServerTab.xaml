@@ -3794,7 +3794,7 @@
                         </Grid>
                     </TabItem>
 
-                    <TabItem Header="system_health Entries">
+                    <TabItem Header="system__health Entries">
                         <Grid Margin="8">
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                             <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="0,4,0,8">

@@ -23,6 +23,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public sealed record ViewerAgentAlertsRead(string Status, string? Message, AgentAlertInstanceStatus? InstanceStatus, AgentAlertRead? Read)
 {
+    /// <summary>The one line the tab shows where <see cref="Message"/> is too long for it; the message is then the tooltip.</summary>
+    public string? ShortMessage { get; init; }
+
     public const string NotCollected = "not_collected";
     public const string Precondition = "precondition";
     public const string Unavailable = "unavailable";
@@ -77,6 +80,7 @@ public sealed partial class ViewerDataService
             ViewerAgentAlertsRead.Unavailable,
             string.Create(CultureInfo.InvariantCulture,
                 $"No SQL Server Agent alert capture in the {hoursBack}-hour window ending {DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Utc):o}. The agent_alerts collector has not run in it."),
-            null, read);
+            null, read)
+        { ShortMessage = "No SQL Server Agent alerts were collected in this window." };
     }
 }

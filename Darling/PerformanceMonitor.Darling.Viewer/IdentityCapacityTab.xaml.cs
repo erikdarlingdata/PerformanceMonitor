@@ -116,7 +116,12 @@ public partial class IdentityCapacityTab : UserControl
             return;
         }
 
+        PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, "", null); // takes the last read's tooltip off
         StatusLine.Text = ViewerIdentityCapacityText.StatusLine(read);
+        if (read.ShortMessage is { } brief)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, brief, read.Message);
+        }
         var columns = ViewerIdentityCapacityText.ColumnRows(read);
         var scans = ViewerIdentityCapacityText.ScanRows(read);
         ColumnsDataGrid.ItemsSource = columns;

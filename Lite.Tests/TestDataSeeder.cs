@@ -1901,8 +1901,8 @@ VALUES ($1, $2, $3, $4, $5, 'FULL', $6, $7, $8, true, true, $9, true)";
 INSERT INTO procedure_stats
     (collection_id, collection_time, server_id, server_name,
      database_name, schema_name, object_name,
-     delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads)
-VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $9, $10)";
+     delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, last_execution_time)
+VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $9, $10, $2)";
 
             cmd.Parameters.Add(new DuckDBParameter { Value = _nextId-- });
             cmd.Parameters.Add(new DuckDBParameter { Value = TestPeriodEnd.AddMinutes(-i) });

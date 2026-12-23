@@ -29,6 +29,9 @@ public sealed record ViewerDatabaseProtectionRead(
     IReadOnlyList<(DatabaseProtectionFact Fact, DatabaseProtectionBand Band)> Databases,
     DatabaseProtectionSummary? Summary)
 {
+    /// <summary>The one line the tab shows where <see cref="Message"/> is too long for it; the message is then the tooltip.</summary>
+    public string? ShortMessage { get; init; }
+
     public const string Ok = "ok";
     public const string Overdue = "overdue";
     public const string NotCollected = "not_collected";
@@ -90,6 +93,7 @@ public sealed partial class ViewerDataService
             ViewerDatabaseProtectionRead.Unavailable,
             string.Create(CultureInfo.InvariantCulture,
                 $"No database protection capture in the {hoursBack}-hour window ending {DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Utc):o}. The database_protection collector has not run in it."),
-            null, [], null);
+            null, [], null)
+        { ShortMessage = "No database protection data was collected in this window." };
     }
 }

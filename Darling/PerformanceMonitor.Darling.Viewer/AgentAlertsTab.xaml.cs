@@ -135,7 +135,12 @@ public partial class AgentAlertsTab : UserControl
             return;
         }
 
+        PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, "", null); // takes the last read's tooltip off
         StatusLine.Text = ViewerAgentAlertsText.StatusLine(read);
+        if (read.ShortMessage is { } brief)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, brief, read.Message);
+        }
         var gaps = ViewerAgentAlertsText.GapRows(read);
         var alerts = ViewerAgentAlertsText.AlertRows(read);
         GapsDataGrid.ItemsSource = gaps;

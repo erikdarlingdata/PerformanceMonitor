@@ -334,7 +334,7 @@ LEFT JOIN (
 WHERE w.server_id = $1
 AND   w.collection_time > $2
 AND   w.collection_time <= $3" + dbClause + @"
-AND   (w.query_text NOT LIKE 'WAITFOR%' OR h.head_session IS NOT NULL)
+AND   (w.query_text IS NULL OR w.query_text NOT LIKE 'WAITFOR%' OR h.head_session IS NOT NULL)
 ORDER BY w.collection_time DESC, w.cpu_time_ms DESC";
         command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
 
@@ -549,7 +549,7 @@ population AS (
     LEFT JOIN heads h
       ON  h.collection_time = w.collection_time
       AND h.session_id = w.session_id
-    WHERE (w.query_text NOT LIKE 'WAITFOR%' OR h.session_id IS NOT NULL)" + dbClause + blockingClause + waitClause + (tags is null ? "" : QueryTagReadScope.HashToken("w.query_hash")) + @"
+    WHERE (w.query_text IS NULL OR w.query_text NOT LIKE 'WAITFOR%' OR h.session_id IS NOT NULL)" + dbClause + blockingClause + waitClause + (tags is null ? "" : QueryTagReadScope.HashToken("w.query_hash")) + @"
 )
 SELECT
     p.session_id,

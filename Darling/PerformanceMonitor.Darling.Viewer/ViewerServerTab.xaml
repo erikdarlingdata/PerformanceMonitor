@@ -4211,7 +4211,7 @@
                     </Grid>
                 </TabItem>
 
-                <TabItem Header="system_health Entries">
+                <TabItem Header="system__health Entries">
                     <Grid Margin="8">
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                         <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="0,4,0,8">
@@ -4297,7 +4297,7 @@
                            Padding="8,4" FontWeight="Bold"
                            Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                            Background="#22FFAA00"/>
-                <ui:ChartPanel Title="Spinlock Backoffs" Grid.Row="4" Margin="0,8,0,0">
+                <ui:ChartPanel Title="Spinlock Collisions" Grid.Row="4" Margin="0,8,0,0">
                     <scottplot:WpfPlot x:Name="SpinlockStatsChart"/>
                 </ui:ChartPanel>
                 <Expander Grid.Row="5" Header="Spinlocks (latest snapshot)" IsExpanded="False" Margin="0,4,0,0">

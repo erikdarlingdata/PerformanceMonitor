@@ -119,7 +119,12 @@ public partial class DatabaseProtectionTab : UserControl
             return;
         }
 
+        PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, "", null); // takes the last read's tooltip off
         StatusLine.Text = ViewerDatabaseProtectionText.StatusLine(read);
+        if (read.ShortMessage is { } brief)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, brief, read.Message);
+        }
         var errorLogNote = read.HasCapture ? ViewerDatabaseProtectionText.ErrorLogNote(read) : null;
         ErrorLogLine.Text = errorLogNote is null ? "" : "Error log: " + errorLogNote;
         ErrorLogLine.Visibility = errorLogNote is null ? Visibility.Collapsed : Visibility.Visible;

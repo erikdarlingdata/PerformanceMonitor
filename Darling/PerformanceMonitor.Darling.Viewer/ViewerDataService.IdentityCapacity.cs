@@ -23,6 +23,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public sealed record ViewerIdentityCapacityRead(string Status, string? Message, IdentityCapacityRead? Read)
 {
+    /// <summary>The one line the tab shows where <see cref="Message"/> is too long for it; the message is then the tooltip.</summary>
+    public string? ShortMessage { get; init; }
+
     public const string Data = "data";
     public const string Empty = "empty";
     public const string NotCollected = "not_collected";
@@ -81,6 +84,7 @@ public sealed partial class ViewerDataService
             ViewerIdentityCapacityRead.Unavailable,
             string.Create(CultureInfo.InvariantCulture,
                 $"No identity capacity scan in the {hoursBack}-hour window ending {ViewerTimeHelper.FormatForDisplay(windowEndUtc, "yyyy-MM-dd HH:mm")}. The identity_capacity collector has not run in it, or has not reached the database yet."),
-            read);
+            read)
+        { ShortMessage = "No identity capacity scan ran in this window." };
     }
 }

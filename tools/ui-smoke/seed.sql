@@ -225,9 +225,13 @@ FROM (SELECT t FROM ui_minutes WHERE m = 0) mm
 CROSS JOIN (VALUES (1), (2)) AS r(n);
 
 -- deadlocks: Blocking tab. One deadlock 3 hours back. deadlock_id 9100001.
-INSERT INTO collect.deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, victim_process_id, victim_sql_text, database_name)
+INSERT INTO collect.deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, victim_process_id, victim_sql_text, database_name, deadlock_graph_xml)
 SELECT 9100001, t - interval '3 hours', :sid, :'sname', t - interval '3 hours', 'process1a2b3c',
-       'UPDATE dbo.Orders SET Status = @Status WHERE OrderId = @OrderId;', 'SalesDb'
+       'UPDATE dbo.Orders SET Status = @Status WHERE OrderId = @OrderId;', 'SalesDb',
+       '<deadlock><victim-list><victimProcess id="process1a2b3c"/></victim-list><process-list>'
+       || '<process id="process1a2b3c" spid="61" currentdbname="SalesDb" lockMode="U" waitresource="KEY: 5:72057594038452224 (8194443284a0)" waittime="4000" clientapp="SalesApp" hostname="APP01" loginname="sales_app" status="suspended"><inputbuf>UPDATE dbo.Orders SET Status = @Status WHERE OrderId = @OrderId;</inputbuf></process>'
+       || '<process id="process4d5e6f" spid="72" currentdbname="SalesDb" lockMode="X" waitresource="KEY: 5:72057594038452224 (61a06abd401c)" waittime="3500" clientapp="SalesApp" hostname="APP02" loginname="sales_batch" status="suspended"><inputbuf>UPDATE dbo.Orders SET Total = Total * 1.01 WHERE CustomerId = @CustomerId;</inputbuf></process>'
+       || '</process-list><resource-list/></deadlock>'
 FROM ui_minutes WHERE m = 0;
 
 -- analysis_findings: Overview. Two findings from the newest minute. finding_id 9200001 and 9200002.
@@ -238,7 +242,7 @@ SELECT 9200000 + f.n, t, :sid, :'sname', NULL, t - interval '6 hours', t, f.seve
 FROM (SELECT t FROM ui_minutes WHERE m = 0) mm
 CROSS JOIN (VALUES
     (1, 0.8, 'waits', 'CXPACKET > PAGEIOLATCH_SH', 'Parallelism waits lead the wait profile, with page I/O latch waits behind them.', 'CXPACKET', 9000.0),
-    (2, 0.5, 'queries', 'query_stats > SalesDb', 'A reporting query in SalesDb takes the largest share of CPU.', 'query_cpu_share', 0.4))
+    (2, 0.5, 'queries', 'query_stats > SalesDb', 'A reporting query in SalesDb takes the largest share of CPU.', 'CPU_SQL_PERCENT', 40.0))
     AS f(n, severity, category, story_path, story_text, root_key, root_value);
 
 -- config_alert_log: Alert History. One alert, an hour back, sent.
