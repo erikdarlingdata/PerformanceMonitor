@@ -126,7 +126,7 @@ public sealed partial class DarlingMcpDataTools
         [Description("Return each run's error_message in full instead of a preview. Default false.")] bool full_text = false,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetCollectionLog(postgres, server_name, hours_back, limit, as_of, `limit`, `string?`, answer, name, observer, collector_name, min_duration_ms, #3869, vocabulary, status, #4198, full_text, logger, McpResponseBudget.DefaultBytes, cancellationToken);
+        GetCollectionLog(postgres, server_name, hours_back, limit, as_of, collector_name, min_duration_ms, status, full_text, logger, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>The same read under a caller's reply budget. The web passes null and keeps every row it asked for.</summary>
     internal static async Task<string> GetCollectionLog(
@@ -135,10 +135,10 @@ public sealed partial class DarlingMcpDataTools
         int hours_back,
         int? limit,
         string? as_of,
-        [Description("Limit to one collector, matched EXACTLY (query_store, plan_correction, wait_stats, the names get_collection_health lists). Omit for every collector.")] string? collector_name,
+        string? collector_name,
         double? min_duration_ms,
-        [Description("Limit to runs with this status (case-insensitive): SUCCESS, ANALYZED, SKIPPED, YIELDED, ABANDONED, ERROR, PERMISSIONS, EXTENSION_MISSING, SESSION_MISSING, WARNING.")] string? status,
-        [Description("Return each run's error_message in full instead of a preview. Default false.")] bool full_text,
+        string? status,
+        bool full_text,
         ILogger? logger,
         int? responseByteBudget,
         CancellationToken cancellationToken)

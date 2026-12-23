@@ -96,7 +96,7 @@ public sealed class DarlingMcpFleetSweepTools
         [Description("Watch-item state filter: pending, open, carried, or closed. Omit for the default view " +
             "(open + carried - what is standing right now).")] string? watch_state = null,
         CancellationToken cancellationToken = default) =>
-        GetSweepReports(postgres, host's, silently, DarlingWebEndpoints.BuildReadDispatch), trace, logger, hours_back, as_of, sweep_id, watch_state, McpResponseBudget.DefaultBytes, cancellationToken);
+        GetSweepReports(postgres, logger, hours_back, as_of, sweep_id, watch_state, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>The same read under a caller's reply budget. The web passes null and keeps every row it asked for.</summary>
     internal static async Task<string> GetSweepReports(
