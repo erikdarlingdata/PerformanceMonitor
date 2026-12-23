@@ -150,5 +150,23 @@ public sealed class ServerManagerFailedSaveTests : IDisposable
         Assert.Equal("made-up-1", manager.CredentialService.GetCredential(server.Id)?.Password);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ADatabaseListTheFileRefuses_KeepsTheSavedList(bool xeSessionsMode)
+    {
+        var manager = new ServerManager(_dir);
+        var server = Sql01();
+        server.ExcludedDatabases = ["kept"];
+        server.XeSessionDatabases = ["kept"];
+        manager.AddServer(server, "monitor", "made-up-1");
+        File.SetAttributes(ServersFile, FileAttributes.ReadOnly);
+
+        Assert.ThrowsAny<Exception>(() => PerformanceMonitorLite.Windows.ExcludedDatabasesDialog.PersistSelection(manager, server, ["typed"], xeSessionsMode));
+
+        Assert.Equal(["kept"], server.ExcludedDatabases);
+        Assert.Equal(["kept"], server.XeSessionDatabases);
+    }
+
     private static ServerConnection Sql01() => new() { ServerName = "sql01", DisplayName = "sql01", AuthenticationType = AuthenticationTypes.SqlServer };
 }
