@@ -79,6 +79,7 @@ public sealed class TrendEmptyParityToolTests : IClassFixture<SharedDuckDbFixtur
         AssertNeverCollected(await McpMemoryTools.GetMemoryTrend(service, _serverManager, ServerName, 4));
 
         await SeedMemoryAsync(DateTime.UtcNow.AddHours(-48));
+        await SeedRunAsync("memory_stats", DateTime.UtcNow.AddMinutes(-20));
         AssertQuietWindow(await McpMemoryTools.GetMemoryTrend(service, _serverManager, ServerName, 1));
 
         await SeedMemoryAsync(DateTime.UtcNow.AddMinutes(-10));
@@ -117,6 +118,7 @@ public sealed class TrendEmptyParityToolTests : IClassFixture<SharedDuckDbFixtur
         AssertNeverCollected(await McpIoTools.GetFileIoTrend(service, _serverManager, ServerName, 4));
 
         await SeedFileIoAsync(DateTime.UtcNow.AddHours(-48));
+        await SeedRunAsync("file_io_stats", DateTime.UtcNow.AddMinutes(-20));
         AssertQuietWindow(await McpIoTools.GetFileIoTrend(service, _serverManager, ServerName, 1));
 
         await SeedFileIoAsync(DateTime.UtcNow.AddMinutes(-10));
@@ -132,6 +134,7 @@ public sealed class TrendEmptyParityToolTests : IClassFixture<SharedDuckDbFixtur
         AssertNeverCollected(never);
 
         await SeedQueryAsync(DateTime.UtcNow.AddHours(-48));
+        await SeedRunAsync("query_stats", DateTime.UtcNow.AddMinutes(-20));
         var quiet = await McpQueryTools.GetQueryDurationTrend(service, _serverManager, ServerName, 1);
         AssertQuietWindow(quiet);
 
@@ -261,6 +264,23 @@ public sealed class TrendEmptyParityToolTests : IClassFixture<SharedDuckDbFixtur
             await _seedConn.OpenAsync();
         }
         return _seedConn;
+    }
+
+    /// <summary>A successful run that stored nothing: what makes a window with no row a quiet one (#12947).</summary>
+    private async Task SeedRunAsync(string collector, DateTime collectionTimeUtc)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        var connection = await SeedConnectionAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = collector });
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(collectionTimeUtc, DateTimeKind.Unspecified) });
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private async Task SeedMemoryAsync(DateTime collectionTimeUtc)
