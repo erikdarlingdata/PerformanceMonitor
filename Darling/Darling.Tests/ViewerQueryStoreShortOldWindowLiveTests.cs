@@ -58,7 +58,7 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(ct);
         await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
-        var (start, end) = (S.AddDays(3), S.AddDays(3).AddHours(18));
+        var (start, end) = (S.AddDays(4), S.AddDays(4).AddHours(18));
         await WriteAsync(rig, 8, start.AddHours(1), ct);
 
         var open = await viewer.GetQueryStoreTopQueriesWithReachAsync(ServerId, start, end, literalEndUtc: null, cancellationToken: ct);
