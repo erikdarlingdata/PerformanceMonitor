@@ -268,6 +268,7 @@ public sealed class DuckDbNotificationRouteStore
     public async Task<int> InsertAsync(NotificationRoute route)
     {
         var normalized = Validate(route);
+        CheckRecipients(normalized.SmtpRecipients);
         int id;
         using (var writeLock = _dbInitializer.AcquireWriteLock())
         {
@@ -336,6 +337,12 @@ public sealed class DuckDbNotificationRouteStore
             found = current is not null;
             if (current is not null)
             {
+                /* #12952: a route that already holds a bad list can still be turned off with the list left as it is. */
+                if (normalized.Enabled || !string.Equals(normalized.SmtpRecipients, current.SmtpRecipients, StringComparison.Ordinal))
+                {
+                    CheckRecipients(normalized.SmtpRecipients);
+                }
+
                 var keep = (normalized.OffChannels ?? [])
                     .Where(c => { var i = Array.IndexOf(s_channels, c); return i >= 0 && current.Set[i]; })
                     .ToHashSet(StringComparer.Ordinal);
@@ -713,6 +720,15 @@ public sealed class DuckDbNotificationRouteStore
         {
             AppLogger.Error("NotificationRoutes", $"Notification route {routeId}: the signing flag could not be saved ({ex.GetType().Name}).");
             return "the route could not be updated (" + ex.GetType().Name + ")";
+        }
+    }
+
+    /// <summary>A list the send would refuse is refused at the save (#12952).</summary>
+    private static void CheckRecipients(string recipients)
+    {
+        if (EmailSendCore.RecipientsRefusal(recipients) is { } refusal)
+        {
+            throw new ArgumentException(refusal, "route");
         }
     }
 
