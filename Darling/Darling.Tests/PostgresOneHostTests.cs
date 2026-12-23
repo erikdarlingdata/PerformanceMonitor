@@ -41,8 +41,8 @@ public sealed class PostgresOneHostTests
     public async Task AddServers_RefusesAComma_ForPostgresOnly(string engine, string status)
     {
         var definitions = new AddServerUnreadKeysTests.AcceptingDefinitions();
-        var body = "{\"host\":\"db1.example.test,5432\",\"engine\":\"" + engine
-            + "\",\"auth\":\"SQL\",\"username\":\"monitor\",\"password\":\"Synth-Comma-Pw-1\"}";
+        var body = "[{\"host\":\"db1.example.test,5432\",\"engine\":\"" + engine
+            + "\",\"auth\":\"SQL\",\"username\":\"monitor\",\"password\":\"Synth-Comma-Pw-1\"}]";
 
         var answer = await Core.AddServersAsync(
             definitions, body, AddServerUnreadKeysTests.Reachable, TestContext.Current.CancellationToken, ring: TestKeyRings.Healthy);
