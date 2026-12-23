@@ -90,6 +90,6 @@ public sealed class AutomaticTuningEmptyHarnessTests
         Assert.NotEqual(Sentences[0], Sentences[1]);
         Assert.Contains("has no automatic tuning", Sentences[0], StringComparison.Ordinal);
         Assert.Contains("has not stored a cycle", Sentences[1], StringComparison.Ordinal);
-        Assert.Contains("ollection health", Sentences[1], StringComparison.Ordinal);
+        Assert.Contains("Check Collection Health", Sentences[1], StringComparison.Ordinal);
     }
 }

@@ -174,7 +174,7 @@ export function plainChain(f) {
 /** One line for a chain of a merged row: its facts in words, its own severity and its own occurrences. */
 export function chainLine(c) {
   const n = Number(c.occurrences) || 0;
-  return c.path + ", " + c.label + ", " + n + (n === 1 ? " occurrence" : " occurrences");
+  return c.path + " (" + c.label + ", " + n + (n === 1 ? " occurrence)" : " occurrences)");
 }
 
 /**

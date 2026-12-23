@@ -42,7 +42,7 @@ export const SECTIONS = [
 /** #12363: the PostgreSQL section of the read. Its figures are counts of stored session samples, never CPU or time, so it is its own table under
     its own heading and the page adds it to no other section. It is in the read only when the scope holds a PostgreSQL target. */
 export const PG_SECTION = { name: "pg_active_sessions", title: "PostgreSQL" };
-export const PG_NOTE = "Counts session samples in the window. They do not measure CPU or time.";
+export const PG_NOTE = "Counts of session samples in the window, not CPU or time.";
 
 export const DEADLOCK_NOTE = "One deadlock counts once for each tag among its processes, so the deadlock rows do not add up to the total.";
 

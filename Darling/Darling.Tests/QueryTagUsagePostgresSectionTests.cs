@@ -55,7 +55,7 @@ public sealed class QueryTagUsagePostgresSectionTests
         Assert.Equal(["30", "4"], one.Rows[0].Cells);
         Assert.Equal(["12", "1"], one.Rows[1].Cells);
         Assert.Equal(["42", "5"], one.Rows[2].Cells);
-        Assert.Equal("Counts session samples in the window. They do not measure CPU or time.", one.Note);
+        Assert.Equal("Counts of session samples in the window, not CPU or time.", one.Note);
         Assert.Equal("ok", one.Status);
 
         // The six SQL Server tables stay, and the PostgreSQL server still reads not_collected in them: its session samples are not a SQL Server row.

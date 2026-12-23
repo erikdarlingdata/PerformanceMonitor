@@ -89,7 +89,7 @@ public sealed class AutomaticTuningEmptyTextTests : IClassFixture<SharedDuckDbFi
         Assert.Equal("empty", root.GetProperty("status").GetString());
         Assert.Equal(PlanCorrectionCollector.NoRowsMessage(new CollectorTargetInfo { SqlMajorVersion = 15 }), Message(root));
         Assert.Contains("has not stored a cycle", Message(root), StringComparison.Ordinal);
-        Assert.Contains("ollection health", Message(root), StringComparison.Ordinal);
+        Assert.Contains("Check Collection Health", Message(root), StringComparison.Ordinal);
         Assert.DoesNotContain("Query Store", Message(root), StringComparison.Ordinal);
         Assert.DoesNotContain("nothing has been recommended", Message(root), StringComparison.Ordinal);
     }

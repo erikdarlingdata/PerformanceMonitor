@@ -547,6 +547,8 @@ const PG_STATS_GRANT = "Run GRANT pg_read_all_data TO <login> on PostgreSQL 14 a
 
 /** The longest message an empty strip shows whole (#12805). A longer one is cut to one sentence, with the full text behind "More detail". */
 const LONG_EMPTY = 110;
+/** What an empty answer says when a panel's own "nothing here" sentence would claim more than the read does. */
+const OWN_SENTENCE = ["not an all-clear", "nothing collected", "a collector that stopped"];
 
 /** The first sentence: up to the first stop that a new sentence follows, so a dot inside a server name or a version is not an end. */
 function firstSentence(text) {
@@ -579,7 +581,7 @@ export function longEmptyLine(res, emptyText) {
     const caveat = emptyCaveat(res);
     if (caveat) return first + " " + caveat;
     /* A read that says it is not an all-clear, or that nothing was collected, keeps its own sentence: the panel's would claim more. */
-    return /not an all-clear|nothing collected|a collector that stopped/i.test(message) ? first : emptyText || first;
+    return OWN_SENTENCE.some((words) => message.toLowerCase().includes(words)) ? first : emptyText || first;
   }
   return res.status === "not_collected" ? first : null;
 }
