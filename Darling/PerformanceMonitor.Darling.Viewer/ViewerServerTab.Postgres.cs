@@ -650,6 +650,11 @@ public partial class ViewerServerTab
             PgActivitySubTabs.SelectedIndex = target == RecommendationLinkTarget.PgBlocking
                 ? PgBlockingSubTabIndex
                 : PgQueryShapesSubTabIndex;
+            if (target == RecommendationLinkTarget.PgBlocking)
+            {
+                /* The chains grid is the target and is at the top of a page that keeps its scroll position. */
+                PgBlockingScroll.ScrollToTop();
+            }
         }
         finally
         {

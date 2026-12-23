@@ -47,6 +47,7 @@ public sealed class ViewerPostgresBlockingLayoutTests
         /* A header is about 30 px and a row about 25, so 200 px is a header and six rows. */
         Assert.True(height >= 200, $"the chains grid is {height:0} px tall");
         Assert.True(rows > 0, "the chains grid shows no rows");
+        Assert.True(rows < 40, "the chains grid draws every row, so its height has no limit");
     }
 
     [Fact]
