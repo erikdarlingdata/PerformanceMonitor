@@ -113,8 +113,12 @@ public sealed class PgWaitTrendEngineCumulativeLiveTests
     {
         await RunAsync(MonitoredEngineKind.AuroraPostgres, async (connection, postgres, ct) =>
         {
-            /* #12948: a server added after the window has its own answer, so this one was added before it. */
+            /* #12948: a server added after the window, and a run history that starts after it, each have their own answer, so both start before it. */
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, T0.AddDays(-30));
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, 'pg_wait_stats', $3, 12, 'SUCCESS', 1 FROM collection_log",
+                ServerId, ServerName, T0.AddDays(-2));
 
             var root = Root(await DarlingMcpPgTrendTools.GetPgWaitTrend(postgres, ServerName, "DataFileRead", 24, AsOfText, cancellationToken: ct));
 

@@ -98,11 +98,11 @@ public sealed class DarlingSignificantWaitsReadTests
             var gatedDoc = JsonDocument.Parse(gated);
             Assert.Equal("empty", gatedDoc.RootElement.GetProperty("status").GetString());
             var gatedText = gatedDoc.RootElement.GetProperty("message").GetString()!;
-            /* #4966: the only other capture is 48 hours old, so the 4-hour window is cut and the healthy claim gives way. */
+            /* #4966, #12948: the only other capture is 48 hours old and no run is logged in the window, so the healthy claim gives way. */
             Assert.True(gatedDoc.RootElement.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
             Assert.Contains("none was significant", gatedText, StringComparison.Ordinal);
             Assert.Contains("500", gatedText, StringComparison.Ordinal);
-            Assert.EndsWith(". " + McpHelpers.CutWindowNothingMessage, gatedText, StringComparison.Ordinal);
+            Assert.EndsWith("so nothing was watched.", gatedText, StringComparison.Ordinal);
             Assert.DoesNotContain("healthy answer", gatedText, StringComparison.Ordinal);
 
             /* The three empty messages are three different sentences, not one sentence three times. */
