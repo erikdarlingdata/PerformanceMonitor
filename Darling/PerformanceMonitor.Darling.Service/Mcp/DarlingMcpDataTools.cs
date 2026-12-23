@@ -87,15 +87,18 @@ public sealed partial class DarlingMcpDataTools
 
     /// <summary>
     /// A filtered miss over a range nobody watched to its end (#12948), or null when the miss stands as it is. <paramref name="rolledUp"/>: a rollup
-    /// answered, so raw rows that are gone take nothing from the miss and only a range without a successful run does.
+    /// answered, so raw rows that are gone take nothing from the miss and the collector's runs decide. <paramref name="heldFrom"/>: where that tier starts.
     /// </summary>
     private static async Task<string?> UnwatchedMissAsync(
-        NpgsqlDataSource postgres, string serverName, string table, DateTime start, DateTime end,
-        Func<Task<string?>> whyNothingRan, bool rolledUp, string factual, string filterNote, CancellationToken cancellationToken, object? filterApplied = null)
+        NpgsqlDataSource postgres, int serverId, string serverName, string table, DateTime start, DateTime end,
+        Func<Task<string?>> whyNothingRan, bool rolledUp, string factual, string filterNote, CancellationToken cancellationToken, object? filterApplied = null, DateTime? heldFrom = null)
     {
-        var notice = await TableNoticeAsync(postgres, table, serverName, start, end, emptyAnswer: true, cancellationToken);
+        var notice = rolledUp
+            ? DarlingMcpWindowNotice.Build(start, start, table, emptyAnswer: true).Judged(
+                await DarlingMcpWindowNotice.JudgeHeldAsync(postgres, serverId, table == "query_store_stats" ? "query_store" : table, start, end, heldElsewhere: true, cancellationToken, heldFrom), end)
+            : await TableNoticeAsync(postgres, table, serverName, start, end, emptyAnswer: true, cancellationToken);
         var nothingRan = notice.WindowState is "not_watched" or "every_run_failed";
-        if (notice.WatchSentence is not { } unwatched || (rolledUp && !nothingRan))
+        if (notice.WatchSentence is not { } unwatched)
         {
             return null;
         }
@@ -151,6 +154,11 @@ public sealed partial class DarlingMcpDataTools
             {
                 notice = notice.Judged(watched, windowEnd);
             }
+        }
+        else if (watched is not null && node["status"]?.GetValue<string>() == "empty")
+        {
+            /* #12948: an answer without a run count is judged too. An all-clear holds the range from its start. */
+            notice = (watched.IsAllClear ? DarlingMcpWindowNotice.Build(requestedStart, requestedStart, table, emptyAnswer: true) : notice).Judged(watched, windowEnd);
         }
 
         var hints = node["hints"] as JsonObject ?? new JsonObject();

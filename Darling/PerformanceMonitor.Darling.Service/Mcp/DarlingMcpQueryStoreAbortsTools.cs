@@ -145,7 +145,17 @@ public sealed class DarlingMcpQueryStoreAbortsTools
 
             if (page.Count == 0)
             {
-                var watched = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, requestedStart, windowEnd, heldElsewhere: read.Table is not null, cancellationToken);
+                var watched = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, requestedStart, windowEnd, heldElsewhere: read.Table is not null, cancellationToken, read.Table?.ReadStart);
+
+                /* #12948: a table whose proven history starts after the window reached none of it, so no start is named. */
+                var reachedNothing = read.Table is { } late && late.ReadStart >= windowEnd;
+                if (reachedNothing && watched.IsAllClear)
+                {
+                    /* The runs stored nothing, so there is no row the table could be missing. */
+                    reachedNothing = truncated = false;
+                    effectiveStart = requestedStart;
+                    truncationNote = null;
+                }
 
                 DateTime? effectiveEnd = null;
                 if (!watched.IsAllClear)
@@ -159,7 +169,7 @@ public sealed class DarlingMcpQueryStoreAbortsTools
 
                 var hints = new
                 {
-                    effective_start = McpHelpers.FormatEffectiveStart(effectiveStart),
+                    effective_start = reachedNothing ? null : McpHelpers.FormatEffectiveStart(effectiveStart),
                     effective_end = effectiveEnd is { } watchedTo ? McpHelpers.FormatEffectiveStart(watchedTo) : null,
                     window_truncated = truncated,
                     window_state = watched.IsAllClear && truncated ? "partly_watched" : watched.State,

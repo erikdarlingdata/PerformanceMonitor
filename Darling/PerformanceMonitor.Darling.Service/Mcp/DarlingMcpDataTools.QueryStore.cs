@@ -174,18 +174,21 @@ public sealed partial class DarlingMcpDataTools
                more sentence when it is an empty or unavailable status. */
             CollectorRunFacts? ranFacts = null;
             WatchVerdict? watched = null;
+            /* #12948: the tier that answered decides what is held. The daily summary is read only beside the interval table, inside its plan. */
+            Task<WatchVerdict> JudgeServedAsync() => DarlingMcpWindowNotice.JudgeQueryStoreAsync(
+                postgres, resolved.ServerId, requestedStart, now, heldElsewhere: tablePlan is not null, cancellationToken, tablePlan?.ReadStart);
             async Task<string> EmptyAnswerAsync()
             {
                 /* #5984: a tag that matched nothing is an answer, not a missing collection. */
                 if (tagFilter.Active)
                 {
                     return await UnwatchedMissAsync(
-                        postgres, resolved.ServerName, "query_store_stats", requestedStart, now,
+                        postgres, resolved.ServerId, resolved.ServerName, "query_store_stats", requestedStart, now,
                         async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
                             ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken),
-                        rolledUp: tablePlan is not null || read.DailyDaysUsed > 0,
+                        rolledUp: tablePlan is not null,
                         $"No Query Store query on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'",
-                        $"The tag filter was applied in SQL before the top-{top} ranking.", cancellationToken)
+                        $"The tag filter was applied in SQL before the top-{top} ranking.", cancellationToken, heldFrom: tablePlan?.ReadStart)
                     ?? McpHelpers.Status(
                         "empty",
                         $"No Query Store query on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'. The tag filter was applied in SQL before the top-{top} ranking.");
@@ -207,8 +210,7 @@ public sealed partial class DarlingMcpDataTools
                     && await DarlingDataReader.QueryStoreWindowHasRowsAsync(postgres, resolved.ServerId, requestedStart, now, databases, cancellationToken))
                 {
                     /* #12948: rows in part of the range do not make the filter's zero true for the part nobody watched. */
-                    var overRuns = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(
-                        postgres, resolved.ServerId, requestedStart, now, heldElsewhere: tablePlan is not null || read.DailyDaysUsed > 0, cancellationToken);
+                    var overRuns = await JudgeServedAsync();
                     return module_name is null
                         /* #5094: whole days from the daily summary make a zero here "close, not exact" (a late write the
                            summary missed), so the empty answer carries the same flag as a populated one. */
@@ -254,11 +256,11 @@ public sealed partial class DarlingMcpDataTools
                     /* #9341: the interval table that answered (a database filter has no minimum window, so it asks the gate and often lands
                        on the table) is a tier of its own: its proven-complete history starts at the plan's read start, so the runs counted
                        are the ones inside what it reached, and the raw tier's retention test does not apply to it. */
-                    ?? (read.DailyDaysUsed == 0 && (tablePlan is not null || now - requestedStart <= TimescaleSupport.RawRetentionSpan)
+                    ?? (tablePlan is not null || now - requestedStart <= TimescaleSupport.RawRetentionSpan
                         ? EmptyCollectorRan(
                             ranFacts ??= await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_store", tablePlan is null || effectiveStart <= requestedStart ? requestedStart : effectiveStart, now, cancellationToken),
                             "query_store", hours_back, "Query Store intervals", databases, storedRowsExplanation: McpHelpers.QueryStoreNoIntervalInWindow,
-                            watched: watched = await CollectorWatchReader.JudgeAsync(postgres, resolved.ServerId, null, "query_store", tablePlan is null || effectiveStart <= requestedStart ? requestedStart : effectiveStart, now, cancellationToken: cancellationToken))
+                            watched: watched = await JudgeServedAsync())
                         : null)
                     ?? McpHelpers.Status(
                         "unavailable",
@@ -290,11 +292,9 @@ public sealed partial class DarlingMcpDataTools
                 /* #10959: an empty answer from a server whose clock runs ahead still says so: a read that did not move its floor would have
                    dropped the rows that clock puts later than their collection, so a caller reading "nothing" sees why that may be wrong. */
                 var emptyAnswer = await EmptyAnswerAsync();
-                /* #12948: "not_held" is about the raw rows, and this read was served from a table that holds the range. */
-                var heldInRollup = watched?.State == "not_held" && (tablePlan is not null || read.DailyDaysUsed > 0);
                 return WithClockAheadNote(await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, await DarlingRuntimePrecondition.WithQueryStoreNotWritingHintAsync(
                     /* #7010: the empty answer carries the window floor under hints (a null floor: the store holds no row in the window). */
-                    WithWindowHints(emptyAnswer, DarlingMcpWindowNotice.Build(coverageFloor, requestedStart, "query_store_stats", emptyAnswer: true), ranFacts, requestedStart, "query_store_stats", heldInRollup ? null : watched, now), postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken: cancellationToken), cancellationToken, requestedStart), read.ClockAhead, resolved.DisplayName);
+                    WithWindowHints(emptyAnswer, DarlingMcpWindowNotice.Build(coverageFloor, requestedStart, "query_store_stats", emptyAnswer: true), ranFacts, requestedStart, "query_store_stats", watched, now), postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken: cancellationToken), cancellationToken, requestedStart), read.ClockAhead, resolved.DisplayName);
             }
 
             var approximate = read.DailyDaysUsed > 0 && read.DailySpan is not null;

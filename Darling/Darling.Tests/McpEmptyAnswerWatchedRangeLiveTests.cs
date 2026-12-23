@@ -42,6 +42,8 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
     [InlineData("queries_parallel", "query_stats", "held", "has a cached plan with lifetime max_dop >= 2. The filter was applied in SQL over the whole window")]
     [InlineData("procedures_tag", "procedure_stats", "held", "carries query tag 'untagged'. The tag filter was applied in SQL")]
     [InlineData("query_store_tag", "query_store", "held", "carries query tag 'untagged'. The tag filter was applied in SQL")]
+    [InlineData("queries_idle", "query_stats", "held", "This is not a collection gap")]
+    [InlineData("history", "query_store", "held", "hour window searched.")]
     /* Stopped partway. */
     [InlineData("health_other_type", "system_health_events", "partway", "Not a blind spot.")]
     [InlineData("health_nothing_stored", "system_health_events", "partway", "true negative rather than missing data")]
@@ -54,9 +56,13 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
     [InlineData("queries_parallel", "query_stats", "partway", "over the whole window")]
     [InlineData("procedures_tag", "procedure_stats", "partway", "carries query tag 'untagged'. The tag filter")]
     [InlineData("query_store_tag", "query_store", "partway", "carries query tag 'untagged'. The tag filter")]
+    [InlineData("queries_idle", "query_stats", "partway", "This is not a collection gap")]
+    [InlineData("history", "query_store", "partway", "24-hour window searched.\"")]
     /* Watched from partway on: client timeouts only take a fresh newest run for an answer. */
     [InlineData("timeouts", "attention", "late", null)]
     /* Every run failed. */
+    [InlineData("queries_idle", "query_stats", "failed", "This is not a collection gap")]
+    [InlineData("history", "query_store", "failed", "24-hour window searched.\"")]
     [InlineData("health_other_type", "system_health_events", "failed", "Not a blind spot.")]
     [InlineData("wait_types", "wait_stats", "failed", "so this window was quiet")]
     [InlineData("heatmap", "query_stats", "failed", "A server that is up and idle looks exactly like this")]
@@ -180,6 +186,8 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
         "regressions" => DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, name, 24, cancellationToken: ct),
         "timeouts" => DarlingMcpClientTimeoutTools.GetClientTimeouts(postgres, name, 24, cancellationToken: ct),
         "queries" => DarlingMcpDataTools.GetTopQueriesByCpu(postgres, name, 24, 10, database_name: Db, cancellationToken: ct),
+        "queries_idle" => DarlingMcpDataTools.GetTopQueriesByCpu(postgres, name, 24, 10, cancellationToken: ct),
+        "history" => DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(postgres, Db, 999, name, 24, cancellationToken: ct),
         "queries_tag" => DarlingMcpDataTools.GetTopQueriesByCpu(postgres, name, 24, 10, tag: "untagged", cancellationToken: ct),
         "queries_parallel" => DarlingMcpDataTools.GetTopQueriesByCpu(postgres, name, 24, 10, parallel_only: true, cancellationToken: ct),
         "procedures_tag" => DarlingMcpDataTools.GetTopProceduresByCpu(postgres, name, 24, 10, tag: "untagged", cancellationToken: ct),
@@ -217,14 +225,14 @@ VALUES ($1, $2, $3, $4, 'CXPACKET', 10, 5000, 100)",
 VALUES ($1, $2, $3, $4, 'CXPACKET', 10, 5000, 100)",
                     CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-48)), serverId, name);
                 break;
-            case "heatmap" or "heatmap_filtered":
+            case "heatmap" or "heatmap_filtered" or "queries_idle":
                 foreach (var hours in new[] { 23, 6 })
                 {
                     await DarlingMcpTestData.ExecAsync(connection, ct,
                         @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sample_interval_seconds,
     delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, delta_logical_writes, query_text)
-VALUES ($1, $2, $3, $4, $5, '0xIDLE', 60, 0, 0, 999000, 0, 0, 'SELECT 1')",
-                        CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-hours)), serverId, name, Db);
+VALUES ($1, $2, $3, $4, $5, '0xIDLE', 60, 0, 0, $6, 0, 0, 'SELECT 1')",
+                        CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-hours)), serverId, name, Db, read == "queries_idle" ? 0L : 999000L);
                 }
 
                 break;

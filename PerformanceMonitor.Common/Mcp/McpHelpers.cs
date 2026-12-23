@@ -678,11 +678,12 @@ internal static class McpHelpers
     /// #6127: the window stored query_stats snapshots, but none carries a measured delta, so no CPU can be attributed. Says which
     /// window would answer, when the store holds one.
     /// </summary>
-    public static string SnapshotsWithoutDeltaMessage(string serverName, int hoursBack, long snapshots, DateTime? newestMeasuredDeltaAt, DateTime windowEnd)
+    public static string SnapshotsWithoutDeltaMessage(string serverName, int hoursBack, long snapshots, DateTime? newestMeasuredDeltaAt, DateTime windowEnd, WatchVerdict? watched = null)
     {
         var message = $"{serverName} stored {CountText.Plural(snapshots, "query_stats snapshot")} in the last {CountText.Plural(hoursBack, "hour")}, but none carries a measured delta, so no CPU can be attributed to a query in this window. "
             + "A CPU figure is the change in a plan's counters between two snapshots of the same plan; a plan sighted once, or sighted again with unmoved counters, stores zero deltas and is left out of the ranking. "
-            + "This is not a collection gap, and collection health showing stored rows is consistent with it.";
+            /* #12948: only a range watched to its end can deny a gap. */
+            + (watched is { IsAllClear: false } ? watched.Sentence : "This is not a collection gap, and collection health showing stored rows is consistent with it.");
         if (newestMeasuredDeltaAt is { } newest)
         {
             message += $" The newest snapshot with a measured delta is at {FormatEffectiveStart(newest)}; a window that reaches it (hours_back {SuggestedHoursBack(newest, windowEnd)} or more with the same as_of) answers.";
