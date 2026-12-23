@@ -1299,7 +1299,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var scope = allServers ? " (all servers)" : "";
+        var scope = allServers ? "" : "";
 
         if (health.LoggingFailures > 0)
         {
