@@ -994,7 +994,9 @@ public sealed class RegisteredServerSettingDriftTests
             }
         }
 
-        var uncovered = keys.Where(k => !compared.Contains(k) && !excluded.Contains(k)).OrderBy(k => k).ToArray();
+        /* #12844: the file writes these to the store on every start (a store test proves it), so an edit is never dead text. */
+        var synced = new HashSet<string>(System.StringComparer.Ordinal) { "pgBouncer", "pgBouncerUsername", "pgBouncerEncryptedPassword", "pgBouncerEncryptMode" };
+        var uncovered = keys.Where(k => !compared.Contains(k) && !excluded.Contains(k) && !synced.Contains(k)).OrderBy(k => k).ToArray();
         Assert.True(
             uncovered.Length == 0,
             "a per-server darling.json key is neither compared nor deliberately excluded, so editing it on a "

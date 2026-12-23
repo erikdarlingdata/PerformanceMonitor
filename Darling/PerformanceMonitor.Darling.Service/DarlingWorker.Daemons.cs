@@ -689,6 +689,10 @@ public sealed partial class DarlingWorker
     internal static bool IsSchemaObjectsCollector(string collectorName) =>
         string.Equals(collectorName, SchemaObjectsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>#12809: whether a dispatched collector name is pg_schema_changes, detached like schema_objects: a baseline reads every database's catalog.</summary>
+    internal static bool IsPgSchemaChangesCollector(string collectorName) =>
+        string.Equals(collectorName, PgSchemaChangesCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>#8798: whether a dispatched collector name is column_stats, detached from the sequential body like schema_objects: a first baseline reads every statistic of every database for minutes. A skipped tick is safe, the next run re-reads whatever STATS_DATE says changed.</summary>
     internal static bool IsColumnStatsCollector(string collectorName) =>
         string.Equals(collectorName, ColumnStatsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
@@ -1706,7 +1710,13 @@ public sealed partial class DarlingWorker
         /* #7639: the Azure XE-session database list is read from the runtime's connect-time Config (the hourly ensure, the long-query creates and the long-query state key), and Config is init-only, so an edit has to reconnect the runtime to reach them. */
         && a.XeSessionDatabases.SequenceEqual(b.XeSessionDatabases, StringComparer.OrdinalIgnoreCase)
         /* #12299: the Azure resource id reaches CollectorTargetInfo and the runtime's Config only at connect (DarlingServerConnector), so an edit has to reconnect the runtime for the next Azure Monitor read to use it. Compared as the connector reads it (trimmed, blank is null). */
-        && string.Equals(AzureResourceSettings.Normalize(a.AzureResourceId), AzureResourceSettings.Normalize(b.AzureResourceId), StringComparison.Ordinal);
+        && string.Equals(AzureResourceSettings.Normalize(a.AzureResourceId), AzureResourceSettings.Normalize(b.AzureResourceId), StringComparison.Ordinal)
+        /* #12844: the PgBouncer settings reach the collector through the runtime's Config, so an edit reconnects it. */
+        && string.Equals(a.PgBouncer, b.PgBouncer, StringComparison.Ordinal)
+        && string.Equals(a.PgBouncerUsername, b.PgBouncerUsername, StringComparison.Ordinal)
+        && string.Equals(a.PgBouncerEncryptedPassword, b.PgBouncerEncryptedPassword, StringComparison.Ordinal)
+        && string.Equals(a.PgBouncerEncryptMode, b.PgBouncerEncryptMode, StringComparison.OrdinalIgnoreCase)
+        && a.PgBouncerEncryptedPasswordDeclaredByFile == b.PgBouncerEncryptedPasswordDeclaredByFile;
 
     /// <summary>
     /// #4732: whether a runtime this body connected still describes the server it was installed on. False when the held

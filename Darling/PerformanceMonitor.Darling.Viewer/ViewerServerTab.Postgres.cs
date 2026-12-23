@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using Npgsql;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
@@ -337,6 +338,7 @@ public partial class ViewerServerTab
         await LoadPgExtensionsAsync(startUtc, endUtc, timer);
         await LoadPgConfigChangesAsync(startUtc, endUtc, timer);
         await LoadPgSchemaChangesAsync(startUtc, endUtc, timer);
+        await LoadPgSecurityChecksAsync(timer);
         await LoadPgServerConfigAsync(timer);
         await LoadPgLoggingAuditAsync(timer);
         await LoadPgCpuUtilizationAsync(startUtc, endUtc, timer);
@@ -540,6 +542,32 @@ public partial class ViewerServerTab
         var truncated = fetched.Count > ViewerDataService.PgSchemaChangesRowCap;
         var rows = truncated ? fetched.Take(ViewerDataService.PgSchemaChangesRowCap).ToList() : fetched;
         return (rows, truncated, truncated ? (int?)ViewerDataService.PgSchemaChangesRowCap : null);
+    }
+
+    /// <summary>#12816: the current security checks, not windowed. A store that does not have the table yet leaves the grid empty.</summary>
+    private async Task LoadPgSecurityChecksAsync(ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_security_checks"))
+        {
+            PgSecurityChecksGrid.ItemsSource = null;
+            PgSecurityChecksNote.Text = PanelNote("pg_security_checks", 0, string.Empty);
+            return;
+        }
+
+        IReadOnlyList<DarlingPgSecurityChecksReader.PgSecurityCheckRow> rows;
+        try
+        {
+            rows = await Timed(timer, "PostgreSQL security checks read", _dataService.GetPgSecurityChecksAsync(_server.ServerId));
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            PgSecurityChecksGrid.ItemsSource = null;
+            PgSecurityChecksNote.Text = "Update the collector service to see security checks.";
+            return;
+        }
+
+        ClientStep(timer, "PostgreSQL security checks grid build", () => PgSecurityChecksGrid.ItemsSource = rows.Select(PgDisplay.SecurityCheck).ToList());
+        PgSecurityChecksNote.Text = PanelNote("pg_security_checks", rows.Count, "The first check runs a few minutes after monitoring starts.");
     }
 
     /// <summary>

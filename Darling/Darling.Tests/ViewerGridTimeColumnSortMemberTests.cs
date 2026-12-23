@@ -121,6 +121,7 @@ public sealed class ViewerGridTimeColumnSortMemberTests
         { "ViewerServerTab.xaml", "LongQueryCompletionsGrid", "EventTimeLocal", Name(typeof(ViewerLongQueryRow)), "EventTime" },
 
         { "ViewerServerTab.xaml", "PgSchemaChangesGrid", "SeenAt", Name(typeof(PgDisplay.SchemaChangeRow)), "SeenAtUtc" },
+        { "ViewerServerTab.xaml", "PgSecurityChecksGrid", "Collected", Name(typeof(PgDisplay.SecurityCheckRow)), "CollectedUtc" },
 
         /* The System Events rows carry the raw naive-UTC XE @timestamp as EventTime (the same member Lite's rows carry). */
         { "ViewerServerTab.xaml", "SchedulerIssuesGrid", "EventTimeLocal", Name(typeof(SchedulerIssueRow)), "EventTime" },

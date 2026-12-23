@@ -370,6 +370,11 @@ public class PostgresTargetConfigTests
                by the registry read, like the remediation credential above. */
             ("HypotheticalIndexUsername", "hypothetical_index_username"),
             ("HypotheticalIndexEncryptedPassword", "hypothetical_index_encrypted_password"),
+            /* V406 (#12844): the PgBouncer settings, seeded, synced on every start and read back by the registry read. */
+            ("PgBouncer", "pgbouncer_addresses"),
+            ("PgBouncerUsername", "pgbouncer_username"),
+            ("PgBouncerEncryptedPassword", "pgbouncer_encrypted_password"),
+            ("PgBouncerEncryptMode", "pgbouncer_encrypt_mode"),
             /* V213 (#6254): the readable replica Query Store is read from. Settable from darling.json and read back by the
                registry read, like the connection fields above. */
             ("QueryStoreReplica", "query_store_replica"),

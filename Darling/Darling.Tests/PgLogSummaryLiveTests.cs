@@ -1,4 +1,4 @@
-/*
+﻿/*
  * Copyright (c) 2026 Erik Darling, Darling Data LLC
  *
  * This file is part of the SQL Server Performance Monitor.
@@ -102,7 +102,7 @@ public sealed class PgLogSummaryLiveTests
     }
 
     [Fact]
-    public async Task TheClientAddress_GroupsFailedSignIns_Filters_AndWinsOverACopyWithoutIt()
+    public async Task TheClientAddress_GroupsFailedSignIns_AndWinsOverACopyWithoutIt()
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
@@ -123,11 +123,36 @@ public sealed class PgLogSummaryLiveTests
             var summary = await DarlingPgLogSummaryReader.GetSummaryAsync(source, ServerId, end.AddHours(-1), end, null, default, 10, ct);
             Assert.Equal("10.0.0.5", summary.FailedSignIns.Rows.Single(r => r.User is null).Client);
 
-            var filters = PgLogFilters.From(null, null, null, null, "10.0.0.5");
-            var page = await DarlingPgLogEventReader.GetEventsAsync(source, ServerId, end.AddHours(-1), end, null, 0, 10, filters, ct);
-            Assert.Equal("10.0.0.5", Assert.Single(page.Rows).ClientAddress);
             var all = await DarlingPgLogEventReader.GetEventsAsync(source, ServerId, end.AddHours(-1), end, null, 0, 20, ct);
             Assert.Single(all.Rows, r => r.ClientAddress == "10.0.0.5");
+        }
+        finally
+        {
+            await DeleteRowsAsync(connection, ct);
+        }
+    }
+
+    [Fact]
+    public async Task TheClientFilter_NarrowsBothReads()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        var end = LiveClock.AnchoredEnd();
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await SeedAsync(connection, end, ct);
+        try
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE pg_log_events SET client_address = '10.0.0.5' WHERE server_id = $1::int AND raw_line_hash = 's3'", ServerId);
+
+            await using var source = NpgsqlDataSource.Create(cs);
+            var filters = PgLogFilters.From(null, null, null, null, "10.0.0.5");
+            var summary = await DarlingPgLogSummaryReader.GetSummaryAsync(source, ServerId, end.AddHours(-1), end, null, filters, 10, ct);
+            var page = await DarlingPgLogEventReader.GetEventsAsync(source, ServerId, end.AddHours(-1), end, null, 0, 10, filters, ct);
+            Assert.Equal(1, summary.Families.Sum(f => f.Count));
+            Assert.Equal("10.0.0.5", Assert.Single(page.Rows).ClientAddress);
         }
         finally
         {

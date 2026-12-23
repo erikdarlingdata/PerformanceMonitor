@@ -70,6 +70,15 @@ SELECT query_store_replica
 FROM config_monitored_servers
 WHERE query_store_replica IS NOT NULL";
 
+    /// <summary>
+    /// The registry's PgBouncer addresses and login (#12844, store version 406), for the name set: the store keeps them after
+    /// darling.json drops them. A store older than 406 adds nothing instead of refusing the bundle.
+    /// </summary>
+    internal const string RegistryPgBouncerSql = @"
+SELECT pgbouncer_addresses, pgbouncer_username
+FROM config_monitored_servers
+WHERE pgbouncer_addresses IS NOT NULL OR pgbouncer_username IS NOT NULL";
+
     /// <summary>Both spellings the collected-data tables use for a server, for the name set.</summary>
     internal const string CollectServersSql = @"
 SELECT server_id, server_name, display_name
@@ -400,6 +409,7 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
         string RegistryAzure = RegistryAzureSql,
         string RegistryReplica = RegistryReplicaSql,
         string RegistryXeSessionDatabases = RegistryXeSessionDatabasesSql,
+        string RegistryPgBouncer = RegistryPgBouncerSql,
         string Servers = CollectServersSql,
         string Roles = StoreRolesSql,
         string Databases = StoreDatabasesSql,
@@ -473,6 +483,19 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
         }, ct, missingColumnIsEmpty: true))
         {
             failedNameSource ??= "config_monitored_servers (xe session databases)";
+        }
+
+        if (!await TryReadAsync(postgres, sql.RegistryPgBouncer, reader =>
+        {
+            foreach (var address in Targets.PgBouncerSettings.Parse(reader.IsDBNull(0) ? null : reader.GetString(0)) ?? [])
+            {
+                aliaser.AddName(AliasKind.Host, address.Host);
+            }
+
+            aliaser.AddName(AliasKind.Login, reader.IsDBNull(1) ? null : reader.GetString(1));
+        }, ct, missingColumnIsEmpty: true))
+        {
+            failedNameSource ??= "config_monitored_servers (pgbouncer)";
         }
 
         /* Servers by id first so the alias order follows server_id; display names share their server's alias. */

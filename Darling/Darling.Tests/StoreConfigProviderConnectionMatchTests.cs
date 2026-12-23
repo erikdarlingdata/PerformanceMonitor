@@ -202,4 +202,33 @@ public sealed class StoreConfigProviderConnectionMatchTests
 
         Assert.False(row.RemediationEncryptedPasswordDeclaredByFile);
     }
+
+    [Theory]
+    [InlineData("nothing", true)]
+    [InlineData("address", false)]
+    [InlineData("user", false)]
+    [InlineData("pgbouncer mode", false)]
+    [InlineData("encrypt mode", false)]
+    [InlineData("trust certificate", false)]
+    public void ThePgBouncerDeclaredMark_NeedsTheRowToNameTheSameSettings(string differs, bool marked)
+    {
+        var entry = Entry();
+        entry.PgBouncer = "pgb-1.example.test";
+        entry.PgBouncerUsername = "stats";
+        entry.PgBouncerEncryptedPassword = DeclaredReference;
+        entry.PgBouncerEncryptedPasswordDeclaredByFile = true;
+        var row = RowLike(entry, null);
+        row.PgBouncer = differs == "address" ? "pgb-2.example.test" : entry.PgBouncer;
+        row.PgBouncerUsername = differs == "user" ? "other" : entry.PgBouncerUsername;
+        row.PgBouncerEncryptedPassword = DeclaredReference;
+        row.PgBouncerEncryptMode = differs == "pgbouncer mode" ? "Optional" : null;
+        if (differs is "encrypt mode" or "trust certificate")
+        {
+            Change(differs, row);
+        }
+
+        StoreConfigProvider.MarkSlotsTheFileDeclares(row, new DarlingConfig { Servers = [entry] });
+
+        Assert.Equal(marked, row.PgBouncerEncryptedPasswordDeclaredByFile);
+    }
 }

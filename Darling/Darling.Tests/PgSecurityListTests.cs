@@ -1,0 +1,99 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Linq;
+using System.Text.Json;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using Xunit;
+using static Darling.Tests.RepoFile;
+
+namespace Darling.Tests;
+
+/// <summary>#12816: the Security list, the Viewer's rows and the shipped web words (the web half is skipped without Node).</summary>
+public sealed class PgSecurityListTests
+{
+    private static PgDisplay.SecurityCheckRow Row(string check, string state, long? count, string? items, string? reason = null) =>
+        PgDisplay.SecurityCheck(new DarlingPgSecurityChecksReader.PgSecurityCheckRow(
+            check, "server", null, state, count, items, reason, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)));
+
+    [Fact]
+    public void EachState_HasItsWords_AndNotVisibleIsNeverDrawnAsOk()
+    {
+        var rows = new[] { "ok", "review", "warning", "not_visible", "not_applicable" }.Select(s => Row("hba_md5", s, 0, "[]", "why")).ToArray();
+
+        Assert.Equal(new[] { "OK", "Review", "Warning", "Not visible", "Does not apply" }, rows.Select(r => r.State));
+        Assert.Equal(
+            new[] { HealthSeverity.Healthy, HealthSeverity.Warning, HealthSeverity.Warning, HealthSeverity.Unknown, HealthSeverity.Unknown },
+            rows.Select(r => r.Severity));
+        Assert.Equal(new long?[] { 0, 0, 0, null, null }, rows.Select(r => r.Found));
+        Assert.Equal("", rows[0].Details);
+        Assert.Equal("why", rows[3].Details);
+        Assert.Null(rows[3].Fix);
+        Assert.NotNull(rows[2].Fix);
+    }
+
+    [Fact]
+    public void Details_ShowThreeItems_AndCountTheRestFromTheStoredCount()
+    {
+        var roles = """[{"role":"a"},{"role":"b"},{"role":"c"},{"role":"d"}]""";
+
+        Assert.Equal("a, b, c and 57 more", Row("superuser_logins", "review", 60, roles).Details);
+        Assert.Equal(
+            "line 91 host all from 10.0.0.0/8",
+            Row("hba_no_password", "warning", 1, """[{"line":91,"type":"host","database":["all"],"user":["all"],"address":"10.0.0.0/8"}]""").Details);
+        Assert.Equal(
+            "app_user from 10.0.0.4 (3)",
+            Row("unencrypted_sessions", "warning", 1, """[{"user":"app_user","client_address":"10.0.0.4","sessions":3}]""").Details);
+        Assert.Equal(
+            "r has pg_read_server_files",
+            Row("server_access_logins", "review", 1, """[{"role":"r","granted":"pg_read_server_files"}]""").Details);
+    }
+
+    [Fact]
+    public void TheWebPage_WritesTheSameWords()
+    {
+        var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "pg-security-list-harness.mjs"));
+        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
+
+        Process proc;
+        try
+        {
+            proc = Process.Start(psi)!;
+        }
+        catch (Win32Exception)
+        {
+            Assert.Skip("Node is not installed, so the shipped web script cannot be run.");
+            throw; // not reached: Assert.Skip throws
+        }
+
+        JsonElement r;
+        using (proc)
+        {
+            var error = proc.StandardError.ReadToEnd();
+            var output = proc.StandardOutput.ReadToEnd().Trim();
+            Assert.True(proc.WaitForExit(30000), "the security list harness did not finish in 30 s");
+            Assert.True(proc.ExitCode == 0, "the security list harness failed: " + error);
+            r = JsonDocument.Parse(output.Split('\n')[0]).RootElement.Clone();
+        }
+
+        var states = r.GetProperty("states").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "OK", "Review", "Warning", "Not visible", "Does not apply" }, states.Select(s => s.GetProperty("state").GetString()));
+        Assert.Equal(new[] { "Healthy", "Warning", "Warning", "Unknown", "Unknown" }, states.Select(s => s.GetProperty("sev").GetString()));
+        Assert.Equal(new[] { "0", "0", "0", "", "" }, states.Select(s => s.GetProperty("found").GetString()));
+        Assert.Equal("a, b, c and 57 more", r.GetProperty("more").GetString());
+        Assert.Equal("line 91 host all from 10.0.0.0/8", r.GetProperty("rule").GetString());
+        Assert.Equal("Grant EXECUTE.", r.GetProperty("hidden").GetString());
+        Assert.Equal("", r.GetProperty("ok").GetString());
+    }
+}

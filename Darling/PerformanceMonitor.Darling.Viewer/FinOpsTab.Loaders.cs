@@ -126,7 +126,8 @@ public partial class FinOpsTab
     {
         /* A PostgreSQL target has no SQL Server data for any single-server panel: run none of their reads (ApplyServerGate
            shows the one line). Server Inventory lists the fleet and always runs. */
-        if (FinOpsServerChoice.NotCollectedLine(ServerSelector.SelectedItem as DarlingServer, crossServer: SelectedSubTabIsCrossServer) is not null)
+        if (FinOpsServerChoice.NotCollectedLine(ServerSelector.SelectedItem as DarlingServer, crossServer: SelectedSubTabIsCrossServer,
+                recommendations: FinOpsSubTabControl.SelectedIndex == FinOpsRecommendationsSubTabIndex) is not null)
         {
             return;
         }

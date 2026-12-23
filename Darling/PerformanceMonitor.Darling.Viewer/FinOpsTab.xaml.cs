@@ -182,13 +182,20 @@ public partial class FinOpsTab : UserControl
     /// </summary>
     private void ApplyServerGate()
     {
-        var line = FinOpsServerChoice.NotCollectedLine(ServerSelector.SelectedItem as DarlingServer, crossServer: false);
+        var server = ServerSelector.SelectedItem as DarlingServer;
+        var line = FinOpsServerChoice.NotCollectedLine(server, crossServer: false);
+        var recommendationsLine = FinOpsServerChoice.NotCollectedLine(server, crossServer: false, recommendations: true);
         for (var i = 0; i < FinOpsSubTabControl.Items.Count; i++)
         {
             if (i != FinOpsServerInventorySubTabIndex && FinOpsSubTabControl.Items[i] is TabItem { Content: UIElement content })
             {
-                content.Visibility = line is null ? Visibility.Visible : Visibility.Collapsed;
+                content.Visibility = (i == FinOpsRecommendationsSubTabIndex ? recommendationsLine : line) is null ? Visibility.Visible : Visibility.Collapsed;
             }
+        }
+
+        if (FinOpsSubTabControl.SelectedIndex == FinOpsRecommendationsSubTabIndex)
+        {
+            line = recommendationsLine;
         }
 
         FinOpsNotCollectedText.Text = line ?? "";
