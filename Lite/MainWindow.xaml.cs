@@ -2441,49 +2441,53 @@ public partial class MainWindow : Window
         try
         {
             // Import server connections (upsert by server name)
-            var (imported, skipped, collided) = _serverManager.ImportServersFromFile(serversJsonPath);
+            var (imported, skipped, collided, refused) = _serverManager.ImportServersFromFile(serversJsonPath);
 
             // Import credential profiles from the SHARED config dir (M-1: NOT the per-user copy loop
             // below — profiles.json, like servers.json, lives in App.SharedConfigDirectory, so it must
             // be imported via ProfileManager which is backed by that dir). Source path is built from
             // the SAME oldConfigDir variable serversJsonPath uses (M1-R2).
-            int profilesImported = 0;
+            int profilesImported = 0, profilesSkipped = 0, profilesRefused = 0;
+            string? profilesProblem = null;
             var profilesJsonPath = System.IO.Path.Combine(oldConfigDir, "profiles.json");
             if (System.IO.File.Exists(profilesJsonPath))
             {
                 try
                 {
-                    (profilesImported, _) = _profileManager.ImportProfilesFromFile(profilesJsonPath);
+                    (profilesImported, profilesSkipped, profilesRefused) = _profileManager.ImportProfilesFromFile(profilesJsonPath);
                 }
                 catch (Exception pex)
                 {
                     AppLogger.Warn("Import", $"Failed to import profiles.json: {pex.Message}");
+                    profilesProblem = pex.Message;
                 }
             }
 
             /* Copy the config files and alert_state.json that don't already exist in the current install. The lists
                live in SettingsImport (#4961), which a test reads: the previous install's install-id.json is never
                among them, because two installs that shared an id would drop each other's Extended Events sessions. */
+            var settingsFailed = new List<string>();
             int settingsCopied = SettingsImport.CopyMissing(
-                oldConfigDir, dialog.FolderName, App.ConfigDirectory, App.DataDirectory);
+                oldConfigDir, dialog.FolderName, App.ConfigDirectory, App.DataDirectory, settingsFailed);
 
-            var message = $"Imported {CountText.Plural(imported, "server connection")}.";
-            if (skipped > 0)
-                message += $"\nSkipped {CountText.Plural(skipped, "duplicate")} (already configured).";
-            if (collided > 0)
-                message += $"\n{collided} collided: not imported because the server's id matches a different server already configured (see the log).";
-            if (profilesImported > 0)
-                message += $"\nImported {CountText.Plural(profilesImported, "credential profile")}.";
-            if (settingsCopied > 0)
-                message += $"\nCopied {CountText.Plural(settingsCopied, "settings file")}.";
-            if (imported > 0)
-                message += "\n\nCredentials from the previous install are preserved.\nIf any connections fail to authenticate, re-enter the password in Manage Servers.";
-            if (profilesImported > 0)
-                message += "\n\nCredential profile secrets are NOT importable (they live only in Windows Credential Manager, per user).\nEdit each imported profile once in Manage Servers → Credential Profiles to re-enter its secret.";
-            if (settingsCopied > 0)
-                message += "\n\nRestart the application to apply imported settings.";
+            var outcome = new SettingsImport.Outcome
+            {
+                Imported = imported,
+                Skipped = skipped,
+                Collided = collided,
+                Refused = refused,
+                ProfilesImported = profilesImported,
+                ProfilesSkipped = profilesSkipped,
+                ProfilesRefused = profilesRefused,
+                ProfilesProblem = profilesProblem,
+                ServersMissingProfile = _serverManager.GetAllServers().Count(s =>
+                    !string.IsNullOrEmpty(s.CredentialProfileId) && _profileManager.GetProfile(s.CredentialProfileId) is null),
+                SettingsCopied = settingsCopied,
+                SettingsFailed = settingsFailed,
+            };
 
-            MessageBox.Show(message, "Import Settings", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(SettingsImport.ClosingMessage(outcome), "Import Settings", MessageBoxButton.OK,
+                outcome.HasProblems ? MessageBoxImage.Warning : MessageBoxImage.Information);
 
             if (imported > 0)
                 RefreshServerList();
@@ -2561,16 +2565,13 @@ public partial class MainWindow : Window
 
             if (result.Success)
             {
-                StatusText.Text = "Import complete";
+                StatusText.Text = result.HasFailures ? "Import finished with problems" : "Import complete";
 
                 MessageBox.Show(
-                    $"Import completed successfully.\n\n" +
-                    $"Tables flushed from old database: {result.TablesFlushed}\n" +
-                    $"Parquet files imported: {result.FilesImported}\n\n" +
-                    "Historical data is now available in all views.",
-                    "Import Complete",
+                    DataImportService.ClosingMessage(result),
+                    result.HasFailures ? "Import Finished With Problems" : "Import Complete",
                     MessageBoxButton.OK,
-                    MessageBoxImage.Information);
+                    result.HasFailures ? MessageBoxImage.Warning : MessageBoxImage.Information);
             }
             else
             {

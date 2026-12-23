@@ -110,9 +110,9 @@ public sealed class ServerHostRefusalTests : IDisposable
         Directory.CreateDirectory(targetDir);
         var manager = new ServerManager(targetDir);
 
-        var (imported, skipped, collided) = manager.ImportServersFromFile(source);
+        var (imported, skipped, collided, refused) = manager.ImportServersFromFile(source);
 
-        Assert.Equal((1, 1, 0), (imported, skipped, collided));
+        Assert.Equal((1, 0, 0, 1), (imported, skipped, collided, refused));
         Assert.Equal("sql02", manager.GetAllServers().Single().ServerName);
     }
 
@@ -207,9 +207,9 @@ public sealed class ServerHostRefusalTests : IDisposable
         Directory.CreateDirectory(targetDir);
         var manager = new ServerManager(targetDir);
 
-        var (imported, skipped, collided) = manager.ImportServersFromFile(source);
+        var (imported, skipped, collided, refused) = manager.ImportServersFromFile(source);
 
-        Assert.Equal((1, 1, 0), (imported, skipped, collided));
+        Assert.Equal((1, 0, 0, 1), (imported, skipped, collided, refused));
         Assert.Equal("sql02", manager.GetAllServers().Single().ServerName);
     }
 
@@ -261,5 +261,38 @@ public sealed class ServerHostRefusalTests : IDisposable
         Assert.NotNull(refusal);
         Assert.DoesNotContain('\r', refusal);
         Assert.DoesNotContain('\n', refusal);
+    }
+
+    /// <summary>#12973: a null row, or one with no host, is refused and counted, and the good rows around it are saved.</summary>
+    [Fact]
+    public void ImportServersFromFile_ANullRow_IsRefusedAndCounted_AndItsNeighboursAreSaved()
+    {
+        var source = Path.Combine(_configDir, "import-null.json");
+        File.WriteAllText(source, "{\"Servers\":[{\"ServerName\":\"sql01\"},null,{\"ServerName\":null},{\"ServerName\":\"sql02\"}]}");
+        var targetDir = Path.Combine(_configDir, "target-null");
+        Directory.CreateDirectory(targetDir);
+
+        Assert.Equal((2, 0, 0, 2), new ServerManager(targetDir).ImportServersFromFile(source));
+
+        Assert.Equal(new[] { "sql01", "sql02" }, new ServerManager(targetDir).GetAllServers().Select(s => s.ServerName).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>#12973: when servers.json cannot be saved, the import throws and no imported server stays in memory.</summary>
+    [Fact]
+    public void ImportServersFromFile_WhenTheSaveFails_LeavesTheListAsItWas()
+    {
+        var source = Path.Combine(_configDir, "import-unsaved.json");
+        File.WriteAllText(source, JsonSerializer.Serialize(new { Servers = new[] { new ServerConnection { ServerName = "sql02", DisplayName = "new" } } }));
+        var targetDir = Path.Combine(_configDir, "target-unsaved");
+        Directory.CreateDirectory(targetDir);
+        var manager = new ServerManager(targetDir);
+        manager.AddServer(new ServerConnection { ServerName = "sql01", DisplayName = "held" });
+
+        using (new FileStream(Path.Combine(targetDir, "servers.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.Throws<IOException>(() => manager.ImportServersFromFile(source));
+        }
+
+        Assert.Equal("sql01", manager.GetAllServers().Single().ServerName);
     }
 }

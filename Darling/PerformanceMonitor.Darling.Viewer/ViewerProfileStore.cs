@@ -185,6 +185,57 @@ public sealed class ViewerProfileStore
         }
     }
 
+    /// <summary>
+    /// Imports the profiles of another viewer's viewer-profiles.json by Lite's rule (<c>ProfileManager.ImportProfilesFromFile</c>):
+    /// a profile whose id or name is already here is skipped, and an empty entry or one whose sign-in type a profile cannot have is
+    /// refused. Secrets are not importable. When the save fails, the list is what it was before (#12973).
+    /// </summary>
+    public (int Imported, int Skipped, int Refused) ImportProfilesFromFile(string path)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+
+        var incoming = JsonSerializer.Deserialize<List<ViewerCredentialProfile?>>(File.ReadAllText(path), s_jsonOptions) ?? [];
+        var imported = 0;
+        var skipped = 0;
+        var refused = 0;
+        var before = _profiles.Count;
+        foreach (var profile in incoming)
+        {
+            if (profile is null || string.IsNullOrEmpty(profile.Id)
+                || profile.AuthType is not (AuthenticationTypes.SqlServer or AuthenticationTypes.ServicePrincipal or AuthenticationTypes.ManagedIdentity))
+            {
+                refused++;
+                ViewerLogger.Warn(LogSource, $"Import Settings did not import credential profile '{ServerFieldText.Escape(profile?.Name ?? "")}': "
+                    + "it is empty, or its sign-in type is not one a profile can have.");
+                continue;
+            }
+
+            if (_profiles.Any(p => p.Id == profile.Id || string.Equals(p.Name, profile.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                skipped++;
+                continue;
+            }
+
+            _profiles.Add(profile);
+            imported++;
+        }
+
+        if (imported > 0)
+        {
+            try
+            {
+                Save();
+            }
+            catch
+            {
+                _profiles.RemoveRange(before, _profiles.Count - before);
+                throw;
+            }
+        }
+
+        return (imported, skipped, refused);
+    }
+
     /// <summary>The servers (in the registry) that reference the given profile id.</summary>
     public int CountServersUsingProfile(string profileId)
     {

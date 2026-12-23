@@ -265,4 +265,64 @@ public sealed class ViewerProfileStoreTests : IDisposable
             Directory.Delete(folder, recursive: true);
         }
     }
+
+    /// <summary>
+    /// #12973: another viewer's profiles are merged into the ones here by Lite's rule. The same id or name is skipped, an empty
+    /// entry or a sign-in type a profile cannot have is refused, and the rest are saved.
+    /// </summary>
+    [Fact]
+    public void ImportProfilesFromFile_MergesIntoTheProfilesHere_AndCountsSkippedApartFromRefused()
+    {
+        var store = NewProfileStore(NewServerStore());
+        var held = new ViewerCredentialProfile { Name = "held", AuthType = AuthenticationTypes.ManagedIdentity };
+        store.AddProfile(held);
+        var added = new ViewerCredentialProfile { Name = "added", AuthType = AuthenticationTypes.ManagedIdentity };
+        var source = Path.Combine(Path.GetTempPath(), $"viewer-profiles-src-{Guid.NewGuid():N}.json");
+        File.WriteAllText(source, System.Text.Json.JsonSerializer.Serialize(new ViewerCredentialProfile?[]
+        {
+            new() { Id = held.Id, Name = "same id", AuthType = AuthenticationTypes.ManagedIdentity },
+            new() { Name = "HELD", AuthType = AuthenticationTypes.ManagedIdentity },
+            null,
+            new() { Name = "windows", AuthType = AuthenticationTypes.Windows },
+            added,
+        }));
+        try
+        {
+            Assert.Equal((1, 2, 2), store.ImportProfilesFromFile(source));
+
+            var saved = NewProfileStore(NewServerStore()).GetAll();
+            Assert.Equal(new[] { "added", "held" }, saved.Select(p => p.Name));
+            Assert.Equal(added.Id, saved[0].Id);
+        }
+        finally
+        {
+            try { File.Delete(source); } catch { /* best-effort */ }
+        }
+    }
+
+    /// <summary>#12973: when the profiles cannot be saved, the import throws and none of them stays in memory.</summary>
+    [Fact]
+    public void ImportProfilesFromFile_WhenTheSaveFails_LeavesTheListAsItWas()
+    {
+        var store = NewProfileStore(NewServerStore());
+        store.AddProfile(new ViewerCredentialProfile { Name = "held", AuthType = AuthenticationTypes.ManagedIdentity });
+        var source = Path.Combine(Path.GetTempPath(), $"viewer-profiles-src-{Guid.NewGuid():N}.json");
+        File.WriteAllText(source, System.Text.Json.JsonSerializer.Serialize(new[]
+        {
+            new ViewerCredentialProfile { Name = "added", AuthType = AuthenticationTypes.ManagedIdentity },
+        }));
+        try
+        {
+            using (new FileStream(_profilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.Throws<IOException>(() => store.ImportProfilesFromFile(source));
+            }
+
+            Assert.Equal("held", Assert.Single(store.GetAll()).Name);
+        }
+        finally
+        {
+            try { File.Delete(source); } catch { /* best-effort */ }
+        }
+    }
 }
