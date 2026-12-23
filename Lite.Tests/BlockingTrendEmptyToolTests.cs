@@ -112,8 +112,11 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
     {
         var service = new LocalDataService(_duckDb);
         /* A run before the window, so the store holds all of it (#12940); it is not one of the window's captures. */
-        await SeedRunAsync("blocked_process_report", DateTime.UtcNow.AddHours(-5));
-        await SeedRunAsync("blocked_process_report", DateTime.UtcNow.AddMinutes(-10));
+        /* Runs every 20 minutes back past the window start, so the whole window was watched (#12948). */
+        for (var minutes = 10; minutes <= 250; minutes += 20)
+        {
+            await SeedRunAsync("blocked_process_report", DateTime.UtcNow.AddMinutes(-minutes));
+        }
         await SeedRunAsync("dmv_blocking_snapshot", DateTime.UtcNow.AddMinutes(-10));
 
         var root = JsonDocument.Parse(
@@ -132,7 +135,7 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
         /* "No blocking" means something different across two captures than across two hundred, and the
            caller cannot supply that number itself. */
         var hints = root.GetProperty("hints");
-        Assert.Equal(2, hints.GetProperty("capture_count").GetInt64());
+        Assert.Equal(13, hints.GetProperty("capture_count").GetInt64());
         Assert.Equal(2, hints.GetProperty("captures").GetArrayLength());
     }
 
@@ -145,15 +148,18 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
     public async Task DmvOnlyCapture_StillCountsAsHavingLooked()
     {
         var service = new LocalDataService(_duckDb);
-        await SeedRunAsync("dmv_blocking_snapshot", DateTime.UtcNow.AddHours(-5));
-        await SeedRunAsync("dmv_blocking_snapshot", DateTime.UtcNow.AddMinutes(-10));
+        /* Runs every 20 minutes back past the window start, so the whole window was watched (#12948). */
+        for (var minutes = 10; minutes <= 250; minutes += 20)
+        {
+            await SeedRunAsync("dmv_blocking_snapshot", DateTime.UtcNow.AddMinutes(-minutes));
+        }
 
         var root = JsonDocument.Parse(
             await McpBlockingTools.GetBlockingTrend(service, _serverManager, ServerName, 4)).RootElement;
 
         Assert.Equal("empty", root.GetProperty("status").GetString());
         Assert.Contains("genuine all-clear", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
-        Assert.Equal(1, root.GetProperty("hints").GetProperty("capture_count").GetInt64());
+        Assert.Equal(12, root.GetProperty("hints").GetProperty("capture_count").GetInt64());
     }
 
     /// <summary>
@@ -178,8 +184,11 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
     public async Task DeadlockTrend_WithItsOwnCapture_IsAGenuineAllClear()
     {
         var service = new LocalDataService(_duckDb);
-        await SeedRunAsync("deadlocks", DateTime.UtcNow.AddHours(-5));
-        await SeedRunAsync("deadlocks", DateTime.UtcNow.AddMinutes(-10));
+        /* Runs every 20 minutes back past the window start, so the whole window was watched (#12948). */
+        for (var minutes = 10; minutes <= 250; minutes += 20)
+        {
+            await SeedRunAsync("deadlocks", DateTime.UtcNow.AddMinutes(-minutes));
+        }
 
         var root = JsonDocument.Parse(
             await McpBlockingTools.GetDeadlockTrend(service, _serverManager, ServerName, 4)).RootElement;
@@ -190,7 +199,7 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
         var text = root.GetProperty("message").GetString()!;
         Assert.Contains("genuine all-clear", text, StringComparison.Ordinal);
         Assert.DoesNotContain("EVER", text, StringComparison.Ordinal);
-        Assert.Equal(1, root.GetProperty("hints").GetProperty("capture_count").GetInt64());
+        Assert.Equal(12, root.GetProperty("hints").GetProperty("capture_count").GetInt64());
     }
 
     /// <summary>

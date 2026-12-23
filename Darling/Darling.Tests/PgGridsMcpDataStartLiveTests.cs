@@ -262,16 +262,16 @@ VALUES ($1, $2, $3, $4, 'work_mem', $5, NULL, 'Resource Usage / Memory', 'user',
             var cut = WindowFloorLiveHarness.Parse(await Call(tool, ds, name, 1, end.AddDays(-9)));
             var cutMessage = cut.GetProperty("message").GetString()!;
             Assert.True(cut.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
-            Assert.Contains(". " + McpHelpers.CutWindowNothingReadMessage, cutMessage, StringComparison.Ordinal);
+            Assert.Contains(", after this range, so nothing was watched.", cutMessage, StringComparison.Ordinal);
             Assert.DoesNotContain(coveredClaim, cutMessage, StringComparison.Ordinal);
 
             /* Registered 30 days ago with its collector running since: the store covers the window and found nothing in it. */
-            await WindowFloorLiveHarness.SeedServerAsync(c, name, end.AddDays(-30), TableOf(tool), end.AddDays(-30), 30, end, Tables, TestContext.Current.CancellationToken);
+            await WindowFloorLiveHarness.SeedServerAsync(c, name, end.AddDays(-30), TableOf(tool), end.AddDays(-30), 5, end, Tables, TestContext.Current.CancellationToken);
             var covered = WindowFloorLiveHarness.Parse(await Call(tool, ds, name, 1, end));
             var coveredMessage = covered.GetProperty("message").GetString()!;
             Assert.False(covered.GetProperty("hints").GetProperty("window_truncated").GetBoolean(), covered.ToString());
             Assert.Contains(coveredClaim, coveredMessage, StringComparison.Ordinal);
-            Assert.DoesNotContain(McpHelpers.CutWindowNothingReadMessage, coveredMessage, StringComparison.Ordinal);
+            Assert.DoesNotContain("nothing was watched", coveredMessage, StringComparison.Ordinal);
         });
 
     /* The notice is always coverage. The row cap is reported by truncated, never by the notice: a capped page beside an early coverage reads covered. */

@@ -79,7 +79,10 @@ public sealed class TrendEmptyParityToolTests : IClassFixture<SharedDuckDbFixtur
         AssertNeverCollected(await McpMemoryTools.GetMemoryTrend(service, _serverManager, ServerName, 4));
 
         await SeedMemoryAsync(DateTime.UtcNow.AddHours(-48));
-        await SeedRunAsync("memory_stats", DateTime.UtcNow.AddMinutes(-20));
+        for (var minutes = 5; minutes <= 65; minutes += 10)
+        {
+            await SeedRunAsync("memory_stats", DateTime.UtcNow.AddMinutes(-minutes));
+        }
         AssertQuietWindow(await McpMemoryTools.GetMemoryTrend(service, _serverManager, ServerName, 1));
 
         await SeedMemoryAsync(DateTime.UtcNow.AddMinutes(-10));
@@ -118,7 +121,10 @@ public sealed class TrendEmptyParityToolTests : IClassFixture<SharedDuckDbFixtur
         AssertNeverCollected(await McpIoTools.GetFileIoTrend(service, _serverManager, ServerName, 4));
 
         await SeedFileIoAsync(DateTime.UtcNow.AddHours(-48));
-        await SeedRunAsync("file_io_stats", DateTime.UtcNow.AddMinutes(-20));
+        for (var minutes = 5; minutes <= 65; minutes += 10)
+        {
+            await SeedRunAsync("file_io_stats", DateTime.UtcNow.AddMinutes(-minutes));
+        }
         AssertQuietWindow(await McpIoTools.GetFileIoTrend(service, _serverManager, ServerName, 1));
 
         await SeedFileIoAsync(DateTime.UtcNow.AddMinutes(-10));

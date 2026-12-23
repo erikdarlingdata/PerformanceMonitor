@@ -94,7 +94,7 @@ VALUES ($1, $2, $3, $4, 5, 500, 'appdb', 'u', 'app', NULL,
             (c, ds, end) => body(c, ds, end, Name(t.Read, window)));
 
     private static Task SeedServerAsync(NpgsqlConnection c, Tool t, string name, DateTime created, DateTime? runsFrom, DateTime end) =>
-        WindowFloorLiveHarness.SeedServerAsync(c, name, created, t.Collector, runsFrom, 30, end, [t.Table], TestContext.Current.CancellationToken);
+        WindowFloorLiveHarness.SeedServerAsync(c, name, created, t.Collector, runsFrom, 10, end, [t.Table], TestContext.Current.CancellationToken);
 
     /// <summary>
     /// #7878, #7910: stores the row, then makes the run that wrote it the collector's newest, because the four state reads call a row
@@ -226,21 +226,21 @@ VALUES ($1, $2, $3, $4, 5, 500, 'appdb', 'u', 'app', NULL,
             await SeedServerAsync(c, t, name, began, began, end);
             var cut = WindowFloorLiveHarness.Parse(await t.Call(ds, name, 3, end));
             Assert.True(cut.GetProperty("hints").GetProperty("window_truncated").GetBoolean(), cut.ToString());
-            Assert.Contains(". " + McpHelpers.CutWindowNothingMessage, Text(cut), StringComparison.Ordinal);
+            Assert.Contains(" was watched, and nothing was found in it.", Text(cut), StringComparison.Ordinal);
             Assert.DoesNotContain(coveredClaim, Text(cut), StringComparison.Ordinal);
             if (read == "get_pg_xmin_horizon")
             {
                 /* The cut factual part claims only the captures the store holds, never the whole window. */
                 Assert.Contains("in the captures the store holds", Text(cut), StringComparison.Ordinal);
                 Assert.DoesNotContain("in this window", Text(cut), StringComparison.Ordinal);
-                Assert.EndsWith(". " + McpHelpers.CutWindowNothingMessage, Text(cut), StringComparison.Ordinal);
+                Assert.EndsWith(" was watched, and nothing was found in it.", Text(cut), StringComparison.Ordinal);
             }
 
             await SeedServerAsync(c, t, name, end.AddDays(-30), end.AddDays(-30), end);
             var covered = WindowFloorLiveHarness.Parse(await t.Call(ds, name, 3, end));
             Assert.False(covered.GetProperty("hints").GetProperty("window_truncated").GetBoolean(), covered.ToString());
             Assert.Contains(coveredClaim, Text(covered), StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain(McpHelpers.CutWindowNothingMessage, Text(covered), StringComparison.Ordinal);
+            Assert.DoesNotContain(" was watched, and nothing was found in it.", Text(covered), StringComparison.Ordinal);
         });
     }
 

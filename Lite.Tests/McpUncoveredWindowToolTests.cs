@@ -107,7 +107,8 @@ public sealed class McpUncoveredWindowToolTests : IClassFixture<SharedDuckDbFixt
         Assert.True(WindowTruncated(root), root.ToString());
         if (status == "empty")
         {
-            Assert.Contains("Nothing was read", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            /* A collector the watched-range rule judges says it did not run (#12948). */
+            Assert.Matches("Nothing was read|so nothing was watched", root.GetProperty("message").GetString()!);
         }
 
         if (claim is not null)

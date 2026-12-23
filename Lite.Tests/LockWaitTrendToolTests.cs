@@ -98,6 +98,10 @@ public sealed class LockWaitTrendToolTests : IClassFixture<SharedDuckDbFixture>,
         await SeedWaitAsync(Truncate(DateTime.UtcNow).AddMinutes(-30), "CXPACKET", 999_999);
         /* #7167: the store reaches back past the window start, so the window is covered and the all-clear claim stands. */
         await SeedWaitAsync(Truncate(DateTime.UtcNow).AddHours(-5), "CXPACKET", 999_999);
+        for (var minutes = 10; minutes <= 250; minutes += 20)
+        {
+            await SeedRunAsync(DateTime.UtcNow.AddMinutes(-minutes));
+        }
 
         var noLocks = Root(await McpBlockingTools.GetLockWaitTrend(service, _serverManager, ServerName, 4));
         Assert.Equal("empty", noLocks.GetProperty("status").GetString());
@@ -257,6 +261,20 @@ public sealed class LockWaitTrendToolTests : IClassFixture<SharedDuckDbFixture>,
     }
 
     /// <summary>A wait_stats row; <paramref name="interval"/> null is the pre-v60 shape the read LAG-rates.</summary>
+    private async Task SeedRunAsync(DateTime at)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        var connection = await SeedConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ((SELECT COALESCE(MAX(log_id), 0) + 1 FROM collection_log), $1, $2, 'wait_stats', $3, 10, 'SUCCESS', 1)";
+        command.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(at, DateTimeKind.Unspecified) });
+        await command.ExecuteNonQueryAsync();
+    }
+
     private async Task SeedWaitAsync(DateTime collectionTime, string waitType, long deltaMs, int? interval = null)
     {
         using var readLock = _duckDb.AcquireReadLock();

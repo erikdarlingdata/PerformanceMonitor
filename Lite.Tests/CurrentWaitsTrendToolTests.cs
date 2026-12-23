@@ -87,7 +87,10 @@ public sealed class CurrentWaitsTrendToolTests : IClassFixture<SharedDuckDbFixtu
     {
         var service = new LocalDataService(_duckDb);
         await SeedWaitAsync(DateTime.UtcNow.AddHours(-48), "LCK_M_X", 500, blockingSessionId: 99, database: "AppDb");
-        await SeedCollectionLogAsync(DateTime.UtcNow.AddMinutes(-5), "SUCCESS", null);
+        for (var minutes = 10; minutes <= 250; minutes += 20)
+        {
+            await SeedCollectionLogAsync(DateTime.UtcNow.AddMinutes(-minutes), "SUCCESS", null);
+        }
 
         var clear = await McpHealthTools.GetCurrentWaitsTrend(service, _serverManager, ServerName, 1, null);
         var root = JsonDocument.Parse(clear).RootElement;
@@ -123,7 +126,10 @@ public sealed class CurrentWaitsTrendToolTests : IClassFixture<SharedDuckDbFixtu
     public async Task NeverSampled_ButTheCollectorRanClean_IsEmpty_AndAFaultingRunStaysUnavailable()
     {
         var service = new LocalDataService(_duckDb);
-        await SeedCollectionLogAsync(DateTime.UtcNow.AddMinutes(-5), "SUCCESS", null);
+        for (var minutes = 10; minutes <= 250; minutes += 20)
+        {
+            await SeedCollectionLogAsync(DateTime.UtcNow.AddMinutes(-minutes), "SUCCESS", null);
+        }
 
         var healthy = JsonDocument.Parse(await McpHealthTools.GetCurrentWaitsTrend(service, _serverManager, ServerName, 4, null)).RootElement;
         Assert.Equal("empty", healthy.GetProperty("status").GetString());

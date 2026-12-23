@@ -70,6 +70,11 @@ public sealed class DarlingCurrentWaitsTrendTests
 
             /* ── sampled, but everything outside the window: a genuine all-clear ── */
             await SeedWaitAsync(connection, ct, HoursAgo(48), "LCK_M_X", 500, blockingSessionId: 99, database: "AppDb");
+            for (var minutes = 5; minutes <= 65; minutes += 10)
+            {
+                await SeedCollectionLogAsync(connection, ct, MinutesAgo(minutes), "SUCCESS", null);
+            }
+
             await RecordRunAsync(connection, ct, "waiting_tasks");
 
             var clear = await DarlingMcpDataTools.GetCurrentWaitsTrend(dataSource, ServerName, 1, null);
@@ -160,8 +165,10 @@ public sealed class DarlingCurrentWaitsTrendTests
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
-            await SeedCollectionLogAsync(connection, ct, MinutesAgo(30), "SUCCESS", null);
-            await SeedCollectionLogAsync(connection, ct, MinutesAgo(5), "SUCCESS", null);
+            for (var minutes = 10; minutes <= 250; minutes += 20)
+            {
+                await SeedCollectionLogAsync(connection, ct, MinutesAgo(minutes), "SUCCESS", null);
+            }
 
             var healthy = JsonDocument.Parse(await DarlingMcpDataTools.GetCurrentWaitsTrend(dataSource, ServerName, 4, null));
             Assert.Equal("empty", healthy.RootElement.GetProperty("status").GetString());

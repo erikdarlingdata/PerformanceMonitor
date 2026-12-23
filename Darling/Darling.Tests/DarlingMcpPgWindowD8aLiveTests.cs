@@ -137,7 +137,7 @@ public sealed class DarlingMcpPgWindowD8aLiveTests
             (c, ds, end) => body(c, ds, end, Name(t.Read, window)));
 
     private static Task SeedServerAsync(NpgsqlConnection c, Tool t, string name, DateTime created, DateTime? runsFrom, DateTime end) =>
-        WindowFloorLiveHarness.SeedServerAsync(c, name, created, t.Collector, runsFrom, 30, end, [t.Table], TestContext.Current.CancellationToken);
+        WindowFloorLiveHarness.SeedServerAsync(c, name, created, t.Collector, runsFrom, 10, end, [t.Table], TestContext.Current.CancellationToken);
 
     /// <summary>
     /// #7878, #7910: stores the row, then makes the run that wrote it the collector's newest, because the four state reads call a row
@@ -257,7 +257,7 @@ public sealed class DarlingMcpPgWindowD8aLiveTests
             Assert.Equal("empty", root.GetProperty("status").GetString());
             Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean(), root.ToString());
             var message = root.GetProperty("message").GetString()!;
-            Assert.EndsWith(". " + McpHelpers.CutWindowNothingMessage, message, StringComparison.Ordinal);
+            Assert.EndsWith(" was watched, and nothing was found in it.", message, StringComparison.Ordinal);
             Assert.DoesNotContain("genuine all-clear", message, StringComparison.Ordinal);
         });
     }
