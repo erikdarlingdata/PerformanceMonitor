@@ -391,7 +391,7 @@ export function plainText(text) {
      page picks the width), so "narrow the bucket" is said as the control that exists, the time range; the Waits, Latch/Spinlock
      and Activity notes name their fields by the column or tile the page shows. */
   t = t.replace(/\bnarrow the bucket to see it\b/g, "narrow the time range to see it");
-  t = t.replace(/\bwait_time_ms_per_second is recomputed\b/g, "Wait ms/s is recomputed");
+  t = t.replace(/\bwait_time_ms_per_second is recomputed\b/g, "Wait ms/sec is recomputed");
   t = t.replace(/\bcollisions_per_second is recomputed\b/g, "Coll/s is recomputed");
   t = t.replace(
     /\btop_application_name, top_application_connections, top_host_name and top_host_connections are\b/g,

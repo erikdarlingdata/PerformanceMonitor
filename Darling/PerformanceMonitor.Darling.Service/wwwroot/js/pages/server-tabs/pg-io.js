@@ -75,7 +75,7 @@ export function pgIoTrendSpecs(ctx) {
         { key: "evictions_per_second", label: "Evictions/sec" },
       ],
       format: "num2",
-      unit: "ops/s",
+      unit: "ops/sec",
       emptyText: empty,
     },
     { ...common, hideWhenNoRows: true, title: "I/O Hit %", subtitle: "", series: [{ key: "cache_hit_pct", label: "Hit %" }], format: "pct", unit: "%", emptyText: empty },

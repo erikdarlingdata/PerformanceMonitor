@@ -280,7 +280,7 @@ export const READ_FIELDS = {
       emptyText: "No samples of this wait in this window.",
       columns: [
         { key: "collection_time", label: "Time", format: "time" },
-        { key: "estimated_wait_ms_per_second", label: "Wait ms/s", format: "num1" },
+        { key: "estimated_wait_ms_per_second", label: "Wait ms/sec", format: "num1" },
       ],
     },
     line: {
@@ -288,7 +288,7 @@ export const READ_FIELDS = {
       xKey: "collection_time",
       format: "num1",
       emptyText: "No samples of this wait in this window.",
-      series: [{ key: "estimated_wait_ms_per_second", label: "Wait ms/s" }],
+      series: [{ key: "estimated_wait_ms_per_second", label: "Wait ms/sec" }],
     },
   },
   get_wait_trend: {
@@ -297,7 +297,7 @@ export const READ_FIELDS = {
       emptyText: "No samples of this wait in this window.",
       columns: [
         { key: "time", label: "Time", format: "time" },
-        { key: "wait_time_ms_per_second", label: "Wait ms/s", format: "num1" },
+        { key: "wait_time_ms_per_second", label: "Wait ms/sec", format: "num1" },
       ],
     },
     line: {
@@ -305,7 +305,7 @@ export const READ_FIELDS = {
       xKey: "time",
       format: "num1",
       emptyText: "No samples of this wait in this window.",
-      series: [{ key: "wait_time_ms_per_second", label: "Wait ms/s" }],
+      series: [{ key: "wait_time_ms_per_second", label: "Wait ms/sec" }],
     },
   },
   get_pg_top_queries: {
@@ -923,8 +923,8 @@ export const READ_FIELDS = {
       emptyText: "No lock waits in this window.",
       columns: [
         { key: "collection_time", label: "Time", format: "time" },
-        { key: "wait_time_ms_per_second", label: "Lock wait ms/s", format: "num1" },
-        { key: "peak_wait_time_ms_per_second", label: "Peak ms/s", format: "num1" },
+        { key: "wait_time_ms_per_second", label: "Lock wait ms/sec", format: "num1" },
+        { key: "peak_wait_time_ms_per_second", label: "Peak ms/sec", format: "num1" },
       ],
     },
     line: {
@@ -932,7 +932,7 @@ export const READ_FIELDS = {
       xKey: "collection_time",
       format: "num1",
       emptyText: "No lock waits in this window.",
-      series: [{ key: "wait_time_ms_per_second", label: "Lock wait ms/s" }],
+      series: [{ key: "wait_time_ms_per_second", label: "Lock wait ms/sec" }],
     },
   },
   get_deadlocks: {

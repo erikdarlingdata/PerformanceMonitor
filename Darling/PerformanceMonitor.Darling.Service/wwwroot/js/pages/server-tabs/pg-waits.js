@@ -41,7 +41,7 @@ export function pgWaitTrendSpecs(ctx) {
       xKey: "collection_time",
       series: [{ key: "estimated_wait_ms_per_second", label: "Est. wait ms/sec" }],
       format: "num2",
-      unit: "ms/s",
+      unit: "ms/sec",
       span: 2,
       hideEmptySeries: true,
       /* #7409: a target with no PostgreSQL wait history answers "not collected" here, so the chart is not drawn there. #8074: an
@@ -72,7 +72,7 @@ export function pgWaitLoadTrendSpecs(ctx) {
       xKey: "collection_time",
       series: [{ key: "total_wait_ms_per_second", label: "Wait ms/sec" }],
       format: "num2",
-      unit: "ms/s",
+      unit: "ms/sec",
       span: 2,
       hideEmptySeries: true,
       hideWhenNotCollected: true,

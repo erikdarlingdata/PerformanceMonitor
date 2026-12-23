@@ -210,7 +210,7 @@ function watchPlotWidth(host, draw, key, drawnW) {
  * spec: { points, xKey, series:[{key,label,color}], formatValue?, clampMax?, unit?, mode?, thresholds? }
  *   points     — array of row objects; each row[xKey] is a naive-UTC ISO string, each row[series.key] a number.
  *   clampMax   — cap the y-axis top at this value (percentage charts pass 100 so the domain never exceeds 100).
- *   unit       — a short y-axis unit caption ("%", "ms", "ms/s", ...).
+ *   unit       — a short y-axis unit caption ("%", "ms", "ms/sec", ...).
  *   mode       — "line" (default; plain polylines), "area" (each series filled to the baseline), "stacked"
  *                (series stacked on one another — the "parts of a whole over time" view; the y-domain is the
  *                per-bucket stack SUM), or "stacked-bar" (the same stack, drawn as a vertical bar per bucket

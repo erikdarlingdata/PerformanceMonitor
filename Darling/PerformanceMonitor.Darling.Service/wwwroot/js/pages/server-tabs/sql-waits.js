@@ -18,8 +18,8 @@ const MAX_WAITS_CHARTED = 10;
 
 /** The metrics the wait trend read carries. It has no waits-per-interval count, so the desktop's ms/wait is not offered. */
 const WAIT_METRICS = [
-  { value: "wait_time_ms_per_second", label: "Wait ms/s" },
-  { value: "signal_wait_time_ms_per_second", label: "Signal wait ms/s" },
+  { value: "wait_time_ms_per_second", label: "Wait ms/sec" },
+  { value: "signal_wait_time_ms_per_second", label: "Signal wait ms/sec" },
 ];
 
 /**
@@ -130,7 +130,7 @@ export async function drawWaitTrends(slot, server, ctx, checked, metric) {
       xKey: "time",
       series: drawn.map((d) => ({ key: d.key, label: d.label, color: d.color })),
       formatValue: (v, o) => fmtInt(v, o),
-      unit: "ms/s",
+      unit: "ms/sec",
       /* #2802: axis spans the requested window (ctx.hours ending now), not the data's own extent. A narrowed
          read spans the hours it answered for. */
       ...windowFromHours(keptHours || ctx.hours),
@@ -207,14 +207,14 @@ export function waitingTasksPanel(server, ctx) {
 
 export const LATCH_COLUMNS = [
   { key: "latch_class", label: "Latch Class" },
-  /* #7699: the band is judged on the latest interval only (DarlingLatchSpinlockReader), as the ms/s column beside it says, so the header names that window. */
+  /* #7699: the band is judged on the latest interval only (DarlingLatchSpinlockReader), as the ms/sec column beside it says, so the header names that window. */
   { key: "severity", label: "Severity, latest interval", display: (r) => (r.severity == null || r.severity === "" ? "—" : fmtStatusWord(String(r.severity).toLowerCase())), statusSev: true },
   { key: "total_delta_wait_time_ms", label: "Wait", format: "ms" },
   { key: "total_delta_waiting_requests", label: "Requests", format: "int" },
   /* #7699: the figure is milliseconds, beside a Wait column that prints in minutes. */
   { key: "avg_wait_ms_per_request", label: "Avg ms/req", format: "num2" },
   /* #5644 W10: the panel reads "last 24 hours" and the totals are, but this rate is the latest interval's only. */
-  { key: "wait_ms_per_second", label: "ms/s, latest interval", format: "num2" },
+  { key: "wait_ms_per_second", label: "ms/sec, latest interval", format: "num2" },
   { key: "description", label: "What it means", wrap: true },
 ];
 
@@ -241,11 +241,11 @@ const NAMED_TRENDS = {
     rowsKey: "latches",
     nameKey: "latch_class",
     seriesKey: "latch_class",
-    unit: "ms/s",
+    unit: "ms/sec",
     noun: "latch class",
     plural: "latch classes",
     label: "Latch classes",
-    note: "Wait ms/s, one line per checked latch class.",
+    note: "Wait ms/sec, one line per checked latch class.",
     noOptions: "No latch classes accumulated waits in this window.",
   },
   spinlock: {

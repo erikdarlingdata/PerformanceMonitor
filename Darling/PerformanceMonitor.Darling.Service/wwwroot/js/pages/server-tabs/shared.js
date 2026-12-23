@@ -1098,7 +1098,7 @@ export const TOP_QUERY_COLUMNS = [
   { key: "execution_count", label: "Execs", format: "int" },
   { key: "total_cpu_ms", label: "Total CPU", format: "ms" },
   { key: "avg_cpu_ms", label: "Avg CPU", format: "ms" },
-  { key: "worker_time_per_second", label: "Peak CPU ms/s", format: "num1", group: "Times" },
+  { key: "worker_time_per_second", label: "Peak CPU ms/sec", format: "num1", group: "Times" },
   { key: "plan_generation_num", label: "Plan Gen", format: "int", group: "Times" },
   { key: "total_clr_ms", label: "Total CLR", format: "ms", group: "Times" },
   { key: "total_elapsed_ms", label: "Total Duration", format: "ms" },

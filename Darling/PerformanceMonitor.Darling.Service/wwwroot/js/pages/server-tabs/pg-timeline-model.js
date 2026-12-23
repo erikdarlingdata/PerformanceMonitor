@@ -151,7 +151,7 @@ export function buildTimeline(reads, window) {
   const checkpointRows = rowsOf(reads.checkpoints, "points");
   const serverRows = rowsOf(reads.server, "points");
   const strips = [
-    strip("waits", "Sampled wait load by class", "ms/s", reads.waits, "wait load", waitSeries),
+    strip("waits", "Sampled wait load by class", "ms/sec", reads.waits, "wait load", waitSeries),
     strip("cpu", "CPU", "%", reads.cpu, "instance CPU", [
       { label: "CPU", color: "#2eaef1", points: toTimed(rowsOf(reads.cpu, "samples"), "sample_time", (r) => r.cpu_percent) },
     ], { max: 100 }),

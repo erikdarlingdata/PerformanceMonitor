@@ -72,7 +72,7 @@ public sealed class WebWaitsActivityTrendsBehaviourTests
         Assert.Equal("latch", read.GetProperty("metric").GetString());
         Assert.Equal(string.Join(",", FirstFive), read.GetProperty("names").GetString());
         Assert.Equal(FirstFive, Strings(r.GetProperty("chart").GetProperty("labels")));
-        Assert.Equal("ms/s", r.GetProperty("chart").GetProperty("unit").GetString());
+        Assert.Equal("ms/sec", r.GetProperty("chart").GetProperty("unit").GetString());
         Assert.Contains("Rates start over there.", Strings(r.GetProperty("notices")).Single());
     }
 

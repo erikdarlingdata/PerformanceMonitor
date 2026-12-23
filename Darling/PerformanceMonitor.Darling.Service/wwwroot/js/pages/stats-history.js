@@ -34,7 +34,7 @@ const open = new Map();
 export const PROCEDURE_METRICS = [
   { value: "avg_elapsed_ms", label: "Avg Duration (ms)", unit: "ms" },
   { value: "avg_cpu_ms", label: "Avg CPU (ms)", unit: "ms" },
-  { value: "elapsed_ms_per_second", label: "Duration (ms/s)", unit: "ms/s" },
+  { value: "elapsed_ms_per_second", label: "Duration (ms/sec)", unit: "ms/sec" },
   { value: "executions_per_second", label: "Executions (per second)", unit: "/s" },
 ];
 
@@ -133,7 +133,7 @@ function chartFor(kind, key, data, hours, axis, metric) {
         /* #7586: a duration reads in the unit of the axis's largest tick, as the grid prints it, with no caption (every tick carries its unit).
            #7587: the other measures take their decimals from the tick step, so a small range keeps its own gridlines.
            #7933: a tooltip gets no step, so the rate measures print it with fmtRate, which keeps two significant digits below 1: one 50 ms run
-           in a five-minute bucket reads 0.17 ms/s and a once-an-hour procedure 0.00028 a second, never 0. Only a true 0 reads 0. */
+           in a five-minute bucket reads 0.17 ms/sec and a once-an-hour procedure 0.00028 a second, never 0. Only a true 0 reads 0. */
         formatValue:
           m.unit === "ms"
             ? fmtMs
@@ -193,7 +193,7 @@ const PROCEDURE_COLUMNS = [
   col("time", "Collection Time", "time"),
   col("avg_elapsed_ms", "Avg Duration (ms)", "num2"),
   col("avg_cpu_ms", "Avg CPU (ms)", "num2"),
-  col("elapsed_ms_per_second", "Duration (ms/s)", "num2"),
+  col("elapsed_ms_per_second", "Duration (ms/sec)", "num2"),
   col("executions_per_second", "Executions (per second)", "num2"),
 ];
 

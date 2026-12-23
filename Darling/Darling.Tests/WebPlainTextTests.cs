@@ -333,7 +333,7 @@ public sealed class WebPlainTextTests
         Assert.DoesNotContain("narrow the bucket", o[0]);
         Assert.Contains("narrow the time range to see it", o[0]);
         Assert.DoesNotContain("wait_time_ms_per_second", o[1]);
-        Assert.StartsWith("Wait ms/s is recomputed", o[1]);
+        Assert.StartsWith("Wait ms/sec is recomputed", o[1]);
         Assert.StartsWith("Coll/s is recomputed", o[2]);
         Assert.DoesNotContain("top_application_name", o[3]);
         Assert.Contains("the top application, its connection count, the top host and its connection count are", o[3]);

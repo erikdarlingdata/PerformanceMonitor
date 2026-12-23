@@ -66,7 +66,7 @@ public sealed class StatsHistoryBehaviourTests
         Assert.Equal("dbo.usp_Ship", q.GetProperty("procedure_name").GetString());
         Assert.Equal("24", q.GetProperty("hours").GetString());
         Assert.Equal(1, r.GetProperty("fetches").GetInt32());
-        Assert.Equal(new[] { "Avg Duration (ms)", "Avg CPU (ms)", "Duration (ms/s)", "Executions (per second)" },
+        Assert.Equal(new[] { "Avg Duration (ms)", "Avg CPU (ms)", "Duration (ms/sec)", "Executions (per second)" },
             r.GetProperty("options").EnumerateArray().Select(o => o.GetString()));
         Assert.DoesNotContain("reads", r.GetProperty("options").GetRawText(), System.StringComparison.OrdinalIgnoreCase);
 
@@ -259,8 +259,8 @@ public sealed class StatsHistoryBehaviourTests
         var r = Run("tooltipRates");
 
         var msPerSecond = r.GetProperty("msPerSecond");
-        Assert.Equal(new[] { "0.17 ms/s", "0 ms/s", "200 ms/s" }, msPerSecond.GetProperty("tooltip").EnumerateArray().Select(s => s.GetString()));
-        Assert.Equal(new[] { "0.0 ms/s", "0.2 ms/s", "0.4 ms/s" }, msPerSecond.GetProperty("ticks").EnumerateArray().Select(s => s.GetString()));
+        Assert.Equal(new[] { "0.17 ms/sec", "0 ms/sec", "200 ms/sec" }, msPerSecond.GetProperty("tooltip").EnumerateArray().Select(s => s.GetString()));
+        Assert.Equal(new[] { "0.0 ms/sec", "0.2 ms/sec", "0.4 ms/sec" }, msPerSecond.GetProperty("ticks").EnumerateArray().Select(s => s.GetString()));
 
         var perSecond = r.GetProperty("perSecond");
         Assert.Equal(new[] { "0.00028", "0", "4" }, perSecond.GetProperty("tooltip").EnumerateArray().Select(s => s.GetString()));
