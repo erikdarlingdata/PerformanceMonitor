@@ -67,6 +67,18 @@ public static class QueryTagUsageLabels
     /// </summary>
     public const string PgSamplesNote = "Counts of session samples in the window, not CPU or time.";
 
+    /// <summary>#12805: the web page's <c>rangeText</c>. <paramref name="hours"/> is the rolling range's length, 0 for any other range.</summary>
+    public static string RangeText(double hours) =>
+        hours <= 0 ? "this time range"
+        : hours > 48 && hours % 24 == 0 ? $"the last {hours / 24} days"
+        : hours == 1 ? "the last hour" : $"the last {hours} hours";
+
+    /// <summary>#12805: the line of a section with no rows, as the web page words it.</summary>
+    public static string NoneIn(double hours) => "None in " + RangeText(hours) + ".";
+
+    /// <summary>#12805: the tooltip of a tag row, which opens that tag's subtree on a click or Enter.</summary>
+    public const string ShowTagTooltip = "Show this tag and its children";
+
     /// <summary>The section heading for a section's field name ("plan_cache" reads "Plan cache").</summary>
     public static string SectionTitle(string name) => Sections.TryGetValue(name, out var title) ? title : name;
 

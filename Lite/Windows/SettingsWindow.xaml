@@ -913,10 +913,10 @@
             <TabItem x:Name="ApplicationTab" Header="Application">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="0,12,8,0">
-                        <!-- Dashboard Defaults -->
+                        <!-- Application Defaults -->
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
-                                <TextBlock Text="Dashboard Defaults" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBlock Text="Application Defaults" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <WrapPanel Orientation="Horizontal" Margin="0,8,0,0">
                                     <TextBlock Text="Default time range:" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,8,0"/>

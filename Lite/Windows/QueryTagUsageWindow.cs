@@ -12,6 +12,9 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Helpers;
 using PerformanceMonitorLite.Services;
 
@@ -27,7 +30,7 @@ public sealed class QueryTagUsageWindow : Window
     private readonly (int Id, string Name) _here;
     private readonly List<(int Id, string Name)> _fleet;
     private readonly ComboBox _scope = new() { Width = 130, Margin = new Thickness(0, 0, 8, 0) };
-    private readonly ComboBox _hours = new() { Width = 110, Margin = new Thickness(0, 0, 8, 0) };
+    private readonly TimeRangePicker _range = new() { Margin = new Thickness(0, 0, 8, 0) };
     private readonly ComboBox _tag = new() { Width = 220, Margin = new Thickness(0, 0, 8, 0) };
     private readonly TextBlock _message = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 4) };
     private readonly StackPanel _tables = new();
@@ -41,7 +44,7 @@ public sealed class QueryTagUsageWindow : Window
         _data = data;
         _here = here;
         _fleet = fleet;
-        Title = "Resource use by query tag";
+        Title = "Query Tag Usage";
         Width = 900;
         Height = 650;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -50,15 +53,15 @@ public sealed class QueryTagUsageWindow : Window
 
         _scope.ItemsSource = new[] { "This server", "All servers" };
         _scope.SelectedIndex = 0;
-        _hours.ItemsSource = new[] { "Last 1 hour", "Last 24 hours", "Last 7 days" };
-        _hours.SelectedIndex = 1;
+        _range.ZoneProvider = () => ServerTimeHelper.CurrentDisplayZone;
+        _range.Value = TimeRangePresets.Find("1d")!;
         _tag.ItemsSource = new[] { QueryTagGrid.AllChoice };
         _tag.SelectedIndex = 0;
         var refresh = new Button { Content = "Refresh", Padding = new Thickness(10, 3, 10, 3) };
         refresh.Click += async (_, _) => await LoadAsync();
 
         var bar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
-        foreach (var element in new UIElement[] { _scope, _hours, _tag, refresh })
+        foreach (var element in new UIElement[] { _scope, _range, _tag, refresh })
         {
             bar.Children.Add(element);
         }
@@ -72,7 +75,7 @@ public sealed class QueryTagUsageWindow : Window
         Content = root;
 
         _scope.SelectionChanged += async (_, _) => await LoadAsync();
-        _hours.SelectionChanged += async (_, _) => await LoadAsync();
+        _range.RangeChanged += async (_, _) => await LoadAsync();
         _tag.SelectionChanged += async (_, _) => await LoadAsync();
         Loaded += async (_, _) => await LoadAsync();
     }
@@ -88,10 +91,21 @@ public sealed class QueryTagUsageWindow : Window
         try
         {
             var allServers = _scope.SelectedIndex == 1;
-            var hours = _hours.SelectedIndex switch { 0 => 1, 2 => 168, _ => 24 };
             var scope = allServers ? _fleet : [_here];
-            var end = DateTime.UtcNow;
-            var data = await Task.Run(() => _data.GetQueryTagRollupDataAsync(scope.Select(s => s.Id).ToList(), end.AddHours(-hours), end));
+            var now = DateTime.UtcNow;
+            var (start, until) = LiteTimeRange.BoundsOf(_range, 24, now);
+            var rangeHours = _range.Value.Kind == TimeRangeKind.Relative ? _range.Value.Span.TotalHours : 0;
+            var starts = new List<DateTime>();
+            foreach (var server in scope)
+            {
+                if (await Task.Run(() => _data.GetOldestRetainedAsync(server.Id)) is { } first)
+                {
+                    starts.Add(first);
+                }
+            }
+
+            _range.DataStartUtc = starts.Count == 0 ? null : starts.Min();
+            var data = await Task.Run(() => _data.GetQueryTagRollupDataAsync(scope.Select(s => s.Id).ToList(), start, until ?? now));
 
             if (_tag.Items.Count <= 1)
             {
@@ -118,7 +132,7 @@ public sealed class QueryTagUsageWindow : Window
                 filter = paths.Where(p => p.Value == picked).Select(p => (int?)p.Key).FirstOrDefault();
             }
 
-            var result = QueryTagUsageView.Build(data, scope, allServers, filter);
+            var result = QueryTagUsageView.Build(data, scope, allServers, filter, rangeHours: rangeHours);
             Render(result);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -129,6 +143,46 @@ public sealed class QueryTagUsageWindow : Window
         {
             _loading = false;
         }
+    }
+
+    /// <summary>#12805: the tag a row opens (its path, which is the tag picker's choice), or null for the untagged and total rows.</summary>
+    internal static string? TagToOpen(QueryTagUsageRow? row) => row?.Kind == "tag" ? row.Label : null;
+
+    private void OpenTagsFrom(DataGrid grid)
+    {
+        var style = new Style(typeof(DataGridRow), TryFindResource(typeof(DataGridRow)) as Style);
+        var tagRow = new DataTrigger { Binding = new System.Windows.Data.Binding("Kind"), Value = "tag" };
+        tagRow.Setters.Add(new Setter(ToolTipProperty, PerformanceMonitor.Common.QueryTagUsageLabels.ShowTagTooltip));
+        tagRow.Setters.Add(new Setter(CursorProperty, Cursors.Hand));
+        style.Triggers.Add(tagRow);
+        grid.RowStyle = style;
+
+        void Open(QueryTagUsageRow? row)
+        {
+            if (TagToOpen(row) is { } path && _tag.Items.Contains(path))
+            {
+                _tag.SelectedItem = path;
+            }
+        }
+
+        grid.MouseLeftButtonUp += (_, e) =>
+        {
+            var at = e.OriginalSource as DependencyObject;
+            while (at is Visual && at is not DataGridRow)
+            {
+                at = VisualTreeHelper.GetParent(at);
+            }
+
+            Open((at as DataGridRow)?.Item as QueryTagUsageRow);
+        };
+        grid.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                Open(grid.CurrentItem as QueryTagUsageRow);
+            }
+        };
     }
 
     private void Render(QueryTagUsageResult result)
@@ -161,6 +215,7 @@ public sealed class QueryTagUsageWindow : Window
                 });
             }
 
+            OpenTagsFrom(grid);
             _tables.Children.Add(grid);
             if (table.Note is not null)
             {
