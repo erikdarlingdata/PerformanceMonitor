@@ -5139,7 +5139,7 @@
                                     <DataGridTextColumn Header="Relation" Binding="{Binding RelationName}" Width="180"/>
                                     <DataGridTextColumn Header="Relation OID" Binding="{Binding RelationOid}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     <DataGridTextColumn Header="Max Backends" Binding="{Binding MaxBackends}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
-                                    <DataGridTextColumn Header="Max Wait (ms)" Binding="{Binding MaxWaitMs}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                    <DataGridTextColumn Header="Max Wait (ms)" Binding="{Binding MaxWaitMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
                                     <DataGridTextColumn Header="Seen In" Binding="{Binding Captures}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
                                     <DataGridTextColumn Header="Of Captures" Binding="{Binding TotalCaptures}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     <DataGridTextColumn Header="Last Seen" Binding="{Binding LastSeen}" Width="*" SortMemberPath="LastSeenUtc"/>
@@ -5196,7 +5196,7 @@
                                     <DataGridTextColumn Header="Calls" Binding="{Binding Calls}" SortMemberPath="CallsSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
                                     <DataGridTextColumn Header="Total (ms)" Binding="{Binding TotalExecTimeMs}" SortMemberPath="TotalExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     <DataGridTextColumn Header="Avg (ms)" Binding="{Binding AvgExecTimeMs}" SortMemberPath="AvgExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
-                                    <DataGridTextColumn Header="Max (ms)" Binding="{Binding MaxExecTimeMs}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="Max (ms)" Binding="{Binding MaxExecTimeMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                                     <!-- #12201: the statement's top sampled waits, worded as the web grid words them. A ranking in text, so not sortable. -->
                                     <DataGridTextColumn Header="Top Waits" Binding="{Binding TopWaits}" CanUserSort="False" Width="260"/>
                                     <DataGridTextColumn Header="Rows" Binding="{Binding RowsReturned}" SortMemberPath="RowsReturnedSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
@@ -5234,7 +5234,7 @@
                                     <DataGridTextColumn Header="Calls" Binding="{Binding Calls}" SortMemberPath="CallsSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
                                     <DataGridTextColumn Header="Total (ms)" Binding="{Binding TotalExecTimeMs}" SortMemberPath="TotalExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     <DataGridTextColumn Header="Avg (ms)" Binding="{Binding AvgExecTimeMs}" SortMemberPath="AvgExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
-                                    <DataGridTextColumn Header="Max (ms)" Binding="{Binding MaxExecTimeMs}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="Max (ms)" Binding="{Binding MaxExecTimeMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                                     <DataGridTextColumn Header="% of Time" Binding="{Binding PctOfTime}" SortMemberPath="PctOfTimeSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                                     <DataGridTextColumn Header="Rows" Binding="{Binding RowsReturned}" SortMemberPath="RowsReturnedSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                                     <DataGridTextColumn Header="Fastest DB Avg (ms)" Binding="{Binding FastestDatabaseAvg}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
@@ -5295,9 +5295,9 @@
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="150"/>
                                     <DataGridTextColumn Header="Query ID" Binding="{Binding QueryIdText}" SortMemberPath="QueryId" Width="170"/>
-                                    <DataGridTextColumn Header="CPU (ms)" Binding="{Binding TotalCpuMs}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                                    <DataGridTextColumn Header="User (ms)" Binding="{Binding ExecUserTimeMs}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                                    <DataGridTextColumn Header="System (ms)" Binding="{Binding ExecSystemTimeMs}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                    <DataGridTextColumn Header="CPU (ms)" Binding="{Binding TotalCpuMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                    <DataGridTextColumn Header="User (ms)" Binding="{Binding ExecUserTimeMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                    <DataGridTextColumn Header="System (ms)" Binding="{Binding ExecSystemTimeMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     <!-- Bytes that reached the DEVICE. Zero means the page cache served
                                          the read, not that nothing was read. -->
                                     <DataGridTextColumn Header="Disk Read" Binding="{Binding ExecReadBytes}" SortMemberPath="ExecReadBytesSort" ElementStyle="{StaticResource NumericCell}" Width="140"/>
@@ -5339,9 +5339,9 @@
                                     <DataGridTextColumn Header="Nodes" Binding="{Binding NodeCount}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
                                     <!-- Ranked by total: a plan that takes 40ms constantly costs more than
                                          one that took 900ms once, which is usually a cold cache. -->
-                                    <DataGridTextColumn Header="Total (ms)" Binding="{Binding TotalDurationMs}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                                    <DataGridTextColumn Header="Max (ms)" Binding="{Binding MaxDurationMs}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
-                                    <DataGridTextColumn Header="Avg (ms)" Binding="{Binding AvgDurationMs}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="Total (ms)" Binding="{Binding TotalDurationMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                    <DataGridTextColumn Header="Max (ms)" Binding="{Binding MaxDurationMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="Avg (ms)" Binding="{Binding AvgDurationMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                                     <!-- CAPTURES, not executions: the collector reads an overlapping tail
                                          of the log, so this is a frequency signal rather than a count. -->
                                     <DataGridTextColumn Header="Captures" Binding="{Binding Captures}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
@@ -5689,13 +5689,13 @@
                     <DataGrid.Columns>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Database" Binding="{Binding DatabaseName}" Width="180"/>
                         <DataGridTextColumn Header="Frozen XID Age" Binding="{Binding FrozenXidAge}" SortMemberPath="FrozenXidAgeSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
-                        <DataGridTextColumn Header="% To Emergency" Binding="{Binding PctTowardEmergencyVacuum}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
-                        <DataGridTextColumn Header="% To Wraparound" Binding="{Binding PctTowardWraparound}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="% To Emergency" Binding="{Binding PctTowardEmergencyVacuum, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="% To Wraparound" Binding="{Binding PctTowardWraparound, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                         <DataGridTextColumn Header="XIDs Left" Binding="{Binding XidsRemaining}" SortMemberPath="XidsRemainingSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                         <DataGridTextColumn Header="Freeze Max Age" Binding="{Binding FreezeMaxAge}" SortMemberPath="FreezeMaxAgeSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                         <DataGridTextColumn Header="MultiXID Age" Binding="{Binding MinMultiXidAge}" SortMemberPath="MinMultiXidAgeSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
-                        <DataGridTextColumn Header="% To MultiXID Emergency" Binding="{Binding PctTowardMultixactEmergency}" ElementStyle="{StaticResource NumericCell}" Width="170"/>
-                        <DataGridTextColumn Header="% To MultiXID Wraparound" Binding="{Binding PctTowardMultixactWraparound}" ElementStyle="{StaticResource NumericCell}" Width="180"/>
+                        <DataGridTextColumn Header="% To MultiXID Emergency" Binding="{Binding PctTowardMultixactEmergency, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="170"/>
+                        <DataGridTextColumn Header="% To MultiXID Wraparound" Binding="{Binding PctTowardMultixactWraparound, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="180"/>
                         <DataGridTextColumn Header="MultiXIDs Left" Binding="{Binding MultiXidsRemaining}" SortMemberPath="MultiXidsRemainingSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                         <DataGridTextColumn Header="MultiXID Freeze Max Age" Binding="{Binding MultixactFreezeMaxAge}" SortMemberPath="MultixactFreezeMaxAgeSort" ElementStyle="{StaticResource NumericCell}" Width="170"/>
                         <DataGridTextColumn Header="Peak XID Age" Binding="{Binding WindowPeakFrozenXidAge}" SortMemberPath="WindowPeakFrozenXidAgeSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
@@ -5840,8 +5840,8 @@
                         <DataGridTextColumn Header="Wait Type" Binding="{Binding WaitType}" Width="200"/>
                         <DataGridTextColumn Header="Wait Event" Binding="{Binding WaitEvent}" Width="260"/>
                         <DataGridTextColumn Header="Waits" Binding="{Binding TotalWaits}" SortMemberPath="TotalWaitsSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
-                        <DataGridTextColumn Header="Total Wait (ms)" Binding="{Binding TotalWaitTimeMs}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
-                        <DataGridTextColumn Header="Avg Wait (ms)" Binding="{Binding AvgWaitTimeMs}" ElementStyle="{StaticResource NumericCell}" Width="*"/>
+                        <DataGridTextColumn Header="Total Wait (ms)" Binding="{Binding TotalWaitTimeMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
+                        <DataGridTextColumn Header="Avg Wait (ms)" Binding="{Binding AvgWaitTimeMs, StringFormat=N3}" ElementStyle="{StaticResource NumericCell}" Width="*"/>
                     </DataGrid.Columns>
                 </DataGrid></ui:ViewportBox>
                 <!-- #2603. A SIBLING of the panel above rather than a replacement: that one reads
@@ -5953,7 +5953,7 @@
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
                         <DataGridTextColumn Header="Reads" Binding="{Binding Reads}" SortMemberPath="ReadsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                        <DataGridTextColumn Header="Read Time (ms)" Binding="{Binding ReadTimeMs}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Read Time (ms)" Binding="{Binding ReadTimeMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                         <DataGridTextColumn Header="Avg Read (ms)" Binding="{Binding AvgReadMs}" SortMemberPath="AvgReadMsSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
                         <DataGridTextColumn Header="% Read Time" Binding="{Binding PctOfTotalReadTime}" SortMemberPath="PctOfTotalReadTimeSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                         <DataGridTextColumn Header="Hits" Binding="{Binding Hits}" SortMemberPath="HitsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
@@ -6013,12 +6013,12 @@
                              the pool is cluster-wide while pg_class is per-database. -->
                         <DataGridTextColumn Header="Relation" Binding="{Binding RelationName}" Width="200"/>
                         <DataGridTextColumn Header="Buffers" Binding="{Binding Buffers}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
-                        <DataGridTextColumn Header="% of Pool" Binding="{Binding PctOfPool}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="% of Pool" Binding="{Binding PctOfPool, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                         <DataGridTextColumn Header="Dirty" Binding="{Binding DirtyBuffers}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
-                        <DataGridTextColumn Header="% Dirty" Binding="{Binding PctDirty}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                        <DataGridTextColumn Header="% Dirty" Binding="{Binding PctDirty, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
                         <!-- Clock-sweep usage count, 0-5. All at 0 or 1 means the relation is occupying
                              memory it is not earning. -->
-                        <DataGridTextColumn Header="Avg Usage" Binding="{Binding AvgUsageCount}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Avg Usage" Binding="{Binding AvgUsageCount, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                         <DataGridTextColumn Header="Pool Used" Binding="{Binding PoolBuffersUsed}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                         <DataGridTextColumn Header="Pool Total" Binding="{Binding PoolBuffersTotal}" ElementStyle="{StaticResource NumericCell}" Width="*"/>
                         <!-- One collection for every row; a column rather than a label keeps this grid's time
@@ -6117,8 +6117,8 @@
                         <DataGridTextColumn Header="Sync" Binding="{Binding SyncState}" Width="90"/>
                         <DataGridTextColumn Header="Replay Behind (bytes)" Binding="{Binding ReplayBytesBehind}" ElementStyle="{StaticResource NumericCell}" Width="160"/>
                         <DataGridTextColumn Header="Worst Behind (bytes)" Binding="{Binding WorstReplayBytesBehind}" ElementStyle="{StaticResource NumericCell}" Width="160"/>
-                        <DataGridTextColumn Header="Replay Lag (ms)" Binding="{Binding ReplayLagMs}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
-                        <DataGridTextColumn Header="Worst Lag (ms)" Binding="{Binding WorstReplayLagMs}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Replay Lag (ms)" Binding="{Binding ReplayLagMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Worst Lag (ms)" Binding="{Binding WorstReplayLagMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                         <!-- Seen in far fewer samples than were taken means the standby has been
                              DISCONNECTING, which every other column reports as healthy. -->
                         <DataGridTextColumn Header="Seen In" Binding="{Binding Samples}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
@@ -6346,11 +6346,11 @@
                         <DataGridTextColumn Header="Reclaimable (est.)" Binding="{Binding EstimatedReclaimableBytes, Converter={StaticResource PgBytes}}" SortMemberPath="EstimatedReclaimableBytes" ElementStyle="{StaticResource NumericCell}" Width="150"/>
                         <!-- A page-count comparison, never derived from a density. Blank whenever the
                              reason column is populated, so a suppressed estimate cannot read as zero. -->
-                        <DataGridTextColumn Header="Bloat % (est.)" Binding="{Binding EstBloatPct}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                        <DataGridTextColumn Header="Bloat % (est.)" Binding="{Binding EstBloatPct, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
                         <!-- The server's RAW figure. A healthy index sits near 90, so this is NOT
                              100-minus-bloat and the header deliberately does not imply it is. -->
-                        <DataGridTextColumn Header="Leaf Density %" Binding="{Binding AvgLeafDensity}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
-                        <DataGridTextColumn Header="Fragmentation %" Binding="{Binding LeafFragmentation}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
+                        <DataGridTextColumn Header="Leaf Density %" Binding="{Binding AvgLeafDensity, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Fragmentation %" Binding="{Binding LeafFragmentation, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
                         <DataGridTextColumn Header="Empty Pages" Binding="{Binding EmptyPages}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
                         <!-- WHEN this index was measured, which under rotation (#3153) is not the last
                              cycle: the collector measures a slice per cycle, so a density here can be
@@ -6403,11 +6403,11 @@
                             <DataGridTextColumn Header="Column" Binding="{Binding ColumnName}" Width="150"/>
                             <!-- The operator changes whether an index would help at all: '~~' is LIKE. -->
                             <DataGridTextColumn Header="Op" Binding="{Binding Operator}" Width="70"/>
-                            <DataGridTextColumn Header="Filtered %" Binding="{Binding FilteredPct}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                            <DataGridTextColumn Header="Filtered %" Binding="{Binding FilteredPct, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                             <DataGridTextColumn Header="Rows Evaluated" Binding="{Binding RowsEvaluated}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                             <!-- Large means the plan was built on a wrong row count, which an index alone
                                  will not fix - a different problem from poor selectivity. -->
-                            <DataGridTextColumn Header="Est. Error x" Binding="{Binding WorstEstimateErrorRatio}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                            <DataGridTextColumn Header="Est. Error x" Binding="{Binding WorstEstimateErrorRatio, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                             <!-- Usually NOT 1: the extension defaults to 1/max_connections, so these counts
                                  are a sample and the panel has to say so. -->
                             <DataGridTextColumn Header="Sample Rate" Binding="{Binding SampleRate}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
