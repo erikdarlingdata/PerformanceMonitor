@@ -106,7 +106,13 @@ const scenarios = {
     await flush();
     Object.assign(out, query(0));
     out.chart = chartsNow();
-    out.selects = cell.all((n) => n.tag === "select").length;
+    const select = cell.all((n) => n.tag === "select")[0];
+    out.options = select.all((n) => n.tag === "option").map((o) => o.textContent);
+    select.value = "execution_count";
+    select.listeners.change[0]();
+    out.afterPick = chartsNow().at(-1);
+    out.redrawnValue = cell.all((n) => n.tag === "select")[0].value;
+    out.fetches = fetches.length;
   },
   /* #7586: a page with its own Query picker passes pickRow: the History button hands the row to it, reads nothing and opens no panel. */
   async pickerRoute() {

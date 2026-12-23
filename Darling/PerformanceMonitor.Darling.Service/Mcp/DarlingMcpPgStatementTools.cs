@@ -683,14 +683,14 @@ public sealed class DarlingMcpPgStatementTools
 
         /* The duration and the resource buckets share one bucket grid; a bucket either read lacks still shows the other's figures. */
         var resourceAt = d.Series.Value.Resources.ToDictionary(r => r.BucketStartUtc);
-        List<(DateTime At, long? Calls, double? Ms, double? Mean, DarlingPgTrendReader.PgQueryResourceBucket? Res)> points = d.Series.Value.Duration.Select(p =>
+        List<(DateTime At, long? Calls, double? Ms, double? Mean, double? Peak, double? PerSecond, DarlingPgTrendReader.PgQueryResourceBucket? Res)> points = d.Series.Value.Duration.Select(p =>
         {
             resourceAt.TryGetValue(p.CollectionTimeUtc, out var res);
-            return (At: p.CollectionTimeUtc, Calls: (long?)p.Calls, Ms: (double?)p.TotalExecMs, Mean: p.Calls > 0 ? (double?)p.MeanExecMs : null, Res: (DarlingPgTrendReader.PgQueryResourceBucket?)res);
+            return (At: p.CollectionTimeUtc, Calls: (long?)p.Calls, Ms: (double?)p.TotalExecMs, Mean: p.Calls > 0 ? (double?)p.MeanExecMs : null, Peak: p.PeakMeanExecMs, PerSecond: (double?)p.CallsPerSecond, Res: (DarlingPgTrendReader.PgQueryResourceBucket?)res);
         }).ToList();
         var durationAt = d.Series.Value.Duration.Select(p => p.CollectionTimeUtc).ToHashSet();
         points.AddRange(d.Series.Value.Resources.Where(r => !durationAt.Contains(r.BucketStartUtc))
-            .Select(r => (At: r.BucketStartUtc, Calls: (long?)null, Ms: (double?)null, Mean: (double?)null, Res: (DarlingPgTrendReader.PgQueryResourceBucket?)r)));
+            .Select(r => (At: r.BucketStartUtc, Calls: (long?)null, Ms: (double?)null, Mean: (double?)null, Peak: (double?)null, PerSecond: (double?)null, Res: (DarlingPgTrendReader.PgQueryResourceBucket?)r)));
 
         var kcache = d.Kcache.Value;
         var waits = d.Waits.Value;
@@ -728,6 +728,11 @@ public sealed class DarlingMcpPgStatementTools
                 mean_exec_time_ms = r.Calls > 0 ? Finite((double)r.TotalExecTimeMs / r.Calls) : null,
                 max_exec_time_ms = Finite(r.MaxExecTimeMs),
                 rows_returned = r.RowsReturned,
+                shared_blks_hit = r.SharedBlocksHit,
+                shared_blks_read = r.SharedBlocksRead,
+                temp_blks_read = r.TempBlocksRead,
+                temp_blks_written = r.TempBlocksWritten,
+                wal_bytes = r.WalBytes,
             }),
             totals = new
             {
@@ -754,6 +759,9 @@ public sealed class DarlingMcpPgStatementTools
                 temp_blks_read = p.Res?.TempBlksRead,
                 temp_blks_written = p.Res?.TempBlksWritten,
                 wal_bytes = p.Res?.WalBytes,
+                peak_mean_exec_ms = Finite(p.Peak),
+                calls_per_second = Finite(p.PerSecond),
+                counter_resets = p.Res?.CounterResets,
             }),
             waits = new
             {

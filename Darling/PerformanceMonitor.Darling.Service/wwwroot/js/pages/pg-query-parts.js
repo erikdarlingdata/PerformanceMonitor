@@ -12,7 +12,7 @@
    zero line, because "the collector has nothing" and "the statement did nothing" are different findings. The charts and the plan cell
    come in through `deps` so this file draws without the chart module, and a part that is not ok never calls them. */
 
-import { el, disclosure, fmtInt, fmtMs, fmtNum, localTime, windowFloorStrip } from "../util.js";
+import { el, disclosure, fmtBytes, fmtInt, fmtMs, fmtNum, localTime, windowFloorStrip } from "../util.js";
 import { plainText } from "../plain-text.js";
 
 const STATUS_WORDS = {
@@ -73,6 +73,24 @@ function chartsFor(d, deps) {
   ];
 }
 
+/* #12805: the figures behind the charts, as the viewer's two tables list them. */
+function seriesTables(d) {
+  const rows = Array.isArray(d.series) ? d.series : [];
+  const at = { label: "Time", cell: (r) => document.createTextNode(r.collection_time ? localTime(r.collection_time) : "—") };
+  const col = (label, key, f) => ({ label, cell: (r) => document.createTextNode(num(r[key], f)) });
+  const part = (title, list, columns) => (list.length ? el("div", { class: "pg-query-figures" }, [el("h4", { text: title }), table([at, ...columns], list)]) : null);
+  return [
+    part("Duration", rows.filter((r) => r.calls != null), [
+      col("Calls", "calls", fmtInt), col("Total", "total_exec_ms", fmtMs), col("Mean", "mean_exec_ms", fmtMs),
+      col("Peak mean", "peak_mean_exec_ms", fmtMs), col("Calls per second", "calls_per_second", (v) => fmtNum(v, 2)),
+    ]),
+    part("Rows, temp and WAL", rows.filter((r) => r.counter_resets != null), [
+      col("Rows", "rows", fmtInt), col("Temp read", "temp_blks_read", fmtInt), col("Temp written", "temp_blks_written", fmtInt),
+      col("WAL", "wal_bytes", fmtBytes), col("Counter resets", "counter_resets", fmtInt),
+    ]),
+  ];
+}
+
 function header(d) {
   const t = d.totals || {};
   const databases = Array.isArray(d.databases) ? d.databases : [];
@@ -101,6 +119,11 @@ function header(d) {
           { label: "Mean", cell: (r) => document.createTextNode(num(r.mean_exec_time_ms, fmtMs)) },
           { label: "Max", cell: (r) => document.createTextNode(num(r.max_exec_time_ms, fmtMs)) },
           { label: "Rows", cell: (r) => document.createTextNode(num(r.rows_returned, fmtInt)) },
+          { label: "Shared hit", cell: (r) => document.createTextNode(num(r.shared_blks_hit, fmtInt)) },
+          { label: "Shared read", cell: (r) => document.createTextNode(num(r.shared_blks_read, fmtInt)) },
+          { label: "Temp read", cell: (r) => document.createTextNode(num(r.temp_blks_read, fmtInt)) },
+          { label: "Temp written", cell: (r) => document.createTextNode(num(r.temp_blks_written, fmtInt)) },
+          { label: "WAL", cell: (r) => document.createTextNode(num(r.wal_bytes, fmtBytes)) },
         ],
         databases
       )
@@ -123,14 +146,14 @@ export function buildPgQueryBody(d, deps) {
   const f = d.findings || {};
   const changes = Array.isArray(d.plan_changes) ? d.plan_changes : [];
   const sections = [
-    section("Duration and calls", d.series_status, d.series_message, () => el("div", {}, chartsFor(d, deps))),
+    section("Duration and calls", d.series_status, d.series_message, () => el("div", {}, [...chartsFor(d, deps), ...seriesTables(d)])),
     section("Waits", w.status, w.message, () => {
       const events = Array.isArray(w.events) ? w.events : [];
       return el("div", {}, [
         el("div", { class: "muted", text: fmtInt(w.samples || 0) + " samples of this statement" }),
         table(
           [
-            { label: "Type", cell: (r) => document.createTextNode(text(r.event_type)) },
+            { label: "Event type", cell: (r) => document.createTextNode(text(r.event_type)) },
             { label: "Event", cell: (r) => document.createTextNode(text(r.event)) },
             { label: "Samples", cell: (r) => document.createTextNode(num(r.samples, fmtInt)) },
             { label: "% of samples", cell: (r) => document.createTextNode(num(r.pct_of_statement_samples, (v) => fmtNum(v, 1))) },
@@ -148,7 +171,7 @@ export function buildPgQueryBody(d, deps) {
             el("div", { class: "muted", text: fmtNum(iw.session_seconds || 0, 1) + " session-seconds of this statement" }),
             table(
               [
-                { label: "Type", cell: (r) => document.createTextNode(text(r.event_type)) },
+                { label: "Event type", cell: (r) => document.createTextNode(text(r.event_type)) },
                 { label: "Event", cell: (r) => document.createTextNode(text(r.event)) },
                 { label: "Session-seconds", cell: (r) => document.createTextNode(num(r.session_seconds, (v) => fmtNum(v, 1))) },
                 { label: "% of statement", cell: (r) => document.createTextNode(num(r.pct_of_statement_session_seconds, (v) => fmtNum(v, 1))) },
@@ -200,7 +223,7 @@ export function buildPgQueryBody(d, deps) {
     section("Plan change effect", g.status, g.message, () =>
       table(
         [
-          { label: "Plan flip", cell: (r) => document.createTextNode(r.flip_time ? localTime(r.flip_time) : "—") },
+          { label: "Flip time", cell: (r) => document.createTextNode(r.flip_time ? localTime(r.flip_time) : "—") },
           { label: "Mean before", cell: (r) => document.createTextNode(num(r.mean_before_ms, fmtMs)) },
           { label: "Mean after", cell: (r) => document.createTextNode(num(r.mean_after_ms, fmtMs)) },
           { label: "Ratio", cell: (r) => document.createTextNode(num(r.ratio, (v) => fmtNum(v, 2) + "x")) },
@@ -216,7 +239,7 @@ export function buildPgQueryBody(d, deps) {
           { label: "Database", cell: (r) => document.createTextNode(text(r.database)) },
           { label: "Table", cell: (r) => document.createTextNode(text(r.schema) + "." + text(r.table)) },
           { label: "Column", cell: (r) => document.createTextNode(text(r.column)) },
-          { label: "Op", cell: (r) => document.createTextNode(text(r.operator)) },
+          { label: "Operator", cell: (r) => document.createTextNode(text(r.operator)) },
           { label: "Samples", cell: (r) => document.createTextNode(num(r.sample_count, fmtInt)) },
           { label: "Rows evaluated", cell: (r) => document.createTextNode(num(r.rows_evaluated, fmtInt)) },
           { label: "Rows filtered", cell: (r) => document.createTextNode(num(r.rows_filtered, fmtInt)) },
@@ -231,6 +254,7 @@ export function buildPgQueryBody(d, deps) {
         [
           { label: "Analysed", cell: (r) => document.createTextNode(r.analysis_time ? localTime(r.analysis_time) : "—") },
           { label: "Severity", cell: (r) => document.createTextNode(num(r.severity, (v) => fmtNum(v, 2))) },
+          { label: "Confidence", cell: (r) => document.createTextNode(num(r.confidence, (v) => fmtNum(v, 2))) },
           { label: "Category", cell: (r) => document.createTextNode(text(r.category)) },
           { label: "Finding", pre: true, cell: (r) => document.createTextNode(text(r.story_text)) },
         ],

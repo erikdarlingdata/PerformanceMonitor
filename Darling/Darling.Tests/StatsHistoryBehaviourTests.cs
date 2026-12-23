@@ -97,8 +97,12 @@ public sealed class StatsHistoryBehaviourTests
         var q = r.GetProperty("query");
         Assert.Equal("0xABC", q.GetProperty("query_hash").GetString());
         Assert.Equal("Orders", q.GetProperty("database_name").GetString());
-        Assert.Equal(new[] { "avg_cpu_ms", "avg_elapsed_ms" }, r.GetProperty("chart")[0].GetProperty("series").EnumerateArray().Select(s => s.GetString()));
-        Assert.Equal(0, r.GetProperty("selects").GetInt32());
+        /* #12805: one metric at a time, the viewer's seven, and a pick holds over the redraw without a second read. */
+        Assert.Equal(new[] { "avg_cpu_ms" }, r.GetProperty("chart")[0].GetProperty("series").EnumerateArray().Select(s => s.GetString()));
+        Assert.Equal(7, r.GetProperty("options").GetArrayLength());
+        Assert.Equal(new[] { "execution_count" }, r.GetProperty("afterPick").GetProperty("series").EnumerateArray().Select(s => s.GetString()));
+        Assert.Equal("execution_count", r.GetProperty("redrawnValue").GetString());
+        Assert.Equal(1, r.GetProperty("fetches").GetInt32());
     }
 
     /// <summary>#7586: on a page that has its own Query picker and chart, the History button selects the row there and opens nothing in the

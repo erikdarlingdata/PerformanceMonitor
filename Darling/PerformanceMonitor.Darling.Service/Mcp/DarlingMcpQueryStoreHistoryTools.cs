@@ -43,7 +43,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     internal const int MaxPlans = 20;
 
     /// <summary>Bytes the points may take: the response budget less room for the envelope and a full plans list.</summary>
-    internal const int PointByteBudget = McpResponseBudget.DefaultBytes - 8 * 1024;
+    internal const int PointByteBudget = McpResponseBudget.DefaultBytes - 12 * 1024;
 
     /// <summary>
     /// The newest points that fit <see cref="MaxPoints"/> and <paramref name="byteBudget"/>, oldest first. <paramref name="rows"/>
@@ -88,7 +88,9 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         SELECT plan_id, collection_time, execution_count,
                CAST(avg_duration_us AS double precision) / 1000.0,
                CAST(avg_cpu_time_us AS double precision) / 1000.0,
-               first_execution_time, last_execution_time, is_forced_plan
+               first_execution_time, last_execution_time, is_forced_plan,
+               CAST(avg_logical_io_reads AS double precision), CAST(avg_logical_io_writes AS double precision), CAST(avg_rowcount AS double precision),
+               CAST(avg_query_max_used_memory AS double precision) * 8.0 / 1024.0, CAST(max_dop AS bigint), CAST(force_failure_count AS bigint), last_force_failure_reason
         FROM deduped WHERE rn = 1
         """ + " " + HistoryOrder;
 
@@ -117,7 +119,9 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         SELECT plan_id, collection_time, execution_count,
                CAST(avg_duration_us AS double precision) / 1000.0,
                CAST(avg_cpu_time_us AS double precision) / 1000.0,
-               first_execution_time, last_execution_time, is_forced_plan
+               first_execution_time, last_execution_time, is_forced_plan,
+               CAST(avg_logical_io_reads AS double precision), CAST(avg_logical_io_writes AS double precision), CAST(avg_rowcount AS double precision),
+               CAST(avg_query_max_used_memory AS double precision) * 8.0 / 1024.0, CAST(max_dop AS bigint), CAST(force_failure_count AS bigint), last_force_failure_reason
         """ + "\n" + HistoryTableFromWhere + " " + HistoryOrder;
 
     /// <summary>
@@ -141,6 +145,13 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                    w.first_execution_time,
                    CASE WHEN r.found THEN r.last_execution_time ELSE w.last_execution_time END AS last_execution_time,
                    CASE WHEN r.found THEN r.is_forced_plan ELSE w.is_forced_plan END AS is_forced_plan,
+                   CASE WHEN r.found THEN r.avg_logical_io_reads ELSE w.avg_logical_io_reads END AS avg_logical_io_reads,
+                   CASE WHEN r.found THEN r.avg_logical_io_writes ELSE w.avg_logical_io_writes END AS avg_logical_io_writes,
+                   CASE WHEN r.found THEN r.avg_rowcount ELSE w.avg_rowcount END AS avg_rowcount,
+                   CASE WHEN r.found THEN r.avg_query_max_used_memory ELSE w.avg_query_max_used_memory END AS avg_query_max_used_memory,
+                   CASE WHEN r.found THEN r.max_dop ELSE w.max_dop END AS max_dop,
+                   CASE WHEN r.found THEN r.force_failure_count ELSE w.force_failure_count END AS force_failure_count,
+                   CASE WHEN r.found THEN r.last_force_failure_reason ELSE w.last_force_failure_reason END AS last_force_failure_reason,
                    w.runtime_stats_interval_id, w.execution_type_desc, w.replica_role,
                    NOT COALESCE(r.found, FALSE) AS from_after_end
             FROM query_store_interval_wide AS w
@@ -154,7 +165,8 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 ) AS covers
             ) AS c
             LEFT JOIN LATERAL (
-                SELECT TRUE AS found, s.collection_time, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time, s.is_forced_plan
+                SELECT TRUE AS found, s.collection_time, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time, s.is_forced_plan,
+                       s.avg_logical_io_reads, s.avg_logical_io_writes, s.avg_rowcount, s.avg_query_max_used_memory, s.max_dop, s.force_failure_count, s.last_force_failure_reason
                 FROM query_store_stats AS s
                 WHERE s.server_id = w.server_id
                 AND   s.database_name = w.database_name
@@ -180,22 +192,28 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         SELECT plan_id, collection_time, execution_count,
                CAST(avg_duration_us AS double precision) / 1000.0,
                CAST(avg_cpu_time_us AS double precision) / 1000.0,
-               first_execution_time, last_execution_time, is_forced_plan, runtime_stats_interval_id, from_after_end
+               first_execution_time, last_execution_time, is_forced_plan,
+               CAST(avg_logical_io_reads AS double precision), CAST(avg_logical_io_writes AS double precision), CAST(avg_rowcount AS double precision),
+               CAST(avg_query_max_used_memory AS double precision) * 8.0 / 1024.0, CAST(max_dop AS bigint), CAST(force_failure_count AS bigint), last_force_failure_reason, runtime_stats_interval_id, from_after_end
         FROM (
             SELECT plan_id, collection_time, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time,
-                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role, FALSE AS from_after_end
+                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role, FALSE AS from_after_end,
+                   avg_logical_io_reads, avg_logical_io_writes, avg_rowcount, avg_query_max_used_memory, max_dop, force_failure_count, last_force_failure_reason
         """ + "\n" + HistoryTableFromWhere + $$"""
 
             UNION ALL
             SELECT plan_id, collection_time, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time,
-                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role, from_after_end
+                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role, from_after_end,
+                   avg_logical_io_reads, avg_logical_io_writes, avg_rowcount, avg_query_max_used_memory, max_dop, force_failure_count, last_force_failure_reason
             FROM asof_late
         ) AS served
         """ + " " + HistoryOrder;
 
     internal readonly record struct HistoryRow(
         long PlanId, DateTime CollectionTime, long ExecutionCount, double? AvgDurationMs, double? AvgCpuMs,
-        DateTime? FirstExecutionTime, DateTime? LastExecutionTime, bool IsForcedPlan, long? IntervalId = null, bool FromAfterEnd = false);
+        DateTime? FirstExecutionTime, DateTime? LastExecutionTime, bool IsForcedPlan, long? IntervalId = null, bool FromAfterEnd = false,
+        double? AvgReads = null, double? AvgWrites = null, double? AvgRows = null, double? AvgMemoryMb = null, long? MaxDop = null,
+        long? ForceFailures = null, string? ForceFailureReason = null);
 
     /// <summary>The intervals of <paramref name="rows"/> that stand on a table row collected after the as-of end.</summary>
     internal static int CountAsOfAfterEnd(IEnumerable<HistoryRow> rows) =>
@@ -203,7 +221,9 @@ public sealed class DarlingMcpQueryStoreHistoryTools
 
     internal sealed record PlanTotals(
         long PlanId, long ExecutionCount, double? AvgDurationMs, double TotalDurationMs, double? AvgCpuMs, double TotalCpuMs,
-        DateTime? FirstExecutionTime, DateTime? LastExecutionTime, bool IsForcedPlan);
+        DateTime? FirstExecutionTime, DateTime? LastExecutionTime, bool IsForcedPlan,
+        double? AvgReads = null, double? AvgWrites = null, double? AvgRows = null, double? AvgMemoryMb = null, long? MaxDop = null,
+        long? ForceFailures = null, string? ForceFailureReason = null);
 
     /// <summary>One point of the per-interval series, as the answer writes it.</summary>
     internal sealed record HistoryPoint(
@@ -211,7 +231,9 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         [property: JsonPropertyName("plan_id")] long PlanId,
         [property: JsonPropertyName("execution_count")] long ExecutionCount,
         [property: JsonPropertyName("avg_duration_ms")] double? AvgDurationMs,
-        [property: JsonPropertyName("avg_cpu_ms")] double? AvgCpuMs);
+        [property: JsonPropertyName("avg_cpu_ms")] double? AvgCpuMs,
+        [property: JsonPropertyName("avg_logical_reads")] double? AvgReads = null,
+        [property: JsonPropertyName("avg_rows")] double? AvgRows = null);
 
     /// <summary>
     /// Folds snapshot rows into one line per plan: totals are the sum of execution_count x average, and the average is
@@ -227,8 +249,18 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 g.Key, execs,
                 execs > 0 ? totalDuration / execs : null, totalDuration,
                 execs > 0 ? totalCpu / execs : null, totalCpu,
-                g.Min(r => r.FirstExecutionTime), g.Max(r => r.LastExecutionTime), g.Any(r => r.IsForcedPlan));
+                g.Min(r => r.FirstExecutionTime), g.Max(r => r.LastExecutionTime), g.Any(r => r.IsForcedPlan),
+                Weighted(g, r => r.AvgReads), Weighted(g, r => r.AvgWrites), Weighted(g, r => r.AvgRows), Weighted(g, r => r.AvgMemoryMb),
+                g.Max(r => r.MaxDop), g.Max(r => r.ForceFailures), g.Max(r => r.ForceFailureReason));
         }).ToList();
+
+    /* Execution-weighted over the rows that hold the figure, so a NULL is not read as 0. */
+    private static double? Weighted(IEnumerable<HistoryRow> rows, Func<HistoryRow, double?> value)
+    {
+        var held = rows.Where(r => value(r) is not null).ToList();
+        var executions = held.Sum(r => r.ExecutionCount);
+        return executions > 0 ? held.Sum(r => r.ExecutionCount * value(r)!.Value) / executions : null;
+    }
 
     /// <summary>
     /// One row per (plan_id, collection_time), oldest first and by plan within an instant (#5300). Outcomes, replica roles and intervals stored at the
@@ -243,7 +275,8 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 var members = g.ToList();
                 if (members.Count == 1) return members[0];
                 var p = FoldPlans(members)[0];
-                return new HistoryRow(p.PlanId, g.Key.CollectionTime, p.ExecutionCount, p.AvgDurationMs, p.AvgCpuMs, p.FirstExecutionTime, p.LastExecutionTime, p.IsForcedPlan);
+                return new HistoryRow(p.PlanId, g.Key.CollectionTime, p.ExecutionCount, p.AvgDurationMs, p.AvgCpuMs, p.FirstExecutionTime, p.LastExecutionTime, p.IsForcedPlan,
+                    AvgReads: p.AvgReads, AvgRows: p.AvgRows);
             }).ToList();
 
     /// <summary>
@@ -260,7 +293,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     {
         var kept = keptPlanIds.ToHashSet();
         return FoldPoints(rows.Where(r => kept.Contains(r.PlanId)))
-            .Select(r => new HistoryPoint(McpHelpers.FormatUtcInstant(r.CollectionTime), r.PlanId, r.ExecutionCount, WholeMicroseconds(r.AvgDurationMs), WholeMicroseconds(r.AvgCpuMs)))
+            .Select(r => new HistoryPoint(McpHelpers.FormatUtcInstant(r.CollectionTime), r.PlanId, r.ExecutionCount, WholeMicroseconds(r.AvgDurationMs), WholeMicroseconds(r.AvgCpuMs), WholeMicroseconds(r.AvgReads), WholeMicroseconds(r.AvgRows)))
             .ToList();
     }
 
@@ -274,8 +307,12 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 reader.IsDBNull(3) ? null : reader.GetDouble(3), reader.IsDBNull(4) ? null : reader.GetDouble(4),
                 reader.IsDBNull(5) ? null : reader.GetDateTime(5), reader.IsDBNull(6) ? null : reader.GetDateTime(6),
                 !reader.IsDBNull(7) && reader.GetBoolean(7),
-                reader.FieldCount > 9 && !reader.IsDBNull(8) ? reader.GetInt64(8) : null,
-                reader.FieldCount > 9 && !reader.IsDBNull(9) && reader.GetBoolean(9)));
+                reader.FieldCount > 16 && !reader.IsDBNull(15) ? reader.GetInt64(15) : null,
+                reader.FieldCount > 16 && !reader.IsDBNull(16) && reader.GetBoolean(16),
+                reader.IsDBNull(8) ? null : reader.GetDouble(8), reader.IsDBNull(9) ? null : reader.GetDouble(9),
+                reader.IsDBNull(10) ? null : reader.GetDouble(10), reader.IsDBNull(11) ? null : reader.GetDouble(11),
+                reader.IsDBNull(12) ? null : reader.GetInt64(12), reader.IsDBNull(13) ? null : reader.GetInt64(13),
+                reader.IsDBNull(14) ? null : reader.GetString(14)));
         }
 
         return rows;
@@ -395,7 +432,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_query_store_query_history"), Description(
-        "One Query Store query's history, plan by plan: per-plan executions, duration and CPU, plus a per-interval series. window_truncated marks a history floor. <<GUIDE>>" +
+        "One Query Store query's history, plan by plan: per-plan executions, duration, CPU, reads, writes, rows, memory, DOP and force failures, plus a per-interval series. window_truncated marks a history floor. <<GUIDE>>" +
         "Per-plan averages are execution-weighted (total over executions), so they can differ from get_query_store_top, which averages the interval averages. " +
         "Outcomes (Regular, Aborted, Exception) and replica roles are combined, execution-weighted, into one value per plan and collection time. " +
         "Reads the raw tier, or the per-interval table (kept 10 days) past raw retention, by get_query_store_top's own rule, so it covers what that grid does; effective_start is where complete history begins. " +
@@ -510,6 +547,13 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                     total_duration_ms = WholeMicroseconds(p.TotalDurationMs),
                     avg_cpu_ms = WholeMicroseconds(p.AvgCpuMs),
                     total_cpu_ms = WholeMicroseconds(p.TotalCpuMs),
+                    avg_logical_reads = WholeMicroseconds(p.AvgReads),
+                    avg_logical_writes = WholeMicroseconds(p.AvgWrites),
+                    avg_rows = WholeMicroseconds(p.AvgRows),
+                    avg_memory_mb = WholeMicroseconds(p.AvgMemoryMb),
+                    max_dop = p.MaxDop,
+                    force_failure_count = p.ForceFailures,
+                    last_force_failure_reason = p.ForceFailureReason,
                     first_execution_time = McpHelpers.FormatUtcInstant(p.FirstExecutionTime),
                     last_execution_time = McpHelpers.FormatUtcInstant(p.LastExecutionTime),
                     is_forced_plan = IsForced(p.IsForcedPlan, forcedById.GetValueOrDefault(p.PlanId)),
