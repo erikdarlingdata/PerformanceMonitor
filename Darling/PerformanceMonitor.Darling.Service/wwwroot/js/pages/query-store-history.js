@@ -290,6 +290,7 @@ function snapshotSection(key, server, row, w) {
     const data = res.kind === "data" && res.data && Array.isArray(res.data.snapshots) ? res.data : null;
     if (data) {
       body = el("div", { class: "qs-snapshots" }, [
+        data.window_truncated ? el("div", { class: "strip notice", text: "Stored snapshots start at " + localTime(data.effective_start) + ", later than the window asked for." }) : null,
         data.truncated ? el("div", { class: "strip notice", text: "The grid shows the newest 1,000 snapshots of the window." }) : null,
         snapshotGrid(server, data, key),
       ]);
