@@ -37,6 +37,8 @@
                         Click="NextMonthButton_Click"/>
                 <Button x:Name="TodayButton" Content="Today" Margin="12,0,0,0" Padding="10,2"
                         Click="TodayButton_Click"/>
+                <Button x:Name="TableButton" Content="Show as table" Margin="6,0,0,0" Padding="10,2"
+                        ToolTip="Show the month as a table" Click="TableButton_Click"/>
             </StackPanel>
 
             <!-- Legend -->
@@ -57,7 +59,7 @@
         </Grid>
 
         <!-- Row 1: weekday headers -->
-        <ItemsControl Grid.Row="1" ItemsSource="{Binding WeekdayHeaders, ElementName=Root}">
+        <ItemsControl Grid.Row="1" x:Name="WeekdayRow" ItemsSource="{Binding WeekdayHeaders, ElementName=Root}">
             <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
                     <UniformGrid Columns="7"/>
@@ -171,6 +173,34 @@
             </ItemsControl.ItemTemplate>
         </ItemsControl>
         <TextBlock x:Name="CalendarLoadingText" Grid.Row="2" Text="Loading..." Visibility="Collapsed" Panel.ZIndex="5" IsHitTestVisible="False" Style="{DynamicResource EmptyHint}"/>
+
+        <!-- #12805: the month as a table, one row per collected day, in place of the cells. It scrolls itself. -->
+        <DataGrid x:Name="DayTable" Grid.Row="1" Grid.RowSpan="3" Visibility="Collapsed" AutomationProperties.Name="Daily health by day"
+                  AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" HeadersVisibility="Column">
+            <DataGrid.ContextMenu>
+                <ContextMenu>
+                    <MenuItem Header="Copy _Cell" Click="CopyCell_Click"/>
+                    <MenuItem Header="Copy _Row" Click="CopyRow_Click"/>
+                    <MenuItem Header="Copy _All Rows" Click="CopyAllRows_Click"/>
+                    <Separator/>
+                    <MenuItem Header="_Export to CSV..." Click="ExportToCsv_Click"/>
+                </ContextMenu>
+            </DataGrid.ContextMenu>
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Date" Binding="{Binding DateText, Mode=OneWay}" SortMemberPath="Date"/>
+                <DataGridTextColumn Header="Band" Binding="{Binding BandText, Mode=OneWay}" SortMemberPath="Band"/>
+                <DataGridTextColumn Header="Top wait" Binding="{Binding TopWaitText, Mode=OneWay}" SortMemberPath="TopWaitText"/>
+                <DataGridTextColumn Header="Total wait (s)" Binding="{Binding TotalWaitSeconds, Mode=OneWay, StringFormat='{}{0:N0}'}" SortMemberPath="TotalWaitSeconds"/>
+                <DataGridTextColumn Header="Queries stored" Binding="{Binding QueriesStoredText, Mode=OneWay}" SortMemberPath="QueriesStored"/>
+                <DataGridTextColumn Header="Blocking" Binding="{Binding Blocking, Mode=OneWay, StringFormat='{}{0:N0}'}" SortMemberPath="Blocking"/>
+                <DataGridTextColumn Header="Peak block (ms)" Binding="{Binding PeakBlockMs, Mode=OneWay, StringFormat='{}{0:N0}'}" SortMemberPath="PeakBlockMs"/>
+                <DataGridTextColumn Header="Deadlocks" Binding="{Binding Deadlocks, Mode=OneWay, StringFormat='{}{0:N0}'}" SortMemberPath="Deadlocks"/>
+                <DataGridTextColumn Header="High CPU" Binding="{Binding HighCpu, Mode=OneWay, StringFormat='{}{0:N0}'}" SortMemberPath="HighCpu"/>
+                <DataGridTextColumn Header="Mem pressure" Binding="{Binding MemoryPressure, Mode=OneWay, StringFormat='{}{0:N0}'}" SortMemberPath="MemoryPressure"/>
+                <DataGridTextColumn Header="Alerts" Binding="{Binding Alerts, Mode=OneWay, StringFormat='{}{0:N0}'}" SortMemberPath="Alerts"/>
+                <DataGridTextColumn Header="Collection errors" Binding="{Binding CollectionErrors, Mode=OneWay, StringFormat='{}{0:N0}'}" SortMemberPath="CollectionErrors"/>
+            </DataGrid.Columns>
+        </DataGrid>
 
         <!--
           Row 3: the day-detail panel. Shown when a day is clicked (replacing the old one-row Daily Summary

@@ -1174,6 +1174,9 @@
                         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="10,8" Height="36">
                             <TextBlock Text="Index Analysis" VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="Bold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
                             <Button Content="Refresh" Click="FinOpsRefreshIndexAnalysis_Click" Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
+                            <TextBlock Text="Database" VerticalAlignment="Center" Margin="12,0,6,0" Foreground="{DynamicResource ForegroundBrush}"/>
+                            <ComboBox x:Name="FinOpsIndexAnalysisDatabaseBox" MinWidth="180" VerticalAlignment="Center"
+                                      AutomationProperties.Name="Database" SelectionChanged="FinOpsIndexAnalysisDatabaseBox_SelectionChanged"/>
                             <TextBlock x:Name="FinOpsIndexAnalysisCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                             <TextBlock Text="From the latest snapshot." Margin="16,0,0,0" VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                         </StackPanel>
