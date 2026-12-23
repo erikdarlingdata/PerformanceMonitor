@@ -189,6 +189,9 @@ public sealed class StoreConfigProvider
 
         /// <summary>The slot's own rules for an entry, given the entries listed before it: a sentence, or null.</summary>
         public Func<MonitoredServer, IEnumerable<MonitoredServer>, string?>? Refusal { get; init; }
+
+        /// <summary>darling.json is the only place these settings are set, so an entry with none of them clears the row's.</summary>
+        public bool FileOnly { get; init; }
     }
 
     /* The remediation connection (ResolveRemediationPassword) opens an env:/file: reference, a sealed value or a DPAPI blob; a plain
@@ -215,6 +218,7 @@ public sealed class StoreConfigProvider
             ("pgbouncer_encrypt_mode", s => Targets.PgBouncerSettings.Normalize(s.PgBouncerEncryptMode)),
         ],
         Refusal = Targets.PgBouncerSettings.Validate,
+        FileOnly = true,
     };
 
     /// <summary>
@@ -236,7 +240,7 @@ public sealed class StoreConfigProvider
         NpgsqlConnection connection, DarlingConfig config, CancellationToken ct, Func<CancellationToken, Task>? afterRead = null) =>
         SyncLoginSlotAsync(connection, config, HypotheticalIndexSlot, afterRead, ct);
 
-    /// <summary>#12844: the same sync for the four PgBouncer settings, in one UPDATE. An entry with none of them leaves the row alone.</summary>
+    /// <summary>#12844: the same sync for the four PgBouncer settings, in one UPDATE. darling.json is the only place they are set, so an entry with none of them clears the row's.</summary>
     internal Task SyncPgBouncerSettingsAsync(
         NpgsqlConnection connection, DarlingConfig config, CancellationToken ct, Func<CancellationToken, Task>? afterRead = null) =>
         SyncLoginSlotAsync(connection, config, PgBouncerSlot, afterRead, ct);
@@ -431,6 +435,11 @@ public sealed class StoreConfigProvider
             var extra = slot.Extra.Select(e => e.FileValue(entry)).ToArray();
             if (user is null && secret is null && extra.All(v => v is null))
             {
+                if (slot.FileOnly && pairs[i] is { Ambiguous: false, Row: { } held } && HoldsAny(held))
+                {
+                    changes.Add(new RemediationSyncChange(held.Id, held.Name ?? string.Empty, null, null, "cleared", held.ModifiedAt, held.Identity, extra));
+                }
+
                 continue;
             }
 
@@ -484,6 +493,9 @@ public sealed class StoreConfigProvider
         }
 
         return new LoginSyncPlan(changes, skips);
+
+        static bool HoldsAny(StoredLoginRow row) =>
+            !string.IsNullOrWhiteSpace(row.Username) || !string.IsNullOrWhiteSpace(row.Secret) || row.Extra?.Any(v => !string.IsNullOrWhiteSpace(v)) == true;
     }
 
     /// <summary>One entry per file entry, in order: the row it pairs with (id first, then name among rows no entry claimed by id), or whether it is ambiguous.</summary>
