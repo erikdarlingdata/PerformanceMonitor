@@ -92,7 +92,7 @@ public sealed class McpCollectorRunTimes
         foreach (var row in rows)
         {
             readings.TryGetValue(row.CollectorName, out var reading);
-            row.RunAt = null;
+            row.RunAt = reading?.RunAt;
             row.NextRunUtc = reading?.NextRunUtc;
             row.SkippedDayNote = reading?.SkippedDayNote;
         }
