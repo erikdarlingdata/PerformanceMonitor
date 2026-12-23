@@ -37,6 +37,7 @@ import { databaseProtectionEditor, clearDatabaseProtectionDraft } from "./admin-
 import { buildAgentChanges, resetAgentChangesStatus } from "./admin-agent-changes.js";
 import { buildServerActions, resetServerActionsStatus, engineWord } from "./admin-server-actions.js";
 import { buildPeople, resetPeopleStatus } from "./admin-people.js";
+import { buildDatabaseStates, buildCollectorSchedules, resetSchedulesStatus } from "./admin-schedules.js";
 import { buildProfiles, nobodyCanApproveNodes, readAgentSetupAccess, routeColumns, routeEditorNodes, routeListOnlyNodes, routeUseText } from "./admin-agent-setup.js";
 import { slackBotTokenNodes } from "./admin-slack-bot.js";
 
@@ -774,6 +775,8 @@ export const TABS = [
   { id: "server-actions", label: "Server actions" },
   { id: "profiles", label: "Environment Profiles" },
   { id: "people", label: "People" },
+  { id: "states", label: "Database States" },
+  { id: "schedules", label: "Collector Schedules" },
 ];
 
 /* The tab last shown, so a repaint with a bare #/admin returns to it. */
@@ -2175,7 +2178,11 @@ const peopleContext = {
 };
 const buildPeopleTab = (body, generation) => buildPeople(body, generation, peopleContext);
 
-const BUILDERS = { servers: buildServers, routes: buildRoutes, settings: buildSettings, feedback: buildFeedback, practice: buildPractice, pending: buildPending, overrides: buildOverrides, "agent-changes": buildAgentChangesTab, profiles: buildProfilesTab, "server-actions": buildServerActionsTab, people: buildPeopleTab };
+/* Database States and Collector Schedules (#12805) live in admin-schedules.js. */
+const scheduleEditorTab = (tabId, build) => (body, generation) => build(body, () => generation === renderGeneration,
+  () => (shownTab === tabId && shownBody ? startBuilder(tabId, shownBody, ++renderGeneration) : undefined));
+
+const BUILDERS = { states: scheduleEditorTab("states", buildDatabaseStates), schedules: scheduleEditorTab("schedules", buildCollectorSchedules), servers: buildServers, routes: buildRoutes, settings: buildSettings, feedback: buildFeedback, practice: buildPractice, pending: buildPending, overrides: buildOverrides, "agent-changes": buildAgentChangesTab, profiles: buildProfilesTab, "server-actions": buildServerActionsTab, people: buildPeopleTab };
 
 /* Run a tab's builder. A builder that throws leaves an error strip: in the Servers tab's table area when its boxes are on the
    page (the form above it is never replaced), else in the body. */
@@ -2255,6 +2262,7 @@ export function renderAdmin(main, tabId, opts) {
     resetAgentChangesStatus();
     resetServerActionsStatus();
     resetPeopleStatus();
+    resetSchedulesStatus();
     notice = tab.id === "servers" ? held : null;
     if (tab.id === "servers") held = null;
   }

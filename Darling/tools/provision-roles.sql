@@ -1410,6 +1410,10 @@ BEGIN
       -- #6454: remove_server clears a removed server's override rows, so mcp holds DELETE on this table (managed provisioning grants it too).
       --    reset_collector_schedules (#6396) runs the same DELETE, by server_id or, at the fleet scope, with server_id IS NULL.
       GRANT DELETE ON config.config_collector_schedules TO mcp;
+      -- #12805: the web's Collector Schedules tab runs the same statements, so web gets the same column grants and no wider.
+      GRANT INSERT (server_id, collector_name, enabled, frequency_minutes, retention_days, databases) ON config.config_collector_schedules TO web;
+      GRANT UPDATE (enabled, frequency_minutes, retention_days, databases) ON config.config_collector_schedules TO web;
+      GRANT DELETE ON config.config_collector_schedules TO web;
    ELSE
       RAISE WARNING 'config.config_collector_schedules was not found, so its mcp grant was skipped. Run this script again after the service has upgraded the store.';
    END IF;
@@ -1419,6 +1423,9 @@ BEGIN
       GRANT INSERT (server_id, collector_name, run_at_minute) ON config.config_collector_run_times TO mcp;
       GRANT UPDATE (run_at_minute) ON config.config_collector_run_times TO mcp;
       GRANT DELETE ON config.config_collector_run_times TO mcp;
+      GRANT INSERT (server_id, collector_name, run_at_minute) ON config.config_collector_run_times TO web;
+      GRANT UPDATE (run_at_minute) ON config.config_collector_run_times TO web;
+      GRANT DELETE ON config.config_collector_run_times TO web;
    ELSE
       RAISE WARNING 'config.config_collector_run_times was not found, so its mcp grant was skipped. Run this script again after the service has upgraded the store.';
    END IF;

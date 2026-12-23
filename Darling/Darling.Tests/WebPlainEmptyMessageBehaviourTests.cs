@@ -389,7 +389,7 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     {
         var r = Run();
         var strip = r.GetProperty("longQueryOff");
-        Assert.Equal("Off: it adds load on busy servers. Turn it on in Collector Schedules (Viewer app).", strip.GetProperty("text").GetString()!.Split("More detail")[0]);
+        Assert.Equal("Off: it adds load on busy servers. Turn it on in Admin, Collector Schedules.", strip.GetProperty("text").GetString()!.Split("More detail")[0]);
         Assert.Contains("It is off by default", strip.GetProperty("detailBody").GetString()!, StringComparison.Ordinal);
     }
 }

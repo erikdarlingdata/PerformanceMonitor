@@ -163,7 +163,7 @@ public static partial class DarlingWebEndpoints
         /* #9485: a change window is declared and cleared over MCP; the web serves the held requests through the investigation reads. */
         "declare_change_window",
         "clear_change_window",
-        /* #6397: the Database State expectations are edited in the Viewer's override editor; the web has no route for them. */
+        /* #6397, #12805: the web's Database States tab uses /api/database-states, which calls these two; no /api/read route mirrors them. */
         "get_database_state_expectations",
         "set_database_state_expected",
         /* #10154: the Identity Capacity exclusions are set and listed over MCP only; the web shows an excluded column through get_identity_capacity. */
@@ -243,14 +243,14 @@ public static partial class DarlingWebEndpoints
         "set_server_excluded_databases",
         "set_server_xe_session_databases",
         "reload_config",
-        /* #6227: the five collector schedule writes are MCP-only (the Viewer's schedule editor is the page for a person), and the
-           get_collector_schedules read is for an agent checking its own change before and after; no page read mirrors it. */
+        /* #6227, #12805: the web's Collector Schedules tab uses /api/collector-schedules, which calls the schedule tools; no /api/read
+           route mirrors them. */
         "disable_collector",
         "enable_collector",
         "set_collector_frequency",
         "set_collector_run_at",
         "set_collector_retention",
-        /* #6396: the database scope and the reset to defaults are MCP-only too, for the same reason. */
+        /* #6396: the database scope and the reset to defaults, the same. */
         "set_collector_databases",
         "reset_collector_schedules",
         "get_collector_schedules",
@@ -835,6 +835,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
         MapInvestigationNotes(app, postgres, new InvestigationRequestStore(postgres, McpCommandDeadlines.ReadSeconds), logger, managedStore, adminArm);
         MapThresholdOverrides(app, postgres, logger, managedStore, adminArm);
         MapAgentSetup(app, postgres, logger, passwordKeys, managedStore, adminArm);
+        MapScheduleAndStateEditors(app, postgres, logger, adminArm);
         MapAgentChanges(app, postgres, new AgentChangeUndo(postgres, McpCommandDeadlines.ReadSeconds), logger, ownerSource, managedStore, adminArm);
         MapServerTags(app, postgres, logger);
         MapServerActions(app, postgres, new AgentChangeUndo(postgres, McpCommandDeadlines.ReadSeconds), logger, ownerSource, managedStore, adminArm);
