@@ -120,6 +120,7 @@ public sealed class GridTimeColumnSortMemberTests : IDisposable
         { "Controls/ServerTab.xaml", "DefaultTraceGrid", "EventTimeLocal", Name(typeof(DefaultTraceEventRow)), "EventTimeUtc" },
         { "Controls/ServerTab.xaml", "LongQueryCompletionsGrid", "EventTimeLocal", Name(typeof(LongQueryCompletionRow)), "EventTime" },
         { "Windows/ManageMuteRulesWindow.xaml", "RulesGrid", "ExpiresDisplay", Name(typeof(MuteRule)), "ExpiresAtUtc" },
+        { "Windows/ManageMuteRulesWindow.xaml", "RulesGrid", "CreatedDisplay", Name(typeof(MuteRule)), "CreatedAtUtc" },
         { "Controls/FinOpsTab.xaml", "MemoryGrantEfficiencyDataGrid", "DayDisplay", Name(typeof(MemoryGrantEfficiencyRow)), "Day" },
         { "Controls/FinOpsTab.xaml", "ProvisioningTrendGrid", "DayDisplay", Name(typeof(ProvisioningTrendRow)), "Day" },
 
