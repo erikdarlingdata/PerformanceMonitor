@@ -132,10 +132,11 @@ for (const [name, fields] of Object.entries(judged)) {
     findings: renderFindings("example-01", { kind: "data", data: { findings: [], ...fields } }).filter(Boolean).map((n) => n.textContent).join(""),
   };
   reply = empty;
-  const own = fanout("get_probe_own_" + ++run, params, [
+  /* One read each: a second panel over one read points at the first. */
+  const own = [
     { title: "Wins", ...line, viz: "line", emptyWins: true },
     { title: "Line", ...line, viz: "stat", stats, emptyLine: true },
-  ]);
+  ].flatMap((spec) => fanout("get_probe_own_" + ++run, params, [spec]));
   await settle();
   [row.wins, row.plainLine] = bodies(own);
   reply = { series: [{ file_label: "a", trend: io }], trend: io, ...fields };

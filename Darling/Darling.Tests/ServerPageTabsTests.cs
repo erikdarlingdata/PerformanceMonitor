@@ -934,7 +934,7 @@ public sealed class ServerPageTabsTests
         var panels = ReadRepoFileLf(Path.Combine(
             "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "panels.js"));
         Assert.Contains("desc.emptyText || \"No rows in this window.\"", panels, StringComparison.Ordinal);
-        Assert.Contains("if (!points.length && desc.emptyText) return emptyStrip(desc.emptyText);", panels, StringComparison.Ordinal);
+        Assert.Contains("if (!points.length && desc.emptyText) return dataClaimStrip(data, desc) || emptyStrip(desc.emptyText);", panels, StringComparison.Ordinal);
 
         /* And vizStat's twin of that guard (#2530). Several PostgreSQL reads answer their HEALTHY case with a
            data body carrying prose under `finding` and NONE of the summary keys — get_pg_xmin_horizon's
@@ -944,7 +944,7 @@ public sealed class ServerPageTabsTests
            sentence beats the tiles, so that is exactly when it wins; a descriptor with no emptyText — every
            stored view, and every SQL Server tile on this page — falls through unchanged. */
         Assert.Contains(
-            "if (desc.emptyText && stats.every((s) => getPath(data, s.key) == null)) return emptyStrip(desc.emptyText);",
+            "if (desc.emptyText && stats.every((s) => getPath(data, s.key) == null)) return dataClaimStrip(data, desc) || emptyStrip(desc.emptyText);",
             panels,
             StringComparison.Ordinal);
         Assert.Contains("function stat(title, read, params, stats, subtitle, span = 1, emptyText, extra = null) {", js, StringComparison.Ordinal);
