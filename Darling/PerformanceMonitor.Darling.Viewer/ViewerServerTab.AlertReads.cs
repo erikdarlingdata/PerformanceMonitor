@@ -26,13 +26,16 @@ public partial class ViewerServerTab
     /// <summary>Not awaited: a service that does not answer must not hold the tab's load.</summary>
     private void AskAlertReadsOnce()
     {
-        if (_alertReadsAsked || _alertReadsPending)
+        if (_alertReadsAsked)
         {
             return;
         }
 
         _alertReadsAsked = true;
-        _ = AskAlertReadsAsync();
+        if (!_alertReadsPending)
+        {
+            _ = AskAlertReadsAsync();
+        }
     }
 
     private async Task AskAlertReadsAsync()
