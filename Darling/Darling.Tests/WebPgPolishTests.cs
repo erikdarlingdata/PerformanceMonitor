@@ -1,0 +1,103 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Linq;
+using System.Text.Json;
+using Xunit;
+using static Darling.Tests.RepoFile;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #12898: four small faults on the web PostgreSQL screens, run as shipped under Node (<c>web-pg-polish-harness.mjs</c>) on a fake DOM.
+/// Node is skipped when it is not installed.
+/// </summary>
+public sealed class WebPgPolishTests
+{
+    private static JsonElement Run()
+    {
+        var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-pg-polish-harness.mjs"));
+        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
+
+        Process proc;
+        try
+        {
+            proc = Process.Start(psi)!;
+        }
+        catch (Win32Exception)
+        {
+            Assert.Skip("Node is not installed, so the shipped web script cannot be run.");
+            throw; // not reached: Assert.Skip throws
+        }
+
+        using (proc)
+        {
+            var error = proc.StandardError.ReadToEndAsync();
+            var output = proc.StandardOutput.ReadToEnd().Trim();
+            Assert.True(proc.WaitForExit(30000), "the polish harness did not finish in 30 s");
+            Assert.True(proc.ExitCode == 0, "the polish harness failed: " + error.Result);
+            return JsonDocument.Parse(output.Split('\n')[0]).RootElement.Clone();
+        }
+    }
+
+    [Fact]
+    public void AReadThatFoundNothing_ShowsAShortLineWithItsTextOnHover_AndAReadThatCouldNotLookStillSaysSo()
+    {
+        var r = Run();
+
+        foreach (var key in new[] { "deadlocks", "cpu" })
+        {
+            var cell = r.GetProperty(key);
+            Assert.True(cell.GetProperty("shown").GetString()!.Length < 45, cell.GetProperty("shown").GetString());
+            Assert.True(cell.GetProperty("hover").GetString()!.Length > cell.GetProperty("shown").GetString()!.Length);
+        }
+
+        Assert.Equal("The collector did not run.", r.GetProperty("events").GetString());
+        Assert.Equal("Log capture needs a setup step.", r.GetProperty("logs").GetString());
+        Assert.Equal("This server does not collect server counters.", r.GetProperty("tps").GetString());
+    }
+
+    [Fact]
+    public void TimeLabels_NeverTouch_AtAnyWidthAndSpan()
+    {
+        var r = Run();
+
+        Assert.Empty(r.GetProperty("touching").EnumerateArray().Select(e => e.GetString()));
+        Assert.True(r.GetProperty("fewest").GetInt32() >= 2);
+    }
+
+    [Fact]
+    public void AdviceCells_NameTheTab_NotTheMcpTool()
+    {
+        var r = Run();
+
+        foreach (var key in new[] { "advice", "finding" })
+        {
+            var text = string.Join(" ", r.GetProperty(key).EnumerateArray().Select(e => e.GetString()));
+            Assert.Contains("tab", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("get_pg_", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void SessionEndingsOfDashes_SayWhy_AndTellAMissingSampleFromMissingCounters()
+    {
+        var r = Run();
+
+        var noSample = r.GetProperty("noSample").GetString();
+        var noCounters = r.GetProperty("noCounters").GetString();
+        Assert.Contains("samples", noSample, StringComparison.Ordinal);
+        Assert.Contains("14", noCounters, StringComparison.Ordinal);
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("someFigures").ValueKind);
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("noRows").ValueKind);
+    }
+}

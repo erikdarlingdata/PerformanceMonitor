@@ -51,6 +51,10 @@ export function timelineStatusSentence(res, label) {
   return null;
 }
 
+/* #12898: status "empty" means the read looked and found nothing, so the screen says that in a few words and the read's own text is the hover.
+   An offline server's collected-through sentence stays on screen. */
+const foundNothing = (res) => !!res && res.kind === "empty" && res.status === "empty" && !(res.data && res.data.collected_through_note);
+
 const rowsOf = (res, key) => (res && res.kind === "data" && res.data && Array.isArray(res.data[key]) ? res.data[key] : []);
 
 /** A strip: its series and, when no series has a point, the sentence that replaces the chart. */
@@ -59,7 +63,7 @@ function strip(key, title, unit, res, label, series, extra) {
   const status = timelineStatusSentence(res, label);
   return {
     key, title, unit, series, min: 0, ...(extra || {}),
-    note: hasPoints ? null : (status || "No " + label + " in this window."),
+    note: hasPoints ? null : ((!foundNothing(res) && status) || "No " + label + " in this window."),
     /* A status sentence on an answer that drew nothing: kept apart so the page can tell an answered "empty" from a read that said nothing. */
     status: hasPoints ? null : status,
   };
@@ -70,7 +74,7 @@ function markerRow(key, title, color, res, label, marks, limit) {
   const status = timelineStatusSentence(res, label);
   return {
     key, title, color, markers: marks,
-    note: marks.length ? null : (status || "None in this window."),
+    note: marks.length ? null : ((!foundNothing(res) && status) || "None in this window."),
     status: marks.length ? null : status,
     /* The read was capped: the newest rows came back, so older marks may be missing from the left of the axis. The note comes from the read's own
        `truncated` flag (#12339), never from the mark count: a page of exactly `limit` rows that held everything is not capped, and the alerts row
