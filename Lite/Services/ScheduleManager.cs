@@ -932,6 +932,24 @@ public class ScheduleManager
         }
     }
 
+    /// <summary>Reverts these servers to the default schedule with one write of the file, so a write that fails changes none of them (#12969).</summary>
+    public void RemoveServerOverrides(IEnumerable<string> serverIds)
+    {
+        lock (_lock)
+        {
+            var removed = new List<(string ServerId, ServerScheduleOverride Override)>();
+            foreach (var serverId in serverIds)
+            {
+                if (_serverOverrides.Remove(serverId, out var old)) removed.Add((serverId, old));
+            }
+
+            if (removed.Count == 0) return;
+
+            SaveOrUndo(() => removed.ForEach(r => _serverOverrides[r.ServerId] = r.Override));
+            _logger?.LogInformation("Removed schedule overrides for {Count} servers", removed.Count);
+        }
+    }
+
     /// <summary>
     /// Returns true if the server has a custom schedule override.
     /// </summary>

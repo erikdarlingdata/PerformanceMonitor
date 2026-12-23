@@ -212,6 +212,32 @@ public sealed class CollectorScheduleEditorUnsavedTests
         });
     }
 
+    [Fact]
+    public void ApplyingTheDefaultToAll_WhenTheFileCannotBeWritten_KeepsEveryServersSchedule()
+    {
+        OnShownWindow(forServer: true, h =>
+        {
+            h.Schedules.SetScheduleForServer("second", h.Schedules.GetSchedulesForServer(ServerId).ToList());
+            var file = Path.Combine(h.Dir, "collection_schedule.json");
+            File.SetAttributes(file, FileAttributes.ReadOnly);
+            try
+            {
+                Assert.ThrowsAny<Exception>(() => h.Schedules.RemoveServerOverrides([ServerId, "second"]));
+            }
+            finally
+            {
+                File.SetAttributes(file, FileAttributes.Normal);
+            }
+
+            Assert.True(h.Schedules.HasServerOverride(ServerId));
+            Assert.True(h.Schedules.HasServerOverride("second"));
+
+            h.Schedules.RemoveServerOverrides([ServerId, "second"]);
+            Assert.False(h.Schedules.HasServerOverride(ServerId));
+            Assert.False(h.Schedules.HasServerOverride("second"));
+        });
+    }
+
     private static List<string> Values(Harness h) =>
         h.Schedules.GetDefaultSchedule().Concat(h.Schedules.GetSchedulesForServer(ServerId))
             .Select(s => $"{s.Name} {s.Enabled} {s.FrequencyMinutes} {s.RetentionDays} {s.RunAt}")
