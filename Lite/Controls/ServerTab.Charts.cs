@@ -159,6 +159,13 @@ public partial class ServerTab : UserControl
             otherPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("OtherCpu"));
             ChartStyle.StyleScatter(otherPlot);
             _cpuHover?.Add(otherPlot, "Other");
+
+            var totalCpu = data.Select(d => d.TotalCpu.HasValue ? (double)d.TotalCpu.Value : double.NaN).ToArray();
+            var totalPlot = CpuChart.Plot.Add.TimeSeries(times, totalCpu);
+            totalPlot.LegendText = "Total";
+            totalPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("TotalCpu"));
+            ChartStyle.StyleScatter(totalPlot);
+            _cpuHover?.Add(totalPlot, "Total");
         }
 
         /* A point whose stored wall time names two instants sits at the first of them, so the hover words it
@@ -219,6 +226,13 @@ public partial class ServerTab : UserControl
         ChartStyle.StyleScatter(bpPlot);
         _memoryHover?.Add(bpPlot, "Buffer Pool");
 
+        var planCache = data.Select(d => d.PlanCacheMb / 1024.0).ToArray();
+        var planCachePlot = MemoryChart.Plot.Add.TimeSeries(times, planCache);
+        planCachePlot.LegendText = "Plan Cache";
+        planCachePlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("PlanCache"));
+        ChartStyle.StyleScatter(planCachePlot);
+        _memoryHover?.Add(planCachePlot, "Plan Cache");
+
         /* Memory grants trend line — show zero line when no grant data */
         double[] grantTimes, grantMb;
         if (grantData.Count > 0)
@@ -243,7 +257,7 @@ public partial class ServerTab : UserControl
         ReapplyAxisColors(MemoryChart);
         MemoryChart.Plot.YLabel("GB");
 
-        var maxVal = MemoryOverviewYMax(totalMem, targetMem, bufferPool, grantMb);
+        var maxVal = MemoryOverviewYMax(totalMem, targetMem, bufferPool, planCache, grantMb);
         SetChartYLimitsWithLegendPadding(MemoryChart, 0, maxVal);
 
         ShowChartLegend(MemoryChart);

@@ -133,6 +133,7 @@ public sealed class ViewerGridTimeColumnSortMemberTests
         { "ViewerServerTab.xaml", "MemoryNodeOomGrid", "EventTimeLocal", Name(typeof(MemoryNodeOomRow)), "EventTime" },
         { "ViewerServerTab.xaml", "SignificantWaitsGrid", "EventTimeLocal", Name(typeof(SignificantWaitRow)), "EventTime" },
         { "ViewerServerTab.xaml", "CpuTasksGrid", "EventTimeLocal", Name(typeof(CpuTasksRow)), "EventTime" },
+        { "ViewerServerTab.xaml", "SystemHealthEntriesGrid", "EventTimeLocal", Name(typeof(SystemHealthEntryRow)), "EventTime" },
         { "ViewerServerTab.xaml", "IoIssuesGrid", "EventTimeLocal", Name(typeof(IoIssuesRow)), "EventTime" },
 
         /* A stored wall clock: the default trace's StartTime is the server's own clock, converted to an instant with the

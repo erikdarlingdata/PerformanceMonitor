@@ -99,6 +99,7 @@ public sealed class GridTimeColumnSortMemberTests : IDisposable
         { "Controls/ServerTab.xaml", "MemoryNodeOomGrid", "EventTimeLocal", Name(typeof(MemoryNodeOomRow)), "EventTime" },
         { "Controls/ServerTab.xaml", "SignificantWaitsGrid", "EventTimeLocal", Name(typeof(SignificantWaitRow)), "EventTime" },
         { "Controls/ServerTab.xaml", "CpuTasksGrid", "EventTimeLocal", Name(typeof(CpuTasksRow)), "EventTime" },
+        { "Controls/ServerTab.xaml", "SystemHealthEntriesGrid", "EventTimeLocal", Name(typeof(SystemHealthEntryRow)), "EventTime" },
         { "Controls/ServerTab.xaml", "IoIssuesGrid", "EventTimeLocal", Name(typeof(IoIssuesRow)), "EventTime" },
         { "Controls/ServerTab.xaml", "ServerConfigChangesGrid", "ChangeTimeLocal", Name(typeof(ServerConfigChangeRow)), "ChangeTime" },
         { "Controls/ServerTab.xaml", "DatabaseConfigChangesGrid", "ChangeTimeLocal", Name(typeof(DatabaseConfigChangeRow)), "ChangeTime" },
