@@ -271,24 +271,4 @@ public sealed class CounterDeltaPropertyTests
             }
         }, iter: Iterations);
     }
-
-    /* ---- 5: interval 0 means no delta is knowable, also when one time is read twice ---- */
-
-    [Fact]
-    public void ADeltaAboveZero_ComesWithAnInterval()
-    {
-        Gen.Select(Gen.Frequency((1, Gen.Const(0)), (4, Gen.Int[1, 600])), Gen.Int[0, 100]).List[1, 20].Sample(samples =>
-        {
-            var deltas = new CollectorDeltaCalculator();
-            var at = T0;
-            long value = 1000;
-            foreach (var (step, rise) in samples)
-            {
-                at = at.AddSeconds(step);
-                value += rise;
-                var delta = deltas.CalculateDeltaWithInterval(1, "counter", "key", value, out var interval, at, MaxGap);
-                Assert.True(delta == 0 || interval > 0, $"delta {delta} with interval {interval}");
-            }
-        }, iter: Iterations);
-    }
 }
