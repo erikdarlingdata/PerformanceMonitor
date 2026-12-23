@@ -176,8 +176,16 @@ public partial class ViewerServerTab
                 var deadlocksUnwatched = deadlocks.Count > 0 ? null
                     : await Timed(timer, "Deadlock trend watched range read", UnwatchedSentenceAsync("deadlocks", startUtc, endUtc));
                 ClientStep(timer, "Lock Wait trend chart draw", () => RenderLockWaitTrendChart(lockWaits));
-                ClientStep(timer, "Blocking trend chart draw", () => RenderBlockingTrendChart(blocking, blockingUnwatched));
-                ClientStep(timer, "Deadlock trend chart draw", () => RenderDeadlockTrendChart(deadlocks, deadlocksUnwatched));
+                ClientStep(timer, "Blocking trend chart draw", () =>
+                {
+                    RenderBlockingTrendChart(blocking);
+                    ShowUnwatchedCard(BlockingTrendChart, blockingUnwatched);
+                });
+                ClientStep(timer, "Deadlock trend chart draw", () =>
+                {
+                    RenderDeadlockTrendChart(deadlocks);
+                    ShowUnwatchedCard(DeadlockTrendChart, deadlocksUnwatched);
+                });
                 /* Lock Wait is a rate series: its points are date_bin bucket starts clamped to the window start, not events, so a point
                    can sit before the real first collection. Its note names the coverage start alone (the Current Waits pattern). */
                 UpdateTruncationBanner(LockWaitTrendTruncationBanner, await DataStartOrNullAsync(lockWaitStartTask, "Lock Wait Trend"), startUtc);
@@ -282,10 +290,17 @@ public partial class ViewerServerTab
         new(() => Timed(timer, "Deadlocks watched range read", EmptyRangeNoteAsync("deadlocks", startUtc, endUtc)));
 
     /// <summary>
-    /// Puts the sentence for a range that was not watched in place of the plot on the chart's card, or gives the plot back (#12948).
+    /// Puts the sentence for a range that was not watched in place of the plot on the chart's card and drops the plot's flat zero
+    /// line, or gives the plot back (#12948).
     /// </summary>
-    private static void ShowUnwatchedCard(FrameworkElement chart, string? unwatched)
+    private static void ShowUnwatchedCard(ScottPlot.WPF.WpfPlot chart, string? unwatched)
     {
+        if (unwatched is not null)
+        {
+            chart.Plot.Clear();
+            chart.Refresh();
+        }
+
         if (chart.Parent is ChartPanel card)
         {
             card.EmptyText = unwatched ?? string.Empty;
@@ -650,9 +665,7 @@ public partial class ViewerServerTab
         LockWaitTrendChart.Refresh();
     }
 
-    /// <param name="data">The trend's points.</param>
-    /// <param name="unwatched">For an empty trend, why it is not an all-clear, or null when it is one (#12948).</param>
-    internal void RenderBlockingTrendChart(List<BlockingTrendPoint> data, string? unwatched = null)
+    internal void RenderBlockingTrendChart(List<BlockingTrendPoint> data)
     {
         ClearChart(BlockingTrendChart);
         ApplyTheme(BlockingTrendChart);
@@ -663,20 +676,15 @@ public partial class ViewerServerTab
 
         _blockingTrendHover?.Clear();
         EmptyState.Show(BlockingTrendChart, data.Count == 0, "No lock wait lasted long enough to count as an incident. Shorter lock waits show only in the lock wait chart above.", clearOfBaseline: true);
-        ShowUnwatchedCard(BlockingTrendChart, unwatched);
         if (data.Count == 0)
         {
-            /* No blocking events in a watched range: a flat line at zero, so the chart looks active */
-            if (unwatched is null)
-            {
-                var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(BlockingTrendChart.Plot.Add.Scatter(
-                    new[] { rangeStart.ToOADate(), rangeEnd.ToOADate() },
-                    new[] { 0.0, 0.0 }));
-                zeroLine.LegendText = PerformanceMonitor.Ui.BlockingTrendLabels.PerMinute;
-                zeroLine.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("Blocking"));
-                zeroLine.MarkerSize = 0;
-            }
-
+            /* No blocking events — show a flat line at zero so the chart looks active */
+            var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(BlockingTrendChart.Plot.Add.Scatter(
+                new[] { rangeStart.ToOADate(), rangeEnd.ToOADate() },
+                new[] { 0.0, 0.0 }));
+            zeroLine.LegendText = PerformanceMonitor.Ui.BlockingTrendLabels.PerMinute;
+            zeroLine.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("Blocking"));
+            zeroLine.MarkerSize = 0;
             BlockingTrendChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
             BlockingTrendChart.Plot.Axes.SetLimitsX(ChartXStart(BlockingTrendChart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
             ReapplyAxisColors(BlockingTrendChart);
@@ -733,9 +741,7 @@ public partial class ViewerServerTab
         BlockingTrendChart.Refresh();
     }
 
-    /// <param name="data">The trend's points.</param>
-    /// <param name="unwatched">For an empty trend, why it is not an all-clear, or null when it is one (#12948).</param>
-    internal void RenderDeadlockTrendChart(List<BlockingTrendPoint> data, string? unwatched = null)
+    internal void RenderDeadlockTrendChart(List<BlockingTrendPoint> data)
     {
         ClearChart(DeadlockTrendChart);
         ApplyTheme(DeadlockTrendChart);
@@ -746,20 +752,15 @@ public partial class ViewerServerTab
 
         _deadlockTrendHover?.Clear();
         EmptyState.Show(DeadlockTrendChart, data.Count == 0, NoDeadlocksText, clearOfBaseline: true);
-        ShowUnwatchedCard(DeadlockTrendChart, unwatched);
         if (data.Count == 0)
         {
-            /* No deadlocks in a watched range: a flat line at zero, so the chart looks active */
-            if (unwatched is null)
-            {
-                var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(DeadlockTrendChart.Plot.Add.Scatter(
-                    new[] { rangeStart.ToOADate(), rangeEnd.ToOADate() },
-                    new[] { 0.0, 0.0 }));
-                zeroLine.LegendText = "Deadlocks";
-                zeroLine.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("Deadlocks"));
-                zeroLine.MarkerSize = 0;
-            }
-
+            /* No deadlocks — show a flat line at zero so the chart looks active */
+            var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(DeadlockTrendChart.Plot.Add.Scatter(
+                new[] { rangeStart.ToOADate(), rangeEnd.ToOADate() },
+                new[] { 0.0, 0.0 }));
+            zeroLine.LegendText = "Deadlocks";
+            zeroLine.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("Deadlocks"));
+            zeroLine.MarkerSize = 0;
             DeadlockTrendChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
             DeadlockTrendChart.Plot.Axes.SetLimitsX(ChartXStart(DeadlockTrendChart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
             ReapplyAxisColors(DeadlockTrendChart);

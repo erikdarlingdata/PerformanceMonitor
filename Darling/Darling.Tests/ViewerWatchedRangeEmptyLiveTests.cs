@@ -70,7 +70,7 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
                     Assert.True(text?.Contains(sentence, StringComparison.Ordinal) == true, $"{surface}: {text}");
                 }
             }
-        }, zeroLines: sentence is null);
+        }, zeroLines: sentence is null, endsDaysAgo: state == "purged" ? 20 : 0);
     }
 
     /// <summary>The blocking surfaces list DMV snapshot rows too, so the snapshot collector alone watches their range.</summary>
@@ -92,7 +92,7 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
     }
 
     private static async Task RunAsync(
-        int hours, Func<NpgsqlConnection, DateTime, DateTime, Task> seed, Action<Dictionary<string, (string? Text, string? Own)>> check, bool zeroLines)
+        int hours, Func<NpgsqlConnection, DateTime, DateTime, Task> seed, Action<Dictionary<string, (string? Text, string? Own)>> check, bool zeroLines, int endsDaysAgo = 0)
     {
         var baseConnection = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnection), "Set DARLING_TEST_PG to run the live viewer watched-range tests.");
@@ -103,14 +103,15 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
 
-        var now = DateTime.UtcNow.AddMinutes(-2);
+        var now = DateTime.UtcNow.AddDays(-endsDaysAgo).AddMinutes(-2);
         var end = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Utc);
         var start = end.AddHours(-hours);
         await DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date) VALUES ($1, $2, $2, TRUE, 16, $3, $3)",
             ServerId, ServerName, Naive(start.AddDays(-30)));
+        /* Ten days kept: a range that ended 20 days ago is purged. */
         await DarlingMcpTestData.ExecAsync(connection, ct,
-            "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes, enabled) SELECT $1, c, 5, TRUE FROM unnest($2::text[]) AS c",
+            "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes, retention_days, enabled) SELECT $1, c, 5, 10, TRUE FROM unnest($2::text[]) AS c",
             ServerId, AllCollectors);
         await seed(connection, start, end);
 
