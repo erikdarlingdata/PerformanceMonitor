@@ -88,6 +88,31 @@ public sealed class PgTimelineView : UserControl
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = _panel,
         };
+
+        /* The strips take their colours when drawn, so a theme change draws them again (#12805). A theme picked while the
+           view was off screen is caught when it comes back. */
+        Loaded += (_, _) =>
+        {
+            ThemeManager.ThemeChanged -= OnThemeChanged;
+            ThemeManager.ThemeChanged += OnThemeChanged;
+            if (_drawn is { } last && last.Theme != ThemeManager.CurrentTheme)
+            {
+                Redraw();
+            }
+        };
+        Unloaded += (_, _) => ThemeManager.ThemeChanged -= OnThemeChanged;
+    }
+
+    private (PgTimelineModel.Model Model, DateTime Start, DateTime End, string Theme)? _drawn;
+
+    private void OnThemeChanged(string _) => Redraw();
+
+    private void Redraw()
+    {
+        if (_drawn is { } last)
+        {
+            ShowTimeline(last.Model, last.Start, last.End);
+        }
     }
 
     /// <summary>The reads the tab asks. Each returns its rows; a test supplies fakes.</summary>
@@ -151,6 +176,7 @@ public sealed class PgTimelineView : UserControl
         _panel.Children.Add(_rangeLine);
         _paintSelection.Clear();
         (_startUtc, _endUtc) = (startUtc, endUtc);
+        _drawn = (model, startUtc, endUtc, ThemeManager.CurrentTheme);
 
         foreach (var strip in model.Strips)
         {
