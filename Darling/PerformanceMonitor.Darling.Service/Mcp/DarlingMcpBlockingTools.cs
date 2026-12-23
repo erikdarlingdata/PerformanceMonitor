@@ -718,7 +718,7 @@ public sealed class DarlingMcpBlockingTools
                page as on the page that held it from the start. */
             if (!showFullGraph)
             {
-                foreach (var skipped in candidates.Take(offset))
+                foreach (var skipped in candidates.Take(offset).TakeWhile(_ => rowBudget > 0))
                     rowBudget -= DarlingDeadlockProcessRows.Build(skipped.DeadlockGraphXml, skipped.DeadlockTime, rowBudget, statementLength).Rows.Count;
             }
 
