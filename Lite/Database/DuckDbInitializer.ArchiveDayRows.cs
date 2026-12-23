@@ -190,7 +190,12 @@ public partial class DuckDbInitializer
             using var slot = await (limiter ?? ArchiveReadLimiter.Shared).EnterAsync(cancellationToken);
             using var connection = await OpenSpanConnectionAsync(cancellationToken);
             /* Listed again under the read lock: an archive pass can have changed the files during the waits. */
-            listed = ListDayRowFiles() ?? [];
+            if (ListDayRowFiles() is not { } relisted)
+            {
+                return 0;
+            }
+
+            listed = relisted;
             var kept = listed.Where(_archiveDayRows.ContainsKey).ToDictionary(f => f, f => _archiveDayRows[f]);
             var added = listed.Where(f => !kept.ContainsKey(f)).ToList();
             if (added.Count > 0)
