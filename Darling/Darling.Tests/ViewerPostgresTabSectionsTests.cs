@@ -1,0 +1,193 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#12862, #12863: the PostgreSQL tabs' sections start together and draw on their own, and the readability points of those tabs.</summary>
+[Collection("viewer-time-statics")]
+public sealed class ViewerPostgresTabSectionsTests
+{
+    private static readonly DarlingServer PostgresServer =
+        new(7, "pg-sections", "pg-sections", true, null, engineKind: MonitoredEngineKind.Postgres, postgresMajorVersion: 17);
+
+    [Fact]
+    public async Task WithOneSectionHeld_TheOthersStart_TheCapIsNotPassed_AndOneFailureLeavesTheOthersRunning()
+    {
+        var held = new TaskCompletionSource();
+        var release = Enumerable.Range(0, 8).Select(_ => new TaskCompletionSource()).ToList();
+        var started = new List<int>();
+        var failed = new List<int>();
+        var running = 0;
+        var peak = 0;
+
+        ViewerServerTab.PgSection Make(int index, Task wait) => new(
+            async () =>
+            {
+                started.Add(index);
+                peak = Math.Max(peak, ++running);
+                try { await wait; }
+                finally { running--; }
+            },
+            _ => failed.Add(index));
+
+        var sections = new List<ViewerServerTab.PgSection> { Make(0, held.Task) };
+        sections.AddRange(release.Select((r, i) => Make(i + 1, r.Task)));
+        var all = ViewerServerTab.RunPgSectionsAsync(sections);
+
+        await WaitUntil(() => started.Count == ViewerServerTab.PgSectionWidth);
+        release[0].SetException(new InvalidOperationException("boom"));
+        foreach (var r in release.Skip(1))
+        {
+            r.SetResult();
+        }
+
+        await WaitUntil(() => started.Count == sections.Count);
+        Assert.False(all.IsCompleted);
+        Assert.Equal(ViewerServerTab.PgSectionWidth, peak);
+        Assert.Equal(new[] { 1 }, failed);
+
+        held.SetResult();
+        await all;
+    }
+
+    /// <summary>The Storage tab against a store nothing is at: the bloat and index reads are held, so the other sections report their own failures
+    /// while they wait, then the held rows draw, or draw nothing when the load was cancelled meanwhile.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AHeldSection_DoesNotHoldTheOthers_AndACancelledLoadsAnswerIsNotDrawn(bool cancel)
+    {
+        WithTab(new ViewerDataService("Host=/no-such-socket-dir;Port=5432;Database=darling;Username=darling;Timeout=5"), PostgresServer, async tab =>
+        {
+            var bloat = new TaskCompletionSource<List<DarlingPgTableBloatReader.PgTableBloatRow>>();
+            tab.PostgresRoleReadOverride = () => Task.FromResult<bool?>(false);
+            tab.PgStorageReadsOverride = new ViewerServerTab.PgStorageTabReads(
+                (_, _, _) => bloat.Task,
+                (_, _, _) => Task.FromResult(new List<DarlingPgIndexUsageReader.PgIndexUsageRow> { IndexRow() }));
+
+            using var pick = new CancellationTokenSource();
+            var load = tab.LoadInnerTabAsync(ViewerServerTab.PgStorageInnerTabIndex, new ViewerLoadTimer(0), pick.Token);
+
+            await WaitUntil(() => tab.PgColumnStatsNote.Text.Length > 0 && tab.PgCronJobsNote.Text.Length > 0);
+            Assert.False(load.IsCompleted);
+
+            if (cancel)
+            {
+                pick.Cancel();
+            }
+
+            bloat.SetResult(new List<DarlingPgTableBloatReader.PgTableBloatRow>());
+            await load;
+
+            Assert.Equal(cancel ? 0 : 1, tab.PgIndexUsageGrid.Items.Count);
+        });
+    }
+
+    [Fact]
+    public void ALimitFarAboveTheStates_StaysOffTheAxis_AndIsANumberInTheNote_AndADurationReadsAsOne()
+    {
+        var at = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+        var lines = PgDisplay.ConnectionStateLines([new DarlingPgConnectionStatsReader.PgConnectionTrendPoint(at, 9, 2, 6, 1, 0, 0, null)]);
+
+        Assert.True(lines.Max(l => l.Values.Max()) < 20);
+        Assert.Contains("1,000", PgDisplay.UsableCeilingNote(1000), StringComparison.Ordinal);
+
+        var row = PgDisplay.ConnectionRows([new DarlingPgConnectionStatsReader.PgConnectionGroup("app", 7, 2, 0, 259_200, 12, at)]).Single();
+        Assert.Equal("3 d", row.MaxStateSeconds);
+        Assert.Equal(259_200, row.MaxStateSecondsSort);
+    }
+
+    [Fact]
+    public async Task AProgressCollectorThatStartedInsideTheWindow_ShowsItsDataStartBanner_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live progress data-start test.");
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var end = QueryGridSeed.NowToTheMinute();
+
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await EventGridSeed.AddServerAsync(connection, PostgresServer.ServerId, PostgresServer.ServerName, end.AddMinutes(-10), "pg_progress", end, clockOffsetMinutes: null, ct);
+        }
+
+        var visibility = Visibility.Collapsed;
+        WithTab(new ViewerDataService(scratch.ConnectionString), PostgresServer, async tab =>
+        {
+            await tab.LoadInnerTabAsync(ViewerServerTab.PgVacuumInnerTabIndex, new ViewerLoadTimer(0));
+            visibility = tab.PgProgressDataStartBanner.Visibility;
+        });
+
+        Assert.Equal(Visibility.Visible, visibility);
+    }
+
+    private static DarlingPgIndexUsageReader.PgIndexUsageRow IndexRow() =>
+        new("appdb", "public", "widget", "widget_ix", DateTime.UtcNow, 0L, 0L, 0L, 0L, 0L, 5000L, 1_000_000L, 20_000_000L, false, false, true, true, false,
+            false, false, false, "btree", 1, "CREATE INDEX widget_ix ON public.widget USING btree (grp)", null, null, DateTime.UtcNow.AddDays(-1), 2, false);
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        for (var i = 0; i < 1500 && !condition(); i++)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.True(condition());
+    }
+
+    private static void WithTab(ViewerDataService data, DarlingServer server, Func<ViewerServerTab, Task> body) =>
+        StaTestThread.Run(async () =>
+        {
+            var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            ResourceDictionary? added = null;
+            if (!app.Resources.Contains("NumericCell"))
+            {
+                added = new ResourceDictionary
+                {
+                    Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml"),
+                };
+                app.Resources.MergedDictionaries.Add(added);
+            }
+
+            try
+            {
+                var tab = new ViewerServerTab(data, server) { SlowLoadSink = _ => { } };
+                var window = new Window { Content = tab, Width = 1600, Height = 900 };
+                StaTestThread.ShowOffScreen(window);
+                try
+                {
+                    await body(tab);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+            finally
+            {
+                if (added is not null)
+                {
+                    app.Resources.MergedDictionaries.Remove(added);
+                }
+            }
+        });
+}

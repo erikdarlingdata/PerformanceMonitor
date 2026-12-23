@@ -323,23 +323,34 @@ public partial class ViewerServerTab
         var (startUtc, endUtc) = GetWindowUtc();
         var collectors = ViewerPostgresTabs.PostgresCollectors();
 
+        await RunPgSectionsAsync(
+        [
+            Section("collector health", PgOverviewNote, () => LoadPgCollectorHealthAsync(collectors, startUtc, endUtc, timer), PgCollectorHealthGrid),
+            Section("collection caveats", PgOverviewNote, () => LoadPgCollectionCaveatsAsync(timer), PgCollectionCaveatsGrid),
+            Section("extensions", PgExtensionsNote, () => LoadPgExtensionsAsync(startUtc, endUtc, timer), PgExtensionsGrid, PgExtensionCensusGrid),
+            Section("configuration changes", PgConfigChangesNote, () => LoadPgConfigChangesAsync(startUtc, endUtc, timer), PgConfigChangesGrid),
+            Section("server configuration", PgServerConfigNote, () => LoadPgServerConfigAsync(timer), PgServerConfigGrid),
+            Section("logging audit", PgLoggingAuditNote, () => LoadPgLoggingAuditAsync(timer), PgLoggingAuditGrid),
+            Section("CPU utilization", PgCpuNote, () => LoadPgCpuUtilizationAsync(startUtc, endUtc, timer), PgCpuGrid),
+            Section("host statistics", PgHostStatsNote, () => LoadPgHostStatsAsync(startUtc, endUtc, timer), PgHostStatsGrid),
+        ]);
+    }
+
+    private async Task LoadPgCollectorHealthAsync(IReadOnlyList<ICollectorSchemaInfo> collectors, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
         var facts = await Timed(timer, "PostgreSQL collector log facts read", _dataService.GetPostgresCollectorLogFactsAsync(
             _server.ServerId, startUtc, endUtc, collectors.Select(c => c.Name).ToList()));
 
         PgCollectorHealthGrid.ItemsSource =
             ViewerDataService.BuildPostgresCollectorHealth(_server, collectors, facts, _extensionsNotOffered, _postgresIsInRecovery, _rdsEndpointRan);
+    }
 
+    private async Task LoadPgCollectionCaveatsAsync(ViewerLoadTimer? timer)
+    {
         /* #3691 part a2: the persisted analysis collection caveats, as on the SQL Server Collection Health tab. */
         var caveats = await Timed(timer, "collection caveats read", _dataService.GetCollectionCaveatsAsync(_server.ServerId));
         ClientStep(timer, "PostgreSQL collection caveats grid build", () => PgCollectionCaveatsGrid.ItemsSource = caveats);
         PgCollectionCaveatsExpander.Visibility = caveats.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-
-        await LoadPgExtensionsAsync(startUtc, endUtc, timer);
-        await LoadPgConfigChangesAsync(startUtc, endUtc, timer);
-        await LoadPgServerConfigAsync(timer);
-        await LoadPgLoggingAuditAsync(timer);
-        await LoadPgCpuUtilizationAsync(startUtc, endUtc, timer);
-        await LoadPgHostStatsAsync(startUtc, endUtc, timer);
     }
 
     /// <summary>
@@ -654,6 +665,30 @@ public partial class ViewerServerTab
     {
         var (startUtc, endUtc) = GetWindowUtc();
 
+        /* The block is ten reads of its own, so it runs alone and the other sections start after it. */
+        await RunPgSectionsAsync(
+        [
+            Section("blocking, top queries and databases", PgBlockingNote, () => LoadPgActivityMainAsync(startUtc, endUtc, timer),
+                PgBlockingChainsGrid, PgBlockingCyclesGrid, PgTopQueriesGrid, PgTopFingerprintsGrid, PgDatabaseStatsGrid),
+        ]);
+
+        await RunPgSectionsAsync(
+        [
+            Section("lock statistics", PgLockStatsNote, () => LoadPgLockStatsAsync(startUtc, endUtc, timer), PgLockStatsGrid),
+            Section("functions", PgFunctionStatsNote, () => LoadPgFunctionStatsAsync(startUtc, endUtc, timer), PgFunctionStatsGrid),
+            Section("kernel statistics", PgKernelStatsNote, () => LoadPgKernelStatsAsync(startUtc, endUtc, timer), PgKernelStatsGrid),
+            Section("captured plans", PgCapturedPlansNote, () => LoadPgPlanCaptureAsync(startUtc, endUtc, timer), PgCapturedPlansGrid),
+            Section("deadlocks", PgDeadlocksNote, () => LoadPgDeadlocksAsync(startUtc, endUtc, timer), PgDeadlocksGrid),
+            Section("log events", PgLogEventsNote, () => LoadPgLogEventsAsync(startUtc, endUtc, timer), PgLogEventsGrid),
+            Section("instance events", PgInstanceEventsNote, () => LoadPgInstanceEventsAsync(startUtc, endUtc, timer), PgInstanceEventsGrid),
+            Section("database trends", PgDatabaseTrendNote, () => LoadPgActivityTrendsAsync(startUtc, endUtc, timer)),
+            .. PgConnectionSections(startUtc, endUtc, timer),
+        ]);
+    }
+
+    private async Task LoadPgActivityMainAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
+
         /* Six reads, and the three data-start probes (#4966) started beside them: priced together. */
         using var readFanOut = ViewerReadFanOut.Of(10);
 
@@ -700,8 +735,7 @@ public partial class ViewerServerTab
                 statementsStartTask, "PostgreSQL Top Queries"),
             databasesStartTask, "PostgreSQL Database Stats");
 
-        /* Released here rather than at the closing brace: the four sub-tab loads at the end of this method
-           run after these five have finished, so they do not contend with them. */
+        /* Released here rather than at the closing brace: nothing after this contends with these reads. */
         readFanOut.Release();
 
         var counts = countsTask.Result;
@@ -764,16 +798,6 @@ public partial class ViewerServerTab
         UpdateTruncationBanner(PgBlockingDataStartBanner, await DataStartOrNullAsync(blockingStartTask, "PostgreSQL Blocking"), startUtc);
         UpdateTruncationBanner(PgStatementsDataStartBanner, await DataStartOrNullAsync(statementsStartTask, "PostgreSQL Top Queries"), startUtc);
         UpdateTruncationBanner(PgDatabasesDataStartBanner, await DataStartOrNullAsync(databasesStartTask, "PostgreSQL Database Stats"), startUtc);
-
-        await LoadPgLockStatsAsync(startUtc, endUtc, timer);
-        await LoadPgFunctionStatsAsync(startUtc, endUtc, timer);
-        await LoadPgKernelStatsAsync(startUtc, endUtc, timer);
-        await LoadPgPlanCaptureAsync(startUtc, endUtc, timer);
-        await LoadPgDeadlocksAsync(startUtc, endUtc, timer);
-        await LoadPgLogEventsAsync(startUtc, endUtc, timer);
-        await LoadPgInstanceEventsAsync(startUtc, endUtc, timer);
-        await LoadPgActivityTrendsAsync(startUtc, endUtc, timer);
-        await LoadPgConnectionsAsync(startUtc, endUtc, timer);
     }
 
     /// <summary>
@@ -1291,6 +1315,24 @@ public partial class ViewerServerTab
     {
         var (startUtc, endUtc) = GetWindowUtc();
 
+        /* The block is nine reads of its own, so it runs alone and the other sections start after it. */
+        await RunPgSectionsAsync(
+        [
+            Section("sessions, horizon, autovacuum and wraparound", PgSessionStatesNote, () => LoadPgVacuumMainAsync(startUtc, endUtc, timer),
+                PgSessionStatesGrid, PgXminHorizonGrid, PgAutovacuumGrid, PgWraparoundGrid, PgWraparoundTablesGrid, PgPlanCaptureGrid),
+        ]);
+
+        await RunPgSectionsAsync(
+        [
+            Section("autovacuum workers", PgAutovacuumWorkersNote, () => LoadPgAutovacuumWorkersAsync(startUtc, endUtc, timer), PgAutovacuumWorkersGrid),
+            Section("operation progress", PgProgressNote, () => LoadPgProgressAsync(startUtc, endUtc, timer), PgProgressGrid),
+            Section("vacuum recommendations", PgVacuumAdviceNote, () => LoadPgVacuumAdviceAsync(startUtc, endUtc, timer), PgVacuumAdviceGrid),
+        ]);
+    }
+
+    private async Task LoadPgVacuumMainAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
+
         /* Six reads, and the three data-start probes (#4966) started beside them: priced together. */
         using var readFanOut = ViewerReadFanOut.Of(9);
 
@@ -1408,10 +1450,6 @@ public partial class ViewerServerTab
             : PlanCaptureReadinessNote(
                 planCaptureTask.Result.Select(r => (r.Facet, r.IsSatisfied)).ToList(),
                 planCaptureTask.Result.Where(r => r.IsEngineLimit).Select(r => r.Facet).ToHashSet(StringComparer.Ordinal)));
-
-        await LoadPgAutovacuumWorkersAsync(startUtc, endUtc, timer);
-        await LoadPgProgressAsync(startUtc, endUtc, timer);
-        await LoadPgVacuumAdviceAsync(startUtc, endUtc, timer);
     }
 
     /// <summary>The index builds, ANALYZEs, CLUSTERs, base backups and COPYs seen in the window, running ones first (#12756).</summary>
@@ -1421,10 +1459,17 @@ public partial class ViewerServerTab
         {
             PgProgressGrid.ItemsSource = null;
             ShowNote(PgProgressNote, PanelNoteParts("pg_progress", 0, string.Empty, string.Empty));
+            PgProgressDataStartBanner.Visibility = Visibility.Collapsed;
             return;
         }
 
-        var (operations, runs) = await Timed(timer, "PostgreSQL progress read", _dataService.GetPgProgressAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
+        using var readFanOut = ViewerReadFanOut.Of(2);
+        var dataStartTask = Timed(timer, "PostgreSQL progress data start read", StartPgDataStartProbe("pg_progress", startUtc, endUtc));
+        var progressRead = Timed(timer, "PostgreSQL progress read", _dataService.GetPgProgressAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
+        await AwaitReadWatchingProbeAsync(progressRead, dataStartTask, "PostgreSQL Operation Progress");
+        var (operations, runs) = await progressRead;
+        readFanOut.Release();
+        UpdateTruncationBanner(PgProgressDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Operation Progress"), startUtc);
         var rows = PgDisplay.Progress(operations);
 
         ClientStep(timer, "PostgreSQL progress grid build", () => PgProgressGrid.ItemsSource = rows);
@@ -1575,6 +1620,16 @@ public partial class ViewerServerTab
     {
         var (startUtc, endUtc) = GetWindowUtc();
 
+        await RunPgSectionsAsync(
+        [
+            Section("wait statistics", PgWaitsNote, () => LoadPgWaitStatsAsync(startUtc, endUtc, timer), PgWaitStatsGrid),
+            Section("wait sampling", PgWaitSamplingNote, () => LoadPgWaitSamplingAsync(startUtc, endUtc, timer), PgWaitSamplingGrid, PgWaitInsightsGrid),
+            Section("wait trend", PgWaitTrendNote, () => LoadPgWaitTrendAsync(startUtc, endUtc, timer)),
+        ]);
+    }
+
+    private async Task LoadPgWaitStatsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
         var waitsGatedOff = PgCollectorIsGatedOff("pg_wait_stats");
         using var readFanOut = ViewerReadFanOut.Of(2);
         var dataStartTask = waitsGatedOff ? Task.FromResult<DateTime?>(null) : Timed(timer, "PostgreSQL wait stats data start read", StartPgDataStartProbe("pg_wait_stats", startUtc, endUtc));
@@ -1589,9 +1644,6 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL wait stats grid build", () => PgWaitStatsGrid.ItemsSource = rows.Select(PgDisplay.Wait).ToList());
         PgWaitsNote.Text = PanelNote("pg_wait_stats", rows.Count,
             "No wait time was recorded for this server in this window.");
-
-        await LoadPgWaitSamplingAsync(startUtc, endUtc, timer);
-        await LoadPgWaitTrendAsync(startUtc, endUtc, timer);
     }
 
     /// <summary>I/O — <c>pg_stat_io</c>, differenced over the window.</summary>
@@ -1599,6 +1651,17 @@ public partial class ViewerServerTab
     {
         var (startUtc, endUtc) = GetWindowUtc();
 
+        await RunPgSectionsAsync(
+        [
+            Section("I/O statistics", PgIoNote, () => LoadPgIoStatsAsync(startUtc, endUtc, timer), PgIoStatsGrid),
+            Section("write statistics", PgWriteStatsNote, () => LoadPgWriteStatsAsync(startUtc, endUtc, timer), PgWriteStatsGrid),
+            Section("buffer usage", PgBufferUsageNote, () => LoadPgBufferUsageAsync(startUtc, endUtc, timer), PgBufferUsageGrid),
+            Section("I/O trend", PgIoTrendNote, () => LoadPgIoTrendAsync(startUtc, endUtc, timer)),
+        ]);
+    }
+
+    private async Task LoadPgIoStatsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
         /* #8918: PostgreSQL 15 has no pg_stat_io, so there is nothing to read and the note says so instead of calling the window idle. */
         var ioGatedOff = PgCollectorIsGatedOff("pg_io_stats");
         using var readFanOut = ViewerReadFanOut.Of(2);
@@ -1617,10 +1680,6 @@ public partial class ViewerServerTab
             "No backend / object / context combination did any I/O in this window. This view needs "
             + "PostgreSQL 16 or newer, where pg_stat_io exists; below that the collector does not run and "
             + "the Overview tab says so."));
-
-        await LoadPgWriteStatsAsync(startUtc, endUtc, timer);
-        await LoadPgBufferUsageAsync(startUtc, endUtc, timer);
-        await LoadPgIoTrendAsync(startUtc, endUtc, timer);
     }
 
     /// <summary>
@@ -1701,6 +1760,16 @@ public partial class ViewerServerTab
     {
         var (startUtc, endUtc) = GetWindowUtc();
 
+        await RunPgSectionsAsync(
+        [
+            Section("replication slots", PgReplicationNote, () => LoadPgSlotsAsync(startUtc, endUtc, timer), PgReplicationSlotsGrid),
+            Section("replication standbys", PgReplicationStatsNote, () => LoadPgReplicationStatsAsync(startUtc, endUtc, timer), PgReplicationStatsGrid),
+            Section("subscriptions", PgSubscriptionsNote, () => LoadPgSubscriptionsAsync(startUtc, endUtc, timer), PgSubscriptionsGrid),
+        ]);
+    }
+
+    private async Task LoadPgSlotsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
         var rows = await Timed(timer, "PostgreSQL slots read", _dataService.GetPgSlotsAsync(_server.ServerId, startUtc, endUtc));
 
         var current = rows.Where(r => r.IsCurrent).ToList();
@@ -1713,9 +1782,6 @@ public partial class ViewerServerTab
         /* #12755: says so when no slot is logical, so the dashes read as nothing to decode. */
         var noLogical = current.Count > 0 && current.All(r => r.SlotType != "logical") ? DarlingPgSlotReader.NoLogicalSlotNote : "";
         ShowNote(PgReplicationNote, note, noLogical.Length > 0 ? " " + noLogical : "");
-
-        await LoadPgReplicationStatsAsync(startUtc, endUtc, timer);
-        await LoadPgSubscriptionsAsync(startUtc, endUtc, timer);
     }
 
     /// <summary>
@@ -1808,6 +1874,23 @@ public partial class ViewerServerTab
     {
         var (startUtc, endUtc) = GetWindowUtc();
 
+        await RunPgSectionsAsync(
+        [
+            Section("table bloat and index usage", PgTableBloatNote, () => LoadPgStorageMainAsync(startUtc, endUtc, timer), PgTableBloatGrid, PgIndexUsageGrid),
+            Section("column statistics", PgColumnStatsNote, () => LoadPgColumnStatsAsync(startUtc, endUtc, timer), PgColumnStatsGrid),
+            Section("index bloat", PgIndexBloatNote, () => LoadPgIndexBloatAsync(startUtc, endUtc, timer), PgIndexBloatGrid),
+            Section("index candidates", PgIndexCandidatesNote, () => LoadPgIndexCandidatesAsync(startUtc, endUtc), PgIndexCandidatesGrid),
+            Section("predicate statistics", PgPredicateStatsNote, () => LoadPgPredicateStatsAsync(startUtc, endUtc, timer), PgPredicateStatsGrid),
+            Section("capacity forecast", PgCapacityForecastNote, () => LoadPgCapacityForecastAsync(endUtc, timer), PgCapacityForecastGrid, PgDatabaseGrowthGrid),
+            Section("sequence capacity", PgSequenceCapacityNote, () => LoadPgSequenceCapacityAsync(startUtc, endUtc, timer), PgSequenceCapacityGrid),
+            Section("index gaps", PgIndexGapsNote, () => LoadPgIndexGapsAsync(startUtc, endUtc, timer), PgIndexGapsGrid),
+            Section("disk usage", PgDiskUsageNote, () => LoadPgDiskUsageAsync(startUtc, endUtc, timer), PgDiskUsageGrid),
+            Section("scheduled jobs", PgCronJobsNote, () => LoadPgCronJobsAsync(startUtc, endUtc, timer), PgCronJobsGrid),
+        ]);
+    }
+
+    private async Task LoadPgStorageMainAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
         /* Two reads, and the two data-start probes (#4966) started beside them: priced together. */
         using var readFanOut = ViewerReadFanOut.Of(4);
 
@@ -1826,6 +1909,7 @@ public partial class ViewerServerTab
 
         /* Released here, before any banner await. */
         readFanOut.Release();
+        ViewerReadScope.Current.ThrowIfCancellationRequested(); // an answer for a range no longer shown is not drawn
 
         UpdateTruncationBanner(PgTableBloatDataStartBanner, await DataStartOrNullAsync(bloatStartTask, "PostgreSQL Table Bloat"), startUtc);
         UpdateTruncationBanner(PgIndexUsageDataStartBanner, await DataStartOrNullAsync(indexStartTask, "PostgreSQL Index Usage"), startUtc);
@@ -1873,16 +1957,6 @@ public partial class ViewerServerTab
                   + "exactly like a dead index over seven days. This panel floors at 64 KB, so it lists "
                   + "FEWER indexes than the measured-bloat panel below, which floors at nothing - that is "
                   + "the whole of the difference between the two counts.";
-
-        await LoadPgColumnStatsAsync(startUtc, endUtc, timer);
-        await LoadPgIndexBloatAsync(startUtc, endUtc, timer);
-        await LoadPgIndexCandidatesAsync(startUtc, endUtc);
-        await LoadPgPredicateStatsAsync(startUtc, endUtc, timer);
-        await LoadPgCapacityForecastAsync(endUtc, timer);
-        await LoadPgSequenceCapacityAsync(startUtc, endUtc, timer);
-        await LoadPgIndexGapsAsync(startUtc, endUtc, timer);
-        await LoadPgDiskUsageAsync(startUtc, endUtc, timer);
-        await LoadPgCronJobsAsync(startUtc, endUtc, timer);
     }
 
     /// <summary>
