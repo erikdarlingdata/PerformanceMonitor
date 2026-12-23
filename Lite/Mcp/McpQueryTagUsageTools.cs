@@ -64,7 +64,11 @@ public sealed class McpQueryTagUsageTools
                 answer,
                 () => LatestSectionFloorAsync(relation => dataService.GetFleetWindowFloorAsync(relation, windowStart, windowEnd, ids)),
                 () => LatestSectionFloorAsync(relation => dataService.GetOldestFleetWindowRowAsync(relation, ids)),
-                windowStart, windowEnd, "query tag roll-up tables");
+                windowStart, windowEnd, "query tag roll-up tables",
+                /* An answer with no sections (no tag is defined, or nothing could be read) says nothing about the window. */
+                System.Text.Json.Nodes.JsonNode.Parse(answer) is System.Text.Json.Nodes.JsonObject node && node.ContainsKey("sections")
+                    ? () => SectionsWatchedAsync(dataService, serverManager, ids, windowStart, windowEnd)
+                    : null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -78,6 +82,36 @@ public sealed class McpQueryTagUsageTools
         QueryWindowRelation.QueryStats, QueryWindowRelation.QueryStoreStats, QueryWindowRelation.ProcedureStats,
         QueryWindowRelation.BlockedProcessReports, QueryWindowRelation.DmvBlockingSnapshots, QueryWindowRelation.Deadlocks,
     ];
+
+    /// <summary>
+    /// #12948: "no resource use" needs every section's collector on every server, so the worst verdict answers. Blocking has two
+    /// sources and either one shows it. With several servers the sentence names the server it is about.
+    /// </summary>
+    private static async Task<WatchVerdict> SectionsWatchedAsync(
+        LocalDataService dataService, ServerManager serverManager, List<int> ids, DateTime windowStart, DateTime windowEnd)
+    {
+        WatchVerdict? worst = null;
+        foreach (var id in ids)
+        {
+            Task<WatchVerdict> JudgeAsync(string collector) => dataService.JudgeWatchedRangeAsync(id, collector, windowStart, windowEnd);
+
+            var server = WatchVerdict.Either(await JudgeAsync("blocked_process_report"), await JudgeAsync("dmv_blocking_snapshot"));
+            foreach (var collector in new[] { "query_stats", "query_store", "procedure_stats", "deadlocks" })
+            {
+                server = WatchVerdict.Both(server, await JudgeAsync(collector));
+            }
+
+            if (ids.Count > 1 && !server.IsAllClear)
+            {
+                var name = serverManager.GetEnabledServers().First(s => RemoteCollectorService.GetServerId(s) == id).DisplayName;
+                server = server with { Sentence = $"{name}: {server.Sentence}" };
+            }
+
+            worst = worst is null ? server : WatchVerdict.Both(worst, server);
+        }
+
+        return worst ?? WatchVerdict.Unknown;
+    }
 
     /// <summary>The LATEST of the sections' answers: a section that answers null (nothing in the window) gives way to the others.</summary>
     private static async Task<DateTime?> LatestSectionFloorAsync(Func<QueryWindowRelation, Task<DateTime?>> perRelation)
