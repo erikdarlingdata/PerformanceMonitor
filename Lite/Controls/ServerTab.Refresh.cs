@@ -967,8 +967,8 @@ public partial class ServerTab : UserControl
                 continue;
             }
 
-            var one = await dataService.JudgeWatchedRangeAsync(serverId, collector, startUtc, endUtc,
-                t => PerformanceMonitor.Ui.DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"), overRows: true);
+            var one = await Task.Run(() => dataService.JudgeWatchedRangeAsync(serverId, collector, startUtc, endUtc,
+                t => PerformanceMonitor.Ui.DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"), overRows: true));
             verdict = verdict is null ? one : WatchVerdict.Either(verdict, one);
         }
 

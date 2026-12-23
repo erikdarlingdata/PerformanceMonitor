@@ -1727,7 +1727,7 @@ public sealed class McpHealthTools
                     || await dataService.HasAnyDeadlockCollectorRunAsync(resolved.ServerId);
                 /* #12948: the claim needs both series watched to the end of the window. */
                 var emptyWatched = await JudgeBlockingStatsAsync(dataService, resolved.ServerId, hours, windowEnd, overRows: false);
-                var emptyNotice = default(McpQueryTools.McpWindowNotice).Judged(WatchVerdict.Both(emptyWatched.Deadlocks, emptyWatched.Blocking), windowEnd);
+                var emptyNotice = McpQueryTools.WindowNotice(windowEnd.AddHours(-hours), windowEnd.AddHours(-hours), "blocked_process_report and deadlocks", emptyAnswer: true).Judged(WatchVerdict.Both(emptyWatched.Deadlocks, emptyWatched.Blocking), windowEnd);
                 /* #8146: this read spans the blocked-process reports and the deadlocks, so the ring-buffer loss of either collector rides the empty answer's hints. */
                 var emptyLoss = everRan ? RingBufferLossAnswer.Combine(
                     await dataService.GetLossRunsInWindowAsync(resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowEnd.AddHours(-hours), windowEnd),
