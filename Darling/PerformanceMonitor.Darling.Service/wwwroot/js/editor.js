@@ -607,7 +607,8 @@ export function composedBlocker(p, catalog) {
   if (!isRatio && !p.aggregate) return "choose an aggregate.";
   if (!p.viz) return "choose a chart type.";
   const groups = (p.groupBy || []).length;
-  if (p.shape === "scalar" && groups > 0) return "a single value can't group — switch to Over time or Ranked.";
+  /* #12833: the server ranks a grouped table saved with no topN, so it is no single value. */
+  if (p.shape === "scalar" && groups > 0 && p.viz !== "table") return "a single value can't group — switch to Over time or Ranked.";
   if (p.shape === "ranked" && groups === 0) return "a ranked chart needs a group-by (the categories to rank).";
   if (p.shape === "topseries" && groups === 0) return "a top-N over time needs a group-by (the series to rank and keep).";
   const reason = vizModeReason(p.viz, p.shape, groups, p.overlay);
@@ -1253,7 +1254,7 @@ export function buildComposedPanelBody(p, opts) {
 
   function groupByBlock(m) {
     const dims = dimNamesForMeasure(m, compose);
-    const disabled = p.shape === "scalar";
+    const disabled = p.shape === "scalar" && p.viz !== "table";
     const chips = dims.map((d) => {
       const on = (p.groupBy || []).includes(d);
       const btn = el("button", { class: "chip" + (on ? " on" : ""), type: "button", text: dimLabel(d), "aria-pressed": on ? "true" : "false" });
@@ -1289,6 +1290,8 @@ export function buildComposedPanelBody(p, opts) {
   function chartBlock(m) {
     const sel = buildComposedVizSelect(compose, p.shape, p.viz, (v) => {
       p.viz = v;
+      /* #12833: only a table can group in this shape, and the chips are off for the rest. */
+      if (p.shape === "scalar" && v !== "table") p.groupBy = [];
       onStructural();
     });
     const reason = vizModeReason(p.viz, p.shape, (p.groupBy || []).length, p.overlay);
