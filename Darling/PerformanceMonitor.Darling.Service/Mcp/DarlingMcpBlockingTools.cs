@@ -1280,7 +1280,7 @@ public sealed class DarlingMcpBlockingTools
 
     /// <summary>
     /// The empty answer both per-minute trends give (#2485): <c>trend: []</c> looks the same with no blocking and no collection.
-    /// <para><c>empty</c> means captures ran and none saw the event, an all-clear bounded by the sampling interval.
+    /// <para><c>empty</c> means captures ran and none saw the event, an all-clear bounded by the sampling interval when the store holds the whole window.
     /// <c>unavailable</c> means no capture ran, and the existence probe separates never collected from a gap.</para>
     /// <para><paramref name="hints"/> carries the per-collector run counts, since a count means something only against them.
     /// Lite's twin returns the same sentences.</para>
