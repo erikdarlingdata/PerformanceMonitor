@@ -113,9 +113,9 @@ public sealed class WebWindowNotHeldBehaviourTests
     [InlineData("purged", "its rows are no longer stored.")]
     public void EveryPlace_SaysNothingHappened_OnlyForARangeWatchedToItsEnd(string state, string? sentence)
     {
-        string[] ownWords = ["ALLCLEAR", "No blocking or deadlocks in this window.", "No findings in this window.", "No writes in this window."];
+        string[] ownWords = ["ALLCLEAR", "No blocking or deadlocks in this window.", "No findings in this window.", "No writes in this window.", "No deadlocks in this window.", "No blocking in this window."];
         var places = Run().GetProperty("claims").GetProperty(state).EnumerateObject().ToArray();
-        Assert.Equal(12, places.Length);
+        Assert.Equal(15, places.Length);
         foreach (var place in places)
         {
             var text = place.Value.GetString()!;

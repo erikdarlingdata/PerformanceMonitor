@@ -245,7 +245,7 @@ public partial class ServerTab : UserControl
         _queryStoreHealthSchedule = queryStoreHealthSchedule ?? (() => null);
         foreach (var db in _server.ViewFilterDatabases)
             _selectedDatabases.Add(db);
-        _dataService = new LocalDataService(duckDb);
+        _dataService = new LocalDataService(duckDb) { RegisteredAtUtcLookup = id => id == _serverId ? _server.RegisteredAtUtc : null };
         _serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
         _credentialResolver = credentialResolver;
         _serverClock = ServerClock.FixedOffset(utcOffsetMinutes);

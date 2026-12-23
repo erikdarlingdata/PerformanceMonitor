@@ -224,6 +224,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
     [Theory]
     [InlineData(Held)]
     [InlineData(Stopped)]
+    [InlineData(Failed)]
     public async Task HealthParser_TypeNeverCaptured_IsAMeasurementOnlyWhereWatched(string shape)
     {
         await _duckDb.InitializeFromTemplateAsync();
@@ -247,6 +248,81 @@ VALUES ($1, $2, $3, $4, $2, 'wait_info', '<event name=""wait_info""/>')",
             Assert.DoesNotContain("Not a blind spot", message, StringComparison.Ordinal);
             AssertSentence(shape, message);
         }
+    }
+
+    /// <summary>A server added within the hour is judged from the moment it was added.</summary>
+    [Fact]
+    public async Task OverviewCard_ServerAddedWithinTheHour_IsMeasuredFromThere()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var added = _end.AddMinutes(-25);
+        foreach (var collector in new[] { "deadlocks", "blocked_process_report" })
+        {
+            for (var t = added; t <= _end; t = t.AddMinutes(5))
+            {
+                await SeedRunAsync(collector, t);
+            }
+        }
+
+        var card = (await Service().GetServerSummaryAsync(_serverId, ServerName, registeredAtUtc: added))!;
+
+        Assert.True(card.DeadlocksWatched);
+        Assert.True(card.BlockingWatched);
+        Assert.False((await Service().GetServerSummaryAsync(_serverId, ServerName, registeredAtUtc: _end.AddDays(-3)))!.DeadlocksWatched);
+    }
+
+    private Task SeedRunAsync(string collector, DateTime at) => _seed.ExecuteAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)",
+        _nextId++, _serverId, ServerName, collector, Naive(at));
+
+    /// <summary>
+    /// An archive that holds only older runs is not opened (the file is unreadable by then), its oldest run still says where the log
+    /// starts, and runs that are in the archive alone are found.
+    /// </summary>
+    [Fact]
+    public async Task TheRunHistory_IsReadFromTheArchive_OnlyWhenTheRangeReachesIt()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var oldest = _end.AddDays(-20);
+        await SeedRunAsync("deadlocks", oldest);
+        _seed.Flush();
+        var file = await ArchiveLogAsync("202001");
+        await SeedRunsAsync(Held, 24, "deadlocks");
+        var service = Service();
+        var start = _end.AddHours(-24);
+        var hot = (await service.GetWatchedRangeAsync(_serverId, "deadlocks", start, _end))!;
+        Assert.Equal(oldest, hot.LogFromUtc);
+        Assert.True(hot.Judge().IsAllClear);
+
+        await File.WriteAllTextAsync(file, "not a parquet file", TestContext.Current.CancellationToken);
+        Assert.Equal(hot, await service.GetWatchedRangeAsync(_serverId, "deadlocks", start, _end));
+
+        File.Delete(file);
+        await ArchiveLogAsync("202002");
+        var archived = (await Service().GetWatchedRangeAsync(_serverId, "deadlocks", start, _end))!;
+        Assert.Equal(hot.OkRuns, archived.OkRuns);
+        Assert.True(archived.Judge().IsAllClear);
+    }
+
+    /// <summary>Moves every logged run to one monthly archive file and leaves the hot table empty.</summary>
+    private async Task<string> ArchiveLogAsync(string month)
+    {
+        Directory.CreateDirectory(_duckDb.ArchivePath);
+        var file = Path.Combine(_duckDb.ArchivePath, month + "_collection_log.parquet");
+        using (_duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            using var command = connection.CreateCommand();
+            command.CommandText = $"COPY (SELECT * FROM collection_log) TO '{file.Replace('\\', '/')}' (FORMAT PARQUET)";
+            await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            command.CommandText = "DELETE FROM collection_log";
+            await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        }
+
+        await _duckDb.CreateArchiveViewsAsync();
+        return file;
     }
 
     [Theory]

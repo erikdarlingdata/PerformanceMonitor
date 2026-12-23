@@ -1312,7 +1312,7 @@ public partial class ServerTab : UserControl
                         /* Where the stored waiting-task rows start, over the SAME UTC window both charts read
                            (GetWaitingTaskTrendAsync and GetBlockedSessionTrendAsync both take it from GetTimeRange). */
                         var (windowStart5, windowEnd5) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-                        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.WaitingTasks, CurrentWaitsWindowTruncatedBanner, windowStart5, windowEnd5);
+                        await RefreshCurrentWaitsBannerAsync(cwd.Result.Count, cwb.Result.Count, windowStart5, windowEnd5);
                     }
                     break;
                 case BlockedProcessReportsSubTabIndex: // Blocked Process Reports
@@ -1353,7 +1353,7 @@ public partial class ServerTab : UserControl
                     UpdateDeadlockWaitChart(bdsSeverity.Result, hoursBack, fromDate, toDate);
                     UpdateDeadlockTotalWaitChart(bdsSeverity.Result, hoursBack, fromDate, toDate);
                     UpdateBlockingStatsSummary(bdsStats.Result, bdsCount.Result, bdsSeverity.Result);
-                    await RefreshBlockingStatsBannersAsync(bdsStats.Result, bdsSeverity.Result, hoursBack, fromDate, toDate, SelectedDatabaseFilter);
+                    await RefreshBlockingStatsBannersAsync(bdsStats.Result, bdsSeverity.Result, bdsCount.Result.Sum(d => (long)d.Count), hoursBack, fromDate, toDate, SelectedDatabaseFilter);
                     break;
             }
             /* Always keep alert badge current when Blocking tab is visible */
