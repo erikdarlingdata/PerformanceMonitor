@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Globalization;
+using PerformanceMonitor.Common;
 using System.Linq;
 
 namespace PerformanceMonitor.Collectors;
