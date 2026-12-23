@@ -19,8 +19,6 @@ public partial class ServerTab : UserControl
     /// <summary>What the Plan Corrections grid says when its window holds no rows on a server whose version has automatic tuning.</summary>
     internal const string PlanCorrectionsQuietWindowText = "No plan corrections in this window.";
 
-    private string _planCorrectionOwnText = PlanCorrectionsQuietWindowText;
-
     /// <summary>
     /// The server's SQL Server major version (13 is SQL Server 2016), from the connection check (#9099) or else the newest stored
     /// server_properties row. 0 is unknown, which the collector gates take as newest.
@@ -67,7 +65,10 @@ public partial class ServerTab : UserControl
     {
         var collectorSentence = PlanCorrectionCollector.NoRowsMessage(target);
         EmptyState.SetText(AutomaticTuningGrid, collectorSentence);
-        _planCorrectionOwnText = PlanCorrectionCollector.Instance.AppliesTo(target) ? PlanCorrectionsQuietWindowText : collectorSentence;
-        EmptyState.SetText(PlanCorrectionGrid, _planCorrectionOwnText);
+        EmptyState.SetText(PlanCorrectionGrid, PlanCorrectionsOwnText(target));
     }
+
+    /// <summary>The Plan Corrections grid's text for an empty window that was watched, or the version's sentence.</summary>
+    private static string PlanCorrectionsOwnText(CollectorTargetInfo target) =>
+        PlanCorrectionCollector.Instance.AppliesTo(target) ? PlanCorrectionsQuietWindowText : PlanCorrectionCollector.NoRowsMessage(target);
 }

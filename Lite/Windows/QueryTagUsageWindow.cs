@@ -29,6 +29,7 @@ public sealed class QueryTagUsageWindow : Window
     private readonly LocalDataService _data;
     private readonly (int Id, string Name) _here;
     private readonly List<(int Id, string Name)> _fleet;
+    private readonly PerformanceMonitor.Analysis.Baselines.ServerClock _clock;
     private readonly ComboBox _scope = new() { Width = 130, Margin = new Thickness(0, 0, 8, 0) };
     private readonly TimeRangePicker _range = new() { Margin = new Thickness(0, 0, 8, 0) };
     private readonly ComboBox _tag = new() { Width = 220, Margin = new Thickness(0, 0, 8, 0) };
@@ -45,8 +46,9 @@ public sealed class QueryTagUsageWindow : Window
     private bool _fillingTags;
     private readonly Dictionary<int, DateTime?> _dataStarts = [];
 
-    public QueryTagUsageWindow(LocalDataService data, (int Id, string Name) here, List<(int Id, string Name)> fleet)
+    public QueryTagUsageWindow(LocalDataService data, (int Id, string Name) here, List<(int Id, string Name)> fleet, PerformanceMonitor.Analysis.Baselines.ServerClock clock)
     {
+        _clock = clock;
         _data = data;
         _here = here;
         _fleet = fleet;
@@ -153,7 +155,11 @@ public sealed class QueryTagUsageWindow : Window
             var now = DateTime.UtcNow;
             var (start, until) = LiteTimeRange.BoundsOf(_range, 24, now);
             var rangeHours = _range.Value.Kind == TimeRangeKind.Relative ? _range.Value.Span.TotalHours : 0;
-            var data = await Task.Run(() => _data.GetQueryTagRollupDataAsync(scope.Select(s => s.Id).ToList(), start, until ?? now));
+            /* #12948: several servers share no server clock, so an all-servers sentence takes local time (or UTC). */
+            var mode = ServerTimeHelper.CurrentDisplayMode;
+            var zone = ServerTimeHelper.DisplayZoneFor(allServers && mode != PerformanceMonitor.Ui.TimeDisplayMode.UTC ? PerformanceMonitor.Ui.TimeDisplayMode.LocalTime : mode, _clock);
+            var data = await Task.Run(() => _data.GetQueryTagRollupDataAsync(
+                scope.Select(s => s.Id).ToList(), start, until ?? now, t => ServerTimeHelper.FormatInstant(t, zone, "yyyy-MM-dd HH:mm")));
 
             if (_tag.Items.Count <= 1)
             {

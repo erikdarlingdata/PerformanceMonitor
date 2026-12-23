@@ -45,8 +45,8 @@ public sealed class DarlingMcpPgBlockingKeptRowsLiveTests
             await body(c, ds, end);
         });
 
-    private static Task LogAsync(Read read, NpgsqlConnection c, string name, string status, DateTime at) =>
-        WindowFloorLiveHarness.SeedRunAsync(c, name, read.Collector, status, at, TestContext.Current.CancellationToken);
+    private static Task LogAsync(Read read, NpgsqlConnection c, string name, string status, DateTime at, int rows = 0) =>
+        WindowFloorLiveHarness.SeedRunAsync(c, name, read.Collector, status, at, TestContext.Current.CancellationToken, rows);
 
     private static async Task<JsonElement> ReadAsync(Read read, NpgsqlDataSource ds, string name, int hours, DateTime end) =>
         WindowFloorLiveHarness.Parse(await read.Call(ds, name, hours, WebDataStartNote.FormatWindowEnd(end)));
@@ -62,12 +62,12 @@ public sealed class DarlingMcpPgBlockingKeptRowsLiveTests
         await RunAsync(read, name, async (c, ds, end) =>
         {
             var past = end.AddDays(-40);
-            await LogAsync(read, c, name, "SUCCESS", past.AddHours(-2));
-            await LogAsync(read, c, name, "SUCCESS", past.AddMinutes(-1));
+            await LogAsync(read, c, name, "SUCCESS", past.AddHours(-2), rows: 3);
+            await LogAsync(read, c, name, "SUCCESS", past.AddMinutes(-1), rows: 3);
 
             var root = await ReadAsync(read, ds, name, 24, past);
 
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean(), root.ToString());
             Assert.False(hints.TryGetProperty("effective_start", out var start) && start.ValueKind != JsonValueKind.Null, root.ToString());

@@ -252,7 +252,7 @@ public partial class ServerTab : UserControl
         _collectorRunTimes = collectorRunTimes;
         foreach (var db in _server.ViewFilterDatabases)
             _selectedDatabases.Add(db);
-        _dataService = new LocalDataService(duckDb);
+        _dataService = new LocalDataService(duckDb) { RegisteredAtUtcLookup = id => id == _serverId ? _server.RegisteredAtUtc : null };
         _configAuditAnalysis = new AnalysisService(duckDb);
         _serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
         _credentialResolver = credentialResolver;

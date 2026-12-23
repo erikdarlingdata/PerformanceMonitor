@@ -59,20 +59,20 @@ FROM generate_series($4::timestamp, $5::timestamp, make_interval(mins => $6)) AS
     public static async Task SeedWatchedAsync(NpgsqlConnection connection, string name, string collector, DateTime from, DateTime to, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct,
-            "UPDATE servers SET created_date = LEAST(created_date, $2) WHERE server_name = $1", name, DarlingMcpTestData.Naive(from.AddHours(-15)));
+            "UPDATE collect.servers SET created_date = LEAST(created_date, $2) WHERE server_name = $1", name, DarlingMcpTestData.Naive(from.AddHours(-15)));
         await DarlingMcpTestData.ExecAsync(connection, ct,
-            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-SELECT row_number() OVER () + (SELECT COALESCE(MAX(log_id), 0) FROM collection_log), s.server_id, s.server_name, $2, t, 12, 'SUCCESS', 0
-FROM servers AS s CROSS JOIN generate_series($3::timestamp, $4::timestamp, interval '15 minutes') AS t WHERE s.server_name = $1",
+            @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT row_number() OVER () + (SELECT COALESCE(MAX(log_id), 0) FROM collect.collection_log), s.server_id, s.server_name, $2, t, 12, 'SUCCESS', 0
+FROM collect.servers AS s CROSS JOIN generate_series($3::timestamp, $4::timestamp, interval '15 minutes') AS t WHERE s.server_name = $1",
             name, collector, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to));
     }
 
     /// <summary>#7167: one run of <paramref name="collector"/> at <paramref name="at"/> with <paramref name="status"/>. An ERROR or PERMISSIONS run is what a server the service cannot reach logs every cycle; a SUCCESS run minutes old is what makes a server collecting, whichever collector a test is about.</summary>
-    public static Task SeedRunAsync(NpgsqlConnection connection, string name, string collector, string status, DateTime at, CancellationToken ct) =>
+    public static Task SeedRunAsync(NpgsqlConnection connection, string name, string collector, string status, DateTime at, CancellationToken ct, int rows = 0) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0 FROM collection_log",
-            ServerIdHelper.GetDeterministicHashCode(name), name, collector, DarlingMcpTestData.Naive(at), status);
+SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, $6 FROM collection_log",
+            ServerIdHelper.GetDeterministicHashCode(name), name, collector, DarlingMcpTestData.Naive(at), status, rows);
 
     /// <summary>
     /// #12948: a server whose <paramref name="collector"/> ran every 10 minutes over the 24 hours to <paramref name="end"/>, in one of the

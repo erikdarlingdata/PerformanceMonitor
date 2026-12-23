@@ -787,16 +787,17 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
     }
 
     /// <summary>One SUCCESS run of the tool's collector at <paramref name="at"/> that stored nothing, for the tools whose miss depends on whether the collector ever ran (a no-op for the others).</summary>
+    private static string? RanOnceCollector(EventTool tool) => tool.Name switch
+    {
+        "get_long_query_completions" => "long_query_completions",
+        "get_deadlocks" or "get_deadlock_detail" => "deadlocks",
+        "get_blocked_process_xml" => "blocked_process_report",
+        _ => null,
+    };
+
     private static async Task SeedRanOnceAsync(NpgsqlConnection connection, EventTool tool, string name, DateTime at, System.Threading.CancellationToken ct)
     {
-        var collector = tool.Name switch
-        {
-            "get_long_query_completions" => "long_query_completions",
-            "get_deadlocks" or "get_deadlock_detail" => "deadlocks",
-            "get_blocked_process_xml" => "blocked_process_report",
-            _ => null,
-        };
-        if (collector is null) return;
+        if (RanOnceCollector(tool) is not { } collector) return;
 
         await DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 0)",
@@ -926,7 +927,6 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
 
             var root = ParseEvent(await CallEventAsync(postgres, tool, name, 1, end.AddDays(-5)));
 
-            Assert.Equal("empty", root.GetProperty("status").GetString());
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean(), tool.Name);
             /* #12948: a tool whose collector ran once in the range names that run. One with no run says nothing was watched, and a tool the
@@ -935,10 +935,10 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             var start = hints.GetProperty("effective_start").ValueKind;
             var (startKind, words) = tool.Name switch
             {
-                "get_deadlocks" or "get_deadlock_detail" or "get_blocked_process_xml" => (System.Text.Json.JsonValueKind.String, "was watched, and nothing was found in it."),
-                "get_long_query_completions" => (System.Text.Json.JsonValueKind.Null, "no collection of " + tool.Label),
+                "get_deadlocks" or "get_deadlock_detail" or "get_blocked_process_xml" or "get_long_query_completions" => (System.Text.Json.JsonValueKind.String, "was watched, and nothing was found in it."),
                 _ => (System.Text.Json.JsonValueKind.Null, "so nothing was watched."),
             };
+            Assert.Equal(words == "so nothing was watched." ? "unavailable" : "empty", root.GetProperty("status").GetString());
             Assert.True(startKind == start, tool.Name + ": " + note);
             Assert.Contains(words, note, StringComparison.Ordinal);
             Assert.False(root.TryGetProperty("window_truncated", out _), tool.Name);
@@ -1004,7 +1004,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         await ForEachEventToolAsync("probefail", async (connection, postgres, tool, name, end) =>
         {
             await SeedEventServerAsync(connection, tool, name, end.AddDays(-2), end.AddDays(-1), ct);
-            /* #10250: the empty answer below is a collector that ran and found nothing; with no run logged it is `unavailable`. */
+            /* #10250: the empty answer below is a collector that ran and found nothing; with no run logged for its hour it is `unavailable`. */
             await SeedRanOnceAsync(connection, tool, name, end.AddDays(-5).AddMinutes(-30), ct);
 
             var bodySucceeded = false;
@@ -1021,8 +1021,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
                 Assert.False(root.TryGetProperty("truncation_note", out _), tool.Name);
 
                 var empty = ParseEvent(await CallEventAsync(postgres, tool, name, 1, end.AddDays(-5)));
-                Assert.Equal("empty", empty.GetProperty("status").GetString());
-                Assert.False(empty.TryGetProperty("hints", out _), tool.Name);
+                Assert.Equal(RanOnceCollector(tool) is null ? "unavailable" : "empty", empty.GetProperty("status").GetString());
+                /* #12948: the failed probe leaves only what the logged runs say. */
+                Assert.True(!empty.TryGetProperty("hints", out var hints) || hints.TryGetProperty("window_state", out _), tool.Name);
                 bodySucceeded = true;
             }
             finally

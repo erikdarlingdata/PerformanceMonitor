@@ -27,13 +27,14 @@ public sealed partial class ViewerDataService
     /// Stamps whether the Overview's window was watched to its end, from one read for every card. A failed read stamps "not
     /// watched": it shows nothing about the window.
     /// </summary>
-    public async Task<Action<ServerSummaryItem>> ReadCardsWatchedAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
+    public async Task<Action<ServerSummaryItem>> ReadCardsWatchedAsync(
+        IReadOnlyList<int> serverIds, IReadOnlySet<int> postgresIds, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
         IReadOnlySet<(int ServerId, string Collector)> watched = new HashSet<(int ServerId, string Collector)>();
         try
         {
             watched = await CardWatchReader.ReadAsync(
-                _dataSource, serverIds, nowUtc - ServerHealthThresholds.DeadlockRateMinimumWindow, nowUtc,
+                _dataSource, serverIds, postgresIds, nowUtc - ServerHealthThresholds.DeadlockRateMinimumWindow, nowUtc,
                 ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -43,7 +44,7 @@ public sealed partial class ViewerDataService
 
         return card =>
         {
-            card.BlockingWatched = CardWatchReader.BlockingWatched(watched, card.ServerId);
+            card.BlockingWatched = CardWatchReader.BlockingWatched(watched, card.ServerId, card.IsPostgres);
             card.DeadlocksWatched = CardWatchReader.DeadlocksWatched(watched, card.ServerId, card.IsPostgres);
         };
     }
@@ -60,12 +61,15 @@ public sealed partial class ViewerDataService
             return HasNoCollector(picked) ? null : (await JudgeJobHistoryAsync(picked, startUtc, endUtc, cancellationToken)).Sentence;
         }
 
-        foreach (var server in servers?.Choices ?? [])
+        /* #12948: eight at a time, so a large fleet does not wait on one read after another. The first in list order is named. */
+        foreach (var block in (servers?.Choices ?? []).Where(s => !HasNoCollector(s.ServerId)).Chunk(8))
         {
-            if (!HasNoCollector(server.ServerId)
-                && (await JudgeJobHistoryAsync(server.ServerId, startUtc, endUtc, cancellationToken)).Sentence is { } sentence)
+            cancellationToken.ThrowIfCancellationRequested();
+            var verdicts = await Task.WhenAll(block.Select(s => JudgeJobHistoryAsync(s.ServerId, startUtc, endUtc, cancellationToken)));
+            var first = Array.FindIndex(verdicts, v => v.Sentence is not null);
+            if (first >= 0)
             {
-                return $"{server.ServerName}: {sentence}";
+                return $"{block[first].ServerName}: {verdicts[first].Sentence}";
             }
         }
 

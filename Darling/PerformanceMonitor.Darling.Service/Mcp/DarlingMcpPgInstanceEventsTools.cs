@@ -112,18 +112,22 @@ public sealed class DarlingMcpPgInstanceEventsTools
 
                 if (nothingElse)
                 {
+                    var emptyNotice = gateStatus is not null ? McpWindowNotice.Unavailable : await DarlingMcpWindowNotice.ReadEventAsync(
+                        () => DarlingMcpWindowNotice.Probe(postgres, "pg_instance_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
+                        null, windowStart, windowEnd, "pg_instance_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+                        watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "pg_instance_events", resolved.ServerName, windowStart, windowEnd, logger, cancellationToken));
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, gateStatus
                         ?? McpHelpers.Status(
                             "empty",
-                            $"No control-plane event{(kindFilter is null ? string.Empty : $" of kind '{kindFilter}'")} was stored for "
-                            + $"{resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. AWS recorded none, "
-                            + "which is the healthy answer, or the collector has not read the window yet (get_collection_health shows its last run)."
+                            emptyNotice.QuietUnlessCut(
+                                factual: $"No control-plane event{(kindFilter is null ? string.Empty : $" of kind '{kindFilter}'")} was stored for "
+                                + $"{resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
+                                coveredClaim: ". AWS recorded none, "
+                                + "which is the healthy answer, or the collector has not read the window yet (get_collection_health shows its last run).")
                             + (await SignalsPreconditionAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken) is { } refused
                                 ? " The CloudWatch signals are not being read either: " + refused
                                 : string.Empty),
-                            (await DarlingMcpWindowNotice.ReadEventAsync(
-                                () => DarlingMcpWindowNotice.Probe(postgres, "pg_instance_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
-                                null, windowStart, windowEnd, "pg_instance_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()),
+                            emptyNotice.AsHints()),
                         cancellationToken, windowStart);
                 }
             }

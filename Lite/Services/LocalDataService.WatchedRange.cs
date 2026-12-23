@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Collectors;
@@ -23,6 +24,7 @@ public partial class LocalDataService
     internal const string CollectorWatchSql = @"
 WITH runs AS (
     SELECT collection_time AS t, status AS s, rows_collected AS n, " + CollectorWatchRules.GoodRunPredicateSql + @" AS good,
+           " + CollectorWatchRules.LostRunPredicateSql + @" AS lost,
            collection_time > $3 AND collection_time <= $4 AS i
     FROM v_collection_log
     WHERE server_id = $1
@@ -34,12 +36,14 @@ WITH runs AS (
     FROM runs
 ), g AS (
     SELECT r.*, CASE WHEN p IS NOT NULL THEN date_diff('microsecond', GREATEST(p, $3), t) END AS hole,
-           date_diff('microsecond', p, t) AS pace
+           date_diff('microsecond', p, t) AS pace,
+           MAX(CASE WHEN good AND t <= $3 THEN t END) OVER () AS ok_before,
+           MIN(CASE WHEN good AND t > $4 THEN t END) OVER () AS ok_after
     FROM r
 )
 SELECT COUNT(*) FILTER (WHERE good AND i),
        COUNT(*) FILTER (WHERE NOT good AND i),
-       COUNT(*) FILTER (WHERE s = 'SESSION_MISSING' AND i),
+       COUNT(*) FILTER (WHERE lost AND t > COALESCE(ok_before, $3) AND (i OR t <= $3 OR t < ok_after)),
        MIN(t) FILTER (WHERE good AND t <= $4),
        MAX(t) FILTER (WHERE good AND t <= $4),
        MIN(t) FILTER (WHERE good AND t > $4),
@@ -52,6 +56,27 @@ SELECT COUNT(*) FILTER (WHERE good AND i),
        MAX(t) FILTER (WHERE NOT good AND i),
        (SELECT MIN(collection_time) FROM v_collection_log)
 FROM g";
+
+    /// <summary>
+    /// The last good run at most a day before the start, and whether a lost run follows it: $1 server_id, $2 collector, $3 start,
+    /// $4 the run that can have caught up (#12948). Twin of <c>CollectorWatchReader.PriorRunSql</c>.
+    /// </summary>
+    internal const string CollectorPriorRunSql = @"
+WITH runs AS (
+    SELECT collection_time AS t, " + CollectorWatchRules.GoodRunPredicateSql + @" AS good, " + CollectorWatchRules.LostRunPredicateSql + @" AS lost
+    FROM v_collection_log
+    WHERE server_id = $1
+    AND   collector_name = $2
+    AND   collection_time >= $3 - INTERVAL 1 DAY
+    AND   collection_time < $4
+), prior AS (
+    SELECT MAX(t) AS t
+    FROM runs
+    WHERE good
+    AND   t <= $3
+)
+SELECT prior.t, (SELECT COUNT(*) FROM runs WHERE lost AND runs.t > (SELECT t FROM prior))
+FROM prior";
 
     /// <summary>
     /// The verdict for one collector, or a failed read's <see cref="WatchVerdict.Unknown"/>. For two collectors combine two calls with
@@ -89,12 +114,62 @@ FROM g";
         var gap = WatchedRange.Gap(start, end, interval);
         var range = new WatchedRange(
             collectorName, start, end, interval, CollectorWatchRules.CatchesUp(collectorName),
-            ServerAddedUtc: RegisteredAtUtcLookup?.Invoke(serverId));
+            ServerAddedUtc: RegisteredAtUtcLookup?.Invoke(serverId), MaxCatchup: CollectorWatchRules.MaxCatchup(collectorName));
 
-        using (var connection = await OpenConnectionAsync())
-        using (var command = connection.CreateCommand())
+        /* #12948: every server card asks this at each refresh, so the hot table answers alone when the archive holds nothing the SQL can
+           reach. The log's own start comes from the archive's cached span. A rebuild of the archive views sends the read back to them. */
+        var reach = start - (gap > TimeSpan.FromDays(1) ? gap : TimeSpan.FromDays(1));
+        var generation = _duckDb.ArchiveViewGeneration;
+        var archive = await GetArchiveSpanAsync("collection_log", "collection_time", CancellationToken.None);
+        await ReadRunsAsync(CollectorWatchSqlOver(hotRuns: ArchiveHoldsNothingFrom(archive, reach), hotLogStart: archive is not null));
+        if (archive is not null && _duckDb.ArchiveViewGeneration != generation)
         {
-            command.CommandText = CollectorWatchSql;
+            archive = null;
+            await ReadRunsAsync(CollectorWatchSql);
+        }
+
+        if (archive?.Oldest is { } archivedFrom && !(range.LogFromUtc <= archivedFrom))
+        {
+            range = range with { LogFromUtc = DateTime.SpecifyKind(archivedFrom, DateTimeKind.Utc) };
+        }
+
+        if (range.NeedsPriorRun)
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = ArchiveHoldsNothingFrom(archive, reach)
+                ? CollectorPriorRunSql.Replace("v_collection_log", "collection_log", StringComparison.Ordinal)
+                : CollectorPriorRunSql;
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = collectorName });
+            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(range.FirstCatchUpUtc!.Value, DateTimeKind.Unspecified) });
+            using var reader = await command.ExecuteReaderAsync();
+            if (await reader.ReadAsync() && !reader.IsDBNull(0) && Convert.ToInt64(reader.GetValue(1)) == 0)
+            {
+                range = range with { PriorOkUtc = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc) };
+            }
+        }
+
+        /* Runs that stored nothing have no rows to lose, so the floor is asked only when it can change the verdict. */
+        if (range is not { RowsStored: 0 } && (range.LastOkUtc ?? range.PriorOkUtc) is not null)
+        {
+            /* A run that caught up on the start covers it from the run before, and with no run in the range it lies after the end (#12948). */
+            var heldTo = range.LastOkUtc is null && range.NextOkUtc is { } next ? next : end;
+            var heldFrom = range.PriorOkUtc is { } prior && prior < start - gap ? prior : start - gap;
+            var held = QueryWindowRelationOfCollector(collectorName) is { } relation
+                ? await GetQueryWindowFloorAsync(relation, serverId, heldFrom, heldTo, includeAlsoCovered: false)
+                : start;
+            range = range with { HeldFromUtc = held is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null };
+        }
+
+        return range;
+
+        async Task ReadRunsAsync(string sql)
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = collectorName });
             command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
@@ -125,17 +200,16 @@ FROM g";
                 LogFromUtc = Time(13),
             };
         }
+    }
 
-        /* Runs that stored nothing have no rows to lose, so the floor is asked only when it can change the verdict. */
-        if (range is not { RowsStored: 0 } && range.LastOkUtc is not null)
-        {
-            var held = QueryWindowRelationOfCollector(collectorName) is { } relation
-                ? await GetQueryWindowFloorAsync(relation, serverId, start - gap, end, includeAlsoCovered: false)
-                : start;
-            range = range with { HeldFromUtc = held is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null };
-        }
-
-        return range;
+    /// <summary><see cref="CollectorWatchSql"/> with the runs, the log's own start, or both read from the hot table alone.</summary>
+    internal static string CollectorWatchSqlOver(bool hotRuns, bool hotLogStart)
+    {
+        const string logStart = "(SELECT MIN(collection_time) FROM v_collection_log)";
+        const string logStartMark = "{log start}";
+        var sql = CollectorWatchSql.Replace(logStart, logStartMark, StringComparison.Ordinal);
+        sql = hotRuns ? sql.Replace("v_collection_log", "collection_log", StringComparison.Ordinal) : sql;
+        return sql.Replace(logStartMark, hotLogStart ? "(SELECT MIN(collection_time) FROM collection_log)" : logStart, StringComparison.Ordinal);
     }
 
     /// <summary>The window relation whose rows <paramref name="collectorName"/> stores, or null when no probe covers it.</summary>

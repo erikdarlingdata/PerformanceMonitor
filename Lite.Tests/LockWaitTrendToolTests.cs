@@ -238,7 +238,7 @@ public sealed class LockWaitTrendToolTests : IClassFixture<SharedDuckDbFixture>,
         /* The same LENGTH of window at the default anchor cannot reach it — so it is the anchor doing the
            work, not hours_back. */
         var unanchored = Root(await McpBlockingTools.GetLockWaitTrend(service, _serverManager, ServerName, 1));
-        Assert.Equal("empty", unanchored.GetProperty("status").GetString());
+        Assert.Equal("unavailable", unanchored.GetProperty("status").GetString());   /* no run is logged there, so nothing was watched (#12948) */
 
         /* An anchor we cannot use is refused, never silently treated as now. */
         var bad = await McpBlockingTools.GetLockWaitTrend(service, _serverManager, ServerName, 1, "last tuesday");

@@ -2880,6 +2880,8 @@ public sealed class PgLogEventsLivePostgresTests
             JsonAssert.Contains("\"temp_file\": null", vacuums);
             Assert.DoesNotContain("\"bytes\":", locks, StringComparison.Ordinal);
 
+            /* #12948: a filter that matched nothing is a true negative only while the collector ran through the window. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "pg_log_events", DateTime.UtcNow.AddHours(-3), DateTime.UtcNow, ct);
             var none = await DarlingMcpPgLogEventTools.GetPgLogEvents(postgres, ServerName, 1, "connection", "PANIC", 100);
             JsonAssert.Contains("\"status\": \"empty\"", none);
             Assert.Contains("log_connections", none, StringComparison.Ordinal);
@@ -2930,7 +2932,10 @@ public sealed class PgLogEventsLivePostgresTests
             /* #1902: teardown on its own connection through LiveStoreCleanup, never on the body's — a body
                that died mid-statement leaves that connection unusable, and the cleanup would die with it. */
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
-                await DarlingMcpTestData.ExecAsync(cleanup, cleanupCt, "DELETE FROM pg_log_events WHERE server_id = $1", ServerId));
+            {
+                await DarlingMcpTestData.ExecAsync(cleanup, cleanupCt, "DELETE FROM pg_log_events WHERE server_id = $1", ServerId);
+                await DarlingMcpTestData.ExecAsync(cleanup, cleanupCt, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
+            });
         }
     }
 

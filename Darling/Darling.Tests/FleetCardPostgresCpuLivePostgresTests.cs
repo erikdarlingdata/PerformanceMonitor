@@ -169,7 +169,12 @@ public sealed class FleetCardPostgresCpuLivePostgresTests
             /* #3539: the PostgreSQL deadlock arm. The pg_database_stats collector's health row makes the
                two targets COVERED; the counter series below is what the count is differenced from. */
             await InsertCollectionLogAsync(connection, AuroraServerId, AuroraName, now.AddSeconds(-30), ct, PgDatabaseStatsCollector.Instance.Name);
-            await InsertCollectionLogAsync(connection, SelfHostedServerId, SelfHostedName, now.AddSeconds(-30), ct, PgDatabaseStatsCollector.Instance.Name);
+            /* A zero is measured only over a window watched from end to end (#12948), so this target's runs span the hour. */
+            foreach (var minutesAgo in new[] { 60, 50, 40, 30, 20, 10, 0.5 })
+            {
+                await InsertCollectionLogAsync(connection, SelfHostedServerId, SelfHostedName, now.AddMinutes(-minutesAgo), ct, PgDatabaseStatsCollector.Instance.Name);
+            }
+
             /* Database "orders": 40 -> 42 -> 42 -> 45 = 2 + 0 + 3 = 5 new deadlocks. */
             await InsertPgDatabaseStatsAsync(connection, AuroraServerId, AuroraName, "orders", now.AddMinutes(-40), 40, ct);
             await InsertPgDatabaseStatsAsync(connection, AuroraServerId, AuroraName, "orders", now.AddMinutes(-30), 42, ct);

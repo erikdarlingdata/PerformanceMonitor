@@ -280,16 +280,18 @@ public partial class ServerTab : UserControl
     /// <paramref name="ownText"/>. A grid with rows reads nothing.
     /// </summary>
     private System.Threading.Tasks.Task ShowGridNoteAsync(DataGrid grid, string collectorName, int rowCount, string ownText) =>
-        ShowGridNoteAsync(grid, rowCount, ownText, async () =>
-        {
-            var note = await ReadGridNoteAsync(
-                _dataService, _serverId, _server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition);
+        ShowGridNoteAsync(grid, rowCount, ownText, () => GridNoteAsync(collectorName));
 
-            /* The whole-server note wins over everything but the engine's. */
-            return EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition) is null
-                ? NothingNote ?? note
-                : note;
-        });
+    /// <summary>The note of an empty grid, or null. The whole-server note wins over everything but the engine's.</summary>
+    private async System.Threading.Tasks.Task<string?> GridNoteAsync(string collectorName)
+    {
+        var note = await ReadGridNoteAsync(
+            _dataService, _serverId, _server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition);
+
+        return EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition) is null
+            ? NothingNote ?? note
+            : note;
+    }
 
     internal static async System.Threading.Tasks.Task ShowGridNoteAsync(
         DataGrid grid, int rowCount, string ownText, Func<System.Threading.Tasks.Task<string?>> readNote)

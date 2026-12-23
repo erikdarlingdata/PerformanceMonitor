@@ -87,15 +87,18 @@ public sealed partial class DarlingMcpDataTools
 
     /// <summary>
     /// A filtered miss over a range nobody watched to its end (#12948), or null when the miss stands as it is. <paramref name="rolledUp"/>: a rollup
-    /// answered, so raw rows that are gone take nothing from the miss and only a range without a successful run does.
+    /// answered, so raw rows that are gone take nothing from the miss and the collector's runs decide. <paramref name="heldFrom"/>: where that tier starts.
     /// </summary>
     private static async Task<string?> UnwatchedMissAsync(
-        NpgsqlDataSource postgres, string serverName, string table, DateTime start, DateTime end,
-        Func<Task<string?>> whyNothingRan, bool rolledUp, string factual, string filterNote, CancellationToken cancellationToken, object? filterApplied = null)
+        NpgsqlDataSource postgres, int serverId, string serverName, string table, DateTime start, DateTime end,
+        Func<Task<string?>> whyNothingRan, bool rolledUp, string factual, string filterNote, CancellationToken cancellationToken, object? filterApplied = null, DateTime? heldFrom = null)
     {
-        var notice = await TableNoticeAsync(postgres, table, serverName, start, end, emptyAnswer: true, cancellationToken);
+        var notice = rolledUp
+            ? DarlingMcpWindowNotice.Build(start, start, table, emptyAnswer: true).Judged(
+                await DarlingMcpWindowNotice.JudgeHeldAsync(postgres, serverId, table == "query_store_stats" ? "query_store" : table, start, end, heldElsewhere: true, cancellationToken, heldFrom), end)
+            : await TableNoticeAsync(postgres, table, serverName, start, end, emptyAnswer: true, cancellationToken);
         var nothingRan = notice.WindowState is "not_watched" or "every_run_failed";
-        if (notice.WatchSentence is not { } unwatched || (rolledUp && !nothingRan))
+        if (notice.WatchSentence is not { } unwatched)
         {
             return null;
         }
@@ -152,6 +155,11 @@ public sealed partial class DarlingMcpDataTools
                 notice = notice.Judged(watched, windowEnd);
             }
         }
+        else if (watched is not null && node["status"]?.GetValue<string>() == "empty")
+        {
+            /* #12948: an answer without a run count is judged too. An all-clear holds the range from its start. */
+            notice = (watched.IsAllClear ? DarlingMcpWindowNotice.Build(requestedStart, requestedStart, table, emptyAnswer: true) : notice).Judged(watched, windowEnd);
+        }
 
         var hints = node["hints"] as JsonObject ?? new JsonObject();
         hints["effective_start"] = notice.EffectiveStart;
@@ -165,6 +173,36 @@ public sealed partial class DarlingMcpDataTools
 
         node["hints"] = hints;
         return node.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    /// <summary>
+    /// #12963: the answer of an empty top read that landed on the raw tier when that tier's rows of the window were stored and purged,
+    /// else null. Asked before the filters' own sentences, which would speak for rows nobody read, and returned without the offline
+    /// sentence. <paramref name="setup"/> is the read's engine and precondition answer, which still comes first.
+    /// <paramref name="otherFinding"/> gives the sentence when a second tier may still hold the window, or null.
+    /// </summary>
+    private static async Task<string?> PurgedRawAnswerAsync(
+        NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, string collector, string table,
+        DateTime start, DateTime end, CollectorRunFacts facts, string rowsName, string unknown, Func<Task<string?>> setup, CancellationToken cancellationToken,
+        Func<Task<string?>>? otherFinding = null)
+    {
+        if (await DarlingMcpWindowNotice.NotHeldAsync(
+            postgres, resolved.ServerId, collector, start, end,
+            () => DarlingMcpWindowNotice.ReadForCollectorTableAsync(postgres, table, resolved.ServerName, start, end, emptyAnswer: true, null, cancellationToken),
+            rowsName, unknown, cancellationToken, facts) is not { } found)
+        {
+            return null;
+        }
+
+        if (await setup() is { } unmet)
+        {
+            return unmet;
+        }
+
+        /* The web page shows the note in place of the message, so the note carries the same sentence. */
+        return otherFinding is not null && await otherFinding() is { } other
+            ? McpHelpers.Status("unavailable", other, (found.Notice with { TruncationNote = other }).AsHints())
+            : McpHelpers.Status("unavailable", found.Finding, found.Notice.AsHints());
     }
 
     private static readonly DataWindowFloor.Source[] BlockingStatsBlockingSources =

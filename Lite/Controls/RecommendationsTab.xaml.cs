@@ -81,7 +81,10 @@ public partial class RecommendationsTab : UserControl
 
         _findingStore = new FindingStore(_duckDb);
         _reader = new LiteRecommendationsReader(_findingStore);
-        _dataService = new LocalDataService(_duckDb);
+        _dataService = new LocalDataService(_duckDb)
+        {
+            RegisteredAtUtcLookup = serverId => Mcp.ServerResolver.RegisteredAtUtc(serverManager, serverId),
+        };
         _historyProbe = new AnalysisService(_duckDb);
 
         PopulateServerSelector();

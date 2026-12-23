@@ -143,6 +143,27 @@ public sealed class ViewerPgIndexSourceMissLiveTests
         Assert.Contains("completed a clean run", ran.Reason, StringComparison.Ordinal);
     }
 
+    /// <summary>#12963: a run that stored rows proves nothing once those rows are purged. A run that stored none still does.</summary>
+    [Theory]
+    [InlineData(5, "unavailable")]
+    [InlineData(0, "empty")]
+    public async Task ACleanRun_InAWindowOlderThanTheKeptRows_IsUnavailable_OnlyWhenItStoredRows(int rowsCollected, string state)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var _d = source;
+        var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddDays(-45);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(end.AddDays(-55)));
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+              VALUES ($1, $2, $3, 'pg_index_gaps', $4, 12, 'SUCCESS', $5)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(end.AddHours(-2)), rowsCollected);
+
+        Assert.Equal(state, (await MissAsync(source, end, ct)).State);
+    }
+
     [Fact]
     public async Task ASourceOnAServerThatDoesNotCollectIt_IsNotCollected_NotEmpty()
     {

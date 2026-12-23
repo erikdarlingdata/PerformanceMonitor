@@ -476,13 +476,23 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                 return McpHelpers.Status("unavailable", aged.Message, DarlingMcpWindowNotice.Build(aged.Floor, baselineStart, "query_store_stats").AsHints());
             }
 
+            /* #12963: no later row is kept either, but the log shows that the window's runs stored some. Arms of the interval tables that both
+               start at or after the window's end reached none of it, so their start is not the window's. */
+            var reachedNothing = tableSpans is not null && tableSpans.CostStart >= end && tableSpans.FailureStart >= end;
+            var windowNotice = reachedNothing ? DarlingMcpWindowNotice.Build(null, baselineStart, "query_store_stats", emptyAnswer: true) : notice;
+            if (await DarlingMcpWindowNotice.NotHeldAsync(
+                postgres, serverId, "query_store", baselineStart, end, () => Task.FromResult(windowNotice), "Query Store", "there is nothing to compare", cancellationToken) is { } notHeld)
+            {
+                return McpHelpers.Status("unavailable", notHeld.Finding, notHeld.Notice.AsHints());
+            }
+
             /* #6181: Query Store on, collector healthy, first interval not closed yet: say so instead of "may be OFF". */
             return (await DarlingRuntimePrecondition.QueryStoreFirstIntervalMessageAsync(postgres, serverId, serverName, databases, cancellationToken)
                     is { } firstInterval ? McpHelpers.Status("unavailable", firstInterval + (replay ? $" That is this server's state now, not as of {end:yyyy-MM-dd HH:mm}Z, the end of the requested window, which holds no Query Store sample." : "") + " There is nothing to compare yet, so this is not a report of zero regressions.") : null)
                 /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and a window with no rows is a true
                    negative: empty, as get_query_store_top answers it. Lite's twin. */
-                ?? (!replay && await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(postgres, serverId, serverName, "query_store", "Query Store intervals", (baselineStart, end), cancellationToken)
-                    is { } healthyEmpty ? McpHelpers.Status("empty", healthyEmpty) : null)
+                ?? (!replay && await DarlingRuntimePrecondition.HealthyEmptyAsync(postgres, serverId, serverName, "query_store", "Query Store intervals", (baselineStart, end), cancellationToken)
+                    is { } healthyEmpty ? healthyEmpty.Envelope() : null)
                 ?? McpHelpers.Status(
                     "unavailable",
                     $"No Query Store data has EVER been collected for {serverName}, so this is NOT a report of zero regressions: there is nothing to compare. Query Store may be OFF on this server's databases, which get_query_store_health will say; otherwise check that collection is running for this server.");
@@ -496,7 +506,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             return McpHelpers.Status(
                 "unavailable",
                 $"{serverName} has no Query Store capture in the {DarlingQueryStoreRegressionReader.BaselineLookbackDays}-day baseline window before this window, so there is no baseline to compare against and no regression can be detected however badly one regressed. This is NOT a clean bill of health. "
-                    + (kept ?? $"Either this server's whole collected history falls inside the last {CountText.Plural(hours_back, "hour")}, or it has none older than the baseline lookback yet."),
+                    + (kept ?? $"Either this server's whole collected history falls {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, or it has none older than the baseline lookback yet."),
                 notice.AsHints());
         }
 
@@ -504,7 +514,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         {
             return McpHelpers.Status(
                 "empty",
-                $"{serverName} has Query Store history from before this window but nothing collected IN the last {CountText.Plural(hours_back, "hour")}, so there is a recent side missing rather than nothing to report. Widen hours_back, or check get_collection_health: a collector that stopped looks exactly like this.",
+                $"{serverName} has Query Store history from before this window but nothing collected {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, so there is a recent side missing rather than nothing to report. Widen hours_back, or check get_collection_health: a collector that stopped looks exactly like this.",
                 notice.AsHints());
         }
 
@@ -538,7 +548,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                 var keptSome = await RetentionCause.ForDatabaseAsync(postgres, serverId, baselineStart, start, floor, tableSpans is not null, one, cancellationToken);
                 return McpHelpers.Status(
                     "unavailable",
-                    $"{serverName} has no Query Store capture of {scope} in the {DarlingQueryStoreRegressionReader.BaselineLookbackDays}-day baseline window before this window, so there is no baseline for {that} to compare against and no regression of {(one ? "its" : "their")} queries can be detected however badly one regressed. This is NOT a clean bill of health: no query in {that} was compared. " + (keptSome ?? $"Either {thatPossessive} whole collected history falls inside the last {CountText.Plural(hours_back, "hour")}, or {(one ? "it has" : "they have")} none older than the baseline lookback yet."),
+                    $"{serverName} has no Query Store capture of {scope} in the {DarlingQueryStoreRegressionReader.BaselineLookbackDays}-day baseline window before this window, so there is no baseline for {that} to compare against and no regression of {(one ? "its" : "their")} queries can be detected however badly one regressed. This is NOT a clean bill of health: no query in {that} was compared. " + (keptSome ?? $"Either {thatPossessive} whole collected history falls {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, or {(one ? "it has" : "they have")} none older than the baseline lookback yet."),
                     notice.AsHints());
             }
 
@@ -546,7 +556,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             {
                 return McpHelpers.Status(
                     "empty",
-                    $"{serverName} has Query Store history of {scope} from before this window but nothing of {(one ? "it" : "them")} collected IN the last {CountText.Plural(hours_back, "hour")}, so {thatPossessive} recent side is missing rather than nothing to report, and this is NOT the all-clear: no query in {that} was compared. Widen hours_back, or check get_collection_health: a collector that stopped looks exactly like this.",
+                    $"{serverName} has Query Store history of {scope} from before this window but nothing of {(one ? "it" : "them")} collected {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, so {thatPossessive} recent side is missing rather than nothing to report, and this is NOT the all-clear: no query in {that} was compared. Widen hours_back, or check get_collection_health: a collector that stopped looks exactly like this.",
                     notice.AsHints());
             }
         }
@@ -554,7 +564,8 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         /* #12948: "no query regressed" is a claim about the recent window, so that is the range asked for. The answers above keep the data's own start. */
         if (!notice.IsUnavailable)
         {
-            notice = notice.Judged(await CollectorWatchReader.JudgeAsync(postgres, serverId, null, "query_store", start, end, cancellationToken: cancellationToken), end);
+            notice = notice.Judged(await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, serverId, start, end, heldElsewhere: tableSpans is not null, cancellationToken,
+                tableSpans is null ? null : DarlingMcpWindowNotice.Later(tableSpans.CostStart, tableSpans.FailureStart)), end);
         }
 
         return McpHelpers.Status(

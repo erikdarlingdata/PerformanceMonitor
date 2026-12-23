@@ -174,7 +174,7 @@ public sealed class McpSnapshotCollectionGapNoteTests : IClassFixture<SharedDuck
 
         var root = await ReadAsync("get_waiting_tasks");
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal(state is "all_clear" or "partly_watched" ? "empty" : "unavailable", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
         if (sentence is null)
         {

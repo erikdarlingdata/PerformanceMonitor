@@ -119,6 +119,7 @@ public sealed class AutomaticTuningEmptyTextTests
         DurationTrendDatabaseFilterLiveTests.WithSharedStoreAsync("a7813-no-cycle", async (connection, postgres, serverId, serverName, now, ct) =>
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET sql_major_version = 15 WHERE server_id = $1", serverId);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, serverName, "plan_correction", now.AddHours(-25), now, ct);
 
             var json = await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, serverName, 24, 25, null, false, DatabaseFilter.All, null, ct);
 

@@ -106,7 +106,7 @@ public sealed class TrendEmptyParityToolTests : IClassFixture<SharedDuckDbFixtur
         })
         {
             var root = JsonDocument.Parse(payload).RootElement;
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var text = root.GetProperty("message").GetString()!;
             Assert.DoesNotContain("genuinely quiet", text, StringComparison.Ordinal);
             Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());

@@ -104,6 +104,10 @@ public class ArchivableTableBareReadSweepTests
            archive that may hold rows in the window, or an unknown span, never reaches this read, and the answer is null. */
         [("LocalDataService.ServerDataStart.cs", "collection_log")] = 1,
 
+        /* #12948: the start of the run log is the older of two values: the oldest archived run, which the archive span probe
+           already gave, and this hot read. An unknown span, or a move to the archive between the two, reads the view instead. */
+        [("LocalDataService.WatchedRange.cs", "collection_log")] = 1,
+
         /* Collector path. The backfill's candidate databases share one rule with Darling's; its orphan prune
            compares against MAX(collection_time), which is NULL on an empty table, so it deletes nothing then.
            HasPriorCollectorSuccessAsync counts the live log first and v_collection_log when that is 0. */

@@ -28,6 +28,7 @@ namespace PerformanceMonitorLite.Tests;
 /// the same runs: held to the end (the text of an all-clear), stopped partway, and every run failed.
 /// </summary>
 [Collection("server-time-helper")]
+[InMemoryCredentials]
 public sealed class WatchedRangeLiteSurfaceTests : IDisposable
 {
     private const string ServerName = "WatchedSurfaceServer";
@@ -96,6 +97,182 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
     {
         var expected = shape == Stopped ? "was watched" : "no run succeeded";
         Assert.Contains(expected, text, StringComparison.Ordinal);
+    }
+
+    private const System.Reflection.BindingFlags Private = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+
+    private static Task Call(ServerTab tab, string method, params object?[] args) =>
+        (Task)typeof(ServerTab).GetMethod(method, Private)!.Invoke(tab, args)!;
+
+    /// <summary>A real ServerTab over this store, with no live connection and no refresh of its own.</summary>
+    private void WithTab(Func<ServerTab, Task> body)
+    {
+        _seed.Flush();
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = ServerName, DisplayName = ServerName, IsEnabled = true, CreatedDate = DateTime.Now.AddDays(-7) };
+        StaTestThread.Run(async () =>
+        {
+            var app = System.Windows.Application.Current ?? new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+            System.Windows.ResourceDictionary? added = null;
+            if (!app.Resources.Contains("NumericCell"))
+            {
+                added = new System.Windows.ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") };
+                app.Resources.MergedDictionaries.Add(added);
+            }
+
+            var clockBefore = ServerTimeHelper.ActiveServerClock;   // the tab sets it
+            var tab = new ServerTab(server, _duckDb, new CredentialResolver(new CredentialService(), null));
+            try
+            {
+                typeof(ServerTab).GetField("_suppressRangeRefresh", Private)!.SetValue(tab, true);
+                typeof(ServerTab).GetField("_suppressActiveQueriesAutoRefresh", Private)!.SetValue(tab, true);
+                await body(tab);
+            }
+            finally
+            {
+                tab.StopRefresh();
+                ServerTimeHelper.ActiveServerClock = clockBefore;
+                if (added is not null)
+                {
+                    app.Resources.MergedDictionaries.Remove(added);
+                }
+            }
+        });
+    }
+
+    /// <summary>
+    /// Every empty strip, grid and panel of the server tab gives its all-clear only for a range watched to its end. A watched range read
+    /// after a stopped one gets the surface's own text back, and no banner repeats the sentence.
+    /// </summary>
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    [InlineData(Failed)]
+    public async Task ServerTab_EmptySurfaces_SayWhatWasWatched(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 24, "deadlocks", "blocked_process_report", "dmv_blocking_snapshot", "query_snapshots", "query_stats", "procedure_stats", "query_store",
+            "long_query_completions", "plan_correction", "system_health_events", "default_trace_events", "server_config", "database_config", "trace_flags");
+        var from = Naive(_end.AddHours(-24));
+
+        WithTab(async tab =>
+        {
+            var problems = new System.Collections.Generic.List<string>();
+            T Find<T>(string name) where T : class => tab.FindName(name) as T ?? throw new Xunit.Sdk.XunitException(name + " is not on the tab");
+
+            async Task CheckAsync(string name, Func<DateTime, Task> load, Func<string?> text, string own, string banner)
+            {
+                async Task OneAsync(DateTime to, bool watched)
+                {
+                    typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [from, to]);
+                    await load(to);
+                    var said = text() ?? "(none)";
+                    var ok = watched ? said == own : said.Contains(shape == Stopped ? "was watched" : "no run succeeded", StringComparison.Ordinal);
+                    if (!ok)
+                    {
+                        problems.Add($"{name} to {to:HH:mm} said: {said}");
+                    }
+
+                    if (Find<System.Windows.Controls.TextBlock>(banner) is { Visibility: System.Windows.Visibility.Visible } shown)
+                    {
+                        problems.Add($"{name} to {to:HH:mm} repeats in its banner: {shown.Text}");
+                    }
+                }
+
+                await OneAsync(Naive(_end), shape == Held);
+                if (shape == Stopped)
+                {
+                    await OneAsync(from.AddHours(12), watched: true);
+                }
+            }
+
+            Task Strip(string slicer, string own, string banner, Func<DateTime, Task> load) =>
+                CheckAsync(slicer, load, () => Find<TimeRangeSlicerControl>(slicer).EmptyText, own, banner);
+            Task Panel(string name, string load) =>
+                CheckAsync(name, to => Call(tab, load, 24, from, to),
+                    () => Find<System.Windows.Controls.TextBlock>(name + "NoDataMessage") is { Visibility: System.Windows.Visibility.Visible } m ? m.Text : null,
+                    Find<System.Windows.Controls.TextBlock>(name + "NoDataMessage").Text, name + "WindowTruncatedBanner");
+            Task Grid(string grid, string own, string banner, Func<DateTime, Task> load) =>
+                CheckAsync(grid, load, () => PerformanceMonitor.Ui.EmptyState.GetText(Find<System.Windows.Controls.DataGrid>(grid)), own, banner);
+
+            var blockingTabs = Find<System.Windows.Controls.TabControl>("BlockingSubTabControl");
+            blockingTabs.SelectedIndex = 3;
+            await Strip("DeadlockSlicer", "No deadlocks in this window.", "DeadlocksWindowTruncatedBanner", to => Call(tab, "RefreshBlockingAsync", 24, from, to));
+            blockingTabs.SelectedIndex = 2;
+            await Strip("BlockingSlicer", "No blocked process reports in this window.", "BlockedProcessReportsWindowTruncatedBanner", to => Call(tab, "RefreshBlockingAsync", 24, from, to));
+            await Strip("ActiveQueriesSlicer", "No active query samples in this window.", "ActiveQueriesWindowTruncatedBanner", _ => Call(tab, "LoadActiveQueriesSlicerAsync"));
+            await Strip("QueryStatsSlicer", "No query statistics in this window.", "QueryStatsWindowTruncatedBanner", to => Call(tab, "LoadQueryStatsSlicerAsync", from, to));
+            await Strip("ProcStatsSlicer", "No procedure statistics in this window.", "ProcStatsWindowTruncatedBanner", _ => Call(tab, "LoadProcStatsSlicerAsync"));
+            await Strip("QueryStoreSlicer", ServerTab.QueryStoreEmptyWindowText, "QueryStoreWindowTruncatedBanner", _ => Call(tab, "LoadQueryStoreSlicerAsync", System.Threading.CancellationToken.None));
+
+            await Grid("LongQueryCompletionsGrid", PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true), "LongQueriesWindowTruncatedBanner", to => Call(tab, "RefreshLongQueriesAsync", 24, from, to));
+            Find<System.Windows.Controls.TabControl>("QueriesSubTabControl").SelectedIndex = 5;
+            await Grid("PlanCorrectionGrid", ServerTab.PlanCorrectionsQuietWindowText, "PlanCorrectionsWindowTruncatedBanner", to => Call(tab, "RefreshQueriesAsync", 24, from, to));
+
+            foreach (var panel in new[] { "SchedulerIssues", "SevereErrors", "MemoryConditions", "MemoryBroker", "MemoryNodeOom", "SignificantWaits", "CpuTasks", "IoIssues", "ServerConfigChanges", "DatabaseConfigChanges", "TraceFlagChanges" })
+            {
+                /* These two collect at connect only, so a range with no later run is not a stopped one. */
+                if (shape == Stopped && panel is ("DatabaseConfigChanges" or "TraceFlagChanges"))
+                {
+                    continue;
+                }
+
+                await Panel(panel, "Load" + panel + "Async");
+            }
+
+            await Panel("DefaultTrace", "LoadDefaultTraceEventsAsync");
+            Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+        });
+    }
+
+    /// <summary>A grid with a row keeps the banner over it, and the strip shows its bars.</summary>
+    [Fact]
+    public async Task ServerTab_DeadlockInAStoppedRange_KeepsTheBanner()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(Stopped, 24, "deadlocks");
+        await SeedDeadlockAsync(_end.AddHours(-20));
+        var (from, to) = (Naive(_end.AddHours(-24)), Naive(_end));
+
+        WithTab(async tab =>
+        {
+            typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [from, to]);
+            ((System.Windows.Controls.TabControl)tab.FindName("BlockingSubTabControl")).SelectedIndex = 3;
+            await Call(tab, "RefreshBlockingAsync", 24, from, to);
+
+            Assert.Null(((TimeRangeSlicerControl)tab.FindName("DeadlockSlicer")).EmptyText);
+            var banner = (System.Windows.Controls.TextBlock)tab.FindName("DeadlocksWindowTruncatedBanner");
+            Assert.Equal(System.Windows.Visibility.Visible, banner.Visibility);
+            AssertSentence(Stopped, banner.Text);
+        });
+    }
+
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    [InlineData(Failed)]
+    public async Task JobHistory_EmptyGrid_SaysWhatWasWatched(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 24, "job_history");
+        var verdict = await ServerTab.JudgeRelationAsync(Service(), _serverId, QueryWindowRelation.JobHistory, _end.AddHours(-24), _end, TimeZoneInfo.Utc, overRows: false);
+
+        StaTestThread.Run(() =>
+        {
+            var (message, banner) = (new System.Windows.Controls.TextBlock(), new System.Windows.Controls.TextBlock());
+            JobHistoryTab.ShowNoJobsWatched(message, banner, 0, verdict);
+            Assert.Equal(shape == Held, banner.Visibility == System.Windows.Visibility.Visible);
+            if (shape == Held)
+            {
+                Assert.Equal(JobHistoryTab.NoJobsText, message.Text);
+            }
+            else
+            {
+                AssertSentence(shape, message.Text);
+            }
+
+            JobHistoryTab.ShowNoJobsWatched(message, banner, 1, verdict);
+            Assert.Equal(JobHistoryTab.NoJobsText, message.Text);
+        });
     }
 
     [Theory]
@@ -172,7 +349,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
 
         var root = Root(await McpHealthTools.GetBlockingStats(Service(), _serverManager, ServerName, 24, _end.ToString("yyyy-MM-ddTHH:mm:ssZ")));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal(blocking == Failed || deadlocks == Failed ? "unavailable" : "empty", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
         var windows = root.GetProperty("hints").GetProperty("windows");
         Assert.Equal(State(blocking), windows.GetProperty("blocking").GetProperty("state").GetString());
@@ -216,7 +393,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
 
         var root = Root(await McpHealthTools.GetCollectionLog(Service(), _serverManager, "*", 24, as_of: _end.AddDays(-3).ToString("yyyy-MM-ddTHH:mm:ssZ")));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         Assert.DoesNotContain("genuinely quiet", root.GetProperty("message").GetString(), StringComparison.Ordinal);
         Assert.Equal("not_held", root.GetProperty("hints").GetProperty("window_state").GetString());
     }
@@ -224,10 +401,12 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
     [Theory]
     [InlineData(Held)]
     [InlineData(Stopped)]
+    [InlineData(Failed)]
     public async Task HealthParser_TypeNeverCaptured_IsAMeasurementOnlyWhereWatched(string shape)
     {
         await _duckDb.InitializeFromTemplateAsync();
-        await SeedRunsAsync(shape, 24, "system_health_events");
+        /* The failed runs start late, so the row floor calls the window cut as well. */
+        await SeedRunsAsync(shape, shape == Failed ? 5 : 24, "system_health_events");
         await SeedRunsAsync(Held, 1, "wait_stats"); /* the server itself is not offline */
         await _seed.ExecuteAsync(@"
 INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
@@ -247,6 +426,81 @@ VALUES ($1, $2, $3, $4, $2, 'wait_info', '<event name=""wait_info""/>')",
             Assert.DoesNotContain("Not a blind spot", message, StringComparison.Ordinal);
             AssertSentence(shape, message);
         }
+    }
+
+    /// <summary>A server added within the hour is judged from the moment it was added.</summary>
+    [Fact]
+    public async Task OverviewCard_ServerAddedWithinTheHour_IsMeasuredFromThere()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var added = _end.AddMinutes(-25);
+        foreach (var collector in new[] { "deadlocks", "blocked_process_report" })
+        {
+            for (var t = added; t <= _end; t = t.AddMinutes(5))
+            {
+                await SeedRunAsync(collector, t);
+            }
+        }
+
+        var card = (await Service().GetServerSummaryAsync(_serverId, ServerName, registeredAtUtc: added))!;
+
+        Assert.True(card.DeadlocksWatched);
+        Assert.True(card.BlockingWatched);
+        Assert.False((await Service().GetServerSummaryAsync(_serverId, ServerName, registeredAtUtc: _end.AddDays(-3)))!.DeadlocksWatched);
+    }
+
+    private Task SeedRunAsync(string collector, DateTime at) => _seed.ExecuteAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)",
+        _nextId++, _serverId, ServerName, collector, Naive(at));
+
+    /// <summary>
+    /// An archive that holds only older runs is not opened (the file is unreadable by then), its oldest run still says where the log
+    /// starts, and runs that are in the archive alone are found.
+    /// </summary>
+    [Fact]
+    public async Task TheRunHistory_IsReadFromTheArchive_OnlyWhenTheRangeReachesIt()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var oldest = _end.AddDays(-20);
+        await SeedRunAsync("deadlocks", oldest);
+        _seed.Flush();
+        var file = await ArchiveLogAsync("202001");
+        await SeedRunsAsync(Held, 24, "deadlocks");
+        var service = Service();
+        var start = _end.AddHours(-24);
+        var hot = (await service.GetWatchedRangeAsync(_serverId, "deadlocks", start, _end))!;
+        Assert.Equal(oldest, hot.LogFromUtc);
+        Assert.True(hot.Judge().IsAllClear);
+
+        await File.WriteAllTextAsync(file, "not a parquet file", TestContext.Current.CancellationToken);
+        Assert.Equal(hot, await service.GetWatchedRangeAsync(_serverId, "deadlocks", start, _end));
+
+        File.Delete(file);
+        await ArchiveLogAsync("202002");
+        var archived = (await Service().GetWatchedRangeAsync(_serverId, "deadlocks", start, _end))!;
+        Assert.Equal(hot.OkRuns, archived.OkRuns);
+        Assert.True(archived.Judge().IsAllClear);
+    }
+
+    /// <summary>Moves every logged run to one monthly archive file and leaves the hot table empty.</summary>
+    private async Task<string> ArchiveLogAsync(string month)
+    {
+        Directory.CreateDirectory(_duckDb.ArchivePath);
+        var file = Path.Combine(_duckDb.ArchivePath, month + "_collection_log.parquet");
+        using (_duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            using var command = connection.CreateCommand();
+            command.CommandText = $"COPY (SELECT * FROM collection_log) TO '{file.Replace('\\', '/')}' (FORMAT PARQUET)";
+            await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            command.CommandText = "DELETE FROM collection_log";
+            await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        }
+
+        await _duckDb.CreateArchiveViewsAsync();
+        return file;
     }
 
     [Theory]

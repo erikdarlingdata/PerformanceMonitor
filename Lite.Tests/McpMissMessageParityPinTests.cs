@@ -48,11 +48,6 @@ public sealed class McpMissMessageParityPinTests
         "This server has collected wait stats before, so this window was quiet: widen hours_back to find the most recent samples.",
         "Delta wait stats need a SECOND collection cycle before the first row exists, so on a newly added server this clears itself; otherwise check that collection is running and that the server is enabled.",
 
-        /* get_collection_log. Byte-identical in DarlingMcpDataTools and Lite McpHealthTools, and it was
-           the only shared miss sentence this list did not name. Darling's sentinel population gets its
-           OWN sentences ahead of these three, so what is compared here stays the monitored-server text. */
-        "This server HAS collected before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent runs.",
-
         /* #4966: the covered-window variants of the quiet and all-clear CLAIMS, byte-identical on both SKUs. Each sits after
            the message's own factual first sentence, which is kept on a cut window too. The cut-window claims are two
            constants in Common (McpHelpers.CutWindowNothingMessage and CutWindowNothingReadMessage), pinned below. */
@@ -110,7 +105,7 @@ public sealed class McpMissMessageParityPinTests
         /* get_query_heatmap (#2484) — the three empty branches, one of which (a collected but IDLE
            window) no other read has. */
         "so this is NOT a report of a quiet server: there is nothing to draw. query_stats is a PERIODIC table rather than an edge table: the collector writes rows every cycle for whatever is in the plan cache, so an empty history means nobody looked. Check get_collection_health for this server.",
-        "{CountText.Plural(hours_back, \"hour\")}, so the grid has no columns rather than no hot cells. Widen hours_back, or check get_collection_health: a collector that stopped looks exactly like this.",
+        "{McpHelpers.InTheLast(CountText.Plural(hours_back, \"hour\"))}, so the grid has no columns rather than no hot cells. Widen hours_back, or check get_collection_health: a collector that stopped looks exactly like this.",
         "{McpHelpers.InTheLast(CountText.Plural(hours_back, \"hour\"))}, but no capture recorded an execution: every row carried a zero execution delta, so nothing lands on the grid",
         " Delta-based collection also needs a SECOND cycle before the first non-zero row exists.",
 

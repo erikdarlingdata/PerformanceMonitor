@@ -113,14 +113,14 @@ public sealed class ServerTabChartCardsTests
             var found = new List<string>();
             var block = (TextBlock)tab.FindName("SevereErrorsNoDataMessage");
             var own = block.Text;
-            var load = typeof(ServerTab).GetMethod("ShowSystemHealthEmptyState", Instance)!;
+            var load = typeof(ServerTab).GetMethod("ShowEventEmptyState", Instance)!;
             var apply = typeof(ServerTab).GetMethod("ApplyNothingCollectedNote", Instance)!;
             var nothing = typeof(ServerTab).GetField("_nothingCollected", Instance)!;
             typeof(ServerTab).GetMethod("KeepOwnEmptyTexts", Instance)!.Invoke(tab, null);
             void Draw(bool nothingCollected)
             {
                 nothing.SetValue(tab, nothingCollected);
-                load.Invoke(tab, new object[] { block, 0 });
+                load.Invoke(tab, new object[] { block, 0, "system_health_events" });
                 apply.Invoke(tab, null);
             }
 

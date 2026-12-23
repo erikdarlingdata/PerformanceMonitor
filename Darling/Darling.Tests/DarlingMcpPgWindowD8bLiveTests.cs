@@ -226,14 +226,14 @@ VALUES ($1, $2, $3, $4, 5, 500, 'appdb', 'u', 'app', NULL,
             await SeedServerAsync(c, t, name, began, began, end);
             var cut = WindowFloorLiveHarness.Parse(await t.Call(ds, name, 3, end));
             Assert.True(cut.GetProperty("hints").GetProperty("window_truncated").GetBoolean(), cut.ToString());
-            Assert.Contains(read == "get_pg_autovacuum_health" ? ". " + McpHelpers.CutWindowNothingMessage : " was watched, and nothing was found in it.", Text(cut), StringComparison.Ordinal);
+            Assert.Contains(" was watched, and nothing was found in it.", Text(cut), StringComparison.Ordinal);
             Assert.DoesNotContain(coveredClaim, Text(cut), StringComparison.Ordinal);
             if (read == "get_pg_xmin_horizon")
             {
                 /* The cut factual part claims only the captures the store holds, never the whole window. */
                 Assert.Contains("in the captures the store holds", Text(cut), StringComparison.Ordinal);
                 Assert.DoesNotContain("in this window", Text(cut), StringComparison.Ordinal);
-                Assert.EndsWith(read == "get_pg_autovacuum_health" ? ". " + McpHelpers.CutWindowNothingMessage : " was watched, and nothing was found in it.", Text(cut), StringComparison.Ordinal);
+                Assert.EndsWith(" was watched, and nothing was found in it.", Text(cut), StringComparison.Ordinal);
             }
 
             await SeedServerAsync(c, t, name, end.AddDays(-30), end.AddDays(-30), end);
@@ -261,9 +261,49 @@ VALUES ($1, $2, $3, $4, 5, 500, 'appdb', 'u', 'app', NULL,
                 await WindowFloorLiveHarness.SeedWatchStateAsync(c, name, t.Collector, state, end, [t.Table], TestContext.Current.CancellationToken);
                 var root = WindowFloorLiveHarness.Parse(await t.Call(ds, name, 24, end));
 
-                Assert.Equal("empty", root.GetProperty("status").GetString());
+                Assert.Equal(state is "held" or "stopped" ? "empty" : "unavailable", root.GetProperty("status").GetString());
                 WindowFloorLiveHarness.AssertWatchState(
                     root, root.GetProperty(root.TryGetProperty("finding", out _) ? "finding" : "message").GetString()!, state, coveredClaim);
+            }
+        });
+    }
+
+    /// <summary>#12948: the log and event reads call an empty range healthy only where their collector watched it. Instance events answer a failed run before this.</summary>
+    [Theory]
+    [InlineData("pg_deadlocks", "the server had no deadlocks, which is the healthy answer", "held stopped none failed")]
+    [InlineData("pg_log_events", "the server wrote none, which is the healthy answer", "held stopped none failed")]
+    [InlineData("pg_instance_events", "AWS recorded none, which is the healthy answer", "held stopped")]
+    public Task AnEmptyEventRead_SaysWhatWasWatched_AgainstDevPostgres(string collector, string coveredClaim, string states)
+    {
+        var name = "pgwin-event-" + collector.Replace('_', '-');
+        return WindowFloorLiveHarness.RunAsync(ConnectionString, [collector], [name], [collector], async (c, ds, end) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            foreach (var state in states.Split(' '))
+            {
+                await WindowFloorLiveHarness.SeedWatchStateAsync(c, name, collector, state == "none" ? "stopped" : state, end, [collector], ct);
+                if (state == "none")
+                {
+                    await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collection_log WHERE server_name = $1 AND collector_name = $2", name, collector);
+                }
+
+                var root = WindowFloorLiveHarness.Parse(collector switch
+                {
+                    "pg_deadlocks" => await DarlingMcpPgDeadlockTools.GetPgDeadlocks(ds, name, 24, as_of: AsOf(end)),
+                    "pg_log_events" => await DarlingMcpPgLogEventTools.GetPgLogEvents(ds, name, 24, as_of: AsOf(end)),
+                    _ => await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(ds, name, 24, as_of: AsOf(end)),
+                });
+                Assert.True(root.GetProperty("status").GetString() == (state is "held" or "stopped" ? "empty" : "unavailable"), root.ToString());
+                var text = root.GetProperty("message").GetString()!;
+                if (state == "none")
+                {
+                    Assert.Contains("did not run in this range, so nothing was watched.", text, StringComparison.Ordinal);
+                    Assert.DoesNotContain(coveredClaim, text, StringComparison.Ordinal);
+                }
+                else
+                {
+                    WindowFloorLiveHarness.AssertWatchState(root, text, state, coveredClaim);
+                }
             }
         });
     }

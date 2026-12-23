@@ -48,10 +48,10 @@ public sealed class McpHealthParserTools
             return notice;
         }
 
-        /* #12948: an empty answer is an all-clear only where the collector watched the window to its end. A window the row floor already
-           calls cut keeps that note, unless the watching also stopped before the window's end. */
+        /* #12948: an empty answer is an all-clear only where the collector watched the window to its end. The row floor's own cut note
+           stays only for a window that was watched from a later start to its end. */
         var verdict = await dataService.JudgeWatchedRangeAsync(serverId, SystemHealthCollectorName, requestedStart, windowEnd);
-        return notice.WindowTruncated && !verdict.IsAllClear && !(verdict.ToUtc < windowEnd)
+        return notice.WindowTruncated && verdict.Kind == WatchKind.PartlyWatched && !(verdict.ToUtc < windowEnd)
             ? notice with { WindowState = verdict.State }
             : notice.Judged(verdict, windowEnd);
     }
@@ -751,7 +751,7 @@ public sealed class McpHealthParserTools
             /* #12948: an event of another type proves the session is read, not that this range was watched to its end. */
             return WitnessStatus(
                 "empty",
-                notice.WatchSentence is { } unwatched
+                (notice.WatchSentence ?? notice.TruncationNote) is { } unwatched
                     ? $"{quiet}. {unwatched}"
                     : $"{quiet}, but its system_health session is being read (the collector last stored an event of another type at {Stamp(alive)}), so for this category the absence is a measurement: the engine did not record one in this window. Not a blind spot.",
                 sourceObserved: true, alive, lastCapturedOfTypeAt: null, eventsInWindow: 0,
@@ -770,7 +770,7 @@ public sealed class McpHealthParserTools
             /* #12948: the newest run speaks for its own read, so the all-clear also needs the range watched to its end. */
             return WitnessStatus(
                 "empty",
-                notice.WatchSentence is { } unwatched
+                (notice.WatchSentence ?? notice.TruncationNote) is { } unwatched
                     ? $"{quiet}. {unwatched}"
                     : $"{quiet}, and that is a true negative rather than missing data: the system_health collector's newest run read the live session through its event_file target and found no events. get_collection_health shows the run history.",
                 sourceObserved: true, lastCapturedAt: null, lastCapturedOfTypeAt: null, eventsInWindow: 0,

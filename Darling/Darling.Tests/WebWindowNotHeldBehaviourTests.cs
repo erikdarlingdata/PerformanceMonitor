@@ -65,6 +65,7 @@ public sealed class WebWindowNotHeldBehaviourTests
     [Theory]
     [InlineData("pastWindow", "The store holds no data for this window")]
     [InlineData("nothingKept", "Nothing was read for this window.")]
+    [InlineData("nothingWatched", "Nothing was read for this window.")]
     public void AWindowThatIsNotHeld_SaysSo_AndDrawsNoAllClear(string shape, string sentence)
     {
         var answer = Run().GetProperty(shape);
@@ -113,9 +114,9 @@ public sealed class WebWindowNotHeldBehaviourTests
     [InlineData("purged", "its rows are no longer stored.")]
     public void EveryPlace_SaysNothingHappened_OnlyForARangeWatchedToItsEnd(string state, string? sentence)
     {
-        string[] ownWords = ["ALLCLEAR", "No blocking or deadlocks in this window.", "No findings in this window.", "No writes in this window."];
+        string[] ownWords = ["ALLCLEAR", "No blocking or deadlocks in this window.", "No findings in this window.", "No writes in this window.", "No deadlocks in this window.", "No blocking in this window."];
         var places = Run().GetProperty("claims").GetProperty(state).EnumerateObject().ToArray();
-        Assert.Equal(12, places.Length);
+        Assert.Equal(15, places.Length);
         foreach (var place in places)
         {
             var text = place.Value.GetString()!;

@@ -42,6 +42,12 @@ public partial class LocalDataService
            connection. A judge read that fails logs one line and counts as not watched. */
         var end = DateTime.UtcNow;
         var start = end.AddHours(-1);
+        /* A server added within the hour is judged from the moment it was added. */
+        if (registeredAtUtc is { } added && added > start && added < end)
+        {
+            start = added;
+        }
+
         if (summary.BlockingCount == 0)
         {
             summary.BlockingWatched = (await JudgeWatchedRangeAsync(serverId, "blocked_process_report", start, end)).IsAllClear

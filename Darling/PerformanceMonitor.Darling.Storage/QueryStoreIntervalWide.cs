@@ -524,15 +524,15 @@ SELECT EXISTS
     public static readonly TimeSpan GridWideMinWindow = TimeSpan.FromHours(12);
 
     /// <summary>
-    /// The window the by-Query-Store-top reads must span before the interval table is read (#3953): 24 hours, because at 12 the
-    /// table lost to raw end to end. A read's own constant, not <see cref="GridWideMinWindow"/>.
+    /// The window the by-Query-Store-top reads must span before the interval table serves what raw still holds (#3953): 24 hours,
+    /// because at 12 the table lost to raw end to end. What raw dropped is read from the table at any length (#12998). A read's own constant, not <see cref="GridWideMinWindow"/>.
     /// <para>One value (#5971): the MCP top read (<c>DarlingDataReader.QueryStoreTopMinWindow</c>) and the by-tag rollup's Query Store
     /// section (<c>DarlingQueryTagRollupReader.QueryStoreMinWindow</c>) both read it. The 48-hour duration-trend threshold is separate.</para>
     /// </summary>
     public static readonly TimeSpan TopMinWindow = TimeSpan.FromHours(24);
 
     /// <summary>
-    /// The window the Viewer's Query Store slicer must span before it reads the interval table (#8549). A read's own constant,
+    /// The window the Viewer's Query Store slicer must span before the interval table serves what raw still holds (#8549). A read's own constant,
     /// like <see cref="GridWideMinWindow"/> and <see cref="TopMinWindow"/>.
     /// </summary>
     public static readonly TimeSpan SlicerWideMinWindow = TimeSpan.FromDays(7);
@@ -897,9 +897,10 @@ FROM (
     /// <paramref name="appliedThrough"/>.</item>
     /// <item>A literal end is at or after <paramref name="appliedThrough"/>. A preset (NULL) skips this, since its end
     /// is the viewer's clock, and so does a splitting reader (#11340).</item>
-    /// <item>The window is at least <paramref name="minWindow"/>.</item>
+    /// <item>The window is at least <paramref name="minWindow"/>, or raw no longer holds its start (#12998).</item>
     /// </list>
-    /// A NULL <paramref name="rawFloor"/> (a plain store) is minus infinity. Every input errs toward raw.
+    /// A NULL <paramref name="rawFloor"/> (a plain store) is minus infinity, so <see cref="ResolveReadAsync"/> passes no minimum then
+    /// for a start older than raw's retention span. Every input errs toward raw.
     /// </summary>
     public static bool UseTable(
         DateTime? filledSince,
@@ -970,8 +971,20 @@ FROM (
             return false;
         }
 
-        return windowEnd - windowStart >= minWindow;
+        return windowEnd - windowStart >= minWindow || rawReadsFrom > windowStart;
     }
+
+    /// <summary>
+    /// The test before any store round trip: whether the gate is worth asking (#12998). A window under
+    /// <paramref name="minWindow"/> asks only when its start is older than <see cref="TimescaleSupport.RawRetentionSpan"/>, so a
+    /// live short window reads raw at no extra cost. <paramref name="utcNow"/> defaults to this process's clock.
+    /// </summary>
+    public static bool MayReadTable(DateTime windowStart, DateTime windowEnd, TimeSpan minWindow, DateTime? utcNow = null) =>
+        windowEnd - windowStart >= minWindow || StartIsOlderThanRaw(windowStart, utcNow);
+
+    /// <summary>Whether <paramref name="windowStart"/> is older than raw's retention, so raw may have dropped it (#12998).</summary>
+    public static bool StartIsOlderThanRaw(DateTime windowStart, DateTime? utcNow = null) =>
+        windowStart < (utcNow ?? DateTime.UtcNow) - TimescaleSupport.RawRetentionSpan;
 
     /// <summary>The clamp (review D4R H3): the table read's own lower bound AT and ABOVE raw's floor,
     /// <c>max(windowStart, rawFloor)</c>; <see cref="ResolveReadAsync"/> extends it below the floor.
@@ -1562,8 +1575,9 @@ FROM (
             /* Review D4R H1: clauses 4 and 5 need no table floor at all, so check them before the two
                remaining round trips (RawChunkFloorSql's metadata read and, worse, PlainTableFloorSql's
                unindexed server-wide scan). A short window or a literal end before appliedThrough can only
-               ever land on "raw" (UseTable's own tail), so failing here saves both queries. */
-            if (windowEnd - windowStart < minWindow || (!splitAtLiteralEnd && literalWindowEnd is DateTime e && e < appliedThrough))
+               ever land on "raw" (UseTable's own tail), so failing here saves both queries. #12998: a short window that
+               starts before raw's retention goes on, since the table may be the only place that holds it. */
+            if (!MayReadTable(windowStart, windowEnd, minWindow, storeNow) || (!splitAtLiteralEnd && literalWindowEnd is DateTime e && e < appliedThrough))
             {
                 return new WideReadPlan(false, windowStart, windowStart, null);
             }
@@ -1583,11 +1597,24 @@ FROM (
                 }
             }
 
+            /* #12998: with no chunk floor (raw is not a hypertable) nothing here shows what the purge deleted, so a start older than raw's
+               retention span has no minimum window. Clause 3 still proves the table. */
+            if (rawFloor is null && StartIsOlderThanRaw(windowStart, storeNow))
+            {
+                minWindow = TimeSpan.Zero;
+            }
+
             /* Clause 2 (filledSince <= max(rawFloor, windowStart)) needs only rawFloor, already in hand from
                RawChunkFloorSql's metadata read (or never set, on a non-Timescale store) — never the table floor.
                An upgraded store whose claim doesn't cover the window yet fails here, before PlainTableFloorSql's
                scan, instead of after it. */
             if (filledSince > ClampedStart(rawFloor, windowStart))
+            {
+                return new WideReadPlan(false, windowStart, windowStart, null);
+            }
+
+            /* #12998: raw holds the short window's start, so clause 5 refuses it and the table floor is not read. */
+            if (windowEnd - windowStart < minWindow && ClampedStart(rawFloor, windowStart) == windowStart)
             {
                 return new WideReadPlan(false, windowStart, windowStart, null);
             }

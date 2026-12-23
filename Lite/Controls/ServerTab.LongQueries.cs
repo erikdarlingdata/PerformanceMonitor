@@ -93,10 +93,13 @@ public partial class ServerTab
             /* View-only DESCENDING-by-duration sort — never flips the reader's chronological ORDER BY. */
             SetDefaultSortIfNone(LongQueryCompletionsGrid, "DurationMicroseconds", ListSortDirection.Descending);
             var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-            await RefreshCappedGridBannerAsync(QueryWindowRelation.LongQueryCompletions, LongQueriesWindowTruncatedBanner, windowStart, windowEnd, task.Result, LocalDataService.LongQueryGridCap, LongQueryRowTimeUtc);
+            Task<PerformanceMonitor.Common.WatchVerdict?> BannerAsync() =>
+                RefreshCappedGridBannerAsync(QueryWindowRelation.LongQueryCompletions, LongQueriesWindowTruncatedBanner, windowStart, windowEnd, task.Result, LocalDataService.LongQueryGridCap, LongQueryRowTimeUtc);
             /* With the trace off the banner speaks and the grid stays silent. */
             if (traceEnabled)
-                await ShowGridNoteAsync(LongQueryCompletionsGrid, "long_query_completions", task.Result.Count, LongQueriesEmptyText.Text(traceEnabled: true));
+                await ShowEmptyGridWatchedAsync(LongQueryCompletionsGrid, LongQueriesWindowTruncatedBanner, "long_query_completions", task.Result.Count, LongQueriesEmptyText.Text(traceEnabled: true), BannerAsync);
+            else
+                await BannerAsync();
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {

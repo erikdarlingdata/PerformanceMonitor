@@ -165,7 +165,7 @@ public sealed class BlockingDatabaseFilterLiveTests
             /* Unfiltered, the sentence is the one it always was. */
             var emptyAll = JsonDocument.Parse(await DarlingMcpBlockingTools.GetBlocking(
                 postgres, ServerName, 1, 50, null, false, now.AddDays(-30).ToString("o"), DatabaseFilter.All, 150, cancellationToken: ct)).RootElement;
-            Assert.Equal("empty", emptyAll.GetProperty("status").GetString());
+            Assert.Equal("unavailable", emptyAll.GetProperty("status").GetString());
             /* #12948: a range from before the server was added was not watched, and says so. */
             Assert.StartsWith("No blocking events found in this window. This server was added on ", emptyAll.GetProperty("message").GetString(), StringComparison.Ordinal);
 

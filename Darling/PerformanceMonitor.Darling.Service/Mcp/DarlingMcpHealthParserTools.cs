@@ -984,7 +984,7 @@ public sealed class DarlingMcpHealthParserTools
             /* #12948: an event of another type proves the session is read, not that this range was watched to its end. */
             return await DarlingServerOfflineNote.EmptyAsync(postgres, c.ServerId, c.DisplayName, c.WindowEnd, WitnessStatus(
                 "empty",
-                notice.WatchSentence is { } unwatched
+                (notice.WatchSentence ?? notice.TruncationNote) is { } unwatched
                     ? $"{quiet}. {unwatched}"
                     : $"{quiet}, but its system_health session is being read (the collector last stored an event of another type at {Stamp(alive)}), so for this category the absence is a measurement: the engine did not record one in this window. Not a blind spot.",
                 sourceObserved: true, alive, lastCapturedOfTypeAt: null, eventsInWindow: 0,
@@ -1004,7 +1004,7 @@ public sealed class DarlingMcpHealthParserTools
             /* #12948: the newest run speaks for its own read, so the all-clear also needs the range watched to its end. */
             return await DarlingServerOfflineNote.EmptyAsync(postgres, c.ServerId, c.DisplayName, c.WindowEnd, WitnessStatus(
                 "empty",
-                notice.WatchSentence is { } unwatched
+                (notice.WatchSentence ?? notice.TruncationNote) is { } unwatched
                     ? $"{quiet}. {unwatched}"
                     : $"{quiet}, and that is a true negative rather than missing data: the system_health collector's newest run read the live session through its event_file target and found no events. get_collection_health shows the run history.",
                 sourceObserved: true, lastCapturedAt: null, lastCapturedOfTypeAt: null, eventsInWindow: 0,

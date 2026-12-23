@@ -131,7 +131,7 @@ public sealed class TrendBucketingToolTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(5.0, a1.GetProperty("peak_read_latency_ms").GetDouble(), 6);
 
         var missing = Root(await McpIoTools.GetFileIoTrend(service, _serverManager, ServerName, 1, "2026-03-04T11:00:00Z", database_name: "dbNope"));
-        Assert.Equal("empty", missing.GetProperty("status").GetString());
+        Assert.Equal("unavailable", missing.GetProperty("status").GetString());   /* no run is logged, so nothing was watched (#12948) */
         Assert.Contains("'dbNope'", missing.GetProperty("message").GetString()!, StringComparison.Ordinal);
 
         /* An unusable width is refused before anything is read; a width over the cap names the width that fits

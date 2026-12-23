@@ -182,6 +182,8 @@ VALUES ($1, $2, $3, $4, $5, 'rpc_completed', $6, 'SELECT 1', $7)",
     private async Task<McpInProcessHost> StartLongQueryHostAsync()
     {
         await SeedAsync();
+        await WatchedRuns.SeedAsync(_duckDb, _listedId, Listed, "long_query_completions", 24);
+        await WatchedRuns.SeedAsync(_duckDb, _unlistedId, Unlisted, "long_query_completions", 24);
         _host = await McpInProcessHost.StartAsync(
             new[] { typeof(McpLongQueryTools) },
             type => type == typeof(LocalDataService) || type == typeof(ServerManager),

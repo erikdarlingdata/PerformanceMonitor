@@ -53,6 +53,8 @@ const answers = (words) => ({
   pastWindow: { status: "empty", ...words, message: noData, hints: { effective_start: at } },
   /* The tool's answer for a window with no kept collection (a gap). */
   nothingKept: { status: "empty", ...words, hints: { window_truncated: true, truncation_note: nothingRead } },
+  /* The same range once the service says "unavailable" for it (#12948). */
+  nothingWatched: { status: "unavailable", ...words, message: nothingRead, hints: { window_truncated: true, window_state: "every_run_failed", truncation_note: nothingRead } },
   /* The web adds its note at the top level of a partly held answer. */
   partly: { status: "empty", ...words, hints: toolPart, ...part },
   held: { status: "empty", ...words, hints: { window_truncated: false, effective_start: at } },
@@ -101,6 +103,8 @@ const { sectionCard } = await load("/pages/query-tag-usage.js");
 const { renderFindings } = await load("/pages/analysis-findings.js");
 const { seriesTrendPanel } = await load("/pages/server-tabs/shared.js");
 const { fileIoPanel } = await load("/pages/server-tabs/sql-io.js");
+const { SERVER_TABS } = await load("/pages/server-tabs.js");
+const { READ_FIELDS } = await load("/read-fields.js");
 
 const judged = {
   held: { window_truncated: false, window_state: "all_clear", effective_start: at },
@@ -143,6 +147,18 @@ for (const [name, fields] of Object.entries(judged)) {
   const charts = [seriesTrendPanel("example-01", { hours: 24, label: "last 24 hours" }, "file_io_throughput"), fileIoPanel("example-01", { hours: 24, label: "last 24 hours" })];
   await settle();
   row.ioCharts = charts.map((c) => c.textContent).join(" ");
+  /* get_blocking_stats answers for two collectors, each window with its own state and note. */
+  const own2 = { state: fields.window_state, note: fields.truncation_note || null };
+  const clear = { state: "all_clear", note: null };
+  const stats2 = (blocking, deadlocks) => ({ blocking_duration: [], deadlock_severity: [], windows: { blocking, deadlocks } });
+  reply = stats2(clear, own2);
+  const tab = SERVER_TABS.find((t) => t.id === "blocking").build("example-01", { hours: 24, label: "last 24 hours" });
+  await settle();
+  const severity = (Array.isArray(tab) ? tab : [tab]).flatMap((n) => n.findAll((p) => / panel |^panel | panel$|^panel$/.test(String(p.className))));
+  row.deadlockSeverity = severity.find((p) => p.textContent.startsWith("Deadlock Severity")).textContent;
+  const fieldsOf = READ_FIELDS.get_blocking_stats;
+  row.tileLine = VIZ.line(stats2(own2, clear), { ...fieldsOf.line, read: "get_blocking_stats" }).textContent;
+  row.tileTable = VIZ.table(stats2(own2, clear), { ...fieldsOf.table, read: "get_blocking_stats" }).textContent;
   claims[name] = row;
 }
 out.claims = claims;

@@ -388,7 +388,7 @@ public sealed class FinOpsPagesReadabilityTests
     {
         var host = (Panel)VisualTreeHelper.GetParent(grid);
         var sentences = Descendants(host).OfType<TextBlock>()
-            .Where(t => t.IsVisible && t.ActualWidth > 0 && t.Text.StartsWith("No ", StringComparison.Ordinal) && !Descendants(grid).Contains(t))
+            .Where(t => t.IsVisible && t.ActualWidth > 0 && (t.Name.EndsWith("NoDataMessage", StringComparison.Ordinal) || t.Text.StartsWith("No ", StringComparison.Ordinal)) && !Descendants(grid).Contains(t))
             .ToList();
         if (sentences.Count != 1)
         {

@@ -96,6 +96,7 @@ public partial class ServerTab : UserControl
 
     private async System.Threading.Tasks.Task LoadActiveQueriesSlicerAsync()
     {
+        var load = BeginStripLoad(ActiveQueriesSlicer);
         /* #11847: started without being awaited from a refresh pass, so it outlives the pass and the pass being superseded must not
            interrupt it: it runs with no scope. The change stays inside this async method. */
         ReadScope.Clear();
@@ -118,7 +119,13 @@ public partial class ServerTab : UserControl
             _activeQueriesSlicerMetric = "Sessions";
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, queryFrom, queryTo, DateTime.UtcNow);
             if (data.Count == 0)
-                ActiveQueriesSlicer.ShowEmpty(EmptyPanelText("query_snapshots", data.Count, "No active query samples in this window."));
+            {
+                const string ownText = "No active query samples in this window.";
+                var text = EmptyPanelText("query_snapshots", data.Count, ownText);
+                var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+                await ShowEmptyStripWatchedAsync(ActiveQueriesSlicer, load, ActiveQueriesWindowTruncatedBanner, ownText, text == ownText ? null : text,
+                    () => JudgeRelationForBannerAsync(QueryWindowRelation.QuerySnapshots, windowStart, windowEnd, overRows: false));
+            }
             else
                 ActiveQueriesSlicer.LoadData(data, "Sessions", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }
@@ -143,7 +150,8 @@ public partial class ServerTab : UserControl
                 TabFirstLoad.RowsHanded();
                 LiveSnapshotIndicator.Text = "";
                 /* The banner takes e.StartUtc/e.EndUtc, the selection's own UTC bounds (same as the three Queries grids). */
-                await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, e.StartUtc, e.EndUtc);
+                await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, e.StartUtc, e.EndUtc, overRows: snapshots.Count > 0);
+                HideBannerSaidByStrip(ActiveQueriesSlicer, ActiveQueriesWindowTruncatedBanner, snapshots.Count);
             });
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
@@ -177,6 +185,7 @@ public partial class ServerTab : UserControl
     /// <summary>Loads the strip over the two instants the grid read took, so its window is the grid's window.</summary>
     private async System.Threading.Tasks.Task LoadQueryStatsSlicerAsync(DateTime startUtc, DateTime endUtc)
     {
+        var load = BeginStripLoad(QueryStatsSlicer);
         /* #11847: started without being awaited from a refresh pass, so it outlives the pass and the pass being superseded must not
            interrupt it: it runs with no scope. The change stays inside this async method. */
         ReadScope.Clear();
@@ -189,7 +198,13 @@ public partial class ServerTab : UserControl
             foreach (var bucket in data) bucket.Value = bucket.TotalElapsed;
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(0, startUtc, endUtc, DateTime.UtcNow);
             if (data.Count == 0)
-                QueryStatsSlicer.ShowEmpty(EmptyPanelText("query_stats", data.Count, "No query statistics in this window."));
+            {
+                const string ownText = "No query statistics in this window.";
+                var text = EmptyPanelText("query_stats", data.Count, ownText);
+                var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(0, startUtc, endUtc);
+                await ShowEmptyStripWatchedAsync(QueryStatsSlicer, load, QueryStatsWindowTruncatedBanner, ownText, text == ownText ? null : text,
+                    () => JudgeCollectorAsync("query_stats", windowStart, windowEnd));
+            }
             else
                 QueryStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
             UpdateQueryStatsEmptyMessage();
@@ -241,6 +256,7 @@ public partial class ServerTab : UserControl
     /// </summary>
     private async System.Threading.Tasks.Task LoadQueryStoreSlicerAsync(CancellationToken ct = default)
     {
+        var load = BeginStripLoad(QueryStoreSlicer);
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
@@ -257,7 +273,14 @@ public partial class ServerTab : UserControl
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
             {
-                QueryStoreSlicer.ShowEmpty(QueryStoreEmptyWindowText);
+                var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+                await ShowEmptyStripWatchedAsync(QueryStoreSlicer, load, QueryStoreWindowTruncatedBanner, QueryStoreEmptyWindowText, outranks: null,
+                    () => JudgeCollectorAsync("query_store", windowStart, windowEnd));
+                if (ct.IsCancellationRequested || !IsNewestLoad(QueryStoreSlicer, load))
+                {
+                    return;
+                }
+
                 var healthSchedule = _queryStoreHealthSchedule();
                 await ShowQueryStoreEmptyReasonAsync(
                     QueryStoreSlicer, _dataService, _serverId, _server.DisplayName,
@@ -356,6 +379,7 @@ public partial class ServerTab : UserControl
 
     private async System.Threading.Tasks.Task LoadProcStatsSlicerAsync()
     {
+        var load = BeginStripLoad(ProcStatsSlicer);
         /* #11847: started without being awaited from a refresh pass, so it outlives the pass and the pass being superseded must not
            interrupt it: it runs with no scope. The change stays inside this async method. */
         ReadScope.Clear();
@@ -369,7 +393,13 @@ public partial class ServerTab : UserControl
             foreach (var bucket in data) bucket.Value = bucket.TotalElapsed;
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
-                ProcStatsSlicer.ShowEmpty(EmptyPanelText("procedure_stats", data.Count, "No procedure statistics in this window."));
+            {
+                const string ownText = "No procedure statistics in this window.";
+                var text = EmptyPanelText("procedure_stats", data.Count, ownText);
+                var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+                await ShowEmptyStripWatchedAsync(ProcStatsSlicer, load, ProcStatsWindowTruncatedBanner, ownText, text == ownText ? null : text,
+                    () => JudgeRelationForBannerAsync(QueryWindowRelation.ProcedureStats, windowStart, windowEnd, overRows: false));
+            }
             else
                 ProcStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }
@@ -390,7 +420,8 @@ public partial class ServerTab : UserControl
                 TabFirstLoad.RowsHanded();
                 /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */
                 await RefreshProcStatsComparisonAsync(e.StartUtc, e.EndUtc);
-                await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.ProcedureStats, ProcStatsWindowTruncatedBanner, e.StartUtc, e.EndUtc);
+                await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.ProcedureStats, ProcStatsWindowTruncatedBanner, e.StartUtc, e.EndUtc, overRows: procStats.Count > 0);
+                HideBannerSaidByStrip(ProcStatsSlicer, ProcStatsWindowTruncatedBanner, procStats.Count);
                 await UpdateProcStatsLeftOutBannerAsync(procStats.Count, procLeftOut, e.StartUtc, e.EndUtc);
             });
         }

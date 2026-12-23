@@ -72,7 +72,7 @@ public sealed class DarlingMcpHealthTools
 
             var now = DateTime.UtcNow;
             var watched = await DarlingFleetReader.ReadCardsWatchedAsync(
-                postgres, [resolved.ServerId], now.AddHours(-DarlingHealthReader.ServerSummaryCountsWindowHours), now, now, cancellationToken, logger);
+                postgres, [resolved.ServerId], new HashSet<int>(), now.AddHours(-DarlingHealthReader.ServerSummaryCountsWindowHours), now, now, cancellationToken, logger);
 
             return JsonSerializer.Serialize(new
             {
@@ -86,7 +86,7 @@ public sealed class DarlingMcpHealthTools
                 memory_captured_at = McpHelpers.FormatUtcInstant(summary.MemoryCapturedAt),
                 blocking_count = summary.BlockingCount,
                 /* #12948: a 0 is a measurement only when its collector watched the window to its end. */
-                blocking_measured = summary.BlockingCount > 0 || CardWatchReader.BlockingWatched(watched, resolved.ServerId),
+                blocking_measured = summary.BlockingCount > 0 || CardWatchReader.BlockingWatched(watched, resolved.ServerId, isPostgres: false),
                 deadlock_count = summary.DeadlockCount,
                 deadlocks_measured = summary.DeadlockCount > 0 || CardWatchReader.DeadlocksWatched(watched, resolved.ServerId, isPostgres: false),
                 counts_window_hours = DarlingHealthReader.ServerSummaryCountsWindowHours,

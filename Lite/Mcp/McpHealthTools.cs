@@ -1251,22 +1251,27 @@ public sealed class McpHealthTools
                         $"No collector runs have EVER been recorded for {resolved.DisplayName}. This is not an empty window: collection has not run at all for this server. Check that collection is running and that the server is enabled; get_collection_health will be equally empty until it does.");
                 }
 
-                var emptyNotice = await NoticeAsync(emptyAnswer: true);
+                /* #12948: a window with no logged run of any collector was not watched, whatever the filters were. */
+                var windowHoldsRuns = filtered && await dataService.CountRecentCollectionLogAsync(
+                    resolved.ServerId, hours, asOfUtc: windowEnd, collectorName: null, minDurationMs: null, status: null) > 0;
 
-                if (filtered)
+                if (windowHoldsRuns)
                 {
+                    var filteredNotice = await NoticeAsync(emptyAnswer: true);
                     return McpHelpers.Status(
                         "empty",
                         $"No collector runs on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))} matched {McpHelpers.DescribeCollectionLogFilters(collector_name, min_duration_ms, status)}. This says nothing about the window as a whole: the filters were applied, so unfiltered runs may well exist. Drop them to see what the window holds, and check collector_name against the names get_collection_health lists, since it is matched exactly.",
-                        emptyNotice.AsHints());
+                        filteredNotice.AsHints());
                 }
 
-                return McpHelpers.Status(
+                var emptyNotice = await McpQueryTools.WindowNoticeAsync(
+                    () => Task.FromResult<DateTime?>(null), requestedStart, windowEnd, "collection_log", emptyAnswer: true) with { WindowState = "not_held" };
+                return McpHelpers.WatchedStatus(McpHelpers.Status(
                     "empty",
                     emptyNotice.QuietUnlessCut(
                         factual: $"No collector runs recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
-                        coveredClaim: ". This server HAS collected before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent runs."),
-                    emptyNotice.AsHints());
+                        coveredClaim: "."),
+                    emptyNotice.AsHints()));
             }
 
             var notice = await NoticeAsync(emptyAnswer: false);
@@ -1444,10 +1449,10 @@ public sealed class McpHealthTools
                         $"No collector runs fleet-wide {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))} matched {McpHelpers.DescribeCollectionLogFilters(collector_name, min_duration_ms, status)}. This says nothing about the window as a whole: the filters were applied, so unfiltered runs may well exist. Drop them to see what the window holds.");
                 }
 
-                return McpHelpers.Status(
+                return McpHelpers.WatchedStatus(McpHelpers.Status(
                     "empty",
                     $"No collector runs recorded fleet-wide {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}. At least one enabled server has collected before, but no run is logged in this window, so nothing shows that any server was watched in it: widen hours_back to find the most recent runs.",
-                    new { window_state = "not_held" });
+                    new { window_state = "not_held" }));
             }
 
             var result = rows.Select(r => new

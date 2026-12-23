@@ -162,7 +162,8 @@ public sealed class LiteQueryTagGridTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(Cpu(plan.Rows.Single(r => r.Kind == "total")), Cpu(parent) + Cpu(plan.Rows.Single(r => r.Kind == "untagged")), 3);
         Assert.Equal(15_000, Cpu(plan.Rows.Single(r => r.Kind == "total")), 3);
         Assert.Equal(6, view.Tables.Count);
-        Assert.Equal("empty", view.Tables.Single(t => t.Section == "query_store").Status);
+        /* No collector run is logged, so an empty section is no all-clear (#12948). */
+        Assert.Equal("unavailable", view.Tables.Single(t => t.Section == "query_store").Status);
         Assert.DoesNotContain(view.Tables, t => t.Title.Contains("all sections", StringComparison.OrdinalIgnoreCase));
         /* The by-tag view writes a child's path with the same separator as the grids' Tag column and the reads (#6037 review). */
         Assert.Contains(plan.Rows, r => r.Kind == "tag" && r.Label == "A" + QueryTagReadScope.PathSeparator + "A2");
@@ -205,8 +206,8 @@ public sealed class LiteQueryTagGridTests : IClassFixture<SharedDuckDbFixture>
         var view = QueryTagUsageView.Build(data, [(Server, "one"), (Server + 1, "two")], true, null);
 
         Assert.Contains(view.Tables, t => t.Title == "Plan cache - one");
-        Assert.Contains(view.Tables, t => t.Title == "Plan cache - two" && t.Status == "empty");
-        Assert.Contains(view.Tables, t => t.Title == "Plan cache - all servers");
+        Assert.Contains(view.Tables, t => t.Title == "Plan cache - two" && t.Status == "unavailable");
+        Assert.Equal("Total (all servers), 1 of 2 servers measured", view.Tables.Single(t => t.Title == "Plan cache - all servers").Rows.Single().Label);
     }
 
     [Fact]

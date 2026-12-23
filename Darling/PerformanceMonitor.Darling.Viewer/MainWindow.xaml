@@ -1002,10 +1002,10 @@
                                                Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,10,0" VerticalAlignment="Center"/>
                                     <TextBlock FontSize="11" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,16,0" VerticalAlignment="Center"
                                                Text="{Binding TotalBlockingText}"
-                                               ToolTip="{Binding TotalBlockingDetail}"/>
+                                               ToolTip="{Binding TotalBlockingTooltip}"/>
                                     <TextBlock FontSize="11" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,16,0" VerticalAlignment="Center"
                                                Text="{Binding TotalDeadlocksText}"
-                                               ToolTip="{Binding DeadlockCoverageTooltip}"/>
+                                               ToolTip="{Binding TotalDeadlocksTooltip}"/>
                                     <!-- #3029: how much of the fleet the deadlock total beside it actually
                                          read. v_deadlocks is the SQL Server extended-event capture and
                                          nothing else, so on a PostgreSQL fleet that total is structurally

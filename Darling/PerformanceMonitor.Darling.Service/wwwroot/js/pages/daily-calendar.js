@@ -225,7 +225,7 @@ export function dailyHealthCalendar({ server, initial, read, renderTable, openDa
     if (res.kind === "error") entry = { failure: res.message };
     /* "empty" is a month with no collected day while the server has history elsewhere: a month of "no data" cells, which is the
        true answer, and the read's sentence says so under it. "unavailable" is a server nothing was ever collected for. */
-    else if (res.kind === "empty") entry = { ...monthDays([], [], month), note: res.message, neverCollected: res.status === "unavailable" };
+    else if (res.kind === "empty") entry = { ...monthDays([], [], month), note: res.message, neverCollected: res.status === "unavailable" && !res.notHeld };
     else entry = monthDays((res.data || {}).days, (res.data || {}).days_missing, month);
     if (!entry.failure) loaded.set(key, entry);
     return entry;

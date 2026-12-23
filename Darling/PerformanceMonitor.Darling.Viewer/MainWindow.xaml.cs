@@ -1725,7 +1725,8 @@ public partial class MainWindow : Window
         }
 
         /* #12948: one read for the page. It never throws but for a cancel, and every path that builds a card stamps from it. */
-        var cardsWatched = service.ReadCardsWatchedAsync(list.Select(s => s.ServerId).ToList(), nowUtc);
+        var cardsWatched = service.ReadCardsWatchedAsync(
+            list.Select(s => s.ServerId).ToList(), list.Where(s => s.IsPostgres).Select(s => s.ServerId).ToHashSet(), nowUtc);
         var reads = new FleetOverviewLoad.Reads(
             () => service.GetDeadlockRateThresholdsAsync(),
             () => service.GetBlockingBandThresholdsAsync(),

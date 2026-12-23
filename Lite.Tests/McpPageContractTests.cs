@@ -792,6 +792,7 @@ VALUES ($1, $2, $3, $4, $5, 'attention', 'Db', '0', NULL)",
     [Fact]
     public async Task GetActiveQueries_FiltersInTheQuery_KeepsHeadBlockers_AndNamesAbsentOnes()
     {
+        await SnapshotsWatchedAsync();
         var t = WholeSecondsNow().AddMinutes(-2);
         await SeedSnapshotAsync(t, 55, "Db", "UPDATE Posts SET Score = 1", blockingSessionId: 60, cpuMs: 500);
         await SeedSnapshotAsync(t, 60, "Db", "WAITFOR DELAY '00:05'", blockingSessionId: 0, cpuMs: 1);
@@ -896,6 +897,7 @@ VALUES ($1, $2, $3, $4, $5, 'attention', 'Db', '0', NULL)",
     [Fact]
     public async Task GetActiveQueries_WaitTypeFilter_IsInTheQuery_AnyCase_AndNamedInTheMiss()
     {
+        await SnapshotsWatchedAsync();
         var t = WholeSecondsNow().AddMinutes(-2);
         await SeedSnapshotAsync(t, 55, "Db", "UPDATE Posts SET Score = 1", blockingSessionId: 60, cpuMs: 500);
         await SeedSnapshotAsync(t, 60, "Db", "WAITFOR DELAY '00:05'", blockingSessionId: 0, cpuMs: 1, waitType: "WAITFOR");
@@ -1430,6 +1432,12 @@ VALUES ($1, $2, $3, $4, 'Db', $5, '0xPLANHASH', $6, '0xPLANH', $7, $2, $2, 10, $
 
     /// <summary>One query_snapshots row. <paramref name="waitType"/> is the row's own wait; left null it is the old default, LCK_M_X for a
     /// blocked row and no wait for the rest (#5235 lets a test name any wait, a trailing space included).</summary>
+    /// <summary>#12948: good query_snapshots runs over the last hour, so a filter that matches nothing is a true negative.</summary>
+    private Task SnapshotsWatchedAsync() => ExecAsync("""
+        INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+        SELECT 710000 + m.range, $1, 'x', 'query_snapshots', $2 - to_minutes(CAST(m.range AS BIGINT)), 'SUCCESS', 1 FROM range(0, 65, 5) AS m
+        """, _serverId, DateTime.UtcNow);
+
     private Task SeedSnapshotAsync(DateTime at, int sessionId, string database, string text, int blockingSessionId, long cpuMs, string? waitType = null, string? programName = null) => ExecAsync(@"
 INSERT INTO query_snapshots
     (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, blocking_session_id,

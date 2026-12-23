@@ -301,7 +301,8 @@ public sealed class BlockingDatabaseFilterToolTests : IClassFixture<SharedDuckDb
     [Fact]
     public async Task BlockingStats_FilteredEmpty_SaysBlockingForTheDatabase_AndKeepsTheEmptyStatus()
     {
-        await SeedRunAsync("blocked_process_report", Minute(10));
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "blocked_process_report", 25);
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "deadlocks", 25);
         await SeedReportAsync(Minute(30), "DbA", 11);
 
         var root = Parse(await McpHealthTools.GetBlockingStats(

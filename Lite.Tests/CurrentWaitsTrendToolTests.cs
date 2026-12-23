@@ -112,7 +112,7 @@ public sealed class CurrentWaitsTrendToolTests : IClassFixture<SharedDuckDbFixtu
 
         var root = JsonDocument.Parse(await McpHealthTools.GetCurrentWaitsTrend(service, _serverManager, ServerName, 1, null)).RootElement;
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         Assert.DoesNotContain("all-clear", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
         Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
         Assert.Equal(JsonValueKind.Null, root.GetProperty("hints").GetProperty("effective_start").ValueKind);
