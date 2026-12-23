@@ -55,26 +55,44 @@ public sealed class RdsLogSource
     /// <summary>
     /// #4708: runs <paramref name="pass"/> (one fetch, store and commit) again while it reports
     /// <see cref="LogChunk.ReadAgain"/>, at most <see cref="MaxPassesPerCycle"/> times, adding the outcomes. A pass
-    /// that throws ends the cycle with the earlier passes stored and committed.
+    /// that throws ends the cycle with the earlier passes stored and committed. Their counts are held for this
+    /// <paramref name="caller"/> and instance, and added to the next outcome it gets (#12851).
     /// </summary>
-    public static async Task<RdsIngestOutcome> RunPassesAsync(Func<Task<(RdsIngestOutcome Outcome, bool ReadAgain)>> pass)
+    public async Task<RdsIngestOutcome> RunPassesAsync(
+        string caller, int serverId, string host, Func<Task<(RdsIngestOutcome Outcome, bool ReadAgain)>> pass)
     {
         ArgumentNullException.ThrowIfNull(pass);
 
+        var key = (caller, serverId, host);
         var total = RdsIngestOutcome.NotReached;
 
-        for (var attempt = 1; attempt <= MaxPassesPerCycle; attempt++)
+        try
         {
-            var (outcome, readAgain) = await pass();
-            total = attempt == 1 ? outcome : total.Plus(outcome);
-
-            if (!readAgain)
+            for (var attempt = 1; attempt <= MaxPassesPerCycle; attempt++)
             {
-                break;
+                var (outcome, readAgain) = await pass();
+                total = attempt == 1 ? outcome : total.Plus(outcome);
+
+                if (!readAgain)
+                {
+                    break;
+                }
             }
         }
+        catch
+        {
+            lock (_stateLock)
+            {
+                _unreportedCounts[key] = _unreportedCounts.GetValueOrDefault(key).Plus(total.CountsOnly());
+            }
 
-        return total;
+            throw;
+        }
+
+        lock (_stateLock)
+        {
+            return _unreportedCounts.Remove(key, out var held) ? total.Plus(held) : total;
+        }
     }
 
     /// <summary>
@@ -109,6 +127,9 @@ public sealed class RdsLogSource
     private readonly object _stateLock = new();
 
     private readonly Dictionary<string, string> _markers = new(StringComparer.Ordinal);
+
+    /// <summary>#12851: the counts of the passes that finished before one threw, until an outcome carries them.</summary>
+    private readonly Dictionary<(string Caller, int ServerId, string Host), RdsIngestOutcome> _unreportedCounts = new();
 
     /// <summary>Test-only visibility into which marker keys survive a commit (#4053 review round 2, item 3):
     /// whether <paramref name="key"/> (an "instance|file" pair) still holds a marker.</summary>
