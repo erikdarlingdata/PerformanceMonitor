@@ -24,7 +24,7 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed class StoreHostProfileCache : IDisposable
 {
     /// <summary>The production singleton, registered once per host start (<c>DarlingMcpHostService.cs</c>,
-    /// <c>DarlingWebEndpoints.cs</c>'s direct-call dispatch) so every caller shares the same 5-minute window.
+    /// <c>DarlingWebEndpoints.cs</c>'s direct-call dispatch) so every caller of one login role shares a 5-minute window.
     /// A test builds its own instance instead, with an injected clock.</summary>
     public static readonly StoreHostProfileCache Shared = new(TimeSpan.FromMinutes(5));
 
