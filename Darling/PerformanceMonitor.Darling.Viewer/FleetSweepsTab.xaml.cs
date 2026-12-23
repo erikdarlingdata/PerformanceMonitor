@@ -79,7 +79,7 @@ public partial class FleetSweepsTab : UserControl
         }
         catch (Exception ex)
         {
-            ViewerLogger.Instance.Error("FleetSweeps", "store host read failed", ex);
+            ViewerLogger.Error("FleetSweeps", "store host read failed", ex);
             view = StoreHostView.Only(ViewerDataService.StoreHostFailedText);
         }
 
