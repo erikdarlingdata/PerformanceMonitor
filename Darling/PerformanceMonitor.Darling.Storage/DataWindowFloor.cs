@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// scope. The caller compares it with the window start (<see cref="RawWindowFloor.IsTruncated"/>).
 ///
 /// <para>Coverage, not the oldest row: waiting_tasks and query_snapshots hold rows only while something waits or runs. A
-/// server's start is the later of two instants, moved earlier only by its rows in the window:</para>
+/// server's start is the latest of these instants, moved earlier only by its rows in the window:</para>
 /// <list type="bullet">
 /// <item><b>First collection:</b> <c>collect.servers.created_date</c>, which no purge touches (collection_log can be kept
 /// shorter).</item>
@@ -31,6 +31,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// relations the gated purge owns and <see cref="DarlingRetentionHorizons.BaselineServingRawCollectors"/> have no schedule
 /// edge. They use the server's oldest row at or before the window end (<see cref="FloorSql"/>), valid because these are
 /// dense.</item>
+/// <item><b>The collector's first run in the window</b> (#12846, a source with a schedule edge and a collector): counted when the
+/// collector logged no run in the lookback before the window (a day, or two default intervals if longer) and the log shows the
+/// server there at least one interval before the window. So a collector stopped longer than the lookback that restarts inside the
+/// window counts too. A schedule override too slow for the lookback does not count, nor does a shorter log. A failed run is a run.</item>
 /// </list>
 ///
 /// <para>A server counts when it holds a row in [start, end] or a logged run there, so a stopped server's old rows cannot hide a
@@ -228,7 +232,7 @@ public static class DataWindowFloor
     /// <summary>
     /// The probe over <paramref name="sources"/>: $1 window end, $2 start, $3 probe clock (naive UTC), $4 the scope's servers when
     /// given. The earliest answer across sources wins. A source with <see cref="Source.RetentionDefaultDays"/> takes the later of
-    /// the purge cutoff and first collection; otherwise the server's oldest row.
+    /// the purge cutoff, first collection and (with a collector) <see cref="FirstRunSql"/>; otherwise the server's oldest row.
     /// <para>Each <see cref="Source.LowerBoundUtc"/> adds a naive UTC parameter after the scope's ($4 fleet, $5 otherwise).</para>
     /// <para><paramref name="perServer"/> (#7010) returns (server name, coverage start) rows, so a fleet panel reads once.</para>
     /// </summary>
@@ -282,7 +286,10 @@ public static class DataWindowFloor
                 var horizon = collector is null
                     ? days.ToString(System.Globalization.CultureInfo.InvariantCulture)
                     : $"COALESCE((SELECT LEAST(o.retention_days, {CollectorScheduleDefaults.MaxRetentionDays}) FROM config.config_collector_schedules AS o WHERE o.server_id IS NULL AND lower(o.collector_name) = '{collector}' AND o.retention_days >= 1 LIMIT 1), {days.ToString(System.Globalization.CultureInfo.InvariantCulture)})";
-                coverage = $"GREATEST($3 - make_interval(days => {horizon}), s.created_date)";
+                /* #12846: a runs source's window read (w) is already the collector's first run; a table source reads it once (r). */
+                var runs = source.LogCollectorName ?? collector;
+                var firstRun = runs is null ? string.Empty : ", " + FirstRunSql(runs, source.LogCollectorName is null ? "r.t" : "w.t");
+                coverage = $"GREATEST($3 - make_interval(days => {horizon}), s.created_date{firstRun})";
             }
             else
             {
@@ -332,11 +339,23 @@ public static class DataWindowFloor
             sql.Append("        ORDER BY f.").Append(time).Append('\n');
             sql.Append("        LIMIT 1\n");
             sql.Append("    ) AS w ON TRUE\n");
-            sql.Append("    WHERE (w.t IS NOT NULL");
-            if (collector is not null)
+            /* #12846: a schedule-edge table's collector run in the window both counts the server and may start its coverage. */
+            var runsInWindow = collector is null
+                ? null
+                : $"FROM {schema}.collection_log AS c WHERE c.server_id = s.server_id AND c.collector_name = '{collector}' AND c.collection_time > $2 AND c.collection_time <= $1";
+            var runsJoined = runsInWindow is not null && source.RetentionDefaultDays is not null;
+            if (runsJoined)
             {
-                sql.Append("\n           OR EXISTS (SELECT 1 FROM ").Append(schema).Append(".collection_log AS c WHERE c.server_id = s.server_id AND c.collector_name = '")
-                    .Append(collector).Append("' AND c.collection_time > $2 AND c.collection_time <= $1)");
+                sql.Append("    LEFT JOIN LATERAL\n");
+                sql.Append("    (\n");
+                sql.Append("        SELECT c.collection_time AS t ").Append(runsInWindow).Append(" ORDER BY c.collection_time LIMIT 1\n");
+                sql.Append("    ) AS r ON TRUE\n");
+            }
+
+            sql.Append("    WHERE (w.t IS NOT NULL");
+            if (runsInWindow is not null)
+            {
+                sql.Append("\n           OR ").Append(runsJoined ? "r.t IS NOT NULL" : "EXISTS (SELECT 1 " + runsInWindow + ")");
             }
 
             sql.Append(")\n");
@@ -353,6 +372,22 @@ public static class DataWindowFloor
         }
 
         return sql.ToString();
+    }
+
+    /* #12846: firstRun (the collector's first run in the window), or NULL (which GREATEST ignores). Both log reads are bounded by
+       constants around $2, so the planner prunes every other chunk. The names and intervals come from the catalog, never a caller. */
+    private static string FirstRunSql(string collector, string firstRun)
+    {
+        var schema = PgSchemaGenerator.CollectSchema;
+        var minutes = CollectorScheduleDefaults.All.TryGetValue(collector, out var entry) ? entry.FrequencyMinutes : 0;
+        /* An on-load collector (0) runs about once a day. */
+        var period = minutes == 0 ? 1440 : minutes;
+        var lookback = Math.Max(2 * period, 1440).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var interval = $"COALESCE((SELECT LEAST(o.frequency_minutes, {CollectorScheduleDefaults.MaxFrequencyMinutes}) FROM config.config_collector_schedules AS o WHERE (o.server_id = s.server_id OR o.server_id IS NULL) AND lower(o.collector_name) = '{collector}' AND o.frequency_minutes >= 0 ORDER BY o.server_id NULLS LAST LIMIT 1), {minutes.ToString(System.Globalization.CultureInfo.InvariantCulture)})";
+        var from = $"$2 - make_interval(mins => {lookback})";
+        return $"CASE WHEN NOT EXISTS (SELECT 1 FROM {schema}.collection_log AS g WHERE g.server_id = s.server_id AND g.collector_name = '{collector}' AND g.collection_time >= {from} AND g.collection_time <= $2)"
+            + $" AND EXISTS (SELECT 1 FROM {schema}.collection_log AS p WHERE p.server_id = s.server_id AND p.collection_time >= {from} AND p.collection_time <= $2 - make_interval(mins => {period.ToString(System.Globalization.CultureInfo.InvariantCulture)}))"
+            + $" AND 2 * {interval} <= {lookback} THEN {firstRun} END";
     }
 
     /// <summary>
