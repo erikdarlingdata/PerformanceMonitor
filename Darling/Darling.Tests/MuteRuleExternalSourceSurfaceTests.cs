@@ -235,9 +235,9 @@ public sealed class MuteRuleExternalSourceSurfaceTests
         var without = new MuteRule { ServerName = "SQL01" };
         var rules = new[] { withSource };
 
-        Assert.Null(DarlingMcpAlertTools.FindDuplicate(rules, without, DateTime.UtcNow));
-        Assert.Null(DarlingMcpAlertTools.FindDuplicate(rules, new MuteRule { ServerName = "SQL01", ExternalSource = "zabbix" }, DateTime.UtcNow));
-        Assert.Same(withSource, DarlingMcpAlertTools.FindDuplicate(rules, new MuteRule { ServerName = "SQL01", ExternalSource = "nagios" }, DateTime.UtcNow));
+        Assert.Null(MuteRuleDuplicates.Find(rules, without, DateTime.UtcNow));
+        Assert.Null(MuteRuleDuplicates.Find(rules, new MuteRule { ServerName = "SQL01", ExternalSource = "zabbix" }, DateTime.UtcNow));
+        Assert.Same(withSource, MuteRuleDuplicates.Find(rules, new MuteRule { ServerName = "SQL01", ExternalSource = "nagios" }, DateTime.UtcNow));
     }
 
     [Fact]

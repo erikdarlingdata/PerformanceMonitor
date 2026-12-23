@@ -182,6 +182,11 @@ public sealed partial class DarlingMcpAlertTools
                 return Outcome("invalid", coreWindowProblem);
             }
 
+            if (PatternRefusal(rule) is { } coreScopeProblem)
+            {
+                return Outcome("invalid", coreScopeProblem);
+            }
+
             /* #7198: the web create holds a new rule to the create tool's rule, so an expiry already past is refused here too. */
             if (PastExpiryRefusal(rule.ExpiresAtUtc, rule.CreatedAtUtc, "expires_at_utc") is { } corePastExpiry)
             {
@@ -568,6 +573,11 @@ public sealed partial class DarlingMcpAlertTools
                 return Outcome("invalid", windowProblem);
             }
 
+            if (PatternRefusal(merged, existing) is { } scopeProblem)
+            {
+                return Outcome("invalid", scopeProblem);
+            }
+
             if (!merged.TryNormalizeRecurrence(out var mergedRecurrenceProblem))
             {
                 return Outcome("invalid", mergedRecurrenceProblem + " Nothing was written.");
@@ -718,6 +728,12 @@ public sealed partial class DarlingMcpAlertTools
             ? $"'{field}' ({e.ToString("o", CultureInfo.InvariantCulture)}) is already in the past, so the rule would be born expired and mute nothing. Send a future instant, or omit it for a permanent rule. Nothing was written."
             : null;
 
+    /// <summary>The refusal for a pattern the rule's metric never carries (#12952), or null. An update passes the stored rule.</summary>
+    internal static string? PatternRefusal(MuteRule rule, MuteRule? stored = null) =>
+        MuteRulePatternFields.Unusable(rule, stored) is { } field
+            ? $"{MuteRulePatternFields.WireName(field)} does not apply to the metric '{rule.MetricName}', whose alerts carry no such value, so clear it or change metric_name. Nothing was written."
+            : null;
+
     /// <summary>The refusal for a rule whose end is not after its start (#6231), or null. A window that ends before it starts would
     /// never apply and would read as if it did, so every write that can set either bound runs this on the rule it is about to
     /// store. A rule with only one bound, or none, is never refused here.</summary>
@@ -759,7 +775,7 @@ public sealed partial class DarlingMcpAlertTools
     /// <summary>
     /// The one insert both create paths run, the MCP tool (<see cref="CreateMuteRuleOver"/>) and the web route
     /// (<see cref="CreateMuteRuleCore"/>), so neither can create what the other refuses (#4734). Inserts <paramref name="rule"/> only when
-    /// the store holds no enabled, unexpired rule with the same seven scope and pattern fields and expiry (<see cref="FindDuplicate"/>).
+    /// the store holds no enabled, unexpired rule with the same seven scope and pattern fields and expiry (<see cref="MuteRuleDuplicates.Find"/>).
     /// Returns that existing rule and inserts nothing, or null once it has inserted.
     /// </summary>
     internal static async Task<MuteRule?> InsertUnlessDuplicateAsync(IMuteRuleStore store, MuteRule rule, DateTime? nowUtc = null)
@@ -770,7 +786,7 @@ public sealed partial class DarlingMcpAlertTools
             await s_createGate.WaitAsync();
         try
         {
-            var existing = FindDuplicate(await store.LoadAllAsync(), rule, nowUtc ?? DateTime.UtcNow);
+            var existing = MuteRuleDuplicates.Find(await store.LoadAllAsync(), rule, nowUtc ?? DateTime.UtcNow);
             if (existing != null)
             {
                 return existing;
@@ -806,41 +822,6 @@ public sealed partial class DarlingMcpAlertTools
             s_createGate.Release();
         }
     }
-
-    /// <summary>
-    /// The rule a new <paramref name="candidate"/> would repeat, or null: enabled, not expired as of <paramref name="nowUtc"/>, and equal
-    /// on all seven scope and pattern fields plus the expiry. The reason is not part of the identity. With several matches the oldest answers.
-    /// </summary>
-    internal static MuteRule? FindDuplicate(IReadOnlyList<MuteRule> rules, MuteRule candidate, DateTime nowUtc) =>
-        rules
-            .Where(r => r is not null && r.Enabled && !r.IsExpiredAt(nowUtc) && SameScopeAndExpiry(r, candidate))
-            .OrderBy(r => r.CreatedAtUtc)
-            .FirstOrDefault();
-
-    /// <summary>ORDINAL on the text fields, like <see cref="SameEditableFields"/>: the spelling a caller sent is the
-    /// spelling the rule keeps and shows, so a case-only difference is a different rule, not a repeat.</summary>
-    private static bool SameScopeAndExpiry(MuteRule a, MuteRule b) =>
-        string.Equals(a.ServerName, b.ServerName, StringComparison.Ordinal)
-        && a.ServerId == b.ServerId
-        && string.Equals(a.MetricName, b.MetricName, StringComparison.Ordinal)
-        && string.Equals(a.ExternalSource, b.ExternalSource, StringComparison.Ordinal)
-        && string.Equals(a.DatabasePattern, b.DatabasePattern, StringComparison.Ordinal)
-        && string.Equals(a.QueryTextPattern, b.QueryTextPattern, StringComparison.Ordinal)
-        && string.Equals(a.WaitTypePattern, b.WaitTypePattern, StringComparison.Ordinal)
-        && string.Equals(a.JobNamePattern, b.JobNamePattern, StringComparison.Ordinal)
-        && string.Equals(a.ClientAppPattern, b.ClientAppPattern, StringComparison.Ordinal)
-        && SameExpiry(a.ExpiresAtUtc, b.ExpiresAtUtc)
-        && SameExpiry(a.StartsAtUtc, b.StartsAtUtc)
-        && string.Equals(MuteRuleActions.Normalize(a.Action), MuteRuleActions.Normalize(b.Action), StringComparison.Ordinal)
-        && a.HasSameSchedule(b);
-
-    /// <summary>Two expiries are the same instant to the store's precision. Postgres keeps microseconds and a .NET
-    /// tick is 100 ns, so an expiry sent with seven fractional digits comes back from the store truncated: compared
-    /// tick for tick, the same call repeated would never match the rule it created.</summary>
-    private static bool SameExpiry(DateTime? a, DateTime? b) =>
-        a is null || b is null
-            ? a is null && b is null
-            : Math.Abs((a.Value - b.Value).Ticks) < TimeSpan.TicksPerMillisecond / 1000;
 
     /// <summary>The answer to a create that repeats a rule already in force: the existing rule, whole, and its id
     /// on its own key. Nothing was written. The web route reads the status word as a conflict (HTTP 409).</summary>

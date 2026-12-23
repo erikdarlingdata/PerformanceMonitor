@@ -27,6 +27,34 @@ public sealed class MuteRuleActionToolTests
         DarlingMcpAlertTools.CreateMuteRuleOver(store, server, "Blocking Detected", null, null, null, null, "nightly delete", null, action: action);
 
     [Fact]
+    public async Task WebCreate_RefusesAPatternTheMetricNeverCarries_AndKeepsOneItDoes()
+    {
+        var store = new FakeMuteRuleStore();
+
+        var refused = Parse(await DarlingMcpAlertTools.CreateMuteRuleCore(store, """{"metric_name":"High CPU","wait_type_pattern":"LCK"}"""));
+        var kept = Parse(await DarlingMcpAlertTools.CreateMuteRuleCore(store, """{"metric_name":"Version Store (PVS)","database_pattern":"sales"}"""));
+
+        Assert.Equal("invalid", refused["status"]!.GetValue<string>());
+        Assert.Contains("wait_type_pattern", refused.ToJsonString(), StringComparison.Ordinal);
+        Assert.Equal("created", kept["status"]!.GetValue<string>());
+        Assert.Single(await store.LoadAllAsync());
+    }
+
+    [Fact]
+    public async Task Update_KeepsAStoredUnusablePattern_ButRefusesANewOne()
+    {
+        var store = new FakeMuteRuleStore();
+        var rule = new MuteRule { MetricName = "High CPU", WaitTypePattern = "LCK" };
+        await store.InsertAsync(rule);
+
+        var reasonOnly = Parse(await DarlingMcpAlertTools.UpdateMuteRuleCore(store, rule.Id, """{"reason":"later"}"""));
+        var newPattern = Parse(await DarlingMcpAlertTools.UpdateMuteRuleCore(store, rule.Id, """{"job_name_pattern":"nightly"}"""));
+
+        Assert.Equal("updated", reasonOnly["status"]!.GetValue<string>());
+        Assert.Equal("invalid", newPattern["status"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task Create_WithDigest_StoresIt_AndTheReadReturnsIt()
     {
         var store = new FakeMuteRuleStore();
