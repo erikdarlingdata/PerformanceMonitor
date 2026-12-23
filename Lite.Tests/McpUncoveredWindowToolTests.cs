@@ -145,6 +145,7 @@ public sealed class McpUncoveredWindowToolTests : IClassFixture<SharedDuckDbFixt
         var firstKept = now.AddMinutes(-150);
         await SeedRowAsync("waiting_tasks", firstKept);
         await SeedRunsAsync("waiting_tasks", now.AddHours(-9), now.AddHours(-8), rows: 5);
+        await SeedRunsAsync("server_properties", now.AddMinutes(-181), now.AddMinutes(-181));
 
         var root = JsonDocument.Parse(await McpHealthTools.GetCurrentWaitsTrend(
             new LocalDataService(_duckDb), _serverManager, ServerName, Hours, as_of: now.AddHours(-3).ToString("o"))).RootElement;
@@ -160,11 +161,17 @@ public sealed class McpUncoveredWindowToolTests : IClassFixture<SharedDuckDbFixt
     private static bool WindowTruncated(JsonElement root) =>
         (root.TryGetProperty("window_truncated", out var top) ? top : root.GetProperty("hints").GetProperty("window_truncated")).GetBoolean();
 
-    private Task<string> CallAsync(string tool, DateTime now)
+    private async Task<string> CallAsync(string tool, DateTime now)
     {
         var s = new LocalDataService(_duckDb);
         var m = _serverManager;
-        return tool switch
+        var tag = "Unused" + Guid.NewGuid().ToString("N")[..8];
+        if (tool.EndsWith(" tag", StringComparison.Ordinal))
+        {
+            await s.CreateQueryTagAsync(tag, null);
+        }
+
+        return await (tool switch
         {
             "get_lock_wait_trend" => McpBlockingTools.GetLockWaitTrend(s, m, ServerName, Hours),
             "get_wait_types" => McpWaitTools.GetWaitTypes(s, m, ServerName, Hours),
@@ -192,13 +199,13 @@ public sealed class McpUncoveredWindowToolTests : IClassFixture<SharedDuckDbFixt
             "get_query_trend" => McpQueryTools.GetQueryTrend(s, m, "0xNOSUCH", "AppDb", ServerName, Hours),
             "get_top_queries_by_cpu" => McpQueryTools.GetTopQueriesByCpu(s, m, ServerName, Hours),
             "get_top_queries_by_cpu parallel_only" => McpQueryTools.GetTopQueriesByCpu(s, m, ServerName, Hours, parallel_only: true),
-            "get_top_queries_by_cpu tag" => McpQueryTools.GetTopQueriesByCpu(s, m, ServerName, Hours, tag: "NoSuchTag"),
+            "get_top_queries_by_cpu tag" => McpQueryTools.GetTopQueriesByCpu(s, m, ServerName, Hours, tag: tag),
             "get_top_procedures_by_cpu" => McpQueryTools.GetTopProceduresByCpu(s, m, ServerName, Hours),
-            "get_top_procedures_by_cpu tag" => McpQueryTools.GetTopProceduresByCpu(s, m, ServerName, Hours, tag: "NoSuchTag"),
+            "get_top_procedures_by_cpu tag" => McpQueryTools.GetTopProceduresByCpu(s, m, ServerName, Hours, tag: tag),
             "get_query_store_top" => McpQueryTools.GetQueryStoreTop(s, m, ServerName, Hours),
-            "get_query_store_top tag" => McpQueryTools.GetQueryStoreTop(s, m, ServerName, Hours, tag: "NoSuchTag"),
+            "get_query_store_top tag" => McpQueryTools.GetQueryStoreTop(s, m, ServerName, Hours, tag: tag),
             _ => throw new ArgumentOutOfRangeException(nameof(tool), tool, "unknown tool"),
-        };
+        });
     }
 
     /// <summary>One row of <paramref name="table"/> at <paramref name="at"/>: the keys, and a filler value in every other required column.</summary>
