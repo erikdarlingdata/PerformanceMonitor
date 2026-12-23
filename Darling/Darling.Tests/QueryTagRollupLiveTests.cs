@@ -611,6 +611,9 @@ public sealed class QueryTagRollupLiveTests
         {
             await ExecAsync(c.Store, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", c.Ct, ServerTwo);
 
+            await WatchedAsync(c, ServerOne);
+            await WatchedAsync(c, ServerTwo);
+
             using var doc = await ReadAsync(c, null);
             Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
             var top = doc.RootElement.GetProperty("message").GetString()!;
