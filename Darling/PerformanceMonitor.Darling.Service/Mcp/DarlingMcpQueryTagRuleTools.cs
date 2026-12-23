@@ -478,7 +478,7 @@ public sealed class DarlingMcpQueryTagRuleTools
             {
                 // #12832: the driver's own message reads as a dropped connection and names no way to narrow the read.
                 return McpHelpers.FormatError("test_query_tag_rule", new TimeoutException(
-                    "the sightings read took too long. Pass a smaller window_hours, or a server_id to read one server.", ex));
+                    "the sightings read took too long. Pass a smaller window_hours (7 is the least it reads), or a server_id to read one server.", ex));
             }
 
             var truncated = fetched.Count > TestSightingRows;

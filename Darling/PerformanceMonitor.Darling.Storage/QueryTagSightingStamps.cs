@@ -187,11 +187,9 @@ WHERE w.last_seen >= $2 AND w.last_seen < $3 AND w.last_seen < $1
     public const string PruneSql = "DELETE FROM collect.query_tag_sighting_stamps WHERE last_seen < $1";
 
     /// <summary>
-    /// Sightings last seen since <c>$1</c> for server <c>$2</c> (NULL = all), at most <c>$3</c>, last-seen the later of the two
-    /// stamps. #12706: the newest keys are named, then all their sightings read, so a cut lands in one key only. A stamp with no
-    /// sighting row names nothing, so a short page is re-read with <see cref="ReadSightingsOrphanFreeSql"/>. The stamp arm joins
-    /// nothing above its top-N sort, to avoid a sightings lookup per stamp in the window.
-    /// #12832: the keys are sorted before the last join (<c>OFFSET 0</c>), so it reads them in answer order and stops at the limit.
+    /// Sightings last seen (the later of the two stamps) since <c>$1</c> for server <c>$2</c> (NULL = all), at most <c>$3</c>.
+    /// #12706: a cut lands in one key only. A stamp with no sighting row names nothing, so a short page is re-read with
+    /// <see cref="ReadSightingsOrphanFreeSql"/>. #12832: keys sorted before the last join (<c>OFFSET 0</c>) let it stop at the limit.
     /// </summary>
     public const string ReadSightingsSql = """
 WITH c AS (
