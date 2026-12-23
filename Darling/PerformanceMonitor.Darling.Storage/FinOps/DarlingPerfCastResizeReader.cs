@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -58,6 +59,9 @@ public static class DarlingPerfCastResizeReader
     private const string RawAboveRollup = "collection_time >= $5 AND collection_time <= $3";
     private const string RawWindow = "collection_time > $2 AND collection_time <= $3";
     private const string RollupStitched = "f.bucket >= $4 AND f.bucket < $5";
+
+    /* #12860: the server-hour rollup's hours end this far behind the clock, so a late parent refresh reads from today's source. */
+    private const int ServerHourlySettleHours = 3;
 
     private const string RollupFromPlaceholder = "$ROLLUP$";
     private static readonly string IoHourly = $"collect.{TimescaleSupport.QueryStatsIoHourlyView} AS f";
@@ -113,6 +117,35 @@ ORDER BY hour_utc";
     /// <summary>The raw rows in ($2, $4), the rollup's whole hours in [$4, $5) over <see cref="RollupFromPlaceholder"/> and the raw rows in
     /// [$5, $3]: <see cref="PerfCastConsumerReader"/>'s stitched split.</summary>
     internal static readonly string StitchedSql = Hourly(RawArm(RawBelowRollup) + "\nUNION ALL" + RollupArm(RollupStitched) + "\nUNION ALL" + RawArm(RawAboveRollup));
+
+    /* #12860: the most ranges one hours statement reads the rollup over. */
+    private const int MaxGapRanges = 8;
+
+    /// <summary>#12860: <see cref="StitchedSql"/> with one rollup arm per hour range the server-hour rollup holds no row for, range i
+    /// being [$(6 + 2i), $(7 + 2i)). Each arm is <see cref="StitchedSql"/>'s own shape, so a long range plans as it does there.</summary>
+    internal static string GapStitchedSql(string relation, int ranges)
+    {
+        var arms = RawArm(RawBelowRollup);
+        for (var i = 0; i < ranges; i++)
+        {
+            arms += "\nUNION ALL" + RollupArm(string.Create(CultureInfo.InvariantCulture, $"f.bucket >= ${6 + (2 * i)} AND f.bucket < ${7 + (2 * i)}"));
+        }
+
+        return Hourly(arms + "\nUNION ALL" + RawArm(RawAboveRollup)).Replace(RollupFromPlaceholder, relation, StringComparison.Ordinal);
+    }
+
+    /// <summary>#12860: $1 server_id, [$2, $3) the hours: the server-hour rollup's settled rows, in <see cref="Hourly"/>'s columns.</summary>
+    internal static readonly string ServerHourlySql = $@"
+SELECT f.bucket AS hour_utc,
+       f.worker_time_sum::double precision / 1000000.0 AS cpu_seconds,
+       f.execution_count_sum::double precision AS executions,
+       NULL::double precision AS collected_minutes,
+       NULL::timestamp AS covered_from
+FROM collect.{ServerHourlyRollup.View} AS f
+WHERE f.server_id = $1
+AND   f.bucket >= $2
+AND   f.bucket < $3
+AND   f.bucket < date_trunc('hour', now() AT TIME ZONE 'UTC') - interval '{ServerHourlySettleHours} hours'";
 
     /// <summary><see cref="StitchedSql"/> over the plan's relation.</summary>
     internal static string StitchedSqlOver(string relation) => StitchedSql.Replace(RollupFromPlaceholder, relation, StringComparison.Ordinal);
@@ -172,7 +205,8 @@ GROUP BY 1";
     /// <paramref name="coverageOf"/> answers, with the CPU count read only when <paramref name="readCpuCounts"/>.</summary>
     internal static async Task<PerfCastResizeRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, TimeSpan lookback, TimeSpan deadline,
-        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf, CancellationToken cancellationToken, bool readCpuCounts = true)
+        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf, CancellationToken cancellationToken, bool readCpuCounts = true,
+        Func<string, Task>? beforeStatement = null)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(coverageOf);
@@ -194,49 +228,80 @@ GROUP BY 1";
         var end = PerfCastRawCpu.ToMicrosecond(asOf);
         var start = PerfCastRawCpu.ToMicrosecond(asOf - lookback);
 
-        var (measured, plan) = PerfCastConsumerReader.PlanHourly(await coverageOf(postgres, ct), TimescaleSupport.QueryStatsHourlyView, start, end);
-        string sql = RawSql;
-        string source = "raw";
+        var coverage = await coverageOf(postgres, ct);
+        var (measured, plan) = PerfCastConsumerReader.PlanHourly(coverage, TimescaleSupport.QueryStatsHourlyView, start, end);
+        string? relation = null;
         (DateTime From, DateTime To)? rollup = null;
         if (plan is not null)
         {
-            (sql, source) = (StitchedSqlOver(plan.Relation), "stitched");
+            relation = plan.Relation;
             rollup = (DateTime.SpecifyKind(plan.From, DateTimeKind.Unspecified), DateTime.SpecifyKind(plan.To, DateTimeKind.Unspecified));
         }
         else if (!measured && await IoSpanAsync(postgres, serverId, start, end, timeout, ct) is { } span)
         {
-            (sql, source, rollup) = (StitchedSqlOver(IoHourly), "stitched", span);
+            (relation, rollup) = (IoHourly, span);
         }
 
+        string source = relation is null ? "raw" : "stitched";
         var rows = new Dictionary<DateTime, QueryStatsHour>();
-        await using (var command = postgres.CreateCommand(sql))
-        {
-            command.CommandTimeout = timeout;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, start);
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, end);
-            if (rollup is { } r)
-            {
-                command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, r.From);
-                command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, r.To);
-            }
 
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
-            {
-                var hour = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
-                rows[hour] = new QueryStatsHour(
-                    hour,
-                    reader.IsDBNull(1) ? null : reader.GetDouble(1),
-                    reader.IsDBNull(2) ? null : reader.GetDouble(2),
-                    reader.IsDBNull(3) ? null : reader.GetDouble(3),
-                    reader.IsDBNull(4) ? null : DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc));
-            }
+        /* #12860: the run minutes read its own connection beside the hours, and both finish before either's failure is thrown. */
+        var runs = rollup is { } covered
+            ? ReadRunMinutesAsync(postgres, serverId, covered.From, covered.To, timeout, beforeStatement, ct)
+            : null;
+        var hourly = ReadHoursAsync();
+        try
+        {
+            await (runs is null ? hourly : Task.WhenAll(hourly, runs));
+        }
+        catch (Exception first) when (runs is { IsFaulted: true } && hourly.IsFaulted && first != runs.Exception!.InnerException)
+        {
+            first.Data["run_minutes_failure"] = runs.Exception!.InnerException!.ToString();
+            throw;
         }
 
-        if (rollup is { } covered)
+        if (runs is not null)
         {
-            await ApplyRunMinutesAsync(postgres, serverId, covered.From, covered.To, timeout, rows, ct);
+            ApplyRunMinutes(rollup!.Value.From, rollup.Value.To, await runs, rows);
+        }
+
+        async Task ReadHoursAsync()
+        {
+            if (beforeStatement is not null)
+            {
+                await beforeStatement("hours");
+            }
+
+            List<(DateTime From, DateTime To)>? gaps = null;
+            /* The rollup stands for the io hourly, so it starts an hour above that rollup's floor: a stitched hour below it may
+               come from the legacy hourly. */
+            var ioFloor = measured ? coverage.FloorOf(TimescaleSupport.QueryStatsIoHourlyView) : rollup?.From;
+            if (rollup is { } window && ioFloor is { } floor && await HasServerHourlyAsync(postgres, timeout, ct))
+            {
+                var from = measured && floor.AddHours(1) > window.From ? DateTime.SpecifyKind(floor.AddHours(1), DateTimeKind.Unspecified) : window.From;
+                await ReadRowsAsync(postgres, ServerHourlySql, timeout, rows, ct, serverId, from, window.To);
+                gaps = Gaps(window.From, window.To, rows);
+            }
+
+            if (relation is null)
+            {
+                await ReadRowsAsync(postgres, RawSql, timeout, rows, ct, serverId, start, end);
+            }
+            else if (gaps is null)
+            {
+                await ReadRowsAsync(postgres, StitchedSqlOver(relation), timeout, rows, ct, serverId, start, end, rollup!.Value.From, rollup.Value.To);
+            }
+            else
+            {
+                var parameters = new List<object> { serverId, start, end, rollup!.Value.From, rollup.Value.To };
+                foreach (var (gapFrom, gapTo) in gaps)
+                {
+                    parameters.Add(gapFrom);
+                    parameters.Add(gapTo);
+                }
+
+                await ReadRowsAsync(postgres, GapStitchedSql(relation, gaps.Count), timeout, rows, ct, parameters.ToArray());
+            }
         }
 
         /* Every hour that meets (start, end]: from start's hour to below end, plus end's own hour when a row was collected at end exactly. */
@@ -291,27 +356,117 @@ GROUP BY 1";
             DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Unspecified).AddHours(1));
     }
 
-    /// <summary>Sets the collected minutes and covered start of every rollup hour in [<paramref name="from"/>, <paramref name="to"/>) from
-    /// <see cref="RunsSql"/>, both null where the hour has no run.</summary>
-    private static async Task ApplyRunMinutesAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime from, DateTime to, int timeout, Dictionary<DateTime, QueryStatsHour> rows, CancellationToken ct)
+    private static async Task<bool> HasServerHourlyAsync(NpgsqlDataSource postgres, int timeout, CancellationToken ct)
     {
-        var minutes = new Dictionary<DateTime, (double? Minutes, DateTime? From)>();
-        await using (var command = postgres.CreateCommand(RunsSql))
+        await using var probe = postgres.CreateCommand("SELECT to_regclass($1) IS NOT NULL");
+        probe.CommandTimeout = timeout;
+        probe.Parameters.AddWithValue("collect." + ServerHourlyRollup.View);
+        return await probe.ExecuteScalarAsync(ct) is true;
+    }
+
+    /// <summary>The hours of [<paramref name="from"/>, <paramref name="to"/>) with no entry in <paramref name="held"/>, as ranges.</summary>
+    internal static List<(DateTime From, DateTime To)> Gaps(DateTime from, DateTime to, Dictionary<DateTime, QueryStatsHour> held)
+    {
+        var gaps = new List<(DateTime From, DateTime To)>();
+        for (var h = from; h < to; h = h.AddHours(1))
         {
-            command.CommandTimeout = timeout;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, from);
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, to);
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
+            if (held.ContainsKey(DateTime.SpecifyKind(h, DateTimeKind.Utc)))
             {
-                minutes[DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc)] = (
-                    reader.IsDBNull(1) ? null : reader.GetDouble(1),
-                    reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc));
+                continue;
+            }
+
+            if (gaps.Count > 0 && gaps[^1].To == h)
+            {
+                gaps[^1] = (gaps[^1].From, h.AddHours(1));
+            }
+            else
+            {
+                gaps.Add((h, h.AddHours(1)));
             }
         }
 
+        /* A range that spans held hours reads them from today's source too, which gives the same sums. */
+        while (gaps.Count > MaxGapRanges)
+        {
+            var nearest = 1;
+            for (var i = 2; i < gaps.Count; i++)
+            {
+                if (gaps[i].From - gaps[i - 1].To < gaps[nearest].From - gaps[nearest - 1].To)
+                {
+                    nearest = i;
+                }
+            }
+
+            gaps[nearest - 1] = (gaps[nearest - 1].From, gaps[nearest].To);
+            gaps.RemoveAt(nearest);
+        }
+
+        return gaps;
+    }
+
+    /// <summary>Adds the hours <paramref name="sql"/> returns over <paramref name="parameters"/>, in <see cref="Hourly"/>'s columns.</summary>
+    private static async Task ReadRowsAsync(
+        NpgsqlDataSource postgres, string sql, int timeout, Dictionary<DateTime, QueryStatsHour> rows, CancellationToken ct, params object[] parameters)
+    {
+        await using var command = postgres.CreateCommand(sql);
+        command.CommandTimeout = timeout;
+        foreach (var value in parameters)
+        {
+            switch (value)
+            {
+                case DateTime time:
+                    command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, time);
+                    break;
+                default:
+                    command.Parameters.AddWithValue(value);
+                    break;
+            }
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var hour = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
+            rows[hour] = new QueryStatsHour(
+                hour,
+                reader.IsDBNull(1) ? null : reader.GetDouble(1),
+                reader.IsDBNull(2) ? null : reader.GetDouble(2),
+                reader.IsDBNull(3) ? null : reader.GetDouble(3),
+                reader.IsDBNull(4) ? null : DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc));
+        }
+    }
+
+    /// <summary><see cref="RunsSql"/> over [<paramref name="from"/>, <paramref name="to"/>), by hour.</summary>
+    private static async Task<Dictionary<DateTime, (double? Minutes, DateTime? From)>> ReadRunMinutesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime from, DateTime to, int timeout, Func<string, Task>? beforeStatement, CancellationToken ct)
+    {
+        if (beforeStatement is not null)
+        {
+            await beforeStatement("runs");
+        }
+
+        var minutes = new Dictionary<DateTime, (double? Minutes, DateTime? From)>();
+        await using var command = postgres.CreateCommand(RunsSql);
+        command.CommandTimeout = timeout;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, from);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, to);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            minutes[DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc)] = (
+                reader.IsDBNull(1) ? null : reader.GetDouble(1),
+                reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc));
+        }
+
+        return minutes;
+    }
+
+    /// <summary>Sets the collected minutes and covered start of every rollup hour in [<paramref name="from"/>, <paramref name="to"/>), both
+    /// null where the hour has no run.</summary>
+    private static void ApplyRunMinutes(
+        DateTime from, DateTime to, Dictionary<DateTime, (double? Minutes, DateTime? From)> minutes, Dictionary<DateTime, QueryStatsHour> rows)
+    {
         var fromUtc = DateTime.SpecifyKind(from, DateTimeKind.Utc);
         var toUtc = DateTime.SpecifyKind(to, DateTimeKind.Utc);
         foreach (var hour in new List<DateTime>(rows.Keys))
