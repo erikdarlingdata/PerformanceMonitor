@@ -248,7 +248,8 @@ public sealed class ManageQueryTagsModel
                 return UnknownServer(server);
             }
 
-            if (rule.Field == QueryTagRuleField.Comment && !MonitoredEngineKind.IsPostgres(await _rules.ReadEngineKindAsync(server)))
+            /* A removed server has no engine to read, and a rule already saved for it can still be edited (#12805). */
+            if (checkServer && rule.Field == QueryTagRuleField.Comment && !MonitoredEngineKind.IsPostgres(await _rules.ReadEngineKindAsync(server)))
             {
                 return CommentIsPostgresOnly;
             }
@@ -270,7 +271,8 @@ public sealed class ManageQueryTagsModel
             return new QueryTagOutcome(true, "Rule created.");
         });
 
-    /// <summary>Saves only the fields that differ from <paramref name="original"/>; a rule's field cannot change.</summary>
+    /// <summary>Saves only the fields that differ from <paramref name="original"/>; a rule's field cannot change. Refused when the
+    /// id now belongs to another rule.</summary>
     public Task<QueryTagOutcome> UpdateRuleAsync(QueryTagRuleRow original, QueryTagRuleForm form) =>
         RunAsync(async () =>
         {
@@ -281,18 +283,23 @@ public sealed class ManageQueryTagsModel
                 form.Enabled != original.Enabled, form.Enabled,
                 !textTag && form.TagId != original.TagId, form.TagId,
                 form.ServerId != original.ServerId, form.ServerId);
-            return await ApplyEditAsync(original.Id, edit, "Rule updated.");
+            return await ApplyEditAsync(original.Id, edit, "Rule updated.", original);
         });
 
     public Task<QueryTagOutcome> SetRuleEnabledAsync(long ruleId, bool enabled) =>
         RunAsync(() => ApplyEditAsync(
             ruleId, new QueryTagRuleEdit(false, null, false, 0, true, enabled, false, null, false, null), "Rule updated."));
 
-    private async Task<QueryTagOutcome> ApplyEditAsync(long ruleId, QueryTagRuleEdit edit, string done)
+    private async Task<QueryTagOutcome> ApplyEditAsync(long ruleId, QueryTagRuleEdit edit, string done, QueryTagRuleRow? opened = null)
     {
         // The store runs this check on the row it reads under the rule lock. An untouched tag or server is not re-checked.
         var result = await _rules.UpdateRuleAsync<string>(ruleId, edit, async current =>
         {
+            if (opened is not null && (current.CreatedAt != opened.CreatedAt || current.Field != opened.Field))
+            {
+                return "This rule changed since you opened it.";
+            }
+
             var after = edit.ApplyTo(current);
             return await CheckRuleAsync(
                 after.ToRule(),

@@ -62,6 +62,12 @@ public partial class ManageQueryTagsWindow : Window
     private readonly List<QueryTagServerChoice> _serverChoices = new() { new QueryTagServerChoice(null, "All servers") };
     private QueryTagTreeItem? _selected;
 
+    /* The rule the form was filled from: what differs from it is what the person typed. */
+    private QueryTagRuleRow? _opened;
+
+    /// <summary>Shows a refusal. A test replaces it, because a message box blocks the window's thread.</summary>
+    internal Action<string, MessageBoxImage> ShowRefusal { get; set; }
+
     /// <summary>True once anything changed.</summary>
     public bool ChangedAny { get; private set; }
 
@@ -69,6 +75,7 @@ public partial class ManageQueryTagsWindow : Window
     {
         InitializeComponent();
         _model = dataService.CreateQueryTagsModel();
+        ShowRefusal = (text, icon) => MessageBox.Show(this, text, "Manage Query Tags", MessageBoxButton.OK, icon);
 
         _serverChoices.AddRange(servers.Select(s => new QueryTagServerChoice(s.Id, s.Name)));
         AssignServerBox.ItemsSource = _serverChoices;
@@ -92,7 +99,7 @@ public partial class ManageQueryTagsWindow : Window
 
     private string ServerName(int? id) => id is null ? "All servers" : _serverChoices.FirstOrDefault(c => c.Id == id)?.Name ?? $"server {id}";
 
-    private async Task ReloadAsync()
+    internal async Task ReloadAsync()
     {
         /* The rules are read first: each tag in the tree shows how many it has. */
         Exception? rulesFailure = null;
@@ -119,7 +126,10 @@ public partial class ManageQueryTagsWindow : Window
             _selected = selectedId is int selected ? Flatten(tree).FirstOrDefault(i => i.Tag.Id == selected) : null;
             NoQueryTagsMessage.Visibility = tree.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             MapText.Text = ManageQueryTagsModel.MapLine(snapshot.State);
+            /* A chosen tag that is gone leaves the box empty, so the save refuses. */
+            var ruleTag = (RuleTagBox.SelectedItem as QueryTagRow)?.Id;
             RuleTagBox.ItemsSource = _tags.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            RuleTagBox.SelectedItem = _tags.FirstOrDefault(t => t.Id == ruleTag);
             ShowAssignments();
         }
         catch (Exception ex)
@@ -170,7 +180,16 @@ public partial class ManageQueryTagsWindow : Window
                 r.TagId is int t ? _tags.FirstOrDefault(x => x.Id == t)?.Name ?? $"#{t}" : r.Field == QueryTagRuleField.TextTag ? "tag named in the comment" : "(no tag)",
                 ServerName(r.ServerId)))
             .ToList();
+        /* New rows clear the grid's selection. The open rule is selected again over what was typed (#12805). */
+        var opened = _opened;
         RuleGrid.ItemsSource = rows;
+        if (opened is not null && rows.FirstOrDefault(v => v.Row.Id == opened.Id && v.Row.CreatedAt == opened.CreatedAt) is { } again)
+        {
+            _opened = again.Row;
+            RuleGrid.SelectedItem = again;
+            RefreshForm(opened, again.Row);
+        }
+
         EmptyState.SetText(RuleGrid, rows.Count > 0 ? string.Empty : server is null ? "No rules are defined." : $"No rules apply to {ServerName(server)}.");
     }
 
@@ -184,6 +203,22 @@ public partial class ManageQueryTagsWindow : Window
 
     private async Task<bool> WriteAsync(Func<Task<QueryTagOutcome>> write)
     {
+        if (await TryWriteAsync(write) is not { } refusal)
+        {
+            return true;
+        }
+
+        if (IsLoaded)
+        {
+            ShowRefusal(refusal.Text, refusal.Icon);
+        }
+
+        return false;
+    }
+
+    /// <summary>Runs one write and reloads. Null when it was saved, otherwise what to show.</summary>
+    private async Task<(string Text, MessageBoxImage Icon)?> TryWriteAsync(Func<Task<QueryTagOutcome>> write)
+    {
         WorkArea.IsEnabled = false;
         try
         {
@@ -191,19 +226,19 @@ public partial class ManageQueryTagsWindow : Window
             StatusText.Text = outcome.Message;
             if (!outcome.Ok)
             {
-                MessageBox.Show(this, outcome.Message, "Manage Query Tags", MessageBoxButton.OK, MessageBoxImage.Information);
-                return false;
+                return (outcome.Message, MessageBoxImage.Information);
             }
 
             ChangedAny = true;
             await ReloadAsync();
-            return true;
+            return null;
         }
         catch (Exception ex)
         {
             ViewerLogger.Error("QueryTags", "Query tag change failed", ex);
-            MessageBox.Show(this, $"Could not complete the change: {ex.Message}", "Manage Query Tags", MessageBoxButton.OK, MessageBoxImage.Error);
-            return false;
+            var text = $"Could not complete the change: {ex.Message}";
+            StatusText.Text = text;
+            return (text, MessageBoxImage.Error);
         }
         finally
         {
@@ -211,38 +246,30 @@ public partial class ManageQueryTagsWindow : Window
         }
     }
 
-    private string? PromptName(string title, string prompt, string initial = "")
-    {
-        var dialog = new TagNameDialog(title, prompt, initial) { Owner = this };
-        return dialog.ShowDialog() == true ? dialog.TagName : null;
-    }
-
-    private async void NewRoot_Click(object sender, RoutedEventArgs e)
-    {
-        var name = PromptName("New Query Tag", "Tag name:");
-        if (name is not null)
+    /* The prompt stays open until the write is saved, so a refused name can be corrected in place (#12805). */
+    private void PromptName(string title, string prompt, string initial, Func<string, Task<QueryTagOutcome>> write) =>
+        new TagNameDialog(title, prompt, initial)
         {
-            await WriteAsync(() => _model.CreateTagAsync(name, null));
-        }
-    }
+            Owner = this,
+            Save = async name => (await TryWriteAsync(() => write(name)))?.Text,
+        }.ShowDialog();
 
-    private async void NewChild_Click(object sender, RoutedEventArgs e)
+    private void NewRoot_Click(object sender, RoutedEventArgs e) =>
+        PromptName("New Query Tag", "Tag name:", "", name => _model.CreateTagAsync(name, null));
+
+    private void NewChild_Click(object sender, RoutedEventArgs e)
     {
         if (_selected is null)
         {
             return;
         }
 
-        /* The depth rule is the shared one; the store refuses a fifth level with the shared message, which the write shows. */
+        /* The depth rule is the shared one; the store refuses a fifth level with the shared message, which the prompt shows. */
         var parent = _selected.Tag.Id;
-        var name = PromptName("New Child Tag", $"New tag under ‘{_selected.Tag.Name}’:");
-        if (name is not null)
-        {
-            await WriteAsync(() => _model.CreateTagAsync(name, parent));
-        }
+        PromptName("New Child Tag", $"New tag under ‘{_selected.Tag.Name}’:", "", name => _model.CreateTagAsync(name, parent));
     }
 
-    private async void Rename_Click(object sender, RoutedEventArgs e)
+    private void Rename_Click(object sender, RoutedEventArgs e)
     {
         if (_selected is null)
         {
@@ -250,11 +277,7 @@ public partial class ManageQueryTagsWindow : Window
         }
 
         var id = _selected.Tag.Id;
-        var name = PromptName("Rename Tag", "New name:", _selected.Tag.Name);
-        if (name is not null && name != _selected.Tag.Name)
-        {
-            await WriteAsync(() => _model.RenameTagAsync(id, name));
-        }
+        PromptName("Rename Tag", "New name:", _selected.Tag.Name, name => _model.RenameTagAsync(id, name));
     }
 
     private async void Colour_Click(object sender, RoutedEventArgs e)
@@ -400,20 +423,67 @@ public partial class ManageQueryTagsWindow : Window
     private void RuleGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         FieldBox.IsEnabled = RuleGrid.SelectedItem is null;
-        if (RuleGrid.SelectedItem is not QueryTagRuleView view)
+        var row = (RuleGrid.SelectedItem as QueryTagRuleView)?.Row;
+        if (row is not null && row != _opened)
         {
-            ShowFieldNote();
-            return;
+            FillForm(row);
         }
 
-        var r = view.Row;
-        FieldBox.SelectedItem = view.Field;
-        PatternBox.Text = r.Field == QueryTagRuleField.TextTag ? string.Empty : r.Pattern;
-        RuleTagBox.SelectedItem = _tags.FirstOrDefault(t => t.Id == r.TagId);
-        PriorityBox.Text = r.Priority.ToString(CultureInfo.InvariantCulture);
-        EnabledBox.IsChecked = r.Enabled;
-        RuleServerBox.SelectedItem = _serverChoices.FirstOrDefault(c => c.Id == r.ServerId);
+        _opened = row;
         ShowFieldNote();
+    }
+
+    private void FillForm(QueryTagRuleRow r)
+    {
+        FieldBox.SelectedItem = QueryTagRuleStore.FieldName(r.Field);
+        PatternBox.Text = ShownPattern(r);
+        RuleTagBox.SelectedItem = _tags.FirstOrDefault(t => t.Id == r.TagId);
+        PriorityBox.Text = ShownPriority(r);
+        EnabledBox.IsChecked = r.Enabled;
+        ChooseRuleServer(r.ServerId);
+    }
+
+    /// <summary>Shows the stored values of <paramref name="now"/> in the fields still as <paramref name="opened"/> had them, and
+    /// keeps what was typed in the others.</summary>
+    private void RefreshForm(QueryTagRuleRow opened, QueryTagRuleRow now)
+    {
+        if (PatternBox.Text == ShownPattern(opened))
+        {
+            PatternBox.Text = ShownPattern(now);
+        }
+
+        if ((RuleTagBox.SelectedItem as QueryTagRow)?.Id == opened.TagId)
+        {
+            RuleTagBox.SelectedItem = _tags.FirstOrDefault(t => t.Id == now.TagId);
+        }
+
+        if (PriorityBox.Text == ShownPriority(opened))
+        {
+            PriorityBox.Text = ShownPriority(now);
+        }
+
+        if (EnabledBox.IsChecked == opened.Enabled)
+        {
+            EnabledBox.IsChecked = now.Enabled;
+        }
+
+        if ((RuleServerBox.SelectedItem as QueryTagServerChoice)?.Id == opened.ServerId)
+        {
+            ChooseRuleServer(now.ServerId);
+        }
+    }
+
+    private static string ShownPattern(QueryTagRuleRow r) => r.Field == QueryTagRuleField.TextTag ? string.Empty : r.Pattern;
+
+    private static string ShownPriority(QueryTagRuleRow r) => r.Priority.ToString(CultureInfo.InvariantCulture);
+
+    /* A server that is not in the list gets its own choice: with nothing chosen the rule would be saved for all servers. */
+    private void ChooseRuleServer(int? id)
+    {
+        var server = _serverChoices.FirstOrDefault(c => c.Id == id);
+        var removed = server is null ? new QueryTagServerChoice(id, $"server {id} (removed)") : null;
+        RuleServerBox.ItemsSource = removed is null ? _serverChoices : _serverChoices.Append(removed).ToList();
+        RuleServerBox.SelectedItem = server ?? removed;
     }
 
     private void NewRule_Click(object sender, RoutedEventArgs e)
@@ -424,23 +494,30 @@ public partial class ManageQueryTagsWindow : Window
         RuleTagBox.SelectedItem = null;
         PriorityBox.Text = "100";
         EnabledBox.IsChecked = true;
-        RuleServerBox.SelectedIndex = 0;
+        ChooseRuleServer(null);
         TestOutput.Clear();
     }
 
     private async void AddRule_Click(object sender, RoutedEventArgs e)
     {
-        if (ReadForm() is { } form)
+        /* The form now holds the added rule, so a rule that was open is closed: Save edit would write these values over it. */
+        if (ReadForm() is { } form && await WriteAsync(() => _model.AddRuleAsync(form)))
         {
-            await WriteAsync(() => _model.AddRuleAsync(form));
+            RuleGrid.SelectedItem = null;
         }
     }
 
     private async void SaveRule_Click(object sender, RoutedEventArgs e)
     {
-        if (RuleGrid.SelectedItem is QueryTagRuleView view && ReadForm() is { } form)
+        if (_opened is not { } opened)
         {
-            await WriteAsync(() => _model.UpdateRuleAsync(view.Row, form));
+            StatusText.Text = "Select a rule to save.";
+            return;
+        }
+
+        if (ReadForm() is { } form)
+        {
+            await WriteAsync(() => _model.UpdateRuleAsync(opened, form));
         }
     }
 
