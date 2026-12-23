@@ -25,6 +25,7 @@ using System.Windows.Threading;
 using Microsoft.Data.SqlClient;
 using Microsoft.Win32;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Helpers;
@@ -131,6 +132,8 @@ public partial class ServerTab : UserControl
     private DataGridFilterManager<QueryStoreHealthRow>? _queryStoreHealthFilterMgr;
     private DataGridFilterManager<AutomaticTuningRow>? _automaticTuningFilterMgr;
     private DataGridFilterManager<TraceFlagRow>? _traceFlagsFilterMgr;
+    private DataGridFilterManager<ConfigAuditGridRow>? _configAuditFilterMgr;
+    private readonly AnalysisService _configAuditAnalysis;
     private DataGridFilterManager<CollectorHealthRow>? _collectionHealthFilterMgr;
     private DataGridFilterManager<CollectionLogRow>? _collectionLogFilterMgr;
     private DataGridFilterManager<LatchStatsSnapshotRow>? _latchStatsFilterMgr;
@@ -246,6 +249,7 @@ public partial class ServerTab : UserControl
         foreach (var db in _server.ViewFilterDatabases)
             _selectedDatabases.Add(db);
         _dataService = new LocalDataService(duckDb);
+        _configAuditAnalysis = new AnalysisService(duckDb);
         _serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
         _credentialResolver = credentialResolver;
         _serverClock = ServerClock.FixedOffset(utcOffsetMinutes);
@@ -333,7 +337,7 @@ public partial class ServerTab : UserControl
         foreach (var grid in new DataGrid[] { QuerySnapshotsGrid, QueryStatsGrid, ProcedureStatsGrid,
             QueryStoreGrid, QueryStoreRegressionsGrid, ResourceSemaphorePressureGrid, ResourceSemaphoreGrid,
             PlanCorrectionGrid, BlockedProcessReportGrid, DeadlockGrid, RunningJobsGrid,
-            ServerConfigGrid, DatabaseConfigGrid, DatabaseScopedConfigGrid, AutomaticTuningGrid, TraceFlagsGrid,
+            ServerConfigGrid, DatabaseConfigGrid, DatabaseScopedConfigGrid, AutomaticTuningGrid, TraceFlagsGrid, ConfigAuditGrid,
             CollectionHealthGrid, CollectionLogGrid, LatchStatsGrid, SpinlockStatsGrid,
             SchedulerIssuesGrid, SevereErrorsGrid, MemoryConditionsGrid,
             MemoryBrokerGrid, MemoryNodeOomGrid, SignificantWaitsGrid, CpuTasksGrid, IoIssuesGrid,

@@ -3,7 +3,8 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ScottPlot="clr-namespace:ScottPlot.WPF;assembly=ScottPlot.WPF"
              xmlns:ui="clr-namespace:PerformanceMonitor.Ui;assembly=PerformanceMonitor.Ui"
-             xmlns:controls="clr-namespace:PerformanceMonitorLite.Controls">
+             xmlns:controls="clr-namespace:PerformanceMonitorLite.Controls"
+             xmlns:svc="clr-namespace:PerformanceMonitorLite.Services">
     <UserControl.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
@@ -2990,6 +2991,46 @@
                                 </DataGrid>
                                 <!-- Shown when the grid has no rows: its own words say no trace flags are enabled, and the engine-gap sentence replaces them where the trace_flags collector does not collect for this server. -->
                                 <TextBlock Style="{DynamicResource EmptyHint}" x:Name="TraceFlagsNoDataMessage" Visibility="Collapsed" Text="No trace flags are enabled on this server."/>
+                            </Grid>
+                        </TabItem>
+                        <TabItem Header="Configuration Audit">
+                            <Grid>
+                                <Grid.Resources>
+                                    <svc:SeverityBrushConverter x:Key="AuditSeverityBrush"/>
+                                </Grid.Resources>
+                                <DataGrid x:Name="ConfigAuditGrid"
+                                          AutoGenerateColumns="False" IsReadOnly="True"
+                                          RowStyle="{StaticResource GridRowStyle}"
+                                          HeadersVisibility="Column" GridLinesVisibility="Horizontal">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Binding="{Binding Setting}" Width="220">
+                                            <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Setting" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Setting" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
+                                        </DataGridTextColumn>
+                                        <DataGridTextColumn Binding="{Binding Status}" Width="90">
+                                            <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Status" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Status" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
+                                            <DataGridTextColumn.ElementStyle>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{Binding Severity, Converter={StaticResource AuditSeverityBrush}}"/>
+                                                </Style>
+                                            </DataGridTextColumn.ElementStyle>
+                                        </DataGridTextColumn>
+                                        <DataGridTextColumn Binding="{Binding CurrentText}" Width="110" SortMemberPath="CurrentValue" ElementStyle="{StaticResource NumericCell}">
+                                            <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="CurrentText" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Current" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
+                                        </DataGridTextColumn>
+                                        <DataGridTextColumn Binding="{Binding SuggestedText}" Width="110" SortMemberPath="SuggestedValue" ElementStyle="{StaticResource NumericCell}">
+                                            <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="SuggestedText" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Suggested" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
+                                        </DataGridTextColumn>
+                                        <DataGridTextColumn Binding="{Binding Recommendation}" Width="*" MinWidth="300">
+                                            <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Recommendation" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Why" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
+                                            <DataGridTextColumn.ElementStyle>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="TextWrapping" Value="Wrap"/>
+                                                </Style>
+                                            </DataGridTextColumn.ElementStyle>
+                                        </DataGridTextColumn>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="ConfigAuditNoDataMessage" Visibility="Collapsed" Text="No configuration settings to audit."/>
                             </Grid>
                         </TabItem>
                     </TabControl>

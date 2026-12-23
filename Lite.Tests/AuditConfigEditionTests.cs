@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using PerformanceMonitor.Common;
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -96,6 +98,29 @@ public sealed class AuditConfigEditionTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal("Test Edition", doc.RootElement.GetProperty("edition").GetString());
         Assert.Equal(System.Text.Json.JsonValueKind.Null, doc.RootElement.GetProperty("edition_note").ValueKind);
         Assert.True(doc.RootElement.GetProperty("summary").GetProperty("settings_checked").GetInt32() > 0);
+    }
+
+    /// <summary>#12805: the Configuration Audit grid lists what audit_config lists, with the web's status colors.</summary>
+    [Fact]
+    public async Task ConfigAuditGrid_ListsWhatTheToolLists_AndColorsOnlyOkHealthy()
+    {
+        await SeedServerPropertiesAsync(_serverId, ServerName, engineEdition: 3);
+        await SeedServerConfigAsync(_serverId, ServerName, ctfp: 50);
+        var analysis = new AnalysisService(_duckDb);
+        var data = new LocalDataService(_duckDb);
+
+        var rows = await ConfigAuditRows.ReadAsync(analysis, data, _serverId, ServerName);
+        var json = await McpAnalysisTools.AuditConfig(analysis, data, _serverManager, ServerName);
+
+        using var doc = JsonDocument.Parse(json);
+        Assert.NotEmpty(rows);
+        Assert.Equal(
+            doc.RootElement.GetProperty("recommendations").EnumerateArray()
+                .Select(r => (r.GetProperty("setting").GetString(), r.GetProperty("current_value").GetInt32(), r.GetProperty("suggested_value").GetInt32(), r.GetProperty("status").GetString())),
+            rows.Select(r => ((string?)r.Setting, r.CurrentValue, r.SuggestedValue, (string?)r.Status)));
+        Assert.All(rows, r => Assert.Equal(r.Status == "ok" ? HealthSeverity.Healthy : HealthSeverity.Warning, r.Severity));
+        Assert.Contains(rows, r => r.Status == "ok");
+        Assert.Contains(rows, r => r.Status == "warning");
     }
 
     /// <summary>With no configuration rows at all, the engine decides the answer: Azure SQL Database never
@@ -338,12 +363,12 @@ VALUES ($1, $2, $3, $4, 'Test Edition', '16.0.4150.1', 'RTM', $5, 8, 1, $8, $6, 
     }
 
     /// <summary>The two settings audit_config grades first, so the tool has recommendations to echo.</summary>
-    private async Task SeedServerConfigAsync(int serverId, string serverName, int maxdop = 0, int? maxMemoryMb = null)
+    private async Task SeedServerConfigAsync(int serverId, string serverName, int maxdop = 0, int? maxMemoryMb = null, int ctfp = 5)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
 
-        var settings = new List<(string Name, int Value)> { ("cost threshold for parallelism", 5), ("max degree of parallelism", maxdop) };
+        var settings = new List<(string Name, int Value)> { ("cost threshold for parallelism", ctfp), ("max degree of parallelism", maxdop) };
         if (maxMemoryMb is int maxMemory)
             settings.Add(("max server memory (MB)", maxMemory));
 
