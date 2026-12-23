@@ -820,9 +820,6 @@ public class ServerSummaryItem
        with no shown figure; the gates below are read only for a reachable server, by the brush and the reason alike. */
     public SolidColorBrush BlockingBrush => ShowsNoLiveFigures ? MakeBrush("#888888") : MakeBrush(BlockingIsElevated ? "#FFB74D" : "#81C784");
     public SolidColorBrush DeadlockBrush => ShowsNoLiveFigures ? MakeBrush("#888888") : MakeBrush(DeadlocksAreElevated ? "#E57373" : "#81C784");
-    /* The border ranks the same states the status word names, so it reads the SAME discriminant rather than
-       the flags behind it — see ServerCardStatus for the pair the raw reads disagreed on. The precedence is
-       unchanged: a dark server first, then the metric rows worst-first, then failing collectors. */
     /// <summary>Severity sort rank, 0 = worst: offline, critical (red border), warning (amber border), else healthy.</summary>
     public int SeverityRank =>
         CardStatus == ServerCardStatus.Offline ? 0 :
@@ -831,6 +828,9 @@ public class ServerSummaryItem
         BlockingIsElevated || CpuIsCritical || CardStatus == ServerCardStatus.CollectorErrors || CollectionIsNotFresh ? 2 :
         3;
 
+    /* The border ranks the same states the status word names, so it reads the SAME discriminant rather than
+       the flags behind it — see ServerCardStatus for the pair the raw reads disagreed on. The precedence is
+       unchanged: a dark server first, then the metric rows worst-first, then failing collectors. */
     public SolidColorBrush CardBorderBrush
     {
         get

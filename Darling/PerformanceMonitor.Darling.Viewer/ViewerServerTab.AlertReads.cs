@@ -41,6 +41,11 @@ public partial class ViewerServerTab
     private async Task AskAlertReadsAsync()
     {
         _alertReadsPending = true;
+        if ((_server.IsPostgres ? PgAlertingReadsGrid : AlertingReadsGrid).Visibility != Visibility.Visible)
+        {
+            ShowAlertingReads(new AlertReadHealthAnswer(null, "Asking the service..."));
+        }
+
         AlertReadHealthAnswer answer;
         try
         {

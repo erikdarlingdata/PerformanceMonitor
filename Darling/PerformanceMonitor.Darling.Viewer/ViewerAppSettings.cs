@@ -58,7 +58,7 @@ public sealed class ViewerAppSettings
     /// <summary>Timestamp display mode: "ServerTime", "LocalTime", or "UTC".</summary>
     public string TimeDisplayMode { get; set; } = "ServerTime";
 
-    /// <summary>Overview tile sort: "Cpu" (CPU% descending, default) or "Name".</summary>
+    /// <summary>Overview tile sort: "Severity" (worst first, default), "Cpu" (CPU% descending) or "Name".</summary>
     public string OverviewSortMode { get; set; } = "Severity";
 
     /// <summary>The Settings window tab open when it last closed (#5846), by the tab's name ("AlertRulesTab").
