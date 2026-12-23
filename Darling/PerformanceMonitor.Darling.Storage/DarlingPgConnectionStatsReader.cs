@@ -39,9 +39,10 @@ public static class DarlingPgConnectionStatsReader
     /// "(hidden)" a client or state the login may not see.</param>
     /// <param name="Connections">In the newest capture, 0 when the group was only seen earlier.</param>
     /// <param name="MaxStateSeconds">In the newest capture, null when the group is not in it or the state age is hidden.</param>
+    /// <param name="GroupsTotal">The groups the group_by has over the window, before the limit (#12834). The same on every row.</param>
     public sealed record PgConnectionGroup(
         string Name, long Connections, long NewConnections, long LongIdleConnections, long? MaxStateSeconds, long PeakConnections,
-        DateTime PeakTimeUtc);
+        DateTime PeakTimeUtc, long GroupsTotal = 0);
 
     /// <param name="CollectionTimeUtc">The bucket's start. Its counts are those of the capture in it with the most connections.</param>
     /// <param name="NewSessionsPerMinute">From the server's session counter over the bucket's rated intervals. Null when it has none.</param>
@@ -102,7 +103,8 @@ public static class DarlingPgConnectionStatsReader
             coalesce(sum(p.long_idle_connections) FILTER (WHERE p.collection_time = l.capture_time), 0)::bigint,
             max(p.max_state_seconds) FILTER (WHERE p.collection_time = l.capture_time),
             max(p.connections),
-            (array_agg(p.collection_time ORDER BY p.connections DESC, p.collection_time DESC))[1]
+            (array_agg(p.collection_time ORDER BY p.connections DESC, p.collection_time DESC))[1],
+            count(*) OVER ()
         FROM per_capture AS p
         CROSS JOIN latest AS l
         GROUP BY p.name
@@ -293,7 +295,8 @@ public static class DarlingPgConnectionStatsReader
         {
             groups.Add(new PgConnectionGroup(
                 reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3),
-                reader.IsDBNull(4) ? null : reader.GetInt64(4), reader.GetInt64(5), Utc(reader.GetDateTime(6))));
+                reader.IsDBNull(4) ? null : reader.GetInt64(4), reader.GetInt64(5), Utc(reader.GetDateTime(6)),
+                reader.GetInt64(7)));
         }
 
         return groups;
