@@ -823,6 +823,14 @@ public class ServerSummaryItem
     /* The border ranks the same states the status word names, so it reads the SAME discriminant rather than
        the flags behind it — see ServerCardStatus for the pair the raw reads disagreed on. The precedence is
        unchanged: a dark server first, then the metric rows worst-first, then failing collectors. */
+    /// <summary>Severity sort rank, 0 = worst: offline, critical (red border), warning (amber border), else healthy.</summary>
+    public int SeverityRank =>
+        CardStatus == ServerCardStatus.Offline ? 0 :
+        CardStatus == ServerCardStatus.Disabled ? 3 :
+        DeadlocksAreElevated ? 1 :
+        BlockingIsElevated || CpuIsCritical || CardStatus == ServerCardStatus.CollectorErrors || CollectionIsNotFresh ? 2 :
+        3;
+
     public SolidColorBrush CardBorderBrush
     {
         get

@@ -156,6 +156,19 @@ public class ServerOverviewSortTests
     }
 
     [Fact]
+    public void Severity_OrdersByBand_ThenAdvisory_ThenName()
+    {
+        (int Id, string Name, int Rank, bool Advisory)[] rows =
+        [
+            (1, "a-healthy", 3, false), (2, "z-offline", 0, false), (3, "b-healthy-advisory", 3, true), (4, "m-critical", 1, false),
+        ];
+
+        var ordered = ServerOverviewSort.Order(rows, ServerOverviewSortMode.Severity, _ => null, r => r.Name, r => r.Id, r => r.Rank, r => r.Advisory);
+
+        Assert.Equal(new[] { 2, 4, 3, 1 }, ordered.Select(r => r.Id));
+    }
+
+    [Fact]
     public void Order_EmptyInput_ReturnsEmpty()
     {
         Assert.Empty(Order(Array.Empty<Row>(), ServerOverviewSortMode.Cpu));
@@ -168,9 +181,9 @@ public class ServerOverviewSortTests
     [InlineData("   ")]
     [InlineData("bogus")]
     [InlineData("5")]
-    public void ParseMode_UnrecognisedOrEmpty_FallsBackToCpu(string? token)
+    public void ParseMode_UnrecognisedOrEmpty_FallsBackToSeverity(string? token)
     {
-        Assert.Equal(ServerOverviewSortMode.Cpu, ServerOverviewSort.ParseMode(token));
+        Assert.Equal(ServerOverviewSortMode.Severity, ServerOverviewSort.ParseMode(token));
     }
 
     [Theory]
@@ -193,8 +206,8 @@ public class ServerOverviewSortTests
     }
 
     [Fact]
-    public void Default_IsCpu()
+    public void Default_IsSeverity()
     {
-        Assert.Equal(ServerOverviewSortMode.Cpu, ServerOverviewSort.Default);
+        Assert.Equal(ServerOverviewSortMode.Severity, ServerOverviewSort.Default);
     }
 }

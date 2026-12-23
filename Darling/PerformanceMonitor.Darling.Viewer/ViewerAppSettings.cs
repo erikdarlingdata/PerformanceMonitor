@@ -59,7 +59,7 @@ public sealed class ViewerAppSettings
     public string TimeDisplayMode { get; set; } = "ServerTime";
 
     /// <summary>Overview tile sort: "Cpu" (CPU% descending, default) or "Name".</summary>
-    public string OverviewSortMode { get; set; } = "Cpu";
+    public string OverviewSortMode { get; set; } = "Severity";
 
     /// <summary>The Settings window tab open when it last closed (#5846), by the tab's name ("AlertRulesTab").
     /// Empty, or a name no tab has any more, opens the first tab.</summary>
@@ -195,7 +195,7 @@ public sealed class ViewerAppSettings
         NocRefreshIntervalSeconds = Clamp(NocRefreshIntervalSeconds, 10, 600, 30);
         CsvSeparator = (CsvSeparator == "," || CsvSeparator == ";" || CsvSeparator == "\t") ? CsvSeparator : DefaultCsvSeparator();
         TimeDisplayMode = (TimeDisplayMode is "ServerTime" or "LocalTime" or "UTC") ? TimeDisplayMode : "ServerTime";
-        OverviewSortMode = (OverviewSortMode is "Cpu" or "Name") ? OverviewSortMode : "Cpu";
+        OverviewSortMode = (OverviewSortMode is "Severity" or "Cpu" or "Name") ? OverviewSortMode : "Severity";
         ColorTheme = (ColorTheme is "Dark" or "Light" or "CoolBreeze") ? ColorTheme : "Dark";
         AlertDetailWindowWidth = ClampSize(AlertDetailWindowWidth);
         AlertDetailWindowHeight = ClampSize(AlertDetailWindowHeight);

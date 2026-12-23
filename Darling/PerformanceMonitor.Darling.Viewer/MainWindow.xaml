@@ -860,7 +860,7 @@
                                      "Fleet Health" heading. A WrapPanel moves a control group to the next line instead of over its neighbour.
                                      Each group is one StackPanel so a label never wraps away from its box. -->
                                 <WrapPanel Margin="0,0,0,10">
-                                    <TextBlock Text="Fleet Health" FontSize="16" FontWeight="SemiBold"
+                                    <TextBlock Text="Fleet Overview" FontSize="16" FontWeight="SemiBold"
                                                Foreground="{DynamicResource ForegroundBrush}"
                                                VerticalAlignment="Center" Margin="0,0,12,0"/>
                                     <TextBlock Text="{Binding MonitoringText}" FontSize="11"
@@ -915,6 +915,7 @@
                                         <ComboBox x:Name="OverviewSortSelector" Width="120" VerticalAlignment="Center"
                                                   Style="{StaticResource DarkCombo}"
                                                   SelectionChanged="OverviewSortSelector_SelectionChanged">
+                                            <ComboBoxItem Content="Severity"/>
                                             <ComboBoxItem Content="CPU %"/>
                                             <ComboBoxItem Content="Name"/>
                                         </ComboBox>
@@ -929,7 +930,7 @@
                                         <StackPanel>
                                             <TextBlock Text="{Binding TotalServers}" Style="{StaticResource KpiValueText}"
                                                        Foreground="{DynamicResource ForegroundBrush}" HorizontalAlignment="Center"/>
-                                            <TextBlock Text="Enabled servers" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}"
+                                            <TextBlock Text="Servers" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}"
                                                        HorizontalAlignment="Center"/>
                                         </StackPanel>
                                     </Border>
@@ -1015,7 +1016,7 @@
                                 <!-- (3) Worst-first "Needs Attention" ranking — problem servers only, opens
                                      the server's tab on click. Hidden and replaced by the all-clear line
                                      when the fleet is healthy (toggled in code-behind). -->
-                                <TextBlock Text="Needs Attention" FontSize="12" FontWeight="SemiBold"
+                                <TextBlock Text="Needs attention" FontSize="12" FontWeight="SemiBold"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
                                 <!-- #6138: each row answers Invoke (an automation client opens the tab as a click does), takes
                                      the keyboard (Enter opens it) and is named for the server and why it needs attention. -->
@@ -1229,7 +1230,7 @@
 
                                                     <!-- CPU -->
                                                     <Ellipse Grid.Row="0" Grid.Column="0" Width="9" Height="9" Fill="{Binding CpuSeverityBrush}" VerticalAlignment="Center" Margin="0,2,6,2"/>
-                                                    <TextBlock Grid.Row="0" Grid.Column="1" Text="CPU:" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,2,8,2"/>
+                                                    <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding CpuLabel}" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,2,8,2"/>
                                                     <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding CpuDisplay}" FontSize="11" Foreground="{Binding CpuSeverityBrush}" FontWeight="SemiBold" Margin="0,2,8,2"/>
                                                     <TextBlock Grid.Row="0" Grid.Column="3" Text="{Binding CpuDetail}" ToolTip="{Binding CpuDetail}" Background="Transparent" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,2"/>
 
@@ -1301,9 +1302,9 @@
                                                     <!-- Database state (#7647): shown only when a database's state deviates from its expected state in both of the two newest
                                                          snapshots, the way the web fleet card's chip is. A Critical state (SUSPECT, RECOVERY_PENDING, EMERGENCY) also bands the card. -->
                                                     <Ellipse Grid.Row="9" Grid.Column="0" Width="9" Height="9" Fill="{Binding DatabaseStateBrush}" VerticalAlignment="Center" Margin="0,2,6,2"
-                                                             Visibility="{Binding HasDatabaseStateDeviations, Converter={StaticResource BoolToVisibility}}"/>
+                                                             Visibility="{Binding ShowsDatabaseState, Converter={StaticResource BoolToVisibility}}"/>
                                                     <DockPanel Grid.Row="9" Grid.Column="1" Grid.ColumnSpan="3" LastChildFill="True"
-                                                               Visibility="{Binding HasDatabaseStateDeviations, Converter={StaticResource BoolToVisibility}}">
+                                                               Visibility="{Binding ShowsDatabaseState, Converter={StaticResource BoolToVisibility}}">
                                                         <TextBlock DockPanel.Dock="Left" Text="Database state:" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,2,8,2"/>
                                                         <TextBlock DockPanel.Dock="Left" Text="{Binding DatabaseStateDisplay}" FontSize="11" Foreground="{Binding DatabaseStateBrush}" FontWeight="SemiBold" Margin="0,2,8,2"/>
                                                         <TextBlock Text="{Binding DatabaseStateDetail}" ToolTip="{Binding DatabaseStateDetail}" Background="Transparent" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,2"/>

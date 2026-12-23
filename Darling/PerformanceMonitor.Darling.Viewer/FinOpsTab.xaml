@@ -1298,7 +1298,11 @@
                             <TextBlock Text="From collected data." Margin="16,0,0,0" VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                         </StackPanel>
 
-                        <TextBlock x:Name="FinOpsRecommendationsSecondaryNote" Grid.Row="1" Visibility="Collapsed" TextWrapping="Wrap" Margin="10,0,10,6" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                        <StackPanel Grid.Row="1">
+                            <!-- #12805: says why Est. Savings is blank; shown only while the cost is not set. -->
+                            <TextBlock x:Name="FinOpsRecommendationsNoCostNote" Visibility="Collapsed" TextWrapping="Wrap" Margin="10,0,10,6" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Text="Monthly cost not set, so savings estimates are blank. Set it in Manage Servers."/>
+                            <TextBlock x:Name="FinOpsRecommendationsSecondaryNote" Visibility="Collapsed" TextWrapping="Wrap" Margin="10,0,10,6" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                        </StackPanel>
 
                         <Grid Grid.Row="2" Margin="10,0,10,10">
                             <DataGrid x:Name="FinOpsRecommendationsDataGrid" Style="{StaticResource DarkGrid}" RowStyle="{StaticResource FinOpsRowStyle}" HorizontalScrollBarVisibility="Auto" AutoGenerateColumns="False" IsReadOnly="True">
