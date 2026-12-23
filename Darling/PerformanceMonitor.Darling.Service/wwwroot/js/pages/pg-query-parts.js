@@ -36,7 +36,7 @@ function table(columns, rows) {
   return el("div", { class: "table-wrap" }, [
     el("table", { class: "data" }, [
       el("thead", {}, [el("tr", {}, columns.map((c) => el("th", { text: c.label })))]),
-      el("tbody", {}, rows.map((row) => el("tr", {}, columns.map((c) => el("td", { class: c.mono ? "mono" : null }, [c.cell(row)]))))),
+      el("tbody", {}, rows.map((row) => el("tr", {}, columns.map((c) => el("td", { class: c.pre ? "pre" : c.mono ? "mono" : null }, [c.cell(row)]))))),
     ]),
   ]);
 }
@@ -228,7 +228,7 @@ export function buildPgQueryBody(d, deps) {
           { label: "Analysed", cell: (r) => document.createTextNode(r.analysis_time ? localTime(r.analysis_time) : "—") },
           { label: "Severity", cell: (r) => document.createTextNode(num(r.severity, (v) => fmtNum(v, 2))) },
           { label: "Category", cell: (r) => document.createTextNode(text(r.category)) },
-          { label: "Finding", cell: (r) => document.createTextNode(text(r.story_text)) },
+          { label: "Finding", pre: true, cell: (r) => document.createTextNode(text(r.story_text)) },
         ],
         Array.isArray(f.rows) ? f.rows : []
       )
