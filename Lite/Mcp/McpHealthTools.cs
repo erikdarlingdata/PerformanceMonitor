@@ -406,6 +406,7 @@ public sealed class McpHealthTools
                 collector = r.CollectorName,
                 status = r.HealthStatus,
                 total_runs = r.TotalRuns,
+                successes = r.SuccessCount,
                 errors = r.ErrorCount,
                 /* #3754: runs whose XE session was missing or could not be created (SESSION_MISSING). Its
                    own number rather than folded into errors, because it is not one: it feeds no band (the
@@ -460,6 +461,7 @@ public sealed class McpHealthTools
                 runs_with_rows = r.RunsWithRows,
                 productive_run_pct = Math.Round(r.ProductiveRunPercent, 1),
                 last_success = McpHelpers.FormatUtcInstant(r.LastSuccessTime),
+                last_run = McpHelpers.FormatUtcInstant(r.LastRunTime),
                 last_error = r.LastError,
                 /* #3010: WHEN that error was, which the field never carried. `last_error` is a single slot
                    holding the newest ERROR/PERMISSIONS message in the window, and it was served with no
