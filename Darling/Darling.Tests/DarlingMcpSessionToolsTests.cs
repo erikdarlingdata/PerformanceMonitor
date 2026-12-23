@@ -460,7 +460,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
 
     /// <summary>
     /// #4966: a coverage probe that throws costs the notice, never the rows. The seam stands in for the probe on a window that
-    /// needs one (168 hours): the rows come back WITHOUT the three keys, and an empty answer WITHOUT hints.
+    /// needs one (168 hours): the rows come back WITHOUT the three keys, and an empty answer still names its watched state (#12948).
     /// </summary>
     [Fact]
     public async Task AFailedProbe_CostsTheNotice_NeverTheRows_AgainstDevPostgres()
@@ -483,10 +483,10 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
                 Assert.False(root.TryGetProperty("window_truncated", out _), tool);
                 Assert.False(root.TryGetProperty("truncation_note", out _), tool);
 
-                /* An empty answer: the same failed probe leaves the status without its hints. */
+                /* #12948: the range is before the server was added. The judge says so without the failed probe. */
                 var empty = Parse(await CallAsync(postgres, tool, name, 1, end.AddDays(-5)));
-                Assert.Equal("empty", empty.GetProperty("status").GetString());
-                Assert.False(empty.TryGetProperty("hints", out _), tool);
+                Assert.Equal("unavailable", empty.GetProperty("status").GetString());
+                Assert.Equal("not_watched", empty.GetProperty("hints").GetProperty("window_state").GetString());
                 bodySucceeded = true;
             }
             finally
@@ -530,16 +530,15 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         });
     }
 
-    /// <summary>(c) An empty one-hour window with no run in it: the store holds no collection, so the hints say NOT covered, with no start to name.</summary>
+    /// <summary>(c) An empty one-hour window with no run in it was not watched: unavailable, NOT covered, with no start to name (#12948).</summary>
     [Fact]
-    public async Task AnEmptyHour_WithNoRun_SaysTheStoreHoldsNoCollection_AgainstDevPostgres()
+    public async Task AnEmptyHour_WithNoRun_SaysNothingWasWatched_AgainstDevPostgres()
     {
         var ct = TestContext.Current.CancellationToken;
         await ForEachWindowToolAsync("norun", async (connection, postgres, tool, name, end) =>
         {
             await SeedWindowServerAsync(connection, tool, name, end.AddDays(-30), null, 30, null, end, ct);
-            /* #10250, #10204: empty means the collector ran, so the store holds one run of it, five days before the window (a store with no run
-               answers unavailable, in the next test). */
+            /* The collector has run before, five days before the window. One that never ran is in the next test. */
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 VALUES ($1,$2,$3,$4,$5,12,'SUCCESS',0)",
@@ -553,14 +552,12 @@ VALUES ($1,$2,$3,'wait_stats',$4,12,'SUCCESS',0)",
 
             var root = Parse(await CallAsync(postgres, tool, name, 1, end));
 
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var hints = root.GetProperty("hints");
+            Assert.Equal("not_watched", hints.GetProperty("window_state").GetString());
             Assert.True(hints.GetProperty("window_truncated").GetBoolean(), tool);
             Assert.Equal(System.Text.Json.JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
-            Assert.Equal(
-                DarlingMcpWindowNotice.Build(null, end.AddHours(-1), TableOf(tool), emptyAnswer: true).TruncationNote,
-                hints.GetProperty("truncation_note").GetString());
-            Assert.Contains("no collection of " + TableOf(tool), hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+            Assert.Contains("nothing was watched", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
         });
     }
 
@@ -580,9 +577,9 @@ VALUES ($1,$2,$3,'wait_stats',$4,12,'SUCCESS',0)",
         });
     }
 
-    /// <summary>(d) An empty one-hour window with a run 35 minutes in: the store ran for it, so covered (false, null) at the asked start.</summary>
+    /// <summary>(d) An empty one-hour window the collector ran through is covered (false, null) at the asked start. One run 35 minutes in watched only part of it (#12948).</summary>
     [Fact]
-    public async Task AnEmptyHour_WithARunInIt_IsCovered_AgainstDevPostgres()
+    public async Task AnEmptyHour_RunThrough_IsCovered_AndASingleRunIsPartlyWatched_AgainstDevPostgres()
     {
         var ct = TestContext.Current.CancellationToken;
         await ForEachWindowToolAsync("runin", async (connection, postgres, tool, name, end) =>
@@ -590,7 +587,12 @@ VALUES ($1,$2,$3,'wait_stats',$4,12,'SUCCESS',0)",
             var start = end.AddHours(-1);
             /* One run, 35 minutes after the window's start: the generate_series step is longer than the window. */
             await SeedWindowServerAsync(connection, tool, name, end.AddDays(-30), start.AddMinutes(35), 600, null, start.AddMinutes(35), ct);
+            var single = Parse(await CallAsync(postgres, tool, name, 1, end));
+            Assert.Equal("empty", single.GetProperty("status").GetString());
+            Assert.Equal("partly_watched", single.GetProperty("hints").GetProperty("window_state").GetString());
+            Assert.True(single.GetProperty("hints").GetProperty("window_truncated").GetBoolean(), tool);
 
+            await SeedWindowServerAsync(connection, tool, name, end.AddDays(-30), start.AddHours(-1), 5, null, end, ct);
             var root = Parse(await CallAsync(postgres, tool, name, 1, end));
 
             Assert.Equal("empty", root.GetProperty("status").GetString());
