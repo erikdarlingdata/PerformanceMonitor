@@ -297,8 +297,6 @@ VALUES ($1, $2, $3, $4, 55, 'LCK_M_X', 1000)";
         return _seedConn;
     }
 
-    /// <summary>A collector run that SUCCEEDED and stored nothing — the row that makes an empty trend
-    /// interpretable, and the one the edge tables can never produce.</summary>
     /// <summary>#12948: runs that stop two hours into the range are no all-clear for the rest of it.</summary>
     [Fact]
     public async Task RunsThatStopPartway_ClaimOnlyWhatWasWatched()
@@ -321,6 +319,28 @@ VALUES ($1, $2, $3, $4, 55, 'LCK_M_X', 1000)";
         Assert.Equal("partly_watched", root.GetProperty("hints").GetProperty("window_state").GetString());
     }
 
+    /// <summary>#12948: runs that start partway through the range are no all-clear for the start of it, and failed runs are none at all.</summary>
+    [Fact]
+    public async Task RunsThatStartPartway_OrAllFail_ClaimNoAllClear()
+    {
+        var service = new LocalDataService(_duckDb);
+        foreach (var hour in new[] { 3, 2, 1, 0 })
+        {
+            await SeedRunAsync("deadlocks", DateTime.UtcNow.AddHours(-hour).AddMinutes(-1));
+            await SeedRunAsync("waiting_tasks", DateTime.UtcNow.AddHours(-hour).AddMinutes(-1), "ERROR");
+        }
+
+        var late = JsonDocument.Parse(await McpBlockingTools.GetDeadlockTrend(service, _serverManager, ServerName, 24)).RootElement;
+        Assert.Equal("partly_watched", late.GetProperty("hints").GetProperty("window_state").GetString());
+        Assert.DoesNotContain("genuine all-clear", late.GetProperty("message").GetString()!, StringComparison.Ordinal);
+
+        var failed = JsonDocument.Parse(await McpHealthTools.GetCurrentWaitsTrend(service, _serverManager, ServerName, 24, null)).RootElement;
+        Assert.Equal("every_run_failed", failed.GetProperty("hints").GetProperty("window_state").GetString());
+        Assert.DoesNotContain("true negative", failed.GetProperty("message").GetString()!, StringComparison.Ordinal);
+    }
+
+    /// <summary>A collector run that SUCCEEDED and stored nothing — the row that makes an empty trend
+    /// interpretable, and the one the edge tables can never produce.</summary>
     private async Task SeedRunAsync(string collector, DateTime collectionTimeUtc, string status = "SUCCESS")
     {
         using var readLock = _duckDb.AcquireReadLock();

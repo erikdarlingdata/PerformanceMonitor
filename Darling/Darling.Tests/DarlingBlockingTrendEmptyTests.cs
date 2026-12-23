@@ -369,7 +369,8 @@ public sealed class DarlingBlockingTrendEmptyTests
                 var hints = root.GetProperty("hints");
                 Assert.Equal(1, hints.GetProperty("capture_count").GetInt64());
                 Assert.True(hints.GetProperty("window_truncated").GetBoolean());
-                Assert.Equal(windowEndHoursAgo == 0 ? JsonValueKind.String : JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
+                /* The one run in the window is what was watched, so the answer names it (#12948). */
+                Assert.Equal(JsonValueKind.String, hints.GetProperty("effective_start").ValueKind);
                 var message = root.GetProperty("message").GetString()!;
                 Assert.DoesNotContain("all-clear", message, StringComparison.Ordinal);
                 Assert.Equal(ringBufferLoss, message.Contains("hints.ring_buffer_loss", StringComparison.Ordinal));
