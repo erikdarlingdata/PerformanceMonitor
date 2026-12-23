@@ -111,8 +111,8 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
             ServerId, ServerName, Naive(start.AddDays(-30)));
         /* Ten days kept: a range that ended 20 days ago is purged. */
         await DarlingMcpTestData.ExecAsync(connection, ct,
-            "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes, retention_days, enabled) SELECT $1, c, 5, 10, TRUE FROM unnest($2::text[]) AS c",
-            ServerId, AllCollectors);
+            "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes, retention_days, enabled) SELECT NULL, c, 5, 10, TRUE FROM unnest($1::text[]) AS c",
+            new object[] { AllCollectors });
         await seed(connection, start, end);
 
         InTheme(async () =>
