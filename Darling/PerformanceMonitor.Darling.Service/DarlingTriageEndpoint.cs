@@ -1005,7 +1005,7 @@ internal static class DarlingTriageEndpoint
         ["metric_name"] = row.MetricName,
         ["current_value"] = row.CurrentValue,
         ["current_value_text"] = AlertMetricClassifier.FormatHistoryValue(row.MetricName, row.CurrentValue),
-        ["threshold_value_text"] = AlertMetricClassifier.FormatHistoryValue(row.MetricName, row.ThresholdValue),
+        ["threshold_value_text"] = row.ThresholdValue.ToString(),
         ["threshold_value"] = row.ThresholdValue,
         /* The flag get_alert_history carries: a row whose alert reports a state, not a measurement, so its stored 0 is not a reading
            and the alert card shows the dash Alert History shows for it. */
