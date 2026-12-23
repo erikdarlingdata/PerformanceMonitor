@@ -74,6 +74,7 @@ public sealed class WebUnsavedEditsBehaviourTests
         AssertSeen(run.GetProperty("cancel"), true, editor, "Typed");
         AssertSeen(run.GetProperty("stayed"), false, editor, "Typed");
         AssertSeen(run.GetProperty("link"), true, editor, "Typed");
+        AssertSeen(run.GetProperty("firstBack"), false, editor, "Typed");
         AssertSeen(run.GetProperty("back"), true, editor, "Typed");
         AssertSeen(run.GetProperty("left"), false, list, null);
         Assert.True(run.GetProperty("tabAfter").GetBoolean());

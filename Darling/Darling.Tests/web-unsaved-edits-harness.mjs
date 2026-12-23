@@ -108,7 +108,7 @@ globalThis.history = {
   get length() { return entries.length; },
   pushState: (s, t, h) => push(h),
   replaceState: (s, t, h) => { entries[at] = h; },
-  back: () => { at--; changed(); },
+  back: () => { const from = entries[at]; at--; if (entries[at] !== from) changed(); },
 };
 
 const reply = (status, b) => ({ status, ok: status >= 200 && status < 300, headers: { get: () => null }, text: async () => JSON.stringify(b) });
@@ -185,6 +185,10 @@ const scenarios = {
     await flush();
     out.link = seen();
     await press("Stay");
+    /* The held link's entry now carries the editor's address, so the first Back stays on the editor. */
+    history.back();
+    await flush();
+    out.firstBack = seen();
     history.back();
     await flush();
     out.back = seen();
