@@ -29,6 +29,7 @@ public sealed class ViewerPgSchemaChangesTests
     [InlineData(null, """{"columns_changed":[{"name":"b","field":"name","from":"a","to":"b"}]}""", "column a renamed to b")]
     [InlineData(null, """{"columns_changed":[{"name":"c","field":"default","from":null,"to":"0"}]}""", "c default none to 0")]
     [InlineData(null, """{"columns_changed":[{"name":"c","field":"collation","from":"C"}]}""", "c collation C to none")]
+    [InlineData(null, """{"columns_changed":[{"name":"g","field":"default","from":null,"to":null}]}""", "g default changed")]
     [InlineData(null, """{"properties_changed":[{"name":"row_security","from":"false","to":"true"},{"name":"owner","from":"app","to":"admin"}]}""",
         "row security false to true, owner app to admin")]
     [InlineData(null, """{"body_changed":true}""", "body changed")]
@@ -72,6 +73,6 @@ public sealed class ViewerPgSchemaChangesTests
             new[] { "created", "altered", "renamed", "dropped", "partitions_changed", "size_jump", "truncated_list" }
                 .Select(PgDisplay.SchemaChangeKind));
         Assert.Equal("No schema change in this window.", ViewerServerTab.SchemaChangesEmptyText(true, "srv"));
-        Assert.Contains("has read srv yet", ViewerServerTab.SchemaChangesEmptyText(false, "srv"));
+        Assert.Contains("not been collected", ViewerServerTab.SchemaChangesEmptyText(false, "srv"));
     }
 }

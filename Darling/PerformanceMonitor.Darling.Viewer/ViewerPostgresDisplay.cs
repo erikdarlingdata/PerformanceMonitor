@@ -2663,12 +2663,12 @@ internal static class PgDisplay
             var field = Value(column, "field");
             parts.Add(field == "name"
                 ? $"column {Value(column, "from")} renamed to {Value(column, "to")}"
-                : $"{name} {field} {Value(column, "from")} to {Value(column, "to")}");
+                : $"{name} {FromTo(column, field)}");
         }
 
         foreach (var property in Items(detail, "properties_changed"))
         {
-            parts.Add($"{Value(property, "name").Replace('_', ' ')} {Value(property, "from")} to {Value(property, "to")}");
+            parts.Add(FromTo(property, Value(property, "name").Replace('_', ' ')));
         }
 
         if (IsTrue(detail, "body_changed")) parts.Add("body changed");
@@ -2690,6 +2690,14 @@ internal static class PgDisplay
         }
 
         if (Number(detail, "not_listed") is > 0 and var notListed) parts.Add(CountText.Plural(notListed, "more change"));
+    }
+
+    /// <summary>A generated column's expression is stored as "it changed", with neither side, so there is no from and to to show.</summary>
+    private static string FromTo(JsonElement item, string what)
+    {
+        var from = Value(item, "from");
+        var to = Value(item, "to");
+        return from == "none" && to == "none" ? what + " changed" : $"{what} {from} to {to}";
     }
 
     private static string Partitions(long count, string verb, List<string> names)

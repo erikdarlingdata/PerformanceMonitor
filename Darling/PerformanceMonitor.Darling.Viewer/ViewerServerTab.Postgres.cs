@@ -531,7 +531,7 @@ public partial class ViewerServerTab
     internal static string SchemaChangesEmptyText(bool captured, string serverName) =>
         captured
             ? "No schema change in this window."
-            : $"No pg_schema_changes pass has read {serverName} yet, so there is no history to show.";
+            : $"The schema of {serverName} has not been collected yet.";
 
     /// <summary>Trims the one-past-cap read (#12809), as <see cref="TrimConfigChanges"/> does.</summary>
     internal static (List<DarlingPgSchemaChangesReader.PgSchemaChangeRow> Rows, bool Truncated, int? BannerRowCap) TrimSchemaChanges(
