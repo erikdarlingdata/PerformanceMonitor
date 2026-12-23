@@ -706,6 +706,14 @@ WHERE server_id = $1";
     public static string? HostRefusal(MonitoredServerRow row, string? storedHost, string? storedEngine = null)
     {
         ArgumentNullException.ThrowIfNull(row);
+        /* #12824: a PostgreSQL row's new or changed host takes no comma. */
+        if (row.IsPostgres)
+        {
+            return storedHost is not null && string.Equals(row.Host, storedHost, StringComparison.Ordinal)
+                ? null
+                : PostgresHostSetting.Refusal(row.Host);
+        }
+
         /* A stored PostgreSQL row was never held to the SQL Server host rule, so it has no stored SQL Server host to keep:
            when the save turns it into a SQL Server row (the upsert writes engine = EXCLUDED.engine) its host is checked. */
         if (storedHost is not null && new MonitoredServerRow { Engine = storedEngine ?? "" }.IsPostgres)
@@ -714,8 +722,7 @@ WHERE server_id = $1";
         }
 
         /* Ordinal, no trim: a stored "<U+00A0>np:x" is not a pipe and "np:x" is, so they are not the same host. */
-        if (row.IsPostgres
-            || (storedHost is not null && string.Equals(row.Host, storedHost, StringComparison.Ordinal)))
+        if ((storedHost is not null && string.Equals(row.Host, storedHost, StringComparison.Ordinal)))
         {
             return null;
         }
