@@ -2715,7 +2715,7 @@ COPY (
 
     /// <summary>
     /// #12229: warms what a process's first analysis comparison would read cold: Query Store archive footers
-    /// (<see cref="ArchiveIdBounds.WarmAsync"/>) table archive spans (<see cref="DuckDbInitializer.WarmArchiveSpansAsync"/>)
+    /// (<see cref="ArchiveIdBounds.WarmAsync"/>), table archive spans (<see cref="DuckDbInitializer.WarmArchiveSpansAsync"/>)
     /// and the day rows <c>get_object_usage</c> reads (<see cref="DuckDbInitializer.WarmArchiveDayRowsAsync"/>, #12953).
     /// Run at start (after archival and retention) and after the archive changes. Each read takes one limiter slot and
     /// the read lock per file or span, and one for all new day rows, so a writer waits for one read at most. A stop or fault ends it, since the

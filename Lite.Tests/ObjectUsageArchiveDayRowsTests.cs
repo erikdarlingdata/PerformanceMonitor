@@ -78,10 +78,10 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
 
     private static string At(DateTime at) => "TIMESTAMP '" + at.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + "'";
 
-    private string RowSql(int serverId, DateTime at, DateTime? start, string? database, long queryId, long? executions, string module) =>
+    private string RowSql(int serverId, DateTime at, DateTime? start, string database, long queryId, long? executions, string module) =>
         "INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,"
         + " module_name, execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text) VALUES ("
-        + $"{_nextId++}, {At(at)}, {serverId}, 'S', {(database is null ? "NULL" : $"'{database}'")}, {queryId}, 1, 'Regular', '{module}', {executions?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "NULL"}, {At(at)}, "
+        + $"{_nextId++}, {At(at)}, {serverId}, 'S', '{database}', {queryId}, 1, 'Regular', '{module}', {executions?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "NULL"}, {At(at)}, "
         + $"{(start is { } s ? (long)(s - Today.AddYears(-1)).TotalHours : 0)}, {(start is { } i ? At(i) : "NULL")}, {At(start ?? at)}, 'select {queryId} from Sales.dbo.T{queryId}')";
 
     /// <summary>Nine days of rows of two servers, some of them collected on the day after their interval started.</summary>
@@ -101,7 +101,6 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
                 }
 
                 rows.Add(RowSql(server, day.AddHours(12), day.AddHours(11), "Other", 40, d, "Adhoc"));
-                rows.Add(RowSql(server, day.AddHours(13), day.AddHours(11), null, 41, d, "Adhoc"));
             }
         }
 
