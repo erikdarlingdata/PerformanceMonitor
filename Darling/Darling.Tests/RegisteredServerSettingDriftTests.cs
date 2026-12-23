@@ -923,8 +923,6 @@ public sealed class RegisteredServerSettingDriftTests
             /* #6170: the hypothetical-index login. Excluded for the remediation credential's reasons: it is a credential the monitoring
                connection never uses, and its password slot holds an env: or file: reference that is not read back for a compare. */
             "hypotheticalIndexUsername", "hypotheticalIndexEncryptedPassword",
-            /* #12844: the PgBouncer settings are synced from the file on every start, so an edit is never dead text. */
-            "pgBouncer", "pgBouncerUsername", "pgBouncerEncryptedPassword", "pgBouncerEncryptMode",
             /* #5452: the external ID sent with a server's AWS role. Excluded for the credential's reasons: it is a
                stored secret, and a stored secret is never read back for a compare (the comparison read does not
                select it), so it cannot reach a log line. The role beside it, awsRoleArn, is compared. */
@@ -996,7 +994,9 @@ public sealed class RegisteredServerSettingDriftTests
             }
         }
 
-        var uncovered = keys.Where(k => !compared.Contains(k) && !excluded.Contains(k)).OrderBy(k => k).ToArray();
+        /* #12844: the file writes these to the store on every start (a store test proves it), so an edit is never dead text. */
+        var synced = new HashSet<string>(System.StringComparer.Ordinal) { "pgBouncer", "pgBouncerUsername", "pgBouncerEncryptedPassword", "pgBouncerEncryptMode" };
+        var uncovered = keys.Where(k => !compared.Contains(k) && !excluded.Contains(k) && !synced.Contains(k)).OrderBy(k => k).ToArray();
         Assert.True(
             uncovered.Length == 0,
             "a per-server darling.json key is neither compared nor deliberately excluded, so editing it on a "
