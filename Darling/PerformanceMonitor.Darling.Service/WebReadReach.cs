@@ -184,6 +184,8 @@ internal static class WebReadReach
         ["get_pg_write_stats"] = List("pg_write_stats"),
         ["get_pg_host_stats"] = List("pg_host_stats"),
         ["get_pg_server_config_changes"] = List("pg_server_config"),
+        /* #12809: two collectors write it (SQL Server and PostgreSQL), so it names neither. */
+        ["get_schema_changes"] = List(null),
         ["get_pg_deadlocks"] = List("pg_deadlocks"),
         ["get_pg_log_events"] = List("pg_log_events"),
         ["get_pg_instance_events"] = List("pg_instance_events"),

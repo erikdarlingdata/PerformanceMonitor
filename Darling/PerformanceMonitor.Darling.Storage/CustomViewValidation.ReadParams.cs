@@ -123,6 +123,7 @@ public static partial class CustomViewValidation
             ["get_pg_write_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
             ["get_pg_server_config"] = new ReadPanelParam[] { new("server", false), new("limit", false), new("include_defaults", false) },
             ["get_pg_server_config_changes"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
+            ["get_schema_changes"] = new ReadPanelParam[] { new("server", false), new("database_name", false), new("object_name", false), new("hours", false), new("as_of", false), new("include_baseline", false), new("limit", false), new("offset", false) },
             ["get_pg_deadlocks"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_pg_deadlock_detail"] = new ReadPanelParam[] { new("server", false), new("deadlock_hash", false), new("limit", false) },
             ["get_pg_instance_events"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("event_kind", false), new("limit", false), new("as_of", false) },

@@ -11,6 +11,7 @@
  * the strips and marker rows laid out from the reads' answers, the sentence a status word gets in place of a chart, and the window
  * parameters a brushed span gives get_pg_top_queries.
  */
+import { pgSchemaChangeKind, pgSchemaObject } from "./pg-config.js";
 import { parseUtc } from "../../util.js";
 
 const CLASS_COLORS = ["#2eaef1", "#ffb74d", "#ef5350", "#81c784", "#ce93d8", "#4db6ac", "#9aa5b1"];
@@ -92,7 +93,7 @@ function marksOf(rows, timeKey, textOf) {
 /** The reads the timeline asks, by key: `[key, tool param overrides, row cap or 0]`. The tool name comes from the registry. */
 export const TIMELINE_READ_PARAMS = {
   waits: {}, cpu: {}, server: {}, checkpoints: {},
-  blocking: {}, deadlocks: {}, config: {}, logs: { min_severity: "ERROR", limit: 50 }, vacuum: { limit: 20 }, events: { limit: 50 },
+  blocking: {}, deadlocks: {}, config: {}, schema: { limit: 50 }, logs: { min_severity: "ERROR", limit: 50 }, vacuum: { limit: 20 }, events: { limit: 50 },
   /* #12339: the alert log is the engine-neutral get_alert_history, scoped to this server by the same `server` parameter; newest first. */
   alerts: { limit: 100 },
 };
@@ -164,6 +165,8 @@ export function buildTimeline(reads, window) {
       marksOf(rowsOf(reads.deadlocks, "deadlocks"), "occurred_at", () => "Deadlock")),
     markerRow("config", "Config changes", "#ffb74d", reads.config, "configuration changes",
       marksOf(rowsOf(reads.config, "changes"), "changed_at", (r) => r.name + (r.new_value != null ? " = " + r.new_value : ""))),
+    markerRow("schema", "Schema changes", "#64b5f6", reads.schema, "schema changes",
+      marksOf(rowsOf(reads.schema, "changes"), "detected_at", (r) => (pgSchemaChangeKind(r) + " " + pgSchemaObject(r)).trim()), TIMELINE_READ_PARAMS.schema.limit),
     markerRow("restarts", "Restarts", "#ef5350", restartRes, "restarts", restartMarks),
     markerRow("logs", "Log errors", "#ef5350", reads.logs, "log errors",
       marksOf(rowsOf(reads.logs, "events"), "occurred_at", (r) => (r.severity || "ERROR") + (r.family ? " " + r.family : "")), TIMELINE_READ_PARAMS.logs.limit),
