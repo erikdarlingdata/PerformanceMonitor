@@ -83,7 +83,7 @@ function listSpecs(d, route) {
     columns: [
       { label, cell: (r) => linkCell(route, { [filter]: r.name }, r.name, "Filter to " + filter + " " + r.name, r.in_log_line) },
       { label: "Events", cell: (r) => node(fmtInt(r.count)) },
-      { label: "Errors", error: true, cell: (r) => node(fmtInt(r.errors)) },
+      { label: "Errors", error: (r) => r.errors > 0, cell: (r) => node(fmtInt(r.errors)) },
     ],
   });
   return [
@@ -92,7 +92,7 @@ function listSpecs(d, route) {
       title: "Errors",
       wide: true,
       columns: [
-        { label: "SQLSTATE", error: true, cell: (r) => linkCell(route, { sqlstate: r.sqlstate }, r.sqlstate, "Filter to SQLSTATE " + r.sqlstate, r.in_log_line) },
+        { label: "SQLSTATE", error: () => true, cell: (r) => linkCell(route, { sqlstate: r.sqlstate }, r.sqlstate, "Filter to SQLSTATE " + r.sqlstate, r.in_log_line) },
         { label: "Example", wrap: true, cell: (r) => node(txt(r.example_message)) },
         { label: "Events", cell: (r) => node(fmtInt(r.count)) },
         { label: "Databases", cell: (r) => node(fmtInt(r.databases)) },
@@ -114,7 +114,7 @@ function listSpecs(d, route) {
         },
         { label: "Database", cell: (r) => node(txt(r.database)) },
         { label: "Client", cell: (r) => linkCell(route, { client: r.client }, r.client, "Filter to client " + r.client, inLine(r.client)) },
-        { label: "Events", error: true, cell: (r) => node(fmtInt(r.count)) },
+        { label: "Events", error: () => true, cell: (r) => node(fmtInt(r.count)) },
         { label: "Last", cell: (r) => node(when(r.last)) },
       ],
     },
@@ -143,7 +143,11 @@ function table(columns, rows) {
   return el("div", { class: "table-wrap" }, [
     el("table", { class: "data" }, [
       el("thead", {}, [el("tr", {}, columns.map((c) => el("th", { text: c.label })))]),
-      el("tbody", {}, rows.map((row) => el("tr", {}, columns.map((c) => el("td", { class: c.wrap ? "wrap" : c.error ? "error-text" : null, style: c.error ? "color:var(--error, #e5534b)" : null }, [c.cell(row)]))))),
+      el("tbody", {}, rows.map((row) => el("tr", {}, columns.map((c) => {
+        /* A count of zero errors is not drawn in the error color. */
+        const isError = c.error ? c.error(row) : false;
+        return el("td", { class: c.wrap ? "wrap" : isError ? "error-text" : null, style: isError ? "color:var(--error, #e5534b)" : null }, [c.cell(row)]);
+      })))),
     ]),
   ]);
 }
