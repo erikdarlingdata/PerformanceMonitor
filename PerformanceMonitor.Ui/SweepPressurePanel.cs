@@ -11,9 +11,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Darling.Storage;
 
-namespace PerformanceMonitor.Darling.Viewer;
+namespace PerformanceMonitor.Ui;
 
 /// <summary>One line of the Sweep Pressure panel: a measure and its value, worded as the web's stat tiles word them.</summary>
 /// <param name="Label">The web tile's label.</param>
@@ -52,8 +51,8 @@ internal sealed record HeaviestCollectorGridRow(HeaviestCollectorRow Source)
 }
 
 /// <summary>
-/// The Collection Health tab's Sweep Pressure and Heaviest Collectors panels (#6384): the web's figures, order, units and wording
-/// from <c>get_collection_health</c>. The data is <see cref="ViewerDataService.GetSweepPressureAsync"/>. This class only words it.
+/// The Collection Health tab's Sweep Pressure and Heaviest Collectors panels (#6384) in both desktop apps: the web's figures, order,
+/// units and wording from <c>get_collection_health</c>. This class only words them.
 /// </summary>
 internal static class SweepPressurePanel
 {
@@ -85,10 +84,10 @@ internal static class SweepPressurePanel
     }
 
     /// <summary>The Heaviest Collectors grid's rows, worst first, as the report ranks them.</summary>
-    internal static List<HeaviestCollectorGridRow> GridRows(SweepPressureReport report)
+    internal static List<HeaviestCollectorGridRow> GridRows(IReadOnlyList<HeaviestCollectorRow> heaviest)
     {
-        ArgumentNullException.ThrowIfNull(report);
-        return report.Heaviest.Select(r => new HeaviestCollectorGridRow(r)).ToList();
+        ArgumentNullException.ThrowIfNull(heaviest);
+        return heaviest.Select(r => new HeaviestCollectorGridRow(r)).ToList();
     }
 
     /// <summary>The web's one-decimal number (<c>num1</c>).</summary>
