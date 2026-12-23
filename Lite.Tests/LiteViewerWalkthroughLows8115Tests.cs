@@ -97,7 +97,7 @@ public sealed class LiteViewerWalkthroughLows8115Tests
         string[] columns = ["Tag", "CPU (ms)", "Executions"];
         QueryTagUsageRow[] zeros = [new("total", "Total", ["0", "0"])];
         QueryTagUsageRow[] untagged = [new("untagged", "untagged", [QueryTagUsageLabels.Figure(0.04), "4"]), new("total", "Total", ["0.04", "4"])];
-        var window = new PerformanceMonitorLite.Windows.QueryTagUsageWindow(null!, (1, "s"), []);
+        var window = new PerformanceMonitorLite.Windows.QueryTagUsageWindow(null!, (1, "s"), [], PerformanceMonitor.Analysis.Baselines.ServerClock.Utc);
 
         window.Render(new QueryTagUsageResult(null,
         [
