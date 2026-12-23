@@ -678,9 +678,9 @@ VALUES (1, $3, $1, $2, 960, 16, 16, 0, 0, 20, 0, 0)",
             DarlingMcpTestData.Naive(hour));
 
     /// <summary>#12860: hours the server-hour rollup holds come from it. A negative delta is left out the same way, and the hour it lacks and
-    /// the hours above the io hourly read today's source.</summary>
+    /// the hours above the io hourly read the stitched source.</summary>
     [Fact]
-    public async Task ServerHourly_HeldHoursComeFromIt_AndTheOthersFromTodaysSource()
+    public async Task ServerHourly_HeldHoursComeFromIt_AndTheOthersFromTheStitchedSource()
     {
         await WithStoreAsync(
             async (c, ct) =>
@@ -696,24 +696,24 @@ VALUES (1, $3, $1, $2, 960, 16, 16, 0, 0, 20, 0, 0)",
             },
             async (postgres, ct) =>
             {
-                var today = await ReadAsync(postgres, ct);
+                var stitched = await ReadAsync(postgres, ct);
                 await ChangeStoreAsync(postgres, ct, async c =>
                 {
                     await MaterializeServerHourlyAsync(c, ct);
                     await DarlingMcpTestData.ExecAsync(c, ct, $"DELETE FROM collect.{ServerHourlyRollup.View} WHERE bucket IN ($1, $2)",
                         DarlingMcpTestData.Naive(Hour(4)), DarlingMcpTestData.Naive(Hour(6)));
                 });
-                Assert.Equal(today.QueryHours, (await ReadAsync(postgres, ct)).QueryHours);
+                Assert.Equal(stitched.QueryHours, (await ReadAsync(postgres, ct)).QueryHours);
 
                 await ChangeStoreAsync(postgres, ct, c => DoubleServerHourAsync(c, ct, Hour(5)));
                 var held = (await ReadAsync(postgres, ct)).QueryHours;
-                Assert.Equal(today.QueryHours.Select(h => h.HourUtc == Hour(5) ? h with { QueryCpuSeconds = h.QueryCpuSeconds * 2 } : h), held);
+                Assert.Equal(stitched.QueryHours.Select(h => h.HourUtc == Hour(5) ? h with { QueryCpuSeconds = h.QueryCpuSeconds * 2 } : h), held);
             });
     }
 
     /// <summary>#12860: the io hourly's floor hour and below may come from an older rollup, so the server-hour rollup does not answer them.</summary>
     [Fact]
-    public async Task ServerHourly_AtAndBelowTheIoFloor_ReadsTodaysSource()
+    public async Task ServerHourly_AtAndBelowTheIoFloor_ReadsTheStitchedSource()
     {
         await WithStoreAsync(
             async (c, ct) =>
@@ -736,7 +736,7 @@ VALUES (1, $3, $1, $2, 960, 16, 16, 0, 0, 20, 0, 0)",
     }
 
     [Fact]
-    public async Task ServerHourly_WithNothingBuilt_ReadsAsToday()
+    public async Task ServerHourly_WithNothingBuilt_ReadsTheStitchedSource()
     {
         await WithStoreAsync(
             async (c, ct) =>

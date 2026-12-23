@@ -60,7 +60,7 @@ public static class DarlingPerfCastResizeReader
     private const string RawWindow = "collection_time > $2 AND collection_time <= $3";
     private const string RollupStitched = "f.bucket >= $4 AND f.bucket < $5";
 
-    /* #12860: the server-hour rollup's hours end this far behind the clock, so a late parent refresh reads from today's source. */
+    /* #12860: the server-hour rollup's hours end this far behind the clock, so an hour the parent refreshes late reads from the io hourly. */
     private const int ServerHourlySettleHours = 3;
 
     private const string RollupFromPlaceholder = "$ROLLUP$";
@@ -385,7 +385,7 @@ GROUP BY 1";
             }
         }
 
-        /* A range that spans held hours reads them from today's source too, which gives the same sums. */
+        /* A range that spans held hours reads them from the io hourly too, which gives the same sums. */
         while (gaps.Count > MaxGapRanges)
         {
             var nearest = 1;
