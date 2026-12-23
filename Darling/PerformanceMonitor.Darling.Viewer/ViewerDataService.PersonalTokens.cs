@@ -160,5 +160,5 @@ internal sealed record PersonalTokenViewRow(string Id, string Name, string Subje
         }
     }
 
-    private static string Local(DateTime utc) => utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture);
+    private static string Local(DateTime utc) => ViewerTimeHelper.FormatFleetWide(utc, "yyyy-MM-dd HH:mm");
 }
