@@ -66,7 +66,7 @@ public sealed class PgLogSummaryLiveTests
         var bodySucceeded = false;
         try
         {
-            var end = LiveClock.AnchoredEnd();
+            var end = LiveClock.AnchoredEndNotAfterNow();
             using var connection = new NpgsqlConnection(cs);
             await connection.OpenAsync(ct);
             await SeedAsync(connection, end, ct);
@@ -110,7 +110,7 @@ public sealed class PgLogSummaryLiveTests
         var bodySucceeded = false;
         try
         {
-            var end = LiveClock.AnchoredEnd();
+            var end = LiveClock.AnchoredEndNotAfterNow();
             using var connection = new NpgsqlConnection(cs);
             await connection.OpenAsync(ct);
             await SeedAsync(connection, end, ct);
