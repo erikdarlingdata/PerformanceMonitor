@@ -616,7 +616,7 @@ FROM (VALUES
     (5, 100, 'appdb', 'table', 'public', 'customer_archive', NULL, 'renamed', 'public.customer_old', NULL),
     (6, 130, 'appdb', 'function', 'public', 'order_total', NULL, 'altered', NULL, '{"body_changed":true,"properties_changed":[{"name":"security_definer","from":"false","to":"true"}]}'),
     (7, 170, 'analytics', 'view', 'reporting', 'daily_revenue', NULL, 'dropped', NULL, NULL),
-    (8, 200, 'appdb', 'truncated_list', '', 'appdb', NULL, 'truncated_list', NULL, '{"not_listed":140}'))
+    (8, 200, 'appdb', 'database', '', 'appdb', NULL, 'truncated_list', NULL, '{"not_listed":140}'))
     AS c(n, back, db, kind, sch, name, parent, change, previous, detail);
 
 -- Security checks (#12816): each state, one check the login cannot see, and the two database checks in both databases. Ids 54000000 and up.
