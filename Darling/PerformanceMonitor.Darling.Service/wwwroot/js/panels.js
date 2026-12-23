@@ -1695,7 +1695,9 @@ function vizStat(data, desc) {
   const tile = (s) => {
     const sev = s.sev || s.severity;
     /* `display(data)` is a tile whose text is made from more than one field of the answer (the Alert setup tile says how many gaps there are). */
-    const made = typeof s.display === "function" ? s.display(data) : null;
+    /* #12948: `measuredKey` names the field that is false when nothing watched the range, so the figure is no measurement. */
+    const unmeasured = s.measuredKey && getPath(data, s.measuredKey) === false;
+    const made = unmeasured ? "n/a" : typeof s.display === "function" ? s.display(data) : null;
     const found = made != null ? made : getPath(data, s.key);
     /* #7578: `nullAs` is the value a missing figure means when the read answered at all (Runnable %: no other request was running, so the share is 0). */
     const raw = found == null && s.nullAs != null ? s.nullAs : found;
