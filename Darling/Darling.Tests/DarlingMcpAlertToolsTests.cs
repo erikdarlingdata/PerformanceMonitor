@@ -1222,6 +1222,7 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
             "{\"runnable_queue\":{\"warning_per_scheduler\":10,\"critical_per_scheduler\":9}}",
             "{\"runnable_queue\":{\"critical_per_scheduler\":9,\"warning_per_scheduler\":10}}",
             "{\"runnable_queue\":{\"nope\":1}}",
+            "{\"identity_capacity\":{\"warning_percent\":90,\"critical_percent\":80}}",
         })
         {
             /* The tool answers "invalid" and writes nothing whenever the error is set, whatever the partial list holds. */
@@ -3343,6 +3344,49 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
                 await DarlingMcpTestData.ExecAsync(cleanup, cleanupCt,
                     "UPDATE config_alert_settings SET runnable_queue_enabled = $1, runnable_queue_warning_per_scheduler = $2, runnable_queue_critical_per_scheduler = $3 WHERE id = 1",
                     originalEnabled, originalWarning, originalCritical));
+        }
+    }
+
+    /// <summary>#12944: a lone identity capacity percentage that crosses the stored other one is refused and writes nothing.</summary>
+    [Fact]
+    public async Task ALoneIdentityPercentage_IsCheckedAgainstTheStoredOther()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live identity capacity settings test.");
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO config_service (id) VALUES (1) ON CONFLICT (id) DO NOTHING");
+        await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO config_alert_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING");
+
+        const string warningSql = "SELECT identity_capacity_warning_percent FROM config_alert_settings WHERE id = 1";
+        const string criticalSql = "SELECT identity_capacity_critical_percent FROM config_alert_settings WHERE id = 1";
+        var originalWarning = Convert.ToInt32(await ScalarAsync(connection, ct, warningSql));
+        var originalCritical = Convert.ToInt32(await ScalarAsync(connection, ct, criticalSql));
+
+        var bodySucceeded = false;
+        try
+        {
+            Assert.Equal("updated", DarlingMcpTestData.StatusOf(await DarlingMcpAlertTools.UpdateAlertSettings(postgres,
+                "{\"identity_capacity\":{\"warning_percent\":60,\"critical_percent\":80}}")));
+
+            foreach (var body in new[] { "{\"identity_capacity\":{\"warning_percent\":81}}", "{\"identity_capacity\":{\"critical_percent\":59}}" })
+            {
+                Assert.Equal("invalid", DarlingMcpTestData.StatusOf(await DarlingMcpAlertTools.UpdateAlertSettings(postgres, body)));
+                Assert.Equal(60, Convert.ToInt32(await ScalarAsync(connection, ct, warningSql)));
+                Assert.Equal(80, Convert.ToInt32(await ScalarAsync(connection, ct, criticalSql)));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DarlingMcpTestData.ExecAsync(cleanup, cleanupCt,
+                    "UPDATE config_alert_settings SET identity_capacity_warning_percent = $1, identity_capacity_critical_percent = $2 WHERE id = 1",
+                    originalWarning, originalCritical));
         }
     }
 

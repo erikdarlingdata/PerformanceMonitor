@@ -998,6 +998,30 @@ public partial class SettingsWindow : Window
         return true;
     }
 
+    /// <summary>Reads a whole-number box. A value that is not a number from <paramref name="min"/> to <paramref name="max"/> adds one error
+    /// naming the box, so Save stops instead of changing the value (#12944).</summary>
+    private static bool WholeNumberBox(
+        System.Windows.Controls.TextBox box, long min, long max, string label, SettingsValidationErrors errors, out long value, bool zeroIsOff = false)
+    {
+        if (long.TryParse(box.Text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value)
+            && value >= min && value <= max)
+            return true;
+
+        var range = max == int.MaxValue
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"of {min} or more")
+            : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"from {min} to {max}");
+        errors.Add($"{label} must be a whole number {range}{(zeroIsOff ? " (0 = off)" : "")}.", box);
+        return false;
+    }
+
+    private static bool WholeNumberBox(
+        System.Windows.Controls.TextBox box, int min, int max, string label, SettingsValidationErrors errors, out int value, bool zeroIsOff = false)
+    {
+        var ok = WholeNumberBox(box, (long)min, max, label, errors, out long parsed, zeroIsOff);
+        value = ok ? (int)parsed : 0;
+        return ok;
+    }
+
     /// <summary>Applies the alert and analysis controls to <see cref="App"/> and <paramref name="root"/>, adding each
     /// value it refuses to <paramref name="validationErrors"/> with the control it came from (a refused value keeps
     /// its stored one).</summary>
@@ -1007,32 +1031,28 @@ public partial class SettingsWindow : Window
         App.AlertsEnabled = AlertsEnabledCheckBox.IsChecked == true;
         App.NotifyConnectionChanges = NotifyConnectionCheckBox.IsChecked == true;
         App.NotifyConnectionDownAtStartup = NotifyConnectionDownAtStartupCheckBox.IsChecked == true;
-        if (int.TryParse(ConnectionRefireMinutesBox.Text, out var refire))
-            App.ConnectionRefireMinutes = Math.Clamp(refire, 0, 1440);
+        if (WholeNumberBox(ConnectionRefireMinutesBox, 0, 1440, "Re-alert while a problem lasts every (min)", validationErrors, out var refireValue, zeroIsOff: true))
+            App.ConnectionRefireMinutes = refireValue;
         App.NotifyAgHealth = NotifyAgHealthCheckBox.IsChecked == true;
-        /* Clamped to the same ranges App clamps on load and Darling clamps on read, so the stored value and
-           the effective value can never disagree. An unparseable box keeps the current setting rather than
-           silently zeroing the lag trigger, which would DISABLE it. */
-        if (int.TryParse(AgLagAlertSecondsBox.Text, out var agLag))
-            App.AgLagAlertSeconds = Math.Clamp(agLag, 0, 86400);
-        if (long.TryParse(AgRedoQueueAlertKbBox.Text, out var agRedo))
-            App.AgRedoQueueAlertKb = Math.Clamp(agRedo, 0L, 1073741824L);
-        if (int.TryParse(AgDisconnectRefireMinutesBox.Text, out var agRefire))
-            App.AgDisconnectRefireMinutes = Math.Clamp(agRefire, 0, 1440);
+        if (WholeNumberBox(AgLagAlertSecondsBox, 0, 86400, "Alert when a secondary is behind by (sec)", validationErrors, out var aglagValue, zeroIsOff: true))
+            App.AgLagAlertSeconds = aglagValue;
+        if (WholeNumberBox(AgRedoQueueAlertKbBox, 0L, 1073741824L, "Redo queue reaches (KB)", validationErrors, out var redoValue, zeroIsOff: true))
+            App.AgRedoQueueAlertKb = redoValue;
+        if (WholeNumberBox(AgDisconnectRefireMinutesBox, 0, 1440, "Re-alert while a replica is still disconnected every (min)", validationErrors, out var agreValue, zeroIsOff: true))
+            App.AgDisconnectRefireMinutes = agreValue;
         App.AlertCpuEnabled = AlertCpuCheckBox.IsChecked == true;
-        if (int.TryParse(AlertCpuThresholdBox.Text, out var cpu) && cpu > 0 && cpu <= 100)
-            App.AlertCpuThreshold = cpu;
+        if (WholeNumberBox(AlertCpuThresholdBox, 1, 100, "CPU above (%)", validationErrors, out var cpuValue))
+            App.AlertCpuThreshold = cpuValue;
         App.AlertCpuMode = AlertCpuModeBox.SelectedIndex == 1 ? CpuAlertMode.SqlOnly : CpuAlertMode.Total;
         App.AlertBlockingEnabled = AlertBlockingCheckBox.IsChecked == true;
-        if (int.TryParse(AlertBlockingThresholdBox.Text, out var blocking) && blocking > 0)
-            App.AlertBlockingThreshold = blocking;
-        /* #1839: >= 0, not > 0 like its siblings — 0 is this setting's OFF value, so rejecting it would
-           make the gate impossible to turn back off once enabled. */
-        if (int.TryParse(AlertBlockingWaitSecondsBox.Text, out var blockingWait) && blockingWait >= 0)
-            App.AlertBlockingWaitSecondsThreshold = blockingWait;
+        if (WholeNumberBox(AlertBlockingThresholdBox, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "Blocking events", validationErrors, out var blkValue))
+            App.AlertBlockingThreshold = blkValue;
+        /* #1839: 0 is this setting's OFF value, so the range starts at 0. */
+        if (WholeNumberBox(AlertBlockingWaitSecondsBox, 0, int.MaxValue, "Long blocking wait (seconds)", validationErrors, out var bwaitValue, zeroIsOff: true))
+            App.AlertBlockingWaitSecondsThreshold = bwaitValue;
         App.AlertDeadlockEnabled = AlertDeadlockCheckBox.IsChecked == true;
-        if (int.TryParse(AlertDeadlockThresholdBox.Text, out var deadlock) && deadlock > 0)
-            App.AlertDeadlockThreshold = deadlock;
+        if (WholeNumberBox(AlertDeadlockThresholdBox, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "Deadlocks", validationErrors, out var dlValue))
+            App.AlertDeadlockThreshold = dlValue;
         App.AlertPoisonWaitEnabled = AlertPoisonWaitCheckBox.IsChecked == true;
         App.AlertRunnableQueueEnabled = AlertRunnableQueueCheckBox.IsChecked == true;
         /* #5641: the pair is checked together (RunnableQueueBarsInput): the engine's ClampBars rules, refused with a
@@ -1077,10 +1097,10 @@ public partial class SettingsWindow : Window
             validationErrors.AddRange(multipleErrors, AlertClientTimeoutsWarningMultipleBox);
         }
         App.AlertLongRunningQueryEnabled = AlertLongRunningQueryCheckBox.IsChecked == true;
-        if (int.TryParse(AlertLongRunningQueryThresholdBox.Text, out var lrq) && lrq > 0)
-            App.AlertLongRunningQueryThresholdMinutes = lrq;
-        if (int.TryParse(AlertLongRunningQueryMaxResultsBox.Text, out var lrqMax) && lrqMax >= 1 && lrqMax <= int.MaxValue)
-            App.AlertLongRunningQueryMaxResults = lrqMax;
+        if (WholeNumberBox(AlertLongRunningQueryThresholdBox, 1, int.MaxValue, "Long-running queries over (minutes)", validationErrors, out var lrqValue))
+            App.AlertLongRunningQueryThresholdMinutes = lrqValue;
+        if (WholeNumberBox(AlertLongRunningQueryMaxResultsBox, 1, 1000, "Long-running queries return up to (results)", validationErrors, out var lrqmaxValue))
+            App.AlertLongRunningQueryMaxResults = lrqmaxValue;
         App.AlertLongRunningQueryExcludeSpServerDiagnostics = LrqExcludeSpServerDiagnosticsCheckBox.IsChecked == true;
         App.AlertLongRunningQueryExcludeWaitFor = LrqExcludeWaitForCheckBox.IsChecked == true;
         App.AlertLongRunningQueryExcludeBackups = LrqExcludeBackupsCheckBox.IsChecked == true;
@@ -1090,16 +1110,25 @@ public partial class SettingsWindow : Window
            case-insensitive dedupe) so the list the engine reads is the list the card shows. An emptied box is an
            EMPTY list, persisted as such below: the seeded defaults are defaults, and clearing one is the
            operator's decision to evaluate that arm's sessions. */
-        App.AlertLongRunningQueryExcludedProgramNamePrefixes = LongRunningQueryExclusions.Normalize(AlertLrqExcludedProgramNamePrefixesBox.Text.Split(',')).ToList();
-        App.AlertLongRunningQueryExcludedLogins = LongRunningQueryExclusions.Normalize(AlertLrqExcludedLoginsBox.Text.Split(',')).ToList();
+        /* #12805: the same limit the web and update_alert_settings give these lists. A refused list keeps the stored one. */
+        var excludedPrefixes = AlertLrqExcludedProgramNamePrefixesBox.Text.Split(',');
+        if (LongRunningQueryExclusions.Refusal(excludedPrefixes, "Excluded program name prefixes") is { } tooManyPrefixes)
+            validationErrors.Add(tooManyPrefixes, AlertLrqExcludedProgramNamePrefixesBox);
+        else
+            App.AlertLongRunningQueryExcludedProgramNamePrefixes = LongRunningQueryExclusions.Normalize(excludedPrefixes).ToList();
+        var excludedLogins = AlertLrqExcludedLoginsBox.Text.Split(',');
+        if (LongRunningQueryExclusions.Refusal(excludedLogins, "Excluded logins") is { } tooManyLogins)
+            validationErrors.Add(tooManyLogins, AlertLrqExcludedLoginsBox);
+        else
+            App.AlertLongRunningQueryExcludedLogins = LongRunningQueryExclusions.Normalize(excludedLogins).ToList();
         App.AlertExcludedDatabases = SettingsListText.SplitLines(AlertExcludedDatabasesBox.Text);
         App.AlertExcludedVolumes = VolumeExclusions.Normalize(SettingsListText.SplitLinesAndCommas(AlertExcludedVolumesBox.Text)).ToList();
         App.AlertTempDbSpaceEnabled =AlertTempDbSpaceCheckBox.IsChecked == true;
-        if (int.TryParse(AlertTempDbSpaceThresholdBox.Text, out var tempDb) && tempDb > 0 && tempDb <= 100)
-            App.AlertTempDbSpaceThresholdPercent = tempDb;
+        if (WholeNumberBox(AlertTempDbSpaceThresholdBox, 1, 100, "tempdb space usage over (%)", validationErrors, out var tdbValue))
+            App.AlertTempDbSpaceThresholdPercent = tdbValue;
         App.AlertTempDbLogSpaceEnabled = AlertTempDbLogSpaceCheckBox.IsChecked == true;
-        if (int.TryParse(AlertTempDbLogSpaceThresholdBox.Text, out var tempDbLog) && tempDbLog > 0 && tempDbLog <= 100)
-            App.AlertTempDbLogSpaceThresholdPercent = tempDbLog;
+        if (WholeNumberBox(AlertTempDbLogSpaceThresholdBox, 1, 100, "tempdb log used over (%)", validationErrors, out var tdblogValue))
+            App.AlertTempDbLogSpaceThresholdPercent = tdblogValue;
         App.AlertTempDbGrowthFitEnabled = AlertTempDbGrowthFitCheckBox.IsChecked == true;
         App.AlertInstanceRestartedEnabled = AlertInstanceRestartedCheckBox.IsChecked == true;
         App.AlertMemoryDumpsEnabled = AlertMemoryDumpsCheckBox.IsChecked == true;
@@ -1130,30 +1159,30 @@ public partial class SettingsWindow : Window
             validationErrors.AddRange(pileupWindowErrors, AlertWaitPileupWindowBox);
         }
         App.AlertLowDiskEnabled = AlertLowDiskCheckBox.IsChecked == true;
-        if (int.TryParse(AlertLowDiskThresholdPercentBox.Text, out var lowDiskPct) && lowDiskPct >= 0 && lowDiskPct <= 100)
-            App.AlertLowDiskThresholdPercent = lowDiskPct;
-        if (int.TryParse(AlertLowDiskThresholdGbBox.Text, out var lowDiskGb) && lowDiskGb >= 0)
-            App.AlertLowDiskThresholdGb = lowDiskGb;
+        if (WholeNumberBox(AlertLowDiskThresholdPercentBox, 0, 100, "Volume free space under (%)", validationErrors, out var ldpValue))
+            App.AlertLowDiskThresholdPercent = ldpValue;
+        if (WholeNumberBox(AlertLowDiskThresholdGbBox, 0, int.MaxValue, "Volume free space under (GB)", validationErrors, out var ldgValue))
+            App.AlertLowDiskThresholdGb = ldgValue;
         App.AlertPvsEnabled = AlertPvsCheckBox.IsChecked == true;
-        if (int.TryParse(AlertPvsThresholdPercentBox.Text, out var pvsPct) && pvsPct >= 0 && pvsPct <= 100)
-            App.AlertPvsThresholdPercent = pvsPct;
-        if (int.TryParse(AlertPvsFloorGbBox.Text, out var pvsFloor) && pvsFloor >= 0)
-            App.AlertPvsFloorGb = pvsFloor;
+        if (WholeNumberBox(AlertPvsThresholdPercentBox, 0, 100, "Version store (PVS) over (% of database)", validationErrors, out var pvspValue))
+            App.AlertPvsThresholdPercent = pvspValue;
+        if (WholeNumberBox(AlertPvsFloorGbBox, 0, int.MaxValue, "Version store (PVS) at least (GB)", validationErrors, out var pvsfValue))
+            App.AlertPvsFloorGb = pvsfValue;
         App.AlertFileGrowthEnabled = AlertFileGrowthCheckBox.IsChecked == true;
-        if (int.TryParse(AlertFileGrowthRiseMbBox.Text, out var growthRise) && growthRise >= 0)
-            App.AlertFileGrowthRiseMb = growthRise;
-        if (int.TryParse(AlertFileGrowthVolumePercentBox.Text, out var growthPct) && growthPct >= 0 && growthPct <= 100)
-            App.AlertFileGrowthVolumePercent = growthPct;
-        if (int.TryParse(AlertFileGrowthLookbackMinutesBox.Text, out var growthLookback) && growthLookback >= 5 && growthLookback <= 1440)
-            App.AlertFileGrowthLookbackMinutes = growthLookback;
+        if (WholeNumberBox(AlertFileGrowthRiseMbBox, 0, int.MaxValue, "Database file growing over (MB/hr)", validationErrors, out var riseValue, zeroIsOff: true))
+            App.AlertFileGrowthRiseMb = riseValue;
+        if (WholeNumberBox(AlertFileGrowthVolumePercentBox, 0, 100, "Database file over (% of its volume)", validationErrors, out var vpctValue, zeroIsOff: true))
+            App.AlertFileGrowthVolumePercent = vpctValue;
+        if (WholeNumberBox(AlertFileGrowthLookbackMinutesBox, 5, 1440, "Database file growth averaged over (min)", validationErrors, out var lookValue))
+            App.AlertFileGrowthLookbackMinutes = lookValue;
         App.AlertLongRunningJobEnabled = AlertLongRunningJobCheckBox.IsChecked == true;
-        if (int.TryParse(AlertLongRunningJobMultiplierBox.Text, out var jobMult) && jobMult >= 2 && jobMult <= 20)
-            App.AlertLongRunningJobMultiplier = jobMult;
-        if (int.TryParse(AlertLongRunningJobMaxMinutesBox.Text, out var jobMaxMinutes) && jobMaxMinutes >= 0 && jobMaxMinutes <= 10080)
+        if (WholeNumberBox(AlertLongRunningJobMultiplierBox, 2, 20, "Agent jobs running over (x historical average)", validationErrors, out var multValue))
+            App.AlertLongRunningJobMultiplier = multValue;
+        if (WholeNumberBox(AlertLongRunningJobMaxMinutesBox, 0, 10080, "The Long-Running Job limit (minutes)", validationErrors, out var jobMaxMinutes, zeroIsOff: true))
             App.AlertLongRunningJobMaxMinutes = jobMaxMinutes;
         App.AlertFailedJobEnabled = AlertFailedJobCheckBox.IsChecked == true;
-        if (int.TryParse(AlertFailedJobLookbackBox.Text, out var failedJobLookback) && failedJobLookback >= 1 && failedJobLookback <= 1440)
-            App.AlertFailedJobLookbackMinutes = failedJobLookback;
+        if (WholeNumberBox(AlertFailedJobLookbackBox, 1, 1440, "Agent job failed in the last (minutes)", validationErrors, out var jobfValue))
+            App.AlertFailedJobLookbackMinutes = jobfValue;
         App.AlertDatabaseStateEnabled = AlertDatabaseStateCheckBox.IsChecked == true;
         /* #5881: the value saved is held in a local, not read back from App.AlertCooldownMinutes at the root write below:
            another thread can rewrite that process-wide static between the parse and the write, and the file then carries

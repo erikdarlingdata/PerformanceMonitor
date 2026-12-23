@@ -92,7 +92,7 @@ public partial class ViewerServerTab
         await ShowCollectionHealthAsync(
             healthTask.Result, logTask.Result, durationTask.Result, caveatsTask.Result, dataStartTask, startUtc, CollectionLogTruncationBanner,
             _collectionHealthFilterMgr!.UpdateData, _collectionLogFilterMgr!.UpdateData, RenderCollectorDurationChart, ShowCollectionCaveats);
-        CollapseEmptyCollectorColumns(healthTask.Result);
+        CollapseEmptyCollectorColumns(healthTask.Result, runTimesRead: false);
 
         ShowServerConnectionState();
         ShowConnectionFailures(healthTask.Result);
@@ -101,18 +101,23 @@ public partial class ViewerServerTab
         await Timed(timer, "collector cost read", _dataService.ApplyCollectorCostAsync(_server.ServerId, healthTask.Result));
         await Timed(timer, "collector run time read", _dataService.ApplyCollectorRunTimesAsync(_server.ServerId, healthTask.Result));
         _collectionHealthFilterMgr!.UpdateData(healthTask.Result);
-        CollapseEmptyCollectorColumns(healthTask.Result);
+        CollapseEmptyCollectorColumns(healthTask.Result, runTimesRead: true);
         /* #8549: the two reads that follow the join are store reads too, so they are named rather than counted as client work. */
         await Timed(timer, "skipped slots read", ShowSkippedCyclesAsync());
         await Timed(timer, "sweep pressure read", ShowSweepPressureAsync());
     }
 
-    /// <summary>#12805: Run at, Next run, Run time, Recovered and Read source are hidden while no row fills them, as the web's <c>hideWhenEmpty</c> columns are.</summary>
-    private void CollapseEmptyCollectorColumns(IReadOnlyCollection<CollectorHealthRow> rows)
+    /// <summary>#12805: Run at, Next run, Run time, Recovered and Read source are hidden while no row fills them, as the web's <c>hideWhenEmpty</c> columns are.
+    /// Before the run times are read, their columns keep the last refresh's state, so they do not blink on every refresh.</summary>
+    private void CollapseEmptyCollectorColumns(IReadOnlyCollection<CollectorHealthRow> rows, bool runTimesRead)
     {
-        CollectorRunAtColumn.Visibility = rows.Any(r => r.RunAt is not null) ? Visibility.Visible : Visibility.Collapsed;
-        CollectorNextRunColumn.Visibility = rows.Any(r => r.NextRunUtc is not null) ? Visibility.Visible : Visibility.Collapsed;
-        CollectorRunTimeNoteColumn.Visibility = rows.Any(r => r.SkippedDayNote is not null) ? Visibility.Visible : Visibility.Collapsed;
+        if (runTimesRead)
+        {
+            CollectorRunAtColumn.Visibility = rows.Any(r => r.RunAt is not null) ? Visibility.Visible : Visibility.Collapsed;
+            CollectorNextRunColumn.Visibility = rows.Any(r => r.NextRunUtc is not null) ? Visibility.Visible : Visibility.Collapsed;
+            CollectorRunTimeNoteColumn.Visibility = rows.Any(r => r.SkippedDayNote is not null) ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         CollectorRecoveredColumn.Visibility = rows.Any(r => !string.IsNullOrEmpty(r.RecoveredNote)) ? Visibility.Visible : Visibility.Collapsed;
         CollectorReadSourceColumn.Visibility = rows.Any(r => !string.IsNullOrEmpty(r.ReadSource)) ? Visibility.Visible : Visibility.Collapsed;
     }

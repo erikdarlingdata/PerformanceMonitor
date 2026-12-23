@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -184,6 +186,112 @@ public sealed class SettingsWindowTabsTests : IDisposable
             Assert.Equal(
                 doubles.Select(p => (p.Name, Value: (double)p.GetValue(stored)!)),
                 doubles.Select(p => (p.Name, Value: (double)p.GetValue(built)!)));
+        });
+    }
+
+    /// <summary>#12944: each number box, with a value it accepts, one it refuses, words from its error and the setting it writes.</summary>
+    private static readonly (string Box, string Good, string Bad, string Label, string Setting)[] NumberBoxes =
+    {
+        ("ConnectionRefireMinutesBox", "7", "1441", "Re-alert while a problem lasts", "ConnectionRefireMinutes"),
+        ("AgLagAlertSecondsBox", "301", "86401", "secondary is behind", "AgLagAlertSeconds"),
+        ("AgRedoQueueAlertKbBox", "11", "abc", "Redo queue", "AgRedoQueueAlertKb"),
+        ("AgDisconnectRefireMinutesBox", "9", "-1", "replica is still disconnected", "AgDisconnectRefireMinutes"),
+        ("AlertCpuThresholdBox", "91", "101", "CPU above", "CpuThresholdPercent"),
+        ("AlertBlockingThresholdBox", "4", "0", "Blocking events", "BlockingCountThreshold"),
+        ("AlertBlockingWaitSecondsBox", "31", "-1", "Long blocking wait", "BlockingWaitSecondsThreshold"),
+        ("AlertDeadlockThresholdBox", "3", "0", "Deadlocks", "DeadlockCountThreshold"),
+        ("AlertPgDeadlockThresholdBox", "5", "0", "PostgreSQL deadlocks", "PgDeadlockCountThreshold"),
+        ("AlertPgBlockingThresholdBox", "6", "0", "PostgreSQL blocking roots", "PgBlockingCountThreshold"),
+        ("AlertPoisonWaitThresholdBox", "501", "0", "Poison waits", "PoisonWaitThresholdMs"),
+        ("AlertLongRunningQueryThresholdBox", "41", "0", "queries over", "LongRunningQueryThresholdMinutes"),
+        ("AlertLongRunningQueryMaxResultsBox", "12", "1001", "return up to", "LongRunningQueryMaxResults"),
+        ("AlertTempDbSpaceThresholdBox", "81", "101", "tempdb space usage", "TempDbSpaceThresholdPercent"),
+        ("AlertTempDbLogSpaceThresholdBox", "82", "0", "tempdb log used", "TempDbLogSpaceThresholdPercent"),
+        ("AlertLowDiskThresholdPercentBox", "13", "101", "Volume free space under (%)", "LowDiskThresholdPercent"),
+        ("AlertLowDiskThresholdGbBox", "14", "-1", "Volume free space under (GB)", "LowDiskThresholdGb"),
+        ("AlertDiskCriticalPercentBox", "4", "101", "CRITICAL at (% free)", "DiskCriticalFreePercent"),
+        ("AlertDiskCriticalGbBox", "5", "-1", "CRITICAL at (GB free)", "DiskCriticalFreeGb"),
+        ("AlertSelfDiskWarnPercentBox", "15", "101", "store volume under (% free)", "SelfDiskFreeWarnPercent"),
+        ("AlertSelfDiskWarnGbBox", "16", "-1", "store volume under (GB)", "SelfDiskFreeWarnGb"),
+        ("AlertSelfStoreGrowthFloorGbBox", "17", "-1", "store grew over", "SelfStoreGrowthFloorGb"),
+        ("AlertSelfStoreGrowthObjectFloorGbBox", "18", "-1", "one object over", "SelfStoreGrowthObjectFloorGb"),
+        ("AlertCollectionStaleMinutesBox", "45", "4", "Collection quiet", "CollectionStaleMinutes"),
+        ("AlertCollectionFailureThresholdBox", "12", "1001", "straight failures", "CollectionFailureThreshold"),
+        ("AlertStoreJobCadenceWarnPercentBox", "60", "4", "background job", "StoreJobCadenceWarnPercent"),
+        ("AlertRetentionHoldWarnRatioBox", "3", "101", "Retention held past", "RetentionHoldWarnRatio"),
+        ("AlertRetentionHoldCriticalRatioBox", "4", "101", "Retention held critical", "RetentionHoldCriticalRatio"),
+        ("BandDeadlockWarnPerHourBox", "7", "0.5", "Deadlocks warn at", "DeadlockWarnPerHour"),
+        ("BandDeadlockCriticalPerHourBox", "8", "1001", "Deadlocks critical at", "DeadlockCriticalPerHour"),
+        ("AlertPvsThresholdPercentBox", "42", "101", "% of database", "PvsThresholdPercent"),
+        ("AlertPvsFloorGbBox", "19", "-1", "(PVS) at least", "PvsFloorGb"),
+        ("AlertFileGrowthRiseMbBox", "2048", "-1", "growing over", "FileGrowthRiseMb"),
+        ("AlertFileGrowthVolumePercentBox", "61", "101", "of its volume", "FileGrowthVolumePercent"),
+        ("AlertFileGrowthLookbackMinutesBox", "62", "4", "growth averaged over", "FileGrowthLookbackMinutes"),
+        ("AlertLongRunningJobMultiplierBox", "4", "1", "Agent jobs running over", "LongRunningJobMultiplier"),
+        ("AlertLongRunningJobMaxMinutesBox", "63", "10081", "Job limit", "LongRunningJobMaxMinutes"),
+        ("AlertFailedJobLookbackBox", "64", "1441", "Agent job failed", "FailedJobLookbackMinutes"),
+    };
+
+    [Fact]
+    public void AnExclusionListPast256Entries_IsNamedAndStopsTheSave()
+    {
+        StaTestThread.Run(() =>
+        {
+            var window = NewWindow();
+            window.SeedAlertControlsFrom(AlertSettingsRow.Defaults());
+            foreach (var name in new[] { "AlertLrqExcludedProgramNamePrefixesBox", "AlertLrqExcludedLoginsBox" })
+            {
+                var box = (TextBox)window.FindName(name);
+                foreach (var (count, refused) in new[] { (256, 0), (257, 1) })
+                {
+                    box.Text = string.Join(",", Enumerable.Range(0, count).Select(i => "n" + i));
+                    var errors = new SettingsValidationErrors();
+                    window.BuildAlertRowFromControls(errors);
+                    Assert.Equal(refused, errors.Count);
+                    Assert.All(errors.Sources, source => Assert.Same(box, source));
+                }
+
+                box.Text = "";
+            }
+        });
+    }
+
+    [Fact]
+    public void ARefusedNumberBox_IsNamedAndStopsTheSave_AndAnAcceptedOneReachesItsColumn()
+    {
+        StaTestThread.Run(() =>
+        {
+            var window = NewWindow();
+            window.SeedAlertControlsFrom(AlertSettingsRow.Defaults());
+            TextBox Box(string name) => (TextBox)window.FindName(name);
+            foreach (var box in NumberBoxes)
+            {
+                Box(box.Box).Text = box.Good;
+            }
+
+            var clean = new SettingsValidationErrors();
+            var built = window.BuildAlertRowFromControls(clean);
+            Assert.Empty(clean.Messages);
+            Assert.All(NumberBoxes, box => Assert.Equal(
+                double.Parse(box.Good, CultureInfo.InvariantCulture),
+                Convert.ToDouble(typeof(AlertSettingsRow).GetProperty(box.Setting)!.GetValue(built), CultureInfo.InvariantCulture)));
+
+            var wrong = new List<string>();
+            foreach (var box in NumberBoxes)
+            {
+                Box(box.Box).Text = box.Bad;
+                var errors = new SettingsValidationErrors();
+                window.BuildAlertRowFromControls(errors);
+                if (errors.Count != 1 || !errors.Messages.Single().Contains(box.Label, StringComparison.Ordinal)
+                    || !ReferenceEquals(errors.Sources.Single(), Box(box.Box)))
+                {
+                    wrong.Add($"{box.Box}={box.Bad}: {string.Join(" / ", errors.Messages)}");
+                }
+
+                Box(box.Box).Text = box.Good;
+            }
+
+            Assert.Empty(wrong);
         });
     }
 

@@ -1068,8 +1068,32 @@ public partial class SettingsWindow : Window
             box);
     }
 
+    /// <summary>Reads a whole-number box. A value that is not a number from <paramref name="min"/> to <paramref name="max"/> adds one error
+    /// naming the box, so Save stops instead of changing the value (#12944).</summary>
+    private static bool WholeNumberBox(
+        System.Windows.Controls.TextBox box, long min, long max, string label, SettingsValidationErrors errors, out long value, bool zeroIsOff = false)
+    {
+        if (long.TryParse(box.Text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value)
+            && value >= min && value <= max)
+            return true;
+
+        var range = max == int.MaxValue
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"of {min} or more")
+            : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"from {min} to {max}");
+        errors.Add($"{label} must be a whole number {range}{(zeroIsOff ? " (0 = off)" : "")}.", box);
+        return false;
+    }
+
+    private static bool WholeNumberBox(
+        System.Windows.Controls.TextBox box, int min, int max, string label, SettingsValidationErrors errors, out int value, bool zeroIsOff = false)
+    {
+        var ok = WholeNumberBox(box, (long)min, max, label, errors, out long parsed, zeroIsOff);
+        value = ok ? (int)parsed : 0;
+        return ok;
+    }
+
     /// <summary>Builds the store row from the alert + analysis controls, validating the numeric fields. Adds
-    /// range errors to <paramref name="errors"/>; a bad field keeps its default rather than throwing.</summary>
+    /// an error to <paramref name="errors"/> for each value it refuses; the caller then saves nothing.</summary>
     internal AlertSettingsRow BuildAlertRowFromControls(SettingsValidationErrors errors)
     {
         var row = new AlertSettingsRow
@@ -1077,18 +1101,7 @@ public partial class SettingsWindow : Window
             Enabled = AlertsEnabledCheckBox.IsChecked == true,
             NotifyConnectionChanges = NotifyConnectionCheckBox.IsChecked == true,
             NotifyConnectionDownAtStartup = NotifyConnectionDownAtStartupCheckBox.IsChecked == true,
-            ConnectionRefireMinutes = int.TryParse(ConnectionRefireMinutesBox.Text, out var refire)
-                ? Math.Clamp(refire, 0, 1440) : 0,
             NotifyAgHealth = NotifyAgHealthCheckBox.IsChecked == true,
-            /* Clamped to the same range DarlingAlertSettings clamps on read, so the stored row and the
-               service's effective value can never disagree. An unparseable box falls back to the DDL default
-               rather than to 0, which for the lag trigger would mean silently DISABLING it. */
-            AgLagAlertSeconds = int.TryParse(AgLagAlertSecondsBox.Text, out var agLag)
-                ? Math.Clamp(agLag, 0, 86400) : 300,
-            AgRedoQueueAlertKb = long.TryParse(AgRedoQueueAlertKbBox.Text, out var agRedo)
-                ? Math.Clamp(agRedo, 0L, 1073741824L) : 0L,
-            AgDisconnectRefireMinutes = int.TryParse(AgDisconnectRefireMinutesBox.Text, out var agRefire)
-                ? Math.Clamp(agRefire, 0, 1440) : 0,
             CpuEnabled = AlertCpuCheckBox.IsChecked == true,
             CpuMode = ViewerDataService.MapCpuModeToStore((AlertCpuModeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Total"),
             BlockingEnabled = AlertBlockingCheckBox.IsChecked == true,
@@ -1140,28 +1153,30 @@ public partial class SettingsWindow : Window
             ExcludedVolumes = VolumeExclusions.Normalize(SettingsListText.SplitLinesAndCommas(AlertExcludedVolumesBox.Text)).ToList(),
         };
 
-        if (int.TryParse(AlertCpuThresholdBox.Text, out var cpu) && cpu is > 0 and <= 100)
-            row.CpuThresholdPercent = cpu;
-        if (int.TryParse(AlertBlockingThresholdBox.Text, out var blocking) && blocking > 0)
-            row.BlockingCountThreshold = blocking;
+        if (WholeNumberBox(ConnectionRefireMinutesBox, 0, 1440, "Re-alert while a problem lasts every (min)", errors, out var refire, zeroIsOff: true))
+            row.ConnectionRefireMinutes = refire;
+        if (WholeNumberBox(AgLagAlertSecondsBox, 0, 86400, "Alert when a secondary is behind by (sec)", errors, out var agLag, zeroIsOff: true))
+            row.AgLagAlertSeconds = agLag;
+        if (WholeNumberBox(AgRedoQueueAlertKbBox, 0L, 1073741824L, "Redo queue reaches (KB)", errors, out var agRedo, zeroIsOff: true))
+            row.AgRedoQueueAlertKb = agRedo;
+        if (WholeNumberBox(AgDisconnectRefireMinutesBox, 0, 1440, "Re-alert while a replica is still disconnected every (min)", errors, out var agRefire, zeroIsOff: true))
+            row.AgDisconnectRefireMinutes = agRefire;
+        if (WholeNumberBox(AlertCpuThresholdBox, 1, 100, "CPU above (%)", errors, out var cpuValue))
+            row.CpuThresholdPercent = cpuValue;
+        if (WholeNumberBox(AlertBlockingThresholdBox, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "Blocking events", errors, out var blkValue))
+            row.BlockingCountThreshold = blkValue;
         /* #1839: >= 0, not > 0 like its siblings — 0 is this setting's OFF value, so rejecting it would
            make the gate impossible to turn back off once enabled. */
-        if (int.TryParse(AlertBlockingWaitSecondsBox.Text, out var blockingWait) && blockingWait >= 0)
-            row.BlockingWaitSecondsThreshold = blockingWait;
-        if (int.TryParse(AlertDeadlockThresholdBox.Text, out var deadlock) && deadlock > 0)
-            row.DeadlockCountThreshold = deadlock;
-        /* #3444 (V122): the floor is the same named constant update_alert_settings enforces and
-           DarlingAlertSettings clamps to, so the three writers into this column cannot disagree about
-           what is acceptable. Out-of-range input leaves the row's prefilled value, matching every
-           sibling above. */
-        if (int.TryParse(AlertPgDeadlockThresholdBox.Text, out var pgDeadlock)
-            && pgDeadlock >= PostgresAlertEvaluator.CountThresholdFloor)
-            row.PgDeadlockCountThreshold = pgDeadlock;
-        if (int.TryParse(AlertPgBlockingThresholdBox.Text, out var pgBlocking)
-            && pgBlocking >= PostgresAlertEvaluator.CountThresholdFloor)
-            row.PgBlockingCountThreshold = pgBlocking;
-        if (int.TryParse(AlertPoisonWaitThresholdBox.Text, out var poisonWait) && poisonWait > 0)
-            row.PoisonWaitThresholdMs = poisonWait;
+        if (WholeNumberBox(AlertBlockingWaitSecondsBox, 0, int.MaxValue, "Long blocking wait (seconds)", errors, out var bwaitValue, zeroIsOff: true))
+            row.BlockingWaitSecondsThreshold = bwaitValue;
+        if (WholeNumberBox(AlertDeadlockThresholdBox, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "Deadlocks", errors, out var dlValue))
+            row.DeadlockCountThreshold = dlValue;
+        if (WholeNumberBox(AlertPgDeadlockThresholdBox, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "PostgreSQL deadlocks", errors, out var pgdlValue))
+            row.PgDeadlockCountThreshold = pgdlValue;
+        if (WholeNumberBox(AlertPgBlockingThresholdBox, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "PostgreSQL blocking roots", errors, out var pgblkValue))
+            row.PgBlockingCountThreshold = pgblkValue;
+        if (WholeNumberBox(AlertPoisonWaitThresholdBox, 1, int.MaxValue, "Poison waits accumulated wait (ms)", errors, out var poisonValue))
+            row.PoisonWaitThresholdMs = poisonValue;
         /* #5641: the Runnable Queue bars, the engine's own rule (RunnableQueueEvaluator.ClampBars): Warning at least 1 and
            Critical never below Warning. An invalid entry is reported here rather than silently clamped, so what is saved is
            what the operator typed. A bad pair is refused whatever the checkbox says (as Lite does, round 1 of #5709): the row
@@ -1256,43 +1271,47 @@ public partial class SettingsWindow : Window
                     : "Client timeouts Critical multiple must be a whole number no lower than the Warning multiple.",
                 AlertClientTimeoutsWarningMultipleBox);
         }
-        if (int.TryParse(AlertLongRunningQueryThresholdBox.Text, out var lrq) && lrq > 0)
-            row.LongRunningQueryThresholdMinutes = lrq;
-        /* V20: max-results (the read adapter re-clamps 1–1000; a bad value keeps the default 5). */
-        if (int.TryParse(AlertLongRunningQueryMaxResultsBox.Text, out var lrqMax) && lrqMax is >= 1 and <= 1000)
-            row.LongRunningQueryMaxResults = lrqMax;
-        if (int.TryParse(AlertTempDbSpaceThresholdBox.Text, out var tempDb) && tempDb is > 0 and <= 100)
-            row.TempDbSpaceThresholdPercent = tempDb;
-        if (int.TryParse(AlertTempDbLogSpaceThresholdBox.Text, out var tempDbLog) && tempDbLog is > 0 and <= 100)
-            row.TempDbLogSpaceThresholdPercent = tempDbLog;
-        if (int.TryParse(AlertLowDiskThresholdPercentBox.Text, out var lowDiskPct) && lowDiskPct is >= 0 and <= 100)
-            row.LowDiskThresholdPercent = lowDiskPct;
-        if (int.TryParse(AlertLowDiskThresholdGbBox.Text, out var lowDiskGb) && lowDiskGb >= 0)
-            row.LowDiskThresholdGb = lowDiskGb;
+        if (WholeNumberBox(AlertLongRunningQueryThresholdBox, 1, int.MaxValue, "Long-running queries over (minutes)", errors, out var lrqValue))
+            row.LongRunningQueryThresholdMinutes = lrqValue;
+        /* #12805: the same limit the web and update_alert_settings give these lists. */
+        if (LongRunningQueryExclusions.Refusal(AlertLrqExcludedProgramNamePrefixesBox.Text.Split(','), "Excluded program name prefixes") is { } tooManyPrefixes)
+            errors.Add(tooManyPrefixes, AlertLrqExcludedProgramNamePrefixesBox);
+        if (LongRunningQueryExclusions.Refusal(AlertLrqExcludedLoginsBox.Text.Split(','), "Excluded logins") is { } tooManyLogins)
+            errors.Add(tooManyLogins, AlertLrqExcludedLoginsBox);
+        if (WholeNumberBox(AlertLongRunningQueryMaxResultsBox, 1, 1000, "Long-running queries return up to (results)", errors, out var lrqmaxValue))
+            row.LongRunningQueryMaxResults = lrqmaxValue;
+        if (WholeNumberBox(AlertTempDbSpaceThresholdBox, 1, 100, "tempdb space usage over (%)", errors, out var tdbValue))
+            row.TempDbSpaceThresholdPercent = tdbValue;
+        if (WholeNumberBox(AlertTempDbLogSpaceThresholdBox, 1, 100, "tempdb log used over (%)", errors, out var tdblogValue))
+            row.TempDbLogSpaceThresholdPercent = tdblogValue;
+        if (WholeNumberBox(AlertLowDiskThresholdPercentBox, 0, 100, "Volume free space under (%)", errors, out var ldpValue))
+            row.LowDiskThresholdPercent = ldpValue;
+        if (WholeNumberBox(AlertLowDiskThresholdGbBox, 0, int.MaxValue, "Volume free space under (GB)", errors, out var ldgValue))
+            row.LowDiskThresholdGb = ldgValue;
         /* #2107: the previously-hardcoded knobs, validated to the same ranges the service clamps. */
-        if (int.TryParse(AlertDiskCriticalPercentBox.Text, out var critPct) && critPct is >= 0 and <= 100)
-            row.DiskCriticalFreePercent = critPct;
-        if (int.TryParse(AlertDiskCriticalGbBox.Text, out var critGb) && critGb >= 0)
-            row.DiskCriticalFreeGb = critGb;
-        if (int.TryParse(AlertSelfDiskWarnPercentBox.Text, out var selfDiskPct) && selfDiskPct is >= 0 and <= 100)
-            row.SelfDiskFreeWarnPercent = selfDiskPct;
+        if (WholeNumberBox(AlertDiskCriticalPercentBox, 0, 100, "Grade CRITICAL at (% free)", errors, out var critpValue))
+            row.DiskCriticalFreePercent = critpValue;
+        if (WholeNumberBox(AlertDiskCriticalGbBox, 0, int.MaxValue, "Grade CRITICAL at (GB free)", errors, out var critgValue))
+            row.DiskCriticalFreeGb = critgValue;
+        if (WholeNumberBox(AlertSelfDiskWarnPercentBox, 0, 100, "Monitor self-alerts: store volume under (% free)", errors, out var selfpValue))
+            row.SelfDiskFreeWarnPercent = selfpValue;
         /* #3528: validated to the same bound DarlingAlertSettings clamps (Math.Max(0, ...)) and the MCP
            writer accepts ([0, int.MaxValue]) — 0 is IN range because it removes the floor. */
-        if (int.TryParse(AlertSelfDiskWarnGbBox.Text, out var selfDiskGb) && selfDiskGb >= 0)
-            row.SelfDiskFreeWarnGb = selfDiskGb;
+        if (WholeNumberBox(AlertSelfDiskWarnGbBox, 0, int.MaxValue, "Monitor self-alerts: store volume under (GB)", errors, out var selfgValue))
+            row.SelfDiskFreeWarnGb = selfgValue;
         /* #9000: a floor of 0 is in range because it removes that floor. */
         row.SelfStoreGrowthEnabled = AlertSelfStoreGrowthCheckBox.IsChecked == true;
-        if (int.TryParse(AlertSelfStoreGrowthFloorGbBox.Text, out var growthFloorGb) && growthFloorGb >= 0)
-            row.SelfStoreGrowthFloorGb = growthFloorGb;
-        if (int.TryParse(AlertSelfStoreGrowthObjectFloorGbBox.Text, out var growthObjectFloorGb) && growthObjectFloorGb >= 0)
-            row.SelfStoreGrowthObjectFloorGb = growthObjectFloorGb;
-        if (int.TryParse(AlertCollectionStaleMinutesBox.Text, out var staleMin) && staleMin is >= 5 and <= 1440)
-            row.CollectionStaleMinutes = staleMin;
-        if (int.TryParse(AlertCollectionFailureThresholdBox.Text, out var failThresh) && failThresh is >= 1 and <= 1000)
-            row.CollectionFailureThreshold = failThresh;
+        if (WholeNumberBox(AlertSelfStoreGrowthFloorGbBox, 0, int.MaxValue, "Store growth: the store grew over (GB)", errors, out var gfValue))
+            row.SelfStoreGrowthFloorGb = gfValue;
+        if (WholeNumberBox(AlertSelfStoreGrowthObjectFloorGbBox, 0, int.MaxValue, "Store growth: one object over (GB a day)", errors, out var gofValue))
+            row.SelfStoreGrowthObjectFloorGb = gofValue;
+        if (WholeNumberBox(AlertCollectionStaleMinutesBox, 5, 1440, "Collection quiet (min)", errors, out var staleValue))
+            row.CollectionStaleMinutes = staleValue;
+        if (WholeNumberBox(AlertCollectionFailureThresholdBox, 1, 1000, "Collection straight failures", errors, out var failValue))
+            row.CollectionFailureThreshold = failValue;
         /* #2136: validated to the same range DarlingAlertSettings clamps ([5, 100]). */
-        if (int.TryParse(AlertStoreJobCadenceWarnPercentBox.Text, out var cadencePct) && cadencePct is >= 5 and <= 100)
-            row.StoreJobCadenceWarnPercent = cadencePct;
+        if (WholeNumberBox(AlertStoreJobCadenceWarnPercentBox, 5, 100, "Store background job runs longer than (% of its schedule interval)", errors, out var cadValue))
+            row.StoreJobCadenceWarnPercent = cadValue;
         /* #3297: validated against the SAME named bounds DarlingAlertSettings clamps to and the MCP writer
            accepts, so the three surfaces cannot disagree about what is settable. InvariantCulture on the
            parse deliberately: this writes a double precision column read by the service and by
@@ -1300,25 +1319,25 @@ public partial class SettingsWindow : Window
            rather than silently parsed as a different number on one machine and not another. The two are
            validated INDEPENDENTLY — critical below warn is a legitimate setting (every fire is Critical),
            not a pair to reject. */
-        if (double.TryParse(AlertRetentionHoldWarnRatioBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var holdWarn)
-            && holdWarn >= TimescaleSupport.RetentionHoldRatioFloor
-            && holdWarn <= TimescaleSupport.RetentionHoldRatioCeiling)
-            row.RetentionHoldWarnRatio = holdWarn;
-        if (double.TryParse(AlertRetentionHoldCriticalRatioBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var holdCritical)
-            && holdCritical >= TimescaleSupport.RetentionHoldRatioFloor
-            && holdCritical <= TimescaleSupport.RetentionHoldRatioCeiling)
-            row.RetentionHoldCriticalRatio = holdCritical;
+        BlockingBandBox(AlertRetentionHoldWarnRatioBox, TimescaleSupport.RetentionHoldRatioFloor, TimescaleSupport.RetentionHoldRatioCeiling,
+            "Retention held past (x its horizon)", errors, out var retentionHoldWarnRatio);
+        if (retentionHoldWarnRatio.HasValue)
+            row.RetentionHoldWarnRatio = retentionHoldWarnRatio.Value;
+        BlockingBandBox(AlertRetentionHoldCriticalRatioBox, TimescaleSupport.RetentionHoldRatioFloor, TimescaleSupport.RetentionHoldRatioCeiling,
+            "Retention held critical at (x its horizon)", errors, out var retentionHoldCriticalRatio);
+        if (retentionHoldCriticalRatio.HasValue)
+            row.RetentionHoldCriticalRatio = retentionHoldCriticalRatio.Value;
         /* #3368: validated against the SAME named bounds DeadlockRateThresholds clamps to and the MCP
            writer accepts, InvariantCulture on the parse, and the two validated INDEPENDENTLY — all three
            for the reasons the pair above gives. */
-        if (double.TryParse(BandDeadlockWarnPerHourBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var dlWarn)
-            && dlWarn >= ServerHealthThresholds.DeadlockRatePerHourFloor
-            && dlWarn <= ServerHealthThresholds.DeadlockRatePerHourCeiling)
-            row.DeadlockWarnPerHour = dlWarn;
-        if (double.TryParse(BandDeadlockCriticalPerHourBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var dlCritical)
-            && dlCritical >= ServerHealthThresholds.DeadlockRatePerHourFloor
-            && dlCritical <= ServerHealthThresholds.DeadlockRatePerHourCeiling)
-            row.DeadlockCriticalPerHour = dlCritical;
+        BlockingBandBox(BandDeadlockWarnPerHourBox, ServerHealthThresholds.DeadlockRatePerHourFloor, ServerHealthThresholds.DeadlockRatePerHourCeiling,
+            "Deadlocks warn at (per hour)", errors, out var deadlockWarnPerHour);
+        if (deadlockWarnPerHour.HasValue)
+            row.DeadlockWarnPerHour = deadlockWarnPerHour.Value;
+        BlockingBandBox(BandDeadlockCriticalPerHourBox, ServerHealthThresholds.DeadlockRatePerHourFloor, ServerHealthThresholds.DeadlockRatePerHourCeiling,
+            "Deadlocks critical at (per hour)", errors, out var deadlockCriticalPerHour);
+        if (deadlockCriticalPerHour.HasValue)
+            row.DeadlockCriticalPerHour = deadlockCriticalPerHour.Value;
         /* #6927: the blocking band, validated against the SAME named bounds BlockingBandThresholds clamps to and the MCP writer accepts,
            InvariantCulture on the parse. Unlike the deadlock pair, a pair with critical below warn is refused, the rule update_alert_settings
            applies, so the window cannot save a pair the tool would refuse. */
@@ -1365,17 +1384,17 @@ public partial class SettingsWindow : Window
                 row.BlockingCriticalSnapshotWaitSeconds = blCriticalSnapshot.Value;
             }
         }
-        if (int.TryParse(AlertPvsThresholdPercentBox.Text, out var pvsPct) && pvsPct is >= 0 and <= 100)
-            row.PvsThresholdPercent = pvsPct;
-        if (int.TryParse(AlertPvsFloorGbBox.Text, out var pvsFloor) && pvsFloor >= 0)
-            row.PvsFloorGb = pvsFloor;
+        if (WholeNumberBox(AlertPvsThresholdPercentBox, 0, 100, "Version store (PVS) over (% of database)", errors, out var pvspValue))
+            row.PvsThresholdPercent = pvspValue;
+        if (WholeNumberBox(AlertPvsFloorGbBox, 0, int.MaxValue, "Version store (PVS) at least (GB)", errors, out var pvsfValue))
+            row.PvsFloorGb = pvsfValue;
         /* #2391: validated to the same ranges DarlingAlertSettings clamps. */
-        if (int.TryParse(AlertFileGrowthRiseMbBox.Text, out var growthRise) && growthRise >= 0)
-            row.FileGrowthRiseMb = growthRise;
-        if (int.TryParse(AlertFileGrowthVolumePercentBox.Text, out var growthPct) && growthPct is >= 0 and <= 100)
-            row.FileGrowthVolumePercent = growthPct;
-        if (int.TryParse(AlertFileGrowthLookbackMinutesBox.Text, out var growthLookback) && growthLookback is >= 5 and <= 1440)
-            row.FileGrowthLookbackMinutes = growthLookback;
+        if (WholeNumberBox(AlertFileGrowthRiseMbBox, 0, int.MaxValue, "Database file growing over (MB/hr)", errors, out var riseValue, zeroIsOff: true))
+            row.FileGrowthRiseMb = riseValue;
+        if (WholeNumberBox(AlertFileGrowthVolumePercentBox, 0, 100, "Database file over (% of its volume)", errors, out var vpctValue, zeroIsOff: true))
+            row.FileGrowthVolumePercent = vpctValue;
+        if (WholeNumberBox(AlertFileGrowthLookbackMinutesBox, 5, 1440, "Database file growth averaged over (min)", errors, out var lookValue))
+            row.FileGrowthLookbackMinutes = lookValue;
         /* #12805: the service clamps warning to 1..100 and critical to warning..100, so a value outside that is refused here. */
         var identityWarningOk = int.TryParse(AlertIdentityCapacityWarningBox.Text, out var identityWarning) && identityWarning is >= 1 and <= 100;
         if (identityWarningOk)
@@ -1388,15 +1407,15 @@ public partial class SettingsWindow : Window
         else
             errors.Add("Identity column critical percent must be a whole number up to 100 and not below the warning percent.", AlertIdentityCapacityCriticalBox);
 
-        if (int.TryParse(AlertLongRunningJobMultiplierBox.Text, out var jobMult) && jobMult is >= 2 and <= 20)
-            row.LongRunningJobMultiplier = jobMult;
+        if (WholeNumberBox(AlertLongRunningJobMultiplierBox, 2, 20, "Agent jobs running over (x historical average)", errors, out var multValue))
+            row.LongRunningJobMultiplier = multValue;
         /* #10165: the absolute limit. A refused box stops the save instead of resetting to 0, which would silently turn the limit off. */
         if (int.TryParse(AlertLongRunningJobMaxMinutesBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var jobMaxMinutes) && jobMaxMinutes is >= 0 and <= 10080)
             row.LongRunningJobMaxMinutes = jobMaxMinutes;
         else
             errors.Add("The Long-Running Job limit must be a whole number of minutes from 0 to 10080 (0 = off).", AlertLongRunningJobMaxMinutesBox);
-        if (int.TryParse(AlertFailedJobLookbackBox.Text, out var failedJobLookback) && failedJobLookback is >= 1 and <= 1440)
-            row.FailedJobLookbackMinutes = failedJobLookback;
+        if (WholeNumberBox(AlertFailedJobLookbackBox, 1, 1440, "Agent job failed in the last (minutes)", errors, out var jobfValue))
+            row.FailedJobLookbackMinutes = jobfValue;
         /* #7611: the three overdue ages, refused outside the registry's bounds (ViewerDatabaseProtectionRules). A refused box leaves the
            loaded value in the row and the save stops on the error list. */
         if (ViewerDatabaseProtectionRules.TryParse(AlertBackupOverdueHoursBox.Text, ViewerDatabaseProtectionRules.BackupHoursKey, out var backupHours))
