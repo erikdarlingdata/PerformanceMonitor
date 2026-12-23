@@ -29,20 +29,3 @@ public readonly record struct PgSchemaObjectKey(string Kind, long Oid);
 public sealed record PgSchemaDiffResult(
     IReadOnlyList<PgSchemaChange> Changes, IReadOnlyList<PgSchemaObject> Upserts, IReadOnlyList<PgSchemaObjectKey> Deletes);
 
-/// <summary>#12809: what differs between the stored objects of one database and the ones a complete read found.</summary>
-public static class PgSchemaDiff
-{
-    /// <summary>
-    /// The objects whose definitions <see cref="Compare"/> needs: <c>Stored</c> from the store and <c>Current</c> from the monitored server.
-    /// Neither input needs a definition. Both are empty when nothing changed.
-    /// </summary>
-    public static (IReadOnlyList<PgSchemaObjectKey> Stored, IReadOnlyList<PgSchemaObjectKey> Current) DefinitionsNeeded(
-        IReadOnlyList<PgSchemaObject> stored, IReadOnlyList<PgSchemaObject> current) => throw new NotImplementedException();
-
-    /// <summary>
-    /// The change rows and the store writes. An object <see cref="DefinitionsNeeded"/> named carries its definition. One that was dropped
-    /// between the two reads is not in <paramref name="current"/> and counts as dropped.
-    /// </summary>
-    public static PgSchemaDiffResult Compare(
-        string databaseName, IReadOnlyList<PgSchemaObject> stored, IReadOnlyList<PgSchemaObject> current) => throw new NotImplementedException();
-}
