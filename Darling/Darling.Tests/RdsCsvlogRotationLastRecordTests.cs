@@ -349,4 +349,138 @@ public sealed class RdsCsvlogRotationLastRecordTests
         Assert.Equal(FileC, client.Downloads[5].LogFileName);
         Assert.Equal("0", client.Downloads[5].Marker);
     }
+
+    /* Another reader of the same runner: one read of the newest csv file, committed. */
+    private static async Task PeerRead(RdsLogSource peer)
+    {
+        var chunk = await peer.ReadNewestAsync(Host, RdsLogSource.LogFileKind.Csv, TestContext.Current.CancellationToken);
+        peer.CommitResume(chunk!.Value.Resume);
+    }
+
+    /// <summary>A portion of the old file that another reader fetched before the rotation is still held when the listing shows a newer
+    /// file. The old file's last read asks for its own portion, so the record the file received in between is stored once.</summary>
+    [Theory]
+    [InlineData("log events")]
+    [InlineData("deadlocks")]
+    [InlineData("plans")]
+    public async Task APortionHeldFromBeforeTheRotation_IsNotTheOldFilesLastRead_SoTheRecordIsStoredOnce(string reader)
+    {
+        var record = reader switch { "deadlocks" => DeadlockRecord(), "plans" => PlanRecord(), _ => Failed(2) };
+        var client = new ScriptedRds(
+            (Failed(1) + HeadOf(record), false, "A-1"),
+            (string.Empty, false, "A-1"),
+            (RestOf(record), false, "A-2"),
+            (string.Empty, false, "B-1"));
+        var now = new DateTime(2026, 9, 24, 1, 54, 43, DateTimeKind.Utc);
+        var lookups = new RdsLookupCache(() => now);
+        await using var store = NpgsqlDataSource.Create(DeadStore);
+        var ingest = IngestorFor(reader, client, store, lookups);
+        var peer = new RdsLogSource(_ => client, lookups: lookups);
+
+        await PeerRead(peer);
+        await ingest();
+
+        now += TimeSpan.FromSeconds(20);
+        await PeerRead(peer);
+
+        /* The listing's lifetime has ended and the portion the peer fetched is still held. */
+        now += TimeSpan.FromSeconds(15);
+        client.Files = Listing(FileA, FileB);
+        var rotation = await ingest();
+
+        Assert.Equal(1, rotation.Rows);
+        Assert.Equal(0, rotation.CsvRecordsDiscarded);
+        Assert.Empty(client.Script);
+    }
+
+    /// <summary>The three readers share the old file's last read: one call for the old file and one for the new one.</summary>
+    [Fact]
+    public async Task TheThreeReadersAtOneRotation_MakeOneLastReadOfTheOldFileBetweenThem()
+    {
+        var client = new ScriptedRds(
+            (Failed(1) + HeadOf(Failed(2)), false, "A-1"),
+            (string.Empty, false, "A-1"),
+            (RestOf(Failed(2)), false, "A-2"),
+            (string.Empty, false, "B-1"));
+        var now = new DateTime(2026, 9, 24, 1, 54, 43, DateTimeKind.Utc);
+        var lookups = new RdsLookupCache(() => now);
+        await using var store = NpgsqlDataSource.Create(DeadStore);
+        var readers = new[] { "log events", "deadlocks", "plans" }
+            .Select(reader => IngestorFor(reader, client, store, lookups))
+            .ToList();
+        var peer = new RdsLogSource(_ => client, lookups: lookups);
+
+        await PeerRead(peer);
+        foreach (var ingest in readers)
+        {
+            await ingest();
+        }
+
+        now += TimeSpan.FromSeconds(20);
+        await PeerRead(peer);
+
+        now += TimeSpan.FromSeconds(15);
+        client.Files = Listing(FileA, FileB);
+        var before = client.Downloads.Count;
+        foreach (var ingest in readers)
+        {
+            await ingest();
+        }
+
+        Assert.Equal(new[] { FileA, FileB }, client.Downloads.Skip(before).Select(d => d.LogFileName));
+    }
+
+    /// <summary>A read that begins inside a record holds only that record's end, over more than one read here. At the rotation it is
+    /// counted as a head fragment.</summary>
+    [Theory]
+    [InlineData("log events")]
+    [InlineData("deadlocks")]
+    [InlineData("plans")]
+    public async Task AHeldCutEnd_CountsAsAHeadFragmentAtARotation(string reader)
+    {
+        var end = RestOf(Failed(1));
+        var client = new ScriptedRds(
+            (end[..(end.Length / 2)], false, "A-1"),
+            (end[(end.Length / 2)..], false, "A-2"),
+            (string.Empty, false, "B-1"));
+        await using var store = NpgsqlDataSource.Create(DeadStore);
+        var ingest = IngestorFor(reader, client, store);
+
+        var first = await ingest();
+        client.Files = Listing(FileA, FileB);
+        var rotation = await ingest();
+
+        Assert.Equal(0, first.CsvRecordsDiscarded);
+        Assert.Equal(new CsvDiscardCounts(HeadFragment: 1), rotation.CsvDiscards);
+    }
+
+    /// <summary>Held text that follows a whole record, and the text of a read from a file's first byte, are unfinished records. Each
+    /// counts as a rotation drop, also when it ends a line.</summary>
+    [Theory]
+    [InlineData("log events")]
+    [InlineData("deadlocks")]
+    [InlineData("plans")]
+    public async Task AnUnfinishedRecordThatEndsALine_CountsAsARotationDrop(string reader)
+    {
+        /* Cut after the first newline inside a quoted field. */
+        var unfinished = DeadlockRecord()[..(DeadlockRecord().IndexOf('\n') + 1)];
+        var client = new ScriptedRds(
+            (Failed(1) + unfinished, true, "A-1"),
+            (string.Empty, false, "A-1"),
+            (unfinished, false, "B-1"),
+            (string.Empty, false, "B-1"),
+            (string.Empty, false, "C-1"));
+        await using var store = NpgsqlDataSource.Create(DeadStore);
+        var ingest = IngestorFor(reader, client, store);
+
+        await ingest();
+        client.Files = Listing(FileA, FileB);
+        var afterARecord = await ingest();
+        client.Files = Listing(FileA, FileB, FileC);
+        var fromTheFirstByte = await ingest();
+
+        Assert.Equal(new CsvDiscardCounts(RotationDrop: 1), afterARecord.CsvDiscards);
+        Assert.Equal(new CsvDiscardCounts(RotationDrop: 1), fromTheFirstByte.CsvDiscards);
+        Assert.Empty(client.Script);
+    }
 }
