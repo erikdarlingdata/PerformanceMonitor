@@ -501,10 +501,9 @@ public static class McpPlanAnalysisFormatter
     }
 
     /// <summary>
-    /// Holds the reply to <see cref="McpResponseBudget.DefaultBytes"/> (#11486). A reply that does not fit is paged (#12847) in
-    /// <see cref="StatementsByValue"/> order: a page holds as many statements as fit with their warnings, at least one, listed in
-    /// plan order. Only a statement over the budget by itself loses warning groups: lowest severity, then lowest
-    /// <c>max_benefit_percent</c> (none is lowest), then latest. <c>next_statement_offset</c> names the next page; counts stay whole-plan.
+    /// Holds the reply to <see cref="McpResponseBudget.DefaultBytes"/> (#11486) by paging the statements (#12847) in <see cref="StatementsByValue"/>
+    /// order, at least one a page, listed in plan order. A statement that does not fit alone with the paging note loses warning groups: lowest
+    /// severity, then lowest <c>max_benefit_percent</c> (none is lowest), then latest.
     /// </summary>
     internal static string FitWarningsToBudget(JsonObject root, int budgetBytes = McpResponseBudget.DefaultBytes, int statementOffset = 0)
     {
@@ -652,7 +651,7 @@ public static class McpPlanAnalysisFormatter
         else if (groupsOff > 0)
             parts.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{groupsOff:#,0} warning groups were left off, lowest severity first and then lowest max_benefit_percent"));
         if (statementsLeft > 0)
-            parts.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{statementsLeft:#,0} of {statementTotal:#,0} statements were left off this reply (statement_count and the total_ fields still count them)"));
+            parts.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{statementsLeft:#,0} of {statementTotal:#,0} statements were left off for later pages (statement_count and the total_ fields still count them)"));
 
         var advice = new List<string>();
         if (groupsOff > 0)
