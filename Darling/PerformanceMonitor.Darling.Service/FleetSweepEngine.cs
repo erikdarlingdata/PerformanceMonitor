@@ -462,7 +462,7 @@ public static class FleetSweepEngine
             else
             {
                 alive = false;
-                notes.Add("No server reported any collection in this sweep. Collection has stopped.");
+                notes.Add("No server reported any collection in this sweep. Collection may have stopped.");
             }
         }
 
@@ -488,7 +488,7 @@ public static class FleetSweepEngine
             {
                 alive = false;
                 notes.Add($"The alert check count is frozen at {instruments.AlertPassesTotal.ToString("N0", CultureInfo.InvariantCulture)} since the previous sweep, "
-                    + "though alerts are on and servers are reporting. Alerting has stopped.");
+                    + "though alerts are on and servers are reporting. Alerting may have stopped.");
             }
             else if (!alertsEnabled || previousRun is { AlertsEnabled: false })
             {
