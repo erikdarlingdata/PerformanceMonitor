@@ -700,7 +700,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
     }
 
     [Fact]
-    public async Task UnknownServer_Refused_AndAServerWithNoRuns_IsEmpty()
+    public async Task UnknownServer_Refused_AndAServerWithNoRuns_IsUnavailable()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(Cs), "Set DARLING_TEST_PG to run the live job-history tests.");
         var ct = TestContext.Current.CancellationToken;
@@ -717,7 +717,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
             Assert.DoesNotContain("\"runs\"", unknown, StringComparison.Ordinal);
 
             var empty = await DarlingMcpJobTools.GetJobHistory(postgres, NameC, as_of: AsOfText, cancellationToken: ct);
-            Assert.Equal("empty", DarlingMcpTestData.StatusOf(empty));
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(empty));   /* no collector run is logged, so nothing was watched (#12948) */
             ok = true;
         }
         finally
@@ -806,7 +806,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
 
             /* A server with no snapshot at all is unknown too, with no capture time (its answer is empty, so the state is under hints). */
             var none = JsonDocument.Parse(await DarlingMcpJobTools.GetJobHistory(postgres, NameC, as_of: AsOfText, cancellationToken: ct)).RootElement;
-            Assert.Equal("empty", none.GetProperty("status").GetString());
+            Assert.Equal("unavailable", none.GetProperty("status").GetString());
             var hints = none.GetProperty("hints");
             Assert.Equal(JsonValueKind.Null, hints.GetProperty("agent_running").ValueKind);
             Assert.Equal("unknown (no recent status)", hints.GetProperty("agent_status_desc").GetString());
@@ -853,7 +853,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
 
             /* An empty window still says what the Agent is doing: that is when "no jobs ran" needs the reason. */
             var empty = JsonDocument.Parse(await DarlingMcpJobTools.GetJobHistory(postgres, NameA, job_name: "no such job", as_of: AsOfText, cancellationToken: ct)).RootElement;
-            Assert.Equal("empty", empty.GetProperty("status").GetString());
+            Assert.Equal("unavailable", empty.GetProperty("status").GetString());
             var hints = empty.GetProperty("hints");
             Assert.False(hints.GetProperty("agent_running").GetBoolean());
             Assert.Equal("Stopped", hints.GetProperty("agent_status_desc").GetString());
@@ -1002,7 +1002,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
 
             /* An empty answer keeps its own hints, without the Agent fields. */
             var empty = JsonDocument.Parse(await DarlingMcpJobTools.GetJobHistory(postgres, NameA, job_name: "no such job", as_of: AsOfText, cancellationToken: ct)).RootElement;
-            Assert.Equal("empty", empty.GetProperty("status").GetString());
+            Assert.Equal("unavailable", empty.GetProperty("status").GetString());
             Assert.True(empty.GetProperty("hints").TryGetProperty("window_truncated", out var absent4));
             Assert.False(empty.GetProperty("hints").TryGetProperty("agent_running", out var absent5));
             ok = true;
@@ -1033,7 +1033,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
     private static JsonElement HintsOf(string body)
     {
         var root = JsonDocument.Parse(body).RootElement;
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         return root.GetProperty("hints");
     }
 

@@ -165,7 +165,7 @@ public sealed class LiteQueryTagRollupStatusTests : IDisposable
         """, _serverId, DateTime.UtcNow);
 
     [Fact]
-    public async Task OneSectionUnavailable_OthersEmpty_StillCarriesTheSections()
+    public async Task OneSectionUnavailable_OthersEmpty_IsEmptyAndStillCarriesTheSections()
     {
         await WatchedAsync();
         await DropDeadlocksAsync();
@@ -174,7 +174,7 @@ public sealed class LiteQueryTagRollupStatusTests : IDisposable
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
 
-        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        Assert.Equal("empty", root.GetProperty("status").GetString());
         Assert.Equal(6, root.GetProperty("sections").GetArrayLength());
         Assert.Contains("deadlocks is unavailable", root.GetProperty("message").GetString(), StringComparison.Ordinal);
     }

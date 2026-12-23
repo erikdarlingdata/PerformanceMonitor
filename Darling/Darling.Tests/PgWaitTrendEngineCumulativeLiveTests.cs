@@ -90,14 +90,14 @@ public sealed class PgWaitTrendEngineCumulativeLiveTests
     }
 
     [Fact]
-    public async Task AnAuroraTarget_WithNoWaitRows_IsEmpty_AndIsNotSentToTheWindowRead()
+    public async Task AnAuroraTarget_WithNoWaitRowsAndNoRun_IsUnavailable_AndIsNotSentToTheWindowRead()
     {
         await RunAsync(MonitoredEngineKind.AuroraPostgres, async (connection, postgres, ct) =>
         {
             var root = Root(await DarlingMcpPgTrendTools.GetPgWaitTrend(postgres, ServerName, "DataFileRead", Hours, AsOfText, cancellationToken: ct));
 
-            /* The engine supplies the signal and the collector runs here, so nothing was found is the whole story. */
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            /* The engine supplies the signal, but no run of its collector is logged, so nothing was watched (#12948). */
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var message = root.GetProperty("message").GetString()!;
             Assert.DoesNotContain("never will", message, StringComparison.Ordinal);
             Assert.DoesNotContain("Check that panel", message, StringComparison.Ordinal);
@@ -118,7 +118,7 @@ public sealed class PgWaitTrendEngineCumulativeLiveTests
 
             var root = Root(await DarlingMcpPgTrendTools.GetPgWaitTrend(postgres, ServerName, "DataFileRead", 24, cancellationToken: ct));
 
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean());
             var note = hints.GetProperty("truncation_note").GetString()!;

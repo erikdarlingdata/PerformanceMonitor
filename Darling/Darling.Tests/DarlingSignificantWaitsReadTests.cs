@@ -75,7 +75,7 @@ public sealed class DarlingSignificantWaitsReadTests
 
             var quiet = await DarlingMcpHealthParserTools.GetSignificantWaits(postgres, ServerName, hours_back: 1);
             var quietDoc = JsonDocument.Parse(quiet);
-            Assert.Equal("empty", quietDoc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("unavailable", quietDoc.RootElement.GetProperty("status").GetString());
             var quietText = quietDoc.RootElement.GetProperty("message").GetString()!;
             /* #12948: the only capture is 48 hours old and no run is logged in the hour, so nobody watched it: that sentence, not "widen". */
             Assert.True(quietDoc.RootElement.GetProperty("hints").GetProperty("window_truncated").GetBoolean());

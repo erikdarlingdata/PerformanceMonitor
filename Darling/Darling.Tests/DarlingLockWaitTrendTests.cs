@@ -101,7 +101,7 @@ public sealed class DarlingLockWaitTrendTests
             /* #7167: the only wait row is 30 minutes old, so a 4-hour read reaches back past anything the store holds. The all-clear needs the
                store to cover the window, and a cut window says nothing was read instead. */
             var cut = JsonDocument.Parse(await DarlingMcpBlockingTools.GetLockWaitTrend(dataSource, ServerName, 4));
-            Assert.Equal("empty", cut.RootElement.GetProperty("status").GetString());
+            Assert.Equal("unavailable", cut.RootElement.GetProperty("status").GetString());
             Assert.True(cut.RootElement.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
             Assert.DoesNotContain("this window was quiet", cut.RootElement.GetProperty("message").GetString()!, StringComparison.Ordinal);
 

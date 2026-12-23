@@ -93,7 +93,7 @@ public sealed class QueryEventsDatabaseFilterLiveTests
 
             var miss = JsonDocument.Parse(await DarlingMcpLongQueryTools.GetLongQueryCompletions(
                 postgres, ServerName, 1, 100, asOf, DatabaseFilter.Of(["NoSuchDb", "NorThisOne"]), null, ct)).RootElement;
-            Assert.Equal("empty", miss.GetProperty("status").GetString());
+            Assert.Equal("unavailable", miss.GetProperty("status").GetString());   /* no run is logged, so nothing was watched (#12948) */
             Assert.Contains("for the chosen databases", miss.GetProperty("message").GetString(), StringComparison.Ordinal);
             var publicMiss = JsonDocument.Parse(await DarlingMcpLongQueryTools.GetLongQueryCompletions(
                 postgres, ServerName, 1, 100, DateTime.UtcNow.AddDays(-30).ToString("o"), null, false, null, null, ct)).RootElement;

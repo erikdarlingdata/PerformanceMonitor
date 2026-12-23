@@ -67,7 +67,7 @@ public sealed class DarlingMcpPgBlockingKeptRowsLiveTests
 
             var root = await ReadAsync(read, ds, name, 24, past);
 
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean(), root.ToString());
             Assert.False(hints.TryGetProperty("effective_start", out var start) && start.ValueKind != JsonValueKind.Null, root.ToString());
