@@ -189,6 +189,46 @@ public sealed class PgQueryDetailLiveTests
         });
     }
 
+    /// <summary>#12934: a statement with samples and no finished call is not told apart from one the store never saw by the statistics rows.</summary>
+    [Fact]
+    public async Task ASampledStatementWithNoFinishedCall_DoesNotReadAsAnUnknownOne()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await InsertStatementAsync(connection, ct, now.AddMinutes(-40), 3001, 0, 0);
+            await InsertStatementAsync(connection, ct, now.AddMinutes(-20), 3001, 0, 0);
+
+            var detail = await ReadAsync(postgres, 3001, now, NoGate, ct);
+            var unknown = await ReadAsync(postgres, 3002, now, NoGate, ct);
+
+            Assert.Equal(PgQueryDetailStatus.Empty, detail.Status);
+            Assert.Equal(PgQueryDetailStatus.Ok, detail.Series.Status);
+            Assert.NotEqual(unknown.Message!.Replace("3002", "3001", StringComparison.Ordinal), detail.Message);
+
+            /* A setup step is still the sentence. */
+            var blocked = await ReadAsync(postgres, 3001, now,
+                (_, _) => Task.FromResult<(string Status, string Message)?>((PgQueryDetailStatus.Precondition, "A setup step.")), ct);
+            Assert.Equal("A setup step.", blocked.Message);
+        });
+    }
+
+    /// <summary>#12934: the stored times are whole milliseconds, so finished calls can sum to 0 ms. The sentence then counts the calls.</summary>
+    [Fact]
+    public async Task ASampledStatementWithCallsAndNoStoredTime_SaysHowManyCalls()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await InsertStatementAsync(connection, ct, now.AddMinutes(-20), 3001, 7, 0);
+
+            var detail = await ReadAsync(postgres, 3001, now, NoGate, ct);
+
+            Assert.Equal(PgQueryDetailStatus.Empty, detail.Status);
+            Assert.Contains("7", detail.Message, StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public async Task SqlServerTarget_IsNotCollected()
     {

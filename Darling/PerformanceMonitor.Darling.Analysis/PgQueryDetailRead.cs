@@ -199,6 +199,8 @@ public static class PgQueryDetailRead
             message = $"The statistics read failed: {ex.Message}";
         }
 
+        /* True while the empty sentence is the general one: no verdict, or the collector simply ran. */
+        var generalMessage = true;
         if (status == PgQueryDetailStatus.Ok && statements is { AllRowCount: 0 })
         {
             status = PgQueryDetailStatus.Empty;
@@ -210,6 +212,7 @@ public static class PgQueryDetailRead
                     if (await gate("pg_statement_stats", cancellationToken) is { } verdict)
                     {
                         message = verdict.Message;
+                        generalMessage = verdict.Status == PgQueryDetailStatus.Empty;
                         if (verdict.Status == PgQueryDetailStatus.NotCollected)
                         {
                             status = PgQueryDetailStatus.NotCollected;
@@ -268,6 +271,13 @@ public static class PgQueryDetailRead
             await Seam("series");
             var duration = await GetQueryDurationBucketsAsync(postgres, serverId, queryId, startUtc, endUtc, bucketMinutes, cancellationToken);
             var resources = await GetQueryResourceBucketsAsync(postgres, serverId, queryId, startUtc, endUtc, bucketMinutes, cancellationToken);
+            /* #12934: resource buckets come only from this statement's samples (a duration point also stands for a run that saw none of it),
+               so they tell a statement that was tracked from one the store never saw. The general sentence gives way, a setup step does not. */
+            if (status == PgQueryDetailStatus.Empty && resources.Count > 0 && generalMessage)
+            {
+                message = TrackedWithoutStatisticsMessage(queryId, duration.Sum(p => p.Calls));
+            }
+
             series = duration.Count > 0 || resources.Count > 0
                 ? new(PgQueryDetailStatus.Ok, null, (duration, resources))
                 : await Miss<(IReadOnlyList<PgQueryDurationTrendPoint>, IReadOnlyList<PgQueryResourceBucket>)>(
@@ -426,6 +436,14 @@ public static class PgQueryDetailRead
             series, waits, kcache, plans, changes, regression, predicates, findings,
             totals, matchedCount, matchedCount > shown.Count, predicatesTotal, predicatesTotal > predicates.Value.Count, insightsWaits);
     }
+
+    /// <summary>
+    /// #12934: the empty sentence for a statement with samples in the window and no execution time to rank. The stored times are whole
+    /// milliseconds, so a statement can have finished calls and still sum to 0 ms.
+    /// </summary>
+    internal static string TrackedWithoutStatisticsMessage(long queryId, long calls) => calls > 0
+        ? $"Queryid {queryId} was tracked in this window: its samples record {calls} finished call(s) with a stored execution time of 0 ms, so there are no statistics to show."
+        : $"Queryid {queryId} was tracked in this window, and its samples record no finished call.";
 
     /// <summary>The statement text and fingerprint the hourly capture stored for the id, null for either when none is.</summary>
     internal const string StoredTextSql = """
