@@ -122,7 +122,10 @@ public sealed class RdsInstanceMetricsIngestor
             throw;
         }
 
-        var stored = await store.TimeAsync(() => GetNewestStoredAsync(serverId, cancellationToken));
+        /* A cluster's volume window starts at the newest stored point, so it is read before CloudWatch; an instance needs it only after. */
+        var stored = parsed.Kind == RdsEndpointKind.ClusterWriter
+            ? await store.TimeAsync(() => GetNewestStoredAsync(serverId, cancellationToken))
+            : null;
 
         IReadOnlyList<RdsMetricPoint> points;
 
@@ -141,7 +144,7 @@ public sealed class RdsInstanceMetricsIngestor
 
             /* The older of the two volume series, or null when either has nothing stored. */
             var volumeStoredUntil = RdsCloudWatchReader.BackfilledMetrics
-                .Select(name => stored.TryGetValue((parsed.Identifier, name), out var at) ? at : (DateTime?)null)
+                .Select(name => stored?.TryGetValue((parsed.Identifier, name), out var at) == true ? at : (DateTime?)null)
                 .Aggregate((a, b) => a is null || b is null ? null : a < b ? a : b);
 
             points = await RdsCloudWatchReader.ReadNewestAsync(
@@ -165,6 +168,8 @@ public sealed class RdsInstanceMetricsIngestor
             throw new RdsControlPlaneUnavailableException(
                 ex.Message, RdsControlPlaneUnavailableException.IsRefusal(ex), RdsCloudWatchReader.RequiredActions, ex);
         }
+
+        stored ??= await store.TimeAsync(() => GetNewestStoredAsync(serverId, cancellationToken));
 
         /* #12274: the allocated size the endpoint check already received is stored as synthetic rows, so a percent free exists for RDS storage. No extra AWS call is made, and a check that was switched off
            or did not describe a stand-alone instance leaves the GB floor as the only bar. The row is stamped with the time AWS was asked, so a cached answer is written once. */
