@@ -179,12 +179,12 @@ public partial class ViewerServerTab
                 ClientStep(timer, "Blocking trend chart draw", () =>
                 {
                     RenderBlockingTrendChart(blocking);
-                    ShowUnwatchedCard(BlockingTrendChart, blockingUnwatched);
+                    ChartPanel.ShowUnwatched(BlockingTrendChart, blockingUnwatched);
                 });
                 ClientStep(timer, "Deadlock trend chart draw", () =>
                 {
                     RenderDeadlockTrendChart(deadlocks);
-                    ShowUnwatchedCard(DeadlockTrendChart, deadlocksUnwatched);
+                    ChartPanel.ShowUnwatched(DeadlockTrendChart, deadlocksUnwatched);
                 });
                 /* Lock Wait is a rate series: its points are date_bin bucket starts clamped to the window start, not events, so a point
                    can sit before the real first collection. Its note names the coverage start alone (the Current Waits pattern). */
@@ -288,25 +288,6 @@ public partial class ViewerServerTab
     /// <summary><see cref="BlockedProcessReportsNote"/> for the Deadlocks grid and its slicer.</summary>
     private Lazy<Task<string?>> DeadlocksNote(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>
         new(() => Timed(timer, "Deadlocks watched range read", EmptyRangeNoteAsync("deadlocks", startUtc, endUtc)));
-
-    /// <summary>
-    /// Puts the sentence for a range that was not watched in place of the plot on the chart's card and drops the plot's flat zero
-    /// line, or gives the plot back (#12948).
-    /// </summary>
-    private static void ShowUnwatchedCard(ScottPlot.WPF.WpfPlot chart, string? unwatched)
-    {
-        if (unwatched is not null)
-        {
-            chart.Plot.Clear();
-            chart.Refresh();
-        }
-
-        if (chart.Parent is ChartPanel card)
-        {
-            card.EmptyText = unwatched ?? string.Empty;
-            card.IsEmpty = unwatched is not null;
-        }
-    }
 
     /// <summary>
     /// Words an empty grid before its rows are bound, so it never shows an all-clear for a range that was not watched (#12948).

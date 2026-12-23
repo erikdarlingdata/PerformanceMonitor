@@ -763,7 +763,9 @@ export const READ_FIELDS = {
         { key: "cpu_percent", label: "SQL CPU", format: "pct" },
         { key: "memory_mb", label: "Memory", format: "mb" },
         { key: "blocking_count", label: "Blocking (recent)", format: "int" },
+        { key: "blocking_measured", label: "Blocking watched", format: "bool" },
         { key: "deadlock_count", label: "Deadlocks (recent)", format: "int" },
+        { key: "deadlocks_measured", label: "Deadlocks watched", format: "bool" },
         { key: "last_collection", label: "Last collection", format: "time" },
       ],
     },
@@ -772,8 +774,9 @@ export const READ_FIELDS = {
       stats: [
         { key: "cpu_percent", label: "SQL CPU", format: "pct" },
         { key: "memory_mb", label: "Memory", format: "mb" },
-        { key: "blocking_count", label: "Blocking (recent)", format: "int" },
-        { key: "deadlock_count", label: "Deadlocks (recent)", format: "int" },
+        /* #12948: a 0 that nothing watched is no measurement, so the tile says n/a as the fleet card does. */
+        { key: "blocking_count", label: "Blocking (recent)", format: "int", display: (d) => (d.blocking_measured === false ? "n/a" : null) },
+        { key: "deadlock_count", label: "Deadlocks (recent)", format: "int", display: (d) => (d.deadlocks_measured === false ? "n/a" : null) },
         { key: "last_collection", label: "Last collection", format: "reltime", small: true },
       ],
     },

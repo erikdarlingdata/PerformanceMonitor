@@ -226,6 +226,13 @@ public sealed class CollectorRunEmptyReasonTests
         Assert.DoesNotContain("has not run yet", finding, StringComparison.Ordinal);
     }
 
+    /// <summary>#12948: a watched-range read that failed proves nothing about the rows, so it is not the "rows are gone" answer.</summary>
+    [Theory]
+    [InlineData("not_held", true)]
+    [InlineData("unknown", false)]
+    public void AWindowWithNoStart_HoldsNothing_OnlyWhenTheRangeCouldBeJudged(string state, bool expected) =>
+        Assert.Equal(expected, DarlingMcpWindowNotice.HoldsNothing(new McpWindowNotice(null, true, "note") { WindowState = state }));
+
     /// <summary>#7459: the optimization idle_databases section says unavailable, not empty, when the query stats do not cover 7 days.</summary>
     [Theory]
     [InlineData(null, 0, false, "unavailable")]

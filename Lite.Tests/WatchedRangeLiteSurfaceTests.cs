@@ -236,10 +236,10 @@ VALUES ($1, $2, $3, $4, $2, 'wait_info', '<event name=""wait_info""/>')",
         var message = Root(await McpHealthParserTools.GetSevereErrors(Service(), _serverManager, ServerName, 24, as_of: _end.ToString("yyyy-MM-ddTHH:mm:ssZ")))
             .GetProperty("message").GetString()!;
 
-        Assert.Contains("at any time", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("at any time", message, StringComparison.Ordinal);
         if (shape == Held)
         {
-            Assert.EndsWith("the engine has not recorded one. Not a blind spot, and a wider window would not change it.", message, StringComparison.Ordinal);
+            Assert.EndsWith("the engine did not record one in this window. Not a blind spot.", message, StringComparison.Ordinal);
         }
         else
         {

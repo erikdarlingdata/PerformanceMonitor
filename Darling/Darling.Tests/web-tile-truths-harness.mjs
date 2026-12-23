@@ -154,6 +154,15 @@ try {
   const boxed = labelsFor({ product_version: "16.0", engine_edition: 3, cpu_count: 8, service_objective: null });
   const azure = labelsFor({ product_version: "12.0", engine_edition: 5, cpu_count: 2, service_objective: "GP_Gen5_2", vcore_count: 2 });
 
+  /* The Overview tab's tiles for a server whose blocking or deadlock count nothing watched. */
+  const summaryTiles = (await imp("read-fields.js")).READ_FIELDS.get_server_summary.stat;
+  const summaryValues = (measured) => {
+    const drawn = panels.VIZ.stat({ cpu_percent: 5, memory_mb: 100, blocking_count: 0, blocking_measured: measured, deadlock_count: 0, deadlocks_measured: measured }, summaryTiles);
+    return findAll(drawn, (n) => hasClass(n, "value")).slice(2, 4).map((n) => n.textContent);
+  };
+  const summaryUnwatched = summaryValues(false);
+  const summaryWatched = summaryValues(true);
+
   /* Health Checks and Alert Setup Gaps. */
   const health = panels.VIZ.stat(
     { summary: { text: "11 of 13 judged databases overdue. Full backup: a, b. CHECKDB: c." }, captured_at: "2026-11-01T10:00:00" },
@@ -912,6 +921,8 @@ try {
     legacyIdentityChip: legacyChip ? legacyChip.textContent : null,
     boxedLabels: boxed,
     azureLabels: azure,
+    summaryUnwatched,
+    summaryWatched,
     healthSentenceClasses: findAll(health, (n) => hasClass(n, "stat-sentence")).map((n) => n.textContent),
     healthTiles: findAll(health, (n) => hasClass(n, "stat")).map((n) => n.textContent),
     gapHeadersWithoutAlerts: headersOf(gapsMissing),

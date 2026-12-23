@@ -929,21 +929,22 @@ public partial class ServerTab : UserControl
     /// <see cref="PerformanceMonitor.Collectors.CollectorContext.EventFallbackWindow"/> before the storing run. The Query
     /// Heatmap passes its first column's start (<see cref="FirstColumnDrawn"/>, #4966).</para>
     /// </summary>
-    private async System.Threading.Tasks.Task RefreshWindowTruncatedBannerAsync(QueryWindowRelation relation, TextBlock banner, DateTime startUtc, DateTime endUtc, DateTime? earliestRowShownUtc = null, bool includeAlsoCovered = true, CancellationToken ct = default)
+    private async System.Threading.Tasks.Task<WatchVerdict?> RefreshWindowTruncatedBannerAsync(QueryWindowRelation relation, TextBlock banner, DateTime startUtc, DateTime endUtc, DateTime? earliestRowShownUtc = null, bool includeAlsoCovered = true, bool overRows = true, CancellationToken ct = default)
     {
         var floor = await ProbeWindowFloorOrNullAsync(
             () => Task.Run(() => _dataService.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc, includeAlsoCovered: includeAlsoCovered, cancellationToken: ct)),
             $"[{_server.DisplayName}] {relation}", startUtc, endUtc, ct);
-        var watched = await JudgeRelationForBannerAsync(relation, startUtc, endUtc, includeAlsoCovered, ct);
+        var watched = await JudgeRelationForBannerAsync(relation, startUtc, endUtc, includeAlsoCovered, overRows, ct);
         ApplyWindowFloorToBanner(banner, EarlierOfFloorAndRowShown(floor, earliestRowShownUtc), startUtc, GetPickerZone(), watched, endUtc);
+        return watched;
     }
 
     /// <summary><see cref="JudgeRelationAsync"/> with this tab's server facts and display zone.</summary>
     private async System.Threading.Tasks.Task<WatchVerdict?> JudgeRelationForBannerAsync(
-        QueryWindowRelation relation, DateTime startUtc, DateTime endUtc, bool includeAlsoCovered = true, CancellationToken ct = default)
+        QueryWindowRelation relation, DateTime startUtc, DateTime endUtc, bool includeAlsoCovered = true, bool overRows = true, CancellationToken ct = default)
     {
         var zone = GetPickerZone();
-        var watched = await Task.Run(() => JudgeRelationAsync(_dataService, _serverId, relation, startUtc, endUtc, zone, includeAlsoCovered, _awsRdsKind, _sqlMajorVersion));
+        var watched = await Task.Run(() => JudgeRelationAsync(_dataService, _serverId, relation, startUtc, endUtc, zone, includeAlsoCovered, _awsRdsKind, _sqlMajorVersion, overRows));
         ct.ThrowIfCancellationRequested();
         return watched;
     }
@@ -955,7 +956,7 @@ public partial class ServerTab : UserControl
     /// </summary>
     internal static async System.Threading.Tasks.Task<WatchVerdict?> JudgeRelationAsync(
         LocalDataService dataService, int serverId, QueryWindowRelation relation, DateTime startUtc, DateTime endUtc, TimeZoneInfo zone,
-        bool includeAlsoCovered = true, PerformanceMonitor.Collectors.AwsRdsKind awsRdsKind = PerformanceMonitor.Collectors.AwsRdsKind.None, int sqlMajorVersion = 0)
+        bool includeAlsoCovered = true, PerformanceMonitor.Collectors.AwsRdsKind awsRdsKind = PerformanceMonitor.Collectors.AwsRdsKind.None, int sqlMajorVersion = 0, bool overRows = true)
     {
         WatchVerdict? verdict = null;
         foreach (var source in new QueryWindowRelation?[] { relation, includeAlsoCovered ? LocalDataService.QueryWindowRelationAlsoCoveredBy(relation) : null })
@@ -968,7 +969,7 @@ public partial class ServerTab : UserControl
             }
 
             var one = await Task.Run(() => dataService.JudgeWatchedRangeAsync(serverId, collector, startUtc, endUtc,
-                t => PerformanceMonitor.Ui.DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"), overRows: true));
+                t => PerformanceMonitor.Ui.DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"), overRows));
             verdict = verdict is null ? one : WatchVerdict.Either(verdict, one);
         }
 

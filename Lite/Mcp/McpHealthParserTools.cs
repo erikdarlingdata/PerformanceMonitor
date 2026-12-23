@@ -747,11 +747,13 @@ public sealed class McpHealthParserTools
         if (lastCapturedAt is DateTime alive)
         {
             var notice = await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true);
+            var quiet = $"No {eventType} events were captured for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}";
+            /* #12948: an event of another type proves the session is read, not that this range was watched to its end. */
             return WitnessStatus(
                 "empty",
-                notice.QuietUnlessCut(
-                    factual: $"No {eventType} events have been captured for {serverName} at any time, but its system_health session is being read (the collector last stored an event of another type at {Stamp(alive)})",
-                    coveredClaim: ", so for this category the absence is a measurement: the engine has not recorded one. Not a blind spot, and a wider window would not change it."),
+                notice.WatchSentence is { } unwatched
+                    ? $"{quiet}. {unwatched}"
+                    : $"{quiet}, but its system_health session is being read (the collector last stored an event of another type at {Stamp(alive)}), so for this category the absence is a measurement: the engine did not record one in this window. Not a blind spot.",
                 sourceObserved: true, alive, lastCapturedOfTypeAt: null, eventsInWindow: 0,
                 hints: notice.AsHints());
         }
@@ -764,11 +766,13 @@ public sealed class McpHealthParserTools
         if (SystemHealthSourceNote.ReadThroughEventFile(runNote))
         {
             var notice = await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true);
+            var quiet = $"No system_health events of ANY type were captured for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}";
+            /* #12948: the newest run speaks for its own read, so the all-clear also needs the range watched to its end. */
             return WitnessStatus(
                 "empty",
-                notice.QuietUnlessCut(
-                    factual: $"No system_health events of ANY type have been captured for {serverName}",
-                    coveredClaim: ", and that is a true negative rather than missing data: the system_health collector's newest run read the live session through its event_file target and found no events. get_collection_health shows the run history."),
+                notice.WatchSentence is { } unwatched
+                    ? $"{quiet}. {unwatched}"
+                    : $"{quiet}, and that is a true negative rather than missing data: the system_health collector's newest run read the live session through its event_file target and found no events. get_collection_health shows the run history.",
                 sourceObserved: true, lastCapturedAt: null, lastCapturedOfTypeAt: null, eventsInWindow: 0,
                 hints: notice.AsHints());
         }
