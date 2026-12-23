@@ -201,6 +201,7 @@ public sealed class PlanCorrectionBudgetTests : IClassFixture<SharedDuckDbFixtur
     public async Task QueryIdAndDatabaseName_Together_ReturnTheOneDatabasesRow_AndAnUnmatchedPairSaysSo()
     {
         await SeedAsync();
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "plan_correction", 24);
         const long sharedQueryId = 1_000_000_003L;
         await ExecAsync(
             """
