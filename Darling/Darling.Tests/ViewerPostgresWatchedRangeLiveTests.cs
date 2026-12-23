@@ -70,7 +70,7 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
     [InlineData(168, 50, "SUCCESS", 0, 0, "was watched, and nothing was found in it.")]
     [InlineData(24, 100, "ERROR", 0, 0, "no run succeeded")]
     [InlineData(1, 100, "ERROR", 0, 0, "no run succeeded")]
-    [InlineData(24, 100, "SUCCESS", 5, 100, "its rows are no longer stored.")]
+    [InlineData(24, 100, "SUCCESS", 5, 500, "its rows are no longer stored.")]
     public async Task AnEmptyPanel_SaysWhatItsCollectorWatched(int hours, int runsForPercent, string status, int rowsCollected, int endedDaysAgo, string? sentence)
     {
         var now = DateTime.UtcNow.AddDays(-endedDaysAgo);
