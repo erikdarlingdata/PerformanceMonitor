@@ -199,6 +199,27 @@ public sealed class QueryStoreOldWindowReadersLiveTests
         Assert.Null(answer["notice"]);
     }
 
+    /// <summary>The slow server's table is proven only from raw's floor, an hour after the range starts. The panel has lost that hour and says so.</summary>
+    [Fact]
+    public async Task ComposedPanel_SaysItsHistoryStartsLater_WhereTheTableMissesTheFirstHour()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await SetAppliedThroughAsync(rig, S.AddHours(29), ct);
+        await AddSlowServerAsync(rig, ct);
+        await DropDaySFromRawAsync(rig, ct);
+
+        var whole = await PayloadAsync(rig, ByServer, S.AddHours(23), S.AddHours(29), ct, Server);
+        Assert.Single(whole["rows"]!.AsArray());
+        Assert.Null(whole["query_store_history_starts"]);
+        Assert.Null(whole["notice"]);
+
+        var cut = await PayloadAsync(rig, ByServer, S.AddHours(23), S.AddHours(29), ct, SlowServer);
+        Assert.Single(cut["rows"]!.AsArray());
+        Assert.NotNull(cut["query_store_history_starts"]);
+        Assert.NotNull(cut["notice"]);
+    }
+
     /// <summary>Two servers are read raw. Raw holds the range for one and has dropped it for the other, and the answer counts only the second as short.</summary>
     [Fact]
     public async Task ComposedPanel_CountsOnlyTheRawServersRawDoesNotReach()

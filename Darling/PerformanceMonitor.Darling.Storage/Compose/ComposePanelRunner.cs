@@ -1207,7 +1207,7 @@ internal static class ComposePanelRunner
     /// show the notice, not the <c>query_store_*</c> fields. It names no instant, because the page prints times in the browser's zone.</summary>
     private static string? QueryStoreWideNotice(DateTime start, DateTime? wideStart, int rawServersShortOfStart, bool lastIntervalMayBeMissing) =>
         ComposeStoreAvailability.CombineNotices(
-            RawWindowFloor.IsTruncated(wideStart, start)
+            wideStart > start
                 ? "partial window: the Query Store history this panel reads starts after the window does, so older points are not included."
                 : null,
             QueryStoreMissingStartNote(rawServersShortOfStart),
