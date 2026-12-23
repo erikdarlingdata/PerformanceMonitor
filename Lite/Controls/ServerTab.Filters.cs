@@ -13,6 +13,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using PerformanceMonitor.Ui;
 using static PerformanceMonitor.Ui.DataGridHelpers;
+using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 
@@ -47,6 +48,7 @@ public partial class ServerTab : UserControl
         _queryStoreHealthFilterMgr = new DataGridFilterManager<QueryStoreHealthRow>(QueryStoreHealthGrid);
         _automaticTuningFilterMgr = new DataGridFilterManager<AutomaticTuningRow>(AutomaticTuningGrid);
         _traceFlagsFilterMgr = new DataGridFilterManager<TraceFlagRow>(TraceFlagsGrid);
+        _configAuditFilterMgr = new DataGridFilterManager<ConfigAuditGridRow>(ConfigAuditGrid);
         _collectionHealthFilterMgr = new DataGridFilterManager<CollectorHealthRow>(CollectionHealthGrid);
         _collectionLogFilterMgr = new DataGridFilterManager<CollectionLogRow>(CollectionLogGrid);
         _latchStatsFilterMgr = new DataGridFilterManager<LatchStatsSnapshotRow>(LatchStatsGrid);
@@ -81,6 +83,7 @@ public partial class ServerTab : UserControl
         _filterManagers[QueryStoreHealthGrid] = _queryStoreHealthFilterMgr;
         _filterManagers[AutomaticTuningGrid] = _automaticTuningFilterMgr;
         _filterManagers[TraceFlagsGrid] = _traceFlagsFilterMgr;
+        _filterManagers[ConfigAuditGrid] = _configAuditFilterMgr;
         _filterManagers[CollectionHealthGrid] = _collectionHealthFilterMgr;
         _filterManagers[CollectionLogGrid] = _collectionLogFilterMgr;
         _filterManagers[LatchStatsGrid] = _latchStatsFilterMgr;

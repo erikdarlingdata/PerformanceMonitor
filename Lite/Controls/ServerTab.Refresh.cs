@@ -17,6 +17,7 @@ using System.Windows.Controls;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Ui;
+using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Helpers;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -1418,6 +1419,13 @@ public partial class ServerTab : UserControl
         RunningJobsNoDataMessage.Visibility = System.Windows.Visibility.Visible;
     }
 
+    /// <summary>The Configuration Audit grid, with its one sentence when the audit has no row.</summary>
+    internal void ShowConfigAudit(List<ConfigAuditGridRow> rows)
+    {
+        _configAuditFilterMgr!.UpdateData(rows);
+        ShowEngineGap(ConfigAuditNoDataMessage, "server_config", rows.Count);
+    }
+
     /// <summary>Tab 11 — Configuration</summary>
     private async System.Threading.Tasks.Task RefreshConfigurationAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
@@ -1430,7 +1438,9 @@ public partial class ServerTab : UserControl
             var automaticTuningTask = Helpers.MethodProfiler.TimeAsync("Config.AutomaticTuning", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetLatestAutomaticTuningAsync(_serverId, SelectedDatabaseFilter))));
             var traceFlagsTask = Helpers.MethodProfiler.TimeAsync("Config.TraceFlags", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetLatestTraceFlagsAsync(_serverId))));
 
-            await System.Threading.Tasks.Task.WhenAll(serverConfigTask, databaseConfigTask, databaseScopedConfigTask, queryStoreHealthTask, automaticTuningTask, traceFlagsTask);
+            var configAuditTask = Task.Run(() => SafeQueryAsync(() => ConfigAuditRows.ReadAsync(_configAuditAnalysis, _dataService, _serverId, _server.DisplayName)));
+
+            await System.Threading.Tasks.Task.WhenAll(serverConfigTask, databaseConfigTask, databaseScopedConfigTask, queryStoreHealthTask, automaticTuningTask, traceFlagsTask, configAuditTask);
 
             _serverConfigFilterMgr!.UpdateData(serverConfigTask.Result);
             ShowEngineGap(ServerConfigNoDataMessage, "server_config", serverConfigTask.Result.Count);
@@ -1448,6 +1458,7 @@ public partial class ServerTab : UserControl
             _queryStoreHealthFilterMgr!.UpdateData(queryStoreHealthTask.Result);
             _automaticTuningFilterMgr!.UpdateData(automaticTuningTask.Result);
             _traceFlagsFilterMgr!.UpdateData(traceFlagsTask.Result);
+            ShowConfigAudit(configAuditTask.Result);
             ShowEngineGap(TraceFlagsNoDataMessage, "trace_flags", traceFlagsTask.Result.Count, keepsOwnEmptyText: true);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)

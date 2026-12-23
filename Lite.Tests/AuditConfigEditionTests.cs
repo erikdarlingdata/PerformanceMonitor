@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using PerformanceMonitor.Common;
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -96,6 +98,28 @@ public sealed class AuditConfigEditionTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal("Test Edition", doc.RootElement.GetProperty("edition").GetString());
         Assert.Equal(System.Text.Json.JsonValueKind.Null, doc.RootElement.GetProperty("edition_note").ValueKind);
         Assert.True(doc.RootElement.GetProperty("summary").GetProperty("settings_checked").GetInt32() > 0);
+    }
+
+    /// <summary>#12805: the Configuration Audit grid lists what audit_config lists, with the web's status colors.</summary>
+    [Fact]
+    public async Task ConfigAuditGrid_ListsWhatTheToolLists_AndColorsOnlyOkHealthy()
+    {
+        await SeedServerPropertiesAsync(_serverId, ServerName, engineEdition: 3);
+        await SeedServerConfigAsync(_serverId, ServerName);
+        var analysis = new AnalysisService(_duckDb);
+        var data = new LocalDataService(_duckDb);
+
+        var rows = await ConfigAuditRows.ReadAsync(analysis, data, _serverId, ServerName);
+        var json = await McpAnalysisTools.AuditConfig(analysis, data, _serverManager, ServerName);
+
+        using var doc = JsonDocument.Parse(json);
+        Assert.NotEmpty(rows);
+        Assert.Equal(
+            doc.RootElement.GetProperty("recommendations").EnumerateArray()
+                .Select(r => (r.GetProperty("setting").GetString(), r.GetProperty("current_value").GetInt32(), r.GetProperty("suggested_value").GetInt32(), r.GetProperty("status").GetString())),
+            rows.Select(r => ((string?)r.Setting, r.CurrentValue, r.SuggestedValue, (string?)r.Status)));
+        Assert.All(rows, r => Assert.Equal(r.Status == "ok" ? HealthSeverity.Healthy : HealthSeverity.Warning, r.Severity));
+        Assert.Contains(rows, r => r.Severity == HealthSeverity.Warning);
     }
 
     /// <summary>With no configuration rows at all, the engine decides the answer: Azure SQL Database never
