@@ -80,6 +80,7 @@ public partial class ViewerServerTab
                 ? $"{pending.Indicator}: Showing the newest 1,000 of {pendingTotalCount:N0}"
                 : pending.Indicator;
             UpdateTruncationBanner(QuerySnapshotsTruncationBanner, await DataStartOrNullAsync(pendingDataStartTask, "Active Queries"), pending.FromUtc);
+            await ShowSnapshotGridNoteAsync(pendingSnapshots.Count);
             await LoadActiveQueriesSlicerAsync(pending.FromUtc.AddHours(-1), pending.ToUtc.AddHours(1), timer);
             return;
         }
@@ -96,8 +97,12 @@ public partial class ViewerServerTab
         ClientStep(timer, "snapshot grid bind", () => _querySnapshotsFilterMgr!.UpdateData(snapshots));
         LatestSnapshotIndicator.Text = snapshots.Count < totalCount ? $"Showing the newest 1,000 of {totalCount:N0}" : "";
         UpdateTruncationBanner(QuerySnapshotsTruncationBanner, await DataStartOrNullAsync(dataStartTask, "Active Queries"), startUtc);
+        await ShowSnapshotGridNoteAsync(snapshots.Count);
         await LoadActiveQueriesSlicerAsync(startUtc, endUtc, timer);
     }
+
+    private Task ShowSnapshotGridNoteAsync(int rowCount) =>
+        ShowGridNoteAsync(QuerySnapshotsGrid, "query_snapshots", rowCount, "No active queries in this window.");
 
     private async Task LoadActiveQueriesSlicerAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
@@ -209,6 +214,7 @@ public partial class ViewerServerTab
             LatestSnapshotIndicator.Text = batchTime.HasValue
                 ? $"Latest snapshot: {ViewerTimeHelper.FormatForDisplay(batchTime.Value, "yyyy-MM-dd HH:mm:ss")}"
                 : "No snapshots stored";
+            await ShowSnapshotGridNoteAsync(rows.Count);
         }
         catch (Exception ex)
         {
@@ -373,6 +379,7 @@ public partial class ViewerServerTab
             ? $"{indicator}: Showing the newest 1,000 of {totalCount:N0}"
             : indicator;
         UpdateTruncationBanner(QuerySnapshotsTruncationBanner, await DataStartOrNullAsync(dataStartTask, "Active Queries"), fromUtc);
+        await ShowSnapshotGridNoteAsync(snapshots.Count);
 
         await LoadActiveQueriesSlicerAsync(fromUtc.AddHours(-1), toUtc.AddHours(1), timer);
     }

@@ -41,6 +41,15 @@ public partial class ServerTab : UserControl
         await RefreshAllDataAsync(LoadStarter.TabPick);
     }
 
+    private System.Threading.Tasks.Task ShowBlockedProcessGridNoteAsync(int rowCount) =>
+        ShowGridNoteAsync(BlockedProcessReportGrid, "blocked_process_report", rowCount, "No blocked process reports in this window.");
+
+    private System.Threading.Tasks.Task ShowSnapshotGridNoteAsync(int rowCount) =>
+        ShowGridNoteAsync(QuerySnapshotsGrid, "query_snapshots", rowCount, "No active queries in this window.");
+
+    private System.Threading.Tasks.Task ShowProcStatsGridNoteAsync(int rowCount) =>
+        ShowGridNoteAsync(ProcedureStatsGrid, "procedure_stats", rowCount, "No procedure executions in this window.");
+
     /* Deadlock-graph XML parsing (XElement.Parse + deep Descendants traversal per row) is heavy
        enough to hitch the dispatcher on the Blocking tab; run it on the thread pool so only the
        grid bind stays on the UI thread. */
@@ -859,6 +868,7 @@ public partial class ServerTab : UserControl
                         var (windowStart4, windowEnd4) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                         await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, windowStart4, windowEnd4);
                     }
+                    await ShowSnapshotGridNoteAsync(snapshots.Count);
                     break;
                 case TopQueriesByDurationSubTabIndex: // Top Queries by Duration
                     /* One pair of instants for the grid read, the strip load, the comparison and the banner. */
@@ -891,6 +901,7 @@ public partial class ServerTab : UserControl
                         await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.ProcedureStats, ProcStatsWindowTruncatedBanner, windowStart, windowEnd);
                         await UpdateProcStatsLeftOutBannerAsync(procStats.Count, procLeftOut, windowStart, windowEnd);
                     }
+                    await ShowProcStatsGridNoteAsync(procStats.Count);
                     break;
                 case 4: // Query Store by Duration: the pass reads it through RefreshQueryStoreByDurationAsync (#11757), never through this switch
                     break;
@@ -900,6 +911,9 @@ public partial class ServerTab : UserControl
                     SetDefaultSortIfNone(PlanCorrectionGrid, "Score", ListSortDirection.Descending);
                     /* #4966: where the stored plan corrections start, over the SAME UTC window the grid read. */
                     await RefreshPlanCorrectionsBannerAsync(planCorrections, hoursBack, fromDate, toDate);
+                    /* Where the version has no automatic tuning, the grid already says so. */
+                    if (_planCorrectionOwnText == PlanCorrectionsQuietWindowText)
+                        await ShowGridNoteAsync(PlanCorrectionGrid, "plan_correction", planCorrections.Count, _planCorrectionOwnText);
                     break;
                 case QueryStoreRegressionsSubTabIndex:
                     await LoadQueryStoreRegressionsAsync(hoursBack, fromDate, toDate);
@@ -1275,6 +1289,7 @@ public partial class ServerTab : UserControl
                     using (Helpers.MethodProfiler.StartTiming("Locking.BindBlockedGrid"))
                         _blockedProcessFilterMgr!.UpdateData(bpr);
                     ApplySeparatelyMonitoredListNote(BlockedProcessReportNoteText);
+                    await ShowBlockedProcessGridNoteAsync(bpr.Count);
                     {
                         /* Where the stored blocked-process coverage starts (#4966), over the SAME UTC window the grid read
                            resolves from GetTimeRange. */
@@ -1286,9 +1301,12 @@ public partial class ServerTab : UserControl
                 case DeadlocksSubTabIndex: // Deadlocks
                     var dlr = await Task.Run(() => _dataService.GetRecentDeadlocksAsync(_serverId, hoursBack, fromDate, toDate));
                     var dlrDetails = await ParseDeadlocksOffUiThreadAsync(dlr);
+                    /* The parse just worded the grid's own text for this window. */
+                    var deadlockOwnText = PerformanceMonitor.Ui.EmptyState.GetText(DeadlockGrid) ?? PerformanceMonitor.Common.DeadlockGridEmptyText.NoDeadlocks;
                     using (Helpers.MethodProfiler.StartTiming("Locking.BindDeadlockGrid"))
                         _deadlockFilterMgr!.UpdateData(dlrDetails);
                     ApplySeparatelyMonitoredListNote(DeadlockNoteText);
+                    await ShowGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, deadlockOwnText);
                     {
                         /* Where the stored deadlock coverage starts (#4966), over the SAME UTC window the grid read
                            resolves from GetTimeRange. */
