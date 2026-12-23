@@ -1190,7 +1190,7 @@ try {
         gone: () => ({ status: 404, body: { error: "No investigation request has that id." } }),
       };
       state.responder = (method, url, sent) => {
-        if (method === "GET" && url === "/api/investigation-feedback") {
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-feedback") {
           return { status: 200, body: { hours_back: 168, can_record: !kind.startsWith("nostore"), requests_returned: 1, truncated: false,
             families: [{ family: "blocking", reported: 1, with_feedback: held.length, marked_wrong: 0, agent_false_positives: 0, false_positives: 0 }], requests: [report()] } };
         }
@@ -1199,7 +1199,7 @@ try {
       };
       await mountPage("feedback");
       const field = (name) => byAttr(main, "data-fb-field", name)[0] || null;
-      const reads = () => requests.filter((r) => r.method === "GET" && r.url === "/api/investigation-feedback").length;
+      const reads = () => requests.filter((r) => r.method === "GET" && r.url.split("?")[0] === "/api/investigation-feedback").length;
       const formsBefore = byAttr(main, "data-fb-form").length;
       const readsBefore = reads();
       const result = {
@@ -1239,14 +1239,14 @@ try {
         feedback: stored ? [{ verdict: "wrong", corrected_verdict: null, missed_step: null, comment: "never a real block", author: "web", recorded_at_utc: "2026-10-01T01:00:00Z" }] : [],
       });
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-feedback") {
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-feedback") {
           return { status: 200, body: { hours_back: 168, can_record: true, requests_returned: 1, truncated: false,
             families: [{ family: "blocking", reported: 1, with_feedback: stored ? 1 : 0, marked_wrong: 0, agent_false_positives: 0, false_positives: 0 }], requests: [report()] } };
         }
         if (method === "PUT" && url === "/api/investigation-feedback/" + id) { stored = true; return { status: 200, body: { status: "recorded", request_id: id, author: "web" } }; }
         return { status: 404, body: { error: "no such request " + url } };
       };
-      const reads = () => requests.filter((r) => r.method === "GET" && r.url === "/api/investigation-feedback").length;
+      const reads = () => requests.filter((r) => r.method === "GET" && r.url.split("?")[0] === "/api/investigation-feedback").length;
       const lines = () => byAttr(main, "data-fb-line").map((n) => n.textContent);
       await mountPage("feedback");
       const field = (name) => byAttr(main, "data-fb-field", name)[0];
@@ -1371,7 +1371,7 @@ try {
     feedbackEmpty: async (hours) => {
       state.canEdit = false;
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-feedback") {
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-feedback") {
           return { status: 200, body: { hours_back: Number(hours), can_record: false, requests_returned: 0, truncated: false, families: [], requests: [] } };
         }
         return { status: 404, body: { error: "no such request " + url } };
@@ -1388,7 +1388,7 @@ try {
         note_text: "note 7", author: "agent:a", source_request_id: null, proposed_at_utc: "2026-10-01T00:00:00Z", expires_at_utc: "2026-12-30T00:00:00Z" };
       state.responder = (method, url) => {
         if (method === "GET" && url === "/api/investigation-notes/pending?all=true") return { status: 200, body: { notes_returned: 1, truncated: false, notes: [note] } };
-        if (method === "GET" && url === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
         return { status: 404, body: { error: "no such request " + url } };
       };
       await mountPage(tab);
@@ -1617,6 +1617,36 @@ try {
       }
       return { rowTexts, form: before !== null, before, labels, after, writes: requests.filter((r) => r.method === "PUT").map((r) => ({ url: r.url, body: r.body })) };
     },
+    /* #12805: editing a settings section in place. Edit, type one value, let the poll repaint, then Save twice: the first answer
+       refuses, the second saves. */
+    settingsEdit: async () => {
+      state.canEdit = true;
+      state.sessionReply = () => ({ status: 200, body: { can_edit: true, signed_in_admin: true, managed_store: false, admin_writes_off: false } });
+      const settings = { alerts_enabled: true, cpu: { enabled: true, threshold_percent: 80, mode: "sql" } };
+      let refuse = true;
+      state.responder = (method, url) => {
+        if (method === "GET" && url === "/api/read/get_alert_settings") return { status: 200, body: settings };
+        if (method === "GET" && url === "/api/service-flags") return { status: 200, body: { status: "ok", flags: { paused: false, max_concurrent_sweeps: 4 } } };
+        if (method === "PUT" && url === "/api/alert-settings") {
+          if (refuse) { refuse = false; return { status: 400, body: { error: "The service refused that." } }; }
+          return { status: 200, body: { status: "updated" } };
+        }
+        return { status: 404, body: { error: "no such request " + url } };
+      };
+      await mountPage("settings");
+      const box = () => byAttr(main, "data-setting", "cpu.threshold_percent")[0] || null;
+      const press = async (action) => { await fire(byAttr(main, "data-action", action)[0], "click"); await settle(30); };
+      await press("edit-settings");
+      await typeInto(box(), "90");
+      activeElement = null;
+      page.renderAdmin(main, "settings", { poll: true });
+      await settle(30);
+      const afterPoll = box().value;
+      await press("save-settings");
+      const refused = { box: box() && box().value, status: all(main, (n) => n.attrs && n.attrs["data-field"] === "settings-status").map(text) };
+      await press("save-settings");
+      return { afterPoll, refused, open: box() !== null, writes: requests.filter((r) => r.method === "PUT").map((r) => ({ url: r.url, body: r.body })) };
+    },
     /* #7951: the 60 s poll's render (renderAdmin with { poll: true }) on an Admin tab that holds a form, for a signed-in admin.
        "focus": the Routes tab, the Match box focused, then the poll's render; returns whether that same box is still on the page and still
        focused. "draft": Alert Settings, text typed into the report Title, the poll's render with the focus still in the box, then "200"
@@ -1753,7 +1783,7 @@ try {
       state.responder = (method, url) => {
         if (method === "GET" && url === "/api/read/get_alert_settings") return { status: 200, body: settings };
         if (method === "GET" && url === "/api/investigation-notes/pending?all=true") return { status: 200, body: { notes_returned: 1, truncated: false, notes: [note] } };
-        if (method === "GET" && url === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
         return { status: 404, body: { error: "no such request " + url } };
       };
       await mountPage(tab);

@@ -34,6 +34,7 @@ import { severityLabel } from "./analysis-findings.js";
 import { writeNote, startPractice, writeAccess, SIGN_IN_SENTENCE, NOTE_MAX_LENGTH, NOTE_MAX_DAYS, NOTE_DEFAULT_DAYS } from "../investigation-writes.js";
 import { dailyReportEditor, dailyReportPreviewOnly, clearDailyReportDraft } from "./admin-daily-report.js";
 import { databaseProtectionEditor, clearDatabaseProtectionDraft } from "./admin-database-protection.js";
+import { sectionNodes, clearSettingsDrafts } from "./admin-settings-edit.js";
 import { buildAgentChanges, resetAgentChangesStatus } from "./admin-agent-changes.js";
 import { buildServerActions, resetServerActionsStatus, engineWord } from "./admin-server-actions.js";
 import { buildPeople, resetPeopleStatus } from "./admin-people.js";
@@ -171,6 +172,7 @@ const KEY_UNITS = [
 /** The readable label of one setting: "cpu.threshold_percent" -> "CPU: threshold (%)"; "connection_refire_minutes" ->
     "Connection refire (minutes)". A key it has no rule for is its words with the underscores spaced out. */
 export function settingLabel(prefix, key) {
+  if (prefix === "delivery" && key === "cooldown_minutes") return "Delivery: email alert cooldown (minutes)";
   let words = String(key);
   let unit = "";
   for (const [suffix, text] of KEY_UNITS) {
@@ -236,7 +238,7 @@ export const GROUP_FIELDS = {
   severe_error: ["enabled"],
   wait_pileup: ["enabled", "warning_requests", "critical_requests", "window_minutes"],
   low_disk: ["enabled", "threshold_percent", "threshold_gb", "critical_free_percent", "critical_free_gb"],
-  self_alerts: ["disk_free_warn_percent", "disk_free_warn_gb", "collection_stale_minutes", "collection_failure_threshold",
+  self_alerts: ["disk_free_warn_percent", "disk_free_warn_gb", "store_growth_enabled", "store_growth_floor_gb", "store_growth_object_floor_gb", "collection_stale_minutes", "collection_failure_threshold",
     "store_job_cadence_warn_percent", "retention_hold_warn_ratio", "retention_hold_critical_ratio"],
   pvs: ["enabled", "threshold_percent", "floor_gb"],
   file_growth: ["enabled", "rise_mb", "volume_percent", "lookback_minutes"],
@@ -1394,8 +1396,28 @@ const buildProfilesTab = (body, generation) => buildProfiles(body, generation, {
 });
 
 const SETTINGS_NOTE =
-  "Read only, except the Database Protection overdue ages and the Daily Health Report. When changes from the web are turned off, this page is read only. " +
-  "Delivery credentials and data-collection flags are set in the desktop Settings window.";
+  "Delivery credentials are set in the desktop Settings window.";
+
+/* #12805: the Collection section. MCP and web on/off, ports and tokens are not settings of this page. */
+const COLLECTION_HELP = "MCP and web access, ports and tokens are set in darling.json.";
+const COLLECTION_LABELS = {
+  paused: "Collection paused",
+  capture_plans: "Capture query plans",
+  query_store_backfill_enabled: "Query Store backfill",
+  query_store_text_budget_mb: "Query Store text budget (MB)",
+  max_concurrent_sweeps: "Server sweeps at once",
+  query_store_fetch_top_n: "Query Store plans fetched (top N)",
+  query_text_trigram_index_enabled: "Plan cache text search index",
+  query_store_text_trigram_index_enabled: "Query Store text search index",
+  plan_content_retention_days: "Stored plan retention (days)",
+  compose_statement_timeout_seconds: "Query timeout (seconds)",
+  plan_xml_compression: "Plan storage compression",
+};
+
+export function collectionRows(flags) {
+  return Object.keys(COLLECTION_LABELS).filter((k) => k in flags)
+    .map((k) => ({ setting: k, label: COLLECTION_LABELS[k], value: flags[k] === null ? "set by darling.json" : valueText(flags[k]) }));
+}
 
 /** #7410: a store with no saved alert settings yet says so in one plain sentence; the tool's text (it talks of rows and the store)
     stays behind "More detail". Null for any other reply. */
@@ -1405,7 +1427,7 @@ export function settingsUnavailableStrip(res) {
 }
 
 async function buildSettings(body, generation) {
-  const [res, session] = await Promise.all([readTool("get_alert_settings", {}), getSession()]);
+  const [res, session, service] = await Promise.all([readTool("get_alert_settings", {}), getSession(), apiGet("/api/service-flags")]);
   if (generation !== renderGeneration) return;
   const bad = settingsUnavailableStrip(res) || failure(res);
   if (bad) return mount(body, bad);
@@ -1416,9 +1438,15 @@ async function buildSettings(body, generation) {
   const writesOff = !!session && session.can_edit === true && session.admin_writes_off === true;
   const canEditSettings = !!session && session.can_edit === true && !writesOff;
   if (writesOff) nodes.push(captionStrip(adminListOnlyNote(session.managed_store === true, "this page lists the settings only", "To change one", true)));
+  const repaint = () => (shownTab === "settings" && shownBody ? startBuilder("settings", shownBody, ++renderGeneration) : undefined);
+  const table = (rows) => VIZ.table({ rows }, { rowsKey: "rows", columns: SETTING_COLUMNS });
+  const raw = {};
+  for (const s of sections) for (const r of s.rows) raw[r.setting] = r.setting.split(".").reduce((o, k) => (o ? o[k] : o), res.data);
   for (const s of sections) {
     nodes.push(el("h3", { class: "section-title", text: s.title }));
-    nodes.push(VIZ.table({ rows: s.rows }, { rowsKey: "rows", columns: SETTING_COLUMNS }));
+    /* The Daily Health Report has its own form below. */
+    if (canEditSettings && s.title !== "Daily Health Report") nodes.push(...sectionNodes({ title: s.title, rows: s.rows, raw, url: "/api/alert-settings", table, repaint }));
+    else nodes.push(table(s.rows));
     /* #7041: the Daily Health Report is the one setting group the web edits; a signed-in admin gets the form under its rows. */
     /* #7611: the three Database Protection overdue ages are editable under the alert thresholds, the same way. */
     if (s.title === "Alert Thresholds" && canEditSettings && ["backup_overdue", "log_backup_overdue", "checkdb_overdue"].some((g) => res.data[g])) {
@@ -1429,6 +1457,15 @@ async function buildSettings(body, generation) {
     if (s.title === "Daily Health Report" && canEditSettings) {
       nodes.push(dailyReportEditor(res.data.daily_report, () => (shownTab === "settings" && shownBody ? startBuilder("settings", shownBody, ++renderGeneration) : undefined)));
     }
+  }
+  nodes.push(el("h3", { class: "section-title", text: "Collection" }), captionStrip(COLLECTION_HELP));
+  const flags = service && service.kind === "data" && service.data ? service.data.flags : null;
+  if (!flags) {
+    nodes.push(service && service.kind === "data" ? emptyStrip("The service has not saved its collection settings yet.") : failure(service) || errorStrip("The collection settings could not be read."));
+  } else if (canEditSettings) {
+    nodes.push(...sectionNodes({ title: "Collection", rows: collectionRows(flags), raw: flags, url: "/api/service-flags", table, repaint }));
+  } else {
+    nodes.push(table(collectionRows(flags)));
   }
   mount(body, nodes);
 }
@@ -1578,8 +1615,19 @@ function feedbackCard(r, canEdit, rerender) {
   ]);
 }
 
+/* #12805: the Viewer's windows and defaults, kept in module scope so the 60 s repaint keeps the choice. */
+let feedbackDays = 30;
+let practiceDays = 90;
+
+function windowPicker(name, choices, days, pick) {
+  const select = el("select", { class: "tag-input", "data-window": name }, choices.map((d) => el("option", { value: String(d), text: d + " days" })));
+  select.value = String(days);
+  select.addEventListener("change", () => pick(Number(select.value)));
+  return el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Window" }), select]);
+}
+
 async function buildFeedback(body, generation) {
-  const [session, res] = await Promise.all([getSession(), apiGet("/api/investigation-feedback")]);
+  const [session, res] = await Promise.all([getSession(), apiGet("/api/investigation-feedback?hours_back=" + feedbackDays * 24)]);
   if (generation !== renderGeneration) return;
   const bad = failure(res);
   if (bad) return mount(body, bad);
@@ -1591,7 +1639,7 @@ async function buildFeedback(body, generation) {
      draw nothing, leaving "No feedback yet." beside "Feedback recorded." until the next poll. */
   const rerender = () => (shownTab === "feedback" && shownBody ? startBuilder("feedback", shownBody, ++renderGeneration) : undefined);
   const canRecord = session.can_edit === true && data.can_record === true;
-  const nodes = [captionStrip(FEEDBACK_NOTE)];
+  const nodes = [captionStrip(FEEDBACK_NOTE), windowPicker("feedback", [7, 30, 90], feedbackDays, (d) => { feedbackDays = d; return rerender(); })];
   if (data.can_record !== true) nodes.push(captionStrip(feedbackListOnly(session.managed_store === true, session.admin_writes_off === true)));
   nodes.push(el("h3", { class: "section-title", text: "False positives by alert family" }));
   nodes.push(el("p", { class: "mute-label", "data-fb-window": "1", text: feedbackWindowLabel(data.hours_back) }));
@@ -1688,13 +1736,16 @@ const PRACTICE_COLUMNS = [
 ];
 
 async function buildPractice(body, generation) {
-  const [session, res] = await Promise.all([getSession(), apiGet("/api/investigation-practice-scores")]);
+  const [session, res] = await Promise.all([getSession(), apiGet("/api/investigation-practice-scores?hours_back=" + practiceDays * 24)]);
   if (generation !== renderGeneration) return;
   const bad = failure(res);
   if (bad) return mount(body, bad);
   const data = res.data || {};
   const agents = practiceRows(data.agents);
-  const nodes = [captionStrip(PRACTICE_NOTE)];
+  const nodes = [captionStrip(PRACTICE_NOTE), windowPicker("practice", [30, 90, 365], practiceDays, (d) => {
+    practiceDays = d;
+    return shownTab === "practice" && shownBody ? startBuilder("practice", shownBody, ++renderGeneration) : undefined;
+  })];
   const practiceAccess = writeAccess(session);
   if (practiceAccess === "sign-in") nodes.push(captionStrip(SIGN_IN_SENTENCE));
   if (practiceAccess === "off") nodes.push(captionStrip(adminListOnlyNote(session.managed_store === true, "this page lists the scores only", "To start a practice request", true)));
@@ -2210,6 +2261,7 @@ function showsServers(hash) {
 function clearSettingsDrafts() {
   clearDailyReportDraft();
   clearDatabaseProtectionDraft();
+  clearSettingsDrafts();
 }
 
 /* The one hashchange listener (D6, review finding 6). Another Admin tab is seen by renderAdmin, but leaving the page for
