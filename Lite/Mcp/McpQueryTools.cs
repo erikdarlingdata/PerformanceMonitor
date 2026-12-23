@@ -2183,10 +2183,13 @@ public sealed class McpQueryTools
     /// never-collected server added inside the retention horizon (<see cref="RetentionService.OldestRetainedInstant"/>, by
     /// <see cref="LocalDataService.RegisteredAtUtcLookup"/>, none wired keeps that reading).
     /// The original wording and hints are dropped, and the window wrappers add none (<see cref="AnswerStatus.IsOffline"/>).
+    /// <paramref name="watchedBy"/>: the collectors of which any one can show what the read looks for. An empty answer then claims only the
+    /// part of the range they watched (#12948).
     /// </summary>
     internal static async Task<string> OfflineInsteadOfEmptyAsync(
-        LocalDataService dataService, int serverId, DateTime windowEnd, string answer, DateTime? windowStart = null, string? snapshotCollector = null) =>
-        (await OfflineInsteadOfEmptyAsync(dataService, serverId, windowEnd, answer, ReadStatus(answer), windowStart, snapshotCollector)).Answer;
+        LocalDataService dataService, int serverId, DateTime windowEnd, string answer, DateTime? windowStart = null, string? snapshotCollector = null,
+        IReadOnlyList<string>? watchedBy = null) =>
+        (await OfflineInsteadOfEmptyAsync(dataService, serverId, windowEnd, answer, ReadStatus(answer), windowStart, snapshotCollector, watchedBy)).Answer;
 
     /// <summary>
     /// <see cref="OfflineInsteadOfEmptyAsync(LocalDataService, int, DateTime, string)"/> over a status the caller has already read, so a
@@ -2194,7 +2197,7 @@ public sealed class McpQueryTools
     /// </summary>
     private static async Task<(string Answer, AnswerStatus Status)> OfflineInsteadOfEmptyAsync(
         LocalDataService dataService, int serverId, DateTime windowEnd, string answer, AnswerStatus status, DateTime? windowStart = null,
-        string? snapshotCollector = null)
+        string? snapshotCollector = null, IReadOnlyList<string>? watchedBy = null)
     {
         if (!status.IsEmpty)
         {
@@ -2218,6 +2221,17 @@ public sealed class McpQueryTools
                 CollectionGapNote.Apply(answer, snapshotCollector, gaps),
                 await dataService.JudgeWatchedRangeAsync(serverId, snapshotCollector, start, windowEnd), windowEnd);
             answer = noted;
+        }
+
+        if (watchedBy is { Count: > 0 } && windowStart is { } from)
+        {
+            var verdict = await dataService.JudgeWatchedRangeAsync(serverId, watchedBy[0], from, windowEnd);
+            foreach (var other in watchedBy.Skip(1))
+            {
+                verdict = WatchVerdict.Either(verdict, await dataService.JudgeWatchedRangeAsync(serverId, other, from, windowEnd));
+            }
+
+            answer = verdict.IsAllClear ? WithClearState(answer, verdict) : WithWatchSentence(answer, verdict, windowEnd);
         }
 
         /* #12948: a range nobody watched is not a true negative. After the offline answer, which replaces only an empty one. */
@@ -2245,6 +2259,18 @@ public sealed class McpQueryTools
         hints["window_state"] = notice.WindowState;
         hints["truncation_note"] = notice.TruncationNote;
         node["hints"] = hints;
+        return node.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    /// <summary>#12948: an all-clear's <c>window_state</c> in the <c>hints</c>, as <see cref="McpWindowNotice.Judged"/> words it: a cut the row floor reported stays.</summary>
+    private static string WithClearState(string answer, WatchVerdict verdict)
+    {
+        if (System.Text.Json.Nodes.JsonNode.Parse(answer) is not System.Text.Json.Nodes.JsonObject node || node["hints"] is not System.Text.Json.Nodes.JsonObject hints)
+        {
+            return answer;
+        }
+
+        hints["window_state"] = hints["window_truncated"]?.GetValue<bool>() != true ? verdict.State : hints["effective_start"] is null ? "not_held" : "partly_watched";
         return node.ToJsonString(McpHelpers.JsonOptions);
     }
 

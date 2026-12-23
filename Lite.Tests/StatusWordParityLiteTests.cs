@@ -69,6 +69,14 @@ public sealed class StatusWordParityLiteTests : IClassFixture<SharedDuckDbFixtur
         await StatusWordParity.CheckAsync(ParitySku.Lite, (tool, state) => CallAsync(tool, StatusWordParity.ServerName(state)));
     }
 
+    /// <summary>#12948: a range in which the tool's collector did not run is never called quiet.</summary>
+    [Fact]
+    public async Task ACollectorThatStoppedBeforeTheRange_IsNeverAnAllClear()
+    {
+        await SeedServerAsync(StatusWordParity.StoppedServerName, StatusWordParity.OnPremisesEdition, StatusWordParity.StoppedRows());
+        await StatusWordParity.CheckStoppedAsync(ParitySku.Lite, CallAsync);
+    }
+
     /// <summary>
     /// #10204 review round 1: a named skip on the newest perfmon_stats run answers `precondition` only for a counter the skip could be
     /// hiding. Page Life Expectancy (permanent) and a counter the window does not hold (the caller's input) keep the answer they give
@@ -287,7 +295,7 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, $7, 0, 0, 0)";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = serverName });
         command.Parameters.Add(new DuckDBParameter { Value = row.Collector });
-        command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-1), DateTimeKind.Unspecified) });
+        command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow - row.Age, DateTimeKind.Unspecified) });
         command.Parameters.Add(new DuckDBParameter { Value = row.Status });
         command.Parameters.Add(new DuckDBParameter { Value = (object?)row.Note ?? DBNull.Value });
         await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);

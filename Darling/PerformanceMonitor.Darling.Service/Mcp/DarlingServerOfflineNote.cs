@@ -203,7 +203,9 @@ internal static class DarlingServerOfflineNote
             if (snapshotCollector is not null && windowStartUtc is { } start)
             {
                 var gaps = await DarlingCollectionGapReader.ReadAsync(postgres, serverId, snapshotCollector, start, windowEndUtc, cancellationToken);
-                return McpHelpers.WatchedStatus(CollectionGapNote.Apply(answer, snapshotCollector, gaps));
+                /* #12948: a run that is missing leaves no failed row to count, so the watched-range rule speaks after the counted gaps. */
+                var watched = await CollectorWatchReader.JudgeAsync(postgres, serverId, null, snapshotCollector, start, windowEndUtc, cancellationToken: cancellationToken);
+                return McpHelpers.WatchedStatus(DarlingMcpWindowNotice.WithWatchSentence(CollectionGapNote.Apply(answer, snapshotCollector, gaps), watched, windowEndUtc));
             }
 
             return McpHelpers.WatchedStatus(answer);

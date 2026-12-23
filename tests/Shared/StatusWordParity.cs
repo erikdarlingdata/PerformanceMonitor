@@ -38,7 +38,11 @@ internal enum ParitySku
 }
 
 /// <summary>One collection_log row a suite seeds for a state.</summary>
-internal sealed record ParityLogRow(string Collector, string Status, string? Note);
+internal sealed record ParityLogRow(string Collector, string Status, string? Note)
+{
+    /// <summary>How long before now the run was.</summary>
+    public TimeSpan Age { get; init; } = TimeSpan.FromMinutes(1);
+}
 
 /// <summary>A shared tool, the collector that serves its miss path, and the arguments the call carries beyond the server name.</summary>
 internal sealed record ParityTool(string Name, string Collector, IReadOnlyDictionary<string, string> Args);
@@ -188,6 +192,42 @@ internal static class StatusWordParity
             .ToArray();
     }
 
+    /// <summary>The server <see cref="CheckStoppedAsync"/> reads: every collector's last good run is older than any default window.</summary>
+    public const string StoppedServerName = "parity-stopped";
+
+    /// <summary>
+    /// The runs of <see cref="StoppedServerName"/> (#12948): one good run per collector, 40 days old, and a fresh one of a collector no shared
+    /// tool reads, so the server itself is online.
+    /// </summary>
+    public static IReadOnlyList<ParityLogRow> StoppedRows() =>
+        StoredRows(ParityState.LastRunSucceeded).Select(row => row with { Age = TimeSpan.FromDays(40) })
+            .Append(new ParityLogRow("server_properties", "SUCCESS", null))
+            .ToArray();
+
+    /// <summary>Tools that answer <c>empty</c> for <see cref="StoppedServerName"/> because they read the newest capture and not a time range.</summary>
+    private static readonly string[] ReadsNoRange =
+    [
+    ];
+
+    /// <summary>
+    /// #12948: no tool may answer <c>empty</c>, the word for a true negative, over a range in which its collector did not run. Fails once,
+    /// naming every tool that does.
+    /// </summary>
+    public static async Task CheckStoppedAsync(ParitySku sku, Func<ParityTool, string, Task<string>> call)
+    {
+        var allClear = new List<string>();
+        foreach (var tool in Tools)
+        {
+            var answer = await call(tool, StoppedServerName);
+            if (StatusOf(answer) == "empty" && !ReadsNoRange.Contains(tool.Name, StringComparer.Ordinal))
+            {
+                allClear.Add($"{tool.Name}: {answer}");
+            }
+        }
+
+        Assert.True(allClear.Count == 0, $"{allClear.Count} {sku} tools call a range quiet that nothing watched:\n" + string.Join("\n", allClear));
+    }
+
     /// <summary>The engine edition a state stores for its server.</summary>
     public static int EngineEdition(ParityState state) =>
         state == ParityState.EngineGap ? AzureSqlDatabaseEdition : OnPremisesEdition;
@@ -232,10 +272,10 @@ internal static class StatusWordParity
         ["get_file_io_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_memory_clerks"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_memory_grants"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_memory_pressure_events"] = ["empty", "empty", "precondition", "not_collected"],
+        ["get_memory_pressure_events"] = ["unavailable", "empty", "precondition", "not_collected"],
         ["get_memory_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_perfmon_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_plan_corrections"] = ["empty", "empty", "precondition", "empty"],
+        ["get_plan_corrections"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_query_store_health"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_resource_semaphore"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_server_config"] = ["unavailable", "unavailable", "precondition", "not_collected"],

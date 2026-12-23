@@ -113,12 +113,20 @@ internal static class DarlingMcpWindowNotice
     /// The watched-range verdict of a Query Store read that found other runs in the range (#12948). <paramref name="heldElsewhere"/>: the
     /// interval table or the daily rollup answered. They outlive raw's purge, so such an answer is judged on the collector's runs alone.
     /// </summary>
-    internal static async Task<WatchVerdict> JudgeQueryStoreAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, bool heldElsewhere, CancellationToken cancellationToken)
+    internal static Task<WatchVerdict> JudgeQueryStoreAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, bool heldElsewhere, CancellationToken cancellationToken) =>
+        JudgeHeldAsync(postgres, serverId, "query_store", start, end, heldElsewhere, cancellationToken);
+
+    /// <summary>
+    /// The verdict for a read that a rollup can serve: with <paramref name="heldElsewhere"/> the runs alone decide, because the rows the raw
+    /// table lost are still in the rollup.
+    /// </summary>
+    internal static async Task<WatchVerdict> JudgeHeldAsync(
+        NpgsqlDataSource postgres, int serverId, string collector, DateTime start, DateTime end, bool heldElsewhere, CancellationToken cancellationToken)
     {
         try
         {
-            var range = await CollectorWatchReader.ReadAsync(postgres, serverId, null, "query_store", start, end, cancellationToken);
+            var range = await CollectorWatchReader.ReadAsync(postgres, serverId, null, collector, start, end, cancellationToken);
             return range is null ? WatchVerdict.Unknown : (heldElsewhere ? range with { HeldFromUtc = range.StartUtc } : range).Judge();
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
@@ -363,6 +371,23 @@ internal static class DarlingMcpWindowNotice
         }
 
         KeepTrailingKeysLast(node);
+        return node.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    /// <summary>
+    /// #12948: an empty <paramref name="answer"/> with the sentence of a <paramref name="verdict"/> that is not an all-clear at the end of its
+    /// <c>message</c>, and that verdict's window keys in <c>hints</c>. An all-clear returns the answer as it was. Lite's twin is
+    /// <c>McpQueryTools.WithWatchSentence</c>.
+    /// </summary>
+    internal static string WithWatchSentence(string answer, WatchVerdict verdict, DateTime windowEnd)
+    {
+        if (verdict.IsAllClear || JsonNode.Parse(answer) is not JsonObject node)
+        {
+            return answer;
+        }
+
+        node["message"] = $"{node["message"]?.GetValue<string>().TrimEnd()} {verdict.Sentence}".TrimStart();
+        node["hints"] = (JsonNode)AttachToHints(node["hints"] as JsonObject ?? new JsonObject(), default(McpWindowNotice).Judged(verdict, windowEnd));
         return node.ToJsonString(McpHelpers.JsonOptions);
     }
 

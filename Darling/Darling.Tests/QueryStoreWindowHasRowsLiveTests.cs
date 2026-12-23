@@ -570,7 +570,7 @@ VALUES (@collected, {serverId}, '{database}', {queryId}, {queryId}, 'Regular', @
             /* #12948: the rows cover a part of the window that no logged run watched, so the filter's zero is not measured. */
             var unwatched = await TopToolAsync(source, "srv1", DatabaseFilter.All, "Exception", null, ct);
             Assert.Equal("unavailable", unwatched.GetProperty("status").GetString());
-            Assert.Equal("not_watched", unwatched.GetProperty("hints").GetProperty("window_state").GetString());
+            Assert.Equal("not_held", unwatched.GetProperty("hints").GetProperty("window_state").GetString());
             Assert.DoesNotContain(MeasuredZero, Message(unwatched), StringComparison.Ordinal);
 
             /* Runs over the older half of the window only: the zero holds for that half, and the reply says where it ends. */
