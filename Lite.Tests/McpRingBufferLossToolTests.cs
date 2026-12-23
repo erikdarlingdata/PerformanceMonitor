@@ -271,8 +271,12 @@ VALUES ($1, $2, $3, $4, $2, 'rpc_completed', 'testdb', 'EXEC p', 5000000)",
         /* Rows from before the window, so the store covers it and the answer takes its covered (all-clear) branch, not the cut one. */
         await SeedDeadlockAsync(Anchor.AddDays(-3));
         await SeedBlockedReportAsync(Anchor.AddDays(-3));
-        await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddHours(-2), LossNote);
-        await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddMinutes(-2), null);
+        /* #12948: both collectors ran through the whole window. */
+        for (var minutes = 24 * 60; minutes >= 0; minutes -= 10)
+        {
+            await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddMinutes(-minutes), minutes == 120 ? LossNote : null);
+            await SeedRunAsync(BlockedProcessReportCollector.Instance.Name, Anchor.AddMinutes(-minutes), null);
+        }
 
         var message = Root(await McpHealthTools.GetBlockingStats(Service(), _serverManager, ServerName, 24, AsOf)).GetProperty("message").GetString()!;
 

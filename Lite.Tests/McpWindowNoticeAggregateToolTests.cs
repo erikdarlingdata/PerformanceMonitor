@@ -481,10 +481,18 @@ public sealed class McpWindowNoticeAggregateToolTests : IDisposable
 
         /* The later of the two series' starts: before day -2 the blocking series was not collected, so its empty head says nothing. */
         Assert.Equal("empty", root.GetProperty("status").GetString());
-        AssertTruncatedAt(root.GetProperty("hints"), Anchor.AddDays(-2), "blocked_process_report and deadlocks");
+        /* #12948: the note is the watched-range sentence of the later series. */
+        var hints = root.GetProperty("hints");
+        Assert.True(hints.GetProperty("window_truncated").GetBoolean());
+        Assert.True(Math.Abs((ParseUtc(hints.GetProperty("effective_start").GetString()!) - Anchor.AddDays(-2)).TotalSeconds) < 5);
+        var note = hints.GetProperty("truncation_note").GetString()!;
+        Assert.Contains("was watched, and nothing was found in it.", note, StringComparison.Ordinal);
 
         /* #4966: cut at a start, so the "genuinely clear" claim gives way to the cut sentence that points at effective_start. */
-        Assert.Equal($"No blocking or deadlocks recorded for {ServerName} in the {PerformanceMonitor.Common.CountText.Plural(HoursBack, "hour")} ending at {Anchor:yyyy-MM-dd HH:mm} UTC. {McpHelpers.CutWindowNothingMessage}", root.GetProperty("message").GetString());
+        var message = root.GetProperty("message").GetString()!;
+        Assert.StartsWith($"No blocking or deadlocks recorded for {ServerName} in the ", message, StringComparison.Ordinal);
+        Assert.Contains(note, message, StringComparison.Ordinal);
+        Assert.DoesNotContain("there was no blocking or deadlock", message, StringComparison.Ordinal);
     }
 
     /// <summary>#4966: both blocking collectors have run from before the window: the covered text keeps its "genuinely clear" claim.</summary>
@@ -516,9 +524,12 @@ public sealed class McpWindowNoticeAggregateToolTests : IDisposable
         var root = Root(await BlockingAsync());
 
         Assert.Equal("empty", root.GetProperty("status").GetString());
-        AssertNothingHeld(root.GetProperty("hints"), "blocked_process_report and deadlocks");
+        var hints = root.GetProperty("hints");
+        Assert.True(hints.GetProperty("window_truncated").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
+        Assert.Equal("The deadlocks collector did not run in this range, so nothing was watched.", hints.GetProperty("truncation_note").GetString());
         /* #4966: no start to name, so the sentence says nothing was read. */
-        Assert.Equal($"No blocking or deadlocks recorded for {ServerName} in the {PerformanceMonitor.Common.CountText.Plural(HoursBack, "hour")} ending at {Anchor:yyyy-MM-dd HH:mm} UTC. {McpHelpers.CutWindowNothingReadMessage}", root.GetProperty("message").GetString());
+        Assert.EndsWith("The deadlocks collector did not run in this range, so nothing was watched.", root.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -533,7 +544,10 @@ public sealed class McpWindowNoticeAggregateToolTests : IDisposable
         var root = Root(await BlockingAsync(hoursBack: 1));
 
         Assert.Equal("empty", root.GetProperty("status").GetString());
-        AssertNothingHeld(root.GetProperty("hints"), "blocked_process_report and deadlocks");
+        var hints = root.GetProperty("hints");
+        Assert.True(hints.GetProperty("window_truncated").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
+        Assert.Equal("The deadlocks collector did not run in this range, so nothing was watched.", hints.GetProperty("truncation_note").GetString());
     }
 
     [Fact]
