@@ -130,18 +130,18 @@ public sealed class WebBlockingSourceBehaviourTests
             .ToArray();
 
     /// <summary>#5644 W16: each deadlock read answers its own empty message (the trend's carries the collector-run count, the table's says
-    /// "specified time range"), and only the Deadlock Severity panel showed the page's sentence. Every deadlock empty state on the
-    /// Blocking tab now says that one sentence, whatever the read said.</summary>
+    /// "specified time range"). The trend and the table say one sentence, whatever the read said.</summary>
     [Fact]
-    public void EveryDeadlockEmptyState_OnTheBlockingTab_SaysTheOneSentence()
+    public void TheDeadlockEmptyStates_OnTheBlockingTab_SayThePagesSentence()
     {
         var r = Run("deadlockEmpty");
         const string One = "No deadlocks in this window.";
 
-        /* The Blocking tab: the chart (titled Deadlock trend), the Deadlocks grid and the Deadlock Severity panel. */
+        /* The chart is titled Deadlock trend. */
         Assert.Equal(new[] { One }, Assert.Single(Empties(r, "blocking", "Deadlock trend")));
         Assert.Equal(new[] { One }, Assert.Single(Empties(r, "blocking", "Deadlocks")));
-        Assert.Equal(new[] { One }, Assert.Single(Empties(r, "blocking", "Deadlock Severity")));
+        /* Severity charts wait times, and a stored deadlock can carry none, so "no deadlocks" would be false there (#12805). */
+        Assert.Equal(new[] { "No deadlock wait times in this window." }, Assert.Single(Empties(r, "blocking", "Deadlock Severity")));
     }
 
     /// <summary>#5644 W16: the panels that are NOT deadlock states keep the read's own message (the sentence is a per-panel opt-in).</summary>
