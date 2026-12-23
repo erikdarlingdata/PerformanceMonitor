@@ -13,7 +13,7 @@ using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;
-using static PerformanceMonitor.Ui.WaitDrillDownHelper;
+using static PerformanceMonitor.Common.WaitDrillDownHelper;
 
 namespace Darling.Tests;
 

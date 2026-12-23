@@ -148,7 +148,7 @@ try {
     };
     out = {
       headers,
-      runNote: cell(rowsDrawn[0], "Run note"),
+      runNote: cell(rowsDrawn[0], "Note"),
       error: cell(rowsDrawn[1], "Error"),
     };
   } else {

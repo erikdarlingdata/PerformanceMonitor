@@ -1415,16 +1415,16 @@ export const COLLECTION_LOG_COLUMNS = [
   { key: "collector", label: "Collector" },
   { key: "status", label: "Status", statusSev: true },
   { key: "duration_ms", label: "Duration", format: "ms" },
-  { key: "sql_duration_ms", label: "SQL Duration", format: "ms" },
+  { key: "sql_duration_ms", label: "SQL (ms)", format: "ms" },
   { key: "sql_store_ms", label: "Store (in SQL)", format: "ms" },
-  { key: "store_duration_ms", label: "Store Duration", format: "ms" },
+  { key: "store_duration_ms", label: "Store (ms)", format: "ms" },
   { key: "rows_collected", label: "Rows", format: "int" },
   /* #8096: the two long-text columns are one-line clamps that open on a click, the shape the Collectors grid uses for its notes: a wrapping
      column grows a long error or run note's row to eight or nine lines at laptop widths while the column itself sits past the grid's visible
      edge, so the reader sees a tall blank row with no visible cause until the grid is scrolled sideways. */
   { key: "error_message", label: "Error", clamp: true, localizeText: true, plain: "counts" },
   /* #7416: what a successful run left ("shred gated: 1"). The read keeps it out of error_message, so a note is never read as an error. */
-  { key: "run_note", label: "Run note", clamp: true, localizeText: true, plain: "counts", hideWhenEmpty: true },
+  { key: "run_note", label: "Note", clamp: true, localizeText: true, plain: "counts", hideWhenEmpty: true },
 ];
 
 export function selectionInside(node) {
@@ -1435,15 +1435,18 @@ export function selectionInside(node) {
 export const COLLECTOR_COLUMNS = [
   { key: "collector", label: "Collector" },
   { key: "status", label: "Status", statusSev: true, display: (r) => (r.status == null ? "—" : String(r.status).replace(/_/g, " ")) },
+  { key: "last_error_at", label: "Last Error At", format: "time" },
+  { key: "last_error", label: "Last Error", clamp: true, localizeText: true, plain: "named" },
   { key: "total_runs", label: "Runs", format: "int" },
+  { key: "successes", label: "Success", format: "int" },
   { key: "errors", label: "Errors", format: "int" },
   { key: "yields", label: "Yields", format: "int" },
   /* #2804: cycles the wall-clock budget gave up on. Beside Yields because both are guards firing rather
      than faults, but this one is data LOSS — the cycle stored nothing and advanced no watermark — and it
      is why a WARNING in the Status column may have nothing to do with the Errors beside it. */
   { key: "abandoned", label: "Abandoned", format: "int" },
-  { key: "failure_rate_pct", label: "Failure %", format: "num1" },
-  { key: "avg_duration_ms", label: "Avg Dur", format: "ms" },
+  { key: "failure_rate_pct", label: "Fail %", format: "num1" },
+  { key: "avg_duration_ms", label: "Avg Duration", format: "ms" },
   { key: "p95_duration_ms", label: "p95 Dur", format: "ms" },
   /* #3017: what the spend BOUGHT, in the columns right after what it cost. Every column to the left of
      these describes cost and none said whether any of it bought anything; the rows figure lived on
@@ -1455,6 +1458,7 @@ export const COLLECTOR_COLUMNS = [
   { key: "rows_stored", label: "Rows", format: "int" },
   { key: "runs_with_rows", label: "Runs w/ Rows", format: "int" },
   { key: "last_success", label: "Last Success", format: "time" },
+  { key: "last_run", label: "Last Run", format: "time" },
   /* #4938: a daily collector's run time on the monitored server's clock, when it is next due (UTC, shown in local
      time like Last Success), and the note a skipped day carries. The Heaviest Collectors table below ranks by cost
      per minute, which puts a once-a-day collector last, so this is the table that lists every collector with a run
@@ -1462,7 +1466,6 @@ export const COLLECTOR_COLUMNS = [
   { key: "run_at", label: "Run at", hideWhenEmpty: true },
   { key: "next_run_utc", label: "Next run", format: "time", hideWhenEmpty: true },
   { key: "run_time_note", label: "Run time", clamp: true, localizeText: true, hideWhenEmpty: true },
-  { key: "last_error", label: "Last Error", clamp: true, localizeText: true, plain: "named" },
   /* #1837: what a NON-failing run reported (an enumeration that came back with 0 items). Blank for a
      plainly healthy collector; the same column the two WPF grids carry, so the web view is not the one
      Collection Health surface that still hides it. note_summary, not the raw last_note: it carries the

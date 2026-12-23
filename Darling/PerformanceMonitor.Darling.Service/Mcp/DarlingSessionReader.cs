@@ -66,6 +66,12 @@ internal static class DarlingSessionReader
         /// <summary>The snapshot carries a live/actual plan (#5228); see <see cref="HasQueryPlan"/>.</summary>
         public bool HasLiveQueryPlan { get; init; }
 
+        /// <summary>The memory grant columns and tempdb allocations (#12805), served only to the wait drill-down.</summary>
+        public double? RequestedMemoryMb { get; init; }
+        public double? UsedMemoryMb { get; init; }
+        public double? MaxUsedMemoryMb { get; init; }
+        public double? TempdbAllocationsMb { get; init; }
+
         /// <summary>Current tempdb space held by the session in MB (#10350); null when not captured or zero.</summary>
         public double? TempdbCurrentMb { get; init; }
 
@@ -290,7 +296,11 @@ internal static class DarlingSessionReader
             p.has_live_query_plan,
             p.tempdb_current_mb,
             p.tran_log_used_mb,
-            p.tran_start_time
+            p.tran_start_time,
+            p.requested_memory_mb,
+            p.used_memory_mb,
+            p.max_used_memory_mb,
+            p.tempdb_allocations_mb
         FROM (
             SELECT
                 w.collection_time,
@@ -324,7 +334,11 @@ internal static class DarlingSessionReader
                 (w.live_query_plan IS NOT NULL) AS has_live_query_plan,
                 CAST(w.tempdb_current_mb AS double precision) AS tempdb_current_mb,
                 CAST(w.tran_log_used_mb AS double precision) AS tran_log_used_mb,
-                w.tran_start_time
+                w.tran_start_time,
+                CAST(w.requested_memory_mb AS double precision) AS requested_memory_mb,
+                CAST(w.used_memory_mb AS double precision) AS used_memory_mb,
+                CAST(w.max_used_memory_mb AS double precision) AS max_used_memory_mb,
+                CAST(w.tempdb_allocations_mb AS double precision) AS tempdb_allocations_mb
             FROM query_snapshots AS w
             LEFT JOIN heads AS h
               ON  h.collection_time = w.collection_time
@@ -425,6 +439,10 @@ internal static class DarlingSessionReader
                 TempdbCurrentMb = reader.IsDBNull(32) ? null : reader.GetDouble(32),
                 TranLogUsedMb = reader.IsDBNull(33) ? null : reader.GetDouble(33),
                 TranStartTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 34),
+                RequestedMemoryMb = reader.IsDBNull(35) ? null : reader.GetDouble(35),
+                UsedMemoryMb = reader.IsDBNull(36) ? null : reader.GetDouble(36),
+                MaxUsedMemoryMb = reader.IsDBNull(37) ? null : reader.GetDouble(37),
+                TempdbAllocationsMb = reader.IsDBNull(38) ? null : reader.GetDouble(38),
             });
             populationCount = reader.GetInt64(25);
         }

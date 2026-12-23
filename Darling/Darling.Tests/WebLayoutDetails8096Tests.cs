@@ -18,7 +18,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #8096: two layout details of the web dashboard. A view card's or alert rule card's name is clipped to one line with an ellipsis by the
 /// stylesheet, so the span carries the whole name as its title, the way every other clipped text on the dashboard does. The Collection Log's
-/// Error and Run note cells are one-line clamps that open on a click, with the whole text in the cell, so a long note never grows a row to
+/// Error and Note cells are one-line clamps that open on a click, with the whole text in the cell, so a long note never grows a row to
 /// several lines while it sits past the grid's visible edge. The shipped pages and the shared renderer are drawn under Node on a fake DOM
 /// (<c>web-layout-details-8096-harness.mjs</c>). Skipped when Node is not installed.
 /// </summary>
@@ -96,7 +96,7 @@ public sealed class WebLayoutDetails8096Tests
         var r = Run("collection-log");
 
         var headers = r.GetProperty("headers").EnumerateArray().Select(h => h.GetString()).ToArray();
-        Assert.Equal(new[] { "Error", "Run note" }, headers.TakeLast(2).ToArray());
+        Assert.Equal(new[] { "Error", "Note" }, headers.TakeLast(2).ToArray());
         AssertOneLineClampWithTheWholeText(r.GetProperty("runNote"));
         AssertOneLineClampWithTheWholeText(r.GetProperty("error"));
     }
