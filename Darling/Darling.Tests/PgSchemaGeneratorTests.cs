@@ -87,7 +87,8 @@ public sealed class PgSchemaGeneratorTests
         /* 102 since #12769: pg_connection_stats (V400), a hypertable, so the hypertable count rises by one. */
         /* 103 since #12809: pg_schema_changes (V402), a hypertable, so the hypertable count rises by one. */
         /* 104 since #12816: pg_security_checks (V403), a plain table. */
-        Assert.Equal(104, CollectorCatalog.All.Count);
+        /* 106 since #12875: pg_patroni_cluster (V407), a hypertable, and pg_patroni_history, a plain table. */
+        Assert.Equal(106, CollectorCatalog.All.Count);
 
         /* Uniqueness is asserted AGAINST THE COUNT rather than against a second literal. The literals here
            had drifted to 45 while the real figure tracked the count, so the test that exists to catch a

@@ -429,6 +429,8 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
         ["get_pg_blocking"] = UnavailableBare,
         ["get_pg_buffer_usage"] = SnapshotSearch,
         ["get_pg_column_stats"] = NewestPerKey,
+        /* #12875: not a data window. The newest cluster snapshot and the stored timeline history, with no hours_back. */
+        ["get_pg_patroni"] = "newest cluster snapshot and timeline history: the tool takes no window (#12875)",
         ["get_pg_database_stats"] = UnavailableBare,
         ["get_pg_index_bloat"] = NewestPerKey,
         ["get_pg_plan_capture_readiness"] = SnapshotSearch,

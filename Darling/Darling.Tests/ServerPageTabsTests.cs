@@ -270,7 +270,9 @@ public sealed class ServerPageTabsTests
            successor, and the lower-it half below is what makes it expire: when the first get_pg_* read over
            the table lands, this number must come down with it. Do not let a second collector join under
            this comment. */
-        const int KnownUnreadable = 1;
+        /* #12875: and the two Patroni collectors, THREE. get_pg_patroni reads them over MCP; its web panel comes in the next part,
+           which lowers this again. */
+        const int KnownUnreadable = 3;
 
         Assert.True(
             unreadable.Length <= KnownUnreadable,

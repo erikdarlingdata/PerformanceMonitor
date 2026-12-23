@@ -1,0 +1,140 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.ComponentModel;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using ModelContextProtocol.Server;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
+
+namespace PerformanceMonitor.Darling.Service.Mcp;
+
+/// <summary>The MCP read of a self-hosted server's Patroni cluster (#12875): the newest snapshot and the timeline history.</summary>
+[McpServerToolType]
+public sealed class DarlingMcpPgPatroniTools
+{
+    /// <summary>A snapshot older than this is stale. The cluster is read every minute.</summary>
+    internal static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(5);
+
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_pg_patroni"), Description("Gets the newest Patroni cluster state of a self-hosted PostgreSQL server: leader, members with role, state, timeline and lag, whether failover is paused, and the timeline history (promotions, newest first). stale is true when the snapshot is over 5 minutes old, and last_error says why the newest read failed. A server with no Patroni address is not_collected. An address that is not Patroni, or belongs to another cluster, is a precondition. Aurora and RDS are not_collected. <<GUIDE>> Reads what Patroni's REST API reported, not a time window: the newest stored cluster snapshot (scope, patroni_version, paused, collected_at) with one entry per member in members (name, role, state, timeline, lag_bytes, receive_lag_bytes, replay_lag_bytes; null means Patroni did not know it, not zero). leader is the member whose role is leader, standby_leader or promoted, or null when none has it. promotions is the stored timeline history, highest timeline first: timeline, lsn, reason, event_time (UTC) and new_leader. The cluster is read every minute and the history every 5 minutes. When the newest run did not succeed, last_error carries its text, which names an address by its place in the list (address 1) and never by host. An older snapshot then still answers, with stale true once it is over 5 minutes old. With no snapshot, a run that did not answer is unavailable and a setup fault is a precondition.")]
+    public static async Task<string> GetPgPatroni(
+        NpgsqlDataSource postgres,
+        [Description("Server name or display name.")] string? server_name = null,
+        [Description("Maximum timeline history rows. Default 20, at most 200.")] int limit = 20,
+        CancellationToken cancellationToken = default)
+    {
+        var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
+        if (error != null) return error;
+
+        if (limit is < 1 or > 200)
+        {
+            return McpHelpers.Refusal("limit", $"limit '{limit}' is outside 1 to 200.");
+        }
+
+        try
+        {
+            var gate = await DarlingEngineCapability.NotCollectedStatusAsync(
+                postgres, resolved.ServerId, resolved.DisplayName, "pg_patroni_cluster", cancellationToken);
+
+            if (gate is not null)
+            {
+                return gate;
+            }
+
+            var snapshot = await DarlingPgPatroniReader.GetSnapshotAsync(postgres, resolved.ServerId, cancellationToken);
+            var run = await NewestRunAsync(postgres, resolved.ServerId, cancellationToken);
+            var lastError = run is { } r && r.Status != "SUCCESS" ? r.Error : null;
+
+            if (snapshot is null)
+            {
+                /* The collector runs only for a server with an address, so no run and no snapshot means none is set. */
+                if (run is null)
+                {
+                    return McpHelpers.Status(
+                        "not_collected",
+                        $"No Patroni address is set for {resolved.DisplayName}. Set patroni_urls if it runs under Patroni.");
+                }
+
+                if (run.Value.Status == "PERMISSIONS")
+                {
+                    return McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, lastError ?? "Patroni's address needs setup.");
+                }
+
+                return McpHelpers.Status(
+                    "unavailable",
+                    lastError ?? $"No Patroni snapshot is stored for {resolved.DisplayName} yet.");
+            }
+
+            var history = await DarlingPgPatroniReader.GetHistoryAsync(postgres, resolved.ServerId, limit, cancellationToken);
+            var leader = snapshot.Members.FirstOrDefault(m => m.Role is "leader" or "standby_leader" or "promoted");
+
+            return JsonSerializer.Serialize(new
+            {
+                server = resolved.DisplayName,
+                scope = snapshot.Scope,
+                patroni_version = snapshot.PatroniVersion,
+                leader = leader.Name,
+                paused = snapshot.Paused,
+                collected_at = McpHelpers.FormatUtcInstant(snapshot.CollectionTimeUtc),
+                stale = DateTime.UtcNow - snapshot.CollectionTimeUtc > StaleAfter,
+                last_error = lastError,
+                members = snapshot.Members.Select(m => new
+                {
+                    name = m.Name,
+                    role = m.Role,
+                    state = m.State,
+                    timeline = m.Timeline,
+                    lag_bytes = m.LagBytes,
+                    receive_lag_bytes = m.ReceiveLagBytes,
+                    replay_lag_bytes = m.ReplayLagBytes,
+                }),
+                promotions = history.Select(h => new
+                {
+                    timeline = h.Timeline,
+                    lsn = h.Lsn,
+                    reason = h.Reason,
+                    event_time = h.EventTimeUtc is { } at ? McpHelpers.FormatUtcInstant(at) : null,
+                    new_leader = h.NewLeader,
+                }),
+            }, McpHelpers.JsonOptions);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("get_pg_patroni", ex);
+        }
+    }
+
+    /// <summary>The status and text of the cluster collector's newest run, or null when it never ran.</summary>
+    private static async Task<(string Status, string? Error)?> NewestRunAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(
+            @"SELECT status, error_message
+              FROM collection_log
+              WHERE server_id = $1 AND collector_name = 'pg_patroni_cluster'
+              ORDER BY collection_time DESC, log_id DESC
+              LIMIT 1");
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        return (reader.IsDBNull(0) ? string.Empty : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1));
+    }
+}

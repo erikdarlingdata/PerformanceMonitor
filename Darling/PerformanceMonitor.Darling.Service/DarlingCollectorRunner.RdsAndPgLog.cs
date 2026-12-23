@@ -976,8 +976,9 @@ LIMIT 1";
             new PatroniOptions(addresses, server.Config.TrustServerCertificate),
             server.MachineIdentity?.Split(':')[0], cancellationToken);
 
-        return new CollectorRunResult(
-            outcome.Rows, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, 0, CollectorContext.NoMeasurements, outcome.Note);
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements, outcome.Note);
     }
 
     /// <summary>AWS answered and reported no instance for this target.</summary>

@@ -293,6 +293,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "get_pg_log_events 11111 FanOut server_name",
         "get_pg_log_summary 11111 FanOut server_name",
         "get_pg_logging_audit 11111 FanOut server_name",
+        "get_pg_patroni 11111 FanOut server_name",
         "get_pg_plan_capture_readiness 11111 FanOut server_name",
         "get_pg_plans 11111 FanOut server_name",
         "get_pg_predicate_stats 11111 FanOut server_name",

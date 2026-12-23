@@ -1,0 +1,135 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+
+namespace PerformanceMonitor.Darling.Storage;
+
+/// <summary>Reads the two Patroni tables (#12875).</summary>
+public static class DarlingPgPatroniReader
+{
+    public readonly record struct PgPatroniMemberRow(
+        string? Name, string? Role, string? State, long? Timeline, long? LagBytes, long? ReceiveLagBytes, long? ReplayLagBytes);
+
+    /// <summary>The newest snapshot of a server: the cluster's own values and its members.</summary>
+    public sealed record PgPatroniSnapshot(
+        DateTime CollectionTimeUtc, string? Scope, string? PatroniVersion, bool? Paused, IReadOnlyList<PgPatroniMemberRow> Members);
+
+    public readonly record struct PgPatroniHistoryRow(long Timeline, long Lsn, string? Reason, DateTime? EventTimeUtc, string? NewLeader);
+
+    /// <summary>Every row of the newest <c>collection_time</c> of the server.</summary>
+    public const string SnapshotSql = """
+        SELECT
+            c.collection_time,
+            c.row_kind,
+            c.scope,
+            c.patroni_version,
+            c.paused,
+            c.member_name,
+            c.role,
+            c.state,
+            c.timeline,
+            c.lag_bytes,
+            c.receive_lag_bytes,
+            c.replay_lag_bytes
+        FROM pg_patroni_cluster AS c
+        WHERE c.server_id = $1
+        AND   c.collection_time = (
+                  SELECT MAX(n.collection_time)
+                  FROM pg_patroni_cluster AS n
+                  WHERE n.server_id = $1)
+        ORDER BY c.row_kind, c.member_name
+        LIMIT 500
+        """;
+
+    /// <summary>Highest timeline first, of the system identifier the newest stored row names. <c>$2</c> is the row limit.</summary>
+    public const string HistorySql = """
+        SELECT
+            h.timeline,
+            h.lsn,
+            h.reason,
+            h.event_time,
+            h.new_leader
+        FROM pg_patroni_history AS h
+        WHERE h.server_id = $1
+        AND   h.system_identifier = (
+                  SELECT n.system_identifier
+                  FROM pg_patroni_history AS n
+                  WHERE n.server_id = $1
+                  ORDER BY n.collection_time DESC, n.timeline DESC
+                  LIMIT 1)
+        ORDER BY h.timeline DESC, h.lsn DESC
+        LIMIT $2
+        """;
+
+    /// <summary>The newest snapshot, or null when none is stored.</summary>
+    public static async Task<PgPatroniSnapshot?> GetSnapshotAsync(
+        NpgsqlDataSource dataSource, int serverId, CancellationToken cancellationToken = default)
+    {
+        await using var command = dataSource.CreateCommand(SnapshotSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        var members = new List<PgPatroniMemberRow>();
+        DateTime? collectedAt = null;
+        string? scope = null;
+        string? version = null;
+        bool? paused = null;
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            collectedAt ??= DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
+            scope ??= Text(reader, 2);
+            version ??= Text(reader, 3);
+            paused ??= reader.IsDBNull(4) ? null : reader.GetBoolean(4);
+
+            if (string.Equals(Text(reader, 1), "member", StringComparison.Ordinal))
+            {
+                members.Add(new PgPatroniMemberRow(
+                    Text(reader, 5), Text(reader, 6), Text(reader, 7), Number(reader, 8), Number(reader, 9), Number(reader, 10), Number(reader, 11)));
+            }
+        }
+
+        return collectedAt is null ? null : new PgPatroniSnapshot(collectedAt.Value, scope, version, paused, members);
+    }
+
+    public static async Task<IReadOnlyList<PgPatroniHistoryRow>> GetHistoryAsync(
+        NpgsqlDataSource dataSource, int serverId, int limit, CancellationToken cancellationToken = default)
+    {
+        var rows = new List<PgPatroniHistoryRow>();
+
+        await using var command = dataSource.CreateCommand(HistorySql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(limit);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new PgPatroniHistoryRow(
+                reader.GetInt64(0),
+                reader.GetInt64(1),
+                Text(reader, 2),
+                reader.IsDBNull(3) ? null : DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc),
+                Text(reader, 4)));
+        }
+
+        return rows;
+    }
+
+    private static string? Text(NpgsqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+
+    private static long? Number(NpgsqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetInt64(ordinal);
+}

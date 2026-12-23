@@ -17,7 +17,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 internal sealed class PatroniSetupException(string message) : Exception(message);
 
 /// <summary>What one Patroni run wrote, and the note its run log carries.</summary>
-internal readonly record struct PatroniIngestOutcome(int Rows, string? Note);
+internal readonly record struct PatroniIngestOutcome(int Rows, string? Note, long StoreMs = 0);
 
 /// <summary>Stores what <see cref="PatroniClient"/> reads into the two Patroni tables (#12875).</summary>
 internal sealed class PatroniIngestor
@@ -41,6 +41,9 @@ internal sealed class PatroniIngestor
         _logger = logger;
     }
 
+    /// <summary>The store clock's tick source. Null is the real one; a test passes its own.</summary>
+    internal Func<long>? StoreClock { get; init; }
+
     public async Task<PatroniIngestOutcome> IngestClusterAsync(
         int serverId, string storageName, PatroniOptions options, string? expectedSystemIdentifier, CancellationToken cancellationToken)
     {
@@ -59,11 +62,12 @@ internal sealed class PatroniIngestor
                 member.Name, member.Role, member.State, member.Timeline, member.LagBytes, member.ReceiveLagBytes, member.ReplayLagBytes));
         }
 
-        var written = await RdsCopyWriter.WriteAsync(
+        var store = new RdsStorePhase(StoreClock);
+        var written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
             PgPatroniClusterCollector.Instance, _postgres, _logger, serverId, storageName, rows, "Patroni cluster row(s)", "Patroni",
-            cancellationToken);
+            cancellationToken));
 
-        return new PatroniIngestOutcome(written, Notes(result.IdentifierChecked, result.Members is null ? NoMembersNote : null));
+        return new PatroniIngestOutcome(written, Notes(result.IdentifierChecked, result.Members is null ? NoMembersNote : null), store.ElapsedMs);
     }
 
     public async Task<PatroniIngestOutcome> IngestHistoryAsync(
@@ -84,22 +88,24 @@ internal sealed class PatroniIngestor
                 result.Scope, identifier, r.Timeline!.Value, r.Lsn!.Value, r.Reason, r.EventTimeUtc, r.NewLeader))
             .ToList();
 
+        var store = new RdsStorePhase(StoreClock);
+
         if (rows.Count > 0)
         {
-            var stored = await GetStoredKeysAsync(serverId, identifier, cancellationToken);
+            var stored = await store.TimeAsync(() => GetStoredKeysAsync(serverId, identifier, cancellationToken));
             rows = rows.Where(r => !stored.Contains((r.Timeline, r.Lsn))).ToList();
         }
 
         if (rows.Count == 0)
         {
-            return new PatroniIngestOutcome(0, Notes(result.IdentifierChecked, NothingNewNote));
+            return new PatroniIngestOutcome(0, Notes(result.IdentifierChecked, NothingNewNote), store.ElapsedMs);
         }
 
-        var written = await RdsCopyWriter.WriteAsync(
+        var written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
             PgPatroniHistoryCollector.Instance, _postgres, _logger, serverId, storageName, rows, "timeline(s)", "Patroni",
-            cancellationToken);
+            cancellationToken));
 
-        return new PatroniIngestOutcome(written, Notes(result.IdentifierChecked, null));
+        return new PatroniIngestOutcome(written, Notes(result.IdentifierChecked, null), store.ElapsedMs);
     }
 
     /// <summary>
@@ -114,10 +120,12 @@ internal sealed class PatroniIngestor
         }
 
         var message = result.Message ?? "Patroni did not answer.";
-        for (var i = 0; i < options.Addresses.Count; i++)
+        /* Longest first: one address can be the start of another (http://pg1, http://pg10). */
+        foreach (var (text, place) in options.Addresses
+            .Select((a, i) => (Text: a.Scheme + "://" + a.Authority, Place: i + 1))
+            .OrderByDescending(a => a.Text.Length))
         {
-            var address = options.Addresses[i];
-            message = message.Replace(address.Scheme + "://" + address.Authority, "address " + (i + 1), StringComparison.Ordinal);
+            message = message.Replace(text, "address " + place, StringComparison.Ordinal);
         }
 
         if (result.Status == PatroniStatus.Unreachable)
