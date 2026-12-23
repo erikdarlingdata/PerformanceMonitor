@@ -17,13 +17,13 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>The exact-match filters the log events and their summary share (#12817). A null member does not filter.</summary>
-public readonly record struct PgLogFilters(string? Database = null, string? User = null, string? Application = null, string? SqlState = null)
+public readonly record struct PgLogFilters(string? Database = null, string? User = null, string? Application = null, string? SqlState = null, string? Client = null)
 {
-    public bool Any => Database is not null || User is not null || Application is not null || SqlState is not null;
+    public bool Any => Database is not null || User is not null || Application is not null || SqlState is not null || Client is not null;
 
     /// <summary>Blank text is no filter. SQLSTATE codes are stored upper case.</summary>
-    public static PgLogFilters From(string? database, string? user, string? application, string? sqlState) => new(
-        Blank(database), Blank(user), Blank(application), Blank(sqlState)?.Trim().ToUpperInvariant());
+    public static PgLogFilters From(string? database, string? user, string? application, string? sqlState, string? client = null) => new(
+        Blank(database), Blank(user), Blank(application), Blank(sqlState)?.Trim().ToUpperInvariant(), Blank(client)?.Trim());
 
     private static string? Blank(string? text) => string.IsNullOrWhiteSpace(text) ? null : text;
 
@@ -41,7 +41,7 @@ public static class DarlingPgLogSummaryReader
     public sealed record Family(string Name, long Count, DateTime First, DateTime Last);
     public sealed record ErrorGroup(string? SqlState, string ExampleMessage, long Count, DateTime First, DateTime Last, int Databases);
     public sealed record Named(string? Name, long Count, long Errors);
-    public sealed record SignIn(string? User, string? Database, long Count, DateTime First, DateTime Last);
+    public sealed record SignIn(string? User, string? Database, string? Client, long Count, DateTime First, DateTime Last);
     public sealed record LockWait(string? Relation, long Count);
     public sealed record TempFile(string? Database, long Count, long Bytes, DateTime Last);
     public sealed record Autovacuum(long Runs, long DurationMs, long PagesRemoved);
@@ -86,7 +86,9 @@ public static class DarlingPgLogSummaryReader
                 e.raw_line_hash, e.collection_time, e.occurred_at, e.family COLLATE "C" AS family, e.sqlstate COLLATE "C" AS sqlstate, e.database_name COLLATE "C" AS database_name, e.user_name COLLATE "C" AS user_name, e.application_name COLLATE "C" AS application_name,
                 e.relation_name COLLATE "C" AS relation_name, e.statement_fingerprint COLLATE "C" AS statement_fingerprint, e.bytes, e.duration_ms, e.pages_removed,
                 ({{DarlingPgLogEventReader.SeverityRankSql}}) >= 4 AS is_error,
-                (e.family = 'checkpoint' AND e.message LIKE '%point complete%') AS checkpoint_done
+                (e.family = 'checkpoint' AND e.message LIKE '%point complete%') AS checkpoint_done,
+                /* #12817: held for failed sign-ins only, so the other groups do not split by address. */
+                CASE WHEN e.sqlstate IN ('28P01', '28000') THEN e.client_address END COLLATE "C" AS signin_client
             FROM pg_log_events AS e
             WHERE e.server_id = $1
             AND   e.occurred_at > $2
@@ -98,14 +100,15 @@ public static class DarlingPgLogSummaryReader
             AND   ($6::text IS NULL OR e.user_name = $6)
             AND   ($7::text IS NULL OR e.application_name = $7)
             AND   ($8::text IS NULL OR e.sqlstate = $8)
-            ORDER BY e.raw_line_hash COLLATE "C", e.collection_time
+            AND   ($11::text IS NULL OR e.client_address = $11)
+            ORDER BY e.raw_line_hash COLLATE "C", (e.client_address IS NULL), e.collection_time
         ),
         cube AS MATERIALIZED (
             SELECT GREATEST(CEIL(EXTRACT(EPOCH FROM (occurred_at - $2::timestamp)) / $9)::int - 1, 0) AS bucket,
-                   family, is_error, sqlstate, database_name, user_name, application_name,
+                   family, is_error, sqlstate, database_name, user_name, application_name, signin_client,
                    COUNT(*) AS n, MIN(occurred_at) AS first_at, MAX(occurred_at) AS last_at
             FROM ev
-            GROUP BY 1, 2, 3, 4, 5, 6, 7
+            GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
         ),
         errors AS (
             SELECT sqlstate, SUM(n)::bigint AS n, MIN(first_at) AS first_at, MAX(last_at) AS last_at,
@@ -120,13 +123,13 @@ public static class DarlingPgLogSummaryReader
             SELECT sqlstate, occurred_at, raw_line_hash, collection_time FROM ev WHERE is_error
         )
         SELECT 'bucket' AS kind, family AS k1, NULL::text AS k2, bucket AS bucket, SUM(n)::bigint AS n, 0::bigint AS errors,
-               NULL::timestamp AS first_at, NULL::timestamp AS last_at, 0 AS dbs, 0::bigint AS bytes, 0::bigint AS duration, 0::bigint AS pages, 0 AS total
+               NULL::timestamp AS first_at, NULL::timestamp AS last_at, 0 AS dbs, 0::bigint AS bytes, 0::bigint AS duration, 0::bigint AS pages, 0 AS total, NULL::text AS client
         FROM cube GROUP BY family, bucket
         UNION ALL
-        SELECT 'family', family, NULL, 0, SUM(n)::bigint, 0, MIN(first_at), MAX(last_at), 0, 0, 0, 0, 0
+        SELECT 'family', family, NULL, 0, SUM(n)::bigint, 0, MIN(first_at), MAX(last_at), 0, 0, 0, 0, 0, NULL
         FROM cube GROUP BY family
         UNION ALL
-        SELECT 'error', er.sqlstate, m.message, 0, er.n, 0, er.first_at, er.last_at, er.dbs, 0, 0, 0, er.total
+        SELECT 'error', er.sqlstate, m.message, 0, er.n, 0, er.first_at, er.last_at, er.dbs, 0, 0, 0, er.total, NULL
         FROM errors AS er
         CROSS JOIN LATERAL (
             SELECT l.message
@@ -139,33 +142,33 @@ public static class DarlingPgLogSummaryReader
         ) AS m
         UNION ALL
         (SELECT 'application', application_name, NULL, 0, SUM(n)::bigint, COALESCE(SUM(n) FILTER (WHERE is_error), 0)::bigint,
-                NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int
+                NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int, NULL
          FROM cube GROUP BY application_name ORDER BY SUM(n) DESC, application_name COLLATE "default" LIMIT $10)
         UNION ALL
         (SELECT 'user', user_name, NULL, 0, SUM(n)::bigint, COALESCE(SUM(n) FILTER (WHERE is_error), 0)::bigint,
-                NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int
+                NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int, NULL
          FROM cube GROUP BY user_name ORDER BY SUM(n) DESC, user_name COLLATE "default" LIMIT $10)
         UNION ALL
         (SELECT 'database', database_name, NULL, 0, SUM(n)::bigint, COALESCE(SUM(n) FILTER (WHERE is_error), 0)::bigint,
-                NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int
+                NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int, NULL
          FROM cube GROUP BY database_name ORDER BY SUM(n) DESC, database_name COLLATE "default" LIMIT $10)
         UNION ALL
-        (SELECT 'signin', user_name, database_name, 0, SUM(n)::bigint, 0, MIN(first_at), MAX(last_at), 0, 0, 0, 0, (COUNT(*) OVER ())::int
-         FROM cube WHERE sqlstate IN ('28P01', '28000') GROUP BY user_name, database_name
-         ORDER BY SUM(n) DESC, user_name COLLATE "default", database_name COLLATE "default" LIMIT $10)
+        (SELECT 'signin', user_name, database_name, 0, SUM(n)::bigint, 0, MIN(first_at), MAX(last_at), 0, 0, 0, 0, (COUNT(*) OVER ())::int, signin_client
+         FROM cube WHERE sqlstate IN ('28P01', '28000') GROUP BY user_name, database_name, signin_client
+         ORDER BY SUM(n) DESC, user_name COLLATE "default", database_name COLLATE "default", signin_client LIMIT $10)
         UNION ALL
-        (SELECT 'lock', relation_name, NULL, 0, COUNT(*), 0, NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int
+        (SELECT 'lock', relation_name, NULL, 0, COUNT(*), 0, NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int, NULL
          FROM ev WHERE family = 'lock_wait' GROUP BY relation_name ORDER BY COUNT(*) DESC, relation_name COLLATE "default" LIMIT $10)
         UNION ALL
         (SELECT 'temp', MIN(database_name COLLATE "default"), NULL, 0, COUNT(*), 0, NULL, MAX(occurred_at), 0, COALESCE(SUM(bytes), 0)::bigint, 0, 0,
-                (COUNT(*) OVER ())::int
+                (COUNT(*) OVER ())::int, NULL
          FROM ev WHERE family = 'temp_file' GROUP BY statement_fingerprint
          ORDER BY COALESCE(SUM(bytes), 0) DESC, COUNT(*) DESC, statement_fingerprint COLLATE "default" LIMIT $10)
         UNION ALL
-        SELECT 'checkpoint', NULL, NULL, 0, COUNT(*) FILTER (WHERE checkpoint_done), 0, NULL, NULL, 0, 0, 0, 0, 0 FROM ev
+        SELECT 'checkpoint', NULL, NULL, 0, COUNT(*) FILTER (WHERE checkpoint_done), 0, NULL, NULL, 0, 0, 0, 0, 0, NULL FROM ev
         UNION ALL
         SELECT 'autovacuum', NULL, NULL, 0, COUNT(*), 0, NULL, NULL, 0, 0,
-               COALESCE(SUM(duration_ms), 0)::bigint, COALESCE(SUM(pages_removed), 0)::bigint, 0
+               COALESCE(SUM(duration_ms), 0)::bigint, COALESCE(SUM(pages_removed), 0)::bigint, 0, NULL
         FROM ev WHERE family = 'autovacuum' AND relation_name IS NOT NULL
         """;
 
@@ -195,6 +198,7 @@ public static class DarlingPgLogSummaryReader
         PgLogFilters.Add(command, filters.SqlState);
         command.Parameters.AddWithValue((double)step);
         command.Parameters.AddWithValue(top);
+        PgLogFilters.Add(command, filters.Client);
 
         var bucketCount = Math.Max(1, (int)Math.Ceiling((endUtc - startUtc).TotalSeconds / step));
         var buckets = new Dictionary<string, long>[bucketCount];
@@ -235,7 +239,7 @@ public static class DarlingPgLogSummaryReader
                 case "application": applications.Add(new Named(k1, n, reader.GetInt64(5))); break;
                 case "user": users.Add(new Named(k1, n, reader.GetInt64(5))); break;
                 case "database": databases.Add(new Named(k1, n, reader.GetInt64(5))); break;
-                case "signin": signIns.Add(new SignIn(k1, k2, n, first, last)); break;
+                case "signin": signIns.Add(new SignIn(k1, k2, reader.IsDBNull(13) ? null : reader.GetString(13), n, first, last)); break;
                 case "lock": locks.Add(new LockWait(k1, n)); break;
                 case "temp": temps.Add(new TempFile(k1, n, reader.GetInt64(9), last)); break;
                 case "checkpoint": checkpoints = n; break;

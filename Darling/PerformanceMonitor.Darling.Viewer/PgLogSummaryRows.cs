@@ -15,9 +15,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>What a Log Summary row filters the Log Events grid to (#12817). A null member does not filter.</summary>
 internal sealed record PgLogFilterChoice(
-    string? Family = null, string? SqlState = null, string? Application = null, string? User = null, string? Database = null)
+    string? Family = null, string? SqlState = null, string? Application = null, string? User = null, string? Database = null, string? Client = null)
 {
-    public PgLogFilters Filters => new(Database, User, Application, SqlState);
+    public PgLogFilters Filters => new(Database, User, Application, SqlState, Client);
 
     /// <summary>The filter as the line beside the Log Events note says it.</summary>
     public string Describe() => "Filtered to " + this switch
@@ -26,6 +26,7 @@ internal sealed record PgLogFilterChoice(
         { Family: "temp_file" } => "temp files",
         { SqlState: not null } => $"SQLSTATE {SqlState}",
         { Application: not null } => $"application {Application}",
+        { User: not null, Database: not null, Client: not null } => $"user {User} on database {Database} from {Client}",
         { User: not null, Database: not null } => $"user {User} on database {Database}",
         { User: not null } => $"user {User}",
         _ => $"database {Database}",
@@ -79,8 +80,9 @@ internal static class PgLogSummaryRows
         Add(rows, "Failed sign-in", summary.FailedSignIns, s =>
         {
             var name = s.User is null && s.Database is null ? NotInLine : $"{s.User ?? NotInLine} on {s.Database ?? NotInLine}";
+            name = s.Client is null ? name : $"{name} from {s.Client}";
             return new PgLogSummaryRow("Failed sign-in", name, name, s.Count, null, s.Last,
-                s.User is null || s.Database is null ? null : new PgLogFilterChoice(User: s.User, Database: s.Database));
+                s.User is null || s.Database is null ? null : new PgLogFilterChoice(User: s.User, Database: s.Database, Client: s.Client));
         });
         Add(rows, "Lock wait", summary.LockWaits, l => new PgLogSummaryRow("Lock wait", l.Relation ?? NotInLine, l.Relation, l.Count,
             null, null, l.Relation is null ? null : new PgLogFilterChoice(Family: "lock_wait")));

@@ -260,6 +260,8 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
         new CollectorColumn("wal_bytes", CollectorColumnType.BigInt),
         /* false = automatic vacuum (incl. aggressive / wraparound), true = automatic analyze, null = not this family. */
         new CollectorColumn("is_analyze", CollectorColumnType.Boolean),
+        /* #12817 (V405): null where the log line does not carry it. */
+        new CollectorColumn("client_address", CollectorColumnType.Varchar),
     };
 
     public override async ValueTask<List<PgLogEvent>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -501,6 +503,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
             .Value(row.Metrics.BufferDirtied)
             .Value(row.Metrics.WalRecords)
             .Value(row.Metrics.WalBytes)
-            .Value(row.Metrics.IsAnalyze);
+            .Value(row.Metrics.IsAnalyze)
+            .Value(row.ClientAddress);
     }
 }

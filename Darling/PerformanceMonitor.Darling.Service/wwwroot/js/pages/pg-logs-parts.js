@@ -12,7 +12,7 @@
 import { el, mount, errorStrip, emptyStrip, noticeStrip, loadingStrip, windowFloorStrip, fmtInt, fmtMs, fmtBytes, localTime, parseUtc } from "../util.js";
 import { PG_LOG_FILTERS, pgLogsHref, pgLogsReadParams } from "./pg-logs-link.js";
 
-const CHIP_LABELS = { family: "Family", sqlstate: "SQLSTATE", application: "Application", user: "User", database: "Database" };
+const CHIP_LABELS = { family: "Family", sqlstate: "SQLSTATE", application: "Application", user: "User", database: "Database", client: "Client" };
 const EVENT_LIMIT = 200;
 
 const txt = (v) => (v == null || v === "" ? "—" : String(v));
@@ -111,6 +111,7 @@ function listSpecs(d, route) {
             linkCell(route, { user: inLine(r.user) ? r.user : route.user, database: inLine(r.database) ? r.database : route.database }, r.user, "Filter to user " + r.user, inLine(r.user)),
         },
         { label: "Database", cell: (r) => node(txt(r.database)) },
+        { label: "Client", cell: (r) => linkCell(route, { client: r.client }, r.client, "Filter to client " + r.client, inLine(r.client)) },
         { label: "Events", error: true, cell: (r) => node(fmtInt(r.count)) },
         { label: "Last", cell: (r) => node(when(r.last)) },
       ],
@@ -201,6 +202,7 @@ const EVENT_COLUMNS = [
   { label: "Database", cell: (r) => node(txt(r.database_name)) },
   { label: "User", cell: (r) => node(txt(r.user_name)) },
   { label: "Application", cell: (r) => node(txt(r.application_name)) },
+  { label: "Client", cell: (r) => node(txt(r.client)) },
   { label: "PID", cell: (r) => node(txt(r.pid)) },
   { label: "Message", cell: (r) => node(txt(r.message)) },
   { label: "Detail", cell: (r) => node(txt(r.detail)) },

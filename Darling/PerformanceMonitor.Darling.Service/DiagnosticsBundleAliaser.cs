@@ -92,6 +92,7 @@ internal sealed class BundleAliaser
         ["login_name"] = AliasKind.Login,
         ["user_name"] = AliasKind.Login,
         ["client_addr"] = AliasKind.Ip,
+        ["client_address"] = AliasKind.Ip,
         ["role_name"] = AliasKind.Role,
         ["role"] = AliasKind.Role,
     };
@@ -182,7 +183,8 @@ internal sealed class BundleAliaser
     /// </summary>
     internal void AddName(AliasKind kind, string? raw)
     {
-        if (string.IsNullOrWhiteSpace(raw))
+        /* #12817: "[local]" names no machine, and aliasing the word "local" would rewrite ordinary text. */
+        if (string.IsNullOrWhiteSpace(raw) || raw == PgLogClientAddress.Local)
         {
             return;
         }

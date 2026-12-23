@@ -456,7 +456,8 @@ public static class PgServerLogCsvParser
             RawText: recordText,
             DetailComplete: true,
             Location: location,
-            QueryIdText: queryIdText);
+            QueryIdText: queryIdText,
+            ClientAddress: PgLogClientAddress.FromConnectionFrom(fields[4]));
 
         return true;
     }

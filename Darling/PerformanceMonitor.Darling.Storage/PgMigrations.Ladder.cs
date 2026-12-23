@@ -1430,5 +1430,7 @@ END $$;";
         new Migration(PgSecurityChecksTable.Version, "pg-security-checks", PgSecurityChecksTable.MigrationSql),
         /* V404: collect.pg_instance_cluster gains four nullable columns with no default and no backfill, a catalog change only. An older build never names them, so a rollback reads nothing differently. */
         new Migration(PgInstanceClusterCost.Version, "pg-instance-cluster-cost", PgInstanceClusterCost.MigrationSql),
+        /* V405 (#12817): collect.pg_log_events gains one nullable column with no default and no backfill, a catalog change only. */
+        new Migration(PgLogClientAddressColumn.Version, "pg-log-client-address", PgLogClientAddressColumn.MigrationSql),
     };
 }

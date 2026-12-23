@@ -39,7 +39,8 @@ public static class DarlingPgLogEventReader
         string? Detail,
         string? Context,
         int TimesSeen,
-        PgLogEventMetricsRow Metrics);
+        PgLogEventMetricsRow Metrics,
+        string? ClientAddress = null);
 
     /// <summary>
     /// The V130 columns (#3602, #3603), as the collector wrote them: null on a family that has none, and on a row stored under V129. The tool
@@ -128,7 +129,9 @@ public static class DarlingPgLogEventReader
             AND   ($8::text IS NULL OR e.user_name = $8)
             AND   ($9::text IS NULL OR e.application_name = $9)
             AND   ($10::text IS NULL OR e.sqlstate = $10)
-            ORDER BY e.raw_line_hash, e.collection_time
+            AND   ($11::text IS NULL OR e.client_address = $11)
+            /* #12817: of two copies of one event, the one that has a client address wins. */
+            ORDER BY e.raw_line_hash, (e.client_address IS NULL), e.collection_time
         ),
         page AS (
             SELECT f.raw_line_hash, f.collection_time, f.occurred_at, f.times_seen
@@ -165,14 +168,15 @@ public static class DarlingPgLogEventReader
                 e.buffer_dirtied,
                 e.wal_records,
                 e.wal_bytes,
-                e.is_analyze
+                e.is_analyze,
+                e.client_address
             FROM page AS p
             JOIN pg_log_events AS e
               ON  e.server_id = $1
               AND e.raw_line_hash = p.raw_line_hash
               AND e.collection_time = p.collection_time
               AND e.collection_time >= $2
-            ORDER BY e.raw_line_hash
+            ORDER BY e.raw_line_hash, (e.client_address IS NULL)
         )
         SELECT
             d.occurred_at,
@@ -205,7 +209,8 @@ public static class DarlingPgLogEventReader
             d.buffer_dirtied,
             d.wal_records,
             d.wal_bytes,
-            d.is_analyze
+            d.is_analyze,
+            d.client_address
         FROM distinct_events AS d
         ORDER BY d.occurred_at DESC
         LIMIT $6
@@ -393,6 +398,7 @@ public static class DarlingPgLogEventReader
         PgLogFilters.Add(command, filters.User);
         PgLogFilters.Add(command, filters.Application);
         PgLogFilters.Add(command, filters.SqlState);
+        PgLogFilters.Add(command, filters.Client);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
@@ -434,7 +440,8 @@ public static class DarlingPgLogEventReader
                     BufferDirtied: reader.IsDBNull(22) ? null : reader.GetInt64(22),
                     WalRecords: reader.IsDBNull(23) ? null : reader.GetInt64(23),
                     WalBytes: reader.IsDBNull(24) ? null : reader.GetInt64(24),
-                    IsAnalyze: reader.IsDBNull(25) ? null : reader.GetBoolean(25))));
+                    IsAnalyze: reader.IsDBNull(25) ? null : reader.GetBoolean(25)),
+                ClientAddress: reader.IsDBNull(26) ? null : reader.GetString(26)));
 
             windowTotal = reader.GetInt32(12);
         }

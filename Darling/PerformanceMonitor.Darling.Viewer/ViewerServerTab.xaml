@@ -5095,6 +5095,7 @@
                                     <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="110"/>
                                     <DataGridTextColumn Header="User" Binding="{Binding UserName}" Width="100"/>
                                     <DataGridTextColumn Header="Application" Binding="{Binding ApplicationName}" Width="120"/>
+                                    <DataGridTextColumn Header="Client" Binding="{Binding ClientAddress}" Width="110"/>
                                     <DataGridTextColumn Header="PID" Binding="{Binding Pid}" Width="70"/>
                                     <!-- As PostgreSQL wrote it (#3944); the SQL in Detail and Context is normalized
                                          at the collector, literals replaced by ?. -->

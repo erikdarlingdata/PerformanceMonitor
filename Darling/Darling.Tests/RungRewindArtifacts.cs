@@ -1343,6 +1343,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V404: the cost columns of pg_instance_cluster, no probe sentinel. The rewind drops them.
         new(404, null,
             "ALTER TABLE IF EXISTS collect.pg_instance_cluster DROP COLUMN IF EXISTS instance_class, DROP COLUMN IF EXISTS storage_type, DROP COLUMN IF EXISTS min_acu, DROP COLUMN IF EXISTS max_acu;"),
+        // V405 (#12817): the client address of a log line, no probe sentinel. The rewind drops it.
+        new(405, null,
+            "ALTER TABLE IF EXISTS collect.pg_log_events DROP COLUMN IF EXISTS client_address;"),
     ];
 
     /// <summary>

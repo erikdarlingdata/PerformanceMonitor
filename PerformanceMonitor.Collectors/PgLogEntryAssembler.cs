@@ -238,7 +238,8 @@ public static class PgLogEntryAssembler
         string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, out int foreignZoneLines)
     {
         var (applyCheck, separator) = ForgeryCheckFor(logLinePrefix);
-        return Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones: null, PgLogErrorVerbosity.Unknown, out foreignZoneLines);
+        return WithClientAddresses(
+            Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones: null, PgLogErrorVerbosity.Unknown, out foreignZoneLines), logLinePrefix);
     }
 
     /// <summary>
@@ -261,7 +262,8 @@ public static class PgLogEntryAssembler
         string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, PgLogZoneMap? zones, PgLogErrorVerbosity verbosity, out int foreignZoneLines)
     {
         var (applyCheck, separator) = ForgeryCheckFor(logLinePrefix);
-        return Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones, verbosity, out foreignZoneLines);
+        return WithClientAddresses(
+            Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones, verbosity, out foreignZoneLines), logLinePrefix);
     }
 
     /// <summary>
@@ -441,6 +443,30 @@ public static class PgLogEntryAssembler
         }
 
         return start;
+    }
+
+    /* #12817: %h and %r are read from each entry's primary line, ahead of the label the walk matched. */
+    private static List<PgLogEntry> WithClientAddresses(List<PgLogEntry> entries, string? logLinePrefix)
+    {
+        if (PgLogClientAddress.PrefixPattern(logLinePrefix) is not { } pattern)
+        {
+            return entries;
+        }
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var raw = entries[i].RawText;
+            var end = raw.IndexOf('\n');
+            var line = end < 0 ? raw : raw[..end];
+            var match = s_prefixLine.Match(line);
+
+            if (match.Success)
+            {
+                entries[i] = entries[i] with { ClientAddress = PgLogClientAddress.FromPrefix(pattern, line[..match.Groups["label"].Index]) };
+            }
+        }
+
+        return entries;
     }
 
     /// <summary>The walk itself, parameterised over the #4501 forgery rule (see <see cref="IsForgedLabel"/>)
