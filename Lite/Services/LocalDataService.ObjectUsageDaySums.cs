@@ -114,34 +114,35 @@ public partial class LocalDataService
     private const int SplitReadTries = 2;
 
     /// <summary>
-    /// True when two plans of one window leave the reads the same rows (#12566): equal summed days and fingerprints, and each raw range
-    /// starting where it did. Rows past a range's upper bound are outside the raw predicate, so growth there or a later range is no change.
+    /// True when the catalog still holds each day the plan summed, usable and with the fingerprint the plan read (#12566). A build or a
+    /// removal of a day changes its row. The write mark and the archive generation see the raw rows change, all but those of a run still writing, which the bound leaves out (#12496).
     /// </summary>
-    internal static bool SameReadDays(ObjectUsagePlanRead first, ObjectUsagePlanRead second)
+    private async Task<bool> SummedDaysStillCatalogedAsync(int serverId, ObjectUsagePlanRead planned)
     {
-        if (!first.Plan.SummedDays.SequenceEqual(second.Plan.SummedDays))
-        {
-            return false;
-        }
-
-        if (!first.Plan.UsesSums)
+        if (!planned.Plan.UsesSums)
         {
             return true;
         }
 
-        if (!first.Days.Where(d => d.Summed).SequenceEqual(second.Days.Where(d => d.Summed)))
+        var cataloged = new HashSet<ObjectUsageDayFingerprint>();
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT CAST(day AS TIMESTAMP), min_ct, max_ct, row_count, max_collection_id, exec_sum FROM object_usage_day_catalog"
+            + " WHERE server_id = $1 AND usable AND day IN (" + planned.Plan.DayList + ")";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
         {
-            return false;
+            var counts = string.Join('|', Enumerable.Range(3, 3).Select(i => Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture)));
+            cataloged.Add(new ObjectUsageDayFingerprint(reader.GetDateTime(0), counts, reader.GetDateTime(1), reader.GetDateTime(2), true));
         }
 
-        var before = first.Plan.RawRanges;
-        var after = second.Plan.RawRanges;
-        return after.Count >= before.Count && before.Select((range, i) => range.From == after[i].From && range.To <= after[i].To).All(same => same);
+        return planned.Days.Where(d => d.Summed).All(cataloged.Contains);
     }
 
     /// <summary>
     /// The executions and references reads of one window and their plan (#12402), each in its own read-lock hold so a writer gets in between them (#12566).
-    /// A changed plan or archive view, or a Query Store write (#12715), reruns the split read once, then the one-transaction read runs.
+    /// A changed summed day or archive view, or a Query Store write (#12715), reruns the split read once, then the one-transaction read runs.
     /// Both reads take their raw rows up to the newest finished Query Store run (#12648, #12758).
     /// <paramref name="afterPlan"/>, <paramref name="betweenReads"/> and <paramref name="betweenBoundReads"/> are test seams.
     /// </summary>
@@ -153,6 +154,8 @@ public partial class LocalDataService
         for (var attempt = 0; attempt < SplitReadTries; attempt++)
         {
             var generation = _duckDb.ArchiveViewGeneration;
+            /* The write mark is read before the plan and the bound: a run, a backfill slice or a delete that lands rows after either moves it (#12715, #12496). */
+            var writes = _duckDb.QueryStoreRuns.Mark(serverId);
             var planned = await PlanObjectUsageDaysTimedAsync(serverId, windowStartUtc, phases);
             var plan = planned.Plan;
             if (afterPlan is not null)
@@ -161,9 +164,14 @@ public partial class LocalDataService
             }
 
             /* The newest finished run's collection_time bounds the raw rows of both reads, so a batch landing between them is outside both (#12648), with sums or without (#12758). */
-            /* The write counter is read before the bound: a backfill slice or a delete at or below the bound that lands between the reads moves it (#12715). */
-            var writes = _duckDb.QueryStoreRuns.Mark(serverId);
             var through = await ReadObjectUsageCollectedThroughTimedAsync(serverId, windowStartUtc, phases, betweenBoundReads);
+            var atBound = _duckDb.QueryStoreRuns.Mark(serverId);
+            if (atBound.Count != writes.Count || (plan.UsesSums && atBound.RunsEnded != writes.RunsEnded))
+            {
+                /* A write fails the check after the reads. The bound takes an ended run's rows, and a summed day may hold some of them (#12496). */
+                continue;
+            }
+
             await _duckDb.YieldToPollingWriterAsync(token);
             var executions = await GetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, throughUtc: through);
             await _duckDb.YieldToPollingWriterAsync(token);
@@ -175,9 +183,11 @@ public partial class LocalDataService
             var references = await GetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan, throughUtc: through);
             await _duckDb.YieldToPollingWriterAsync(token);
 
-            /* The plan is read again under its own short hold: the reads took the days the first plan named, so an equal fingerprint means no day moved. */
-            var again = await PlanObjectUsageDaysTimedAsync(serverId, windowStartUtc, phases);
-            if (SameReadDays(planned, again) && generation == _duckDb.ArchiveViewGeneration && _duckDb.QueryStoreRuns.NoWriteSince(serverId, writes))
+            /* The catalog is read again under its own short hold: the reads took the days the plan named, so an equal row means no day moved. */
+            var cataloged = phases is null
+                ? await SummedDaysStillCatalogedAsync(serverId, planned)
+                : await phases.TimeAsync("day sums plan", () => SummedDaysStillCatalogedAsync(serverId, planned));
+            if (cataloged && generation == _duckDb.ArchiveViewGeneration && _duckDb.QueryStoreRuns.NoWriteSince(serverId, writes))
             {
                 return (executions, references);
             }
@@ -219,12 +229,58 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*//*RECENT*/";
         return await ReadObjectUsageNewestCollectionAsync(serverId, windowStartUtc, inFlight) ?? DateTime.MinValue;
     }
 
-    /// <summary>The newest stamp is looked for in the last 2 days before the bound first: a row there is the window's newest, and the read skips older files (#12758).</summary>
+    /// <summary>
+    /// The newest stamp in the window, below <paramref name="belowUtc"/> when given. An archive file can hold a newer one than the hot table
+    /// (a backfill slice after a reset, an import), so it is the later of the hot table's and the whole view's, the view's read once per
+    /// archive generation (#12496). A whole-view stamp at or above the bound answers nothing, and the view is read below the bound.
+    /// </summary>
     private async Task<DateTime?> ReadObjectUsageNewestCollectionAsync(int serverId, DateTime windowStartUtc, DateTime? belowUtc)
     {
-        var recent = (belowUtc ?? DateTime.UtcNow).AddDays(-2);
-        return await ReadObjectUsageNewestCollectionSinceAsync(serverId, windowStartUtc, belowUtc, recent)
-            ?? await ReadObjectUsageNewestCollectionSinceAsync(serverId, windowStartUtc, belowUtc, null);
+        var generation = _duckDb.ArchiveViewGeneration;
+        var stored = await _duckDb.ArchiveSpans.GetOrReadAsync(
+            "object_usage_newest:" + serverId.ToString(CultureInfo.InvariantCulture), generation,
+            async () => await ReadObjectUsageStoredNewestAsync(serverId)) as DateTime?;
+        if (stored is { } newest && belowUtc is { } bound && newest >= bound)
+        {
+            /* The last 2 days before the bound first: a row there is the newest, and the read skips older files (#12758). */
+            return await ReadObjectUsageNewestCollectionSinceAsync(serverId, windowStartUtc, belowUtc, bound.AddDays(-2))
+                ?? await ReadObjectUsageNewestCollectionSinceAsync(serverId, windowStartUtc, belowUtc, null);
+        }
+
+        var floor = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified).AddDays(-1);
+        if (stored < floor)
+        {
+            stored = null;
+        }
+
+        var hot = await ReadObjectUsageHotNewestAsync(serverId, floor, belowUtc);
+        return hot is null || stored > hot ? stored : hot;
+    }
+
+    /// <summary>The newest stamp of the server's rows, hot and archived.</summary>
+    private async Task<object?> ReadObjectUsageStoredNewestAsync(int serverId)
+    {
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT MAX(collection_time) FROM v_query_store_stats WHERE server_id = $1";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        return await command.ExecuteScalarAsync() is DateTime newest ? newest : null;
+    }
+
+    private async Task<DateTime?> ReadObjectUsageHotNewestAsync(int serverId, DateTime floor, DateTime? belowUtc)
+    {
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT MAX(collection_time) FROM query_store_stats WHERE server_id = $1 AND collection_time >= $2"
+            + (belowUtc is null ? string.Empty : " AND collection_time < $3");
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = floor });
+        if (belowUtc is { } below)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(below, DateTimeKind.Unspecified) });
+        }
+
+        return await command.ExecuteScalarAsync() is DateTime newest ? newest : null;
     }
 
     private async Task<DateTime?> ReadObjectUsageNewestCollectionSinceAsync(int serverId, DateTime windowStartUtc, DateTime? belowUtc, DateTime? sinceUtc)
