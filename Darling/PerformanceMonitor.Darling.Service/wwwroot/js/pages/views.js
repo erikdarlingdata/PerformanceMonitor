@@ -1139,8 +1139,8 @@ function renderAlertHeaderCell(cell, opts) {
     if (typeof a.current_value === "number" || typeof a.threshold_value === "number") {
       /* A state-only row's stored zeros are not readings (stateOrNum): the line is left out when both sides are dashes
          rather than print 0 against 0, the way Alert History shows a dash in each column. */
-      const current = alertValueText(a, "current_value");
-      const threshold = alertValueText(a, "threshold_value");
+      const current = alertValueText(a, "current_value", (v) => fmtNum(v, 1));
+      const threshold = alertValueText(a, "threshold_value", (v) => fmtNum(v, 1));
       if (current !== "—" || threshold !== "—") {
         rows.push(["Value vs threshold", "current " + current + " vs threshold " + threshold]);
       }
