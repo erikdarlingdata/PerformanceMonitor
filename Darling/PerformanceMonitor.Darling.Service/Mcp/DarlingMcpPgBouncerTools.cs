@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -26,9 +25,6 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 [McpServerToolType]
 public sealed class DarlingMcpPgBouncerTools
 {
-    /// <summary>A newest run older than this is stale. The pools are read every minute.</summary>
-    internal static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(5);
-
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pg_bouncer"), Description("Gets the PgBouncer in front of a PostgreSQL server over a window ending at as_of (default 24h): each console's status, clients waiting over time, the newest pools, traffic and latency per database, and who is connected. A server with no PgBouncer address is not_collected. A refused login or an address that is not PgBouncer's console is a precondition. <<GUIDE>> Reads what PgBouncer's admin console reported. All waits and times are in milliseconds. A waiting client has sent a query and has no server connection yet, so clients_waiting and max_wait_ms show a pool that is too small or a server that is slow. consoles has one entry per address (its newest run in the window). waiting has at most 120 points, each the highest of the runs it covers, and a time with no answered run has no point. pools is the newest run, the most waiting first. traffic is the difference between neighbouring samples over the window per address and database, busiest first: queries_per_second, transactions_per_second, avg_query_ms, avg_transaction_ms and avg_wait_ms (wait time per transaction). PgBouncer's totals restart at zero when it restarts, so a pair of samples where a total went down counts as nothing. A rate is null with one sample or when the PgBouncer version does not report the total. clients is the newest client run in the window, most clients first, with is_other for the rest of an address's groups and groups_total for the number of groups. stale is true when as_of is not given and the newest pools run is over 5 minutes old, and last_error carries the newest failed run's text.")]
     public static async Task<string> GetPgBouncer(
@@ -64,7 +60,7 @@ public sealed class DarlingMcpPgBouncerTools
             var waitingTask = DarlingPgBouncerReader.GetWaitingAsync(postgres, id, start, end, cancellationToken);
             var trafficTask = DarlingPgBouncerReader.GetTrafficAsync(postgres, id, start, end, limit, cancellationToken);
             var clientsTask = DarlingPgBouncerReader.GetClientsAsync(postgres, id, start, end, limit, cancellationToken);
-            var runTask = NewestRunAsync(postgres, id, end, cancellationToken);
+            var runTask = DarlingPgBouncerReader.GetNewestRunAsync(postgres, id, end, cancellationToken);
             await Task.WhenAll(newestTask, consolesTask, waitingTask, trafficTask, clientsTask, runTask);
 
             var newest = await newestTask;
@@ -72,7 +68,7 @@ public sealed class DarlingMcpPgBouncerTools
 
             if (newest.Count == 0)
             {
-                if (!await HasAddressAsync(postgres, id, cancellationToken))
+                if (!await DarlingPgBouncerReader.HasAddressAsync(postgres, id, cancellationToken))
                 {
                     return McpHelpers.Status(
                         "not_collected",
@@ -81,7 +77,7 @@ public sealed class DarlingMcpPgBouncerTools
 
                 return McpHelpers.Status(
                     "unavailable",
-                    lastError ?? $"No PgBouncer sample is stored for {resolved.DisplayName} in this window.");
+                    lastError ?? DarlingPgBouncerReader.NoSample(resolved.DisplayName));
             }
 
             if (NoConsoleAnswered(resolved.DisplayName, newest) is { } failed)
@@ -90,13 +86,7 @@ public sealed class DarlingMcpPgBouncerTools
             }
 
             var collectedAt = newest[0].CollectionTimeUtc;
-            var pools = newest.Where(p => !p.IsTotal)
-                .OrderByDescending(p => p.ClientsWaiting ?? 0)
-                .ThenByDescending(p => p.ClientsActive ?? 0)
-                .ThenBy(p => p.Address, StringComparer.Ordinal)
-                .ThenBy(p => p.Database, StringComparer.Ordinal)
-                .ThenBy(p => p.Username, StringComparer.Ordinal)
-                .ToList();
+            var pools = DarlingPgBouncerReader.OrderPools(newest);
             var clients = await clientsTask;
 
             return JsonSerializer.Serialize(new
@@ -104,7 +94,7 @@ public sealed class DarlingMcpPgBouncerTools
                 server = resolved.DisplayName,
                 hours_back,
                 collected_at = McpHelpers.FormatUtcInstant(collectedAt),
-                stale = as_of is null && end - collectedAt > StaleAfter,
+                stale = as_of is null && end - collectedAt > DarlingPgBouncerReader.StaleAfter,
                 last_error = lastError,
                 consoles = (await consolesTask).Select(c => new
                 {
@@ -139,7 +129,7 @@ public sealed class DarlingMcpPgBouncerTools
                     servers_tested = p.ServersTested,
                     servers_login = p.ServersLogin,
                     pool_size = p.PoolSize,
-                    backend = Backend(p.BackendHost, p.BackendPort),
+                    backend = DarlingPgBouncerReader.Backend(p.BackendHost, p.BackendPort),
                     paused = p.Paused,
                 }),
                 traffic = (await trafficTask).Select(t => new
@@ -177,74 +167,13 @@ public sealed class DarlingMcpPgBouncerTools
     }
 
     /// <summary>The status answer when no console of the newest run answered, or null when at least one did.</summary>
-    private static string? NoConsoleAnswered(string server, IReadOnlyList<DarlingPgBouncerReader.PoolRow> newest)
-    {
-        var consoles = newest.Where(p => p.IsTotal).ToList();
-        if (consoles.Count == 0 || consoles.Any(c => c.ConsoleStatus == "ok"))
-        {
-            return null;
-        }
-
-        var said = string.Join(" ", consoles.Select(c => c.ConsoleMessage).Where(m => !string.IsNullOrEmpty(m)).Distinct());
-
-        /* A refused login is the one a person can fix, so it wins over a mix of failures, as the collector's run status does. */
-        if (consoles.Any(c => c.ConsoleStatus == "refused_login"))
-        {
-            return McpHelpers.Status(
-                CollectorRuntimePrecondition.StatusWord,
-                $"PgBouncer refused the login for {server}. The login must be in stats_users or admin_users of pgbouncer.ini. {said}".TrimEnd());
-        }
-
-        if (consoles.All(c => c.ConsoleStatus == "no_console"))
-        {
-            return McpHelpers.Status(
-                CollectorRuntimePrecondition.StatusWord,
-                $"The PgBouncer address of {server} answered and is not PgBouncer's admin console. {said}".TrimEnd());
-        }
-
-        return McpHelpers.Status("unavailable", $"PgBouncer did not answer for {server}. {said}".TrimEnd());
-    }
+    private static string? NoConsoleAnswered(string server, IReadOnlyList<DarlingPgBouncerReader.PoolRow> newest) =>
+        DarlingPgBouncerReader.NoConsoleAnswered(server, newest) is { } failed
+            ? McpHelpers.Status(failed.IsPrecondition ? CollectorRuntimePrecondition.StatusWord : "unavailable", failed.Message)
+            : null;
 
     private static double? Round(double? value, int digits) => value is { } v ? Math.Round(v, digits) : null;
 
     private static double? Ms(double? microseconds) => Round(microseconds / 1000.0, 1);
 
-    private static string? Backend(string? host, int? port)
-    {
-        if (host is null) return null;
-        var listed = host.Contains(':', StringComparison.Ordinal) ? "[" + host + "]" : host;
-        return port is { } p ? listed + ":" + p.ToString(CultureInfo.InvariantCulture) : listed;
-    }
-
-    private static async Task<bool> HasAddressAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
-    {
-        await using var command = postgres.CreateCommand(
-            "SELECT pgbouncer_addresses FROM config.config_monitored_servers WHERE server_id = $1");
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        DarlingMcpReadParameters.AddInt(command, serverId);
-        return await command.ExecuteScalarAsync(cancellationToken) is string addresses && !string.IsNullOrWhiteSpace(addresses);
-    }
-
-    /// <summary>The status and text of the pools collector's newest run up to <paramref name="endUtc"/>, or null when none ran.</summary>
-    private static async Task<(string Status, string? Error)?> NewestRunAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime endUtc, CancellationToken cancellationToken)
-    {
-        await using var command = postgres.CreateCommand(
-            @"SELECT status, error_message
-              FROM collection_log
-              WHERE server_id = $1 AND collector_name = 'pg_pgbouncer_pools' AND collection_time <= $2
-              ORDER BY collection_time DESC, log_id DESC
-              LIMIT 1");
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        DarlingMcpReadParameters.AddInt(command, serverId);
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            return null;
-        }
-
-        return (reader.IsDBNull(0) ? string.Empty : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1));
-    }
 }

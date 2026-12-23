@@ -765,6 +765,7 @@ public partial class ViewerServerTab
             Section("instance events", PgInstanceEventsNote, () => LoadPgInstanceEventsAsync(startUtc, endUtc, timer), PgInstanceEventsGrid),
             Section("database trends", PgDatabaseTrendNote, () => LoadPgActivityTrendsAsync(startUtc, endUtc, timer)),
             .. PgConnectionSections(startUtc, endUtc, timer),
+            .. PgBouncerSections(startUtc, endUtc, timer),
         ]);
     }
 

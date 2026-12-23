@@ -8,6 +8,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -22,6 +24,92 @@ public static class DarlingPgBouncerReader
 {
     /// <summary>The most points the waiting series holds.</summary>
     public const int MaxWaitingPoints = 120;
+
+    /// <summary>A newest run older than this is stale. The pools are read every minute.</summary>
+    public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(5);
+
+    /// <summary>Why no console of a run answered. A precondition is one a person can fix.</summary>
+    public sealed record ConsoleFailure(bool IsPrecondition, string Message);
+
+    /// <summary>The pools of a run without its total rows, the most waiting first.</summary>
+    public static List<PoolRow> OrderPools(IEnumerable<PoolRow> rows) =>
+        rows.Where(p => !p.IsTotal)
+            .OrderByDescending(p => p.ClientsWaiting ?? 0)
+            .ThenByDescending(p => p.ClientsActive ?? 0)
+            .ThenBy(p => p.Address, StringComparer.Ordinal)
+            .ThenBy(p => p.Database, StringComparer.Ordinal)
+            .ThenBy(p => p.Username, StringComparer.Ordinal)
+            .ToList();
+
+    /// <summary>The failure when no console of the newest run answered, or null when at least one did.</summary>
+    public static ConsoleFailure? NoConsoleAnswered(string server, IReadOnlyList<PoolRow> newest)
+    {
+        var consoles = newest.Where(p => p.IsTotal).ToList();
+        if (consoles.Count == 0 || consoles.Any(c => c.ConsoleStatus == "ok"))
+        {
+            return null;
+        }
+
+        var said = string.Join(" ", consoles.Select(c => c.ConsoleMessage).Where(m => !string.IsNullOrEmpty(m)).Distinct());
+
+        /* A refused login is the one a person can fix, so it wins over a mix of failures, as the collector's run status does. */
+        if (consoles.Any(c => c.ConsoleStatus == "refused_login"))
+        {
+            return new ConsoleFailure(
+                true, $"PgBouncer refused the login for {server}. The login must be in stats_users or admin_users of pgbouncer.ini. {said}".TrimEnd());
+        }
+
+        if (consoles.All(c => c.ConsoleStatus == "no_console"))
+        {
+            return new ConsoleFailure(true, $"The PgBouncer address of {server} answered and is not PgBouncer's admin console. {said}".TrimEnd());
+        }
+
+        return new ConsoleFailure(false, $"PgBouncer did not answer for {server}. {said}".TrimEnd());
+    }
+
+    /// <summary>What an address with no stored sample says when the newest run left no error.</summary>
+    public static string NoSample(string server) => $"No PgBouncer sample is stored for {server} in this window.";
+
+    /// <summary>A pool's PostgreSQL host and port as one text, an IPv6 host in brackets.</summary>
+    public static string? Backend(string? host, int? port)
+    {
+        if (host is null) return null;
+        var listed = host.Contains(':', StringComparison.Ordinal) ? "[" + host + "]" : host;
+        return port is { } p ? listed + ":" + p.ToString(CultureInfo.InvariantCulture) : listed;
+    }
+
+    /// <summary>Whether a PgBouncer address is stored for the server.</summary>
+    public static async Task<bool> HasAddressAsync(NpgsqlDataSource dataSource, int serverId, CancellationToken cancellationToken = default)
+    {
+        await using var command = dataSource.CreateCommand(
+            "SELECT pgbouncer_addresses FROM config.config_monitored_servers WHERE server_id = $1");
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        return await command.ExecuteScalarAsync(cancellationToken) is string addresses && !string.IsNullOrWhiteSpace(addresses);
+    }
+
+    /// <summary>The status and text of the pools collector's newest run up to <paramref name="endUtc"/>, or null when none ran.</summary>
+    public static async Task<(string Status, string? Error)?> GetNewestRunAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        await using var command = dataSource.CreateCommand(
+            @"SELECT status, error_message
+              FROM collection_log
+              WHERE server_id = $1 AND collector_name = 'pg_pgbouncer_pools' AND collection_time <= $2
+              ORDER BY collection_time DESC, log_id DESC
+              LIMIT 1");
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        return (reader.IsDBNull(0) ? string.Empty : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1));
+    }
 
     /// <summary>One row of the newest pools run, a console's total row or a pool.</summary>
     public sealed record PoolRow(

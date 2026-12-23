@@ -5556,6 +5556,92 @@
                             </StackPanel>
                         </ScrollViewer>
                     </TabItem>
+                    <!-- #12844: collapsed until the load finds a PgBouncer for the server. -->
+                    <TabItem x:Name="PgBouncerTab" Header="PgBouncer" Visibility="Collapsed">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="0,4,0,0">
+                                <TextBlock x:Name="PgBouncerDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Padding="8,4" FontWeight="Bold"
+                                           Foreground="{DynamicResource ForegroundBrush}"
+                                           Background="#22FFAA00"/>
+                                <TextBlock x:Name="PgBouncerNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap" Visibility="Collapsed"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <StackPanel x:Name="PgBouncerContent">
+                                <ui:ChartGridPanel x:Name="PgBouncerChartHost" MaxColumns="2" HeightFill="0.5"/>
+                                <TextBlock Text="PgBouncer Pools" FontWeight="SemiBold" Margin="0,12,0,2"/>
+                                <TextBlock Text="Waiting clients have sent a query and have no server connection yet." FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <DataGrid x:Name="PgBouncerPoolsGrid" Style="{StaticResource DarkGrid}" MinHeight="100" MaxHeight="300"
+                                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                    <DataGrid.RowStyle>
+                                        <Style TargetType="DataGridRow" BasedOn="{StaticResource DarkGridRow}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsWarning}" Value="True">
+                                                    <Setter Property="Background" Value="#33FFB86B"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </DataGrid.RowStyle>
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn x:Name="PgBouncerPoolsAddressColumn" Visibility="Collapsed" Header="PgBouncer" Binding="{Binding PgBouncer}" Width="160"/>
+                                        <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="160"/>
+                                        <DataGridTextColumn Header="User" Binding="{Binding User}" Width="140"/>
+                                        <DataGridTextColumn Header="Mode" Binding="{Binding Mode}" Width="140"/>
+                                        <DataGridTextColumn Header="Active" Binding="{Binding Active}" SortMemberPath="ActiveSort" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                                        <DataGridTextColumn Header="Waiting" Binding="{Binding Waiting}" SortMemberPath="WaitingSort" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                                        <DataGridTextColumn Header="Longest" Binding="{Binding Longest}" SortMemberPath="LongestSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                        <DataGridTextColumn Header="Servers" Binding="{Binding Servers}" SortMemberPath="ServersSort" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                                        <DataGridTextColumn Header="Idle" Binding="{Binding Idle}" SortMemberPath="IdleSort" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                                        <DataGridTextColumn Header="Size" Binding="{Binding Size}" SortMemberPath="SizeSort" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                                        <DataGridTextColumn Header="Host" Binding="{Binding Host}" Width="*"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <TextBlock Text="PgBouncer Traffic" FontWeight="SemiBold" Margin="0,12,0,2"/>
+                                <DataGrid x:Name="PgBouncerTrafficGrid" Style="{StaticResource DarkGrid}" MinHeight="100" MaxHeight="300"
+                                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn x:Name="PgBouncerTrafficAddressColumn" Visibility="Collapsed" Header="PgBouncer" Binding="{Binding PgBouncer}" Width="160"/>
+                                        <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="180"/>
+                                        <DataGridTextColumn Header="Queries/s" Binding="{Binding Queries}" SortMemberPath="QueriesSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                        <DataGridTextColumn Header="Transactions/s" Binding="{Binding Transactions}" SortMemberPath="TransactionsSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                        <DataGridTextColumn Header="Query ms" Binding="{Binding QueryMs}" SortMemberPath="QueryMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                        <DataGridTextColumn Header="Wait ms" Binding="{Binding WaitMs}" SortMemberPath="WaitMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                        <DataGridTextColumn Header="Received" Binding="{Binding Received}" SortMemberPath="ReceivedSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                        <DataGridTextColumn Header="Sent" Binding="{Binding Sent}" SortMemberPath="SentSort" ElementStyle="{StaticResource NumericCell}" Width="*"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <TextBlock Text="PgBouncer Clients" FontWeight="SemiBold" Margin="0,12,0,2"/>
+                                <DataGrid x:Name="PgBouncerClientsGrid" Style="{StaticResource DarkGrid}" MinHeight="100" MaxHeight="300"
+                                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn x:Name="PgBouncerClientsAddressColumn" Visibility="Collapsed" Header="PgBouncer" Binding="{Binding PgBouncer}" Width="160"/>
+                                        <DataGridTextColumn Header="State" Binding="{Binding State}" Width="140"/>
+                                        <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="160"/>
+                                        <DataGridTextColumn Header="User" Binding="{Binding User}" Width="140"/>
+                                        <DataGridTextColumn Header="Application" Binding="{Binding Application}" Width="180"/>
+                                        <DataGridTextColumn Header="Address" Binding="{Binding Address}" Width="160"/>
+                                        <DataGridTextColumn Header="Clients" Binding="{Binding Clients}" SortMemberPath="ClientsSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                                        <DataGridTextColumn Header="Longest" Binding="{Binding Longest}" SortMemberPath="LongestSort" ElementStyle="{StaticResource NumericCell}" Width="*"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <TextBlock Text="PgBouncer Console" FontWeight="SemiBold" Margin="0,12,0,2"/>
+                                <TextBlock x:Name="PgBouncerConsoleNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap" Visibility="Collapsed"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <DataGrid x:Name="PgBouncerConsoleGrid" Style="{StaticResource DarkGrid}" MinHeight="100" MaxHeight="300"
+                                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Address" Binding="{Binding Address}" Width="220"/>
+                                        <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="260"/>
+                                        <DataGridTextColumn Header="Version" Binding="{Binding Version}" Width="140"/>
+                                        <DataGridTextColumn Header="Clients" Binding="{Binding Clients}" SortMemberPath="ClientsSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                                        <DataGridTextColumn Header="Limit" Binding="{Binding Limit}" SortMemberPath="LimitSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                                        <DataGridTextColumn Header="Seen" Binding="{Binding Seen}" SortMemberPath="SeenUtc" Width="*"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </TabItem>
                 </TabControl>
             </Grid>
         </TabItem>

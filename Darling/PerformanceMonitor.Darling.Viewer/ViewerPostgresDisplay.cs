@@ -3185,6 +3185,183 @@ internal static class PgDisplay
         .ThenBy(r => r.SubscriptionName, StringComparer.Ordinal)
         .ToList();
 
+    /// <summary>One row of the PgBouncer Pools grid (#12844).</summary>
+    internal sealed class BouncerPoolRow
+    {
+        public string PgBouncer { get; init; } = "";
+        public string Database { get; init; } = "";
+        public string User { get; init; } = "";
+        public string Mode { get; init; } = "";
+        public string Active { get; init; } = "";
+        public long? ActiveSort { get; init; }
+        public string Waiting { get; init; } = "";
+        public long? WaitingSort { get; init; }
+        public string Longest { get; init; } = "";
+        public long? LongestSort { get; init; }
+        public string Servers { get; init; } = "";
+        public long? ServersSort { get; init; }
+        public string Idle { get; init; } = "";
+        public long? IdleSort { get; init; }
+        public string Size { get; init; } = "";
+        public long? SizeSort { get; init; }
+        public string Host { get; init; } = "";
+        /// <summary>True for a client waiting 10 s or more. The row is tinted.</summary>
+        public bool IsWarning { get; init; }
+    }
+
+    /// <summary>One row of the PgBouncer Traffic grid (#12844).</summary>
+    internal sealed class BouncerTrafficRow
+    {
+        public string PgBouncer { get; init; } = "";
+        public string Database { get; init; } = "";
+        public string Queries { get; init; } = "";
+        public double? QueriesSort { get; init; }
+        public string Transactions { get; init; } = "";
+        public double? TransactionsSort { get; init; }
+        public string QueryMs { get; init; } = "";
+        public double? QueryMsSort { get; init; }
+        public string WaitMs { get; init; } = "";
+        public double? WaitMsSort { get; init; }
+        public string Received { get; init; } = "";
+        public long? ReceivedSort { get; init; }
+        public string Sent { get; init; } = "";
+        public long? SentSort { get; init; }
+    }
+
+    /// <summary>One row of the PgBouncer Clients grid (#12844).</summary>
+    internal sealed class BouncerClientRow
+    {
+        public string PgBouncer { get; init; } = "";
+        public string State { get; init; } = "";
+        public string Database { get; init; } = "";
+        public string User { get; init; } = "";
+        public string Application { get; init; } = "";
+        public string Address { get; init; } = "";
+        public string Clients { get; init; } = "";
+        public long ClientsSort { get; init; }
+        public string Longest { get; init; } = "";
+        public long? LongestSort { get; init; }
+    }
+
+    /// <summary>One row of the PgBouncer Console grid (#12844).</summary>
+    internal sealed class BouncerConsoleRow
+    {
+        public string Address { get; init; } = "";
+        public string Status { get; init; } = "";
+        public string Version { get; init; } = "";
+        public string Clients { get; init; } = "";
+        public long? ClientsSort { get; init; }
+        public string Limit { get; init; } = "";
+        public long? LimitSort { get; init; }
+        public string Seen { get; init; } = "";
+        public DateTime SeenUtc { get; init; }
+    }
+
+    private const long BouncerWarningWaitUs = 10_000_000;
+
+    private static string BouncerText(string? text) => string.IsNullOrEmpty(text) ? PatroniNone : text;
+
+    private static string BouncerCount(long? value) => value is long v ? v.ToString("N0", CultureInfo.CurrentCulture) : PatroniNone;
+
+    private static string BouncerNumber(double? value, string format) =>
+        value is double v ? v.ToString(format, CultureInfo.CurrentCulture) : PatroniNone;
+
+    private static string BouncerWait(long? microseconds) =>
+        microseconds is long us ? Milliseconds((long)Math.Round(us / 1000.0)) : PatroniNone;
+
+    private static string BouncerBytes(long? value) => value is long v ? Bytes(v) : PatroniNone;
+
+    /// <summary>The PgBouncer sub-tab shows for a server with a stored address or with rows in the window.</summary>
+    internal static bool BouncerShows(bool hasAddress, int rows) => hasAddress || rows > 0;
+
+    /// <summary>The PgBouncer column is for an answer that holds more than one address.</summary>
+    internal static bool BouncerAddressColumnShown(IEnumerable<string> addresses) =>
+        addresses.Distinct(StringComparer.Ordinal).Skip(1).Any();
+
+    /// <summary>The pools in the order given.</summary>
+    internal static List<BouncerPoolRow> BouncerPools(IEnumerable<DarlingPgBouncerReader.PoolRow> pools) =>
+        pools.Select(p => new BouncerPoolRow
+        {
+            PgBouncer = p.Address,
+            Database = BouncerText(p.Database),
+            User = BouncerText(p.Username),
+            Mode = p.Paused == true
+                ? string.IsNullOrEmpty(p.PoolMode) ? "paused" : p.PoolMode + ", paused"
+                : BouncerText(p.PoolMode),
+            Active = BouncerCount(p.ClientsActive),
+            ActiveSort = p.ClientsActive,
+            Waiting = BouncerCount(p.ClientsWaiting),
+            WaitingSort = p.ClientsWaiting,
+            Longest = BouncerWait(p.MaxWaitUs),
+            LongestSort = p.MaxWaitUs,
+            Servers = BouncerCount(p.ServersActive),
+            ServersSort = p.ServersActive,
+            Idle = BouncerCount(p.ServersIdle),
+            IdleSort = p.ServersIdle,
+            Size = BouncerCount(p.PoolSize),
+            SizeSort = p.PoolSize,
+            Host = BouncerText(DarlingPgBouncerReader.Backend(p.BackendHost, p.BackendPort)),
+            IsWarning = p.ClientsWaiting > 0 && p.MaxWaitUs >= BouncerWarningWaitUs,
+        })
+        .ToList();
+
+    internal static List<BouncerTrafficRow> BouncerTraffic(IEnumerable<DarlingPgBouncerReader.TrafficRow> traffic) =>
+        traffic.Select(t => new BouncerTrafficRow
+        {
+            PgBouncer = t.Address,
+            Database = BouncerText(t.Database),
+            Queries = BouncerNumber(t.QueriesPerSecond, "N2"),
+            QueriesSort = t.QueriesPerSecond,
+            Transactions = BouncerNumber(t.TransactionsPerSecond, "N2"),
+            TransactionsSort = t.TransactionsPerSecond,
+            QueryMs = BouncerNumber(t.AvgQueryUs / 1000.0, "N1"),
+            QueryMsSort = t.AvgQueryUs,
+            WaitMs = BouncerNumber(t.AvgWaitUs / 1000.0, "N1"),
+            WaitMsSort = t.AvgWaitUs,
+            Received = BouncerBytes(t.ReceivedBytes),
+            ReceivedSort = t.ReceivedBytes,
+            Sent = BouncerBytes(t.SentBytes),
+            SentSort = t.SentBytes,
+        })
+        .ToList();
+
+    internal static List<BouncerClientRow> BouncerClients(IEnumerable<DarlingPgBouncerReader.ClientRow> clients) =>
+        clients.Select(c => new BouncerClientRow
+        {
+            PgBouncer = c.Address,
+            State = c.IsOther ? "All other groups" : BouncerText(c.State),
+            Database = BouncerText(c.Database),
+            User = BouncerText(c.Username),
+            Application = BouncerText(c.Application),
+            Address = BouncerText(c.ClientAddr),
+            Clients = BouncerCount(c.Clients),
+            ClientsSort = c.Clients,
+            Longest = BouncerWait(c.MaxWaitUs),
+            LongestSort = c.MaxWaitUs,
+        })
+        .ToList();
+
+    internal static List<BouncerConsoleRow> BouncerConsoles(IEnumerable<DarlingPgBouncerReader.ConsoleRow> consoles) =>
+        consoles.Select(c => new BouncerConsoleRow
+        {
+            Address = c.Address,
+            Status = c.Status == "ok" ? "OK" : BouncerText(c.Message),
+            Version = BouncerText(c.Version),
+            Clients = BouncerCount(c.Clients),
+            ClientsSort = c.Clients,
+            Limit = BouncerCount(c.MaxClientConn),
+            LimitSort = c.MaxClientConn,
+            Seen = SnapshotTime(c.SeenAtUtc),
+            SeenUtc = c.SeenAtUtc,
+        })
+        .ToList();
+
+    /// <summary>The line above the PgBouncer charts. Only a window that ends about now can be behind.</summary>
+    internal static string BouncerStaleNote(DateTime collectedAtUtc, DateTime endUtc, DateTime nowUtc) =>
+        nowUtc - endUtc <= DarlingPgBouncerReader.StaleAfter && nowUtc - collectedAtUtc > DarlingPgBouncerReader.StaleAfter
+            ? $"Last read {SnapshotTime(collectedAtUtc)}, more than 5 minutes ago."
+            : "";
+
     /// <summary>One member of the Patroni Cluster grid (#12875).</summary>
     internal sealed class PatroniMemberRow
     {

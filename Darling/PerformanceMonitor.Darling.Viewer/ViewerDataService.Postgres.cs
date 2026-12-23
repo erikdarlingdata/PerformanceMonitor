@@ -848,6 +848,29 @@ LIMIT 1";
         return (await snapshot, await run, await history);
     }
 
+    /// <summary>Whether a PgBouncer address is stored for the server, and the newest pools run of the window (#12844).</summary>
+    public async Task<(bool HasAddress, List<DarlingPgBouncerReader.PoolRow> Newest)> GetPgBouncerPresenceAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var address = DarlingPgBouncerReader.HasAddressAsync(_dataSource, serverId, cancellationToken);
+        var newest = DarlingPgBouncerReader.GetNewestPoolsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        await Task.WhenAll(address, newest);
+        return (await address, await newest);
+    }
+
+    /// <summary>The other PgBouncer reads of the window (#12844), the same reads <c>get_pg_bouncer</c> serves.</summary>
+    public async Task<(List<DarlingPgBouncerReader.ConsoleRow> Consoles, List<DarlingPgBouncerReader.WaitingPoint> Waiting, List<DarlingPgBouncerReader.TrafficRow> Traffic, DarlingPgBouncerReader.ClientPage Clients, (string Status, string? Error)? Run)> GetPgBouncerAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default)
+    {
+        var consoles = DarlingPgBouncerReader.GetConsolesAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var waiting = DarlingPgBouncerReader.GetWaitingAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var traffic = DarlingPgBouncerReader.GetTrafficAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+        var clients = DarlingPgBouncerReader.GetClientsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+        var run = DarlingPgBouncerReader.GetNewestRunAsync(_dataSource, serverId, endUtc, cancellationToken);
+        await Task.WhenAll(consoles, waiting, traffic, clients, run);
+        return (await consoles, await waiting, await traffic, await clients, await run);
+    }
+
     /// <summary>The workers of the newest autovacuum sample in the window and the window's saturation counts (#12132), the same reads <c>get_pg_autovacuum_workers</c> serves.</summary>
     public async Task<(List<DarlingPgAutovacuumWorkersReader.PgAutovacuumWorkerRow> Newest, DarlingPgAutovacuumWorkersReader.PgAutovacuumWindow Window)> GetPgAutovacuumWorkersAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
