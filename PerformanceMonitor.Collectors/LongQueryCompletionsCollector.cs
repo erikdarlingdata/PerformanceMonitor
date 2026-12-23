@@ -12,6 +12,7 @@ using System.Data.Common;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Common.QueryTags;
 
 namespace PerformanceMonitor.Collectors;
@@ -224,7 +225,26 @@ public sealed class LongQueryCompletionsCollector : CollectorDefinitionBase<Long
        server_principal_name column COALESCEs the on-prem server_principal_name action with the Azure
        stand-in sqlserver.username (#3753) — exactly one of the two is ever present in a given session's
        payload, so the COALESCE is a selector, not a merge. */
+    /* #12802: the new events' own XML is copied out first, so each value() reads one event and not the whole buffer. */
     private const string ShredSelect = @"
+DECLARE
+    @new_events TABLE
+(
+    frag xml NOT NULL
+);
+
+INSERT
+    @new_events
+(
+    frag
+)
+SELECT
+    frag = evt.query('.')
+FROM @PerformanceMonitor_LongQueryCompletions AS rb
+CROSS APPLY rb.ring_buffer.nodes('RingBufferTarget/event[@name=""rpc_completed"" or @name=""sql_batch_completed"" or @name=""attention""]') AS q(evt)
+WHERE evt.exist('@timestamp[. > sql:variable(""@cutoff_time"")]') = 1
+OPTION(RECOMPILE);
+
 SELECT
     event_time = evt.value('(@timestamp)[1]', 'datetime2'),
     event_type = evt.value('(@name)[1]', 'sysname'),
@@ -261,10 +281,44 @@ SELECT
             evt.value('(action[@name=""username""]/value/text())[1]', 'nvarchar(256)')
         ),
     session_id = evt.value('(action[@name=""session_id""]/value/text())[1]', 'integer')
-FROM @PerformanceMonitor_LongQueryCompletions AS rb
-CROSS APPLY rb.ring_buffer.nodes('RingBufferTarget/event[@name=""rpc_completed"" or @name=""sql_batch_completed"" or @name=""attention""]') AS q(evt)
-WHERE evt.exist('@timestamp[. > sql:variable(""@cutoff_time"")]') = 1
+FROM @new_events AS n
+CROSS APPLY n.frag.nodes('event') AS q(evt)
 OPTION(RECOMPILE);";
+
+    /* #12802: the first result set of a skipped read. Constants, so the server does not compile the shred. */
+    private const string SkippedSelect = @"
+SELECT
+    event_time = CONVERT(datetime2, NULL),
+    event_type = CONVERT(sysname, NULL),
+    duration = CONVERT(bigint, NULL),
+    cpu_time = CONVERT(bigint, NULL),
+    physical_reads = CONVERT(bigint, NULL),
+    logical_reads = CONVERT(bigint, NULL),
+    writes = CONVERT(bigint, NULL),
+    row_count = CONVERT(bigint, NULL),
+    result = CONVERT(nvarchar(60), NULL),
+    statement_text = CONVERT(nvarchar(max), NULL),
+    object_name = CONVERT(nvarchar(512), NULL),
+    client_app_name = CONVERT(nvarchar(256), NULL),
+    client_pid = CONVERT(integer, NULL),
+    database_id = CONVERT(integer, NULL),
+    database_name = CONVERT(sysname, NULL),
+    event_sequence = CONVERT(bigint, NULL),
+    nt_username = CONVERT(nvarchar(256), NULL),
+    query_hash = CONVERT(nvarchar(64), NULL),
+    server_principal_name = CONVERT(nvarchar(256), NULL),
+    session_id = CONVERT(integer, NULL)
+WHERE 1 = 0;";
+
+    /// <summary>
+    /// #12802: the count and session create time an unchanged read is skipped on. Null with no readable stored position,
+    /// and with a truncated one, so the full read keeps the truncation warning's numbers current.
+    /// </summary>
+    internal static (long? ExecutionCount, DateTime? Created) SkipStamp(CollectorContext context) =>
+        context.State.TryGetValue(RingBufferLossAccounting.KeyFor(context.CurrentDatabaseName), out var raw)
+        && RingBufferLoss.TryParseState(raw) is { Truncated: false } position
+            ? (XeShredGate.ReadLast(context.State, context.CurrentDatabaseName), position.Created)
+            : (null, null);
 
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
@@ -284,6 +338,10 @@ OPTION(RECOMPILE);";
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
 DECLARE
+    @execution_count bigint,
+    @skip bit = 0;
+
+DECLARE
     @PerformanceMonitor_LongQueryCompletions TABLE
 (
     ring_buffer xml NOT NULL
@@ -300,6 +358,22 @@ SET @ring_position_session = N'{sessionName}';
    running session's target rows. A session that is not running leaves @xe_address NULL, which matches no target row. */
 {RingBufferXml.ResolveAddressSql(databaseScoped, sessionName)}
 
+/* #12802: the count is read before target_data, so an event that arrives between the two is read next time. */
+SELECT
+    @execution_count = xet.execution_count
+{RingBufferXml.TargetFromSql(databaseScoped, "ring_buffer")}
+OPTION(RECOMPILE);
+
+{sessionPositionSql}
+
+/* #12802: nothing arrived in the same session since the last run. A NULL on either side reads, and so does a 0 (#6868). */
+IF  @execution_count = @last_execution_count
+AND @execution_count <> 0
+AND ABS(DATEDIFF_BIG(MILLISECOND, @last_created, @ring_created)) <= 1000
+    SET @skip = 1;
+
+IF @skip = 0
+BEGIN
 SELECT /* PerformanceMonitorLite */
     @ring_text = CONVERT(nvarchar(max), xet.target_data),
     @ring_session = @xe_name
@@ -321,21 +395,35 @@ SELECT
     ring_xml = @ring_xml
 WHERE @ring_xml IS NOT NULL;
 {ShredSelect}
+END
+ELSE
+BEGIN
+{SkippedSelect}
+END;
 
-{sessionPositionSql}
-
-/* #6441: whether SQL Server truncated the ring buffer's XML, then #8146's position columns, read by ReadAsync after the event rows. */
+/* #6441: whether SQL Server truncated the ring buffer's XML, then #8146's position columns and #12802's count, read by
+   ReadAsync after the event rows. */
 SELECT
     {RingBufferXml.TruncationColumnsSql},
-    {RingBufferXml.PositionColumnsSql};";
+    {RingBufferXml.PositionColumnsSql},
+    execution_count =
+        CASE
+            WHEN @skip = 0
+            AND  @ring_text IS NULL
+            THEN NULL /* #12802: the target gave no text, so there is no count to skip on */
+            ELSE @execution_count
+        END;";
 
         /* The newest stored event, or with none the last successful read less the window (mirrors the blocked-process /
            deadlock collectors). */
         var cutoffTime = context.Watermark ?? LastReadState.CutoffWithNoStoredEvent(context);
+        var (lastExecutionCount, lastCreated) = SkipStamp(context);
 
         return new CollectorQuery(query, new List<CollectorParameter>
         {
             new("@cutoff_time", cutoffTime, CollectorParameterType.DateTime2),
+            new("@last_execution_count", lastExecutionCount, CollectorParameterType.BigInt),
+            new("@last_created", lastCreated, CollectorParameterType.DateTime2),
         });
     }
 
@@ -363,8 +451,9 @@ SELECT
         new CollectorColumn("object_name", CollectorColumnType.Varchar),
     };
 
-    /// <summary>#8146: the ring-buffer position the loss accounting compares against the next run, per server or per database.</summary>
-    public override IReadOnlyList<string> StateKeys { get; } = new[] { RingBufferLossAccounting.StateKey, LastReadState.StateKey };
+    /// <summary>#8146: the ring-buffer position the loss accounting compares against the next run, the last successful read, and
+    /// the event count the next run may skip on (#12802), per server or per database.</summary>
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { RingBufferLossAccounting.StateKey, LastReadState.StateKey, XeShredGate.StateKey };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
@@ -427,6 +516,13 @@ SELECT
             /* #8146: a session keeps the limit it was created with, so this install's own session is recreated with the
                setting, by the host, after this item's rows are written. */
             LongQuerySessionRecreate.StageWhenBelowSetting(context, observation);
+
+            /* #12802: the count the next run compares. A reader with fewer columns (a test fake) stages none. */
+            if (reader.FieldCount > 9 && !reader.IsDBNull(9))
+            {
+                context.StagedItemState[XeShredGate.KeyFor(context.CurrentDatabaseName)] =
+                    XeShredGate.ToStateValue(reader.GetInt64(9));
+            }
         }
 
         return rows;
