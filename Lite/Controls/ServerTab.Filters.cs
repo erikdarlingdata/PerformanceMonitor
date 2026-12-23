@@ -30,6 +30,9 @@ public partial class ServerTab : UserControl
         _procStatsFilterMgr = new DataGridFilterManager<ProcedureStatsRow>(ProcedureStatsGrid);
         _queryStoreFilterMgr = new DataGridFilterManager<QueryStoreRow>(QueryStoreGrid);
         _planCorrectionFilterMgr = new DataGridFilterManager<PlanCorrectionRow>(PlanCorrectionGrid);
+        _regressionFilterMgr = new DataGridFilterManager<QueryStoreRegressionRow>(QueryStoreRegressionsGrid);
+        _semaphorePressureFilterMgr = new DataGridFilterManager<ResourceSemaphorePressureGridRow>(ResourceSemaphorePressureGrid);
+        _semaphoreFilterMgr = new DataGridFilterManager<ResourceSemaphoreSnapshotGridRow>(ResourceSemaphoreGrid);
         _blockedProcessFilterMgr = new DataGridFilterManager<BlockedProcessReportRow>(BlockedProcessReportGrid);
         _deadlockFilterMgr = new DataGridFilterManager<DeadlockProcessDetail>(DeadlockGrid);
         /* Empty-state wording (F15): a grid that comes back with no rows says what is missing, in the words the System Events
@@ -73,6 +76,9 @@ public partial class ServerTab : UserControl
         _filterManagers[ProcedureStatsGrid] = _procStatsFilterMgr;
         _filterManagers[QueryStoreGrid] = _queryStoreFilterMgr;
         _filterManagers[PlanCorrectionGrid] = _planCorrectionFilterMgr;
+        _filterManagers[QueryStoreRegressionsGrid] = _regressionFilterMgr;
+        _filterManagers[ResourceSemaphorePressureGrid] = _semaphorePressureFilterMgr;
+        _filterManagers[ResourceSemaphoreGrid] = _semaphoreFilterMgr;
         _filterManagers[BlockedProcessReportGrid] = _blockedProcessFilterMgr;
         _filterManagers[DeadlockGrid] = _deadlockFilterMgr;
         _filterManagers[RunningJobsGrid] = _runningJobsFilterMgr;
