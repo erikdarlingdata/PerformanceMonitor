@@ -363,7 +363,7 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// <summary>The share of the build target an asked server's days may fill when no read needs them, so the next day finds room (#12496).</summary>
     internal const double SpareShare = 0.85;
 
-    /// <summary>The share of the build target that making room comes down to. The gap up to <see cref="SpareShare"/> keeps removals rare (#12496).</summary>
+    /// <summary>The share of the build target that making room comes down to. The room between <see cref="SpareShare"/> and the target takes the next days, so removals stay rare (#12496).</summary>
     internal const double RoomShare = 0.70;
 
     /// <summary>When each server of a store was last asked about. In memory only (#12771).</summary>
