@@ -666,7 +666,7 @@ ORDER BY m.metric_name, f.alert_time DESC";
                 f.StoryPathHash,
                 f.Category,
                 FactAdvice.GetComposedForFinding(f)?.Headline ?? f.RootFactKey,
-                f.StoryText,
+                FactAdvice.ReadableStoryText(f.StoryText),
                 f.RootFactKey,
                 f.RootFactValue,
                 f.Severity,

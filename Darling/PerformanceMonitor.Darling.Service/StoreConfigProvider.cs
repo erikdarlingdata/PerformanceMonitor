@@ -115,7 +115,7 @@ public sealed class StoreConfigProvider
 
             if (!importRecorded && await CountAsync(connection, "config_monitored_servers", cancellationToken) == 0)
             {
-                await SeedMonitoredServersAsync(connection, config, now, cancellationToken);
+                await SeedMonitoredServersAsync(connection, config, now, _logger, cancellationToken);
             }
             else
             {
@@ -1900,7 +1900,7 @@ ON CONFLICT (id) DO NOTHING", connection) { CommandTimeout = ServiceCommandDeadl
         }
     }
 
-    private static async Task SeedMonitoredServersAsync(NpgsqlConnection connection, DarlingConfig config, DateTime now, CancellationToken ct)
+    private static async Task SeedMonitoredServersAsync(NpgsqlConnection connection, DarlingConfig config, DateTime now, ILogger? logger, CancellationToken ct)
     {
         /* Guarded by the caller: only reached while the registry is empty and the store has no config_service row (#12597), so a later
            deletion is never resurrected by a re-seed, the deletion of the last server included.
@@ -1938,6 +1938,14 @@ ON CONFLICT (id) DO NOTHING", connection) { CommandTimeout = ServiceCommandDeadl
 
         foreach (var server in config.Servers)
         {
+            /* #12824: a file entry whose PostgreSQL host holds a comma is not added. It is a warning, not a Validate problem, so
+               the other servers are still collected. */
+            if (server.IsPostgres && PostgresHostSetting.Refusal(server.Host) is { } commaHost)
+            {
+                logger?.LogWarning("Server '{Server}' in darling.json was not added: {Problem}", server.DisplayName, commaHost);
+                continue;
+            }
+
             /* Add also records this entry's own address, so two file entries with one address seed one row, as the
                INSERT's ON CONFLICT (server_id) did when both derived the same id. */
             if (!heldAddresses.Add(server.StorageName))

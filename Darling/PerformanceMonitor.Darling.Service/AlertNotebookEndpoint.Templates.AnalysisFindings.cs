@@ -92,7 +92,18 @@ internal static partial class AlertNotebookEndpoint
         if (!string.IsNullOrEmpty(finding.StoryText))
         {
             lines.Add(string.Empty);
-            lines.Add(LiteralBlock(finding.StoryText, "text"));
+
+            /* A JSON story shows as its parts, each still literal because it can quote text from the monitored server. */
+            string[] parts = FactAdvice.TryReadStoryText(finding.StoryText) is { } advice
+                ? [advice.Headline, advice.Investigation, advice.Remediation]
+                : [finding.StoryText];
+            foreach (var part in parts)
+            {
+                if (!string.IsNullOrEmpty(part))
+                {
+                    lines.Add(LiteralBlock(part, "text"));
+                }
+            }
         }
 
         return string.Join("\n\n", lines);
