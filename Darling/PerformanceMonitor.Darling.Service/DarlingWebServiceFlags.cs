@@ -94,7 +94,13 @@ internal static class DarlingWebServiceFlags
 
             var answer = JsonNode.Parse(json) as JsonObject;
             var message = answer?["message"]?.GetValue<string>() ?? string.Empty;
-            return answer?["status"]?.GetValue<string>() switch
+            var outcome = answer?["status"]?.GetValue<string>();
+            if (outcome is not ("updated" or "invalid"))
+            {
+                logger.LogWarning("Web service flags write failed: {Message}", message);
+            }
+
+            return outcome switch
             {
                 "updated" => (status = 200, answer!),
                 "invalid" => (status = 400, new JsonObject { ["status"] = "invalid", ["error"] = message }),

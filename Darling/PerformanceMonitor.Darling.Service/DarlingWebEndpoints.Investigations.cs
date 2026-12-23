@@ -305,7 +305,7 @@ public static partial class DarlingWebEndpoints
             var stopwatch = Stopwatch.StartNew();
             var run = await AgentSetupRunAsync(context, logger, "/api/alert-settings/daily-report",
                 (body, editor, ct) => DarlingWebAlertSettings.SaveDailyReportAsync(
-                    WebAdminArm.SourceFor(adminArm, context, postgres), body, managedStore, adminWritesOff));
+                    WebAdminArm.SourceFor(adminArm, context, postgres), body, managedStore, adminWritesOff, logger));
             return DarlingWebStatementSweep.JsonText(
                 run.Body, "/api/alert-settings/daily-report", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted, run.Status);
         });
@@ -347,7 +347,7 @@ public static partial class DarlingWebEndpoints
             var stopwatch = Stopwatch.StartNew();
             var run = await AgentSetupRunAsync(context, logger, "/api/alert-settings/database-protection",
                 (body, editor, ct) => DarlingWebAlertSettings.SaveDatabaseProtectionAsync(
-                    WebAdminArm.SourceFor(adminArm, context, postgres), body, managedStore, adminWritesOff));
+                    WebAdminArm.SourceFor(adminArm, context, postgres), body, managedStore, adminWritesOff, logger));
             return DarlingWebStatementSweep.JsonText(
                 run.Body, "/api/alert-settings/database-protection", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted, run.Status);
         });
@@ -416,9 +416,15 @@ public static partial class DarlingWebEndpoints
         JsonObject? body;
         try
         {
-            body = await JsonNode.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted) as JsonObject;
+            body = JsonNode.Parse(await ReadBoundedBodyAsync(context, MaxEditorBodyBytes)) as JsonObject;
+            /* Reading a property is what finds a duplicate key, so it is read here. */
+            _ = body?.ContainsKey("");
         }
-        catch (JsonException)
+        catch (InvalidDataException)
+        {
+            return (StatusCodes.Status400BadRequest, new JsonObject { ["error"] = BodyTooLargeText(MaxEditorBodyBytes) });
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
         {
             body = null;
         }

@@ -22,7 +22,14 @@
  * A day with no row is "no data", never Healthy: the range lists a day when ANY collection happened, so a missing day is a
  * collection gap. A day the store purged comes back as band NoData and is drawn the same way, with the read's own note.
  */
-import { el, errorStrip, emptyStrip, noticeStrip, storeHash } from "../util.js";
+import { el, errorStrip, emptyStrip, noticeStrip, noticeStripWithDetail, storeHash } from "../util.js";
+
+/* #12805: what a day whose counts are not whole measurements says, as the apps' day detail does. The read's own note is behind "More detail". */
+const DATA_STATE_LINES = {
+  purged: "This day's data is older than the store keeps, so it has no health verdict.",
+  past_horizon: "Some of this day's data is older than the store keeps, so it has no health verdict.",
+  no_run_record: "No collector run is recorded for this day, so its counts may be incomplete.",
+};
 
 const DAY_MS = 86400000;
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -271,7 +278,7 @@ export function dailyHealthCalendar({ server, initial, read, renderTable, openDa
       /* A gap day (#7193) and a purged day both answer status "unavailable", so the status cannot tell them apart. Only the purged answer
          carries hints.data_state "purged": it gets the service's sentence (it names the horizon), a gap day the page's own words. */
       const purged = !!(res.hints && res.hints.data_state === "purged");
-      return swap(detail, title, el("div", { class: "daycal-band band-NoData", text: "No Data" }), emptyStrip(purged ? res.message : "No collection this day."));
+      return swap(detail, title, el("div", { class: "daycal-band band-NoData", text: "No Data" }), purged ? noticeStripWithDetail(DATA_STATE_LINES.purged, res.message) : emptyStrip("No collection this day."));
     }
     const d = res.data || {};
     const band = cellOf(d).band;
@@ -283,7 +290,7 @@ export function dailyHealthCalendar({ server, initial, read, renderTable, openDa
       el("div", { class: "daycal-band band-" + band, text: cellOf(d).word }),
       el("div", { class: "daycal-why", text: "Why this day is " + (band === "NoData" ? "No Data" : band) + ":" }),
       el("ul", { class: "daycal-reasons" }, reasons.map((r) => el("li", { text: r }))),
-      d.data_note ? noticeStrip(d.data_note) : null,
+      d.data_note ? noticeStripWithDetail(DATA_STATE_LINES[d.data_state] || d.data_note, d.data_note) : null,
       el("div", { class: "muted daycal-metrics", text: metricsLine(d) }),
       el("div", { class: "daycal-drills" }, drills.filter((t) => DRILLS[t]).map((t) =>
         el("button", { type: "button", class: "daycal-btn", onClick: async () => { message.textContent = (await openDay(server, iso, t)) || ""; } }, [DRILLS[t].label])
@@ -306,7 +313,7 @@ export function dailyHealthCalendar({ server, initial, read, renderTable, openDa
           /* #6353: after the calendar's today a day has not happened (ISO days compare as text): not "no data", not a collection gap. */
           const future = iso > todayIso;
           const c = future ? { band: "Future", word: "not yet" } : cellOf(row);
-          const tip = future ? iso + " (UTC): not yet. This day has not happened." : iso + " (UTC): " + c.word + (row && row.data_note ? ". " + row.data_note : c.band === "NoData" && !row ? ". No collection recorded for this day." : "");
+          const tip = future ? iso + " (UTC): not yet. This day has not happened." : iso + " (UTC): " + c.word + (row && row.data_note ? ". " + (DATA_STATE_LINES[row.data_state] || row.data_note) : c.band === "NoData" && !row ? ". No collection recorded for this day." : "");
           return el("button", {
             type: "button",
             role: "gridcell",

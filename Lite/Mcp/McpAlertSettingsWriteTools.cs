@@ -421,7 +421,9 @@ public sealed class McpAlertSettingsWriteTools
                     items.Add(entry);
                 }
 
-                return (items, null);
+                return path.StartsWith("long_running_query.", StringComparison.Ordinal) && LongRunningQueryExclusions.Refusal(items, path) is { } tooMany
+                    ? (null, tooMany)
+                    : (items, null);
         }
     }
 

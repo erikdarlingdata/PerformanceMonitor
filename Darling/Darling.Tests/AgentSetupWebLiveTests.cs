@@ -598,6 +598,26 @@ public sealed class AgentSetupWebLiveTests
         }, DarlingPasswordKey.FromPrivateKey(PasswordPrivateKey.Generate()), seat: new DarlingWebSeat("alice", true), managedStore: true, arm: AdminArmShape.Admin);
     }
 
+    /* #12805: the alert settings and collection settings writes on a managed store with admin writes off say which switch it is and change
+       nothing, and a body over the cap is refused before it is parsed. */
+    [Fact]
+    public async Task OnTheManagedStore_WithTheSwitchOff_TheSettingsWritesNameIt_AndAnOversizeBodyIsRefused()
+    {
+        await WithWebRoutesAsync("web", async (_, _, Send, _) =>
+        {
+            foreach (var (path, body) in new[] { ("/api/alert-settings", "{\"cooldown_minutes\":17}"), ("/api/service-flags", "{\"max_concurrent_sweeps\":3}") })
+            {
+                var refused = await Send("PUT", path, Json, body);
+                Assert.Equal(403, refused.Status);
+                Assert.Contains("web.allowAdminWrites", (string)refused.Body!["error"]!, StringComparison.Ordinal);
+
+                var large = await Send("PUT", path, Json, "{\"x\":\"" + new string('x', 70_000) + "\"}");
+                Assert.Equal(400, large.Status);
+                Assert.Equal(DarlingWebEndpoints.BodyTooLargeText(64 * 1024), (string)large.Body!["error"]!);
+            }
+        }, seat: new DarlingWebSeat("alice", true), managedStore: true);
+    }
+
     /* #6600: a seat that is not a signed-in admin never opens the arm. Its login here is refused by the store, so a request that opened it would
        fail; instead the reads answer as they do today (the viewer role: list only) and the host's write gate answers the write. */
     [Fact]

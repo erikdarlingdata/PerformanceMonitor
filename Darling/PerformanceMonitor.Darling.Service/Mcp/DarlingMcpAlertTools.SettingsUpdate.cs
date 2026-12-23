@@ -1012,8 +1012,8 @@ public sealed partial class DarlingMcpAlertTools
                                case-insensitive dedupe) -- the same treatment the Viewer's Settings
                                window and the service's seed give the lists, so what the store holds is what the
                                engine applies and what the next get_alert_settings reports. */
-                            case "excluded_program_name_prefixes": AddStringArray("long_running_query_excluded_program_name_prefixes", n, "long_running_query.excluded_program_name_prefixes", LongRunningQueryExclusions.Normalize); break;
-                            case "excluded_logins": AddStringArray("long_running_query_excluded_logins", n, "long_running_query.excluded_logins", LongRunningQueryExclusions.Normalize); break;
+                            case "excluded_program_name_prefixes": AddStringArray("long_running_query_excluded_program_name_prefixes", n, "long_running_query.excluded_program_name_prefixes", LongRunningQueryExclusions.Normalize, r => LongRunningQueryExclusions.Refusal(r, "long_running_query.excluded_program_name_prefixes")); break;
+                            case "excluded_logins": AddStringArray("long_running_query_excluded_logins", n, "long_running_query.excluded_logins", LongRunningQueryExclusions.Normalize, r => LongRunningQueryExclusions.Refusal(r, "long_running_query.excluded_logins")); break;
                             default: error = $"Unknown field 'long_running_query.{k}'."; break;
                         }
                     });

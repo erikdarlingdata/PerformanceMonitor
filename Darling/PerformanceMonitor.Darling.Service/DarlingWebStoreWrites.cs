@@ -44,7 +44,7 @@ internal static class DarlingWebStoreWrites
     /// <summary>The changes the managed store's dashboard makes only through its admin pool, as the start lines name them: <c>web.allowAdminWrites</c>
     /// off turns these off and nothing else. docs/darling/configuration-web.md carries the full list.</summary>
     internal const string AdminArmWrites =
-        "notification routes, environment profiles, threshold overrides, alert settings, people, report feedback, practice requests, pending notes, server actions, agent changes, collector schedules and database states";
+        "notification routes, environment profiles, threshold overrides, alert settings, collection settings, people, report feedback, practice requests, pending notes, server actions, agent changes, collector schedules and database states";
 
     /// <summary>The changes a sign-in that can edit makes through the web login's own grants, whatever <c>web.allowAdminWrites</c> says. It finishes
     /// "can ..." in the start lines.</summary>

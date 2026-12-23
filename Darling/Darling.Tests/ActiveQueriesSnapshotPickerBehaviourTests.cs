@@ -146,10 +146,17 @@ public sealed class ActiveQueriesSnapshotPickerBehaviourTests
     [Fact]
     public void AWaitFilter_NarrowsTheSnapshotListToo()
     {
-        var first = Run("wait").GetProperty("first");
+        var run = Run("wait");
+        var first = run.GetProperty("first");
 
         /* The time slicer's strip (#6301) charts the whole window's snapshots, so it asks for the list with no wait: it is the one ask without
            a wait_type, and the list and the grid are the two that carry it. */
         Assert.Equal(new string?[] { "PAGEIOLATCH_SH", "PAGEIOLATCH_SH" }, Asks(first, "wait_type").Where(w => w is not null).ToArray());
+
+        /* #12805: the drill-down opens on the whole window, and the latest snapshot can still be picked. */
+        Assert.Equal("all", first.GetProperty("selected").GetString());
+        Assert.All(Asks(first, "collection_time"), Assert.Null);
+        Assert.Equal("latest", run.GetProperty("latest").GetProperty("selected").GetString());
+        Assert.Equal(new string?[] { Newest }, Asks(run.GetProperty("latest"), "collection_time"));
     }
 }

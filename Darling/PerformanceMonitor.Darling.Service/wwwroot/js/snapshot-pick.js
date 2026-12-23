@@ -22,8 +22,13 @@ export function snapshotPick(server) {
   return picks.get(server) || SNAPSHOT_LATEST;
 }
 
+/** Whether somebody (or a jump) picked a snapshot for this server. The latest one picked by hand counts. */
+export function hasSnapshotPick(server) {
+  return picks.has(server);
+}
+
 export function setSnapshotPick(server, pick) {
-  if (pick == null || pick === "" || pick === SNAPSHOT_LATEST) picks.delete(server);
+  if (pick == null || pick === "") picks.delete(server);
   else picks.set(server, pick);
 }
 

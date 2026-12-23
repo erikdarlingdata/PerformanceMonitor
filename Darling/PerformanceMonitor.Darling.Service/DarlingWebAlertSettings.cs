@@ -105,7 +105,7 @@ internal static class DarlingWebAlertSettings
                 return (status = 400, new JsonObject { ["status"] = "invalid", ["error"] = "Send at least one setting to change." });
             }
 
-            var answer = await UpdateAsync(postgres, (JsonObject)body.DeepClone(), managedStore, adminWritesOff);
+            var answer = await UpdateAsync(postgres, (JsonObject)body.DeepClone(), managedStore, adminWritesOff, logger);
             status = answer.Status;
             return answer;
         }
@@ -125,7 +125,7 @@ internal static class DarlingWebAlertSettings
         DarlingWebStoreWrites.Refused("change alert settings", managedStore, "Change them in the Viewer app", adminWritesOff: adminWritesOff);
 
     internal static async Task<(int Status, JsonNode Body)> SaveDailyReportAsync(
-        NpgsqlDataSource postgres, JsonObject body, bool managedStore = false, bool adminWritesOff = false)
+        NpgsqlDataSource postgres, JsonObject body, bool managedStore = false, bool adminWritesOff = false, ILogger? logger = null)
     {
         var group = new JsonObject();
         foreach (var (key, value) in body)
@@ -143,7 +143,7 @@ internal static class DarlingWebAlertSettings
             return (400, new JsonObject { ["error"] = "Send at least one of enabled, send_at, time_zone and title." });
         }
 
-        return await UpdateAsync(postgres, new JsonObject { ["daily_report"] = group }, managedStore, adminWritesOff);
+        return await UpdateAsync(postgres, new JsonObject { ["daily_report"] = group }, managedStore, adminWritesOff, logger);
     }
 
     /// <summary>The group and field each Database Protection age is written under, as <c>get_alert_settings</c> names them (#7611).</summary>
@@ -159,7 +159,7 @@ internal static class DarlingWebAlertSettings
     /// group is writable (<c>{"backup_overdue":{"threshold_hours":168}, ...}</c>), through <c>update_alert_settings</c>' bounds.
     /// </summary>
     internal static async Task<(int Status, JsonNode Body)> SaveDatabaseProtectionAsync(
-        NpgsqlDataSource postgres, JsonObject body, bool managedStore = false, bool adminWritesOff = false)
+        NpgsqlDataSource postgres, JsonObject body, bool managedStore = false, bool adminWritesOff = false, ILogger? logger = null)
     {
         var payload = new JsonObject();
         foreach (var (groupName, groupValue) in body)
@@ -191,10 +191,11 @@ internal static class DarlingWebAlertSettings
             return (400, new JsonObject { ["error"] = "Send at least one of backup_overdue.threshold_hours, log_backup_overdue.threshold_minutes and checkdb_overdue.threshold_hours." });
         }
 
-        return await UpdateAsync(postgres, payload, managedStore, adminWritesOff);
+        return await UpdateAsync(postgres, payload, managedStore, adminWritesOff, logger);
     }
 
-    private static async Task<(int Status, JsonNode Body)> UpdateAsync(NpgsqlDataSource postgres, JsonObject payload, bool managedStore, bool adminWritesOff)
+    private static async Task<(int Status, JsonNode Body)> UpdateAsync(
+        NpgsqlDataSource postgres, JsonObject payload, bool managedStore, bool adminWritesOff, ILogger? logger)
     {
         var json = await DarlingMcpAlertTools.UpdateAlertSettings(postgres, payload.ToJsonString());
         var answer = JsonNode.Parse(json) as JsonObject;
@@ -207,6 +208,7 @@ internal static class DarlingWebAlertSettings
                 return (400, new JsonObject { ["error"] = answer!["message"]?.GetValue<string>() ?? "That setting was refused." });
             default:
                 var message = answer?["message"]?.GetValue<string>() ?? string.Empty;
+                logger?.LogWarning("Web alert settings write failed: {Message}", message);
                 return message.Contains("permission denied", StringComparison.OrdinalIgnoreCase)
                     ? (403, new JsonObject { ["error"] = RefusedMessage(managedStore, adminWritesOff) })
                     : (500, new JsonObject { ["error"] = "The settings could not be saved." });

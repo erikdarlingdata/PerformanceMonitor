@@ -162,6 +162,9 @@ if (scenario === "default" || scenario === "listEmpty" || scenario === "kept") {
   out.again = report(await draw());
 } else if (scenario === "wait") {
   modules.util.setQueryWaitFilter("a", "PAGEIOLATCH_SH");
-  out.first = report(await draw());
+  const root = await draw();
+  out.first = report(root);
+  await choose(root, "latest");
+  out.latest = report(root);
 }
 console.log(JSON.stringify(out));
