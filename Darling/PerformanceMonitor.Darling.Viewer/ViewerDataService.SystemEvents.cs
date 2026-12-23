@@ -68,6 +68,9 @@ public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
     public int? MemoryUtilization => record.MemoryUtilization;
     public long? PageFaults => record.PageFaults;
     public decimal? WorkingSetDeltaMb => record.WorkingSetDeltaMb;
+    public string Problem => record.ProblemLabel;
+    public int? NodeId => record.NodeId;
+    public string? Scheduler => record.Scheduler;
 }
 
 /// <summary>
@@ -304,7 +307,7 @@ public sealed partial class ViewerDataService
         WHERE server_id = $1
         AND   event_time > $2
         AND   event_time <= $3
-        AND   event_type = $4
+        AND   event_type = ANY($4)
         AND   event_xml IS NOT NULL
         AND   collection_time >= $5
         ORDER BY event_time DESC
@@ -317,7 +320,7 @@ public sealed partial class ViewerDataService
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
-        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = eventType });
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = SystemHealthParser.StoredTypes(eventType) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(startUtc) });
     }
 

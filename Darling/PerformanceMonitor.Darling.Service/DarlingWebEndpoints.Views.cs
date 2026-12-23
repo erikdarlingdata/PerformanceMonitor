@@ -1141,7 +1141,7 @@ public static partial class DarlingWebEndpoints
             ["get_health_parser_memory_broker"] = R(CatSystemHealth, "system_health: memory-broker ring-buffer entries.", PServer(), PHours(24), PLimit(50), PAsOf()),
             ["get_health_parser_memory_conditions"] = R(CatSystemHealth, "system_health: resource-monitor memory conditions.", PServer(), PHours(24), PLimit(50), PAsOf()),
             ["get_health_parser_memory_node_oom"] = R(CatSystemHealth, "system_health: per-node out-of-memory events.", PServer(), PHours(24), PLimit(50), PAsOf()),
-            ["get_health_parser_scheduler_issues"] = R(CatSystemHealth, "system_health: non-yielding scheduler issues.", PServer(), PHours(24), PLimit(50), PAsOf()),
+            ["get_health_parser_scheduler_issues"] = R(CatSystemHealth, "system_health: scheduler problems and CPU or memory warnings.", PServer(), PHours(24), PLimit(50), PAsOf()),
             ["get_health_parser_severe_errors"] = R(CatSystemHealth, "system_health: severe (sev >= 19) errors.", PServer(), PHours(24), PLimit(50), PAsOf(), PDatabases()),
             ["get_health_parser_significant_waits"] = R(CatSystemHealth, "system_health: individual 500 ms+ waits with their statement.", PServer(), PHours(24), PLimit(50), PAsOf()),
             ["get_health_parser_system_health"] = R(CatSystemHealth, "system_health: the raw parsed session records. chart=true answers one row per time bucket (mean CPU) across the whole window instead of the newest limit rows; bucket_minutes picks the width.", PServer(), PHours(24), PLimit(50), PAsOf(), PBool("chart", false), PInt("bucket_minutes")),

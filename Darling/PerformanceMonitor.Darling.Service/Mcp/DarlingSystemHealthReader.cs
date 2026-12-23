@@ -35,7 +35,7 @@ internal static class DarlingSystemHealthReader
         WHERE server_id = $1
         AND   event_time > $2
         AND   event_time <= $3
-        AND   event_type = $4
+        AND   event_type = ANY($4)
         AND   event_xml IS NOT NULL
         AND   collection_time >= $5
         ORDER BY event_time DESC
@@ -51,7 +51,7 @@ internal static class DarlingSystemHealthReader
         DarlingMcpReadParameters.AddInt(command, serverId);
         DarlingMcpReadParameters.AddTimestamp(command, startUtc);
         DarlingMcpReadParameters.AddTimestamp(command, endUtc);
-        DarlingMcpReadParameters.AddText(command, eventType);
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = SystemHealthParser.StoredTypes(eventType) });
         DarlingMcpReadParameters.AddTimestamp(command, EventWindowFloor.For(startUtc));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -174,7 +174,7 @@ internal static class DarlingSystemHealthReader
         SELECT MAX(collection_time)
         FROM v_system_health_events
         WHERE server_id = $1
-        AND   event_type = $2
+        AND   event_type = ANY($2)
         AND   event_xml IS NOT NULL
         """;
 

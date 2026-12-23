@@ -289,7 +289,7 @@ public sealed class EventWindowedReadsAreBoundedLivePostgresTests
             /* SystemHealthEventsByTypeSql */
             await AssertEqualAsync(connection,
                 OldSystemHealthEventsByTypeSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), P(SystemHealthEventType) },
-                ViewerDataService.SystemHealthEventsByTypeSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), P(SystemHealthEventType), P(floor) },
+                ViewerDataService.SystemHealthEventsByTypeSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), P(new[] { SystemHealthEventType }), P(floor) },
                 ct, expectedCount: 3, "SystemHealthEventsByTypeSql");
 
             /* DefaultTraceEventsByWindowSql */
@@ -384,7 +384,7 @@ public sealed class EventWindowedReadsAreBoundedLivePostgresTests
 
             await AssertChunksAsync(connection,
                 OldSystemHealthEventsByTypeSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), P(SystemHealthEventType) },
-                ViewerDataService.SystemHealthEventsByTypeSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), P(SystemHealthEventType), P(floor) },
+                ViewerDataService.SystemHealthEventsByTypeSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), P(new[] { SystemHealthEventType }), P(floor) },
                 ct, "SystemHealthEventsByTypeSql — the issue's own named live pin", maxChunks: 3);
 
             await AssertChunksAsync(connection,
@@ -591,6 +591,7 @@ public sealed class EventWindowedReadsAreBoundedLivePostgresTests
     private static NpgsqlParameter P(DateTime value) => new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(value, DateTimeKind.Unspecified) };
     private static NpgsqlParameter P(int value) => new NpgsqlParameter<int> { TypedValue = value };
     private static NpgsqlParameter P(string value) => new NpgsqlParameter<string> { TypedValue = value };
+    private static NpgsqlParameter P(string[] value) => new NpgsqlParameter<string[]> { TypedValue = value };
 
     /// <summary>The always-present global database filter, unset — <see cref="ViewerDataService.DatabaseFilterParameter"/>.</summary>
     private static NpgsqlParameter NoDatabaseFilter() => ViewerDataService.DatabaseFilterParameter(null);

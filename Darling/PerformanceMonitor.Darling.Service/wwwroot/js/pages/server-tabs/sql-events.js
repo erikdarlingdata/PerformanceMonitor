@@ -40,6 +40,9 @@ export const SEVERE_ERROR_COLUMNS = [
 
 export const SCHEDULER_ISSUE_COLUMNS = [
   { key: "event_time", label: "Event Time", format: "time" },
+  { key: "problem", label: "Problem", display: (r) => (r.problem ? r.problem + (r.opcode === "Begin" ? " (begin)" : r.opcode === "End" ? " (end)" : "") : "") },
+  { key: "node_id", label: "Node", format: "int" },
+  { key: "scheduler", label: "Scheduler" },
   { key: "sql_cpu_utilization", label: "SQL CPU %", format: "int" },
   { key: "other_process_cpu", label: "Other-Process CPU %", format: "int" },
   { key: "system_idle", label: "Idle %", format: "int" },

@@ -27,13 +27,34 @@ namespace PerformanceMonitor.Common
     /// </summary>
     public static class SystemHealthParser
     {
-        // XE event names — the Stage 1 capture filter and this dispatcher agree on exactly these six.
+        // XE event names — the Stage 1 capture filter and this dispatcher agree on this set.
         public const string SchedulerMonitorEvent = "scheduler_monitor_system_health_ring_buffer_recorded";
         public const string ErrorReportedEvent = "error_reported";
         public const string SpServerDiagnosticsEvent = "sp_server_diagnostics_component_result";
         public const string MemoryBrokerEvent = "memory_broker_ring_buffer_recorded";
         public const string MemoryNodeOomEvent = "memory_node_oom_ring_buffer_recorded";
         public const string WaitInfoEvent = "wait_info";
+
+        public const string DeadlockedSchedulersEvent = "scheduler_monitor_deadlock_ring_buffer_recorded";
+        public const string NonYieldingSchedulerEvent = "scheduler_monitor_non_yielding_ring_buffer_recorded";
+        public const string NonYieldingIocpEvent = "scheduler_monitor_non_yielding_iocp_ring_buffer_recorded";
+        public const string NonYieldingResourceMonitorEvent = "scheduler_monitor_non_yielding_rm_ring_buffer_recorded";
+        public const string StalledDispatcherEvent = "scheduler_monitor_stalled_dispatcher_ring_buffer_recorded";
+
+        /// <summary>The events that report a hung or nearly hung scheduler (#12885).</summary>
+        public static readonly IReadOnlyList<string> SchedulerProblemEvents = new[]
+        {
+            DeadlockedSchedulersEvent,
+            NonYieldingSchedulerEvent,
+            NonYieldingIocpEvent,
+            NonYieldingResourceMonitorEvent,
+            StalledDispatcherEvent,
+        };
+
+        /// <summary>The stored event types a read of <paramref name="eventType"/> takes: Scheduler Issues is the utilization
+        /// sample and the <see cref="SchedulerProblemEvents"/> (#12885), every other read is its own type.</summary>
+        public static string[] StoredTypes(string eventType) =>
+            eventType == SchedulerMonitorEvent ? SchedulerProblemEvents.Prepend(SchedulerMonitorEvent).ToArray() : new[] { eventType };
 
         /// <summary>
         /// Shreds a batch of captured events into the per-category lists. <paramref name="events"/> is the
@@ -70,6 +91,11 @@ namespace PerformanceMonitor.Common
             switch (name)
             {
                 case SchedulerMonitorEvent:
+                case DeadlockedSchedulersEvent:
+                case NonYieldingSchedulerEvent:
+                case NonYieldingIocpEvent:
+                case NonYieldingResourceMonitorEvent:
+                case StalledDispatcherEvent:
                     Add(result.SchedulerIssues, ParseSchedulerIssue(eventXml));
                     break;
                 case ErrorReportedEvent:
@@ -92,7 +118,7 @@ namespace PerformanceMonitor.Common
                     Add(result.SignificantWaits, ParseSignificantWait(eventXml));
                     break;
                 default:
-                    break; // Not one of the six feeders — ignore (parity with the Stage 1 capture filter).
+                    break; // Not a captured event — ignore (parity with the Stage 1 capture filter).
             }
         }
 
@@ -105,8 +131,8 @@ namespace PerformanceMonitor.Common
         // ── per-category shredders (each independently testable with one raw event XML) ──
 
         /// <summary>
-        /// Shreds a <c>scheduler_monitor_system_health_ring_buffer_recorded</c> event into a
-        /// <see cref="SchedulerIssueRecord"/>. Returns null for null/blank or unparseable XML.
+        /// Shreds a utilization sample or a scheduler problem event into a
+        /// <see cref="SchedulerIssueRecord"/>. The problem fields stay null for a sample. Returns null for null/blank or unparseable XML.
         /// </summary>
         public static SchedulerIssueRecord? ParseSchedulerIssue(string? eventXml)
         {
@@ -117,7 +143,17 @@ namespace PerformanceMonitor.Common
             var sqlCpu = ParseInt(DataValue(ev, "process_utilization"));
             var idle = ParseInt(DataValue(ev, "system_idle"));
 
-            return new SchedulerIssueRecord
+            var problem = ev.Attribute("name")?.Value switch
+            {
+                DeadlockedSchedulersEvent => "deadlocked schedulers",
+                NonYieldingSchedulerEvent => "non-yielding scheduler",
+                NonYieldingIocpEvent => "non-yielding IOCP listener",
+                NonYieldingResourceMonitorEvent => "non-yielding resource monitor",
+                StalledDispatcherEvent => "stalled dispatcher",
+                _ => null,
+            };
+
+            var record = new SchedulerIssueRecord
             {
                 EventTime = ParseTimestamp(ev),
                 SqlCpuUtilization = sqlCpu,
@@ -127,7 +163,25 @@ namespace PerformanceMonitor.Common
                 PageFaults = ParseLong(DataValue(ev, "page_faults")),
                 WorkingSetDeltaMb = MbFromBytes(DataValue(ev, "working_set_delta")),
             };
+
+            if (problem == null)
+                return record;
+
+            return record with
+            {
+                Problem = problem,
+                Opcode = DataText(ev, "opcode"),
+                NodeId = ParseInt(DataValue(ev, "node_id")),
+                Scheduler = DataValue(ev, "scheduler"),
+                WorkerUtilization = ParseInt(DataValue(ev, "worker_utilization")),
+                UserModeTimeMs = MsFromUnsignedTicks(DataValue(ev, "user_mode_time")),
+                KernelModeTimeMs = MsFromUnsignedTicks(DataValue(ev, "kernel_mode_time")),
+            };
         }
+
+        /// <summary>An unsigned 64-bit time in 100 ns units as milliseconds. A value above <see cref="long.MaxValue"/> is negative.</summary>
+        private static long? MsFromUnsignedTicks(string? s) =>
+            ulong.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ticks) ? unchecked((long)ticks) / 10_000 : null;
 
         /// <summary>
         /// Shreds an <c>error_reported</c> event into a <see cref="SevereErrorRecord"/>. Null for blank or unparseable

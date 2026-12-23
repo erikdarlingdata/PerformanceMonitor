@@ -84,6 +84,11 @@ public sealed class SystemHealthEventsCollectorDefinitionTests
             "memory_broker_ring_buffer_recorded",
             "memory_node_oom_ring_buffer_recorded",
             "scheduler_monitor_system_health_ring_buffer_recorded",
+            "scheduler_monitor_deadlock_ring_buffer_recorded",
+            "scheduler_monitor_non_yielding_ring_buffer_recorded",
+            "scheduler_monitor_non_yielding_iocp_ring_buffer_recorded",
+            "scheduler_monitor_non_yielding_rm_ring_buffer_recorded",
+            "scheduler_monitor_stalled_dispatcher_ring_buffer_recorded",
             "wait_info",
         })
         {

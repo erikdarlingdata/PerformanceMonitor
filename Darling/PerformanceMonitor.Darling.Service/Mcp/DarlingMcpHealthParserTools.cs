@@ -405,7 +405,7 @@ public sealed class DarlingMcpHealthParserTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_health_parser_scheduler_issues"), Description("Gets scheduler-monitor utilization samples from system_health over an event_time window ending at as_of, newest first. Gated: only samples where SQL Server's own CPU is pinned, other processes are using half the box or more, or memory utilization has dropped to half or below. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets scheduler-monitor utilization samples from system_health: SQL Server CPU percent, other-process CPU percent, idle CPU percent, memory utilization percent, page faults, and working-set change in MB. Significant when SQL CPU is pinned (>= 90), other-process CPU is high (>= 50), or memory utilization is low (<= 50). " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
+    [McpServerTool(Name = "get_health_parser_scheduler_issues"), Description("Gets scheduler problems (deadlocked, non-yielding, stalled) and scheduler-monitor utilization samples from system_health over an event_time window ending at as_of, newest first. Problems always show. A sample shows when SQL CPU is pinned, other processes use half the box or more, or memory utilization is half or below. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> A problem row carries problem, opcode (Begin or End), node_id, scheduler, worker_utilization, user_mode_time_ms and kernel_mode_time_ms, all null on a sample. A utilization sample gives: SQL Server CPU percent, other-process CPU percent, idle CPU percent, memory utilization percent, page faults, and working-set change in MB. Significant when SQL CPU is pinned (>= 90), other-process CPU is high (>= 50), or memory utilization is low (<= 50). " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static async Task<string> GetSchedulerIssues(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -424,7 +424,7 @@ public sealed class DarlingMcpHealthParserTools
             if (c.EarlyReturn != null) return c.EarlyReturn;
             if (c.Rows.Count == 0)
                 return SystemHealthHostCpu.WithNote(await EmptyAsync(postgres, c, hours_back, SystemHealthParser.SchedulerMonitorEvent,
-                    "none was a significant scheduler-monitor sample (SQL CPU, other-process CPU, or memory utilization outside the warning thresholds)", logger, cancellationToken), c.HostOs)!;
+                    "none was a scheduler problem or a significant scheduler-monitor sample (SQL CPU, other-process CPU, or memory utilization outside the warning thresholds)", logger, cancellationToken), c.HostOs)!;
 
             var notice = await NoticeAsync(postgres, c, hours_back, EarliestOf(c.Rows.Select(r => r.EventTime)), emptyAnswer: false, logger, cancellationToken);
 
@@ -448,7 +448,14 @@ public sealed class DarlingMcpHealthParserTools
                     system_idle = r.SystemIdle,
                     memory_utilization = r.MemoryUtilization,
                     page_faults = r.PageFaults,
-                    working_set_delta_mb = r.WorkingSetDeltaMb
+                    working_set_delta_mb = r.WorkingSetDeltaMb,
+                    problem = r.Problem,
+                    opcode = r.Opcode,
+                    node_id = r.NodeId,
+                    scheduler = r.Scheduler,
+                    worker_utilization = r.WorkerUtilization,
+                    user_mode_time_ms = r.UserModeTimeMs,
+                    kernel_mode_time_ms = r.KernelModeTimeMs
                 })
             }, McpHelpers.JsonOptions));
         }
