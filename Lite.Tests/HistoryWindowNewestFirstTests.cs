@@ -15,7 +15,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using PerformanceMonitor.Common;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Windows;
 using ScottPlot.WPF;
