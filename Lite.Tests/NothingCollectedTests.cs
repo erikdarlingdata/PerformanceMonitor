@@ -58,10 +58,12 @@ public sealed class NothingCollectedTests
     }
 
     [Fact]
-    public void EverySystemEventsGrid_AsksForASkippedRunBeforeItsAllClear([CallerFilePath] string thisFile = "")
+    public void EverySystemEventsGrid_AsksForASkippedRunBeforeItsAllClear()
     {
-        var source = File.ReadAllText(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls", "ServerTab.SystemEvents.cs"));
+        var source = File.ReadAllText(Path.Combine(Path.GetDirectoryName(ThisFile())!, "..", "Lite", "Controls", "ServerTab.SystemEvents.cs"));
         Assert.Equal(8, Regex.Matches(source, @"await ShowSkipNoteAsync\(\w+NoDataMessage, ""system_health_events""").Count);
         Assert.Contains("await ShowSkipNoteAsync(DefaultTraceNoDataMessage, \"default_trace_events\"", source, StringComparison.Ordinal);
     }
+
+    private static string ThisFile([CallerFilePath] string thisFile = "") => thisFile;
 }
