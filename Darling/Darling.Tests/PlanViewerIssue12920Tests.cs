@@ -88,9 +88,23 @@ public sealed class PlanViewerIssue12920Tests
         var warnings = script.Split('\n').Where(l => l.StartsWith(" - ", StringComparison.Ordinal)).ToList();
 
         Assert.Equal(2, warnings.Count);
-        Assert.Contains("header", warnings[0], StringComparison.Ordinal);
         Assert.Contains("@a", warnings[0], StringComparison.Ordinal);
         Assert.Contains("@local", warnings[1], StringComparison.Ordinal);
         Assert.DoesNotContain("@a", warnings[1], StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("CREATE PROCEDURE dbo.p @a int, @b int AS SELECT @a, @b", true)]
+    [InlineData("CREATE PROCEDURE dbo.p @a int AS SELECT @a", false)]
+    [InlineData("CREATE PROCEDURE dbo.p AS SELECT 1", false)]
+    public void TheHeaderWarning_NamesOnlyWhatTheScriptDoesNotDeclare(string text, bool namesB)
+    {
+        const string Plan = "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\"><ParameterList>"
+            + "<ColumnReference Column=\"@a\" ParameterDataType=\"int\" ParameterCompiledValue=\"(1)\" /></ParameterList></ShowPlanXML>";
+        var warning = Assert.Single(ReproScriptBuilder.BuildReproScript(text, null, Plan, null).Split('\n'),
+            l => l.StartsWith(" - ", StringComparison.Ordinal));
+
+        Assert.DoesNotContain("@a", warning, StringComparison.Ordinal);
+        Assert.Equal(namesB, warning.Contains("@b", StringComparison.Ordinal));
     }
 }

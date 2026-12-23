@@ -129,11 +129,11 @@ public static class VariableReferenceScanner
         var tokens = Tokenize(text);
         bool At(int index, string word) => index < tokens.Count && Is(tokens[index], word);
 
-        var i = At(0, "CREATE") && At(1, "OR") && At(2, "ALTER") ? 3 : At(0, "CREATE") || At(0, "ALTER") ? 1 : 0;
-        var isFunction = At(i, "FUNCTION");
-        if (i == 0 || !(isFunction || At(i, "PROCEDURE") || At(i, "PROC")))
+        var i = HeaderKeywordIndex(tokens);
+        if (i < 0)
             return names;
 
+        var isFunction = At(i, "FUNCTION");
         var depth = 0;
         for (i++; i < tokens.Count; i++)
         {
@@ -149,6 +149,18 @@ public static class VariableReferenceScanner
         }
 
         return names;
+    }
+
+    /// <summary>True when <paramref name="text"/> opens with a procedure or function header, with parameters or without.</summary>
+    public static bool OpensWithHeader(string? text) => HeaderKeywordIndex(Tokenize(text)) >= 0;
+
+    /// <summary>The index of <c>PROCEDURE</c>, <c>PROC</c> or <c>FUNCTION</c> in an opening header, or -1.</summary>
+    private static int HeaderKeywordIndex(List<Token> tokens)
+    {
+        bool At(int index, string word) => index < tokens.Count && Is(tokens[index], word);
+
+        var i = At(0, "CREATE") && At(1, "OR") && At(2, "ALTER") ? 3 : At(0, "CREATE") || At(0, "ALTER") ? 1 : 0;
+        return i > 0 && (At(i, "PROCEDURE") || At(i, "PROC") || At(i, "FUNCTION")) ? i : -1;
     }
 
     /// <summary>A batch can call a procedure without the word EXEC: <c>dbo.p @a = 1</c>.</summary>
