@@ -844,7 +844,7 @@ export const SERVER_TABS = [
           false,
           null,
           false,
-          { loadingViz: GRID_LOADING_VIZ, offLine: "Off: it adds load on busy servers. Turn it on in Collector Schedules (Viewer app)." }
+          { loadingViz: GRID_LOADING_VIZ, offLine: "Off: it adds load on busy servers. Turn it on in Admin, Collector Schedules." }
         );
       })),
       /* One read, two panels. get_plan_corrections returns both arrays, and automatic_tuning comes from an

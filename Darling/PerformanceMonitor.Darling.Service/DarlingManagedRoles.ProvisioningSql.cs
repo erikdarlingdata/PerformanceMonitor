@@ -448,6 +448,14 @@ REVOKE INSERT, UPDATE, DELETE ON {config}.config_collector_run_times FROM {mcp};
 GRANT INSERT (server_id, collector_name, run_at_minute) ON {config}.config_collector_run_times TO {mcp};
 GRANT UPDATE (run_at_minute) ON {config}.config_collector_run_times TO {mcp};
 GRANT DELETE ON {config}.config_collector_run_times TO {mcp};
+-- #12805: the web's Collector Schedules tab runs the same statements, so web gets the same column grants as mcp and no wider.
+--    The beacon triggers' config_service grant is section 9's.
+GRANT INSERT (server_id, collector_name, enabled, frequency_minutes, retention_days, databases) ON {config}.config_collector_schedules TO {web};
+GRANT UPDATE (enabled, frequency_minutes, retention_days, databases) ON {config}.config_collector_schedules TO {web};
+GRANT DELETE ON {config}.config_collector_schedules TO {web};
+GRANT INSERT (server_id, collector_name, run_at_minute) ON {config}.config_collector_run_times TO {web};
+GRANT UPDATE (run_at_minute) ON {config}.config_collector_run_times TO {web};
+GRANT DELETE ON {config}.config_collector_run_times TO {web};
 -- #3450: the web dashboard's dedicated mute-rule endpoints (POST/PATCH/PUT/DELETE under /api/mute-rules) run
 --    as the least-privilege viewer role -- the web host's ONLY store identity -- so viewer gets the SAME
 --    single-table config_mute_rules write mcp holds above, the shape of the custom_views/custom_alert_rules
