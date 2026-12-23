@@ -88,10 +88,8 @@ public partial class ServerTab : UserControl
             CpuSchedulerGrid.ItemsSource = CpuSchedulerGridRow.Build(snapshotTask.Result);
 
             var gap = CpuSchedulerGapNote(_server.DisplayName, _isAzureSqlDatabase);
-            var noRows = CpuSchedulerGrid.Items.Count == 0;
-            var message = gap ?? (noRows ? CpuSchedulerEmptyText : null);
-            PerformanceMonitor.Ui.EmptyState.SetMessage(CpuSchedulerNoDataMessage, message ?? "");
-            CpuSchedulerNoDataMessage.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
+            PerformanceMonitor.Ui.CpuSchedulerPageState.Show(CpuSchedulerGrid, CpuSchedulerNoDataMessage, CpuSchedulerPage,
+                gap, trendTask.Result.Count > 0, CpuSchedulerEmptyText);
             if (gap is not null && trendTask.Result.Count == 0)
             {
                 /* The note says why, so the chart says nothing of its own. */

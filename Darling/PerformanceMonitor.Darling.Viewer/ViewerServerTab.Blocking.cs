@@ -509,7 +509,7 @@ public partial class ViewerServerTab
 
     /* Parse each deadlock graph into its per-process rows on the thread pool — CPU-bound XML work that
        would hitch the dispatcher on the Blocking tab (Lite's #1193 fix). Only the grid bind stays on the UI. */
-    private Task<List<DeadlockProcessDetail>> ParseDeadlocksOffUiThreadAsync(List<ViewerDeadlockRow> rows)
+    private async Task<List<DeadlockProcessDetail>> ParseDeadlocksOffUiThreadAsync(List<ViewerDeadlockRow> rows)
     {
         /* #1319: deadlocks have no database_name column (the per-process DB is inside the graph XML), so
            the global database filter is applied client-side on the parsed per-process rows. Snapshot the
@@ -517,13 +517,15 @@ public partial class ViewerServerTab
         var selected = _selectedDatabases.Count == 0
             ? null
             : new HashSet<string>(_selectedDatabases, StringComparer.OrdinalIgnoreCase);
-        return Task.Run(() =>
+        var (parsed, shown) = await Task.Run(() =>
         {
             var details = DeadlockProcessDetail.ParseFromRows(rows);
-            return selected == null
+            return (details.Count, selected == null
                 ? details
-                : details.Where(d => selected.Contains(d.DatabaseName)).ToList();
+                : details.Where(d => selected.Contains(d.DatabaseName)).ToList());
         });
+        PerformanceMonitor.Ui.EmptyState.SetText(DeadlockGrid, PerformanceMonitor.Common.DeadlockGridEmptyText.For(rows.Count, parsed, shown.Count));
+        return shown;
     }
 
     /// <summary>

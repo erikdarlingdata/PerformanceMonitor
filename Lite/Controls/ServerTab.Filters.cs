@@ -40,7 +40,7 @@ public partial class ServerTab : UserControl
         EmptyState.SetText(QuerySnapshotsGrid, "No active queries in this window.");
         EmptyState.SetText(ProcedureStatsGrid, "No procedure executions in this window.");
         EmptyState.SetText(BlockedProcessReportGrid, "No blocked process reports in this window.");
-        EmptyState.SetText(DeadlockGrid, "No deadlocks in this window.");
+        EmptyState.SetText(DeadlockGrid, PerformanceMonitor.Common.DeadlockGridEmptyText.NoDeadlocks);
         /* The two plan-correction grids are worded by the server's version, which this tab learns before its first load. */
         ApplyPlanCorrectionEmptyTexts(PlanCorrectionTarget());
         _runningJobsFilterMgr = new DataGridFilterManager<RunningJobRow>(RunningJobsGrid);

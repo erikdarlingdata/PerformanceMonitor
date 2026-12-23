@@ -78,9 +78,8 @@ public partial class ViewerServerTab
         ClientStep(timer, "CPU scheduler grid build", () => CpuSchedulerGrid.ItemsSource = CpuSchedulerGridRow.Build(snapshotTask.Result));
 
         var gap = CpuSchedulerGapNote(_server.DisplayName, _server.EngineEdition, _server.EngineKind);
-        var message = gap ?? (CpuSchedulerGrid.Items.Count == 0 ? "No CPU scheduler data in this window." : null);
-        PerformanceMonitor.Ui.EmptyState.SetMessage(CpuSchedulerNoDataMessage, message ?? "");
-        CpuSchedulerNoDataMessage.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
+        PerformanceMonitor.Ui.CpuSchedulerPageState.Show(CpuSchedulerGrid, CpuSchedulerNoDataMessage, CpuSchedulerPage,
+            gap, trendTask.Result.Count > 0, "No CPU scheduler data in this window.");
         if (gap is not null && trendTask.Result.Count == 0)
         {
             /* The note says why, so the chart says nothing of its own. */

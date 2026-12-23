@@ -329,7 +329,7 @@ ORDER BY c.cpu_time_ms DESC";
     /// <summary>
     /// Top databases by total CPU and by average CPU per execution, feeding both grids in one pass (#4227). $1 server_id,
     /// $2 cutoff. Returns every database, since one statement can LIMIT only one ordering:
-    /// <see cref="GetTopResourceConsumersAsync"/> ranks and slices. A NULL database_name is kept here and filtered per grid.
+    /// <see cref="GetTopResourceConsumersAsync"/> ranks and slices. A NULL database_name is kept, in both grids.
     /// </summary>
     public const string TopResourceConsumersSql = $@"
 WITH workload AS (
@@ -566,20 +566,15 @@ ORDER BY lower(c.database_name), c.database_name";
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            var dbNameIsNull = reader.IsDBNull(0);
-            var dbName = dbNameIsNull ? "" : reader.GetString(0);
+            var dbName = reader.IsDBNull(0) ? "" : reader.GetString(0);
             var cpuTimeMs = reader.IsDBNull(1) ? 0L : Convert.ToInt64(reader.GetValue(1));
             var executionCount = reader.IsDBNull(2) ? 0L : Convert.ToInt64(reader.GetValue(2));
             var ioTotalMb = reader.IsDBNull(3) ? 0m : Convert.ToDecimal(reader.GetValue(3));
 
-            /* The ByTotal grid has always excluded an unattributed (NULL) database_name — the old
-               TopResourceConsumersByTotalSql's WHERE c.database_name IS NOT NULL. */
-            if (!dbNameIsNull)
-            {
-                totalCandidates.Add(new TopResourceConsumer(dbName, cpuTimeMs, executionCount, ioTotalMb,
-                    reader.IsDBNull(4) ? 0m : Convert.ToDecimal(reader.GetValue(4)),
-                    reader.IsDBNull(5) ? 0m : Convert.ToDecimal(reader.GetValue(5)), 0L, 0m));
-            }
+            /* #12805: an unattributed (NULL) database_name keeps its row in both grids, with a blank name. */
+            totalCandidates.Add(new TopResourceConsumer(dbName, cpuTimeMs, executionCount, ioTotalMb,
+                reader.IsDBNull(4) ? 0m : Convert.ToDecimal(reader.GetValue(4)),
+                reader.IsDBNull(5) ? 0m : Convert.ToDecimal(reader.GetValue(5)), 0L, 0m));
 
             /* The ByAvg grid never filtered a NULL database_name, only a zero-execution one; avg_cpu_ms is
                NULL exactly for those, so testing it here reproduces the old HAVING. */

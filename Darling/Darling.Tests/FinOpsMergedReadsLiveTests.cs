@@ -31,8 +31,8 @@ namespace Darling.Tests;
 /// <para><b>Seed shape.</b> One raw-tier collection covering: AlphaDb (the clear #1 by both metrics),
 /// BravoDb/CharlieDb (an EXACT tie in both cpu_time_ms and avg_cpu_ms — same worker_time, same execution
 /// count), DeltaDb (zero executions: present in ByTotal, NULL avg excludes it from ByAvg), and an unattributed
-/// (NULL database_name) row (excluded from ByTotal, included in ByAvg — the two grids' old, different
-/// inclusion rules, preserved client-side post-merge). topN is set above the seeded row count so no tie can
+/// (NULL database_name) row (included in both lists, #12805; DeltaDb is the one difference between their
+/// inclusion rules, applied client-side post-merge). topN is set above the seeded row count so no tie can
 /// land on the LIMIT boundary, where old and new are allowed to disagree (#4240 PR body).</para>
 ///
 /// <para><b>Ties compare as a canonical (metric DESC, name ASC) sequence, not the raw returned order.</b> The
@@ -98,7 +98,6 @@ SELECT
     CAST(c.io_total_mb * 100.0 / t.total_io AS DECIMAL(5,2))
 FROM combined c
 CROSS JOIN totals t
-WHERE c.database_name IS NOT NULL
 ORDER BY c.cpu_time_ms DESC
 LIMIT $3";
 
@@ -175,16 +174,16 @@ LIMIT $3";
 
             var (newByTotal, newByAvg) = await viewer.GetTopResourceConsumersAsync(ServerId, hoursBack: 24, topN: topN, ct);
 
-            /* ByTotal: 4 rows (NULL name excluded), AlphaDb first, Bravo/Charlie tied at 300, Delta last. */
-            Assert.Equal(4, oldByTotal.Count);
+            /* ByTotal: 5 rows (unattributed included), AlphaDb first, Bravo/Charlie tied at 300. */
+            Assert.Equal(5, oldByTotal.Count);
             AssertSameCanonicalRows(oldByTotal, Project(newByTotal, r => r.CpuTimeMs));
 
             /* ByAvg: 4 rows (Delta's zero-execution excluded, unattributed included). */
             Assert.Equal(4, oldByAvg.Count);
             AssertSameCanonicalRows(oldByAvg, Project(newByAvg, r => r.CpuTimeMs));
 
-            /* The unattributed row is NOT in ByTotal but IS in ByAvg — same NULL-handling split as before. */
-            Assert.DoesNotContain(newByTotal, r => r.DatabaseName.Length == 0);
+            /* The unattributed row is in both lists (#12805). */
+            Assert.Contains(newByTotal, r => r.DatabaseName.Length == 0);
             Assert.Contains(newByAvg, r => r.DatabaseName.Length == 0);
 
             /* DeltaDb (zero executions) is IN ByTotal, absent from ByAvg. */

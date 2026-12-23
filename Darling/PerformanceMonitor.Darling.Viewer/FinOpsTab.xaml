@@ -417,6 +417,7 @@
                                    TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}"/>
 
                         <ui:ChartPanel x:Name="FinOpsProvisioningTrendCard" Title="7-Day Provisioning Trend" Subtitle="One row per calendar day, today so far last" SubtitleDetail="The badge above covers the last 24 hours; each row is one calendar day, judged on its CPU, memory grants and stolen memory: the six whole days before today, then today so far" Margin="10,8,10,0">
+                            <Grid>
                             <DataGrid x:Name="FinOpsProvisioningTrendGrid" MaxHeight="{x:Static ui:PageScroll.GridMaxHeight}" Style="{StaticResource DarkGrid}" RowStyle="{StaticResource FinOpsRowStyle}"
                                       CanUserSortColumns="False">
                                 <DataGrid.Columns>
@@ -452,6 +453,7 @@
                                     <DataGridTextColumn Header="Mem Ratio" Binding="{Binding MemoryRatio, StringFormat=N2}" Width="Auto" MinWidth="90" ElementStyle="{StaticResource NumericCell}"/>
                                 </DataGrid.Columns>
                             </DataGrid>
+                            </Grid>
                         </ui:ChartPanel>
 
                             <Grid x:Name="FinOpsSummaryContent">
@@ -459,6 +461,7 @@
                                 <Grid Grid.Row="0" Margin="10,4,10,0">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                     <ui:ChartPanel Grid.Column="0" x:Name="FinOpsTopTotalCard" Title="Top Databases by Total CPU" Subtitle="The databases that used the most CPU time" Margin="0,0,4,0">
+                                        <Grid>
                                         <DataGrid x:Name="FinOpsTopTotalGrid" MaxHeight="{x:Static ui:PageScroll.GridMaxHeight}" Style="{StaticResource DarkGrid}" RowStyle="{StaticResource FinOpsRowStyle}">
                                             <DataGrid.Columns>
                                                 <DataGridTextColumn Header="Database" Binding="{Binding DatabaseDisplay}" SortMemberPath="DatabaseName" Width="*"/>
@@ -468,6 +471,7 @@
                                                 <DataGridTextColumn Header="Execs" Binding="{Binding ExecutionCount, StringFormat=N0}" Width="Auto" MinWidth="70" ElementStyle="{StaticResource NumericCell}"/>
                                             </DataGrid.Columns>
                                         </DataGrid>
+                                        </Grid>
                                     </ui:ChartPanel>
                                     <ui:ChartPanel Grid.Column="1" x:Name="FinOpsTopAvgCard" Title="Top Databases by Avg CPU / Execution" Subtitle="The databases that cost the most CPU per execution" Margin="4,0,0,0">
                                         <Grid>

@@ -71,7 +71,7 @@ public partial class ViewerServerTab : UserControl
         EmptyState.SetText(QuerySnapshotsGrid, "No active queries in this window.");
         EmptyState.SetText(ProcedureStatsGrid, "No procedure executions in this window.");
         EmptyState.SetText(BlockedProcessReportGrid, "No blocked process reports in this window.");
-        EmptyState.SetText(DeadlockGrid, "No deadlocks in this window.");
+        EmptyState.SetText(DeadlockGrid, PerformanceMonitor.Common.DeadlockGridEmptyText.NoDeadlocks);
         /* The two plan-correction grids are worded by the server's registered version. */
         ApplyPlanCorrectionEmptyTexts(PlanCorrectionTarget());
         EmptyState.SetText(QueryStoreRegressionsGrid, QueryStoreRegressionsEmptyText);
