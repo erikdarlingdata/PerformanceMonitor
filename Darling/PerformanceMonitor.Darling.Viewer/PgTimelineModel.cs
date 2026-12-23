@@ -114,7 +114,7 @@ internal static class PgTimelineModel
             MakeRow("logs", "Log errors", "#ef5350", reads.Logs.Status, NoneReported,
                 reads.Logs.Rows.Select(r => new Mark(r.OccurredAtUtc, r.Severity + " " + r.Family)),
                 reads.Logs.Truncated ? LogsLimit : 0),
-            MakeRow("autovacuum", "Autovacuum runs", "#4db6ac", reads.Vacuum.Status, NoneReported,
+            MakeRow("autovacuum", "Autovacuum runs", "#4db6ac", reads.Vacuum.Status, NoneLogged,
                 reads.Vacuum.Rows.Select(r => new Mark(r.OccurredAtUtc, AutovacuumText(r))),
                 reads.Vacuum.Truncated ? VacuumLimit : 0),
             MakeRow("events", "Instance events", "#ce93d8", reads.Events.Status, NoneReported,
