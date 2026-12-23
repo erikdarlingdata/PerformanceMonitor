@@ -92,6 +92,7 @@ public sealed class DarlingMcpPgIndexCandidateTools
         {
             /* One composition for this tool and the Viewer's panel (#12277). Only the miss states are the service's own: its envelope helpers decide which of not_collected, precondition, empty and unavailable a source with no rows is. */
             (string Finding, McpWindowNotice Notice)? notHeld = null;
+            var purged = new HashSet<string>(StringComparer.Ordinal);
             var composed = await PgIndexCandidateComposition.ComposeAsync(
                 postgres, resolved.ServerId, start, windowEnd, database_name, maxPredicates,
                 async (source, collector, s, e, ct) =>
@@ -107,6 +108,7 @@ public sealed class DarlingMcpPgIndexCandidateTools
                     }
 
                     notHeld = found;
+                    purged.Add(source);
                     return miss with { State = "unavailable", Reason = found.Finding };
                 },
                 cancellationToken);
@@ -115,7 +117,9 @@ public sealed class DarlingMcpPgIndexCandidateTools
             var predicatesTruncated = composed.PredicatesTruncated;
             var ranked = composed.Ranked;
             var listed = ranked.Take(limit).ToList();
-            var status = PgIndexCandidateComposition.TopStatus(sources, ranked.Count);
+            /* #12963: a purged source leaves the top status to the others, so a setup step or a failed read of theirs stays on top. */
+            var others = sources.Where(s => !purged.Contains(s.Name)).ToList();
+            var status = PgIndexCandidateComposition.TopStatus(others.Count == 0 ? sources : others, ranked.Count);
 
             var notice = await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, CollectorTable, resolved.ServerName, start, windowEnd, cancellationToken),
@@ -125,8 +129,8 @@ public sealed class DarlingMcpPgIndexCandidateTools
 
             /* #12963: no candidate, and a source's rows of the window are gone: `empty` with the window keys under hints, as get_pg_blocking
                answers. The message keeps the words for "not an all-clear". */
-            var message = PgIndexCandidateComposition.StatusMessage(status, sources, hours_back, windowEnd);
-            var windowGone = ranked.Count == 0 ? notHeld : null;
+            var message = PgIndexCandidateComposition.StatusMessage(status is "empty" && purged.Count > 0 ? "unavailable" : status, sources, hours_back, windowEnd);
+            var windowGone = ranked.Count == 0 && (others.Count == 0 || status is "empty" or "not_collected") ? notHeld : null;
             var json = JsonSerializer.Serialize(new
             {
                 status = windowGone is null ? status : "empty",

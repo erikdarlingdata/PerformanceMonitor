@@ -165,6 +165,10 @@ public sealed class DarlingMcpPgStatementTools
 
             if (page.Rows.Count == 0)
             {
+                CollectorRunFacts? facts = null;
+                async Task<CollectorRunFacts> FactsAsync() => facts ??= await DarlingCollectorRunFactsReader.ReadAsync(
+                    postgres, resolved.ServerId, "pg_statement_stats", windowStart, now, cancellationToken);
+
                 /* The capability answer settles the dialect branch and the stock-PostgreSQL branch
                    whenever the store knows the engine (#2532), so this sentence is reached in exactly two
                    states: an Aurora target that produced no rows, which has one genuinely diagnosable
@@ -184,12 +188,12 @@ public sealed class DarlingMcpPgStatementTools
                     /* #12963: rows were stored in the window and purged. Asked before the two answers below, which read the runs as an idle
                        window or a setup fault. */
                     ?? await DarlingMcpWindowNotice.NotHeldStatusAsync(
-                        postgres, "get_pg_top_queries", resolved, "pg_statement_stats", windowStart, now, "statement", "no statement can be ranked", logger, cancellationToken)
+                        postgres, "get_pg_top_queries", resolved, "pg_statement_stats", windowStart, now, "statement", "no statement can be ranked", logger, cancellationToken, await FactsAsync())
                     /* #6226: the collector ran in the window (and has had a baseline: its first run stores nothing by design) and
                        stored no statement, so nothing executed: empty, not a gap. Only inside the raw tier's retention. */
                     ?? (hoursBack <= TimescaleSupport.RawRetentionSpan.TotalHours
                         ? DarlingMcpDataTools.EmptyCollectorRan(
-                            await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "pg_statement_stats", windowStart, now, cancellationToken),
+                            await FactsAsync(),
                             "pg_statement_stats", hoursBack, "executed statements", DatabaseFilter.All, requireDeltaBaseline: true)
                         : null)
                     ?? await DarlingServerOfflineNote.UnavailableAsync(

@@ -350,35 +350,49 @@ internal static class DarlingMcpWindowNotice
     /// <summary>
     /// #12963: the "not held" finding of an empty answer when the collector stored rows in the window and the store keeps none of
     /// it, else null. <paramref name="readNotice"/> is asked only when the log shows such runs, so a server that never had rows
-    /// keeps the caller's own answer. A run logged without a row count may have stored some.
+    /// keeps the caller's own answer. A run logged without a row count may have stored some. A caller that already read
+    /// the run facts of the same window passes them as <paramref name="facts"/>, and the log is not read again.
+    /// <para>Return the answer without <see cref="DarlingServerOfflineNote"/>: it holds for an offline server too, and the offline
+    /// sentence for an empty answer says that nothing was recorded.</para>
     /// </summary>
     internal static async Task<(string Finding, McpWindowNotice Notice)?> NotHeldAsync(
         NpgsqlDataSource postgres, int serverId, string collector, DateTime start, DateTime end,
-        Func<Task<McpWindowNotice>> readNotice, string rowsName, string unknown, CancellationToken cancellationToken)
+        Func<Task<McpWindowNotice>> readNotice, string rowsName, string unknown, CancellationToken cancellationToken, CollectorRunFacts? facts = null)
     {
-        var facts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, serverId, collector, start, end, cancellationToken);
-        if (facts.SuccessfulRunsInWindow is not > 0 || facts.RowsCollectedInWindow == 0)
+        long? runs = facts is null
+            ? await ReadRunsWithRowsAsync(postgres, serverId, collector, start, end, cancellationToken)
+            : facts.RowsCollectedInWindow == 0 ? null : facts.SuccessfulRunsInWindow;
+        if (runs is not > 0)
         {
             return null;
         }
 
         var notice = await readNotice();
-        return HoldsNothing(notice) ? (NotHeldFinding(rowsName, unknown, facts.SuccessfulRunsInWindow.Value), notice) : null;
+        return HoldsNothing(notice) ? (NotHeldFinding(rowsName, unknown, runs.Value), notice) : null;
+    }
+
+    private static async Task<long?> ReadRunsWithRowsAsync(
+        NpgsqlDataSource postgres, int serverId, string collector, DateTime start, DateTime end, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(CollectorOutcomeStatements.RunsOfAWindowWithRowsSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collector });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
+        return await command.ExecuteScalarAsync(cancellationToken) as long?;
     }
 
     /// <summary>#12963: <see cref="NotHeldAsync"/> as a tool's whole <c>empty</c> answer with the window keys under <c>hints</c>, or null.</summary>
     internal static async Task<string?> NotHeldStatusAsync(
         NpgsqlDataSource postgres, string tool, (int ServerId, string ServerName, string DisplayName) resolved, string collector, DateTime start, DateTime end,
-        string rowsName, string unknown, ILogger? logger, CancellationToken cancellationToken)
+        string rowsName, string unknown, ILogger? logger, CancellationToken cancellationToken, CollectorRunFacts? facts = null)
     {
         var notHeld = await NotHeldAsync(
             postgres, resolved.ServerId, collector, start, end,
             () => ReadForToolAsync(postgres, tool, resolved.ServerName, start, end, emptyAnswer: true, logger, cancellationToken),
-            rowsName, unknown, cancellationToken);
-        return notHeld is { } found
-            ? await DarlingServerOfflineNote.EmptyAsync(
-                postgres, resolved.ServerId, resolved.DisplayName, end, McpHelpers.Status("empty", found.Finding, found.Notice.AsHints()), cancellationToken, start)
-            : null;
+            rowsName, unknown, cancellationToken, facts);
+        return notHeld is { } found ? McpHelpers.Status("empty", found.Finding, found.Notice.AsHints()) : null;
     }
 
     /// <summary>

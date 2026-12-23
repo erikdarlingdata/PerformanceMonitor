@@ -611,8 +611,9 @@ public static class DataWindowFloor
     }
 
     /* The probe's answer when it starts before the window's end, null otherwise (and for no answer at all). */
+    /* PostgreSQL keeps microseconds, so an end sent as $1 comes back without its last digit. Compared as sent, it would read as a start (#12963). */
     private static DateTime? CoverageWithin(object? value, DateTime endUtc) =>
-        value is DateTime start && start < endUtc ? start : null;
+        value is DateTime start && start < endUtc.AddTicks(-(endUtc.Ticks % TimeSpan.TicksPerMicrosecond)) ? start : null;
 
     /* SpecifyKind(Unspecified), not the bare value: Npgsql infers timestamptz from Kind=Utc and PostgreSQL then
        zone-shifts the bounds against the store's NAIVE timestamp columns (RawWindowFloor.GetAsync says the same). */

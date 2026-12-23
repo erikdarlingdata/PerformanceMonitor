@@ -110,14 +110,14 @@ public sealed partial class ViewerDataService
             }
 
             /* #12963: rows were stored in the window and none is kept, so a clean run there proves nothing now. The service's tool says the same. */
-            await using (var command = postgres.CreateCommand(CollectorOutcomeStatements.RowsStoredInWindowSql))
+            await using (var command = postgres.CreateCommand(CollectorOutcomeStatements.RunsOfAWindowWithRowsSql))
             {
                 command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
                 command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
                 command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collector });
                 command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
                 command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
-                if (await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken)) is true
+                if (await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken)) is long
                     && await DataWindowFloor.ReadForServerAsync(
                         postgres, DataWindowFloor.Source.ForCollectorTable(collector), serverId, startUtc, endUtc,
                         ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken)) is null)

@@ -476,6 +476,13 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                 return McpHelpers.Status("unavailable", aged.Message, DarlingMcpWindowNotice.Build(aged.Floor, baselineStart, "query_store_stats").AsHints());
             }
 
+            /* #12963: no later row is kept either, but the log shows that the window's runs stored some. */
+            if (await DarlingMcpWindowNotice.NotHeldAsync(
+                postgres, serverId, "query_store", baselineStart, end, () => Task.FromResult(notice), "Query Store", "there is nothing to compare", cancellationToken) is { } notHeld)
+            {
+                return McpHelpers.Status("unavailable", notHeld.Finding, notHeld.Notice.AsHints());
+            }
+
             /* #6181: Query Store on, collector healthy, first interval not closed yet: say so instead of "may be OFF". */
             return (await DarlingRuntimePrecondition.QueryStoreFirstIntervalMessageAsync(postgres, serverId, serverName, databases, cancellationToken)
                     is { } firstInterval ? McpHelpers.Status("unavailable", firstInterval + (replay ? $" That is this server's state now, not as of {end:yyyy-MM-dd HH:mm}Z, the end of the requested window, which holds no Query Store sample." : "") + " There is nothing to compare yet, so this is not a report of zero regressions.") : null)

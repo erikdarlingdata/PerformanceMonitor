@@ -1511,7 +1511,7 @@ public sealed class DarlingMcpTrendTools
 
             return EmptyStatus(
                 "empty",
-                $"No {what} samples in the hourly rollup ({route.HourlyView}) for {scoped} over the last {CountText.Plural(hours_back, "hour")}, from {startUtc:o}. The window reaches past the raw tier's {TimescaleSupport.RawRetentionSpan.TotalDays:0}-day retention, so this read served the rollup, not raw. {reach} Widening hours_back cannot help here.",
+                $"No {what} samples in the hourly rollup ({route.HourlyView}) for {scoped} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, from {startUtc:o}. The window reaches past the raw tier's {TimescaleSupport.RawRetentionSpan.TotalDays:0}-day retention, so this read served the rollup, not raw. {reach} Widening hours_back cannot help here.",
                 disclosure, databases);
         }
 

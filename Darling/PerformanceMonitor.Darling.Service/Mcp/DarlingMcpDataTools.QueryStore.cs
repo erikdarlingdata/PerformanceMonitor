@@ -235,13 +235,14 @@ public sealed partial class DarlingMcpDataTools
                     ?? await FirstIntervalStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken)
                     /* #6226: the collector ran in the window and stored nothing, so nothing executed: empty, not a gap. Only when the
                        raw tier answered and the window is inside what it keeps (raw is dropped at RawRetentionSpan on a store with the
-                       rollups armed, and collection_log outlives it, so a longer window's runs prove nothing about the dropped part). */
+                       rollups armed, and collection_log outlives it, so a longer window's runs prove nothing about the dropped part). The
+                       span is the window's length: an old window whose rows were all dropped was answered before this ladder (#12963). */
                     /* #9341: the interval table that answered (a database filter has no minimum window, so it asks the gate and often lands
                        on the table) is a tier of its own: its proven-complete history starts at the plan's read start, so the runs counted
                        are the ones inside what it reached, and the raw tier's retention test does not apply to it. */
                     ?? (read.DailyDaysUsed == 0 && (tablePlan is not null || now - requestedStart <= TimescaleSupport.RawRetentionSpan)
                         ? EmptyCollectorRan(
-                            ranFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_store", tablePlan is null || effectiveStart <= requestedStart ? requestedStart : effectiveStart, now, cancellationToken),
+                            ranFacts ??= await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_store", tablePlan is null || effectiveStart <= requestedStart ? requestedStart : effectiveStart, now, cancellationToken),
                             "query_store", hours_back, "Query Store intervals", databases, storedRowsExplanation: McpHelpers.QueryStoreNoIntervalInWindow)
                         : null)
                     ?? McpHelpers.Status(
@@ -251,6 +252,20 @@ public sealed partial class DarlingMcpDataTools
                         "retains (query_store_stats is dropped at 4 days when the rollups are armed), in which case " +
                         "nothing was read for the older part of it. Try a shorter window before concluding the " +
                         "queries did not run.");
+            }
+
+            if (rows.Count == 0 && tablePlan is null && read.DailyDaysUsed == 0)
+            {
+                ranFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_store", requestedStart, now, cancellationToken);
+                if (await PurgedRawAnswerAsync(
+                    postgres, resolved, "query_store", "query_store_stats", requestedStart, now, ranFacts, "Query Store", "no query can be ranked",
+                    async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
+                        ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken)
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken),
+                    cancellationToken) is { } purged)
+                {
+                    return purged;
+                }
             }
 
             if (rows.Count == 0)

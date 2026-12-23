@@ -44,20 +44,17 @@ AND   collection_time <= $4
 ORDER BY collection_time DESC
 LIMIT 1";
 
-    /// <summary>Whether a successful run of one collector in the window stored rows (#12963); a run logged without a count may have. $1 server_id,
+    /// <summary>The successful runs of one collector in the window, or no row when none of them stored a row (#12963). A run logged without a count may have. $1 server_id,
     /// $2 collector_name, $3/$4 window (naive UTC).</summary>
-    public const string RowsStoredInWindowSql = @"
-SELECT EXISTS
-(
-    SELECT 1
-    FROM collection_log
-    WHERE server_id = $1
-    AND   collector_name = $2
-    AND   status = 'SUCCESS'
-    AND   collection_time > $3
-    AND   collection_time <= $4
-    AND   COALESCE(rows_collected, 1) > 0
-)";
+    public const string RunsOfAWindowWithRowsSql = @"
+SELECT count(*)
+FROM collection_log
+WHERE server_id = $1
+AND   collector_name = $2
+AND   status = 'SUCCESS'
+AND   collection_time > $3
+AND   collection_time <= $4
+HAVING bool_or(COALESCE(rows_collected, 1) > 0)";
 
     /// <summary>The engine facts the not-collected gate asks (#12027): edition, kind, the Amazon RDS flags, the SQL Server and PostgreSQL majors and the stored role. $1 server_id.</summary>
     public const string ServerEngineGateSql = @"

@@ -346,8 +346,7 @@ public sealed class DarlingMcpQueryHeatmapTools
         if (!hasInWindow && await DarlingMcpWindowNotice.NotHeldAsync(
             postgres, serverId, "query_stats", start, end, () => Task.FromResult(notice), "query stats", "the grid cannot be drawn", cancellationToken) is { } notHeld)
         {
-            return await DarlingServerOfflineNote.UnavailableOrEmptyAsync(
-                postgres, serverId, serverName, end, McpHelpers.Status("unavailable", notHeld.Finding, notHeld.Notice.AsHints()), cancellationToken);
+            return McpHelpers.Status("unavailable", notHeld.Finding, notHeld.Notice.AsHints());
         }
 
         if (!hasAny)

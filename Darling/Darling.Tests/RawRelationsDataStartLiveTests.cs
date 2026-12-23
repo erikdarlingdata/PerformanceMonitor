@@ -51,7 +51,8 @@ public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloor
             await RowAsync(c, id, name, table, Now.AddDays(-2));
         }
 
-        Assert.Null(await ProbeAsync(table, id, Now.AddDays(-11), Now.AddDays(-9)));
+        /* A live read's end carries ticks that PostgreSQL does not keep. */
+        Assert.Null(await ProbeAsync(table, id, Now.AddDays(-11), Now.AddDays(-9).AddTicks(7)));
     }
 
     [Theory]
@@ -148,6 +149,134 @@ public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloor
         Assert.All(doc.RootElement.GetProperty("sources").EnumerateArray(), s => Assert.Equal("empty", s.GetProperty("state").GetString()));
     }
 
+    /// <summary>The newest run lies hours before the window's end, so the server counts as offline there. Its rows were still recorded.</summary>
+    [Fact]
+    public async Task AServerThatStoppedInsideThePurgedWindow_IsNotHeld_AndNotCalledUnrecorded_AgainstDevPostgres()
+    {
+        await using var c = await OpenAsync();
+        var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
+        var end = Now.AddDays(-45);
+        foreach (var collector in new[] { "pg_wait_stats", "pg_statement_stats", "pg_blocking", "pg_xmin_horizon", "pg_session_states", "query_stats" })
+        {
+            await RunAsync(c, id, name, collector, end.AddHours(-9), rows: 5);
+            await RunAsync(c, id, name, collector, end.AddHours(-8), rows: 5);
+        }
+
+        var source = _store.DataSource!;
+        AssertNotHeld(await DarlingMcpPgWaitTools.GetPgWaitStats(source, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct), "empty");
+        AssertNotHeld(await DarlingMcpPgStatementTools.GetPgTopQueries(source, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct), "empty");
+        AssertNotHeld(await DarlingMcpPgBlockingTools.GetPgBlocking(source, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct), "empty");
+        AssertNotHeld(await DarlingMcpPgXminTools.GetPgXminHorizon(source, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct), "empty");
+        AssertNotHeld(await DarlingMcpPgSessionStatesTools.GetPgSessionStates(source, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct), "empty");
+        AssertNotHeld(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(
+            source, name, hours_back: 24, metric: "logical_reads", as_of: AsOf(end), cancellationToken: Ct), "unavailable");
+    }
+
+    [Theory]
+    [InlineData("query_stats", 0)]
+    [InlineData("query_stats", 8)]
+    [InlineData("procedure_stats", 0)]
+    [InlineData("procedure_stats", 8)]
+    [InlineData("query_store_stats", 0)]
+    [InlineData("query_store_stats", 8)]
+    public async Task TheTopReads_ForAPurgedWindow_SayItIsNotHeld_AgainstDevPostgres(string table, int stoppedHoursBeforeTheEnd)
+    {
+        await using var c = await OpenAsync();
+        var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
+        var end = Now.AddDays(-10);
+        await RunAsync(c, id, name, table, end.AddHours(-9), rows: 5);
+        await RunAsync(c, id, name, table, end.AddHours(-stoppedHoursBeforeTheEnd), rows: 5);
+
+        var (json, rowsName, unknown) = table switch
+        {
+            "query_stats" => (await DarlingMcpDataTools.GetTopQueriesByCpu(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct),
+                "query stats", "no query can be ranked"),
+            "procedure_stats" => (await DarlingMcpDataTools.GetTopProceduresByCpu(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct),
+                "procedure stats", "no procedure can be ranked"),
+            _ => (await DarlingMcpDataTools.GetQueryStoreTop(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct),
+                "Query Store", "no query can be ranked"),
+        };
+
+        AssertNotHeld(json, "empty");
+        Assert.Equal(DarlingMcpWindowNotice.NotHeldFinding(rowsName, unknown, 2), MessageOf(json));
+    }
+
+    /// <summary>A run stamped just inside the window stored the rows of its start, just before the window. Those are kept, so nothing was purged.</summary>
+    [Fact]
+    public async Task ATopRead_WhoseOnlyStoredRowsLieJustBeforeTheWindow_IsNotCalledPurged_AgainstDevPostgres()
+    {
+        await using var c = await OpenAsync();
+        var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
+        var start = Now.AddDays(-2);
+        await RowAsync(c, id, name, "query_stats", start.AddSeconds(-2));
+        await RunAsync(c, id, name, "query_stats", start.AddSeconds(2), rows: 1);
+        await RunAsync(c, id, name, "query_stats", start.AddHours(24), rows: 0);
+
+        var json = await DarlingMcpDataTools.GetTopQueriesByCpu(_store.DataSource!, name, hours_back: 24, as_of: AsOf(start.AddHours(24)), cancellationToken: Ct);
+
+        Assert.Equal("empty", DarlingMcpTestData.StatusOf(json));
+        Assert.NotEqual(DarlingMcpWindowNotice.NotHeldFinding("query stats", "no query can be ranked", 2), MessageOf(json));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task QueryStoreRegressions_WithEveryRawRowPurged_IsNotHeld_AgainstDevPostgres(int stoppedHoursBeforeTheEnd)
+    {
+        await using var c = await OpenAsync();
+        var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
+        var end = Now.AddDays(-10);
+        await RunAsync(c, id, name, "query_store_stats", end.AddDays(-3), rows: 5);
+        await RunAsync(c, id, name, "query_store_stats", end.AddHours(-stoppedHoursBeforeTheEnd), rows: 5);
+
+        var json = await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct);
+
+        AssertNotHeld(json, "unavailable");
+        Assert.Equal(DarlingMcpWindowNotice.NotHeldFinding("Query Store", "there is nothing to compare", 2), MessageOf(json));
+    }
+
+    [Theory]
+    [InlineData("EXTENSION_MISSING", "precondition")]
+    [InlineData(null, "unavailable")]
+    public async Task IndexCandidates_WithOneSourcePurged_KeepTheOtherSourcesStatusOnTop_AgainstDevPostgres(string? otherRunStatus, string expected)
+    {
+        await using var c = await OpenAsync();
+        var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
+        var end = Now.AddDays(-45);
+        await RunAsync(c, id, name, "pg_index_gaps", end, rows: 5);
+        if (otherRunStatus is not null)
+        {
+            await RunAsync(c, id, name, "pg_predicate_stats", end, rows: 0, otherRunStatus);
+        }
+
+        using var doc = JsonDocument.Parse(
+            await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidates(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct));
+
+        Assert.Equal(expected, doc.RootElement.GetProperty("status").GetString());
+        Assert.False(doc.RootElement.TryGetProperty("hints", out _));
+        Assert.Contains(doc.RootElement.GetProperty("sources").EnumerateArray(), s => s.GetProperty("state").GetString() == expected);
+    }
+
+    [Fact]
+    public async Task HighImpact_WithTheWindowPurged_SaysSo_AsItsHintsDo_AgainstDevPostgres()
+    {
+        await using var c = await OpenAsync();
+        var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
+        await RunAsync(c, id, name, "query_stats", Now.AddDays(-5), rows: 5);
+        await RunAsync(c, id, name, "wait_stats", Now, rows: 5);
+
+        var json = await DarlingMcpFinOpsTools.GetFinOps(_store.DataSource!, "high_impact", name, hours_back: 168, cancellationToken: Ct);
+
+        AssertNotHeld(json, "empty");
+        Assert.Equal(DarlingMcpWindowNotice.NotHeldFinding("query stats", "no query can be ranked", 1), MessageOf(json));
+    }
+
+    private static string? MessageOf(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.GetProperty("message").GetString();
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private static string AsOf(DateTime naiveUtc) => WebDataStartNote.FormatWindowEnd(DateTime.SpecifyKind(naiveUtc, DateTimeKind.Utc));
@@ -181,7 +310,7 @@ public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloor
             "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) "
             + "VALUES ($1, $2, $3, $4, $5, 12, $6, $7)",
             CollectionIdGenerator.Next(), id, name,
-            CollectorCatalog.All.Single(s => s.TargetTable == table).Name, at, status, rows);
+            CollectorCatalog.All.Single(s => s.TargetTable == table || s.Name == table).Name, at, status, rows);
 
     private static Task RowAsync(NpgsqlConnection c, int id, string name, string table, DateTime at) =>
         DarlingMcpTestData.ExecAsync(c, Ct, table switch

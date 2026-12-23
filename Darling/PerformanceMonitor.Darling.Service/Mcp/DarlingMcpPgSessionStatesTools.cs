@@ -518,7 +518,8 @@ public sealed class DarlingMcpPgSessionStatesTools
 
         if (DarlingMcpWindowNotice.HoldsNothing(notice))
         {
-            return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, displayName, end, McpHelpers.Status(
+            /* No offline sentence in front (#12963): the rows were recorded, so "nothing was recorded" would be false. */
+            return McpHelpers.Status(
                 "empty",
                 DarlingMcpWindowNotice.NotHeldFinding(
                     "session", "no session can be shown", kept.CapturesTotal,
@@ -530,7 +531,7 @@ public sealed class DarlingMcpPgSessionStatesTools
                     effective_start = notice.EffectiveStart,
                     window_truncated = notice.WindowTruncated,
                     truncation_note = notice.TruncationNote,
-                }), cancellationToken, start);
+                });
         }
 
         if (kept.CapturesTotal > 0)
@@ -539,8 +540,8 @@ public sealed class DarlingMcpPgSessionStatesTools
                 "empty",
                 McpHelpers.QuietUnlessCut(
                     notice.WindowTruncated, notice.EffectiveStart,
-                    factual: $"No session held a transaction open past the collector's floor on {displayName} in the last "
-                        + $"{CountText.Plural(hoursBack, "hour")}, across {CountText.Plural(kept.CapturesTotal, "capture")}",
+                    factual: $"No session held a transaction open past the collector's floor on {displayName} "
+                        + $"{McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, across {CountText.Plural(kept.CapturesTotal, "capture")}",
                     coveredClaim: ". This is the healthy "
                         + "state and a real all-clear rather than missing data - the collector stores nothing when "
                         + "every transaction is short.",

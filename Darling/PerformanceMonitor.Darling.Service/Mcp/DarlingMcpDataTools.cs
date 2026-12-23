@@ -116,6 +116,21 @@ public sealed partial class DarlingMcpDataTools
         return node.ToJsonString(McpHelpers.JsonOptions);
     }
 
+    /// <summary>
+    /// #12963: the answer of an empty top read that landed on the raw tier when that tier's rows of the window were stored and purged,
+    /// else null. Asked before the filters' own sentences, which would speak for rows nobody read, and returned without the offline
+    /// sentence. <paramref name="setup"/> is the read's engine and precondition answer, which still comes first.
+    /// </summary>
+    private static async Task<string?> PurgedRawAnswerAsync(
+        NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, string collector, string table,
+        DateTime start, DateTime end, CollectorRunFacts facts, string rowsName, string unknown, Func<Task<string?>> setup, CancellationToken cancellationToken) =>
+        await DarlingMcpWindowNotice.NotHeldAsync(
+            postgres, resolved.ServerId, collector, start, end,
+            () => DarlingMcpWindowNotice.ReadForCollectorTableAsync(postgres, table, resolved.ServerName, start, end, emptyAnswer: true, null, cancellationToken),
+            rowsName, unknown, cancellationToken, facts) is { } found
+            ? await setup() ?? McpHelpers.Status("empty", found.Finding, found.Notice.AsHints())
+            : null;
+
     private static readonly DataWindowFloor.Source[] BlockingStatsBlockingSources =
         [DataWindowFloor.Source.ForCollectorTable("blocked_process_reports"), DataWindowFloor.Source.ForCollectorTable("dmv_blocking_snapshots")];
 }
