@@ -50,6 +50,9 @@ public sealed class PgPatroniClusterCollector : PostgresCollectorDefinitionBase<
 
     public override string? WatermarkColumn => null;
 
+    /* A row per member per minute with a time index, and a hypertable would move the refresh grid. */
+    public override bool StaysPlainTable => true;
+
     public override bool IsDarlingOnly => true;
 
     public override bool AppliesTo(CollectorTargetInfo target) => PatroniApplies(target);

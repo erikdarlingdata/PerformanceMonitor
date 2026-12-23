@@ -61,7 +61,7 @@ import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
 import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_SCHEMA_CHANGE_COLUMNS, PG_AUDIT_COLUMNS, PG_SECURITY_COLUMNS } from "./server-tabs/pg-config.js";
 import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
 import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS, PG_HOST_SERIES, PG_HOST_STATS } from "./server-tabs/pg-overview.js";
-import { PG_REPLICATION_STATS_COLUMNS, PG_SLOT_COLUMNS, PG_SUBSCRIPTION_COLUMNS } from "./server-tabs/pg-replication.js";
+import { PG_REPLICATION_STATS_COLUMNS, PG_SLOT_COLUMNS, PG_PATRONI_PANELS, PG_SUBSCRIPTION_COLUMNS } from "./server-tabs/pg-replication.js";
 import { PG_BLOAT_STATS, PG_INDEX_USAGE_STATS, PG_INDEX_BLOAT_COLUMNS, PG_BLOAT_COLUMNS, PG_BLOAT_ROWS, PG_INDEX_USAGE_COLUMNS, PG_INDEX_USAGE_ROWS, PG_INDEX_GAPS_COLUMNS } from "./server-tabs/pg-storage.js";
 import { PG_WRAPAROUND_THRESHOLD_STATS, PG_SESSION_STATE_STATS, PG_AUTOVACUUM_COLUMNS, PG_VACUUM_ADVICE_COLUMNS, pgVacuumAdviceBelow, PG_WRAPAROUND_COLUMNS, PG_WRAPAROUND_TABLE_COLUMNS, PG_XMIN_COLUMNS, PG_SESSION_STATE_COLUMNS } from "./server-tabs/pg-vacuum.js";
 import { pgWaitTrendSpecs, pgWaitLoadTrendSpecs, pgWaitSamplingBackendsNote, pgWaitSamplingColumnsFor, PG_WAIT_SAMPLING_COLUMNS, PG_KERNEL_COLUMNS, PG_WAIT_COLUMNS } from "./server-tabs/pg-waits.js";
@@ -2089,6 +2089,7 @@ export const POSTGRES_TABS = [
     id: "replication",
     label: "Replication",
     build: (server, ctx) => [
+      ...fanout("get_pg_patroni", { server }, PG_PATRONI_PANELS),
       ...fanout("get_pg_replication_slots", { server, hours: ctx.hours }, [
         {
           title: "Slot Summary",

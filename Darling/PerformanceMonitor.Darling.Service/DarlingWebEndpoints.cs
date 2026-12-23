@@ -86,8 +86,6 @@ public static partial class DarlingWebEndpoints
     public static readonly IReadOnlySet<string> ExcludedToolNames = new HashSet<string>(StringComparer.Ordinal)
     {
         "analyze_server",
-        /* #12875: no web panel yet. It comes with the next part. */
-        "get_pg_patroni",
         /* #12844: no web panel yet. It comes with the next part. */
         "get_pg_bouncer",
         // #9642: the web access groups are managed from the Viewer and these MCP tools. The web dashboard serves no page for them, so a group list is not a page read.

@@ -516,7 +516,7 @@ public sealed class PgLogEventMetricsRungTests
 
         /* No table, no collector, no tool: THIS rung moved no census. Restated as the current figures (72 / 29
            since V136's pg_database_size_stats, #3691) rather than as "unchanged", which is the claim made. */
-        Assert.Equal(79, TimescaleSupport.HypertableCount);
+        Assert.Equal(78, TimescaleSupport.HypertableCount);
         /* 33 since #12056: pg_instance_events, pg_instance_metrics and pg_instance_cluster (V370), on top of #12052's pg_sequence_capacity. */
 /* 34 since #12101: pg_subscription_stats (V372), 35 since #12096 and #12097: pg_disk_usage (V373), 36 since #12103: pg_cron_job_runs (V374), 37 since #12099: pg_standby_stats (V375), 38 since #12100: pg_host_stats (V376), 39 since #12133: pg_wraparound_tables (V378), 40 since #12132: pg_autovacuum_workers (V379), 41 since #12137: pg_index_gaps (V380), 42 since #12136: pg_slru_stats (V383), 43 since #12055: pg_wait_insights (V384), 44 since #12756: pg_progress (V398), 45 since #12757: pg_function_stats (V399). */
         /* 46 since #12769: pg_connection_stats (V400). */

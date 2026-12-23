@@ -3186,6 +3186,84 @@ internal static class PgDisplay
         .ThenBy(r => r.SubscriptionName, StringComparer.Ordinal)
         .ToList();
 
+    /// <summary>One member of the Patroni Cluster grid (#12875).</summary>
+    internal sealed class PatroniMemberRow
+    {
+        public string Member { get; init; } = "";
+        public string Role { get; init; } = "";
+        public string State { get; init; } = "";
+        public string Lag { get; init; } = "";
+        public long LagSort { get; init; }
+        public long? Timeline { get; init; }
+        /// <summary>True for a state other than running, streaming or archive recovery. The row is tinted.</summary>
+        public bool IsUnhealthy { get; init; }
+    }
+
+    /// <summary>One line of the Promotions grid (#12875).</summary>
+    internal sealed class PatroniPromotionRow
+    {
+        public string Time { get; init; } = "";
+        public DateTime TimeUtc { get; init; }
+        public string NewLeader { get; init; } = "";
+        public long Timeline { get; init; }
+    }
+
+    private const string PatroniNone = "\u2014";
+
+    /// <summary>Leader first, then by name. The leader has no lag, and a replica's missing lag is unknown.</summary>
+    internal static List<PatroniMemberRow> PatroniMembers(IEnumerable<DarlingPgPatroniReader.PgPatroniMemberRow> members) =>
+        members.Select(m =>
+            {
+                var leads = m.Role is "leader" or "standby_leader" or "promoted";
+                return new PatroniMemberRow
+                {
+                    Member = m.Name ?? PatroniNone,
+                    Role = m.Role ?? PatroniNone,
+                    State = m.State ?? PatroniNone,
+                    Lag = leads ? PatroniNone : m.LagBytes is long lag ? Bytes(lag) : "unknown",
+                    LagSort = leads ? -2 : m.LagBytes ?? -1,
+                    Timeline = m.Timeline,
+                    IsUnhealthy = m.State is not (null or "" or "running" or "streaming" or "in archive recovery"),
+                };
+            })
+            .OrderByDescending(r => r.LagSort == -2)
+            .ThenBy(r => r.Member, StringComparer.Ordinal)
+            .ToList();
+
+    /// <summary>The history rows in the reader's order, newest first, with times in the display zone.</summary>
+    internal static List<PatroniPromotionRow> PatroniPromotions(IEnumerable<DarlingPgPatroniReader.PgPatroniHistoryRow> history) =>
+        history.Select(h => new PatroniPromotionRow
+        {
+            Time = h.EventTimeUtc is null ? PatroniNone : SnapshotTime(h.EventTimeUtc),
+            TimeUtc = h.EventTimeUtc ?? DateTime.MinValue,
+            NewLeader = string.IsNullOrEmpty(h.NewLeader) ? PatroniNone : h.NewLeader,
+            Timeline = h.Timeline,
+        })
+        .ToList();
+
+    /// <summary>The line above the Patroni grids, empty when there is nothing to say.</summary>
+    internal static string PatroniNote(
+        DarlingPgPatroniReader.PgPatroniSnapshot? snapshot, DarlingPgPatroniReader.PgPatroniRun? run, DateTime nowUtc)
+    {
+        var lines = new List<string>();
+        if (snapshot?.Paused == true)
+        {
+            lines.Add("Failover is paused.");
+        }
+
+        if (snapshot is not null && nowUtc - snapshot.CollectionTimeUtc > DarlingPgPatroniReader.StaleAfter)
+        {
+            lines.Add($"Last read {SnapshotTime(snapshot.CollectionTimeUtc)}, more than 5 minutes ago.");
+        }
+
+        if (run is { } r && r.Status != "SUCCESS" && !string.IsNullOrEmpty(r.Error))
+        {
+            lines.Add(r.Error);
+        }
+
+        return string.Join(" ", lines);
+    }
+
     /// <summary>One running autovacuum worker of the newest sample (#12132). A run is one pid in one transaction, so <see cref="Running"/> counts from the worker's own transaction start.</summary>
     internal sealed class AutovacuumWorkerRow
     {

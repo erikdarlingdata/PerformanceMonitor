@@ -206,6 +206,7 @@ public sealed class ViewerGridTimeColumnSortMemberTests
         { "ViewerServerTab.xaml", "PgCronJobsGrid", "LastRunEnded", Name(typeof(PgDisplay.PgCronJobDisplayRow)), "LastRunEndedUtc" },
         { "ViewerServerTab.xaml", "PgIndexGapsGrid", "CaptureTime", Name(typeof(PgDisplay.IndexGapRow)), "CaptureTimeUtc" },
         { "ViewerServerTab.xaml", "PgSubscriptionsGrid", "CaptureTime", Name(typeof(PgDisplay.SubscriptionRow)), "CaptureTimeUtc" },
+        { "ViewerServerTab.xaml", "PgPatroniPromotionsGrid", "Time", Name(typeof(PgDisplay.PatroniPromotionRow)), "TimeUtc" },
         { "ViewerServerTab.xaml", "PgDiskUsageGrid", "CaptureTime", Name(typeof(PgDisplay.DiskUsageRow)), "CaptureTimeUtc" },
         { "ViewerServerTab.xaml", "PgPlanCaptureGrid", "CaptureTime", Name(typeof(PgDisplay.PlanCaptureRow)), "CaptureTimeUtc" },
         { "ViewerServerTab.xaml", "PgAutovacuumWorkersGrid", "CaptureTime", Name(typeof(PgDisplay.AutovacuumWorkerRow)), "CaptureTimeUtc" },
@@ -255,6 +256,7 @@ public sealed class ViewerGridTimeColumnSortMemberTests
     private static readonly Dictionary<(string File, string Grid, string Property), string> NotTimes = new()
     {
         [("CollectionLogWindow.xaml", "LogDataGrid", "RowsCollected")] = "a row count",
+        [("ViewerServerTab.xaml", "PgPatroniPromotionsGrid", "Timeline")] = "a timeline number",
         [("ViewerServerTab.xaml", "QuerySnapshotsGrid", "ElapsedTimeFormatted")] = "a duration, sorted by its millisecond count",
         [("ViewerServerTab.xaml", "CurrentActiveQueriesGrid", "ElapsedTimeFormatted")] = "a duration, sorted by its millisecond count",
         [("WaitDrillDownWindow.xaml", "ResultsDataGrid", "ElapsedTimeFormatted")] = "a duration, sorted by its millisecond count",

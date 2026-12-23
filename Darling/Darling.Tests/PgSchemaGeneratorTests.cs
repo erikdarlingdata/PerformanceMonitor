@@ -87,7 +87,7 @@ public sealed class PgSchemaGeneratorTests
         /* 102 since #12769: pg_connection_stats (V400), a hypertable, so the hypertable count rises by one. */
         /* 103 since #12809: pg_schema_changes (V402), a hypertable, so the hypertable count rises by one. */
         /* 104 since #12816: pg_security_checks (V403), a plain table. */
-        /* 106 since #12875: pg_patroni_cluster (V407), a hypertable, and pg_patroni_history, a plain table. */
+        /* 106 since #12875: pg_patroni_cluster and pg_patroni_history (V407), plain tables. */
         /* 109 since #12844: the three PgBouncer tables (V409), one hypertable and two plain tables. */
         Assert.Equal(109, CollectorCatalog.All.Count);
 

@@ -75,6 +75,8 @@ internal static class DarlingTriageEndpoint
         (PerformanceMonitor.Alerting.PostgresAlertEvaluator.ConnectionSaturationClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.ConnectionSaturationMetric),
         (PerformanceMonitor.Alerting.PostgresAlertEvaluator.IdleInTransactionClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.IdleInTransactionMetric),
         (PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagMetric),
+        (PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniNoLeaderClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniNoLeaderMetric),
+        (PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniMemberDownClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniMemberDownMetric),
         (PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowMetric),
         (PerformanceMonitor.Alerting.WaitPileupEvaluator.ClearedTitle, PerformanceMonitor.Alerting.WaitPileupEvaluator.MetricName),
         ("tempdb Space Resolved", "tempdb Space"),
@@ -401,6 +403,16 @@ internal static class DarlingTriageEndpoint
             },
             ["PostgreSQL Replication Lag"] = new[]
             {
+                S("Replication stats", "get_pg_replication_stats", ("hours", "24"), ("limit", "25")),
+            },
+            ["PostgreSQL Cluster No Leader"] = new[]
+            {
+                S("Patroni cluster", "get_pg_patroni", ("limit", "20")),
+                S("Replication stats", "get_pg_replication_stats", ("hours", "24"), ("limit", "25")),
+            },
+            ["PostgreSQL Cluster Member Down"] = new[]
+            {
+                S("Patroni cluster", "get_pg_patroni", ("limit", "20")),
                 S("Replication stats", "get_pg_replication_stats", ("hours", "24"), ("limit", "25")),
             },
             ["PostgreSQL Idle In Transaction"] = new[]

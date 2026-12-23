@@ -836,6 +836,18 @@ LIMIT 1";
     public Task<List<DarlingPgSubscriptionReader.PgSubscriptionRow>> GetPgSubscriptionsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgSubscriptionReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
+
+    /// <summary>The newest Patroni snapshot, the newest run of its collector and the timeline history (#12875), read at the same time.</summary>
+    public async Task<(DarlingPgPatroniReader.PgPatroniSnapshot? Snapshot, DarlingPgPatroniReader.PgPatroniRun? Run, IReadOnlyList<DarlingPgPatroniReader.PgPatroniHistoryRow> History)> GetPgPatroniAsync(
+        int serverId, CancellationToken cancellationToken = default)
+    {
+        var snapshot = DarlingPgPatroniReader.GetSnapshotAsync(_dataSource, serverId, cancellationToken);
+        var run = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, cancellationToken);
+        var history = DarlingPgPatroniReader.GetHistoryAsync(_dataSource, serverId, 20, cancellationToken);
+        await Task.WhenAll(snapshot, run, history);
+        return (await snapshot, await run, await history);
+    }
+
     /// <summary>The workers of the newest autovacuum sample in the window and the window's saturation counts (#12132), the same reads <c>get_pg_autovacuum_workers</c> serves.</summary>
     public async Task<(List<DarlingPgAutovacuumWorkersReader.PgAutovacuumWorkerRow> Newest, DarlingPgAutovacuumWorkersReader.PgAutovacuumWindow Window)> GetPgAutovacuumWorkersAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
