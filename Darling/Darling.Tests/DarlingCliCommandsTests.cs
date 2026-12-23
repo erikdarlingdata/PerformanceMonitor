@@ -338,7 +338,7 @@ public sealed class DarlingCliCommandsTests
         /* #12099, #12096, #12100: pg_standby_stats reads a standby's own state and runs only in recovery off Aurora, and pg_disk_usage reads the local pg_wal and the WAL archiver, which an Aurora cluster does not have, and pg_host_stats reads the host through the system_stats extension, which an Aurora cluster does not allow, so an Aurora writer skips those three. Every other PostgreSQL collector still applies. */
         /* #12551: pg_kernel_stats and pg_predicate_stats read an extension Aurora does not offer. */
         Assert.Equal(
-            new[] { "pg_disk_usage", "pg_host_stats", "pg_kernel_stats", "pg_predicate_stats", "pg_standby_stats" },
+            new[] { "pg_disk_usage", "pg_host_stats", "pg_kernel_stats", "pg_patroni_cluster", "pg_patroni_history", "pg_predicate_stats", "pg_standby_stats" },
             skipped.Order(StringComparer.Ordinal));
 
         var line = DarlingCliCommands.FormatProbeLine("aurora-writer", PostgresProbe());
