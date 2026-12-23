@@ -151,6 +151,7 @@ public sealed class ReadAdmissionCoverageCensusTests
         [WebFile + "PATCH \"/api/mute-rules/{id}\""] = "write",
         [WebFile + "PUT \"/api/mute-rules/{id}/enabled\""] = "write",
         [WebFile + "DELETE \"/api/mute-rules/{id}\""] = "write",
+        [WebFile + "POST \"/api/mute-rules/purge-expired\""] = "write",
         [WebFile + "POST \"/api/servers\""] = "admin write",
         [WebFile + "PATCH \"/api/servers/{id:int}\""] = "admin write",
         [WebFile + "POST \"/api/alert-history/dismiss\""] = "write",

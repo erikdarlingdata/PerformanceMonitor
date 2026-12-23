@@ -1850,7 +1850,7 @@ public static partial class DarlingWebEndpoints
     /// <summary>The bare-array list wire shape (no definition body), with <c>enabled</c> so the list can badge a paused rule and
     /// <c>last_fired</c> (#3360), the naive-UTC ISO-8601 instant the rule last fired (null when never). Shared with the MCP list surface
     /// through this builder and <see cref="CustomAlertRuleSummary"/>.</summary>
-    internal static JsonArray BuildRuleSummariesNode(IReadOnlyList<CustomAlertRuleSummary> rules)
+    internal static JsonArray BuildRuleSummariesNode(IReadOnlyList<CustomAlertRuleSummary> rules, IReadOnlyDictionary<long, int>? firing = null)
     {
         var array = new JsonArray();
         foreach (var rule in rules)
@@ -1868,6 +1868,9 @@ public static partial class DarlingWebEndpoints
                 ["expires_at_utc"] = CustomAlertExpiry.Format(rule.ExpiresAtUtc),
                 ["expired"] = rule.IsExpiredAt(DateTime.UtcNow),
             });
+            /* #12805: how many servers the rule is firing on, when the caller read the state rows; a rule with none is 0. */
+            if (firing is not null)
+                array[^1]!["firing_servers"] = firing.TryGetValue(rule.Id, out var servers) ? servers : 0;
         }
 
         return array;

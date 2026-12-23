@@ -181,7 +181,7 @@ export async function renderKnownPatterns(main) {
   const newBtn = canEdit ? el("button", { class: "btn primary", type: "button", text: "New known pattern" }) : null;
   const headEl = el("div", { class: "page-head" }, [
     el("h2", { text: "Known Patterns" }),
-    el("div", { class: "meta", text: "what an operator already knows about an alert: shown beside matching alerts, nothing is suppressed" }),
+    el("div", { class: "meta", text: "Notes for expected alerts, such as a nightly job. Matching alerts are not muted." }),
     el("div", { class: "spacer" }),
     newBtn,
   ]);
@@ -204,14 +204,14 @@ async function refreshList(state) {
   if (res.kind === "error") return mount(state.listBox, errorStrip(res.message));
   if (res.kind === "empty") {
     state.entries = [];
-    return mount(state.listBox, res.message ? plainEmptyStrip(res, "No known patterns are recorded.") : emptyStrip("No known patterns are recorded."));
+    return mount(state.listBox, res.message ? plainEmptyStrip(res, "No known patterns yet.") : emptyStrip("No known patterns yet."));
   }
   state.entries = (res.data && res.data.known_patterns) || [];
   drawList(state);
 }
 
 function drawList(state) {
-  if (!state.entries.length) return mount(state.listBox, emptyStrip("No known patterns are recorded."));
+  if (!state.entries.length) return mount(state.listBox, emptyStrip("No known patterns yet."));
   const head = ["Status", "Scope", "Note", "Expires", "Added by", state.canEdit ? "" : null]
     .filter((h) => h !== null)
     .map((h) => el("th", { text: h }));

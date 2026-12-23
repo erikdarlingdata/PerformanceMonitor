@@ -141,7 +141,7 @@ try {
     createTag: async () => {
       responder = () => ({ status: 201, body: { status: "created", tag: { tag_id: 9, name: "New" } } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New tag");
       await typeInto(main, "name", "  New ");
       await clickText(main, "Save");
       return { calls, text: paint() };
@@ -149,7 +149,7 @@ try {
     invalid: async () => {
       responder = () => ({ status: 400, body: { status: "invalid", refusal: "invalid_name", message: "A tag name must not be blank." } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New tag");
       await typeInto(main, "name", "X");
       await clickText(main, "Save");
       return { text: paint(), formOpen: buttons(main, "Save").length };
@@ -269,7 +269,7 @@ try {
     },
     pollKeepsForm: async () => {
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New tag");
       await typeInto(main, "name", "Half typed");
       const input = field(main, "name");
       tagList = [qtag(1, "Reports", null, [hashA], 1)];
@@ -282,7 +282,7 @@ try {
       gate = new Promise((r) => { release = r; });
       responder = () => ({ status: 201, body: { status: "created", tag: { tag_id: 9 } } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New tag");
       await typeInto(main, "name", "Again");
       const save = buttons(main, "Save")[0];
       const first = fire(save, "click");
@@ -296,7 +296,7 @@ try {
       await mountPage();
       await fire(nodeButton(main, 1), "click");
       return {
-        writes: ["New root tag", "New rule", "New child tag", "Edit", "Delete", "Assign a query", "Edit rule", "Delete rule"].map((t) => all(main, (n) => n.tag === "button" && n.textContent.startsWith(t)).length),
+        writes: ["New tag", "New rule", "New child tag", "Edit", "Delete", "Assign a query", "Edit rule", "Delete rule"].map((t) => all(main, (n) => n.tag === "button" && n.textContent.startsWith(t)).length),
         tree: all(main, (n) => n.attrs["data-tag-id"] !== undefined).length,
         rules: items("data-rule-id").length,
       };

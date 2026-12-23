@@ -193,10 +193,10 @@ export async function renderManageTags(main) {
   }
   const session = await getSession();
   const canEdit = !!session.can_edit;
-  const newRoot = canEdit ? lockButton({ class: "btn primary", type: "button", text: "New root tag", onClick: () => openForm({ mode: "create", values: { name: "", colour: "", parent_id: "" } }) }) : null;
+  const newRoot = canEdit ? lockButton({ class: "btn primary", type: "button", text: "New tag", onClick: () => openForm({ mode: "create", values: { name: "", colour: "", parent_id: "" } }) }) : null;
   const headEl = el("div", { class: "page-head" }, [
     el("h2", { text: "Manage Tags" }),
-    el("div", { class: "meta", text: canEdit ? "tags scope custom alert rules" : session.probe_failed === true ? "could not check this sign-in: tags can be viewed, not changed until you reload" : "read-only sign-in: tags can be viewed, not changed" }),
+    el("div", { class: "meta", text: canEdit ? "Tags are folders in the sidebar. A server can have several." : session.probe_failed === true ? "could not check this sign-in: tags can be viewed, not changed until you reload" : "read-only sign-in: tags can be viewed, not changed" }),
     el("div", { class: "spacer" }),
     newRoot,
   ]);
@@ -250,7 +250,7 @@ function refreshParentOptions(state) {
 function draw(state) {
   drawNotice(state);
   if (!state.forest.length) {
-    return mount(state.body, emptyStrip("No tags are defined." + (state.canEdit ? " Use New root tag to create one." : "")));
+    return mount(state.body, emptyStrip("No tags yet." + (state.canEdit ? " Use New tag to add one." : "")));
   }
   mount(state.body, el("div", { class: "tags-layout" }, [treeNode(state), el("div", { class: "tags-detail" }, [detailNode(state)])]));
 }

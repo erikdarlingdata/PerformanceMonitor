@@ -346,6 +346,8 @@ function detailBody(a, details, attached) {
   } else if (hasDetail) {
     body.push(el("div", { class: "detail-raw", text: shownDetail }));
   }
+  /* #12805: the Viewer's "Routing reason" row, not only the status cell's tooltip. */
+  if (a.routing_reason) body.push(el("div", { class: "detail-fields" }, [el("div", {}, [el("strong", { text: "Routing reason: " }), el("span", { text: a.routing_reason })])]));
   /* #7084 part 4: the analysis findings held back from paging because this engine alert was open (get_alert_details'
    * attached_findings, read when the row opened): each finding's time and story. */
   if (Array.isArray(attached) && attached.length > 0) {

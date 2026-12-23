@@ -1411,13 +1411,13 @@ export function findingsPanel(server, ctx, emptyText, loadingViz = null) {
    is a store read inside the same stopwatch and is recorded nowhere, which is why that column is a floor
    and "On Store" (the binary COPY of the collected rows) is not where the probe went either. */
 export const COLLECTION_LOG_COLUMNS = [
-  { key: "collection_time", label: "When", format: "time" },
+  { key: "collection_time", label: "Collection Time", format: "time" },
   { key: "collector", label: "Collector" },
   { key: "status", label: "Status", statusSev: true },
-  { key: "duration_ms", label: "Total", format: "ms" },
-  { key: "sql_duration_ms", label: "SQL", format: "ms" },
+  { key: "duration_ms", label: "Duration", format: "ms" },
+  { key: "sql_duration_ms", label: "SQL Duration", format: "ms" },
   { key: "sql_store_ms", label: "Store (in SQL)", format: "ms" },
-  { key: "store_duration_ms", label: "On Store", format: "ms" },
+  { key: "store_duration_ms", label: "Store Duration", format: "ms" },
   { key: "rows_collected", label: "Rows", format: "int" },
   /* #8096: the two long-text columns are one-line clamps that open on a click, the shape the Collectors grid uses for its notes: a wrapping
      column grows a long error or run note's row to eight or nine lines at laptop widths while the column itself sits past the grid's visible

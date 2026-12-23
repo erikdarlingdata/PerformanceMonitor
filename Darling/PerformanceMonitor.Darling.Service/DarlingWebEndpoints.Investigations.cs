@@ -57,9 +57,12 @@ public static partial class DarlingWebEndpoints
             try
             {
                 /* One row past the cap tells a full page from a cut one (#5903). */
-                var pending = await notes.ListPendingNotesAsync(PendingNotesLimit + 1, context.RequestAborted);
+                /* #12805: all=true answers every note with its state and decider, as the Viewer's list does. */
+                var body = context.Request.Query["all"] == "true"
+                    ? AllNotesBody(await notes.ListAllNotesAsync(AllNotesLimit + 1, context.RequestAborted))
+                    : PendingNotesBody(await notes.ListPendingNotesAsync(PendingNotesLimit + 1, context.RequestAborted));
                 return DarlingWebStatementSweep.JsonText(
-                    PendingNotesBody(pending), "/api/investigation-notes/pending", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
+                    body, "/api/investigation-notes/pending", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -470,6 +473,36 @@ public static partial class DarlingWebEndpoints
         }
 
         return new JsonObject { ["notes_returned"] = array.Count, ["truncated"] = pending.Count > PendingNotesLimit, ["notes"] = array };
+    }
+
+    /// <summary>The most notes the all-notes list answers, the Viewer's own bound.</summary>
+    internal const int AllNotesLimit = 500;
+
+    /// <summary>The <c>?all=true</c> list body (#12805): the pending body's keys plus <c>state</c>, <c>created_at_utc</c> and <c>decided_by</c>.</summary>
+    internal static JsonObject AllNotesBody(IReadOnlyList<InvestigationNoteListRow> notes)
+    {
+        var array = new JsonArray();
+        foreach (var note in notes.Take(AllNotesLimit))
+        {
+            array.Add(new JsonObject
+            {
+                ["note_id"] = note.NoteId,
+                ["server_id"] = note.ServerId,
+                ["server_name"] = note.ServerName,
+                ["metric_name"] = note.MetricName,
+                ["family"] = note.Family,
+                ["story_path_hash"] = note.StoryPathHash,
+                ["note_text"] = note.NoteText,
+                ["author"] = note.Author,
+                ["source_request_id"] = note.SourceRequestId?.ToString(),
+                ["state"] = note.State,
+                ["proposed_at_utc"] = note.CreatedAtUtc.ToString("o", CultureInfo.InvariantCulture),
+                ["expires_at_utc"] = note.ExpiresAtUtc.ToString("o", CultureInfo.InvariantCulture),
+                ["decided_by"] = note.DecidedBy,
+            });
+        }
+
+        return new JsonObject { ["notes_returned"] = array.Count, ["truncated"] = notes.Count > AllNotesLimit, ["notes"] = array };
     }
 
     internal static JsonObject NoteDecisionBody(string status, long noteId, string decidedBy) =>
@@ -900,6 +933,19 @@ public static partial class DarlingWebEndpoints
            204, deliberately: the envelope is the ONE shape both surfaces answer with, and it names the id the
            caller should stop citing. 404 unknown id. Permanent — prefer the enabled route for anything
            reversible. application/json required (the same CSRF discipline as the bodyless views DELETE). */
+        /* #12805: the Viewer's Purge Expired, the MCP tool's core. A literal path on a verb no {id} route uses. */
+        app.MapPost("/api/mute-rules/purge-expired", async (HttpContext context) =>
+        {
+            if (!IsJsonContentType(context.Request.ContentType))
+            {
+                return UnsupportedMediaTypeResult();
+            }
+
+            var stopwatch = Stopwatch.StartNew();
+            var result = await Mcp.DarlingMcpAlertTools.PurgeExpiredMuteRulesCore(store, DateTime.UtcNow);
+            return MuteRuleToolResult(result, "/api/mute-rules/purge-expired", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
+        });
+
         app.MapDelete("/api/mute-rules/{id}", async (HttpContext context, string id) =>
         {
             if (!IsJsonContentType(context.Request.ContentType))

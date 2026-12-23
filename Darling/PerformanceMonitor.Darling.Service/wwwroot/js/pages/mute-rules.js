@@ -247,6 +247,7 @@ export const createRule = (body) => send("POST", "/api/mute-rules", body);
 const patchRule = (id, body) => send("PATCH", "/api/mute-rules/" + encodeURIComponent(id), body);
 const setEnabled = (id, enabled) => send("PUT", "/api/mute-rules/" + encodeURIComponent(id) + "/enabled", { enabled });
 export const deleteRule = (id) => send("DELETE", "/api/mute-rules/" + encodeURIComponent(id));
+export const purgeExpiredRules = () => send("POST", "/api/mute-rules/purge-expired", {});
 
 /* ─────────────────────────── page ─────────────────────────── */
 
@@ -272,10 +273,12 @@ export async function renderMuteRules(main, query) {
   const session = await api.getSession();
   const canEdit = !!session.can_edit;
   const newBtn = canEdit ? el("button", { class: "btn primary", type: "button", text: "New rule" }) : null;
+  const purgeBtn = canEdit ? el("button", { class: "btn", type: "button", text: "Purge Expired", onClick: () => purge() }) : null;
   const headEl = el("div", { class: "page-head" }, [
     el("h2", { text: "Mute Rules" }),
-    el("div", { class: "meta", text: "suppressed alerts are still logged" }),
+    el("div", { class: "meta", text: "Muted alerts are collected and logged, but send no notification. Digest rules send them to the Daily Digest instead of paging." }),
     el("div", { class: "spacer" }),
+    purgeBtn,
     newBtn,
   ]);
   const formBox = el("div", {});
@@ -302,14 +305,14 @@ async function refreshList(state) {
   if (res.kind === "error") return mount(state.listBox, errorStrip(res.message));
   if (res.kind === "empty") {
     state.rules = [];
-    return mount(state.listBox, res.message ? plainEmptyStrip(res, "No mute rules are configured, so no alert is muted.") : emptyStrip("No mute rules are configured."));
+    return mount(state.listBox, res.message ? plainEmptyStrip(res, "No mute rules yet. Add one, or mute an alert in Alert History.") : emptyStrip("No mute rules yet. Add one, or mute an alert in Alert History."));
   }
   state.rules = (res.data && res.data.mute_rules) || [];
   drawList(state);
 }
 
 function drawList(state) {
-  if (!state.rules.length) return mount(state.listBox, emptyStrip("No mute rules are configured."));
+  if (!state.rules.length) return mount(state.listBox, emptyStrip("No mute rules yet. Add one, or mute an alert in Alert History."));
   const head = ["Status", "Scope", "External source", "Reason", "Schedule", "Starts", "Expires", "Created", state.canEdit ? "" : null]
     .filter((h) => h !== null)
     .map((h) => el("th", { text: h }));
@@ -389,6 +392,13 @@ async function remove(r) {
   if (!window.confirm("Delete this mute rule permanently?\n\n" + (r.match_summary || "Every alert") + "\n\nPausing keeps the rule; deleting cannot be undone.")) return;
   const res = await deleteRule(r.id);
   if (res.kind !== "ok" && res.kind !== "notfound") return notify(res.message, true);
+  await refreshList(live);
+}
+
+async function purge() {
+  if (!window.confirm("Delete every expired mute rule permanently?\n\nDeleting cannot be undone.")) return;
+  const res = await purgeExpiredRules();
+  if (res.kind !== "ok") return notify(res.message, true);
   await refreshList(live);
 }
 

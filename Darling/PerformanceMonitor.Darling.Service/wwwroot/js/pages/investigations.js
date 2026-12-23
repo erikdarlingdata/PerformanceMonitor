@@ -26,6 +26,7 @@
  */
 
 import { VIZ } from "../panels.js";
+import { reportLinksCell } from "./alerts.js";
 import { READ_FIELDS } from "../read-fields.js";
 import { getSession } from "../views-api.js";
 import { canCloseState, closeRequest, writeAccess, SIGN_IN_SENTENCE, CLOSE_REASON_MAX_LENGTH } from "../investigation-writes.js";
@@ -88,8 +89,18 @@ const serverColumn = (c) => ({
    screen). The grids that outgrow a window keep their less-read columns behind a column group: Lease until and Route sit in "Lease and route", off
    until its toggle is pressed, and Copy and the CSV carry them either way. */
 export const LEASE_GROUP = "Lease and route";
-export const REQUEST_COLUMNS = REQUEST_CATALOG_COLUMNS.map((c) =>
-  c.key === "display_name" ? serverColumn(c) : c.key === "lease_until" || c.key === "route_id" ? { ...c, group: LEASE_GROUP } : c);
+const GROUPED = ["lease_until", "route_id", "claim_count", "expires_at"];
+const claimsColumn = (c) => ({ ...c, render: (row) => (row.claim_count == null ? "—" : row.claim_count + " of 3") });
+const practiceColumn = (c) => ({ ...c, render: (row) => (row.practice_of ? "Practice" : "") });
+export const REQUEST_COLUMNS = REQUEST_CATALOG_COLUMNS.map((c) => {
+  const shaped = c.key === "display_name" ? serverColumn(c) : c.key === "claim_count" ? claimsColumn(c) : c.key === "practice_of" ? practiceColumn(c) : c;
+  return GROUPED.includes(c.key) ? { ...shaped, group: LEASE_GROUP } : shaped;
+});
+
+const ALERT_COLUMNS = [
+  { key: "alert_time", label: "Time", format: "time" },
+  { key: "metric_name", label: "Metric" },
+];
 
 /** The journal's columns, in the order the read gave them (newest first): the read's own, then the detail the page draws as text. */
 export const JOURNAL_COLUMNS = [...READ_FIELDS.get_investigation_reports.table.columns, { key: "detail_text", label: "Detail", wrap: true }];
@@ -282,6 +293,8 @@ function reportBlock(rep) {
   if (queries.length) {
     parts.push(el("div", {}, [el("strong", { text: "Queries run (" + queries.length + "): " }), ...queries.map((q) => el("pre", { class: "jh-detail-message", text: valueText(q) }))]));
   }
+  const links = reportLinksCell(rep.links);
+  if (links) parts.push(el("div", {}, [el("strong", { text: "Links: " }), links]));
   if (rep.family_of != null) parts.push(el("div", {}, [el("strong", { text: "Family of: " }), el("span", { text: valueText(rep.family_of) })]));
   return el("div", { class: "inv-report" }, parts);
 }
@@ -292,7 +305,7 @@ function detailPane(row, data, access, single, offNote) {
   const journal = journalRows(data, row.request_id);
   const claimed = claimedAt(journal, row.request_id);
   const facts = [
-    "State " + row.state,
+    "State " + row.state + (row.closed_reason ? " (" + row.closed_reason + ")" : ""),
     row.claimed_by ? "agent " + row.claimed_by : "no agent",
     claimed ? "claimed " + localTime(claimed) : "never claimed",
     row.reported_at ? "reported " + localTime(row.reported_at) : "not reported",
@@ -311,6 +324,9 @@ function detailPane(row, data, access, single, offNote) {
   const closer = closeForm(row, access, offNote);
   if (closer) parts.push(closer);
 
+  const alerts = data && Array.isArray(data.alerts) ? data.alerts : [];
+  parts.push(section("Alerts", [VIZ.table({ alerts }, { id: "investigation-alerts", rowsKey: "alerts", columns: ALERT_COLUMNS, emptyText: "No alerts on this request." })]));
+
   if (reports.length) {
     parts.push(noticeStrip("An agent wrote this report, and nobody has reviewed it."));
     parts.push(section("Report" + (reports.length > 1 ? "s" : ""), reports.map(reportBlock)));
@@ -321,6 +337,8 @@ function detailPane(row, data, access, single, offNote) {
   if (data && data.brief != null) {
     const level = data.brief && data.brief.data_detail ? " (data detail: " + data.brief.data_detail + ")" : "";
     parts.push(section("Stored brief" + level, [el("pre", { class: "jh-detail-message", text: valueText(data.brief) })]));
+  } else {
+    parts.push(section("Stored brief", [emptyStrip("No brief yet: the brief is composed when an agent claims the request.")]));
   }
 
   const jparts = [];

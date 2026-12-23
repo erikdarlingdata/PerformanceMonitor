@@ -834,6 +834,17 @@ public sealed class DarlingWebEndpointsTests
     }
 
     [Fact]
+    public void BuildRuleSummariesNode_CarriesFiringServers_OnlyWhenTheStateWasRead()
+    {
+        var rule = new CustomAlertRuleSummary(7, "r", null, true, 1, DateTime.UtcNow, null, null, null);
+
+        /* #12805: a rule with no firing row is 0 (Quiet); with no state read the key is absent. */
+        Assert.Equal(2, (int)DarlingWebEndpoints.BuildRuleSummariesNode([rule], new Dictionary<long, int> { [7] = 2 })[0]!["firing_servers"]!);
+        Assert.Equal(0, (int)DarlingWebEndpoints.BuildRuleSummariesNode([rule], new Dictionary<long, int>())[0]!["firing_servers"]!);
+        Assert.False(((System.Text.Json.Nodes.JsonObject)DarlingWebEndpoints.BuildRuleSummariesNode([rule])[0]!).ContainsKey("firing_servers"));
+    }
+
+    [Fact]
     public void BuildRuleSummariesNode_CarriesLastFired_OrNullWhenNeverFired()
     {
         var firedAt = new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Utc);

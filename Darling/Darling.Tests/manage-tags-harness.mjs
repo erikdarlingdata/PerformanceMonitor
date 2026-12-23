@@ -119,13 +119,13 @@ try {
         order: nodes.map((n) => n.textContent),
         padding: all(main, (n) => n.tag === "li" && n.attrs.style).map((n) => n.attrs.style),
         swatches: all(main, (n) => n.tag === "span" && n.className === "tag-swatch").map((n) => n.attrs.style || null),
-        newRoot: buttons(main, "New root tag").length,
+        newRoot: buttons(main, "New tag").length,
       };
     },
     create: async () => {
       responder = (m) => m === "POST" ? { status: 201, body: { status: "created", tag: { tag_id: 9, name: "New" }, affected_rules: [{ rule_id: "r1", name: "Disk rule", effect: "gained", servers_gained_count: 2 }] } } : { status: 200, body: {} };
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New tag");
       await typeInto(main, "name", "  New ");
       await typeInto(main, "colour", "#112233");
       await clickText(main, "Save");
@@ -180,7 +180,7 @@ try {
     invalid: async () => {
       responder = () => ({ status: 400, body: { status: "invalid", message: "'colour' must be #RRGGBB." } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New tag");
       await typeInto(main, "name", "X");
       await clickText(main, "Save");
       return { text: paint() };
@@ -241,7 +241,7 @@ try {
     },
     tickForm: async () => {
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New tag");
       await typeInto(main, "name", "Typed");
       const before = field(main, "name");
       await mountPage();
@@ -250,7 +250,7 @@ try {
     },
     tickParents: async () => {
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New tag");
       await typeInto(main, "name", "Typed");
       const before = field(main, "name");
       forest.push(tag(5, "Added", null, 2, null));
@@ -283,7 +283,7 @@ try {
     dblSave: async () => {
       responder = () => ({ status: 201, body: { status: "created", tag: { tag_id: 9 }, affected_rules: [] } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New tag");
       await typeInto(main, "name", "Dup");
       const save = buttons(main, "Save")[0];
       let release;
@@ -348,7 +348,7 @@ try {
       responder = () => status === 0 ? { status: 200, body: {} } : { status, body: status === 403 ? { error: "Read-only sign-in." } : status === 404 ? { status: "not_found", refusal: "unknown_parent", message: "No such tag." } : status === 415 ? { error: "Content-Type must be application/json." } : { message: "Boom." } };
       networkDown = status === 0;
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New tag");
       await typeInto(main, "name", "Keep me");
       await clickText(main, "Save");
       const name = field(main, "name");
@@ -367,7 +367,7 @@ try {
       const util = await import(pathToFileURL(path.join(scratch, "util.js")).href);
       util.onSessionExpired((message, login) => expired.push([message, login]));
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New tag");
       await typeInto(main, "name", "Keep me");
       await clickText(main, "Save");
       return { expired, text: paint(), writes: calls.length, formOpen: buttons(main, "Save").length };
@@ -389,9 +389,9 @@ try {
     busyCancel: async () => {
       responder = () => ({ status: 201, body: { status: "created", tag: { tag_id: 9 }, affected_rules: [] } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New tag");
       await typeInto(main, "name", "Slow");
-      const openers = buttons(main, "New root tag");
+      const openers = buttons(main, "New tag");
       let release;
       gate = new Promise((r) => { release = r; });
       const p = Promise.resolve().then(() => buttons(main, "Save")[0].handlers.click[0]());
@@ -406,7 +406,7 @@ try {
     secondSave: async () => {
       responder = () => ({ status: 500, body: { message: "Boom." } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New tag");
       await typeInto(main, "name", "Again");
       await clickText(main, "Save");
       await clickText(main, "Save");
@@ -438,7 +438,7 @@ try {
       await mountPage();
       await fire(nodeButton(main, 1), "click");
       return {
-        newRoot: buttons(main, "New root tag").length,
+        newRoot: buttons(main, "New tag").length,
         writes: ["New child tag", "Edit", "Delete", "Apply", "Reset", "Save"].map((t) => buttons(main, t).length),
         disabled: [10, 11, 12].map((id) => box(main, id).disabled),
         tree: all(main, (n) => n.attrs["data-tag-id"] !== undefined).length,

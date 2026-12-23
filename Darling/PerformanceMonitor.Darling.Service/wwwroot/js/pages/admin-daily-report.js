@@ -164,6 +164,7 @@ export function dailyReportEditor(group, repaint) {
   const { preview, previewBox } = previewControls(() => busy, (v) => { busy = v; });
 
   return el("div", { class: "tag-form", "data-daily-report-form": "1" }, [
+    el("div", { class: "mute-label", text: "Covers the last 24 hours and goes to your notification channels." }),
     el("label", { class: "tag-field" }, [enabled, el("span", { text: " Send a daily health report" })]),
     el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Send at (HH:mm, in the time zone below):" }), sendAt]),
     el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Time zone (an IANA id such as America/New_York; blank uses the service host's zone):" }), zone]),
