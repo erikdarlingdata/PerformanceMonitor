@@ -584,9 +584,8 @@ public partial class ViewerServerTab
 
         var pendingRestart = rows.Where(r => r.PendingRestart).Select(r => r.Name).ToList();
 
-        PerformanceMonitor.Ui.EmptyState.SetMessage(PgServerConfigNote, PanelNote("pg_server_config", chosen.Count,
-            "This collector runs hourly, so a server added in the last hour has nothing here yet.")
-            + PgDisplay.ServerConfigNote(chosen.Count, pendingRestart));
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgServerConfigNote, (PgDisplay.ServerConfigNote(chosen.Count, pendingRestart) + " " + PanelNote("pg_server_config", chosen.Count,
+            "This collector runs hourly, so a server added in the last hour has nothing here yet.")).Trim());
     }
 
     /// <summary>The Blocking sub-tab of <c>PgActivitySubTabs</c> (its first).</summary>
