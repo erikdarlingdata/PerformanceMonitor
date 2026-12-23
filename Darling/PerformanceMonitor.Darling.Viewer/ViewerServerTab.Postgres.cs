@@ -842,10 +842,12 @@ public partial class ViewerServerTab
         }
         else
         {
+            using var readFanOut = ViewerReadFanOut.Of(2);
             var eventsStartTask = Timed(timer, "PostgreSQL instance events data start read", StartPgDataStartProbe("pg_instance_events", startUtc, endUtc));
             var eventsRead = Timed(timer, "PostgreSQL instance events read", _dataService.GetPgInstanceEventsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
             await AwaitReadWatchingProbeAsync(eventsRead, eventsStartTask, "PostgreSQL Instance Events");
             var page = await eventsRead;
+            readFanOut.Release();
             ClientStep(timer, "PostgreSQL instance events grid build", () => PgInstanceEventsGrid.ItemsSource = PgDisplay.InstanceEventRows(page.Rows));
 
             var eventsStart = await PgRangeAnswerAsync(await DataStartAnswerAsync(eventsStartTask, "PostgreSQL Instance Events"),
@@ -1804,10 +1806,12 @@ public partial class ViewerServerTab
 
     private async Task LoadPgSlotsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
+        using var readFanOut = ViewerReadFanOut.Of(2);
         var dataStartTask = Timed(timer, "PostgreSQL slots data start read", StartPgDataStartProbe("pg_replication_slot_stats", startUtc, endUtc));
         var slotsRead = Timed(timer, "PostgreSQL slots read", _dataService.GetPgSlotsAsync(_server.ServerId, startUtc, endUtc));
         await AwaitReadWatchingProbeAsync(slotsRead, dataStartTask, "PostgreSQL Replication Slots");
         var rows = await slotsRead;
+        readFanOut.Release();
 
         var current = rows.Where(r => r.IsCurrent).ToList();
         ClientStep(timer, "PostgreSQL replication slots grid build", () => PgReplicationSlotsGrid.ItemsSource = current.Select(PgDisplay.Slot).ToList());
@@ -1837,10 +1841,12 @@ public partial class ViewerServerTab
             return;
         }
 
+        using var readFanOut = ViewerReadFanOut.Of(2);
         var dataStartTask = Timed(timer, "PostgreSQL subscriptions data start read", StartPgDataStartProbe("pg_subscription_stats", startUtc, endUtc));
         var subscriptionsRead = Timed(timer, "PostgreSQL subscriptions read", _dataService.GetPgSubscriptionsAsync(_server.ServerId, startUtc, endUtc));
         await AwaitReadWatchingProbeAsync(subscriptionsRead, dataStartTask, "PostgreSQL Subscriptions");
         var stored = await subscriptionsRead;
+        readFanOut.Release();
         var rows = PgDisplay.Subscriptions(stored);
 
         ClientStep(timer, "PostgreSQL subscriptions grid build", () => PgSubscriptionsGrid.ItemsSource = rows);
