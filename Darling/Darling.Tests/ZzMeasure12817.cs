@@ -58,6 +58,6 @@ FROM (SELECT i, $1::timestamp - ((i::float8 * 604800 / 1000000) * interval '1 se
         }
 
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_log_events WHERE server_id IN (990001, 990002)");
-        System.IO.File.WriteAllText("measure12817.txt", sb.ToString());
+        System.IO.File.WriteAllText(@"C:\runner\labout\m12817.txt", sb.ToString());
     }
 }
