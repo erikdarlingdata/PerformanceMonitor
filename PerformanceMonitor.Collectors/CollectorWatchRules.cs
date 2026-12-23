@@ -13,9 +13,13 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>What both products' <see cref="WatchedRange"/> reads take from the collector definitions (#12948).</summary>
 public static class CollectorWatchRules
 {
-    /// <summary>A run that looked: SUCCESS, and not one that gave up at its time budget. Reads <c>status</c>, <c>rows_collected</c> and <c>error_message</c>.</summary>
+    /// <summary>
+    /// A run that looked: SUCCESS, and neither one that gave up at its time budget nor a blocked process report run on a server whose
+    /// threshold is 0, which raises no report to read. Reads <c>status</c>, <c>rows_collected</c> and <c>error_message</c>.
+    /// </summary>
     public const string GoodRunPredicateSql =
-        "(status = 'SUCCESS' AND NOT COALESCE(" + EnumeratedCollectorDriver.AbandonedByNotePredicateSql + ", false))";
+        "(status = 'SUCCESS' AND NOT COALESCE(" + EnumeratedCollectorDriver.AbandonedByNotePredicateSql + ", false)"
+        + " AND COALESCE(error_message, '') NOT LIKE '%" + BlockedProcessReportCollector.ThresholdOffMeasurement + "=1%')";
 
     /// <summary>True when the collector's next run stores what happened since its last one, so a hole between runs hides nothing.</summary>
     public static bool CatchesUp(string collectorName) =>

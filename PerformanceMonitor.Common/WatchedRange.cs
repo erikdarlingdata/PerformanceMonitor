@@ -151,7 +151,7 @@ public sealed record WatchedRange(
         {
             return OtherRuns > 0
                 ? new(WatchKind.EveryRunFailed,
-                    $"The {CollectorName} collector ran {CountText.Plural(OtherRuns, "time")} in this range and no run succeeded (last: {LastOtherStatus} at {time(LastOtherUtc ?? EndUtc)}), so nothing was watched.")
+                    $"The {CollectorName} collector ran {CountText.Plural(OtherRuns, "time")} in this range and {(LastOtherStatus == "SUCCESS" ? "no run finished its read (last:" : $"no run succeeded (last: {LastOtherStatus}")} at {time(LastOtherUtc ?? EndUtc)}), so nothing was watched.")
                 : new(WatchKind.NotWatched, $"The {CollectorName} collector did not run in this range, so nothing was watched.");
         }
 

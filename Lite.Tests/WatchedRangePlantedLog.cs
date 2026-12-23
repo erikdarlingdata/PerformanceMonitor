@@ -22,6 +22,8 @@ internal static class WatchedRangePlantedLog
 {
     internal const string AbandonedNote = "wall-clock budget (60s) reached; cycle abandoned";
 
+    internal const string ThresholdOffNote = "blocked_process_threshold_off=1";
+
     /// <summary>One run, with its age in hours at the end of the range.</summary>
     internal sealed record Run(string Collector, double HoursBefore, string Status = "SUCCESS", string? Note = null);
 
@@ -33,6 +35,7 @@ internal static class WatchedRangePlantedLog
         .. Hourly("dmv_blocking_snapshot", 8, 0),
         .. Hourly("memory_clerks", 24, 0).Select(r => r with { Status = "ERROR" }),
         .. Hourly("latch_stats", 24, 0).Select(r => r with { Note = AbandonedNote }),
+        .. Hourly("blocked_process_report", 24, 0).Select(r => r with { Note = ThresholdOffNote }),
         .. Hourly("tempdb_stats", 3, 0),
         .. Hourly("perfmon_stats", 24, 0).Where(r => r.HoursBefore % 4 == 0),
         new("trace_flags", 20),
@@ -64,6 +67,8 @@ internal static class WatchedRangePlantedLog
         Expect("dmv_blocking_snapshot", 24, WatchKind.PartlyWatched, 24, 0, (14, 8));
         Expect("memory_clerks", 24, WatchKind.EveryRunFailed);
         Expect("latch_stats", 24, WatchKind.EveryRunFailed);
+        Expect("blocked_process_report", 24, WatchKind.EveryRunFailed);
+        Assert.Contains("no run finished its read (last: at ", read("blocked_process_report", 24)!.Judge().Sentence!, StringComparison.Ordinal);
         Expect("memory_grant_stats", 24, WatchKind.NotWatched);
         Expect("tempdb_stats", 24, WatchKind.PartlyWatched, 3, 0);
         Expect("perfmon_stats", 24, WatchKind.AllClear);
