@@ -1173,6 +1173,61 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// A writer that lands a row of a summed day after the plan leaves that day's catalog row as it was, so the write count is what runs
+    /// the read again (#12496): a run that was writing before the read and ends, a backfill slice, and a rewrite of the rows.
+    /// </summary>
+    [Theory]
+    [InlineData("run already writing")]
+    [InlineData("backfill slice")]
+    [InlineData("write to every server")]
+    public async Task AWriterThatChangesASummedDaysRowsAfterThePlan_RunsTheReadAgain(string writer)
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        var day = _today.AddDays(-3);
+        var stamp = _today.AddHours(1);
+        var before = await ScannedReplyAsync(service, "Sales", start);
+        using var run = writer == "run already writing" ? _store!.QueryStoreRuns.Enter(ServerId, stamp) : null;
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, afterPlan: () =>
+        {
+            if (fired++ == 0)
+            {
+                using (writer == "backfill slice" ? _store!.QueryStoreRuns.BeginWrite(ServerId) : null)
+                {
+                    LandBatch(stamp, day.AddHours(3));
+                }
+
+                if (writer == "write to every server")
+                {
+                    _store!.QueryStoreRuns.NoteWriteToAllServers();
+                }
+
+                run?.Dispose();
+            }
+
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(2, fired);
+        var after = await ScannedReplyAsync(service, "Sales", start);
+        Assert.NotEqual(before.References, after.References);
+        Assert.Equal(after.Executions, Canon(executions));
+        Assert.Equal(after.References, Canon(references));
+
+        void LandBatch(DateTime at, DateTime intervalStart)
+        {
+            using (_store!.AcquireReadLock())
+            using (var c = _store.CreateConnection())
+            {
+                c.Open();
+                Snapshot(c, at, intervalStart, "Sales", 1, 303, 400, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+            }
+        }
+    }
+
     /// <summary>What a build's first slice does to a day: its catalog row and its sums go.</summary>
     private void ClearDay(DateTime day)
     {

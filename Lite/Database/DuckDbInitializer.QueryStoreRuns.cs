@@ -36,7 +36,7 @@ internal sealed class QueryStoreRunsInFlight
 
     /// <summary>
     /// Records a run of <paramref name="serverId"/> stamped <paramref name="stamp"/> and counts it as a write: a run stamped at or below a reader's bound
-    /// that starts after the reader's first look lands rows the bound takes. Disposing the result ends the run, on every exit path of it.
+    /// that starts after the reader's first look lands rows the bound takes. Disposing the result ends the run, on every exit path of it, and counts it again.
     /// </summary>
     internal IDisposable Enter(int serverId, DateTime stamp)
     {
@@ -122,6 +122,8 @@ internal sealed class QueryStoreRunsInFlight
             }
 
             stamps.Remove(stamp);
+            /* The end counts too: a run already writing when a read began lands rows its start cannot show (#12496). */
+            CountWrite(serverId);
             if (stamps.Count == 0)
             {
                 _stamps.Remove(serverId);
