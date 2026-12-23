@@ -290,6 +290,7 @@ public partial class RecommendationsTab : UserControl
                 return;
             }
 
+            var coverage = analysisService.LastWindowCoverage;
             StatusText.Text = string.Empty;
             /* #8542: the cards of a fresh analysis follow the store's forcing state the way the stored load's do. */
             var items = await Task.Run(() => LiteRecommendationsReader.MapWithForcePlanStateAsync(
@@ -300,7 +301,7 @@ public partial class RecommendationsTab : UserControl
             var serverClock = await ReadCardClockAsync(_dataService, serverId, _openTabClock);
 
             var replicaNote = await ReadReplicaNoteAsync(serverId);
-            ApplyViewModel(LiteRecommendationsViewModel.FromItems(items, serverClock).WithReplicaNote(replicaNote));
+            ApplyViewModel(LiteRecommendationsViewModel.FromGenerated(items, serverClock, coverage, replicaNote));
         }
         catch (Exception ex)
         {

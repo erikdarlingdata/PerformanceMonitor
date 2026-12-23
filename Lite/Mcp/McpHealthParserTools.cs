@@ -735,11 +735,14 @@ public sealed class McpHealthParserTools
 
         if (lastCapturedAt is DateTime alive)
         {
+            var notice = await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true);
             return WitnessStatus(
                 "empty",
-                $"No {eventType} events have been captured for {serverName} at any time, but its system_health session is being read (the collector last stored an event of another type at {Stamp(alive)}), so for this category the absence is a measurement: the engine has not recorded one. Not a blind spot, and a wider window would not change it.",
+                notice.QuietUnlessCut(
+                    factual: $"No {eventType} events have been captured for {serverName} at any time, but its system_health session is being read (the collector last stored an event of another type at {Stamp(alive)})",
+                    coveredClaim: ", so for this category the absence is a measurement: the engine has not recorded one. Not a blind spot, and a wider window would not change it."),
                 sourceObserved: true, alive, lastCapturedOfTypeAt: null, eventsInWindow: 0,
-                hints: (await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true)).AsHints());
+                hints: notice.AsHints());
         }
 
         /* #6453: nothing of any type ever, but the collector's newest run is SUCCESS and read the live session through its
@@ -749,11 +752,14 @@ public sealed class McpHealthParserTools
         var runNote = await dataService.GetLatestCollectorRunNoteAsync(serverId, SystemHealthCollectorName);
         if (SystemHealthSourceNote.ReadThroughEventFile(runNote))
         {
+            var notice = await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true);
             return WitnessStatus(
                 "empty",
-                $"No system_health events of ANY type have been captured for {serverName}, and that is a true negative rather than missing data: the system_health collector's newest run read the live session through its event_file target and found no events. get_collection_health shows the run history.",
+                notice.QuietUnlessCut(
+                    factual: $"No system_health events of ANY type have been captured for {serverName}",
+                    coveredClaim: ", and that is a true negative rather than missing data: the system_health collector's newest run read the live session through its event_file target and found no events. get_collection_health shows the run history."),
                 sourceObserved: true, lastCapturedAt: null, lastCapturedOfTypeAt: null, eventsInWindow: 0,
-                hints: (await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true)).AsHints());
+                hints: notice.AsHints());
         }
 
         /* #10212: get_health_parser_significant_waits only. system_health_events can finish a run with nothing to store, so a newest run that

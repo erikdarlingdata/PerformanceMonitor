@@ -54,6 +54,15 @@ internal static class LiteBlockingLaneDataStart
             deadlock.Failed ? null : SeriesStart(deadlock.Floor, deadlockBars));
     }
 
+    /// <summary>#12948: the lane draws both series, so both must have been watched. A series whose collector never runs here makes no claim.</summary>
+    internal static async Task<PerformanceMonitor.Common.WatchVerdict?> JudgeAsync(
+        LocalDataService dataService, int serverId, DateTime startUtc, DateTime endUtc, TimeZoneInfo zone)
+    {
+        var blocking = await ServerTab.JudgeRelationAsync(dataService, serverId, QueryWindowRelation.BlockedProcessReports, startUtc, endUtc, zone);
+        var deadlocks = await ServerTab.JudgeRelationAsync(dataService, serverId, QueryWindowRelation.Deadlocks, startUtc, endUtc, zone);
+        return blocking is null || deadlocks is null ? blocking ?? deadlocks : PerformanceMonitor.Common.WatchVerdict.Both(deadlocks, blocking);
+    }
+
     /// <summary>
     /// The note step: chooses the start the note names, then words the banner in <paramref name="zone"/>
     /// (<see cref="ServerTab.ApplyWindowFloorToBanner"/>). The banner is touched on the caller's thread only, after the start is chosen.
@@ -63,10 +72,11 @@ internal static class LiteBlockingLaneDataStart
         IEnumerable<TrendPoint> blockingBars, IEnumerable<TrendPoint> deadlockBars, TimeZoneInfo zone,
         Func<Task<bool>>? blockingReadTookXe = null, Func<Task<DateTime?>>? xeOnlyBlockingFloorOf = null,
         Func<Task<DateTime?>>? earliestReportOf = null, Func<Task<BlockedProcessThreshold>>? thresholdOf = null,
-        Action<DateTime?>? onStartChosen = null)
+        Action<DateTime?>? onStartChosen = null, Func<Task<PerformanceMonitor.Common.WatchVerdict?>>? judge = null)
     {
         var start = await StartAsync(floorOf, startUtc, endUtc, blockingBars, deadlockBars, blockingReadTookXe, xeOnlyBlockingFloorOf, earliestReportOf, thresholdOf);
-        ServerTab.ApplyWindowFloorToBanner(banner, start, startUtc, zone);
+        var watched = judge is null ? null : await judge(); /* #12948: a lane watched only in part says so */
+        ServerTab.ApplyWindowFloorToBanner(banner, start, startUtc, zone, watched, endUtc);
         onStartChosen?.Invoke(start); /* #5562 R7: the picker's data-start note takes the start this banner chose */
     }
 

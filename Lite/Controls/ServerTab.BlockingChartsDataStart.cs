@@ -77,7 +77,9 @@ public partial class ServerTab
         var floor = await ProbeWindowFloorOrNullAsync(
             () => Task.Run(() => _dataService.GetBlockingXeDataStartAsync(_serverId, start, end, databaseNames)),
             $"[{_server.DisplayName}] {QueryWindowRelation.BlockedProcessReports}", start, end);
-        ApplyWindowFloorToBanner(banner, EarlierOfFloorAndRowShown(floor, earliestDrawn), start, GetPickerZone());
+        /* #12948: the chart drew the reports alone, so their collector alone shows what was watched. */
+        var watched = await JudgeRelationForBannerAsync(QueryWindowRelation.BlockedProcessReports, start, end, includeAlsoCovered: false);
+        ApplyWindowFloorToBanner(banner, EarlierOfFloorAndRowShown(floor, earliestDrawn), start, GetPickerZone(), watched, end);
     }
 
     /// <summary>The Trends sub-tab's three notes, over the SAME UTC window the three reads took.</summary>
