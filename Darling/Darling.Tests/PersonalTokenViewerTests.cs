@@ -61,12 +61,12 @@ public sealed class PersonalTokenViewerTests : IClassFixture<PersonalTokenWebSto
         Assert.Equal(("viewer-list-token", "Viewer List Person", "live"), (row.Name, row.Subject, row.State));
         Assert.NotNull(Open(listed, new byte[PersonalTokenListSeal.KeyBytes]).Message);
 
-        var revoked = await commands.RevokeAsync(minted.TokenId, "dba (viewer)", logger: null, ct);
+        var revoked = await commands.RevokeAsync(minted.TokenId, "dba", logger: null, ct);
         Assert.True(revoked.Success);
         Assert.Equal(PersonalTokenOutcome.Dead, snapshot.Check(minted.Value, DateTimeOffset.UtcNow).Outcome);
         var dead = Assert.Single(Open(await commands.ListAsync(key, ct), key).Rows, r => r.Id == minted.TokenId);
-        Assert.Equal("revoked by an administrator (admin:dba (viewer))", dead.StateText);
-        Assert.Equal("not_found", (await commands.RevokeAsync(minted.TokenId, "dba (viewer)", logger: null, ct)).ResultStatus);
+        Assert.Equal("revoked by an administrator (admin:dba)", dead.StateText);
+        Assert.Equal("not_found", (await commands.RevokeAsync(minted.TokenId, "dba", logger: null, ct)).ResultStatus);
     }
 
     [Fact]
@@ -76,8 +76,8 @@ public sealed class PersonalTokenViewerTests : IClassFixture<PersonalTokenWebSto
         var key = JsonSerializer.Serialize(new { key = Convert.ToBase64String(new byte[PersonalTokenListSeal.KeyBytes]) });
         const string id = "{\"token_id\":\"0123456789abcdef\"}";
 
-        Assert.Equal(CommandKind.ListPersonalTokens, Plan("list_personal_tokens", key, "dba (viewer)").Kind);
-        Assert.Equal(CommandKind.RevokePersonalToken, Plan("revoke_personal_token", id, "dba (viewer)").Kind);
+        Assert.Equal(CommandKind.ListPersonalTokens, Plan("list_personal_tokens", key, "dba").Kind);
+        Assert.Equal(CommandKind.RevokePersonalToken, Plan("revoke_personal_token", id, ViewerDataService.PersonalTokenRequester()).Kind);
         Assert.NotNull(Plan("list_personal_tokens", "{\"key\":\"c2hvcnQ=\"}", "dba").FailReason);
         Assert.NotNull(Plan("revoke_personal_token", "{\"token_id\":\"x\"}", "dba").FailReason);
         Assert.NotNull(Plan("revoke_personal_token", id, null).FailReason);

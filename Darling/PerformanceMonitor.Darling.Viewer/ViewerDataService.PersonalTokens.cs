@@ -54,7 +54,7 @@ public sealed partial class ViewerDataService
 
     private async Task<CommandResult?> RunPersonalTokenCommandAsync(string type, string argsJson, CancellationToken cancellationToken)
     {
-        var commandId = await EnqueueCommandAsync(type, targetServerId: null, argsJson, RequestedBy(), cancellationToken);
+        var commandId = await EnqueueCommandAsync(type, targetServerId: null, argsJson, PersonalTokenRequester(), cancellationToken);
         var result = await PollCommandResultAsync(commandId, DefaultCommandTimeout, cancellationToken);
         if (result is not null)
         {
@@ -70,6 +70,9 @@ public sealed partial class ViewerDataService
 
         return result;
     }
+
+    /* The bare login, as the People window sends it: the service records it as an actor name, which refuses the "(viewer)" suffix. */
+    internal static string PersonalTokenRequester() => Environment.UserName;
 
     private static string PersonalTokenFailure(CommandResult? result, string fallback)
     {
