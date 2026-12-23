@@ -322,7 +322,7 @@ export function claimStrip(text) {
 
 /** #12948: claimBlockedBy()'s text as one line of a panel (`short`) and in whole (`full`), its times in the page's clock. */
 export function claimLine(text) {
-  const full = localizeIsoText(plainText(text));
+  const full = startOfSentence(localizeIsoText(plainText(text)));
   const first = (/^.+?[.!?](?=\s|$)/s.exec(full) || [full])[0];
   const lead = first.includes(", so ") ? first.slice(0, first.indexOf(", so ")) + "." : first;
   return { short: [full, first, lead].find((s) => s.length <= CLAIM_LINE_MAX) || full, full };
