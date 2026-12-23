@@ -439,6 +439,26 @@ public sealed class WebDataStartNoteLiveTests
         Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, "get_pg_progress", name, 24, kept, empty, null, ct));
     }
 
+    /// <summary>#12836: a window between two operations is quiet, not uncollected: the logged runs show the collector looked.</summary>
+    [Fact]
+    public async Task AQuietProgressWindow_BetweenTwoOperations_KeepsTheReadsOwnSentence_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string empty = "{\"status\":\"empty\",\"message\":\"x\"}";
+        const string name = "web-data-start-progress-quiet";
+        var added = store.End.AddDays(-20);
+        var first = store.End.AddDays(-4);
+        var second = store.End.AddHours(-20);
+        await store.SeedTableAsync("pg_progress", -496712, name, added, second, ct, runsCollector: "pg_progress", lastRow: second);
+
+        var between = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-2));
+        Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, "get_pg_progress", name, 24, between, empty, null, ct));
+
+        await store.SeedTableAsync("pg_progress", -496712, name, added, first, ct, lastRow: first);
+        Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, "get_pg_progress", name, 24, between, empty, null, ct));
+    }
+
     /// <summary>Each event read: table, the column that holds the event's own time, and the tool's rows key.</summary>
     private static readonly (string Read, string Table, string EventColumn)[] EventReads =
     [
