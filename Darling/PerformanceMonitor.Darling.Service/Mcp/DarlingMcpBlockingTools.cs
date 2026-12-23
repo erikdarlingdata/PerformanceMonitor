@@ -597,6 +597,7 @@ public sealed class DarlingMcpBlockingTools
     /// </summary>
     private const int DeadlockGraphPreviewLength = 2000;
 
+#pragma warning disable CA1068 // offset is a new MCP parameter after the token, so positional callers stay
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_deadlock_detail"), Description("Gets the deadlock graph XML for a specific time range, NEWEST FIRST, for lock resources, process details and deadlock chains, with each deadlock's parsed per-process rows in processes[] (absent values left off; sql_text is a preview). processes[] holds at most 12 rows per deadlock and a default page shares 24 rows across its deadlocks; processes_truncated counts the rows cut. Only deadlocks that CARRY a graph count against limit; deadlocks_returned, truncated and oldest/newest_returned_deadlock_time describe the page as get_deadlocks does, and truncated means the window held more graphs than limit. deadlock_graph_xml is a preview (deadlock_graph_xml_truncated: true) unless full_graph; a dedup_key call gets the whole graph, every process row up to the cap, and longer sql_text." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetDeadlockDetail(
@@ -611,6 +612,7 @@ public sealed class DarlingMcpBlockingTools
         CancellationToken cancellationToken = default,
         [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0) =>
         GetDeadlockDetailPage(postgres, server_name, hours_back, limit, dedup_key, full_graph, as_of, logger, cancellationToken, offset, McpResponseBudget.DefaultBytes);
+#pragma warning restore CA1068
 
     /// <summary>
     /// <c>get_deadlock_detail</c>'s read. <paramref name="responseByteBudget"/> holds the MCP page to the response budget
@@ -717,7 +719,7 @@ public sealed class DarlingMcpBlockingTools
             if (!showFullGraph)
             {
                 foreach (var skipped in candidates.Take(offset))
-                    rowBudget -= DarlingDeadlockProcessRows.Build(skipped.DeadlockGraphXml, skipped.DeadlockTime, rowBudget, statementLength).Processes.Count;
+                    rowBudget -= DarlingDeadlockProcessRows.Build(skipped.DeadlockGraphXml, skipped.DeadlockTime, rowBudget, statementLength).Rows.Count;
             }
 
             var result = withXml.Select((r, i) =>
