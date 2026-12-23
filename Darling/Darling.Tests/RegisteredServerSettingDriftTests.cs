@@ -923,6 +923,8 @@ public sealed class RegisteredServerSettingDriftTests
             /* #6170: the hypothetical-index login. Excluded for the remediation credential's reasons: it is a credential the monitoring
                connection never uses, and its password slot holds an env: or file: reference that is not read back for a compare. */
             "hypotheticalIndexUsername", "hypotheticalIndexEncryptedPassword",
+            /* #12844: the PgBouncer settings are synced from the file on every start, so an edit is never dead text. */
+            "pgBouncer", "pgBouncerUsername", "pgBouncerEncryptedPassword", "pgBouncerEncryptMode",
             /* #5452: the external ID sent with a server's AWS role. Excluded for the credential's reasons: it is a
                stored secret, and a stored secret is never read back for a compare (the comparison read does not
                select it), so it cannot reach a log line. The role beside it, awsRoleArn, is compared. */
