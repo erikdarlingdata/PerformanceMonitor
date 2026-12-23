@@ -28,17 +28,18 @@
    it reaches a row. */
 
 import { VIZ } from "../panels.js";
-import { routeHash, el, mount, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, noticeStripWithDetail, captionStrip, adminListOnlyNote, ADMIN_WRITES_OFF_NOTE, readTool, apiGet, apiGetFleet, apiWrite, onSessionExpired, localizeIsoText, storeHash } from "../util.js";
+import { routeHash, el, mount, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, noticeStripWithDetail, captionStrip, adminListOnlyNote, ADMIN_WRITES_OFF_NOTE, readTool, apiGet, apiGetFleet, apiWrite, onSessionExpired, isSessionExpired, localizeIsoText, storeHash } from "../util.js";
 import { getSession } from "../views-api.js";
+import { watchDrafts } from "../unsaved-edits.js";
 import { severityLabel } from "./analysis-findings.js";
 import { writeNote, startPractice, writeAccess, overLimit, limitLine, SIGN_IN_SENTENCE, FEEDBACK_MAX_LENGTH, NOTE_MAX_LENGTH, NOTE_MAX_DAYS, NOTE_DEFAULT_DAYS } from "../investigation-writes.js";
-import { dailyReportEditor, dailyReportPreviewOnly, clearDailyReportDraft, SERVICE_HOST_ZONE } from "./admin-daily-report.js";
-import { databaseProtectionEditor, clearDatabaseProtectionDraft } from "./admin-database-protection.js";
-import { sectionNodes, clearSectionDrafts } from "./admin-settings-edit.js";
+import { dailyReportEditor, dailyReportPreviewOnly, clearDailyReportDraft, hasDailyReportEdits, SERVICE_HOST_ZONE } from "./admin-daily-report.js";
+import { databaseProtectionEditor, clearDatabaseProtectionDraft, hasDatabaseProtectionEdits } from "./admin-database-protection.js";
+import { sectionNodes, clearSectionDrafts, hasSectionEdits } from "./admin-settings-edit.js";
 import { buildAgentChanges, resetAgentChangesStatus } from "./admin-agent-changes.js";
 import { buildServerActions, resetServerActionsStatus, engineWord } from "./admin-server-actions.js";
 import { buildPeople, resetPeopleStatus } from "./admin-people.js";
-import { buildDatabaseStates, buildCollectorSchedules, resetSchedulesStatus } from "./admin-schedules.js";
+import { buildDatabaseStates, buildCollectorSchedules, resetSchedulesStatus, hasScheduleEdits } from "./admin-schedules.js";
 import { buildProfiles, nobodyCanApproveNodes, readAgentSetupAccess, routeColumns, routeEditorNodes, routeListOnlyNodes, routeUseText } from "./admin-agent-setup.js";
 import { slackBotTokenNodes } from "./admin-slack-bot.js";
 
@@ -1461,6 +1462,8 @@ export function settingsUnavailableStrip(res) {
 async function buildSettings(body, generation) {
   const [res, session, service] = await Promise.all([readTool("get_alert_settings", {}), getSession(), apiGet("/api/service-flags")]);
   if (generation !== renderGeneration) return;
+  /* The session expired: the unsaved edits stay on screen. */
+  if ((res.kind === "auth" || service.kind === "auth") && hasDrafts()) return;
   const bad = settingsUnavailableStrip(res) || failure(res);
   if (bad) return mount(body, bad);
   const sections = settingSections(res.data);
@@ -2313,6 +2316,11 @@ const BUILDERS = { states: scheduleEditorTab("states", buildDatabaseStates), sch
 /* Run a tab's builder. A builder that throws leaves an error strip: in the Servers tab's table area when its boxes are on the
    page (the form above it is never replaced), else in the body. */
 function startBuilder(tabId, body, generation) {
+  /* Edits kept past a session expiry are saved or dropped, so a reload leaves the expired state. */
+  if (DRAFT_TABS.includes(tabId) && isSessionExpired() && !hasDrafts()) {
+    location.reload();
+    return Promise.resolve();
+  }
   return BUILDERS[tabId](body, generation).catch((e) => {
     if (generation !== renderGeneration) return;
     const strip = errorStrip("Could not render this tab: " + (e && e.message ? e.message : String(e)));
@@ -2337,10 +2345,19 @@ function clearSettingsDrafts() {
   clearSectionDrafts();
 }
 
+/* The tabs whose editors keep typed work in module drafts, which the page asks about before it is lost (#12805). */
+const DRAFT_TABS = ["settings", "schedules", "states"];
+const hasDrafts = () => hasSectionEdits() || hasDailyReportEdits() || hasDatabaseProtectionEdits() || hasScheduleEdits();
+function discardDrafts() {
+  clearSettingsDrafts();
+  resetSchedulesStatus();
+}
+
 /* The one hashchange listener (D6, review finding 6). Another Admin tab is seen by renderAdmin, but leaving the page for
    another one is seen by nothing else, because no render of this page follows it. A hash that no longer shows the Servers
    tab discards the open form, password first, and drops a by-id read still in flight. Discarding twice is harmless.
-   #7951: a hash that leaves Admin also drops the Alert Settings editors' unsaved text. */
+   #7951: a hash that leaves Admin also drops the Alert Settings editors' unsaved text. The router's listener runs first, and puts
+   the address back when it asks about unsaved edits (#12805), so this one then sees Admin and drops nothing. */
 function onHashChange() {
   const hash = routeHash();
   if (!showsServers(hash)) closeEdit();
@@ -2407,5 +2424,6 @@ export function renderAdmin(main, tabId, opts) {
       if (session && session.managed_store === true && session.admin_writes_off === true) mount(writesOffBox, [captionStrip(ADMIN_WRITES_OFF_NOTE)]);
     }, () => {});
   }
+  if (DRAFT_TABS.includes(tab.id)) watchDrafts(main, hasDrafts, discardDrafts);
   startBuilder(tab.id, body, generation);
 }

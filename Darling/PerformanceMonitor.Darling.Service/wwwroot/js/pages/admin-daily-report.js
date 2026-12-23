@@ -105,10 +105,16 @@ export function dailyReportPreviewOnly() {
    save clears it, so the repaint shows what was saved, and so do a switch to another Admin tab and leaving Admin (admin.js calls
    clearDailyReportDraft), so coming back shows the saved values and not unsaved text as if it had been saved. */
 let reportDraft = null;
+/* The saved values the editor on screen was drawn from. */
+let reportSaved = null;
 
 /** Drops the typed values, so the next draw of the editor shows the saved ones. */
 export function clearDailyReportDraft() {
   reportDraft = null;
+}
+
+export function hasDailyReportEdits() {
+  return reportDraft !== null && JSON.stringify(reportDraft) !== JSON.stringify(reportSaved);
 }
 
 /** The editor, for a signed-in admin. `group` is the read's daily_report group (or undefined on a service that predates it);
@@ -121,6 +127,7 @@ export function dailyReportEditor(group, repaint) {
     time_zone: typeof g.time_zone === "string" ? g.time_zone : "",
     title: typeof g.title === "string" ? g.title : "",
   };
+  reportSaved = saved;
   const values = reportDraft || saved;
   const enabled = el("input", { type: "checkbox", "data-field": "daily-report-enabled" });
   enabled.checked = values.enabled === true;
@@ -148,15 +155,17 @@ export function dailyReportEditor(group, repaint) {
     onClick: async () => {
       if (busy || preview.busy) return;
       busy = true;
+      const sent = read();
       let out;
       try {
-        const res = await apiWrite("PUT", "/api/alert-settings/daily-report", dailyReportPayload(read()));
+        const res = await apiWrite("PUT", "/api/alert-settings/daily-report", dailyReportPayload(sent));
         out = dailyReportOutcome(res);
       } catch (e) {
         out = { message: "Could not save the settings: " + (e && e.message ? e.message : String(e)), isError: true };
       }
       busy = false;
-      if (out.isError === false) reportDraft = null;
+      /* Text typed during the write is not saved, so it stays. */
+      if (out.isError === false && JSON.stringify(reportDraft) === JSON.stringify(sent)) reportDraft = null;
       if (out.isError === false && repaint) return repaint();
       result.replaceChildren(statusLine(out));
     },

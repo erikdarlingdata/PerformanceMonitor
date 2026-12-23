@@ -15,7 +15,7 @@ import { el, isSessionExpired } from "./util.js";
 
 let open = null;
 
-const isDirty = (e) => e.form.isConnected && JSON.stringify(e.snapshot()) !== e.baseline;
+const isDirty = (e) => (e.discard ? e.hasEdits() : e.form.isConnected && JSON.stringify(e.snapshot()) !== e.baseline);
 
 function close(e) {
   if (open !== e) return;
@@ -40,7 +40,13 @@ function showAsk(e, { text, leaveLabel, stayLabel, onLeave, onStay }) {
     if (prior && prior.isConnected && typeof prior.focus === "function") prior.focus();
   });
   leave.addEventListener("click", () => {
-    close(e);
+    if (e.discard) {
+      /* The page can stay (its server picker), so it stays watched. An address change closes it, as it is clean. */
+      removeAsk(e);
+      e.discard();
+    } else {
+      close(e);
+    }
     onLeave();
   });
   e.ask = el("div", { class: "strip notice", role: "alertdialog", "aria-label": "Unsaved edits" }, [
@@ -57,19 +63,37 @@ function goTo(hash) {
   if (isSessionExpired()) location.reload();
 }
 
-/**
- * Starts watching the editor just drawn in `main`. `snapshot()` returns what a save would send now. Call it once the form is
- * built, since drawing a form fills in missing defaults.
- */
-export function watchUnsavedEdits(main, snapshot) {
+const historyLength = () => (typeof history === "undefined" ? 0 : history.length);
+
+function watch(e) {
   if (open) close(open);
-  const e = { main, form: main.firstChild, snapshot, baseline: JSON.stringify(snapshot()), hash: location.hash, historyLength: typeof history === "undefined" ? 0 : history.length, ask: null };
   open = e;
   window.onbeforeunload = (event) => {
     if (!isDirty(e)) return;
     event.preventDefault();
     event.returnValue = "";
   };
+}
+
+/**
+ * Watches a page that keeps its typed work in module drafts and redraws its body (#12805). `hasEdits()` says whether a draft holds
+ * unsaved work and `discard()` drops every draft. A repeat call for the page already watched changes nothing.
+ */
+export function watchDrafts(main, hasEdits, discard) {
+  if (open && open.discard === discard && open.main === main && open.hash === location.hash) {
+    if (open.ask && !isDirty(open)) removeAsk(open);
+    return;
+  }
+  watch({ main, hasEdits, discard, hash: location.hash, historyLength: historyLength(), ask: null });
+}
+
+/**
+ * Starts watching the editor just drawn in `main`. `snapshot()` returns what a save would send now. Call it once the form is
+ * built, since drawing a form fills in missing defaults.
+ */
+export function watchUnsavedEdits(main, snapshot) {
+  const e = { main, form: main.firstChild, snapshot, baseline: JSON.stringify(snapshot()), hash: location.hash, historyLength: historyLength(), ask: null };
+  watch(e);
   return {
     /** False once the person has left the editor, so a save that lands later does not move them. */
     isOpen: () => open === e,
@@ -110,8 +134,8 @@ export function askBeforeLeaving(go, onStay) {
 }
 
 /**
- * The router's first question on every address change. Returns true when the open editor must stay: its address is put back and
- * the person is asked.
+ * The router's first question on every address change and poll. Returns true when the open editor must stay as it is: a changed
+ * address is put back and the person is asked.
  */
 export function holdForUnsavedEdits() {
   const e = open;
@@ -130,8 +154,10 @@ export function holdForUnsavedEdits() {
     else history.pushState(null, "", e.hash);
     e.historyLength = history.length;
     askBeforeLeaving(() => goTo(target));
+    return true;
   }
-  return true;
+  /* A page with drafts draws them again, so its poll goes on. */
+  return !e.discard;
 }
 
 /** The session expired. Returns true when the open editor has unsaved edits and stays on the page, with a strip that says so. */

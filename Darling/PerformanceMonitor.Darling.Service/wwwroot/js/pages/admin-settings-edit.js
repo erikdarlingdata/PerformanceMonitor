@@ -26,6 +26,10 @@ export function clearSectionDrafts() {
   drafts.clear();
 }
 
+export function hasSectionEdits() {
+  return [...drafts.values()].some((d) => Object.keys(settingsChanges(d.base, d.typed)).length > 0);
+}
+
 export function editableSetting(setting, raw) {
   return !READ_ONLY.has(setting) && !setting.endsWith("_unit") && !setting.endsWith("_unit_postgres")
     && (raw === null ? NULLABLE.has(setting) : ["boolean", "number", "string"].includes(typeof raw) || Array.isArray(raw));
@@ -94,7 +98,8 @@ export function sectionNodes({ title, rows, raw, url, table, repaint }) {
   const save = el("button", { class: "btn primary", type: "button", text: "Save", "data-action": "save-settings", "data-section": title });
   save.addEventListener("click", async () => {
     if (draft.busy) return;
-    const body = settingsChanges(draft.base, draft.typed);
+    const sent = { ...draft.typed };
+    const body = settingsChanges(draft.base, sent);
     if (Object.keys(body).length) {
       draft.busy = true;
       const out = databaseProtectionOutcome(await apiWrite("PUT", url, body));
@@ -104,6 +109,13 @@ export function sectionNodes({ title, rows, raw, url, table, repaint }) {
         say(out.message);
         return repaint();
       }
+      /* What was typed during the write is not saved, so the section stays open with the sent values as its start. */
+      for (const [setting, value] of Object.entries(sent)) {
+        draft.base[setting] = wireValue(setting, draft.base[setting], value);
+        if (draft.typed[setting] === value) delete draft.typed[setting];
+      }
+      draft.message = "";
+      if (Object.keys(settingsChanges(draft.base, draft.typed)).length) return repaint();
     }
     drafts.delete(title);
     return repaint();

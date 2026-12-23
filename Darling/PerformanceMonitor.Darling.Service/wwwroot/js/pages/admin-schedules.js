@@ -11,6 +11,7 @@
    stored value, so the next level applies. */
 
 import { el, mount, apiGet, apiWrite, readTool, errorStrip, noticeStrip, plainEmptyStrip, captionStrip } from "../util.js";
+import { askBeforeLeaving } from "../unsaved-edits.js";
 
 const IGNORE = "(ignore)";
 
@@ -30,6 +31,22 @@ export function resetSchedulesStatus() {
   schedules.message = null;
 }
 
+export function hasScheduleEdits() {
+  return states.draft.size > 0 || schedules.draft.size > 0;
+}
+
+/* A server picker's change. The edits belong to `server`, so while they are asked about the picker shows it. */
+const pickServer = (state, server, repaint) => (v, box) => {
+  const go = () => {
+    state.server = v;
+    state.draft.clear();
+    state.message = null;
+    return repaint();
+  };
+  if (askBeforeLeaving(go)) box.value = server;
+  else go();
+};
+
 /* What a write answered, as { message, isError }. */
 export function writeOutcome(res, saved) {
   if (!res || res.status === 0) return { message: (res && res.message) || "Could not reach the service.", isError: true };
@@ -43,7 +60,7 @@ const statusNode = (out) => (!out ? null : out.isError ? errorStrip(out.message)
 
 async function serverNames() {
   const res = await readTool("list_servers", {});
-  if (res.kind !== "data") return { error: res.kind === "error" ? res.message : null, names: [] };
+  if (res.kind !== "data") return { error: res.kind === "error" ? res.message : null, expired: res.kind === "auth", names: [] };
   const list = Array.isArray(res.data) ? res.data : res.data.servers || [];
   return { names: list.map((s) => s.display_name || s.server_name).filter(Boolean).sort((a, b) => a.localeCompare(b)) };
 }
@@ -51,7 +68,7 @@ async function serverNames() {
 function select(label, options, value, onChange) {
   const box = el("select", { class: "tag-input", "aria-label": label }, options.map(([v, text]) => el("option", { value: v, text })));
   box.value = value;
-  box.addEventListener("change", () => onChange(box.value));
+  box.addEventListener("change", () => onChange(box.value, box));
   return box;
 }
 
@@ -74,6 +91,8 @@ export function stateSource(expected, isOverride) {
 export async function buildDatabaseStates(body, isCurrent, repaint) {
   const servers = await serverNames();
   if (!isCurrent()) return;
+  /* The session expired: the unsaved edits stay on screen. */
+  if (servers.expired && states.draft.size) return;
   if (servers.names.length === 0) {
     mount(body, [servers.error ? errorStrip(servers.error) : captionStrip("No servers are configured.")]);
     return;
@@ -81,13 +100,13 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
   if (!servers.names.includes(states.server)) states.server = servers.names[0];
   const server = states.server;
   const res = await apiGet("/api/database-states?server_name=" + encodeURIComponent(server));
-  if (!isCurrent() || states.server !== server) return;
+  if (!isCurrent() || states.server !== server || (res.kind === "auth" && states.draft.size)) return;
 
   const head = [
     captionStrip("The alert fires when a database leaves its expected state. Set (ignore) to never alert."),
     el("div", { class: "tag-field" }, [
       el("span", { class: "mute-label", text: "Server:" }),
-      select("Server", servers.names.map((n) => [n, n]), server, (v) => { states.server = v; states.draft.clear(); states.message = null; repaint(); }),
+      select("Server", servers.names.map((n) => [n, n]), server, pickServer(states, server, repaint)),
     ]),
     statusNode(states.message),
   ];
@@ -135,7 +154,7 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
     for (const [name, value] of edits) {
       const out = await write({ database_name: name, expected_state: value }, "Saved.");
       if (out.isError) break;
-      states.draft.delete(name);
+      if (states.draft.get(name) === value) states.draft.delete(name);
     }
     repaint();
   }, true);
@@ -175,14 +194,14 @@ function keepsHistory(changes, collectors) {
 
 export async function buildCollectorSchedules(body, isCurrent, repaint) {
   const servers = await serverNames();
-  if (!isCurrent()) return;
+  if (!isCurrent() || (servers.expired && schedules.draft.size)) return;
   if (schedules.server !== "" && !servers.names.includes(schedules.server)) schedules.server = "";
   const server = schedules.server;
   const res = await apiGet("/api/collector-schedules" + (server ? "?server_name=" + encodeURIComponent(server) : ""));
-  if (!isCurrent() || schedules.server !== server) return;
+  if (!isCurrent() || schedules.server !== server || (res.kind === "auth" && schedules.draft.size)) return;
 
   const scope = select("Scope", [["", "All servers (default schedule)"], ...servers.names.map((n) => [n, n])], server,
-    (v) => { schedules.server = v; schedules.draft.clear(); schedules.message = null; repaint(); });
+    pickServer(schedules, server, repaint));
   const find = el("input", { type: "text", class: "tag-input", "aria-label": "Find", "data-field": "schedule-find" });
   find.value = schedules.find;
   const disabledOnly = el("input", { type: "checkbox", "data-field": "schedule-disabled-only" });
@@ -265,14 +284,16 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
   const scopeBody = server ? { server_name: server } : {};
 
   const save = button("Save", "save-schedules", async () => {
-    const built = [...schedules.draft].map(([collector, draft]) => scheduleChange(collector, draft));
+    const sent = [...schedules.draft];
+    const built = sent.map(([collector, draft]) => scheduleChange(collector, draft));
     const refused = built.find((b) => b.error);
     if (refused) schedules.message = { message: refused.error, isError: true };
     else if (built.length === 0) schedules.message = { message: "Nothing to save.", isError: false };
     else if (!keepsHistory(built.map((b) => b.change), res.data.collectors)) return;
     else {
       const out = await post("PUT", "/api/collector-schedules", { ...scopeBody, changes: built.map((b) => b.change) }, "Saved. The service applies it on its next reload.");
-      if (!out.isError) schedules.draft.clear();
+      /* An edit made during the write is a new object, so it stays. */
+      if (!out.isError) for (const [collector, draft] of sent) if (schedules.draft.get(collector) === draft) schedules.draft.delete(collector);
     }
     repaint();
   }, true);
