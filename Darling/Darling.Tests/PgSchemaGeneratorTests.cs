@@ -790,6 +790,9 @@ public sealed class PgSchemaGeneratorTests
     private static string CreateHalf(string sql)
     {
         var alter = sql.IndexOf("ALTER TABLE", StringComparison.Ordinal);
+        /* V402 (#12809) also creates two plain state tables, which no collector describes. */
+        var state = sql.IndexOf("CREATE TABLE IF NOT EXISTS collect.pg_schema_object_state", StringComparison.Ordinal);
+        if (state >= 0) return sql[..state];
         return alter < 0 ? sql : sql[..alter];
     }
 
