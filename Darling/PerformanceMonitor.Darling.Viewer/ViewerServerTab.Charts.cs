@@ -251,6 +251,13 @@ public partial class ViewerServerTab : IDisposable
             otherPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("OtherCpu"));
             ChartStyle.StyleScatter(otherPlot);
             _cpuHover?.Add(otherPlot, "Other");
+
+            var totalCpu = data.Select(d => d.TotalCpu ?? double.NaN).ToArray();
+            var totalPlot = CpuChart.Plot.Add.TimeSeries(times, totalCpu);
+            totalPlot.LegendText = "Total";
+            totalPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("TotalCpu"));
+            ChartStyle.StyleScatter(totalPlot);
+            _cpuHover?.Add(totalPlot, "Total");
         }
 
         CpuChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
