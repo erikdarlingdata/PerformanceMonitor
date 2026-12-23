@@ -113,6 +113,9 @@ public sealed class PgWaitTrendEngineCumulativeLiveTests
     {
         await RunAsync(MonitoredEngineKind.AuroraPostgres, async (connection, postgres, ct) =>
         {
+            /* #12948: a server added after the window has its own answer, so this one was added before it. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, T0.AddDays(-30));
+
             var root = Root(await DarlingMcpPgTrendTools.GetPgWaitTrend(postgres, ServerName, "DataFileRead", 24, AsOfText, cancellationToken: ct));
 
             Assert.Equal("empty", root.GetProperty("status").GetString());

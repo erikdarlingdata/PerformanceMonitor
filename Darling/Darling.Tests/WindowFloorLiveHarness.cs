@@ -68,11 +68,11 @@ FROM servers AS s CROSS JOIN generate_series($3::timestamp, $4::timestamp, inter
     }
 
     /// <summary>#7167: one run of <paramref name="collector"/> at <paramref name="at"/> with <paramref name="status"/>. An ERROR or PERMISSIONS run is what a server the service cannot reach logs every cycle; a SUCCESS run minutes old is what makes a server collecting, whichever collector a test is about.</summary>
-    public static Task SeedRunAsync(NpgsqlConnection connection, string name, string collector, string status, DateTime at, CancellationToken ct) =>
+    public static Task SeedRunAsync(NpgsqlConnection connection, string name, string collector, string status, DateTime at, CancellationToken ct, int rows = 0) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0 FROM collection_log",
-            ServerIdHelper.GetDeterministicHashCode(name), name, collector, DarlingMcpTestData.Naive(at), status);
+SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, $6 FROM collection_log",
+            ServerIdHelper.GetDeterministicHashCode(name), name, collector, DarlingMcpTestData.Naive(at), status, rows);
 
     /// <summary>
     /// #12948: a server whose <paramref name="collector"/> ran every 10 minutes over the 24 hours to <paramref name="end"/>, in one of the

@@ -108,6 +108,13 @@ public sealed class DarlingLockWaitTrendTests
             /* A server monitored since before the window starts is covered, and the same empty read is a true all-clear. */
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(MinutesAgo(2 * 24 * 60)));
 
+            /* #12948: and its waits were collected over the whole window, up to now. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT (SELECT COALESCE(MAX(log_id), 0) FROM collection_log) + n, $1, $2, 'wait_stats', $3 - n * INTERVAL '5 minutes', 12, 'SUCCESS', 1
+FROM generate_series(1, 54) AS n",
+                ServerId, ServerName, DarlingMcpTestData.Naive(MinutesAgo(0)));
+
             var noLocks = await DarlingMcpBlockingTools.GetLockWaitTrend(dataSource, ServerName, 4);
             var noLocksDoc = JsonDocument.Parse(noLocks);
             Assert.Equal("empty", noLocksDoc.RootElement.GetProperty("status").GetString());
@@ -292,6 +299,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM wait_stats WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);
     }
