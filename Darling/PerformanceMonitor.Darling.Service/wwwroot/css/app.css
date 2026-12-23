@@ -1934,7 +1934,8 @@ table.data tr[aria-pressed]:focus-visible { outline: 2px solid var(--accent); ou
 .store-health-measure table.kv td { padding: 0.15rem 0; }
 
 /* #12810: the period comparison. Query text wraps, and paper has no controls. */
-section[data-section] table.data td.label { white-space: normal; overflow-wrap: anywhere; min-width: 14rem; }
+section[data-section] table.data td.label { white-space: normal; overflow-wrap: anywhere; }
+section[data-section] table.data td.label:first-child { min-width: 14rem; }
 section[data-section] table.data td.num { white-space: nowrap; vertical-align: top; }
 section[data-section] table.data td .was { font-size: 0.75rem; }
 @media print {
