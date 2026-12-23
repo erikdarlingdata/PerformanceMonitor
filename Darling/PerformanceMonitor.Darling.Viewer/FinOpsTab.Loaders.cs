@@ -184,8 +184,6 @@ public partial class FinOpsTab
 
     // ── Utilization ──
 
-    private async Task LoadFinOpsUtilizationAsync() => await LoadFinOpsUtilizationAsync(null);
-
     /// <summary>#8549: each store read of the page is booked on the load's clock by name, and the client's own stretches (the summary cards, the grid and
     /// chart binds) as steps. The load logged "no store phase timed" and 3.5 s of "client work" in the field, which could not say whether the time was the
     /// six reads (they run one after another) or the page.</summary>
