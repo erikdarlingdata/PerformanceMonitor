@@ -1232,7 +1232,7 @@ OPTION(RECOMPILE);',
 
         using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
         command.Parameters.Add(new SqlParameter("@plan_id", SqlDbType.BigInt) { Value = planId });
-        return await LivePlanXmlRead.FirstValueAsync(command, cancellationToken);
+        return await command.ExecuteScalarAsync(cancellationToken) as string;
     }
 
     /// <summary>
