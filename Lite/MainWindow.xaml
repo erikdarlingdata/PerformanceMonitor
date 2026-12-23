@@ -402,6 +402,7 @@
                                        Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,8,0"/>
                             <ComboBox x:Name="OverviewSortCombo" Width="120" VerticalAlignment="Center"
                                       SelectionChanged="OverviewSortCombo_SelectionChanged">
+                                <ComboBoxItem Content="Severity" Tag="Severity"/>
                                 <ComboBoxItem Content="CPU %" Tag="Cpu"/>
                                 <ComboBoxItem Content="Name" Tag="Name"/>
                             </ComboBox>

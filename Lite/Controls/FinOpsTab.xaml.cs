@@ -485,6 +485,7 @@ public partial class FinOpsTab : UserControl
 
             /* #8115: while the read runs the sub-tab says so; empty headers under the caption are otherwise the same picture as no findings. */
             RecommendationsCountIndicator.Text = RecommendationsLoadingText;
+            RecommendationsNoCostNote.Visibility = _currentServerMonthlyCost > 0 ? Visibility.Collapsed : Visibility.Visible;
             RecommendationsNoDataMessage.Visibility = Visibility.Collapsed;
 
             /* The utility credential is resolved inside the guarded read: it can refuse (a host that is no longer the one confirmed for the
@@ -515,7 +516,7 @@ public partial class FinOpsTab : UserControl
             RecommendationsSecondaryNoteText.Text = skippedNote ?? "";
             RecommendationsSecondaryNoteText.Visibility = skippedNote is null ? Visibility.Collapsed : Visibility.Visible;
             RecommendationsNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            RecommendationsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "recommendation") : "";
+            RecommendationsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "recommendation") + ", High severity first." : "";
         }
         catch (Exception ex)
         {

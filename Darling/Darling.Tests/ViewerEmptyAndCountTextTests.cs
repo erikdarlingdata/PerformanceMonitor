@@ -25,7 +25,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #8225: the Viewer's empty, count and note text reads the way the refreshed views do. A count label on a tab's toolbar is the
-/// muted subtitle under a card title, not blue bold italic, and a count reads as a natural plural ("3 events", "1 recommendation");
+/// muted subtitle under a card title, not blue bold italic, and a count reads as a natural plural ("3 events", "1 recommendation, High severity first.");
 /// an advice sentence or a footnote is muted and upright; an empty grid says one muted, upright sentence, centred in the grid, in the
 /// words the other empty grids use, wrapping to the grid's width and never narrower; and the sentence sits inside its grid, not under
 /// it. Every rendered fact builds the real tab on the shared STA thread, themed as the app themes it, shows it at the width a tab has
@@ -69,8 +69,8 @@ public sealed class ViewerEmptyAndCountTextTests
     };
 
     [Theory]
-    [InlineData(1, "1 recommendation")]
-    [InlineData(3, "3 recommendations")]
+    [InlineData(1, "1 recommendation, High severity first.")]
+    [InlineData(3, "3 recommendations, High severity first.")]
     public void RecommendationsCount_ReadsAsANaturalPlural(int count, string expected)
     {
         Assert.Equal(expected, FinOpsRecommendationsCountText.For(count));

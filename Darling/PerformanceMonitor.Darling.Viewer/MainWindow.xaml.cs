@@ -245,7 +245,12 @@ public partial class MainWindow : Window
            deliberately NO XAML default selection, so this is the only pre-load SelectedIndex assignment; the
            handler's IsLoaded guard suppresses the SelectionChanged it raises here. */
         _overviewSortMode = ServerOverviewSort.ParseMode(appSettings.OverviewSortMode);
-        OverviewSortSelector.SelectedIndex = _overviewSortMode == ServerOverviewSortMode.Name ? 1 : 0;
+        OverviewSortSelector.SelectedIndex = _overviewSortMode switch
+        {
+            ServerOverviewSortMode.Cpu => 1,
+            ServerOverviewSortMode.Name => 2,
+            _ => 0,
+        };
         Loaded += OnLoaded;
         Closed += OnClosed;
     }
@@ -1572,7 +1577,7 @@ public partial class MainWindow : Window
 
     /// <summary>Re-sorts the Overview tiles when the header selector changes and persists the choice to
     /// ViewerAppSettings (mirroring <see cref="OnDisplayModeChanged"/>'s load/set/save). Maps the two fixed
-    /// selector positions EXPLICITLY (index 1 = Name, else CPU%) so a transient -1 during seeding is never
+    /// selector positions EXPLICITLY (1 = CPU%, 2 = Name, else Severity) so a transient -1 during seeding is never
     /// treated as an undefined enum. Re-sorts the already-bound list directly — no store round-trip.</summary>
     private void OverviewSortSelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1581,9 +1586,12 @@ public partial class MainWindow : Window
             return;
         }
 
-        _overviewSortMode = OverviewSortSelector.SelectedIndex == 1
-            ? ServerOverviewSortMode.Name
-            : ServerOverviewSortMode.Cpu;
+        _overviewSortMode = OverviewSortSelector.SelectedIndex switch
+        {
+            1 => ServerOverviewSortMode.Cpu,
+            2 => ServerOverviewSortMode.Name,
+            _ => ServerOverviewSortMode.Severity,
+        };
 
         var settings = _appSettingsStore.Load();
         settings.OverviewSortMode = ServerOverviewSort.ToToken(_overviewSortMode);
@@ -1596,9 +1604,12 @@ public partial class MainWindow : Window
            a subset, and sorting that would quietly discard every card the filter is hiding. */
         _overviewCards = ServerOverviewSort.Order(
             _overviewCards, _overviewSortMode,
-            s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId);
+            s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId, OverviewSeverityRank, s => s.HasAdvisoryTile);
         ApplyOverviewCardFilter();
     }
+
+    /// <summary>Severity sort rank, 0 = worst: the band the Needs attention list uses (offline, critical, warning, healthy).</summary>
+    private static int OverviewSeverityRank(ServerSummaryItem s) => (int)FleetHealthBand.Offline - (int)FleetRollup.ClassifyBand(s);
 
     /// <summary>Attaches each server's tags as coloured pills to its Overview summary, joining the loaded tag
     /// list (<c>_tags</c> / <c>_serverTagIds</c>) — the summary carries no tag query of its own. The pills come
@@ -1759,7 +1770,7 @@ public partial class MainWindow : Window
                 var cards = ServerOverviewSort.Order(
                     built,
                     _overviewSortMode,
-                    s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId);
+                    s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId, OverviewSeverityRank, s => s.HasAdvisoryTile);
 
                 /* The full set is the authority; the grid shows whatever the needs-attention filter leaves of it. A
                    refresh must not silently drop the filter, so this re-applies it rather than binding `cards` directly. */
