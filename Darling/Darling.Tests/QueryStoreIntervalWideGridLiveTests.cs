@@ -184,7 +184,8 @@ public sealed class QueryStoreIntervalWideGridLiveTests
         var shortWindowEnd = WindowStart.AddHours(6);
         var before = await ScanCountsAsync();
 
-        /* The gate itself, under the ruled minimum window (12h): must return "raw" with no round trip at all. */
+        /* The gate itself, under the ruled minimum window (12h): must return "raw" and never read the wide table. The window is old,
+           so the gate asks for raw's floor (#12998), and this store's raw has dropped nothing. */
         var (useTable, _) = await QueryStoreIntervalWide.ReadsTableAsync(
             connection, ServerId, WindowStart, shortWindowEnd, null, QueryStoreIntervalWide.GridWideMinWindow, 30, null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, ct);
         Assert.False(useTable, "a 6h window is under the grid's 12h minimum and must read raw");

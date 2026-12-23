@@ -999,9 +999,9 @@ public sealed partial class ViewerDataService
         /* Review D4R H1: the window check comes FIRST, before the schema probe (a 121-column
            EXISTS catalog query) and before TryGetQueryStoreTopQueriesFromTableAsync (a second
            connection, a transaction, and the gate's own round trips including the unindexed table
-           floor scan). A window under GridWideMinWindow can only ever read raw (clause 5), so it must
-           reach raw with ZERO extra store round trips versus before this table existed. */
-        if (endUtc - startUtc >= QueryStoreIntervalWide.GridWideMinWindow)
+           floor scan). A window under GridWideMinWindow that raw still holds can only ever read raw (clause 5),
+           so it must reach raw with ZERO extra store round trips versus before this table existed. */
+        if (QueryStoreIntervalWide.MayReadTable(startUtc, endUtc, QueryStoreIntervalWide.GridWideMinWindow))
         {
             var schemaVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
             if (schemaVersion is int version && version >= QueryStoreIntervalWideMinSchemaVersion)
@@ -1180,8 +1180,10 @@ public sealed partial class ViewerDataService
 
             /* #4689: bind the plan's ReadStart, which reaches below raw's chunk floor down to the earliest
                instant the table provably equals what raw held; the banner names it. */
+            /* #12998: raw may have dropped the start of an old custom range, so its literal end does not send it to raw. Both
+               sources place a row by its interval's start and keep its newest snapshot, so the answer is the same (#7776). */
             var plan = await QueryStoreIntervalWide.ResolveReadAsync(
-                connection, serverId, startUtc, endUtc, literalEndUtc, QueryStoreIntervalWide.GridWideMinWindow,
+                connection, serverId, startUtc, endUtc, QueryStoreIntervalWide.StartIsOlderThanRaw(startUtc) ? null : literalEndUtc, QueryStoreIntervalWide.GridWideMinWindow,
                 ViewerCommandDeadlines.CurrentInteractiveReadSeconds, logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, inTransaction: true);
             if (!plan.UseTable)
             {
@@ -1944,7 +1946,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// Hourly Query Store buckets for the slicer. Rows are per-interval averages, so bucket totals weight by <c>execution_count</c>.
-    /// Read below <see cref="QueryStoreIntervalWide.SlicerWideMinWindow"/> or when the table cannot serve the window, else
+    /// Read below <see cref="QueryStoreIntervalWide.SlicerWideMinWindow"/> while raw holds the window, or when the table cannot serve it, else
     /// <see cref="QueryStoreSlicerTableSql"/> (#8549). $1 server_id, $2 window start, $3 window end (naive UTC).
     /// </summary>
     public const string QueryStoreSlicerSql = $$"""
@@ -2372,7 +2374,7 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>Query Store slicer buckets over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], at the width <see cref="SlicerBuckets"/> picks for it ($5 minutes).
-    /// #8549: a window of <see cref="QueryStoreIntervalWide.SlicerWideMinWindow"/> or more reads the interval table when the grid's gate
+    /// #8549: a window of <see cref="QueryStoreIntervalWide.SlicerWideMinWindow"/> or more, or one raw no longer holds (#12998), reads the interval table when the grid's gate
     /// (<see cref="QueryStoreIntervalWide.ResolveReadAsync"/>, schema version, coverage, the raw chunk floor) lets it; any "no" or fault reads
     /// <see cref="QueryStoreSlicerSql"/>, as before.</summary>
     public async Task<List<TimeSliceBucket>> GetQueryStoreSlicerDataAsync(
@@ -2388,7 +2390,7 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null,
         CancellationToken cancellationToken = default)
     {
-        if (endUtc - startUtc >= QueryStoreIntervalWide.SlicerWideMinWindow)
+        if (QueryStoreIntervalWide.MayReadTable(startUtc, endUtc, QueryStoreIntervalWide.SlicerWideMinWindow))
         {
             var schemaVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
             if (schemaVersion is int version && version >= QueryStoreIntervalWideMinSchemaVersion)

@@ -167,7 +167,9 @@ public sealed class QueryStoreTopLiteralEndStraddleLiveTests
            LiteralEnd is the interval's newest state and the grid shows it: 385, the answer the table path gives. */
         Assert.Equal(385, gridRow.TotalExecutions);
         var afterGrid = await WideTableScanCountsAsync();
-        Assert.Equal(before, afterGrid);
+        /* #12998: the range starts before raw's retention, so its literal end does not keep it off the table. */
+        Assert.True(afterGrid.SeqScan + afterGrid.IdxScan > before.SeqScan + before.IdxScan,
+            "the grid read of an old custom range must read the wide table");
 
         /* The MCP/web top read at the same bounded end (an explicit as_of): it asks the gate with no literal end (#8570), so it
            reads the table, and (#7814) its raw read would place the window by the interval's start too: the same 385. */
