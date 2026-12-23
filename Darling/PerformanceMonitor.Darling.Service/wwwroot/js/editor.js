@@ -1290,6 +1290,8 @@ export function buildComposedPanelBody(p, opts) {
   function chartBlock(m) {
     const sel = buildComposedVizSelect(compose, p.shape, p.viz, (v) => {
       p.viz = v;
+      /* #12833: only a table can group in this shape, and the chips are off for the rest. */
+      if (p.shape === "scalar" && v !== "table") p.groupBy = [];
       onStructural();
     });
     const reason = vizModeReason(p.viz, p.shape, (p.groupBy || []).length, p.overlay);
