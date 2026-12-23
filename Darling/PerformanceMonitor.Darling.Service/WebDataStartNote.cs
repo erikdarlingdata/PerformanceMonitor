@@ -297,26 +297,54 @@ internal static class WebDataStartNote
     }
 
     /// <summary>
-    /// The <c>status</c> words a listed read answers its ROWS with. Any other <c>status</c> is an envelope
-    /// (<c>empty</c>, <c>unavailable</c>, <c>invalid</c>) and is left alone. <c>get_pg_server_config_changes</c> names its page
-    /// <c>config_changes</c>, and the page reads an answer as an envelope only when it carries a <c>message</c> too.
+    /// The <c>status</c> word each PostgreSQL read answers its ROWS with (null: its rows carry no <c>status</c>). Any other
+    /// word is an envelope and is left alone. Per read, because one read's row word (<c>ok</c>) can be another's envelope.
+    /// Every listed <c>get_pg_*</c> read has an entry, and the live test builds its row answers from it (#12897).
     /// </summary>
-    private static readonly HashSet<string> RowStatuses = new(StringComparer.Ordinal)
+    internal static readonly IReadOnlyDictionary<string, string?> RowStatusByRead = new Dictionary<string, string?>(StringComparer.Ordinal)
     {
-        "config_changes",
-        "blocking_sampled", "cycles_only", "database_activity", "session_states", "io_activity",
-        "database_trend", "query_duration_trend", "wait_trend", "io_trend",
-        "holder_present", "tables_with_pending_maintenance", "slots_present", "index_usage", "table_bloat",
-    };
-
-    /// <summary>
-    /// The <c>status</c> word a listed read answers its ROWS with when the word is that read's alone (#4966). <c>events</c> and
-    /// <c>deadlocks</c> are not in <see cref="RowStatuses"/>: another read may use the word for an envelope.
-    /// </summary>
-    internal static readonly IReadOnlyDictionary<string, string> RowStatusByRead = new Dictionary<string, string>(StringComparer.Ordinal)
-    {
+        ["get_pg_autovacuum_health"] = "tables_with_pending_maintenance",
+        ["get_pg_autovacuum_workers"] = null,
+        ["get_pg_blocking"] = "blocking_sampled",
+        ["get_pg_checkpoint_trend"] = "ok",
+        ["get_pg_connection_trend"] = "ok",
+        ["get_pg_connections"] = "ok",
+        ["get_pg_cron_jobs"] = null,
+        ["get_pg_database_stats"] = "database_activity",
+        ["get_pg_database_trend"] = "database_trend",
         ["get_pg_deadlocks"] = "deadlocks",
+        ["get_pg_disk_usage"] = null,
+        ["get_pg_host_stats"] = null,
+        ["get_pg_index_usage"] = "index_usage",
+        ["get_pg_instance_events"] = null,
+        ["get_pg_io_stats"] = "io_activity",
+        ["get_pg_io_trend"] = "io_trend",
+        ["get_pg_kernel_stats"] = null,
+        ["get_pg_lock_stats"] = null,
         ["get_pg_log_events"] = "events",
+        ["get_pg_plans"] = null,
+        ["get_pg_predicate_stats"] = null,
+        ["get_pg_progress"] = null,
+        ["get_pg_query_detail"] = "ok",
+        ["get_pg_query_duration_trend"] = "query_duration_trend",
+        ["get_pg_replication_slots"] = "slots_present",
+        ["get_pg_replication_stats"] = null,
+        ["get_pg_sequence_capacity"] = null,
+        ["get_pg_server_config_changes"] = "config_changes",
+        ["get_pg_server_trend"] = "ok",
+        ["get_pg_session_states"] = "session_states",
+        ["get_pg_standby_stats"] = null,
+        ["get_pg_subscriptions"] = null,
+        ["get_pg_table_bloat"] = "table_bloat",
+        ["get_pg_top_functions"] = null,
+        ["get_pg_top_queries"] = null,
+        ["get_pg_wait_load_trend"] = "ok",
+        ["get_pg_wait_sampling"] = null,
+        ["get_pg_wait_stats"] = null,
+        ["get_pg_wait_trend"] = "wait_trend",
+        ["get_pg_wraparound_risk"] = null,
+        ["get_pg_write_stats"] = null,
+        ["get_pg_xmin_horizon"] = "holder_present",
     };
 
     /// <summary>
@@ -732,7 +760,8 @@ internal static class WebDataStartNote
     }
 
     /// <summary>The reads whose answer for a window with nothing in it says where the store's data starts, if that is after the window (#12836).</summary>
-    internal static readonly string[] NotStartedReads = ["get_pg_connection_trend", "get_pg_connections", "get_pg_progress"];
+    internal static readonly string[] NotStartedReads =
+        ["get_pg_autovacuum_workers", "get_pg_connection_trend", "get_pg_connections", "get_pg_disk_usage", "get_pg_progress"];
 
     /* Probes from the window's start to now, so it runs only for an answer that holds nothing. */
     private static async Task<string> AddNotStartedAsync(
@@ -927,10 +956,12 @@ internal static class WebDataStartNote
     /// says it was cut (<c>truncated</c>) but carries its rows' times only on the rows (<c>changes[].changed_at</c>).</summary>
     internal const string PgConfigChangesRead = "get_pg_server_config_changes";
 
-    /* Whether the answer's status word is one a listed read puts on its ROWS (RowStatuses) rather than an envelope. */
+    /* Whether the answer's status word is one this read puts on its ROWS (RowStatusByRead) rather than an envelope.
+       get_pg_blocking has a second row word, for a window whose only chains are cycles. */
     private static bool IsRowStatus(string tool, JsonObject payload) =>
         payload["status"] is JsonValue word && word.TryGetValue<string>(out var status)
-        && (RowStatuses.Contains(status) || (RowStatusByRead.TryGetValue(tool, out var own) && string.Equals(own, status, StringComparison.Ordinal)));
+        && ((RowStatusByRead.TryGetValue(tool, out var own) && string.Equals(own, status, StringComparison.Ordinal))
+            || (tool == "get_pg_blocking" && status == "cycles_only"));
 
     /* Whether the answer's status word is this read's own "looked and found nothing" one (NothingFoundStatusByRead). */
     private static bool IsNothingFoundStatus(string tool, JsonObject payload) =>

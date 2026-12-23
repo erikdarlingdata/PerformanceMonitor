@@ -12,7 +12,7 @@
    zero line, because "the collector has nothing" and "the statement did nothing" are different findings. The charts and the plan cell
    come in through `deps` so this file draws without the chart module, and a part that is not ok never calls them. */
 
-import { el, disclosure, fmtInt, fmtMs, fmtNum, localTime } from "../util.js";
+import { el, disclosure, fmtInt, fmtMs, fmtNum, localTime, windowFloorStrip } from "../util.js";
 
 const STATUS_WORDS = {
   empty: "Nothing was recorded for this statement in this window.",
@@ -234,5 +234,6 @@ export function buildPgQueryBody(d, deps) {
       )
     ),
   ];
-  return el("div", { class: "pg-query-body" }, [header(d), ...sections]);
+  /* #12897: where the statement statistics start, when that is after the window's start. */
+  return el("div", { class: "pg-query-body" }, [header(d), windowFloorStrip(d, { viz: "table" }), ...sections]);
 }
