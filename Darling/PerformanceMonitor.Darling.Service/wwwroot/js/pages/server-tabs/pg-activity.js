@@ -244,6 +244,16 @@ export const PG_SESSION_ENDING_COLUMNS = [
   { key: "sessions_killed", label: "Killed", format: "int" },
 ];
 
+/* #12898: why the grid above is all dashes. tup_returned is filled on every version once two counter samples are in the window, so
+   it tells a missing sample apart from a server with no session counters. */
+export function pgSessionEndingNote(data) {
+  const rows = data && Array.isArray(data.databases) ? data.databases : [];
+  if (!rows.length || rows.some((r) => PG_SESSION_ENDING_COLUMNS.slice(1).some((c) => r[c.key] != null))) return null;
+  return rows.some((r) => r.tup_returned != null)
+    ? "No session figures: PostgreSQL 14 and later count them."
+    : "No session figures: they need two counter samples, taken at least 15 minutes apart.";
+}
+
 /* Temp FILES beside temp BYTES, because the split is the finding: many small spill files is a work_mem
    slightly under what a constant plan needs, a few enormous ones is a plan or index problem no work_mem
    makes acceptable. Deadlocks stay a count - they are discrete events, and a per-second rate would render

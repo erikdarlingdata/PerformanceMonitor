@@ -47,7 +47,7 @@ public sealed class McpReplyBudget12829LiveTests
                 CollectionIdGenerator.Next(), at, ServerId, ServerName, "temporary file " + new string('x', 1500), "hash" + i);
         }
 
-        var json = await DarlingMcpPgLogEventTools.GetPgLogEvents(source, ServerName, 2, as_of: WebDataStartNote.FormatWindowEnd(end), cancellationToken: ct);
+        var json = await DarlingMcpPgLogEventTools.GetPgLogEvents(source, ServerName, 2, as_of: WebDataStartNote.FormatWindowEnd(DateTime.SpecifyKind(end, DateTimeKind.Utc)), cancellationToken: ct);
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         var events = root.GetProperty("events").EnumerateArray().ToList();
@@ -59,7 +59,7 @@ public sealed class McpReplyBudget12829LiveTests
         Assert.True(root.GetProperty("budget_truncated").GetBoolean());
         Assert.NotEmpty(root.GetProperty("budget_note").GetString()!);
         Assert.Equal(events[^1].GetProperty("occurred_at").GetDateTime(), root.GetProperty("oldest_returned_at").GetDateTime());
-        Assert.Equal(50, await WebCountAsync(source, "get_pg_log_events", $"hours_back=2&as_of={WebDataStartNote.FormatWindowEnd(end)}", "events"));
+        Assert.Equal(50, await WebCountAsync(source, "get_pg_log_events", $"hours_back=2&as_of={WebDataStartNote.FormatWindowEnd(DateTime.SpecifyKind(end, DateTimeKind.Utc))}", "events"));
     });
 
     [Fact]
@@ -75,7 +75,7 @@ public sealed class McpReplyBudget12829LiveTests
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddMinutes(-60 + minutes)), ServerId, ServerName, context, "wide" + minutes);
         }
 
-        var asOf = WebDataStartNote.FormatWindowEnd(end);
+        var asOf = WebDataStartNote.FormatWindowEnd(DateTime.SpecifyKind(end, DateTimeKind.Utc));
         var json = await DarlingMcpPgLogEventTools.GetPgLogEvents(source, ServerName, 2, as_of: asOf, cancellationToken: ct);
         using var doc = JsonDocument.Parse(json);
         var contexts = doc.RootElement.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("context").GetString()!).ToList();
@@ -111,7 +111,7 @@ VALUES ($1,$2,$3,$4,'postgres','public','widget',$5, 0, 0,0,0,0, $6, 20000000, f
             }
         }
 
-        var asOf = WebDataStartNote.FormatWindowEnd(end);
+        var asOf = WebDataStartNote.FormatWindowEnd(DateTime.SpecifyKind(end, DateTimeKind.Utc));
         var json = await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(source, ServerName, 24, as_of: asOf, cancellationToken: ct);
         var web = await WebAsync(source, "get_pg_index_usage", $"hours_back=24&as_of={asOf}");
 
@@ -145,7 +145,7 @@ FROM generate_series(0, 287) AS g, generate_series(1, $5) AS p",
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end), id, name, pools);
         }
 
-        var asOf = WebDataStartNote.FormatWindowEnd(end);
+        var asOf = WebDataStartNote.FormatWindowEnd(DateTime.SpecifyKind(end, DateTimeKind.Utc));
         var three = await DarlingMcpMemoryGrantTools.GetMemoryGrants(source, ServerName, 24, asOf, chart: true, cancellationToken: ct);
         using var threeDoc = JsonDocument.Parse(three);
         Assert.True(Encoding.UTF8.GetByteCount(three) <= McpResponseBudget.DefaultBytes, "over the budget");

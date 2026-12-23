@@ -76,7 +76,7 @@ public sealed class QueryStatsPlanShapeReuseTests
     }
 
     private static string DigestOf(string planXml) =>
-        Convert.ToHexString(PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(planXml)));
+        Convert.ToHexString(PayloadDimensions.Digest(PgCollectorRowWriter.StorableText(planXml)));
 
     /// <summary>
     /// One run, through the runner's own per-plan step (<see cref="DarlingCollectorRunner.ApplyFetchedDeferredPlan"/>), with

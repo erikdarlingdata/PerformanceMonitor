@@ -23,7 +23,7 @@ import { el, mount, axisTime, windowFromHours, readToolWithinKeptHistory, keptWi
 import { firstSentence } from "../../plain-text.js";
 import { clipToSpan, sharedDomain } from "../overview-strips.js";
 import { buildTimeline, brushWindow, TIMELINE_READ_PARAMS } from "./pg-timeline-model.js";
-import { gapThresholdMs, splitAtGaps } from "../../chart-gaps.js";
+import { gapThresholdMs, splitAtGaps, xTickIntervals } from "../../chart-gaps.js";
 import { tablePanel, withPgQueryLinks, panelShell } from "./shared.js";
 import { PG_TOP_QUERY_COLUMNS } from "./pg-activity.js";
 
@@ -72,11 +72,11 @@ export function drawTimeline(model, domain, width, onBrush) {
   root.style.touchAction = "pan-y";
   const chars = Math.max(20, Math.floor(plotW / 6.5));
 
-  const sentence = (g, text, cx, cy) => {
+  const sentence = (g, text, cx, cy, hover) => {
     const none = svg("text", { class: "strip-none", x: cx, y: cy, "text-anchor": "middle" });
     none.textContent = clip(text.length > chars ? firstSentence(text) : text, chars);
     const full = svg("title");
-    full.textContent = text;
+    full.textContent = hover || text;
     none.appendChild(full);
     g.appendChild(none);
   };
@@ -93,7 +93,7 @@ export function drawTimeline(model, domain, width, onBrush) {
     const all = shown.flatMap((c) => c.shown.filter((p) => p.t >= domain.from && p.t <= domain.to).map((p) => p.v));
     if (!all.length) {
       /* The read's sentence stands in for the chart: never a zero line. A strip with points only outside the zoomed axis says so too. */
-      sentence(g, s.note || "No samples in this part of the window.", plotL + plotW / 2, py0 + PLOT_H / 2 + 4);
+      sentence(g, s.note || "No samples in this part of the window.", plotL + plotW / 2, py0 + PLOT_H / 2 + 4, s.status);
       root.appendChild(g);
       return;
     }
@@ -140,7 +140,7 @@ export function drawTimeline(model, domain, width, onBrush) {
     g.appendChild(svg("line", { class: "grid-line", x1: plotL, x2: plotR, y1: top + ROW_H, y2: top + ROW_H }));
     const inView = r.markers.filter((m) => m.t >= domain.from && m.t <= domain.to);
     if (!inView.length) {
-      sentence(g, r.note || "None in this part of the window.", plotL + plotW / 2, top + ROW_H - 8);
+      sentence(g, r.note || "None in this part of the window.", plotL + plotW / 2, top + ROW_H - 8, r.status);
     } else {
       for (const m of inView) {
         const tick = svg("rect", { x: x(m.t) - 1, y: top + 16, width: 2, height: ROW_H - 18, fill: r.color, opacity: 0.9 });
@@ -154,11 +154,12 @@ export function drawTimeline(model, domain, width, onBrush) {
   });
 
   const axisG = svg("g", { class: "axis" });
-  const ticks = Math.max(2, Math.min(8, Math.floor(plotW / 90)));
+  const label = (t) => axisTime(new Date(t), span > 36 * 3600000);
+  const ticks = Math.min(8, xTickIntervals(plotW, [domain.from, domain.from + span / 2, domain.to].map(label)));
   for (let i = 0; i <= ticks; i++) {
-    const t = domain.from + (span * i) / ticks;
+    const t = domain.from + (ticks ? (span * i) / ticks : 0);
     const lab = svg("text", { x: x(t), y: axisTop + 15, "text-anchor": i === 0 ? "start" : i === ticks ? "end" : "middle" });
-    lab.textContent = axisTime(new Date(t), span > 36 * 3600000);
+    lab.textContent = label(t);
     axisG.appendChild(lab);
   }
   root.appendChild(axisG);

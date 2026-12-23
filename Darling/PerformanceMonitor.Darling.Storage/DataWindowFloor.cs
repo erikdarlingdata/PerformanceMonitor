@@ -30,7 +30,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <item><b>Table edge:</b> the purge cutoff (<see cref="DarlingRetentionHorizons.ResolveFleetRetentionDays"/>). Rollups, raw
 /// relations the gated purge owns and <see cref="DarlingRetentionHorizons.BaselineServingRawCollectors"/> have no schedule
 /// edge. They use the server's oldest row at or before the window end (<see cref="FloorSql"/>), valid because these are
-/// dense.</item>
+/// dense. The two sparse baseline collectors read their runs instead (#12887).</item>
 /// <item><b>The collector's first run in the window</b> (#12846, a source with a schedule edge and a collector): counted when the
 /// collector logged no run in the lookback before the window (a day, or two default intervals if longer) and the log shows the
 /// server there at least one interval before the window. So a collector stopped longer than the lookback that restarts inside the
@@ -110,7 +110,7 @@ public static class DataWindowFloor
 
         /// <summary>
         /// The collector's default retention days when the probe reads the retention edge from the schedule, or the collection
-        /// log's fixed horizon. Null when the schedule gives no edge (a rollup, a raw relation the gated purge owns, a collector
+        /// log's fixed horizon. Null when the schedule gives no edge (a rollup, a raw relation the gated purge owns, a dense collector
         /// floored at the baseline window): the probe walks to the oldest row at or before the window's end instead.
         /// </summary>
         public int? RetentionDefaultDays { get; }
@@ -134,11 +134,17 @@ public static class DataWindowFloor
         private static readonly HashSet<string> s_configSnapshotTables =
             new HashSet<string>(StringComparer.Ordinal) { "server_config", "database_config" };
 
+        /// <summary>The baseline-floored collectors that write a row only while the thing exists (blocking, a standby), so their
+        /// oldest row is not where coverage starts (#12887).</summary>
+        private static readonly HashSet<string> s_sparseBaselineCollectors =
+            new HashSet<string>(StringComparer.Ordinal) { "pg_blocking", "pg_replication_stats" };
+
         /// <summary>
         /// The raw collector table <paramref name="table"/>, or false when the catalog does not list it or its index does not lead
         /// with <c>(server_id, time)</c> (<see cref="PgSchemaGenerator.CreateIndex"/>). The config snapshot tables are exempt and
         /// read bounded by the window. index_object_stats orders by object before time, so a probe would read every row of the
-        /// server. The collection log has its own factory (<see cref="ForCollectionLog"/>).
+        /// server. The collection log has its own factory (<see cref="ForCollectionLog"/>). A sparse baseline collector's table is
+        /// answered by <see cref="ForSparseCollectorRuns"/>.
         /// </summary>
         public static bool TryForCollectorTable(string table, out Source source)
         {
@@ -149,6 +155,12 @@ public static class DataWindowFloor
                     && !s_configSnapshotTables.Contains(schema.TargetTable)))
             {
                 return false;
+            }
+
+            if (s_sparseBaselineCollectors.Contains(schema.Name))
+            {
+                source = ForSparseCollectorRuns(schema.Name, CollectorScheduleBounds.RetentionFloorDays(schema.Name));
+                return true;
             }
 
             /* The schedule's horizon is the purge's only where the daily sweep applies it as written: the gated
@@ -322,7 +334,7 @@ public static class DataWindowFloor
             }
             else
             {
-                /* No schedule edge (a rollup, a raw relation the gated purge owns, a baseline-floored collector): the
+                /* No schedule edge (a rollup, a raw relation the gated purge owns, a dense baseline-floored collector): the
                    edge is the oldest row the server holds at or before the window's end, the rule before this probe
                    read coverage. Right for these dense tables, where a running server writes a row every collection
                    (every hour, for a rollup), so the oldest row IS where the table's coverage starts and a quiet
@@ -534,8 +546,8 @@ public static class DataWindowFloor
 
     /// <summary>
     /// Whether <paramref name="source"/> holds a row of one server at or before <paramref name="instantUtc"/> (#12836): a logged run
-    /// for a <see cref="Source.ForCollectorRuns"/> source, and only from the purge edge up for a sparse one (#12880). One index
-    /// descent per chunk.
+    /// for a <see cref="Source.ForCollectorRuns"/> source. For a sparse one (#12880), a run from the purge edge up, or a row the purge
+    /// has not taken yet: chunks go oldest first, so what follows that row is still stored. One index descent per chunk.
     /// </summary>
     public static async Task<bool> HoldsRowAtOrBeforeAsync(
         NpgsqlDataSource postgres, Source source, int serverId, DateTime instantUtc, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
@@ -548,8 +560,11 @@ public static class DataWindowFloor
         var edge = source is { RetentionFloorDays: not null, RetentionDefaultDays: int days }
             ? $" AND f.{source.TimeColumn} >= $3 - make_interval(days => {HorizonSql(source, days)})"
             : string.Empty;
+        var kept = source.RowsRelation is { } rows
+            ? $" OR EXISTS (SELECT 1 FROM {PgSchemaGenerator.CollectSchema}.{rows} AS h WHERE h.server_id = $1 AND h.collection_time <= $2)"
+            : string.Empty;
         await using var command = postgres.CreateCommand(
-            $"SELECT EXISTS (SELECT 1 FROM {PgSchemaGenerator.CollectSchema}.{source.Relation} AS f WHERE f.server_id = $1{runs} AND f.{source.TimeColumn} <= $2{edge})");
+            $"SELECT EXISTS (SELECT 1 FROM {PgSchemaGenerator.CollectSchema}.{source.Relation} AS f WHERE f.server_id = $1{runs} AND f.{source.TimeColumn} <= $2{edge}){kept}");
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(instantUtc, DateTimeKind.Unspecified));
