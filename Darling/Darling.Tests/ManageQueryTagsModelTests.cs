@@ -66,6 +66,9 @@ public sealed class ManageQueryTagsModelTests
         var (held, impact) = await model.DeleteTagAsync(tagId, confirm: false);
         Assert.False(held.Ok);
         Assert.Equal(1, impact!.Rules);
-        Assert.Single(await model.ReadRulesAsync());
+        var rules = await model.ReadRulesAsync();
+        Assert.Single(rules);
+        Assert.Equal(" (0 hand, 1 rule)", ManageQueryTagsModel.CountsSuffix(tagId, (await model.ReadSnapshotAsync()).Assignments, rules));
+        Assert.Equal(" (0 hand)", ManageQueryTagsModel.CountsSuffix(tagId, [], null));
     }
 }

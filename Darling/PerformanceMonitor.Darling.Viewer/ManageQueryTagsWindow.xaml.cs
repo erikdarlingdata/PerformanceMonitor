@@ -21,12 +21,14 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>A tag-tree row the window binds to.</summary>
-public sealed class QueryTagNodeView(QueryTagTreeItem item)
+public sealed class QueryTagNodeView(QueryTagTreeItem item, Func<int, string> counts, int? selectedId)
 {
     public QueryTagTreeItem Item { get; } = item;
-    public string Name => Item.Tag.Name;
+    public string Name { get; } = item.Tag.Name + counts(item.Tag.Id);
+    /// <summary>Bound two ways, so a reload keeps the tag the user had selected.</summary>
+    public bool IsSelected { get; set; } = item.Tag.Id == selectedId;
     public System.Windows.Media.Brush Swatch => TagColorBrushes.Fill(Item.Tag.Colour);
-    public List<QueryTagNodeView> Children { get; } = item.Children.Select(c => new QueryTagNodeView(c)).ToList();
+    public List<QueryTagNodeView> Children { get; } = item.Children.Select(c => new QueryTagNodeView(c, counts, selectedId)).ToList();
 }
 
 /// <summary>A server choice: Id null is every server.</summary>
@@ -92,6 +94,18 @@ public partial class ManageQueryTagsWindow : Window
 
     private async Task ReloadAsync()
     {
+        /* The rules are read first: each tag in the tree shows how many it has. */
+        Exception? rulesFailure = null;
+        try
+        {
+            _rules = await _model.ReadRulesAsync();
+        }
+        catch (Exception ex)
+        {
+            ViewerLogger.Error("QueryTags", "Failed to load query tag rules", ex);
+            rulesFailure = ex;
+        }
+
         try
         {
             var snapshot = await _model.ReadSnapshotAsync();
@@ -99,8 +113,10 @@ public partial class ManageQueryTagsWindow : Window
             _assignments = snapshot.Assignments;
             var selectedId = _selected?.Tag.Id;
             var tree = ManageQueryTagsModel.BuildTree(_tags);
-            _selected = selectedId is int id ? Flatten(tree).FirstOrDefault(i => i.Tag.Id == id) : null;
-            TagTree.ItemsSource = tree.Select(r => new QueryTagNodeView(r)).ToList();
+            TagTree.ItemsSource = tree.Select(r => new QueryTagNodeView(
+                r, id => ManageQueryTagsModel.CountsSuffix(id, _assignments, rulesFailure is null ? _rules : null), selectedId)).ToList();
+            /* After the tree: setting its items changes the selection. */
+            _selected = selectedId is int selected ? Flatten(tree).FirstOrDefault(i => i.Tag.Id == selected) : null;
             NoQueryTagsMessage.Visibility = tree.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             MapText.Text = ManageQueryTagsModel.MapLine(snapshot.State);
             RuleTagBox.ItemsSource = _tags.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToList();
@@ -114,16 +130,14 @@ public partial class ManageQueryTagsWindow : Window
             return;
         }
 
-        try
+        if (rulesFailure is null)
         {
-            _rules = await _model.ReadRulesAsync();
             ShowRules();
         }
-        catch (Exception ex)
+        else
         {
-            ViewerLogger.Error("QueryTags", "Failed to load query tag rules", ex);
             RuleGrid.ItemsSource = null;
-            EmptyState.SetText(RuleGrid, $"The rules could not be read: {ex.Message}");
+            EmptyState.SetText(RuleGrid, $"The rules could not be read: {rulesFailure.Message}");
         }
     }
 

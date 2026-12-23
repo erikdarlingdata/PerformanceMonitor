@@ -75,6 +75,10 @@ public sealed class ManageQueryTagsModel
             .Select(t => Build(t, 0)).ToList();
     }
 
+    /// <summary>What a tag's name is followed by in the tree, as the web page shows it. <paramref name="rules"/> is null when they could not be read.</summary>
+    public static string CountsSuffix(int tagId, IReadOnlyList<QueryTagAssignmentRow> assignments, IReadOnlyList<QueryTagRuleRow>? rules) =>
+        $" ({assignments.Count(a => a.TagId == tagId)} hand" + (rules is null ? ")" : $", {CountText.Plural(rules.Count(r => r.TagId == tagId), "rule")})");
+
     public static string MapLine(QueryTagState state) =>
         state.BuiltVersion >= state.RulesVersion
             ? "The tag map is current."

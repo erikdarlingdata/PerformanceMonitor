@@ -107,9 +107,11 @@ public sealed class PersonalTokenCommands
         }
 
         var actor = AgentChangeUndo.PersonActor(requestedBy);
+        /* The checked login, not the raw request text. The log line names the Viewer, because the web page's revoke writes the same actor. */
+        var login = actor["person:".Length..];
         /* No owner key: the caller is an administrator, so the row is recorded as revoked by one. */
         var revoked = await DarlingPersonalTokenAdmin.RevokeAsync(owner, _ownerSource, _snapshot, tokenId, requiredOwnerKey: null, callerOwnerKey: null,
-            ownerRevokedBy: actor, adminRevokedBy: "admin:" + requestedBy, actor, logSubject: requestedBy, TimeProvider.System,
+            ownerRevokedBy: actor, adminRevokedBy: "admin:" + login, actor, logSubject: login + " (Viewer)", TimeProvider.System,
             logger ?? NullLogger.Instance, ct, ct);
         return revoked ? new CommandOutcome(true, "revoked", null) : Refused("not_found");
     }

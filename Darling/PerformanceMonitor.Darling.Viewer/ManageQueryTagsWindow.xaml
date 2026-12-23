@@ -54,12 +54,13 @@
                         <TreeView.ItemContainerStyle>
                             <Style TargetType="TreeViewItem">
                                 <Setter Property="IsExpanded" Value="True"/>
+                                <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/>
                                 <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
                             </Style>
                         </TreeView.ItemContainerStyle>
                     </TreeView>
                     <TextBlock x:Name="NoQueryTagsMessage" Style="{DynamicResource EmptyHint}" Margin="12,0"
-                               Text="No query tags are defined."/>
+                               Text="No query tags yet. Use New Tag to add one."/>
                   </Grid>
                 </Border>
             </DockPanel>
