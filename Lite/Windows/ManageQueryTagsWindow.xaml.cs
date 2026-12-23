@@ -58,6 +58,7 @@ public partial class ManageQueryTagsWindow : Window
     private List<QueryTagRuleRow> _rules = new();
     private List<QueryTagServerChoice> _serverChoices = new();
     private QueryTagTreeItem? _selected;
+    private bool _ruleTagDeleted;
 
     /// <summary>True once anything changed.</summary>
     public bool ChangedAny { get; private set; }
@@ -82,7 +83,7 @@ public partial class ManageQueryTagsWindow : Window
 
     private string ServerName(int? id) => id is null ? "All servers" : _serverChoices.FirstOrDefault(c => c.Id == id)?.Name ?? $"Server {id}";
 
-    private async Task ReloadAsync()
+    internal async Task ReloadAsync()
     {
         try
         {
@@ -93,8 +94,7 @@ public partial class ManageQueryTagsWindow : Window
             TagTree.ItemsSource = roots;
             NoQueryTagsMessage.Visibility = roots.Count == 0 ? Visibility.Visible : Visibility.Collapsed; /* #8645 */
             _selected = selectedId is int id ? Flatten(ManageQueryTagsModel.BuildTree(_tags)).FirstOrDefault(i => i.Tag.Id == id) : null;
-            RuleTagBox.ItemsSource = _tags.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToList();
-            RuleTagBox.SelectedIndex = RuleTagBox.Items.Count > 0 ? 0 : -1;
+            ReloadRuleTags();
             await ReloadAssignmentsAsync();
             ReloadRules();
         }
@@ -102,6 +102,24 @@ public partial class ManageQueryTagsWindow : Window
         {
             AppLogger.Error("ManageQueryTags", "Failed to load query tags", ex);
             MessageBox.Show(this, $"Could not load query tags: {ex.Message}", "Manage Query Tags", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /* The first tag is only the starting choice. A chosen tag that was deleted leaves the box empty, so the save refuses. */
+    private void ReloadRuleTags()
+    {
+        var chosen = (RuleTagBox.SelectedItem as QueryTagRow)?.Id;
+        var wasEmpty = RuleTagBox.Items.Count == 0;
+        var tags = _tags.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        RuleTagBox.ItemsSource = tags;
+        if (chosen is int id)
+        {
+            RuleTagBox.SelectedItem = tags.FirstOrDefault(t => t.Id == id);
+            _ruleTagDeleted = RuleTagBox.SelectedItem is null;
+        }
+        else
+        {
+            RuleTagBox.SelectedIndex = wasEmpty && !_ruleTagDeleted && tags.Count > 0 ? 0 : -1;
         }
     }
 
@@ -144,6 +162,22 @@ public partial class ManageQueryTagsWindow : Window
        reported with StoreBusyReport's wording, and a refusal (the shared code and message, or a pending restore) is shown as is. */
     private async Task<bool> WriteAsync(string doing, string logAction, Func<Task<QueryTagWriteOutcome>> write)
     {
+        if (await TryWriteAsync(doing, logAction, write) is not { } refusal)
+        {
+            return true;
+        }
+
+        if (IsLoaded)
+        {
+            MessageBox.Show(this, refusal.Text, "Manage Query Tags", MessageBoxButton.OK, refusal.Icon);
+        }
+
+        return false;
+    }
+
+    /// <summary>Runs one write and reloads. Null when it was saved, otherwise what to show.</summary>
+    private async Task<(string Text, MessageBoxImage Icon)?> TryWriteAsync(string doing, string logAction, Func<Task<QueryTagWriteOutcome>> write)
+    {
         WorkArea.IsEnabled = false;
         StatusText.Text = StoreBusyReport.WaitingText(doing);
         try
@@ -152,30 +186,23 @@ public partial class ManageQueryTagsWindow : Window
             StatusText.Text = outcome.Message;
             if (!outcome.Ok)
             {
-                MessageBox.Show(this, outcome.Message, "Manage Query Tags", MessageBoxButton.OK, MessageBoxImage.Information);
-                return false;
+                return (outcome.Message, MessageBoxImage.Information);
             }
 
             ChangedAny = true;
             await ReloadAsync();
-            return true;
+            return null;
         }
         catch (StoreLockTimeoutException ex)
         {
             var text = StoreBusyReport.Report("ManageQueryTags", logAction, ex, doing);
             StatusText.Text = text;
-            if (IsLoaded)
-            {
-                MessageBox.Show(this, text, "Manage Query Tags", MessageBoxButton.OK, MessageBoxImage.Warning);
-            }
-
-            return false;
+            return (text, MessageBoxImage.Warning);
         }
         catch (Exception ex)
         {
             AppLogger.Error("ManageQueryTags", $"{logAction} failed", ex);
-            MessageBox.Show(this, $"Could not complete the change: {ex.Message}", "Manage Query Tags", MessageBoxButton.OK, MessageBoxImage.Error);
-            return false;
+            return ($"Could not complete the change: {ex.Message}", MessageBoxImage.Error);
         }
         finally
         {
@@ -183,22 +210,18 @@ public partial class ManageQueryTagsWindow : Window
         }
     }
 
-    private string? PromptName(string title, string prompt, string initial = "")
+    /* The prompt stays open until the write is saved, so a refused name can be corrected in place. */
+    private void PromptName(string title, string prompt, string initial, string doing, string logAction, Func<string, Task<QueryTagWriteOutcome>> write)
     {
-        var dialog = new TagNameDialog(title, prompt, initial) { Owner = this };
-        return dialog.ShowDialog() == true ? dialog.TagName : null;
+        var dialog = new TagNameDialog(title, prompt, initial,
+            async name => (await TryWriteAsync(doing, logAction, () => Task.Run(() => write(name))))?.Text) { Owner = this };
+        dialog.ShowDialog();
     }
 
-    private async void NewRoot_Click(object sender, RoutedEventArgs e)
-    {
-        var name = PromptName("New Query Tag", "Tag name:");
-        if (name is not null)
-        {
-            await WriteAsync("creating the tag", "Create tag", () => Task.Run(() => _model.CreateTagAsync(name, null)));
-        }
-    }
+    private void NewRoot_Click(object sender, RoutedEventArgs e) =>
+        PromptName("New Query Tag", "Tag name:", "", "creating the tag", "Create tag", name => _model.CreateTagAsync(name, null));
 
-    private async void NewChild_Click(object sender, RoutedEventArgs e)
+    private void NewChild_Click(object sender, RoutedEventArgs e)
     {
         if (_selected is null)
         {
@@ -207,14 +230,10 @@ public partial class ManageQueryTagsWindow : Window
 
         /* The depth rule is the shared one; the store refuses a fifth level with the shared message, which the write shows. */
         var parent = _selected.Tag.Id;
-        var name = PromptName("New Child Tag", $"New tag under ‘{_selected.Tag.Name}’:");
-        if (name is not null)
-        {
-            await WriteAsync("creating the tag", "Create tag", () => Task.Run(() => _model.CreateTagAsync(name, parent)));
-        }
+        PromptName("New Child Tag", $"New tag under ‘{_selected.Tag.Name}’:", "", "creating the tag", "Create tag", name => _model.CreateTagAsync(name, parent));
     }
 
-    private async void Rename_Click(object sender, RoutedEventArgs e)
+    private void Rename_Click(object sender, RoutedEventArgs e)
     {
         if (_selected is null)
         {
@@ -222,11 +241,7 @@ public partial class ManageQueryTagsWindow : Window
         }
 
         var id = _selected.Tag.Id;
-        var name = PromptName("Rename Tag", "New name:", _selected.Tag.Name);
-        if (name is not null && name != _selected.Tag.Name)
-        {
-            await WriteAsync("renaming the tag", "Rename tag", () => Task.Run(() => _model.RenameTagAsync(id, name)));
-        }
+        PromptName("Rename Tag", "New name:", _selected.Tag.Name, "renaming the tag", "Rename tag", name => _model.RenameTagAsync(id, name));
     }
 
     private async void Colour_Click(object sender, RoutedEventArgs e)
@@ -366,7 +381,11 @@ public partial class ManageQueryTagsWindow : Window
         RuleTagBox.SelectedItem = _tags.FirstOrDefault(t => t.Id == r.TagId);
         PriorityBox.Text = r.Priority.ToString(System.Globalization.CultureInfo.InvariantCulture);
         EnabledBox.IsChecked = r.Enabled;
-        RuleServerBox.SelectedItem = _serverChoices.FirstOrDefault(c => c.Id == r.ServerId);
+        /* A server that is not in the list gets its own choice: with nothing chosen the rule would be saved for all servers. */
+        var server = _serverChoices.FirstOrDefault(c => c.Id == r.ServerId);
+        var removed = server is null ? new QueryTagServerChoice(r.ServerId, $"server {r.ServerId} (removed)") : null;
+        RuleServerBox.ItemsSource = removed is null ? _serverChoices : _serverChoices.Append(removed).ToList();
+        RuleServerBox.SelectedItem = server ?? removed;
     }
 
     private async void AddRule_Click(object sender, RoutedEventArgs e)
@@ -381,8 +400,8 @@ public partial class ManageQueryTagsWindow : Window
     {
         if (RuleGrid.SelectedItem is QueryTagRuleView view && ReadForm() is { } form)
         {
-            var id = view.Row.Id;
-            await WriteAsync("saving the rule", "Save rule", () => Task.Run(() => _model.UpdateRuleAsync(id, form)));
+            var opened = view.Row;
+            await WriteAsync("saving the rule", "Save rule", () => Task.Run(() => _model.UpdateRuleAsync(opened, form)));
         }
     }
 

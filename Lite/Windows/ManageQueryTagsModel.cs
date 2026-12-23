@@ -119,8 +119,35 @@ public sealed class ManageQueryTagsModel(LocalDataService data)
     public Task<QueryTagWriteOutcome> AddRuleAsync(QueryTagRuleForm form) =>
         RunAsync(() => _data.AddQueryTagRuleAsync(ToInput(form)));
 
-    public Task<QueryTagWriteOutcome> UpdateRuleAsync(int ruleId, QueryTagRuleForm form) =>
-        RunAsync(() => _data.UpdateQueryTagRuleAsync(ruleId, ToInput(form)));
+    /// <summary>Saves only what the form changed from <paramref name="opened"/>, over the rule as it is stored now, as
+    /// <c>update_query_tag_rule</c> does. Refused when the id now belongs to another rule: the store reuses a deleted rule's id.</summary>
+    public async Task<QueryTagWriteOutcome> UpdateRuleAsync(QueryTagRuleRow opened, QueryTagRuleForm form)
+    {
+        ArgumentNullException.ThrowIfNull(opened);
+        ArgumentNullException.ThrowIfNull(form);
+        var current = (await _data.GetQueryTagRulesAsync()).FirstOrDefault(r => r.Id == opened.Id);
+        if (current is not null && (current.CreatedAt != opened.CreatedAt || current.MatchField != opened.MatchField))
+        {
+            return new QueryTagWriteOutcome(false, "This rule changed since you opened it.", "rule_changed");
+        }
+
+        if (current is not null)
+        {
+            /* The form shows no pattern for a text_tag rule, so its blank box is a change only when the field is changed too. */
+            var wasTextTag = opened.MatchField == "text_tag";
+            var samePattern = wasTextTag ? form.Field == QueryTagRuleField.TextTag : form.Pattern == opened.Pattern;
+            form = form with
+            {
+                Pattern = samePattern ? current.Pattern : form.Pattern,
+                TagId = form.TagId == opened.TagId ? current.TagId : form.TagId,
+                Priority = form.Priority == opened.Priority ? current.Priority : form.Priority,
+                Enabled = form.Enabled == opened.Enabled ? current.Enabled : form.Enabled,
+                ServerId = form.ServerId == opened.ServerId ? current.ServerId : form.ServerId,
+            };
+        }
+
+        return await RunAsync(() => _data.UpdateQueryTagRuleAsync(opened.Id, ToInput(form)));
+    }
 
     public Task<QueryTagWriteOutcome> SetRuleEnabledAsync(int ruleId, bool enabled) =>
         RunAsync(() => _data.SetQueryTagRuleEnabledAsync(ruleId, enabled));
