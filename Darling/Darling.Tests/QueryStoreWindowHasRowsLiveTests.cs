@@ -573,7 +573,9 @@ VALUES (@collected, {serverId}, '{database}', {queryId}, {queryId}, 'Regular', @
             Assert.Equal("not_held", unwatched.GetProperty("hints").GetProperty("window_state").GetString());
             Assert.DoesNotContain(MeasuredZero, Message(unwatched), StringComparison.Ordinal);
 
-            /* Runs over the older half of the window only: the zero holds for that half, and the reply says where it ends. The tool asks for 6 hours. */
+            /* Runs over the older half of the window only: the zero holds for that half, and the reply says where it ends. The tool asks for 6 hours,
+               and another collector's runs keep the server from being offline. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "wait_stats", End.AddHours(-24), End, ct);
             await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "query_store", End.AddHours(-24), End.AddHours(-3), ct);
             var half = await TopToolAsync(source, "srv1", DatabaseFilter.All, null, "dbo.nothing_matches_this", ct);
             Assert.Equal("empty", half.GetProperty("status").GetString());

@@ -231,8 +231,8 @@ VALUES ($1, $2, $3, $4, 'CXPACKET', 10, 5000, 100)",
                     await DarlingMcpTestData.ExecAsync(connection, ct,
                         @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sample_interval_seconds,
     delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, delta_logical_writes, query_text)
-VALUES ($1, $2, $3, $4, $5, '0xIDLE', 60, 0, 0, 999000, 0, 0, 'SELECT 1')",
-                        CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-hours)), serverId, name, Db);
+VALUES ($1, $2, $3, $4, $5, '0xIDLE', 60, 0, 0, $6, 0, 0, 'SELECT 1')",
+                        CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-hours)), serverId, name, Db, read == "queries_idle" ? 0L : 999000L);
                 }
 
                 break;
