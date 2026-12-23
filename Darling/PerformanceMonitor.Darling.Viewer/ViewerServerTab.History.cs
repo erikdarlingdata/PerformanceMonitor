@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -54,6 +55,18 @@ public partial class ViewerServerTab
     /// </summary>
     private void WirePgQueryDetailDrillDowns()
     {
+        /* #12805: a range dragged on the Timeline opens that window's top queries. */
+        PgTimelineContent.TopQueriesRequested += async (from, to) =>
+        {
+            try
+            {
+                await DeepLinkToPgActivityAsync(RecommendationLinkTarget.PgQueryShapes, from, to);
+            }
+            catch (Exception ex)
+            {
+                ViewerLogger.Warn("PostgreSQL timeline", $"top queries for a range failed: {ex.Message}");
+            }
+        };
         PgTopQueriesGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgTopQueriesGrid.SelectedItem as PgDisplay.StatementRow)?.QueryId));
         PgCapturedPlansGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgCapturedPlansGrid.SelectedItem as PgDisplay.CapturedPlanRow)?.QueryId));
         PgPredicateStatsGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgPredicateStatsGrid.SelectedItem as PgDisplay.PredicateStatRow)?.QueryId));

@@ -88,6 +88,15 @@ public class ViewerPgTimelineTests
         Assert.Equal(2, all.OfType<Canvas>().SelectMany(c => c.Children.OfType<Rectangle>()).Count());
     });
 
+    [Fact]
+    public void ADragOnAStrip_BecomesTheRangeUnderIt()
+    {
+        /* 62 px of gutter on the left and 14 on the right leave 1000 px of plot. */
+        var range = PgTimelineView.RangeAt(812, 312, 1076, Start, Start.AddHours(4));
+        Assert.Equal((Start.AddHours(1), Start.AddHours(3)), range);
+        Assert.Null(PgTimelineView.RangeAt(300, 301, 1076, Start, Start.AddHours(4)));
+    }
+
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
     {
         foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())

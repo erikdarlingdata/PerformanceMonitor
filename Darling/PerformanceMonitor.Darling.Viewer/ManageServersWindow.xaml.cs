@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 
@@ -97,15 +98,15 @@ public partial class ManageServersWindow : Window
             /* #3967: the registry's first-connect instants, so a server whose whole history retention has
                dropped reads "None retained" rather than "Never" — the registration rule the sidebar dot and the
                Overview card apply. Defensive like the freshness read: a failure leaves every row on "Never". */
-            Dictionary<int, DateTime?> registered;
+            Dictionary<int, DarlingServer> registered;
             try
             {
-                registered = (await _dataService.GetServersAsync()).ToDictionary(s => s.ServerId, s => s.RegisteredAt);
+                registered = (await _dataService.GetServersAsync()).ToDictionary(s => s.ServerId);
             }
             catch (Exception ex)
             {
                 ViewerLogger.Warn("ManageServersWindow", $"registry read failed: {ex.Message}");
-                registered = new Dictionary<int, DateTime?>();
+                registered = new Dictionary<int, DarlingServer>();
             }
 
             /* Every server's own clock, read once for the list (#4766): each row's "Last Collected" converts on ITS
@@ -128,13 +129,14 @@ public partial class ManageServersWindow : Window
             foreach (var row in rows)
             {
                 var lastCollected = freshness.TryGetValue(row.ServerId, out var t) ? t : (DateTime?)null;
-                var registeredAt = registered.TryGetValue(row.ServerId, out var r) ? r : null;
+                var server = registered.TryGetValue(row.ServerId, out var r) ? r : null;
                 /* The flag is filed under the server's id (#4768); the host is what earlier versions filed it under. */
                 items.Add(new ManagedServerListItem(row, _serverStore.IsFavorite(row.ServerId, row.Host))
                 {
                     LastCollectedUtc = lastCollected,
                     Clock = ViewerTimeHelper.ClockForServerOrMachine(clocks, row.ServerId, TimeZoneInfo.Local, nowUtc),
-                    HistoryAgedOut = lastCollected is null && ServerSummaryItem.HistoryAgedOut(registeredAt, nowUtc),
+                    HistoryAgedOut = lastCollected is null && ServerSummaryItem.HistoryAgedOut(server?.RegisteredAt, nowUtc),
+                    Registry = server,
                 });
             }
 
@@ -375,6 +377,22 @@ public sealed class ManagedServerListItem
 
     public string AuthenticationDisplay =>
         string.Equals(Row.Auth, ServerStoreCredential.Sql, StringComparison.OrdinalIgnoreCase) ? "SQL Server" : "Windows";
+
+    /// <summary>What the collected registry says about this server (#12805), or null before its first connect.</summary>
+    public DarlingServer? Registry { get; set; }
+
+    /// <summary>The engine as the web page words it: the collected engine where there is one, else the configured one.</summary>
+    public string EngineDisplay => Registry?.EngineKind switch
+    {
+        null or "" => Row.IsPostgres ? "PostgreSQL" : "SQL Server",
+        MonitoredEngineKind.SqlServer => "SQL Server",
+        MonitoredEngineKind.Postgres => "PostgreSQL",
+        var other => other,
+    };
+
+    public string VersionDisplay => Registry?.VersionLabel ?? "";
+
+    public string SameMachineDisplay => Registry is null ? "" : string.Join(", ", Registry.SameMachineAs);
 
     public string StatusDisplay => Row.IsEnabled ? "Enabled" : "Disabled";
 

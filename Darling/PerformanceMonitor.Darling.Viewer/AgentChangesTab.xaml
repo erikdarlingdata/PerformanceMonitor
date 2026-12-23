@@ -7,16 +7,16 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="0.8*" MinHeight="60"/>
+            <RowDefinition Height="0.8*" MinHeight="100"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="0.5*" MinHeight="45"/>
+            <RowDefinition Height="0.5*" MinHeight="100"/>
             <RowDefinition Height="Auto"/>
             <!-- #7109: the proposals are what a person acts on here, so their grid gets the biggest share of the tab (about eight rows at the window's default size). -->
             <RowDefinition Height="2*" MinHeight="120"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <TextBlock Grid.Row="0" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,8"
-                   Text="Undo works for 365 days, unless the setting changed since." ToolTip="Newest first. Undo restores the setting from before the agent's change. If someone changed it since, it says so and leaves it alone."/>
+                   Text="Undo works for 365 days, unless the setting changed since. Evicted plans and killed sessions have no undo." ToolTip="Newest first. Undo restores the setting from before the agent's change. If someone changed it since, it says so and leaves it alone."/>
         <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
             <TextBlock x:Name="SwitchText" VerticalAlignment="Center" Margin="0,0,12,0" AutomationProperties.Name="Agent changes switch state"/>
             <Button x:Name="SwitchButton" Content="Turn off agent changes" Height="26" Padding="10,0" Click="Switch_Click"/>
@@ -30,16 +30,19 @@
                 <DataGridTextColumn Header="Agent" Binding="{Binding Agent}" Width="120"/>
                 <DataGridTextColumn Header="Why" Binding="{Binding Why}" Width="*"/>
                 <DataGridTextColumn Header="Result" Binding="{Binding ResultDisplay}" Width="130"/>
-                <DataGridTextColumn Header="Muted" Binding="{Binding MutedDisplay}" Width="150"/>
+                <DataGridTextColumn Header="Muted since" Binding="{Binding MutedDisplay}" Width="150"/>
                 <DataGridTextColumn Header="Review" Binding="{Binding ReviewDisplay}" Width="150"/>
             </DataGrid.Columns>
         </DataGrid>
-        <StackPanel x:Name="UndoPanel" Grid.Row="3" Orientation="Horizontal" Margin="0,8,0,8">
-            <Button Content="_Undo Selected Change" Height="26" Padding="10,0" Click="Undo_Click"/>
+        <StackPanel Grid.Row="3">
+            <StackPanel x:Name="UndoPanel" Orientation="Horizontal" Margin="0,8,0,0">
+                <Button Content="_Undo Selected Change" Height="26" Padding="10,0" Click="Undo_Click"/>
+            </StackPanel>
+            <TextBlock Text="Refusals" FontWeight="Bold" Margin="0,8,0,4"/>
         </StackPanel>
         <DataGrid Grid.Row="4" x:Name="RefusalsGrid" Style="{DynamicResource DarkGrid}" IsReadOnly="True" AutomationProperties.Name="Refused agent changes">
             <DataGrid.Columns>
-                <DataGridTextColumn Header="Refused at" Binding="{Binding WhenDisplay}" Width="190" SortMemberPath="AtUtc"/>
+                <DataGridTextColumn Header="When" Binding="{Binding WhenDisplay}" Width="190" SortMemberPath="AtUtc"/>
                 <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="90"/>
                 <DataGridTextColumn Header="Tool" Binding="{Binding Tool}" Width="160"/>
                 <DataGridTextColumn Header="Agent" Binding="{Binding Agent}" Width="140"/>

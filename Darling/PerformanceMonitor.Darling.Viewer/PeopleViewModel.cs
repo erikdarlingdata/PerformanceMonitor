@@ -225,11 +225,11 @@ public static class PeopleText
         "Read-only connection: people can be viewed but not changed here. ";
 
     public const string NoPeopleNote =
-        "No people yet. Add a person, then map the identities they sign in with and give them grants. An approve grant lets that person approve the actions an agent proposes, only for the kinds and the scope it names. The other grants are not read yet.";
+        "No people yet. Add a person, then add the sign-ins they use and give them grants. An approve grant lets that person approve the actions an agent proposes, only for the kinds and the scope it names. The other grants are not read yet.";
 
     /// <summary>#8115: the empty state on a read-only seat, which hides every Add button, so it does not give a step this seat cannot take.</summary>
     public const string NoPeopleReadOnlyNote =
-        "No people yet. A read-write connection can add a person, map the identities they sign in with and give them grants. An approve grant lets that person approve the actions an agent proposes, only for the kinds and the scope it names.";
+        "No people yet. A read-write connection can add a person, add the sign-ins they use and give them grants. An approve grant lets that person approve the actions an agent proposes, only for the kinds and the scope it names.";
 
     /// <summary>The empty-list sentence for the seat: <see cref="NoPeopleReadOnlyNote"/> when the connection is read-only, else <see cref="NoPeopleNote"/>.</summary>
     public static string EmptyNote(bool readOnly) => readOnly ? NoPeopleReadOnlyNote : NoPeopleNote;
@@ -243,15 +243,19 @@ public static class PeopleText
 
     public static string CapabilityLabel(string capability) => capability switch
     {
-        PersonCapabilities.Ask => "Ask the agent (Level 1)",
+        PersonCapabilities.Ask => "Ask the agent (reads only)",
         PersonCapabilities.RequestLevel2 => "Request Level 2 changes",
-        PersonCapabilities.RequestLevel3 => "Request Level 3 server actions",
+        PersonCapabilities.RequestLevel3 => "Request server actions",
         PersonCapabilities.Approve => "Approve server actions",
         PersonCapabilities.Undo => "Undo agent changes",
-        PersonCapabilities.DecideNote => "Decide notes",
-        PersonCapabilities.Feedback => "Give feedback",
+        PersonCapabilities.DecideNote => "Approve or reject agent notes",
+        PersonCapabilities.Feedback => "Give report feedback",
         var other => other,
     };
+
+    /// <summary>What the Disable confirmation asks (#12805): who is disabled, and that Enable puts it back.</summary>
+    public static string DisableConfirmation(string displayName) =>
+        "Disable " + displayName + "? Nothing they press is accepted while they are disabled. Enable puts it back.";
 
     public static string WebKeyHelp => "The 43-character sign-in key. The person copies it from the People section of the web page after they sign in.";
 }

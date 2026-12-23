@@ -91,7 +91,7 @@ public sealed class PgQueryDetailSectionsTests
         var findings = sections.Single(s => s.Key == "findings");
         Assert.True(findings.ShowsGrid);
         Assert.Null(findings.Message);
-        Assert.Equal(["Analysis time", "Severity", "Confidence", "Category", "Story"], findings.Table!.Headers);
+        Assert.Equal(["Analysed", "Severity", "Confidence", "Category", "Finding"], findings.Table!.Headers);
         Assert.Single(findings.Table.Rows);
 
         /* The status says ok and there is nothing to list: a message, not a header row over nothing. */
@@ -168,5 +168,16 @@ public sealed class PgQueryDetailSectionsTests
         var whole = d with { Databases = rows.Take(3).ToList(), DatabasesTotal = 3, DatabasesTruncated = false };
         Assert.Null(PgQueryDetailSections.Build(whole).Single(s => s.Key == "databases").Note);
         Assert.Contains("3 databases", PgQueryDetailSections.DatabaseCount(whole));
+    }
+
+    [Fact]
+    public void OnlyAChangeWithBothPlansStored_CanBeCompared()
+    {
+        var plans = new[] { "a", "b" }.Select(h => new PgDisplay.CapturedPlanRow { PlanHash = h, PlanJson = "[]" }).ToList();
+        var pairs = PgQueryDetailSections.ComparablePlans(
+            [new(DateTime.UnixEpoch, "a", "b"), new(DateTime.UnixEpoch, "b", "gone"), new(DateTime.UnixEpoch, null, "a")], plans);
+
+        var (from, to) = Assert.Single(pairs);
+        Assert.Equal(("a", "b"), (from.PlanHash, to.PlanHash));
     }
 }

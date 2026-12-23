@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -62,6 +63,8 @@ public partial class AgentChangesTab : UserControl
             _enabled = read.Enabled;
             ChangesGrid.ItemsSource = read.Changes.Select(c => new AgentChangeViewRow(c)).ToList();
             RefusalsGrid.ItemsSource = AgentRefusalViewRow.From(read.Refusals);
+            EmptyState.Show(ChangesGrid, read.Changes.Count == 0, "No agent has changed anything.");
+            EmptyState.Show(RefusalsGrid, read.Refusals.Count == 0, "No agent change was refused.");
             ShowSwitch();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

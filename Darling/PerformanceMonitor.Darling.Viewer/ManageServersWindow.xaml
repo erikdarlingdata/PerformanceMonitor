@@ -62,6 +62,8 @@
                 <DataGridTextColumn Header="Display Name" Binding="{Binding DisplayNameWithIntent}" Width="*" MinWidth="110"/>
                 <DataGridTextColumn Header="Server" Binding="{Binding ServerNameDisplay}" Width="1.5*" MinWidth="150"/>
                 <DataGridTextColumn Header="Auth" Binding="{Binding AuthenticationDisplay}" Width="100"/>
+                <DataGridTextColumn Header="Engine" Binding="{Binding EngineDisplay}" Width="90"/>
+                <DataGridTextColumn Header="Version" Binding="{Binding VersionDisplay}" Width="130"/>
                 <DataGridTextColumn Header="Status" Binding="{Binding StatusDisplay}" Width="80"/>
                 <DataGridTextColumn Header="Monthly Cost ($)" Binding="{Binding MonthlyCostUsd, StringFormat='{}{0:N0}'}" Width="120">
                     <DataGridTextColumn.ElementStyle>
@@ -77,6 +79,7 @@
                      viewer. Reuses the sidebar dots' MAX(collection_time) freshness read; "Never" until first collect,
                      "None retained" once retention has dropped a dark server's whole history (#3967). -->
                 <DataGridTextColumn Header="Last Collected" Binding="{Binding LastCollectedDisplay}" Width="140" SortMemberPath="LastCollectedUtc"/>
+                <DataGridTextColumn Header="Same machine as" Binding="{Binding SameMachineDisplay}" Width="140"/>
             </DataGrid.Columns>
         </DataGrid>
 

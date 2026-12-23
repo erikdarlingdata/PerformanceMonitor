@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -41,8 +42,13 @@ public partial class PeopleWindow : Window
         _login = login;
         ConfirmDelete = person => MessageBox.Show(this, PeopleText.DeleteConfirmation(person.DisplayName), "Delete person",
             MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK;
+        ConfirmDisable = person => MessageBox.Show(this, PeopleText.DisableConfirmation(person.DisplayName), "Disable person",
+            MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK;
         SetButtons();
     }
+
+    /// <summary>Asks before a disable and answers whether to go on (#12805). Enabling takes nothing away, so it does not ask.</summary>
+    internal Func<PersonViewRow, bool> ConfirmDisable { get; set; }
 
     /// <summary>Asks before a delete and answers whether to go on. A message box by default. The tests answer for the person a message box waits on.</summary>
     internal Func<PersonViewRow, bool> ConfirmDelete { get; set; }
@@ -69,7 +75,7 @@ public partial class PeopleWindow : Window
             {
                 PeopleGrid.ItemsSource = null;
                 DetailPanel.Visibility = Visibility.Collapsed;
-                EmptyMessage.Text = PeopleText.NeedsUpgradeNote;
+                EmptyState.SetMessage(EmptyMessage, PeopleText.NeedsUpgradeNote);
                 EmptyMessage.Visibility = Visibility.Visible;
                 return;
             }
@@ -80,7 +86,7 @@ public partial class PeopleWindow : Window
             var rows = PersonViewRow.From(result.People, _readOnly ? null : await _dataService.ReadPeopleWithHistoryAsync());
             PeopleGrid.ItemsSource = rows;
             PeopleGrid.SelectedItem = rows.FirstOrDefault(r => r.PersonId == selectedId) ?? (rows.Count > 0 ? rows[0] : null);
-            EmptyMessage.Text = PeopleText.EmptyNote(_readOnly);
+            EmptyState.SetShortened(EmptyMessage, "No person is set up.", PeopleText.EmptyNote(_readOnly));
             EmptyMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             ShowDetail();
             if (_readOnly)
@@ -97,7 +103,7 @@ public partial class PeopleWindow : Window
         var person = SelectedPerson;
         IdentitiesGrid.ItemsSource = person?.Identities;
         GrantsGrid.ItemsSource = person?.Grants;
-        IdentitiesHeader.Text = person is null ? "Identities" : "Identities of " + person.DisplayName;
+        IdentitiesHeader.Text = person is null ? "Sign-ins" : "Sign-ins of " + person.DisplayName;
         GrantsHeader.Text = person is null ? "Grants" : "Grants of " + person.DisplayName;
         ToggleButton.Content = person is { Enabled: false } ? "_Enable" : "_Disable";
         DeleteButton.Visibility = person is { CanDelete: true } ? Visibility.Visible : Visibility.Collapsed;
@@ -152,7 +158,14 @@ public partial class PeopleWindow : Window
             return;
         }
 
-        await RunAsync(() => _dataService.SetPersonEnabledAsync(person.PersonId, !person.Enabled, _login));
+        await TogglePersonAsync(person);
+    }
+
+    /// <summary>Enables a disabled person at once, and disables an enabled one only once the administrator confirms.</summary>
+    internal async Task TogglePersonAsync(PersonViewRow person)
+    {
+        if (!person.Enabled || ConfirmDisable(person))
+            await RunAsync(() => _dataService.SetPersonEnabledAsync(person.PersonId, !person.Enabled, _login));
     }
 
     private async void DeletePerson_Click(object sender, RoutedEventArgs e) => await DeleteSelectedPersonAsync();
@@ -187,12 +200,12 @@ public partial class PeopleWindow : Window
     {
         if (IdentitiesGrid.SelectedItem is not PersonIdentityViewRow identity)
         {
-            StatusText.Text = "Select an identity first.";
+            StatusText.Text = "Select a sign-in first.";
             return;
         }
 
-        var ask = MessageBox.Show(this, "Remove the " + identity.KindDisplay + " identity " + identity.ExternalId + "?" + Environment.NewLine + Environment.NewLine
-            + "That sign-in will no longer map to " + SelectedPerson?.DisplayName + ".", "Remove identity", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+        var ask = MessageBox.Show(this, "Remove the " + identity.KindDisplay + " sign-in " + identity.ExternalId + "?" + Environment.NewLine + Environment.NewLine
+            + "That sign-in will no longer map to " + SelectedPerson?.DisplayName + ".", "Remove sign-in", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
         if (ask == MessageBoxResult.OK)
             await RunAsync(() => _dataService.RemovePersonIdentityAsync(identity.IdentityId, _login));
     }
