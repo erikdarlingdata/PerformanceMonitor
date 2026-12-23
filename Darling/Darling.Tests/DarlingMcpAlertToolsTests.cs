@@ -2726,7 +2726,7 @@ public sealed class RepeatedCreateMuteRuleTests
         {
             Id = "lapsed",
             ServerName = "pm-server-1",
-            MetricName = "High CPU",
+            MetricName = "Custom:1",
             DatabasePattern = "sales",
             QueryTextPattern = "UPDATE big",
             WaitTypePattern = "LCK",
@@ -2750,7 +2750,7 @@ public sealed class RepeatedCreateMuteRuleTests
         {
             Id = "kept-to-the-microsecond",
             ServerName = "pm-server-1",
-            MetricName = "High CPU",
+            MetricName = "Custom:1",
             DatabasePattern = "sales",
             QueryTextPattern = "UPDATE big",
             WaitTypePattern = "LCK",
@@ -2776,7 +2776,7 @@ public sealed class RepeatedCreateMuteRuleTests
             Id = id,
             CreatedAtUtc = DateTime.UtcNow.AddDays(-ageDays),
             ServerName = "pm-server-1",
-            MetricName = "High CPU",
+            MetricName = "Custom:1",
             DatabasePattern = "sales",
             QueryTextPattern = "UPDATE big",
             WaitTypePattern = "LCK",
