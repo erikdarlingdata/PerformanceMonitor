@@ -85,13 +85,20 @@ export const PG_VACUUM_ADVICE_COLUMNS = [
   { key: "sql", label: "SQL", mono: true, wrap: true, display: (r) => (r.sql == null || r.sql === "" ? "—" : r.sql) },
 ];
 
-/* The lines the section says under the grid: why it has no items when the read failed, that more tables fell behind than it names, and the
+/* #12836: how the advice is built, as the panel's quiet help line. The read's words start in lower case. */
+export function pgVacuumAdviceBasis(data) {
+  const basis = data && data.recommendations && data.recommendations.basis;
+  return typeof basis === "string" && basis ? "The advice is built from " + basis : null;
+}
+
+/* The lines the section says under the grid: why it has no items when the read failed, what limits the advice (#12836), that more tables fell behind than it names, and the
    large-table caveat. The section's own words, so the page decides nothing about the advice. */
 export function pgVacuumAdviceBelow(data) {
   const section = data && data.recommendations;
   if (!section || typeof section !== "object") return null;
   const lines = [];
   if (section.status === "unavailable" && section.reason) lines.push(String(section.reason));
+  if (section.limits) lines.push(String(section.limits));
   if (section.tables_truncated === true) lines.push("More tables fell behind than shown.");
   if (typeof section.freeze_list_note === "string" && section.freeze_list_note) lines.push(section.freeze_list_note);
   if (Array.isArray(section.items) && section.items.length > 0 && section.large_table_note) lines.push(String(section.large_table_note));

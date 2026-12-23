@@ -136,12 +136,12 @@ public sealed class MemoryBrokerRow(MemoryBrokerRecord record)
     public long? PoolMetadataId => record.PoolMetadataId;
     public long? DeltaTime => record.DeltaTime;
     public long? MemoryRatio => record.MemoryRatio;
-    public long? NewTarget => record.NewTarget;
-    public long? Overall => record.Overall;
+    public decimal? NewTarget => MemoryBrokerRecord.PagesToMb(record.NewTarget);
+    public decimal? Overall => MemoryBrokerRecord.PagesToMb(record.Overall);
     public long? Rate => record.Rate;
-    public long? CurrentlyPredicated => record.CurrentlyPredicated;
-    public long? CurrentlyAllocated => record.CurrentlyAllocated;
-    public long? PreviouslyAllocated => record.PreviouslyAllocated;
+    public decimal? CurrentlyPredicated => MemoryBrokerRecord.PagesToMb(record.CurrentlyPredicated);
+    public decimal? CurrentlyAllocated => MemoryBrokerRecord.PagesToMb(record.CurrentlyAllocated);
+    public decimal? PreviouslyAllocated => MemoryBrokerRecord.PagesToMb(record.PreviouslyAllocated);
     public string? Broker => record.Broker;
     public string? Notification => record.Notification;
 }

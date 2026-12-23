@@ -476,11 +476,15 @@ public partial class ViewerServerTab : UserControl
 
             /* Point the process-wide time helper at THIS server's UTC offset before rendering — only the
                visible tab renders (the viewer's visible-only rule), so its offset wins. Loaded once, cached. */
-            await Timed(timer, "server clock read", RefreshServerClockAsync());
-            ClientStep(timer, "apply server clock", ApplyServerClockToHelper);
+            /* #7386: the server's data start, for the charts' X axis, is one cached read for the whole tab. It starts with the clock read. */
+            using (ViewerReadFanOut.Of(2))
+            {
+                var clockRead = Timed(timer, "server clock read", RefreshServerClockAsync());
+                var dataStartRead = Timed(timer, "server data start read", RefreshServerDataStartAsync());
+                await Task.WhenAll(clockRead, dataStartRead);
+            }
 
-            /* #7386: the server's data start, for the charts' X axis. One cached read for the whole tab. */
-            await Timed(timer, "server data start read", RefreshServerDataStartAsync());
+            ClientStep(timer, "apply server clock", ApplyServerClockToHelper);
 
             /* Refresh the toolbar freshness readout in the same pass (after the offset is applied so it renders
                in the active display mode). Non-critical chrome — its own try/catch keeps it off the load path.

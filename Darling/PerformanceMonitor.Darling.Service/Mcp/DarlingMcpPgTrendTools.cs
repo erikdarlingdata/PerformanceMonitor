@@ -230,7 +230,7 @@ public sealed class DarlingMcpPgTrendTools
         [Description(TrendBuckets.BucketMinutesDescription)] int? bucket_minutes = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetPgWaitLoadTrend(postgres, server_name, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.PgWaitLoadMcpAutoPoints, TrendBuckets.PgWaitLoadMaxPoints), logger, cancellationToken);
+        GetPgWaitLoadTrend(postgres, server_name, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.PgWaitLoadMcpAutoPoints, TrendBuckets.PgWaitLoadMaxPoints), McpResponseBudget.DefaultBytes, logger, cancellationToken);
 
     /// <summary>
     /// get_pg_wait_load_trend under an explicit <paramref name="budget"/> (#12276): the MCP tool passes its own, the web viewer's
@@ -238,7 +238,7 @@ public sealed class DarlingMcpPgTrendTools
     /// </summary>
     internal static async Task<string> GetPgWaitLoadTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes,
-        TrendBudget budget, ILogger? logger = null, CancellationToken cancellationToken = default)
+        TrendBudget budget, int? responseByteBudget, ILogger? logger, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -289,7 +289,7 @@ public sealed class DarlingMcpPgTrendTools
 
             var notice = await WindowNoticeAsync(emptyAnswer: false);
 
-            return DarlingMcpWindowNotice.Attach(JsonSerializer.Serialize(new
+            var reply = DarlingMcpWindowNotice.Attach(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -327,6 +327,23 @@ public sealed class DarlingMcpPgTrendTools
                     }),
                 }),
             }, McpHelpers.JsonOptions), notice);
+
+            /* #12829: a series past the budget, the window notice included, keeps its newest whole buckets, and the counts describe them. */
+            if (responseByteBudget is int byteBudget)
+            {
+                reply = McpResponseBudget.CapArrayInReply(
+                    reply, "points", "newest points kept, oldest first", "points",
+                    kept => TrendBuckets.BudgetCutRemedy(hours_back, kept, 1, buckets[buckets.Count - kept].BucketStartUtc),
+                    "budget_truncated", "budget_note", byteBudget, keepNewest: true,
+                    onKept: (node, kept) =>
+                    {
+                        node["point_count"] = kept;
+                        node["interval_count"] = buckets.TakeLast(kept).Sum(b => b.Intervals);
+                        node["counter_reset_count"] = buckets.TakeLast(kept).Sum(b => b.CounterResets);
+                    });
+            }
+
+            return reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

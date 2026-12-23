@@ -219,6 +219,10 @@ namespace PerformanceMonitor.Common
         /// <summary>xpath <c>data[@name="new_target"]/value</c>.</summary>
         public long? NewTarget { get; init; }
 
+        /// <summary>The broker event counts 8 KB pages. MB to one decimal, for the grids.</summary>
+        public static decimal? PagesToMb(long? pages) =>
+            pages is { } p ? Math.Round(p / 128m, 1, MidpointRounding.AwayFromZero) : null;
+
         /// <summary>xpath <c>data[@name="overall"]/value</c>.</summary>
         public long? Overall { get; init; }
 
@@ -368,8 +372,8 @@ namespace PerformanceMonitor.Common
     /// <summary>
     /// One CPU-task-details snapshot, shredded from the QUERY_PROCESSING component of an
     /// <c>sp_server_diagnostics_component_result</c> event (the <c>&lt;queryProcessing&gt;</c> node's attributes).
-    /// Mirrors sp_HealthParser's <c>*_CPUTasks</c> table. <see cref="DidBlockingOccur"/> is the proc's
-    /// <c>.exist()</c> over <c>blockingTasks/blocked-process-report</c>.
+    /// Mirrors sp_HealthParser's <c>*_CPUTasks</c> table. <see cref="DidBlockingOccur"/> is true when a
+    /// <c>blocked-process-report</c> names another session as blocker, or names none and waits on a lock. Read from <c>blockingTasks/blocked-process-report</c>.
     /// </summary>
     public sealed record CpuTasksRecord
     {

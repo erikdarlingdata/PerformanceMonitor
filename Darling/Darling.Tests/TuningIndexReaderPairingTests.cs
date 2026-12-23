@@ -54,6 +54,7 @@ public sealed class TuningIndexReaderPairingTests
             [PgTableTuning.QueryStoreTopDailyServerDayIndexName] = ("server_id", DarlingDataReader.WithDayArms(DarlingDataReader.QueryStoreTopDailyTableSql, 3)),
             [PgTableTuning.QueryStoreTextLookupIndexName] = ("server_id", DarlingDataReader.QueryStoreTopSql),
             [PgTableTuning.QueryStoreFailingRowIndexName] = ("server_id", DarlingQueryStoreAbortsReader.RawSql),
+            [PgTableTuning.WaitStatsQdsIndexName] = ("server_id", DarlingQueryStoreClutterReader.QdsWaitsSql),
         };
 
     /// <summary>Every <c>CREATE INDEX IF NOT EXISTS &lt;name&gt; ON ... (&lt;leading&gt;, ...)</c> statement
