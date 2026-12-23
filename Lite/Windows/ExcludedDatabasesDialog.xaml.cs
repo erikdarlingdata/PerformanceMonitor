@@ -227,6 +227,7 @@ ORDER BY d.name;", connection);
     /// </summary>
     internal static void PersistSelection(ServerManager serverManager, ServerConnection server, List<string> checkedNames, bool xeSessionsMode)
     {
+        var (excluded, xeSessions) = (server.ExcludedDatabases, server.XeSessionDatabases);
         if (xeSessionsMode)
         {
             server.XeSessionDatabases = checkedNames;
@@ -236,7 +237,16 @@ ORDER BY d.name;", connection);
             server.ExcludedDatabases = checkedNames;
         }
 
-        serverManager.UpdateServerSettings(server);
+        try
+        {
+            serverManager.UpdateServerSettings(server);
+        }
+        catch
+        {
+            /* Collection reads these lists from this object, so a list that was not saved must not stay on it (#12972). */
+            (server.ExcludedDatabases, server.XeSessionDatabases) = (excluded, xeSessions);
+            throw;
+        }
     }
 
     private void Save_Click(object sender, RoutedEventArgs e)

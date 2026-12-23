@@ -40,6 +40,7 @@ import { formatComposedValue } from "./compose.js";
 import { gridTable } from "./panels.js";
 import { takePendingAlertSeed, metricSpecFromDesc } from "./alert-seed.js";
 import * as api from "./alerts-api.js";
+import { savedWithNewerEditsStrip, watchUnsavedEdits } from "./unsaved-edits.js";
 
 /* Debounce for the validate + test round-trips, matching the composer's preview debounce. */
 const CHECK_DEBOUNCE_MS = 350;
@@ -508,10 +509,11 @@ function buildAlertEditor(main, ctx) {
     scheduleCheck();
   }
 
+  let saving = false;
   function refreshSaveState() {
     const problem = alertSaveBlocker(model);
-    saveBtn.disabled = problem != null;
-    mount(saveStatus, problem ? el("span", { class: "muted", text: problem }) : null);
+    saveBtn.disabled = saving || problem != null;
+    if (!saving) mount(saveStatus, problem ? el("span", { class: "muted", text: problem }) : null);
   }
 
   /* The authority preview: POST /api/alerts/validate for the inline verdict, then — only when valid — POST
@@ -544,25 +546,31 @@ function buildAlertEditor(main, ctx) {
     mount(previewBox, renderTestResult(tres, model.metric.unit, ctx.recordKey));
   }
 
-  const deleteBtn = ctx.editingId != null ? buildDeleteButton(ctx.editingId, saveStatus) : null;
+  const deleteBtn = ctx.editingId != null ? buildDeleteButton(ctx.editingId, saveStatus, () => edits) : null;
+
+  const saveBody = () => ({
+    name: model.name.trim(),
+    description: model.description ? model.description : null,
+    enabled: model.enabled,
+    expires_at_utc: expiryForSave(model),
+    definition: modelToDefinition(model),
+  });
 
   async function onSave() {
+    if (saving) return;
+    saving = true;
     saveBtn.disabled = true;
     const problem = alertSaveBlocker(model);
     if (problem) {
+      saving = false;
       saveBtn.disabled = false;
       mount(saveStatus, el("span", { class: "strip error", text: problem }));
       return;
     }
 
     mount(saveStatus, el("span", { class: "muted", text: "Saving…" }));
-    const body = {
-      name: model.name.trim(),
-      description: model.description ? model.description : null,
-      enabled: model.enabled,
-      expires_at_utc: expiryForSave(model),
-      definition: modelToDefinition(model),
-    };
+    const body = saveBody();
+    const sent = edits.capture();
 
     let res;
     if (ctx.editingId != null) {
@@ -571,14 +579,25 @@ function buildAlertEditor(main, ctx) {
     } else {
       res = await api.createAlertRule(body);
     }
+    saving = false;
+    if (!edits.isOpen()) return;
 
     if (res.kind === "data" && res.data) {
-      location.hash = storeHash("#/alert-rules");
+      if (edits.saved(sent)) {
+        /* The rule has an id now, so the next save updates it. */
+        ctx.editingId = res.data.id;
+        ctx.loadedVersion = res.data.version;
+        saveBtn.textContent = "Save changes";
+        refreshSaveState();
+        mount(saveStatus, savedWithNewerEditsStrip());
+        return;
+      }
+      edits.leaveTo(storeHash("#/alert-rules"));
       return;
     }
 
-    saveBtn.disabled = false;
-    handleSaveError(res, saveStatus, ctx, main);
+    refreshSaveState();
+    handleSaveError(res, saveStatus, ctx, main, edits);
   }
 
   const footer = [saveBtn, cancelBtn];
@@ -614,6 +633,8 @@ function buildAlertEditor(main, ctx) {
   ]);
 
   if (model.stored) rememberAsBuilt(model);
+  /* A critical range with one bound typed is not in the definition yet, so both boxes are compared too. */
+  const edits = watchUnsavedEdits(main, () => [saveBody(), model.critLower, model.critUpper]);
   refreshSaveState();
   runCheck();
 }
@@ -932,7 +953,7 @@ export function renderTestResult(res, unit, recordKey = "") {
 
 /* ─────────────────────────── delete + errors ─────────────────────────── */
 
-function buildDeleteButton(id, saveStatus) {
+function buildDeleteButton(id, saveStatus, getEdits) {
   const btn = el("button", { class: "btn small danger", type: "button", text: "Delete" });
   btn.addEventListener("click", async () => {
     if (!window.confirm("Delete this alert rule? Any open incident for it is resolved first. This cannot be undone.")) {
@@ -942,7 +963,7 @@ function buildDeleteButton(id, saveStatus) {
     mount(saveStatus, el("span", { class: "muted", text: "Deleting…" }));
     const res = await api.deleteAlertRule(id);
     if (res.kind === "data") {
-      location.hash = storeHash("#/alert-rules");
+      if (getEdits().isOpen()) getEdits().leaveTo(storeHash("#/alert-rules"));
       return;
     }
     btn.disabled = false;
@@ -953,11 +974,11 @@ function buildDeleteButton(id, saveStatus) {
 
 /* On a 409 while EDITING, the row changed under us (stale version) or the name now collides — offer to reload the
    latest (discarding local edits), mirroring the view/notebook composers. */
-function handleSaveError(res, saveStatus, ctx, main) {
+function handleSaveError(res, saveStatus, ctx, main, edits) {
   const parts = [el("span", { text: res.message || "Could not save the alert rule." })];
   if (res.status === 409 && ctx.editingId != null) {
     const reload = el("button", { class: "btn small", type: "button", text: "Reload latest" });
-    reload.addEventListener("click", () => renderAlertEditor(main, ctx.editingId));
+    reload.addEventListener("click", () => edits.confirmReload(() => renderAlertEditor(main, ctx.editingId)));
     parts.push(reload);
   }
   mount(saveStatus, el("div", { class: "strip error" }, parts));

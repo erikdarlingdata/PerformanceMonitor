@@ -117,5 +117,56 @@ public sealed class SettingsImportTests : IDisposable
         Assert.Equal("current alert state", File.ReadAllText(Path.Combine(current.Root, "alert_state.json")));
     }
 
+    /// <summary>#12973: a settings.json that cannot be read is not copied, and it is named for the closing message.</summary>
+    [Fact]
+    public void CopyMissing_NamesTheFileItCouldNotCopy_AndCopiesTheRest()
+    {
+        var old = NewInstall("old");
+        var current = NewInstall("current");
+        File.WriteAllText(Path.Combine(old.Config, "settings.json"), "not json");
+        File.WriteAllText(Path.Combine(old.Config, "collection_schedule.json"), "held");
+        File.WriteAllText(Path.Combine(old.Config, "ignored_wait_types.json"), "old waits");
+        var failed = new System.Collections.Generic.List<string>();
 
+        using (new FileStream(Path.Combine(old.Config, "collection_schedule.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.Equal(1, SettingsImport.CopyMissing(old.Config, old.Root, current.Config, current.Root, failed));
+        }
+
+        Assert.Equal(new[] { "settings.json", "collection_schedule.json" }, failed);
+    }
+
+    /// <summary>#12973: the closing message gives each kind of result a line of its own.</summary>
+    [Fact]
+    public void ClosingMessage_CountsImportedSkippedAndRefusedApart_AndNamesWhatFailed()
+    {
+        var outcome = new SettingsImport.Outcome
+        {
+            Imported = 5,
+            Skipped = 1,
+            Collided = 7,
+            Refused = 2,
+            ProfilesImported = 3,
+            ProfilesSkipped = 4,
+            ProfilesRefused = 6,
+            ProfilesProblem = "bad json",
+            ServersMissingProfile = 1,
+            SettingsFailed = ["settings.json"],
+        };
+
+        var lines = SettingsImport.ClosingMessage(outcome).Split('\n');
+
+        Assert.Contains("Imported 5 server connections.", lines);
+        Assert.Contains("Skipped 1 duplicate (already configured).", lines);
+        Assert.Contains(lines, l => l.StartsWith("7 collided", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.StartsWith("2 not imported: the host", StringComparison.Ordinal));
+        Assert.Contains("Imported 3 credential profiles.", lines);
+        Assert.Contains(lines, l => l.StartsWith("Skipped 4 credential profiles", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.StartsWith("6 credential profiles not imported", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.Contains("profiles.json could not be imported (bad json)", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.StartsWith("1 server here names a credential profile that is missing", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.StartsWith("Not copied: settings.json", StringComparison.Ordinal));
+        Assert.True(outcome.HasProblems);
+        Assert.False(new SettingsImport.Outcome { Imported = 5, Skipped = 1, ProfilesSkipped = 4 }.HasProblems);
+    }
 }

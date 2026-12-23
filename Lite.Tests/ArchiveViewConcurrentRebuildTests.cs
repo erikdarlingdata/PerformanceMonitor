@@ -123,6 +123,67 @@ public sealed class ArchiveViewConcurrentRebuildTests : IDisposable
         Assert.Equal(1L, await CountAsync("v_wait_stats", _guard.Token));
     }
 
+    /* #12967: the first build fails and every file can be read right after it. */
+    [Fact]
+    public async Task ABuildThatFailsOnce_KeepsTheArchivedRows()
+    {
+        using var initializer = new DuckDbInitializer(_dbPath);
+        await initializer.InitializeAsync();
+        await ArchiveOneWaitStatsRowAsync(_guard.Token);
+
+        FailWaitStatsBuild(initializer, 1);
+        await initializer.CreateArchiveViewsAsync();
+
+        Assert.Equal(1L, await CountAsync("v_wait_stats", _guard.Token));
+    }
+
+    /* #12967: with a damaged file beside the good one, the second build is the one over the readable files. */
+    [Fact]
+    public async Task ABuildOverTheReadableFilesThatFailsOnce_KeepsTheirRows()
+    {
+        using var initializer = new DuckDbInitializer(_dbPath);
+        await initializer.InitializeAsync();
+        await ArchiveOneWaitStatsRowAsync(_guard.Token);
+        await File.WriteAllTextAsync(Path.Combine(_dir, "archive", "20260902_0000_wait_stats.parquet"), "not parquet", _guard.Token);
+
+        FailWaitStatsBuild(initializer, 2);
+        await initializer.CreateArchiveViewsAsync();
+
+        Assert.Equal(1L, await CountAsync("v_wait_stats", _guard.Token));
+    }
+
+    /* #12967: the file can be read, but lacks columns the view names, so the second try fails too. */
+    [Fact]
+    public async Task AnArchiveFileThatDoesNotFitTheView_EndsAtTheTableOnlyView()
+    {
+        var failures = 0;
+        using var initializer = new DuckDbInitializer(_dbPath, new FailureHook(() => failures++));
+        await initializer.InitializeAsync();
+        using (var connection = new DuckDBConnection($"Data Source={_dbPath}"))
+        {
+            await connection.OpenAsync(_guard.Token);
+            var file = Path.Combine(_dir, "archive", "20260901_0000_config_alert_log.parquet").Replace("\\", "/");
+            Execute(connection, $"COPY (SELECT 1 AS server_id) TO '{DuckDbInitializer.EscapeSqlPath(file)}' (FORMAT PARQUET)");
+            Execute(connection, "DROP VIEW v_config_alert_log");
+        }
+
+        failures = 0;
+        await initializer.CreateArchiveViewsAsync();
+
+        Assert.Equal(0L, await CountAsync("v_config_alert_log", _guard.Token));
+        Assert.Equal(1, failures);
+    }
+
+    /* Fails one try to build v_wait_stats: the first, the second and so on. */
+    private static void FailWaitStatsBuild(DuckDbInitializer initializer, int failOn)
+    {
+        var tries = 0;
+        initializer.BeforeArchiveViewForTests = (_, table) =>
+        {
+            if (table == "wait_stats" && ++tries == failOn) throw new IOException("the file is in use");
+        };
+    }
+
     /* One row that exists only in the archive. */
     private async Task ArchiveOneWaitStatsRowAsync(CancellationToken token)
     {
