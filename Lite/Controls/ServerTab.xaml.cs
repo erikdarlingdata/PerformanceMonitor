@@ -146,6 +146,7 @@ public partial class ServerTab : UserControl
     private DataGridFilterManager<MemoryNodeOomRow>? _seMemoryNodeOomFilterMgr;
     private DataGridFilterManager<SignificantWaitRow>? _seSignificantWaitsFilterMgr;
     private DataGridFilterManager<CpuTasksRow>? _seCpuTasksFilterMgr;
+    private DataGridFilterManager<SystemHealthEntryRow>? _seEntriesFilterMgr;
     private DataGridFilterManager<IoIssuesRow>? _seIoIssuesFilterMgr;
     private DataGridFilterManager<DefaultTraceEventRow>? _seDefaultTraceFilterMgr;
     /* Configuration Changes tab: one filter manager per sub-tab grid. */
@@ -340,7 +341,7 @@ public partial class ServerTab : UserControl
             ServerConfigGrid, DatabaseConfigGrid, DatabaseScopedConfigGrid, AutomaticTuningGrid, TraceFlagsGrid, ConfigAuditGrid,
             CollectionHealthGrid, CollectionLogGrid, SweepPressureStatsGrid, HeaviestCollectorsGrid, AlertingReadsGrid, LatchStatsGrid, SpinlockStatsGrid,
             SchedulerIssuesGrid, SevereErrorsGrid, MemoryConditionsGrid,
-            MemoryBrokerGrid, MemoryNodeOomGrid, SignificantWaitsGrid, CpuTasksGrid, IoIssuesGrid,
+            MemoryBrokerGrid, MemoryNodeOomGrid, SignificantWaitsGrid, CpuTasksGrid, IoIssuesGrid, SystemHealthEntriesGrid,
             DefaultTraceGrid, ServerConfigChangesGrid, DatabaseConfigChangesGrid, TraceFlagChangesGrid })
         {
             grid.CopyingRowClipboardContent += DataGridClipboardBehavior.FixHeaderCopy;

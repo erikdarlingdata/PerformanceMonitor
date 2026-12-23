@@ -101,6 +101,8 @@ public partial class ServerTab : UserControl
         _filterManagers[MemoryNodeOomGrid] = _seMemoryNodeOomFilterMgr;
         _filterManagers[SignificantWaitsGrid] = _seSignificantWaitsFilterMgr;
         _filterManagers[CpuTasksGrid] = _seCpuTasksFilterMgr;
+        _seEntriesFilterMgr = new DataGridFilterManager<SystemHealthEntryRow>(SystemHealthEntriesGrid);
+        _filterManagers[SystemHealthEntriesGrid] = _seEntriesFilterMgr;
         _filterManagers[IoIssuesGrid] = _seIoIssuesFilterMgr;
         _filterManagers[DefaultTraceGrid] = _seDefaultTraceFilterMgr;
         _filterManagers[ServerConfigChangesGrid] = _serverConfigChangesFilterMgr;
