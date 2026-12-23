@@ -350,7 +350,7 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     internal const double UnaskedShare = 0.5;
 
     /// <summary>The share of the build target an asked server's days may fill when no read needs them. Only a needed day (one of the newest a
-    /// read takes from sums) fills the rest. Making room comes down to this share and no further, so removals stay rare (#12496, #12815).</summary>
+    /// read takes from sums) fills the rest. Making room comes down to this share, so removals stay rare (#12496, #12815).</summary>
     internal const double SpareShare = 0.85;
 
     /* The rows of collector_state that keep the asked servers over a restart (#12815). */
@@ -629,10 +629,12 @@ AND   c.day < CAST($3 AS DATE)";
         }
 
         /* A removal commits before its rewrite, so an unfinished rewrite runs again, an hour after a failure, before any other removal (#12815). */
+        var rewriteRetried = false;
         if (boundState.RewriteOwed
             && (boundState.RewriteFailedAt is not { } failedAt || (nowUtc - failedAt).Duration() >= RewriteRetryWait))
         {
             RewriteSums(holds, boundState, logger, nowUtc);
+            rewriteRetried = true;
         }
 
         /* A server's old days are fingerprinted from the floor unless its watermark, day range and archive generation match its last pass. */
@@ -683,8 +685,9 @@ AND   c.day < CAST($3 AS DATE)";
                 }
                 else
                 {
-                    /* An owed rewrite leaves removed rows' blocks in the measure, so it is not kept as a full one (#12815). */
-                    if (!boundState.RewriteOwed)
+                    /* A rewrite that is owed, or ran in this pass before any CHECKPOINT, leaves removed rows' blocks in the measure, so it is
+                       not kept as a full one (#12815). */
+                    if (!boundState.RewriteOwed && !rewriteRetried)
                     {
                         boundState.Measured = true;
                         boundState.LastUsed = measure;

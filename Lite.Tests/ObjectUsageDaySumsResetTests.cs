@@ -1634,7 +1634,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
     public async Task MakingRoomAmongSmallAndLargeDays_RemovesNoDayTheNextPassBuildsAgain()
     {
         await OpenStoreAsync();
-        /* A full target of 100 units: 64 in the newest 17 days, one small day of 1 unit as the oldest, and 9 large days of 4 between them. */
+        /* A full target of 100 units: 63 in the newest 17 days, one small day of 1 unit as the oldest, and 9 large days of 4 between them. */
         const int Unit = 1000;
         AddFullDays(ServerId, 3 * Unit, 2);
         AddFullDays(ServerId, 4 * Unit, Enumerable.Range(3, 15).ToArray());
