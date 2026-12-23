@@ -17,8 +17,9 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// <summary>
 /// AWS answers (cluster writer, log file listing and portion, <c>DbiResourceId</c>) that one runner's RDS readers share
 /// briefly (#9522), since a cycle's collectors ask the same questions seconds apart.
-/// <para>A portion is keyed by file, marker and line count. Each <see cref="RdsLogSource"/> keeps its own position, moved only
-/// after its rows are stored, so no reader consumes a window for another.</para>
+/// <para>A portion is keyed by file, marker, line count and, for a drain, the newer file (#12520). Each
+/// <see cref="RdsLogSource"/> keeps its own position, moved only after its rows are stored, so no reader consumes a window
+/// for another.</para>
 /// <para>A writer is dropped on a failed call (<see cref="ForgetWriter"/>) and expires fast, because a failover can leave the
 /// old writer up as a reader where calls still succeed.</para>
 /// <para>Readers asking together share one call. Failed or cancelled calls are not kept. Keys include the AWS role, so no
@@ -106,9 +107,9 @@ public sealed class RdsLookupCache
 
     /// <summary>
     /// One portion of <paramref name="fileName"/> on <paramref name="instanceId"/>. <paramref name="request"/> is the marker
-    /// and line count asked for: a held portion answers only the request that fetched it, and any other request calls
-    /// <paramref name="download"/> and is held beside it. A second reader that starts where the first started follows every
-    /// read the first made.
+    /// and line count asked for, plus a drain's newer file: a held portion answers only the request that fetched it, and any
+    /// other request calls <paramref name="download"/> and is held beside it. A second reader that starts where the first
+    /// started follows every read the first made.
     /// </summary>
     public Task<T> PortionAsync<T>(
         AwsRoleKey? role, string region, string instanceId, string fileName, string request, Func<Task<T>> download,
