@@ -53,6 +53,9 @@ const built = model.buildTimeline({
   logs: envelope("precondition", "Log capture needs a setup step."),
   cpu: envelope("empty", "No CPU sample was stored for this server."),
   server: envelope("not_collected", "This server does not collect server counters."),
+  config: { ...envelope("empty", "No parameter changed in the part of the window the store holds."), hints: { window_truncated: true } },
+  blocking: { kind: "data", data: { status: "empty", finding: "No capture held a blocked session." } },
+  vacuum: { kind: "data", data: { status: "empty", finding: "No table has dead tuples." } },
 }, null);
 const row = (k) => built.rows.find((r) => r.key === k);
 /* One checkpoint sample beside a server trend whose collector did not run: nothing was measured, so no restart count. */
@@ -102,6 +105,9 @@ const note = (rows) => activity.pgSessionEndingNote?.({ databases: rows }) ?? nu
 
 console.log(JSON.stringify({
   deadlocks: noneText("data-row", "deadlocks"),
+  config: noneText("data-row", "config"),
+  blocking: noneText("data-row", "blocking"),
+  vacuum: noneText("data-row", "autovacuum"),
   events: row("events").note,
   logs: row("logs").note,
   cpu: noneText("data-strip", "cpu"),

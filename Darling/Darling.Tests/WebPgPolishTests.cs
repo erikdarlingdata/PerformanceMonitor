@@ -58,6 +58,15 @@ public sealed class WebPgPolishTests
         Assert.Equal("None reported in this window.", deadlocks.GetProperty("shown").GetString());
         Assert.StartsWith("No deadlock was reported.", deadlocks.GetProperty("hover").GetString(), StringComparison.Ordinal);
 
+        /* A window the store covers only in part is not a clean "none", and the autovacuum read did not ask for runs. */
+        Assert.Contains("does not cover", r.GetProperty("config").GetProperty("shown").GetString(), StringComparison.Ordinal);
+        Assert.Contains("not read", r.GetProperty("vacuum").GetProperty("shown").GetString(), StringComparison.Ordinal);
+        Assert.Equal("No table has dead tuples.", r.GetProperty("vacuum").GetProperty("hover").GetString());
+
+        var blocking = r.GetProperty("blocking");
+        Assert.Equal("None reported in this window.", blocking.GetProperty("shown").GetString());
+        Assert.Equal("No capture held a blocked session.", blocking.GetProperty("hover").GetString());
+
         /* A trend answers "empty" when nothing was measured, so the strip and the Restarts row keep the read's sentence. */
         Assert.Equal("No CPU sample was stored for this server.", r.GetProperty("cpu").GetProperty("shown").GetString());
         Assert.DoesNotContain("None", r.GetProperty("restarts").GetString(), StringComparison.Ordinal);
