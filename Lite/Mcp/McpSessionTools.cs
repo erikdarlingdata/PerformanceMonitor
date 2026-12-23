@@ -8,7 +8,7 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Mcp;
 
 [McpServerToolType]
-public sealed class McpSessionTools
+public sealed partial class McpSessionTools
 {
     /// <summary>#4198: see Darling's <c>DarlingMcpSessionTools.QueryTextPreviewLength</c> twin for the
     /// measured bytes both defaults come down from.</summary>
@@ -114,7 +114,8 @@ public sealed class McpSessionTools
                             McpHelpers.Status("empty", drillEmpty ?? "No active query snapshots found in the requested time range." + (include_monitor ? "" : " The monitor's own statements are left out. Pass include_monitor=true to include them."), notice.AsHints()), requestedStart, "query_snapshots"));
             }
 
-            var truncated = rows.Count > limit || (view != null && view.Total > rows.Count);
+            var truncated = rows.Count > limit;
+            if (view != null && view.Total > rows.Count) truncated = true;
             var shown = rows.Count > limit ? rows.GetRange(0, limit) : rows;
 
             /* The page's own (capture, session) pairs, so a victim can say whether its blocker made the page. */
@@ -280,71 +281,6 @@ public sealed class McpSessionTools
             return McpHelpers.FormatError("get_active_queries", ex);
         }
     }
-
-    /// <summary>The newest rows of a window the wait drill-down reads, Darling's twin's cap.</summary>
-    private const int DrillDownRowCap = 1000;
-
-    private sealed record WaitView(
-        string Kind, string Description, string? SortedBy, string Order, long Total,
-        List<QuerySnapshotRow> Rows,
-        Dictionary<(DateTime, int), WaitDrillDownHelper.HeadBlockerInfo> Heads);
-
-    /// <summary>
-    /// #12805: the rows of the apps' wait drill-down, from <paramref name="pageRows"/> (every query of the window for a brief wait, else the
-    /// waiters). Lock waits walk the blocking chains over every row of the window, the monitor's included, and answer the head blockers.
-    /// Darling's twin.
-    /// </summary>
-    private static async Task<WaitView> WaitViewAsync(
-        LocalDataService dataService, int serverId, int hoursBack, DateTime windowEnd, WaitDrillDownHelper.WaitClassification waitClass,
-        List<QuerySnapshotRow> pageRows, long population)
-    {
-        var description = waitClass.Description.Replace(" \u2014 showing ", ": ").Replace(" \u2014 ", ": ") + ".";
-        var capNote = pageRows.Count < population
-            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" Showing the newest {pageRows.Count:N0} of {population:N0}.")
-            : "";
-        var noHeads = new Dictionary<(DateTime, int), WaitDrillDownHelper.HeadBlockerInfo>();
-
-        if (waitClass.Category == WaitDrillDownHelper.WaitCategory.Chain)
-        {
-            var (all, allCount) = await dataService.GetActiveQueriesPageAsync(
-                serverId, hoursBack, DrillDownRowCap, asOfUtc: windowEnd, includeMonitor: true);
-            if (all.Count < allCount)
-                capNote = string.Create(System.Globalization.CultureInfo.InvariantCulture, $" Blocking chains read from the newest {all.Count:N0} of {allCount:N0} snapshots.");
-
-            var chains = WaitDrillDownHelper.WalkBlockingChains(pageRows.Select(ToSnapshotInfo), all.Select(ToSnapshotInfo));
-            var byKey = all.GroupBy(r => (r.CollectionTime, r.SessionId)).ToDictionary(g => g.Key, g => g.First());
-            var headRows = chains.Where(h => byKey.ContainsKey((h.CollectionTime, h.SessionId))).Select(h => byKey[(h.CollectionTime, h.SessionId)]).ToList();
-            if (headRows.Count == 0)
-                return new WaitView("head_blockers", description + " No blocking chains found, showing waiters." + capNote, null, "collection_time_desc", population, pageRows, noHeads);
-
-            return new WaitView("head_blockers", description + capNote, null, "blocked_session_count_desc", headRows.Count, headRows,
-                chains.ToDictionary(h => (h.CollectionTime, h.SessionId)));
-        }
-
-        var (sortedBy, key) = waitClass.SortProperty switch
-        {
-            "CpuTimeMs" => ("cpu_time_ms", (Func<QuerySnapshotRow, double>)(r => r.CpuTimeMs)),
-            "Reads" => ("reads", r => r.Reads),
-            "Writes" => ("writes", r => r.Writes),
-            "Dop" => ("dop", r => r.Dop),
-            "GrantedQueryMemoryGb" => ("granted_query_memory_gb", r => r.GrantedQueryMemoryGb),
-            _ => ("wait_time_ms", r => r.WaitTimeMs),
-        };
-        var kind = waitClass.Category switch
-        {
-            WaitDrillDownHelper.WaitCategory.Uncapturable => "uncapturable",
-            WaitDrillDownHelper.WaitCategory.Correlated => "related",
-            _ => "filtered",
-        };
-        return new WaitView(kind, description + capNote, sortedBy, sortedBy + "_desc", population, pageRows.OrderByDescending(key).ToList(), noHeads);
-    }
-
-    private static WaitDrillDownHelper.SnapshotInfo ToSnapshotInfo(QuerySnapshotRow row) => new()
-    {
-        SessionId = row.SessionId,
-        BlockingSessionId = row.BlockingSessionId,
-        CollectionTime = row.CollectionTime,
-    };
 
     /// <summary>The one reason a victim's head blocker is not on the page, or null — Darling's twin's ladder:
     /// never captured beats filtered beats past the page, because each later reason presupposes the earlier

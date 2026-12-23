@@ -474,12 +474,9 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         var snapshots = string.Equals(detail, "snapshots", StringComparison.OrdinalIgnoreCase);
         if (!snapshots && !string.IsNullOrEmpty(detail) && !string.Equals(detail, "plans", StringComparison.OrdinalIgnoreCase))
             return McpHelpers.Refusal("detail", $"Invalid detail value '{detail}'. Use plans or snapshots.");
-        if (snapshots)
-        {
-            var pageRefusal = McpHelpers.ValidateTop(limit)
-                ?? (offset < 0 ? McpHelpers.Refusal("offset", $"Invalid offset value '{offset}'. Must be 0 or more.") : null);
-            if (pageRefusal != null) return pageRefusal;
-        }
+        var pageRefusal = McpHelpers.ValidateTop(limit)
+            ?? (offset < 0 ? McpHelpers.Refusal("offset", $"Invalid offset value '{offset}'. Must be 0 or more.") : null);
+        if (pageRefusal != null) return pageRefusal;
 
         try
         {
