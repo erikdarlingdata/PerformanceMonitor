@@ -125,7 +125,7 @@ public sealed class AttentionCollector : CollectorDefinitionBase<AttentionCollec
 
     public override string? PerDatabaseWatermarkColumn => "database_name";
 
-    public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, CountStateKey, LastReadState.StateKey };
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, XeShredGate.CreatedStateKey, CountStateKey, LastReadState.StateKey };
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -153,7 +153,8 @@ public sealed class AttentionCollector : CollectorDefinitionBase<AttentionCollec
     /// <summary>
     /// The batch. <c>{0}</c> = the session name, <c>{1}</c> = <see cref="RingBufferXml.ResolveAddressSql"/>, <c>{2}</c> and
     /// <c>{8}</c> = <see cref="RingBufferXml.TargetFromSql"/> for the ring_buffer and event_counter targets, <c>{3}</c> =
-    /// <see cref="EventCountExpression"/>. The session is found once (#9517) and all three target reads use its address.
+    /// <see cref="EventCountExpression"/>, <c>{9}</c> = the session DMV, <c>{10}</c> = <see cref="XeShredGate.UnchangedSql"/>.
+    /// The session is found once (#9517) and all three target reads use its address.
     /// </summary>
     private const string QueryTemplate = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
@@ -162,7 +163,8 @@ DECLARE
     @execution_count bigint,
     @event_count bigint,
     @shred_needed bit,
-    @target_data xml;
+    @target_data xml,
+    @ring_created datetime2(7);
 
 DECLARE
     @PerformanceMonitor_Attention TABLE
@@ -191,15 +193,18 @@ OPTION(RECOMPILE);
 SELECT
     @event_count = {3};
 
+/* #12812: both counters start over with the session, so the skip also needs the same create time. */
+SELECT
+    @ring_created = xes.create_time
+FROM {9} AS xes
+WHERE xes.name = N'{0}'
+OPTION(RECOMPILE);
+
 SET @shred_needed =
     CASE
-        WHEN @execution_count IS NULL THEN 1
-        WHEN @last_execution_count IS NULL THEN 1
-        WHEN @execution_count <> @last_execution_count THEN 1
-        WHEN @event_count IS NULL THEN 1
-        WHEN @last_event_count IS NULL THEN 1
-        WHEN @event_count <> @last_event_count THEN 1
-        ELSE 0
+        WHEN {10}
+        AND  @event_count = @last_event_count THEN 0
+        ELSE 1
     END;
 
 IF @shred_needed = 1
@@ -268,7 +273,10 @@ OPTION(RECOMPILE);
 SELECT
     execution_count = @execution_count,
     event_count = @event_count,
-    shred_gated = CASE WHEN @shred_needed = 1 THEN CONVERT(bit, 0) ELSE CONVERT(bit, 1) END;";
+    shred_gated = CASE WHEN @shred_needed = 1 THEN CONVERT(bit, 0) ELSE CONVERT(bit, 1) END,
+    session_created = @ring_created,
+    /* #12812: a read the target gave no text for stores no count. */
+    text_missing = CASE WHEN @shred_needed = 1 AND @ring_text IS NULL THEN CONVERT(bit, 1) ELSE CONVERT(bit, 0) END;";
 
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
@@ -283,6 +291,7 @@ SELECT
             new("@cutoff_time", cutoff, CollectorParameterType.DateTime2),
             new("@last_execution_count", XeShredGate.ReadLast(context.State, context.CurrentDatabaseName), CollectorParameterType.BigInt),
             new("@last_event_count", ReadLastCount(context.State, context.CurrentDatabaseName), CollectorParameterType.BigInt),
+            new("@last_created", XeShredGate.ReadOwnCreated(context.State, context.CurrentDatabaseName), CollectorParameterType.DateTime2),
         };
 
         return new CollectorQuery(text, parameters);
@@ -299,7 +308,9 @@ SELECT
             .Replace("{4}", RingBufferXml.DeclareSql, StringComparison.Ordinal)
             .Replace("{5}", RingBufferXml.ParseSql, StringComparison.Ordinal)
             .Replace("{6}", KindSample, StringComparison.Ordinal)
-            .Replace("{7}", KindAborted, StringComparison.Ordinal);
+            .Replace("{7}", KindAborted, StringComparison.Ordinal)
+            .Replace("{9}", isAzureSqlDb ? "sys.dm_xe_database_sessions" : "sys.dm_xe_sessions", StringComparison.Ordinal)
+            .Replace("{10}", XeShredGate.UnchangedSql, StringComparison.Ordinal);
 
     /// <summary>The stored prior event_counter count, or null on a first run, a restarted host or an unreadable value.</summary>
     public static long? ReadLastCount(IReadOnlyDictionary<string, string> state, string? databaseName) =>
@@ -386,9 +397,13 @@ SELECT
             }
 
             /* Staged, not pending: a count saved ahead of a failed write would drop that run's events from every later delta. */
-            if (executionCount is { } ec)
+            /* The count and the create time are written together (#12812). */
+            var sessionCreated = reader.FieldCount > 3 && !reader.IsDBNull(3) ? reader.GetDateTime(3) : (DateTime?)null;
+            var textMissing = reader.FieldCount > 4 && !reader.IsDBNull(4) && reader.GetBoolean(4);
+            if (executionCount is not null || sessionCreated is not null)
             {
-                context.StagedItemState[XeShredGate.KeyFor(context.CurrentDatabaseName)] = XeShredGate.ToStateValue(ec);
+                XeShredGate.StageCount(context, textMissing ? null : executionCount, createdStored: true);
+                XeShredGate.StageOwnCreated(context, sessionCreated);
             }
 
             if (eventCount is { } cc)

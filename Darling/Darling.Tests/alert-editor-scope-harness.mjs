@@ -28,7 +28,7 @@ let mod;
 try {
   fs.cpSync(jsDir, dir, { recursive: true });
   const file = path.join(dir, "alert-editor.js");
-  fs.appendFileSync(file, "\nexport { definitionToModel as __scopeHarnessLoad, modelToDefinition as __scopeHarnessSave };\n");
+  fs.appendFileSync(file, "\nexport { definitionToModel as __scopeHarnessLoad, modelToDefinition as __scopeHarnessSave, previewRequest as __scopeHarnessPreview };\n");
   mod = await import(pathToFileURL(file).href);
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
@@ -42,7 +42,27 @@ function roundTrip(scope) {
   return { scopeMode: model.scopeMode, scopeServers: model.scopeServers, scopeTagId: model.scopeTagId, saved: mod.__scopeHarnessSave(model).scope };
 }
 
+/* #12845: a saved grouped rule, saved again as it is and with a new threshold. */
+const grouped = { metric: { ...metric, groupBy: ["wait_type"] }, predicate };
+
+function groupedSave(warn) {
+  const model = mod.__scopeHarnessLoad(grouped, "rule", "", true);
+  if (warn != null) model.warn = warn;
+  return mod.__scopeHarnessSave(model);
+}
+
+function groupedPreview(editingId, warn) {
+  const model = mod.__scopeHarnessLoad(grouped, "rule", "", true);
+  if (warn != null) model.warn = warn;
+  return mod.__scopeHarnessPreview(model, editingId);
+}
+
 console.log(JSON.stringify({
+  groupedPreviewUnchanged: groupedPreview("12", null),
+  groupedPreviewChanged: groupedPreview("12", "2000"),
+  groupedStored: grouped,
+  groupedUnchanged: groupedSave(null),
+  groupedChanged: groupedSave("2000"),
   serversOnly: roundTrip({ servers: ["alpha", "beta"] }),
   tagOnly: roundTrip({ tagId: 7 }),
   both: roundTrip({ servers: ["alpha"], tagId: 7 }),

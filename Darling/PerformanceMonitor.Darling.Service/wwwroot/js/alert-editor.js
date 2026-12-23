@@ -227,7 +227,7 @@ function definitionToModel(def, name, description, enabled) {
   const pred = def && def.predicate ? def.predicate : {};
   const hyst = def && def.hysteresis ? def.hysteresis : {};
   const scope = def && def.scope ? def.scope : {};
-  return {
+  const model = {
     name: name || "",
     description: description || "",
     enabled: enabled !== false,
@@ -253,12 +253,38 @@ function definitionToModel(def, name, description, enabled) {
     scopeTagId: typeof scope.tagId === "number" ? scope.tagId : null,
     intervalSeconds: typeof def.evaluationIntervalSeconds === "number" ? String(def.evaluationIntervalSeconds) : "",
   };
+  /* #12845: the editor has no groupBy control and a new write refuses one, so a saved grouped rule keeps its definition to send
+     back while nothing else has changed. */
+  if (Array.isArray(metricJson.groupBy) && metricJson.groupBy.length) {
+    model.stored = def;
+    rememberAsBuilt(model);
+  }
+  return model;
 }
 
-/** The editor model -> the stored rule definition. The metric carries ONLY the compose-authority keys (via
+/** What the editor builds from a grouped rule that nobody has changed. Taken again once the form is drawn, since the metric
+ *  picker fills a missing aggregate or unit then. */
+function rememberAsBuilt(model) {
+  model.storedAsBuilt = JSON.stringify(buildDefinition(model));
+}
+
+/** The editor model -> the definition a save sends: the saved one of a grouped rule when nothing but groupBy differs. */
+function modelToDefinition(model) {
+  const def = buildDefinition(model);
+  return model.stored && JSON.stringify(def) === model.storedAsBuilt ? model.stored : def;
+}
+
+/** The body of the preview's test: the rule's id for a saved grouped rule nobody has changed, since a sent definition with groupBy
+ *  is refused, else the definition. */
+function previewRequest(model, editingId) {
+  const definition = modelToDefinition(model);
+  return editingId != null && model.stored && definition === model.stored ? { rule_id: Number(editingId) } : { definition };
+}
+
+/** The editor model -> a rule definition. The metric carries ONLY the compose-authority keys (via
  *  metricSpecFromDesc) plus the alert window; predicate/hysteresis/scope/cadence map back to the definition shape
  *  the backend's CustomAlertRuleDefinition.TryParse validates. Blank optional fields are omitted. */
-function modelToDefinition(model) {
+function buildDefinition(model) {
   const metric = metricSpecFromDesc(composedPanelToDesc(model.metric));
   metric.hours = model.windowHours;
   /* #10165: kept only while it still means something. A different measure may lack the dimension and an aggregate other than max or
@@ -486,7 +512,7 @@ function buildAlertEditor(main, ctx) {
   }
 
   /* The authority preview: POST /api/alerts/validate for the inline verdict, then — only when valid — POST
-     /api/alerts/test for the per-server current-value / would-fire table. Guarded by readyToCheck so an
+     /api/alerts/test for the per-server current-value / would-fire table. An unchanged saved grouped rule goes straight to the test. Guarded by readyToCheck so an
      incomplete draft shows a neutral hint, not a stream of "required" errors. */
   async function runCheck() {
     const seq = ++checkSeq;
@@ -494,21 +520,23 @@ function buildAlertEditor(main, ctx) {
       mount(previewBox, emptyStrip("Choose a metric and a warning threshold to preview what this rule would do."));
       return;
     }
-    const def = modelToDefinition(model);
+    const request = previewRequest(model, ctx.editingId);
     mount(previewBox, loadingStrip("Checking…"));
 
-    const vres = await api.validateAlertRule(def);
-    if (seq !== checkSeq) return;
-    if (vres.kind === "error") {
-      mount(previewBox, errorStrip(vres.message || "Could not validate this rule."));
-      return;
-    }
-    if (vres.kind === "data" && vres.data && vres.data.valid === false) {
-      mount(previewBox, errorStrip(vres.data.error || "This rule definition is not valid."));
-      return;
+    if (request.definition) {
+      const vres = await api.validateAlertRule(request.definition);
+      if (seq !== checkSeq) return;
+      if (vres.kind === "error") {
+        mount(previewBox, errorStrip(vres.message || "Could not validate this rule."));
+        return;
+      }
+      if (vres.kind === "data" && vres.data && vres.data.valid === false) {
+        mount(previewBox, errorStrip(vres.data.error || "This rule definition is not valid."));
+        return;
+      }
     }
 
-    const tres = await api.testAlertRule({ definition: def });
+    const tres = await api.testAlertRule(request);
     if (seq !== checkSeq) return;
     mount(previewBox, renderTestResult(tres, model.metric.unit, ctx.recordKey));
   }
@@ -566,7 +594,10 @@ function buildAlertEditor(main, ctx) {
       field("Expires, UTC", el("div", {}, [expiresInput, expiresHint]), "field-expires"),
     ]),
     el("h3", { class: "section-title", text: "Metric" }),
-    el("div", { class: "panel-editor card" }, [metricBody]),
+    el("div", { class: "panel-editor card" }, [
+      metricBody,
+      model.stored ? el("div", { class: "block-help", text: "This rule has groups. If you change its settings, it checks one value for each server." }) : null,
+    ]),
     el("h3", { class: "section-title", text: "Condition" }),
     el("div", { class: "alert-section card" }, [conditionSection(model, onFieldChange)]),
     el("h3", { class: "section-title", text: "Hysteresis" }),
@@ -579,6 +610,7 @@ function buildAlertEditor(main, ctx) {
     el("div", { class: "editor-footer" }, footer),
   ]);
 
+  if (model.stored) rememberAsBuilt(model);
   refreshSaveState();
   runCheck();
 }
