@@ -501,6 +501,19 @@ LIMIT 1";
         CancellationToken cancellationToken = default) =>
         DarlingPgServerConfigReader.GetConfigChangesAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
+    /// <summary>The newest-first row cap of the Overview tab's Schema Changes grid (#12809).</summary>
+    public const int PgSchemaChangesRowCap = 100;
+
+    /// <summary>Overview tab: the schema changes seen in the window (#12809), newest first, from the same read as
+    /// <c>get_schema_changes</c> on a PostgreSQL target.</summary>
+    public Task<List<DarlingPgSchemaChangesReader.PgSchemaChangeRow>> GetPgSchemaChangesAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, int limit = PgSchemaChangesRowCap, CancellationToken cancellationToken = default) =>
+        DarlingPgSchemaChangesReader.GetChangesAsync(_dataSource, serverId, startUtc, endUtc, null, null, null, limit, 0, cancellationToken);
+
+    /// <summary>Whether a schema pass has read this server, and since when (#12809).</summary>
+    public Task<(bool Captured, DateTime? SinceUtc)> GetPgSchemaChangesCoverageAsync(int serverId, CancellationToken cancellationToken = default) =>
+        DarlingPgSchemaChangesReader.GetCoverageAsync(_dataSource, serverId, null, cancellationToken);
+
     /// <summary>Overview tab: the logging-settings audit (#6387), the newest <c>pg_server_config</c> snapshot judged through the SAME read and judgment
     /// <c>get_pg_logging_audit</c> uses (<see cref="DarlingPgLoggingAuditReader.GetNewestSnapshotAsync"/>, <see cref="DarlingPgLoggingAudit.Audit"/>).
     /// Null when no snapshot has been collected: an audit of nothing would read as a verdict.</summary>
