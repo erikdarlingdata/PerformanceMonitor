@@ -157,6 +157,19 @@ public sealed class ViewerOfflineCardTests
         Assert.True(rightEdge <= cardWidth - 2 + 0.5, $"the Last Collect value ends at {rightEdge:F0}, past the {cardWidth:F0} wide card's border");
     }
 
+    [Fact]
+    public void TheCard_OffersSilenceAndUnsilence_OnRightClick()
+    {
+        var tags = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var card = (Border)OverviewCardTemplate().LoadContent();
+            return card.ContextMenu?.Items.OfType<MenuItem>().Select(m => m.Tag as string).ToList();
+        }));
+
+        /* The two tags the sidebar row's write gate finds, so the card is gated as the row is. */
+        Assert.Equal(["SilenceServer", "UnsilenceServer"], tags);
+    }
+
     /// <summary>
     /// The card template lives inline in MainWindow.xaml, so the shell is built (never shown) to read it. Its constructor seeds the
     /// process-wide time display mode from the app settings; that is put back so the other classes see what they set.
