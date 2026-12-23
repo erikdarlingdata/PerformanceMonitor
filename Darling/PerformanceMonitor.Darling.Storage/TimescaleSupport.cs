@@ -898,6 +898,9 @@ END $$;";
 
             /* #11213: the pick hourly rollup is a LEAF too: the high-impact sample lookup is its only consumer, so Coverage names the aggregate itself. 3 days, two past the one day its refresh policy re-materializes. */
             (Relation: PickHourlyRollup.View, DropAfter: PickHourlyRollupRetentionInterval, TimeColumn: "bucket", Coverage: new[] { PickHourlyRollup.View }),
+
+            /* #12860: a LEAF, read by the PerfCast resize only, with its parent's horizon. */
+            (Relation: ServerHourlyRollup.View, DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { ServerHourlyRollup.View }),
         })
         /* The seven baseline-tier policies (#1757; nine until #2007). Coverage is the tier ITSELF: see the leaf rule in the
            summary above -- their consumer is the baseline computation, whose capture requirement is the
@@ -1166,6 +1169,8 @@ END $$;";
         (GrantHourlyRollup.CreateSql, GrantHourlyRollup.View, GrantHourlyRollup.AddRefreshPolicySql),
         /* #11213: the pick hourly rollup under the high-impact sample lookup, raw-sourced. Off the grid with the grant rollup's window, and not compressed: it holds three days. */
         (PickHourlyRollup.CreateSql, PickHourlyRollup.View, PickHourlyRollup.AddRefreshPolicySql),
+        /* #12860: one row per server and hour over the query io hourly, under the PerfCast resize. */
+        (ServerHourlyRollup.CreateSql, ServerHourlyRollup.View, ServerHourlyRollup.AddRefreshPolicySql),
     };
 
     /// <summary>
