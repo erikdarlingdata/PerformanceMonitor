@@ -206,6 +206,7 @@ public sealed class McpFilterSemanticsLivePostgresTests
         try
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_snapshots", DateTime.UtcNow.AddHours(-3), DateTime.UtcNow, ct);
             var t = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-2);
 
             /* One capture:
@@ -367,6 +368,7 @@ public sealed class McpFilterSemanticsLivePostgresTests
         try
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_snapshots", DateTime.UtcNow.AddHours(-3), DateTime.UtcNow, ct);
             var t = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-2);
 
             await PlantSnapshotAsync(connection, ct, t, 55, Db, "UPDATE Posts SET Score = 1", blockingSessionId: 60, cpuMs: 500);

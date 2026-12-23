@@ -555,23 +555,31 @@ public sealed class DarlingMcpPgTrendTools
 
                 if (dominant is null)
                 {
+                    /* #12948: the idle claim holds only over a range that was watched to its end. */
+                    var idleNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
+                        postgres, "get_pg_io_trend", resolved.ServerName, start, windowEnd, emptyAnswer: true, logger, cancellationToken);
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, await DarlingEngineCapability.NotCollectedStatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_io_stats", cancellationToken)
                         ?? await DarlingMcpPgIoTools.VersionGapStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken)
-                        ?? EmptyStatus(await EmptyHintsAsync(postgres, "get_pg_io_trend", resolved.ServerName, start, windowEnd, logger, cancellationToken),
+                        ?? EmptyStatus(idleNotice.AsHints(),
                             "empty",
                             (askedBackend ?? askedContext) is null
-                                ? $"No backend type recorded any I/O or buffer activity on "
+                                ? idleNotice.QuietUnlessCut(
+                                    factual: $"No backend type recorded any I/O or buffer activity on "
                                   + $"{resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, so there is "
-                                  + "nothing to follow. Buffer HITS count here, not only physical reads and "
+                                  + "nothing to follow",
+                                    coveredClaim: ". Buffer HITS count here, not only physical reads and "
                                   + "writes, so this is a genuinely idle window rather than a fully cached "
-                                  + "one. pg_stat_io also needs PostgreSQL 16 or later - on an older major "
-                                  + "the collector never runs, which get_collection_health reports."
-                                : $"Nothing matching {(askedBackend is not null ? $"backend type '{askedBackend}'" : $"context '{askedContext}'")} "
-                                  + $"recorded any I/O or buffer activity on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. "
-                                  + "get_pg_io_stats lists the combinations "
+                                  + "one.",
+                                    tail: " pg_stat_io also needs PostgreSQL 16 or later - on an older major "
+                                  + "the collector never runs, which get_collection_health reports.")
+                                : idleNotice.QuietUnlessCut(
+                                    factual: $"Nothing matching {(askedBackend is not null ? $"backend type '{askedBackend}'" : $"context '{askedContext}'")} "
+                                  + $"recorded any I/O or buffer activity on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
+                                    coveredClaim: ".",
+                                    tail: " get_pg_io_stats lists the combinations "
                                   + "this server reports; omit both parameters to follow whichever pair is "
-                                  + "busiest."), cancellationToken, start);
+                                  + "busiest.")), cancellationToken, start);
                 }
 
                 chosenBackend = dominant.Value.BackendType;
