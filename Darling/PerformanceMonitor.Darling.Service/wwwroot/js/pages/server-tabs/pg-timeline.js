@@ -120,9 +120,7 @@ export function drawTimeline(model, domain, width, onBrush) {
         }
       }
       if (s.series.length > 1) {
-        const key = svg("text", { class: "strip-readout", x: plotR, y: top + 12, "text-anchor": "end" });
-        /* #12836: a style, because the .strip-readout rule in app.css overrides a fill attribute. */
-        key.style.fill = c.color;
+        const key = svg("text", { class: "strip-key", x: plotR, y: top + 12, "text-anchor": "end", fill: c.color });
         key.textContent = c.label;
         key.setAttribute("dx", String(-(legend - plotL)));
         g.appendChild(key);
