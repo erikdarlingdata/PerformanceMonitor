@@ -407,11 +407,10 @@ internal static class DarlingTriageEndpoint
             },
             ["PostgreSQL Cluster No Leader"] = new[]
             {
-                S("Patroni cluster", "get_pg_patroni"),
+                S("Replication stats", "get_pg_replication_stats", ("hours", "24"), ("limit", "25")),
             },
             ["PostgreSQL Cluster Member Down"] = new[]
             {
-                S("Patroni cluster", "get_pg_patroni"),
                 S("Replication stats", "get_pg_replication_stats", ("hours", "24"), ("limit", "25")),
             },
             ["PostgreSQL Idle In Transaction"] = new[]
