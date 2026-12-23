@@ -345,7 +345,7 @@ public partial class InvestigationsWindow : Window
 
     /// <summary>Every report, one block each, in the order the read gave them (newest first), as the web page draws them (#12805).</summary>
     internal static string FormatReports(IReadOnlyList<InvestigationReportViewRow> reports) =>
-        reports.Count == 0 ? "No report yet." : string.Join(Environment.NewLine + Environment.NewLine, reports.Select(FormatReport));
+        reports.Count == 0 ? "No report yet." : string.Join(Environment.NewLine + Environment.NewLine, reports.Take(1).Select(FormatReport));
 
     /// <summary>The report as the detail pane shows it: verdict, root cause, summary, then the evidence as returned.</summary>
     internal static string FormatReport(InvestigationReportViewRow report)

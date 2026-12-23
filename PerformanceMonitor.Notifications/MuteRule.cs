@@ -240,7 +240,7 @@ public class MuteRule
     public string StatusDisplay => StateAt(DateTime.UtcNow) switch
     {
         "expired" => "Expired",
-        "disabled" => "Paused",
+        "disabled" => "Disabled",
         "upcoming" => "Upcoming",
         _ => "Enabled",
     };

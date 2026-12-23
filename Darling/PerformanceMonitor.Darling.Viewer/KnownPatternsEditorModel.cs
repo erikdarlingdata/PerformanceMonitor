@@ -83,7 +83,7 @@ public static class KnownPatternsEditorModel
                 return $"The expiry '{expiresText.Trim()}' is not a date. Use local time as yyyy-MM-dd or yyyy-MM-dd HH:mm, or leave it empty for no expiry.";
             }
 
-            expires = TimeZoneInfo.ConvertTimeToUtc(parsed, zone);
+            expires = TimeZoneInfo.ConvertTimeToUtc(parsed, TimeZoneInfo.Utc);
         }
 
         var built = new KnownPatternInput(serverId, metricName, timeOfDay, timeZone, window, note, expires);
