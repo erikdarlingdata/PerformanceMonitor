@@ -1027,7 +1027,8 @@ public sealed class DarlingMcpTrendTools
                         postgres, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", (startUtc, now), cancellationToken);
                     if (healthyEmpty != null)
                     {
-                        return EmptyStatus("empty", healthyEmpty.Message, disclosure, databases, healthyEmpty.WindowState);
+                        return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now,
+                            EmptyStatus("empty", healthyEmpty.Message, disclosure, databases, healthyEmpty.WindowState), cancellationToken, startUtc);
                     }
 
                     return EmptyStatus(
