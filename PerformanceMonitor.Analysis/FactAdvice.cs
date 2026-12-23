@@ -389,6 +389,14 @@ public static class FactAdvice
 
     private sealed record StoryAdvice(string? h, string? i, string? r);
 
+    /// <summary>
+    /// A stored story for a person to read: headline, explanation and action as paragraphs. Plain text is returned as stored.
+    /// </summary>
+    public static string ReadableStoryText(string? storyText) =>
+        TryReadStoryText(storyText) is { } advice
+            ? string.Join("\n\n", new[] { advice.Headline, advice.Investigation, advice.Remediation }.Where(part => !string.IsNullOrEmpty(part)))
+            : storyText ?? string.Empty;
+
     // ── Value readers: the fact's RAW collected value (the setting/metric), not its severity ──
 
     /// <summary>The fact's raw collected value rounded to a whole number, or null when the fact is absent.</summary>

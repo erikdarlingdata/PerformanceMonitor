@@ -141,6 +141,36 @@ LIMIT $3
     }
 
     /// <summary>
+    /// #12832: keys with several sightings. The key seen most recently comes first, a key's rows are together and newest first, a
+    /// sighting before the window's start is left out of a key that has newer ones, and a page that is cut ends inside a key.
+    /// </summary>
+    [Fact]
+    public async Task TheRead_ReturnsAKeysRowsTogetherInAnswerOrder_CutInsideAKeyOrNot_AndOnlyThoseInsideTheWindow()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        /* Application name, key, hours ago. Key b is newest, then c, then a. Keys a and c each have a sighting before the window. */
+        await ExecAsync(store, "INSERT INTO " + Wide + " (server_id, key_kind, key, application_name, first_seen, last_seen) " +
+            "SELECT 1, 'hash', v.k, v.app, now() - interval '30 days', now() - v.h * interval '1 hour' FROM (VALUES " +
+            "('a', 'a1', 5), ('a', 'a2', 7), ('a', 'a3', 30), ('b', 'b1', 1), ('b', 'b2', 6), ('b', 'b3', 8), ('c', 'c1', 3), ('c', 'c2', 4), ('c', 'c3', 40)) AS v(k, app, h)", ct);
+        /* A stamp lifts a1 above the key's other sighting and leaves key a last. */
+        await ExecAsync(store, "INSERT INTO " + Stamps + " (server_id, key_kind, key, application_name, last_seen) VALUES (1, 'hash', 'a', 'a1', now() - interval '4 hours')", ct);
+
+        async Task<string> ReadAsync(int maxRows)
+        {
+            var rows = await new QueryTagRuleStore(postgres).ReadSightingsAsync(1, DateTimeOffset.UtcNow.AddHours(-24), maxRows, ct);
+            return string.Join(' ', rows.Select(r => r.ApplicationName));
+        }
+
+        Assert.Equal("b1 b2 b3 c1 c2 a1 a2", await ReadAsync(50));
+        Assert.Equal("b1 b2 b3 c1", await ReadAsync(4));
+    }
+
+    /// <summary>
     /// The page the rule test reads with: its cap of 10,000 rows and one more to see the cut. Ten thousand and five sightings, twenty
     /// orphan stamps newer than all of them: the first statement returns a page short by the orphans and the read takes the second
     /// statement, which fills the page. With the orphans gone the first statement fills it.
