@@ -31,9 +31,9 @@ const out = {};
 const route = { name: "pgLogs", server: "pg one", hours: "24", end: null, family: null, sqlstate: null, application: null, user: null, database: null, from: null, to: null };
 const deps = { color: () => "red" };
 const summary = {
-  step_seconds: 3600, total_events: 3,
-  buckets: [{ time: "2026-12-19T01:00:00Z", counts: {} }, { time: "2026-12-19T02:00:00Z", counts: { error: 3 } }],
-  families: [{ family: "error", count: 3 }],
+  step_seconds: 3600, total_events: 4, window_end: "2026-12-19T03:30:00Z",
+  buckets: [{ time: "2026-12-19T01:00:00Z", counts: {} }, { time: "2026-12-19T02:00:00Z", counts: { error: 3 } }, { time: "2026-12-19T03:00:00Z", counts: { error: 1 } }],
+  families: [{ family: "error", count: 4 }],
   errors: [{ sqlstate: "23505", in_log_line: true, example_message: "dup", count: 3, databases: 1 }],
   applications: [{ name: "<img src=x>", in_log_line: true, count: 2, errors: 1 }, { name: "not in the log line", in_log_line: false, count: 1, errors: 0 }],
   users: [], databases: [], failed_sign_ins: [], lock_waits: [], temp_files: [],
@@ -58,6 +58,8 @@ const scenarios = {
     out.stepFrom = s.from;
     out.stepTo = s.to;
     out.stepName = step.attrs["aria-label"];
+    const last = links(card(page, "chart")).filter((a) => a.className === "pg-log-step")[2];
+    out.lastTo = link.pgLogsRoute(last.attrs.href).to;
     const row = links(card(page, "errors"))[0];
     out.rowSqlstate = link.pgLogsRoute(row.attrs.href).sqlstate;
   },
