@@ -102,6 +102,40 @@ public sealed class PgLogSummaryLiveTests
     }
 
     [Fact]
+    public async Task TheClientAddress_GroupsFailedSignIns_Filters_AndWinsOverACopyWithoutIt()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        var end = LiveClock.AnchoredEnd();
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await SeedAsync(connection, end, ct);
+        try
+        {
+            /* s3 is read again after the upgrade, this time with its address. */
+            await InsertAsync(connection, end.AddMinutes(-30), "s3", "28P01", "app", null, null, ct, reread: 120);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE pg_log_events SET client_address = '10.0.0.5' WHERE server_id = $1::int AND raw_line_hash = 's3' AND collection_time = $2::timestamp",
+                ServerId, DarlingMcpTestData.Naive(end.AddMinutes(-30).AddSeconds(120)));
+
+            await using var source = NpgsqlDataSource.Create(cs);
+            var summary = await DarlingPgLogSummaryReader.GetSummaryAsync(source, ServerId, end.AddHours(-1), end, null, default, 10, ct);
+            Assert.Equal("10.0.0.5", summary.FailedSignIns.Rows.Single(r => r.User is null).Client);
+
+            var filters = PgLogFilters.From(null, null, null, null, "10.0.0.5");
+            var page = await DarlingPgLogEventReader.GetEventsAsync(source, ServerId, end.AddHours(-1), end, null, 0, 10, filters, ct);
+            Assert.Equal("10.0.0.5", Assert.Single(page.Rows).ClientAddress);
+            var all = await DarlingPgLogEventReader.GetEventsAsync(source, ServerId, end.AddHours(-1), end, null, 0, 20, ct);
+            Assert.Single(all.Rows, r => r.ClientAddress == "10.0.0.5");
+        }
+        finally
+        {
+            await DeleteRowsAsync(connection, ct);
+        }
+    }
+
+    [Fact]
     public async Task TheFilters_CutTheCountsAndTheLinesAlike()
     {
         var cs = ConnectionString;

@@ -347,7 +347,7 @@ public sealed class PgLogEventMetricsParserTests
            order — read off the positional constructor, which is the one place the order is declared. */
         var members = typeof(PgLogEventMetrics).GetConstructors().OrderByDescending(c => c.GetParameters().Length).First()
             .GetParameters().Select(p => Regex.Replace(p.Name!, "(?<=[a-z])([A-Z])", "_$1").ToLowerInvariant()).ToList();
-        Assert.Equal(members, PgLogEventsCollector.Instance.PayloadColumns.Skip(13).Select(c => c.Name));
+        Assert.Equal(members, PgLogEventsCollector.Instance.PayloadColumns.Skip(13).Take(members.Count).Select(c => c.Name));
     }
 
     /* ---- the reads' shapes --------------------------------------------------------------------------- */
@@ -494,7 +494,7 @@ public sealed class PgLogEventMetricsRungTests
 
         /* Each column, with the type the collector declares — rendered by the generator's own type mapping so
            this pin cannot disagree with PgSchemaGeneratorTests about what "the type" is. */
-        var declared = PgLogEventsCollector.Instance.PayloadColumns.Skip(13).ToList();
+        var declared = PgLogEventsCollector.Instance.PayloadColumns.Skip(13).Take(Columns.Length).ToList();
         Assert.Equal(Columns, declared.Select(c => c.Name));
         var generated = PgSchemaGenerator.CreateTable(PgLogEventsCollector.Instance);
         var v129 = PgMigrations.Scripts.Single(s => s.Version == PreviousVersion).Sql;
@@ -512,7 +512,7 @@ public sealed class PgLogEventMetricsRungTests
         Assert.Equal(Columns, alterOrder);
         var createTail = v129[(v129.IndexOf("raw_line_hash text,", StringComparison.Ordinal) + "raw_line_hash text,".Length)..];
         var createOrder = Regex.Matches(createTail, @"^\s+(\w+) (?:text|bigint|boolean)", RegexOptions.Multiline).Select(m => m.Groups[1].Value);
-        Assert.Equal(Columns, createOrder);
+        Assert.Equal(Columns, createOrder.Take(Columns.Length));
 
         /* No table, no collector, no tool: THIS rung moved no census. Restated as the current figures (72 / 29
            since V136's pg_database_size_stats, #3691) rather than as "unchanged", which is the claim made. */
@@ -603,7 +603,7 @@ public sealed class PgLogEventMetricsLivePostgresTests
                     PgLogEventsCollector.Instance.PayloadColumns.Skip(13).Select(c => c.Name),
                     columns.Select(c => c.Item1));
                 Assert.Equal("text", columns[0].Item2);
-                Assert.Equal("boolean", columns[^1].Item2);
+                Assert.Equal("boolean", columns[12].Item2);
                 Assert.All(columns.Skip(1).Take(11), c => Assert.Equal("bigint", c.Item2));
             }
 
