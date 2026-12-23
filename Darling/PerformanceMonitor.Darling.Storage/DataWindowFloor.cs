@@ -30,7 +30,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <item><b>Table edge:</b> the purge cutoff (<see cref="DarlingRetentionHorizons.ResolveFleetRetentionDays"/>). Rollups, raw
 /// relations the gated purge owns and <see cref="DarlingRetentionHorizons.BaselineServingRawCollectors"/> have no schedule
 /// edge. They use the server's oldest row at or before the window end (<see cref="FloorSql"/>), valid because these are
-/// dense. With no such row, a raw relation whose collector stored rows in the window holds nothing of it (#12963). The two sparse baseline collectors read their runs instead (#12887).</item>
+/// dense. With no such row, a raw relation whose collector stored rows in the window holds nothing of it (#12963).
+/// The two sparse baseline collectors read their runs instead (#12887).</item>
 /// <item><b>The collector's first run in the window</b> (#12846, a source with a schedule edge and a collector): counted when the
 /// collector logged no run in the lookback before the window (a day, or two default intervals if longer) and the log shows the
 /// server there at least one interval before the window. So a collector stopped longer than the lookback that restarts inside the
