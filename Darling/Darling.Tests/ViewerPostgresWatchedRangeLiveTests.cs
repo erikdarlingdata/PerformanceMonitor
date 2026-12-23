@@ -46,7 +46,7 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         ("LoadPgIoTrendAsync", "PgIoTrendNote", "No I/O samples for the busiest backend and context in this window.", false),
         ("LoadPgActivityTrendsAsync", "PgDatabaseTrendNote", "No differenced intervals for the busiest database in this window.", false),
         ("LoadPgActivityTrendsAsync", "PgQueryDurationTrendNote", "No statement recorded execution time in this window, so there is nothing to follow.", false),
-        ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window. On a REPLICA", false),
+        ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window.", false),
         ("LoadPgVacuumMainAsync", "PgSessionStatesNote", "No session held a transaction open", false),
         ("LoadPgVacuumMainAsync", "PgXminNote", "Nothing held the xmin horizon back in this window.", false),
         ("LoadPgVacuumMainAsync", "PgAutovacuumNote", "No table reported an autovacuum backlog in this window.", false),
@@ -59,7 +59,7 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         ("LoadPgStorageMainAsync", "PgIndexUsageNote", "No index of at least 64 KB was recorded on this server in this window.", false),
         ("LoadPgWaitStatsAsync", "PgWaitsNote", "No wait time was recorded for this server in this window.", true),
         ("LoadPgWaitTrendAsync", "PgWaitTrendNote", "There is no wait time to chart in this window.", true),
-        ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window. Aurora readers", true),
+        ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window.", true),
     ];
 
     /// <summary>Runs from the range's start to <paramref name="runsForPercent"/> of it. A null sentence keeps the healthy one.

@@ -181,9 +181,9 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         }
 
         texts["LongQueryCompletionsGrid"] = (ShownText(tab, "LongQueryCompletionsGrid"), LongQueriesEmptyText.Text(traceEnabled: true));
-        texts["BlockingSlicer"] = (Named<TimeRangeSlicerControl>(tab, "BlockingSlicer").EmptyText, "No blocked process reports in the selected time window.");
-        texts["DeadlockSlicer"] = (Named<TimeRangeSlicerControl>(tab, "DeadlockSlicer").EmptyText, "No deadlocks in the selected time window.");
-        texts["ActiveQueriesSlicer"] = (Named<TimeRangeSlicerControl>(tab, "ActiveQueriesSlicer").EmptyText, "No active query samples in the selected time window.");
+        texts["BlockingSlicer"] = (Named<TimeRangeSlicerControl>(tab, "BlockingSlicer").EmptyText, "No blocked process reports in this window.");
+        texts["DeadlockSlicer"] = (Named<TimeRangeSlicerControl>(tab, "DeadlockSlicer").EmptyText, "No deadlocks in this window.");
+        texts["ActiveQueriesSlicer"] = (Named<TimeRangeSlicerControl>(tab, "ActiveQueriesSlicer").EmptyText, "No active query samples in this window.");
         /* A watched range keeps the plot, with its zero line, and no card text. */
         foreach (var chart in new[] { "BlockingTrendChart", "DeadlockTrendChart" })
         {

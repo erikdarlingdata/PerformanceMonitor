@@ -29,7 +29,7 @@ public sealed class ViewerEmptyClaimsLiveTests
     private const int Watched = 9301;
     private const int Stopped = 9302;
     private const int Failed = 9303;
-    private const string NoJobs = "No job runs recorded in the selected time range";
+    private const string NoJobs = "No job runs recorded in this window";
 
     [Fact]
     public async Task AnEmptyScreen_ClaimsNothingHappened_OnlyForAWatchedRange()
