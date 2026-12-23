@@ -2213,7 +2213,8 @@ internal static class PgDisplay
     {
         ArgumentNullException.ThrowIfNull(rows);
 
-        return string.Create(CultureInfo.InvariantCulture, $"{CountText.Plural(rows.Count, "wait event")}, {WaitSamplingAttributedCount(rows):N0} attributed to a query. ")
+        return string.Create(CultureInfo.InvariantCulture, $"{CountText.Plural(rows.Count, "wait event")}, {WaitSamplingAttributedCount(rows):N0} attributed to a query")
+            + (reset ? ", and rows with a counter reset in this window (a restart or pg_wait_sampling_reset_profile) cover only the time since the reset. " : ". ")
             + (serviceTier
                 ? $"Instrument: SERVICE SAMPLER, the service polling pg_stat_activity {cadence}. "
                   + PgWaitInstrument.ServiceSampledCaveat + " "
@@ -2223,11 +2224,7 @@ internal static class PgDisplay
                       + PgWaitInstrument.ExtensionBackendsMeaning + " "
                     : string.Empty)
             + "Est. Wait is samples times the profile period, an estimate and not a measured duration. "
-            + "Query ID 0 is a background process, and CPU/Running is on processor."
-            + (reset
-                ? " One or more counters RESET inside this window (a restart, or "
-                  + "pg_wait_sampling_reset_profile), so those rows cover only the time since the reset."
-                : string.Empty);
+            + "Query ID 0 is a background process, and CPU/Running is on processor.";
     }
 
     /// <summary>
@@ -3081,24 +3078,99 @@ internal static class PgDisplay
             })
             .ToList();
 
+    /* #12805: a long panel note shows only its first sentence, so each note below puts its warning there. */
+
+    /// <summary>The Server Config panel's note: the settings waiting for a restart first, then how many differ from the default.</summary>
+    internal static string ServerConfigNote(int chosen, IReadOnlyList<string> pendingRestart)
+    {
+        ArgumentNullException.ThrowIfNull(pendingRestart);
+
+        var parts = new List<string>();
+        if (pendingRestart.Count > 0)
+        {
+            parts.Add($"{CountText.Plural(pendingRestart.Count, "setting")} {(pendingRestart.Count == 1 ? "is" : "are")} waiting for a restart: "
+                + string.Join(", ", pendingRestart) + ". The server uses the old value until it restarts.");
+        }
+
+        if (chosen > 0)
+        {
+            parts.Add($"{CountText.Plural(chosen, "setting")} {(chosen == 1 ? "differs" : "differ")} from the compiled-in default. The rest are not listed.");
+        }
+
+        return string.Join(" ", parts);
+    }
+
+    /// <summary>The Table Bloat panel's note: the rows with no estimate first, because they show a dash.</summary>
+    internal static string TableBloatNote(int rows, int suppressed) => suppressed == 0
+        ? "Bloat is estimated from column statistics, and the table is never read. Confirm it with pgstattuple before you rewrite a table."
+        : $"{suppressed} of {CountText.Plural(rows, "row")} {(suppressed == 1 ? "has" : "have")} no usable estimate and {(suppressed == 1 ? "shows" : "show")} a dash, see the Confidence column. "
+          + "Bloat is estimated from column statistics, and the table is never read. If most of them say 'no column statistics', the monitoring login "
+          + "cannot SELECT these tables: pg_stats is filtered by SELECT privilege and pg_monitor does not grant it, so granting pg_read_all_data "
+          + "(PostgreSQL 14+) fixes the whole instance at once.";
+
+    /// <summary>The Replication panel's note: how many standbys, how many of them dropped out of some samples, and the worst backlog.</summary>
+    internal static string ReplicationStatsNote(int standbys, int disconnecting, long worstBytes) =>
+        CountText.Plural(standbys, "standby connection")
+        + (disconnecting == 0 ? ""
+            : standbys == 1 ? ", missing from some samples, so it has been disconnecting"
+            : $", {disconnecting} missing from some samples, so {(disconnecting == 1 ? "it has" : "they have")} been disconnecting")
+        + $". The largest backlog in this window was {Bytes(worstBytes)} of unapplied WAL.";
+
+    /// <summary>The Column Statistics panel's note. What the login cannot read is in the first sentence, so a partial list never reads as the whole server.</summary>
+    internal static string ColumnStatsNote(int rows, int skewed, PgColumnStatsCoverageVerdict coverage)
+    {
+        if (rows == 0)
+        {
+            return coverage.Arm switch
+            {
+                PgColumnStatsCoverageArm.StatisticsNotVisible => "The monitoring login cannot read the column statistics of these tables. ",
+                PgColumnStatsCoverageArm.CollectionFault => "No column statistics were stored although the login can read some, so this is a collection fault. ",
+                PgColumnStatsCoverageArm.BelowSizeFloor => "No table is large enough for this collector to read. ",
+                _ => "No column statistics collected, so nothing is known here. ",
+            } + coverage.Message;
+        }
+
+        return $"{CountText.Plural(skewed, "column")} {(skewed == 1 ? "has" : "have")} one value covering a quarter or more of the table"
+            + (coverage.Arm == PgColumnStatsCoverageArm.PartialVisibility ? ", and some tables are missing because the monitoring login cannot read their statistics" : "")
+            + ". One plan can suit most values and fail for that one. Rows are ranked by suspicion. A negative Distinct is a ratio of the row count. "
+            + coverage.Message;
+    }
+
+    /// <summary>The Autovacuum Workers note: a window in which every worker was busy at some point says so first.</summary>
+    internal static string AutovacuumWorkersNote(string newest, string windowLine, long saturatedSamples) =>
+        saturatedSamples > 0 ? windowLine + ". " + newest + "." : newest + ". " + windowLine + ".";
+
     /// <summary>
     /// The note over the Recommendations grid, in the words the web page and <c>get_pg_autovacuum_health</c> use: the basis, that the advice is never run
     /// by the product, that more tables fell behind than shown when the read was cut, and the large-table caveat when there is advice.
     /// </summary>
     internal static string VacuumAdviceNote(DarlingPgVacuumAdvice.Section section)
     {
-        var parts = new List<string> { section.Result.Basis.TrimEnd('.') + ".", "Advice only: nothing here is run by the product." };
+        /* #12805: a long note shows its first sentence, so the answer and a cut read come before the caveats. */
+        var parts = new List<string>();
+        if (section.Result.Items.Count == 0)
+        {
+            parts.Add("No vacuum recommendations for this window.");
+        }
+
         if (section.TablesTruncated)
         {
             parts.Add("More tables fell behind than shown.");
         }
+
+        parts.Add("Advice only: nothing here is run by the product.");
+        parts.Add(section.Result.Basis.TrimEnd('.') + ".");
 
         if (!string.IsNullOrEmpty(section.Result.FreezeListNote))
         {
             parts.Add(section.Result.FreezeListNote);
         }
 
-        parts.Add(section.Result.Items.Count == 0 ? "No vacuum recommendations for this window." : section.Result.LargeTableNote);
+        if (section.Result.Items.Count > 0)
+        {
+            parts.Add(section.Result.LargeTableNote);
+        }
+
         return string.Join(" ", parts);
     }
 

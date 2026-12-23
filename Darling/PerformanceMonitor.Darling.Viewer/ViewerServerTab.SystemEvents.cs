@@ -280,7 +280,7 @@ public partial class ViewerServerTab
     private void ShowSystemHealthEmptyState(TextBlock message, int rowCount)
     {
         if (SystemHealthGapNote(_server.DisplayName, _server.EngineEdition, _server.EngineKind) is { } gap)
-            message.Text = gap;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(message, gap);
         message.Visibility = rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 

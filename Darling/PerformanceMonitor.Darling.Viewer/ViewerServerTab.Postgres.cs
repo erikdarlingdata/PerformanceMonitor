@@ -585,15 +585,8 @@ public partial class ViewerServerTab
         var pendingRestart = rows.Where(r => r.PendingRestart).Select(r => r.Name).ToList();
 
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgServerConfigNote, PanelNote("pg_server_config", chosen.Count,
-            "This collector runs HOURLY, so a server added in the last hour has nothing here yet.")
-            + (chosen.Count == 0
-                ? string.Empty
-                : $"  {CountText.Plural(chosen.Count, "setting")} {(chosen.Count == 1 ? "differs" : "differ")} from the compiled-in default. The rest are not listed.")
-            + (pendingRestart.Count > 0
-                ? $"  {CountText.Plural(pendingRestart.Count, "setting")} {(pendingRestart.Count == 1 ? "is" : "are")} PENDING RESTART: "
-                  + string.Join(", ", pendingRestart)
-                  + ". The server uses the old value until it restarts."
-                : string.Empty));
+            "This collector runs hourly, so a server added in the last hour has nothing here yet.")
+            + PgDisplay.ServerConfigNote(chosen.Count, pendingRestart));
     }
 
     /// <summary>The Blocking sub-tab of <c>PgActivitySubTabs</c> (its first).</summary>
@@ -1086,13 +1079,10 @@ public partial class ViewerServerTab
                 + "pg_stat_kcache is not installed - the Extensions panel says whether it is available "
                 + "here. Where it IS installed, this separates a query that was WAITING from one that "
                 + "was burning processor, which elapsed time alone cannot do.")
-            : new PanelNoteText($"{CountText.Plural(rows.Count, "statement")} by OS CPU. Read bytes are I/O that reached the DEVICE, so "
-              + "zero with high CPU is a cached workload behaving well rather than a missing "
-              + "measurement. Query ID joins the statement grid above."
-              + (reset
-                  ? " One or more counters RESET inside this window, so those rows cover only the "
-                    + "time since the reset."
-                  : string.Empty), null));
+            : new PanelNoteText($"{CountText.Plural(rows.Count, "statement")} by OS CPU"
+              + (reset ? ", and rows with a counter reset in this window cover only the time since the reset" : string.Empty)
+              + ". Read bytes are I/O that reached the device, so zero with high CPU is a cached workload behaving well, not a missing "
+              + "measurement. Query ID joins the statement grid above.", null));
     }
 
     /// <summary>
@@ -1436,8 +1426,8 @@ public partial class ViewerServerTab
             : unreadableNewest
                 ? new PanelNoteText("This login cannot see other backends, so the worker count is unknown. GRANT pg_monitor TO <the monitoring login>; fixes it. " + windowLine + ".", null)
                 : rows.Count == 0
-                    ? new PanelNoteText((autovacuumOff ? "autovacuum is off on this server and no worker was running" : "No autovacuum worker was running") + " in the newest sample. " + windowLine + ".", null)
-                    : new PanelNoteText($"{CountText.Plural(rows.Count, "worker")} running in the newest sample, longest first. " + windowLine + ".", "A run is one worker in one transaction on one table."));
+                    ? new PanelNoteText(PgDisplay.AutovacuumWorkersNote((autovacuumOff ? "Autovacuum is off on this server and no worker was running" : "No autovacuum worker was running") + " in the newest sample", windowLine, window.SaturatedSamples), null)
+                    : new PanelNoteText(PgDisplay.AutovacuumWorkersNote($"{CountText.Plural(rows.Count, "worker")} running in the newest sample, longest first", windowLine, window.SaturatedSamples), "A run is one worker in one transaction on one table."));
     }
 
     /// <summary>
@@ -1620,17 +1610,18 @@ public partial class ViewerServerTab
             return;
         }
 
-        PerformanceMonitor.Ui.EmptyState.SetMessage(PgBufferUsageNote, rows.Count == 0
+        PerformanceMonitor.Ui.EmptyState.SetShortened(PgBufferUsageNote, rows.Count == 0
             ? "Nothing recorded. This panel needs the pg_buffercache extension, see Extensions on the Overview tab."
-            : (rows[0].RelationsInSnapshot > rows.Count
-                  ? $"Showing the largest {rows.Count:N0} of {rows[0].RelationsInSnapshot:N0} relations in the snapshot. "
+            : $"Latest snapshot: {used:N0} of {total:N0} buffers in use "
+              + $"({(total == 0 ? 0 : 100.0 * used / total):N1}% of the pool)"
+              + (rows[0].RelationsInSnapshot > rows.Count
+                  ? $", showing the largest {rows.Count:N0} of {rows[0].RelationsInSnapshot:N0} relations"
                   : string.Empty)
-              + $"Latest snapshot: {used:N0} of {total:N0} buffers in use "
-              + $"({(total == 0 ? 0 : 100.0 * used / total):N1}% of the pool). A low Avg Usage means memory held and little used.");
-        PgBufferUsageNote.ToolTip = rows.Count == 0
-            ? null
-            : "A Relation shown as " + DarlingPgBufferUsageReader.NotResolvedLabel + " or " + DarlingPgBufferUsageReader.SharedOrDroppedLabel
-              + " is usually a buffer in another database. Names are collected only in the database the collector connects to.";
+              + ". A low Avg Usage means memory held and little used.",
+            rows.Count == 0
+                ? null
+                : "A Relation shown as " + DarlingPgBufferUsageReader.NotResolvedLabel + " or " + DarlingPgBufferUsageReader.SharedOrDroppedLabel
+                  + " is usually a buffer in another database. Names are collected only in the database the collector connects to.");
     }
 
     /// <summary>
@@ -1652,10 +1643,10 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL write stats grid build", () => PgWriteStatsGrid.ItemsSource = row is null ? null : PgDisplay.WriteStatsRows(row, _server.EngineKind, _server.PostgresMajorVersion));
         /* #4966: the row already holds the window's first sample (WindowStartUtc), so it is the coverage start and needs no probe. */
         UpdateTruncationBanner(PgWriteStatsDataStartBanner, row?.WindowStartUtc, startUtc);
-        PerformanceMonitor.Ui.EmptyState.SetMessage(PgWriteStatsNote, row is null
+        PerformanceMonitor.Ui.EmptyState.SetShortened(PgWriteStatsNote, row is null
             ? "A change needs two collections, so a newly added server shows nothing here yet."
-            : PgDisplay.WriteStatsShortNote(row, _server.EngineKind));
-        PgWriteStatsNote.ToolTip = row is null ? null : PgDisplay.WriteStatsNote(row, _server.EngineKind);
+            : PgDisplay.WriteStatsShortNote(row, _server.EngineKind),
+            row is null ? null : PgDisplay.WriteStatsNote(row, _server.EngineKind));
     }
 
     /// <summary>Replication — slot WAL retention and the xmin each slot pins.</summary>
@@ -1736,17 +1727,12 @@ public partial class ViewerServerTab
         var worst = rows.Count == 0 ? 0L : rows.Max(r => r.WorstReplayBytesBehind ?? 0L);
         var flapping = rows.Count(r => r.TotalSamples > 0 && r.Samples < r.TotalSamples);
 
-        PerformanceMonitor.Ui.EmptyState.SetMessage(PgReplicationStatsNote, rows.Count == 0
+        PerformanceMonitor.Ui.EmptyState.SetShortened(PgReplicationStatsNote, rows.Count == 0
             ? PgDisplay.ReplicationStatsEmptyNote(_server.EngineKind)
-            : $"{CountText.Plural(rows.Count, "standby connection")}. The worst {(rows.Count == 1 ? "it" : "any of them")} fell behind in this window was "
-              + $"{PgDisplay.Bytes(worst)} of unapplied WAL."
-              + (flapping > 0
-                  ? $"  {CountText.Plural(flapping, "standby")} appeared in fewer samples than were taken, so {(flapping == 1 ? "it has" : "they have")} "
-                    + "been disconnecting."
-                  : string.Empty));
-        PgReplicationStatsNote.ToolTip = rows.Count == 0
-            ? null
-            : "Compare standbys by bytes behind. The time lag can stay low while a large backlog builds.";
+            : PgDisplay.ReplicationStatsNote(rows.Count, flapping, worst),
+            rows.Count == 0
+                ? null
+                : "Compare standbys by bytes behind. The time lag can stay low while a large backlog builds.");
     }
 
     /// <summary>#9112: the PostgreSQL Storage tab's two store reads, so a test can hand the tab reads that take a known time. The product uses the data service's.</summary>
@@ -1813,15 +1799,7 @@ public partial class ViewerServerTab
             : bloatRows.Count == 0
                 /* #12033: the replica sentence is this panel's empty-state note, and only when no rows are stored: a failover moves the role. */
                 ? PanelGap(null, PgCollectorReplicaGap("pg_table_bloat_stats"), bloatRows.Count) ?? storageEmpty.TableBloat
-                : suppressed == 0
-                    ? "Bloat figures are ESTIMATES computed from column-width statistics - the table itself "
-                      + "is never read. Confirm one with pgstattuple before rewriting anything."
-                    : $"Bloat figures are ESTIMATES computed from column-width statistics. {suppressed} of "
-                      + $"{CountText.Plural(bloatRows.Count, "row")} {(suppressed == 1 ? "has" : "have")} NO publishable estimate and {(suppressed == 1 ? "shows" : "show")} a dash rather than "
-                      + "a number - see the Confidence column. If most of them say 'no column statistics', "
-                      + "the monitoring login cannot SELECT these tables: pg_stats is filtered by SELECT "
-                      + "privilege and pg_monitor does not grant it, so granting pg_read_all_data "
-                      + "(PostgreSQL 14+) fixes the whole instance at once.");
+                : PgDisplay.TableBloatNote(bloatRows.Count, suppressed));
 
         ClientStep(timer, "PostgreSQL index usage grid build", () => PgIndexUsageGrid.ItemsSource = indexes.Select(PgDisplay.IndexUsage).ToList());
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexUsageNote, PgCollectorIsGatedOff("pg_index_usage_stats")
@@ -2167,24 +2145,24 @@ public partial class ViewerServerTab
 
         var exactly = rows.Count(r => r.SkippedReason is null && !r.IsEstimate);
 
-        PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexBloatNote, rows.Count == 0
-            /* The verdict rather than a guess at the cause. This note used to assert the missing pg_stats
-               grant outright, which is a diagnosis the panel had no evidence for and is wrong wherever the
-               collector simply has not run - measured on a live target, 3 of its 7 runs in a week errored,
-               one on a 300-second command deadline that stored nothing. */
+        PerformanceMonitor.Ui.EmptyState.SetShortened(PgIndexBloatNote, rows.Count == 0
+            /* The coverage verdict, not a guess at the cause: a missing pg_stats grant is only one of them. */
             ? "Nothing recorded in this window, so nothing is known about bloat. Only B-tree indexes are covered. " + coverage.Message
-            : $"Estimated from catalog statistics, no index page is read. About {PgDisplay.Bytes(page.ReclaimableBytesShown)} looks reclaimable across "
-              + $"{CountText.Plural(rows.Count, "index", "indexes")}. Confirm with pgstatindex (Exact Measurement) before a REINDEX. It reads every page, so run it on one index at a time."
+            : $"About {PgDisplay.Bytes(page.ReclaimableBytesShown)} looks reclaimable across {CountText.Plural(rows.Count, "index", "indexes")}, estimated from catalog statistics"
+              + (coverage.Arm is PgIndexBloatCoverageArm.PartialCoverage or PgIndexBloatCoverageArm.NothingTrusted
+                  ? ", and some indexes have no trusted estimate"
+                  : string.Empty)
+              + ". No index page is read. Confirm with pgstatindex (Exact Measurement) before a REINDEX. It reads every page, so run it on one index at a time."
               + (exactly > 0
                   ? $"  {CountText.Plural(exactly, "row")} {(exactly == 1 ? "is an older exact measurement" : "are older exact measurements")}, see Kind."
                   : string.Empty)
               /* The grid's own counts before the server's (#3434), and coverage on the populated path too. */
               + "  " + page.Composition
-              + "  " + coverage.Message);
-        PgIndexBloatNote.ToolTip = rows.Count == 0
-            ? null
-            : "Rows with an answer are ranked by reclaimable size. Against pgstatindex the median error is 2.79 points and p90 is 6.63. "
-              + "A blank leaf density on an estimated row means the index was not walked.";
+              + "  " + coverage.Message,
+            rows.Count == 0
+                ? null
+                : "Rows with an answer are ranked by reclaimable size. Against pgstatindex the median error is 2.79 points and p90 is 6.63. "
+                  + "A blank leaf density on an estimated row means the index was not walked.");
     }
 
     /// <summary>
@@ -2212,15 +2190,10 @@ public partial class ViewerServerTab
         var coverage = await Timed(timer, "PostgreSQL column stats coverage read", _dataService.GetPgColumnStatsCoverageAsync(
             _server.ServerId, endUtc, rows.Count));
 
-        PerformanceMonitor.Ui.EmptyState.SetMessage(PgColumnStatsNote, rows.Count == 0
-            ? "No column statistics collected, so nothing is known here. " + coverage.Message
-            : $"Ranked by suspicion. {CountText.Plural(skewed, "column")} {(skewed == 1 ? "has" : "have")} one value covering a quarter or more "
-              + "of the table, where one plan can suit most values and fail for that one. A negative Distinct is a ratio of the row count. "
-              /* Coverage on the populated path too: a grid missing withheld tables would read as the whole server. */
-              + coverage.Message);
-        PgColumnStatsNote.ToolTip = rows.Count == 0
-            ? null
-            : "Low correlation on a wide column is why an index scan can be rejected. Most-common values and histogram bounds are not collected, because they hold column data.";
+        PerformanceMonitor.Ui.EmptyState.SetShortened(PgColumnStatsNote, PgDisplay.ColumnStatsNote(rows.Count, skewed, coverage),
+            rows.Count == 0
+                ? null
+                : "Low correlation on a wide column is why an index scan can be rejected. Most-common values and histogram bounds are not collected, because they hold column data.");
     }
 
     /// <summary>

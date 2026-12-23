@@ -6,8 +6,10 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
@@ -57,5 +59,21 @@ public sealed class ShortTextTests
 
         Assert.Equal("The settle window (service started " + FleetSweepsRows.Local("2026-12-23T02:51:18.6163775Z") + ").", shown);
         Assert.DoesNotContain("T02:51:18.6163775Z", shown);
+    }
+
+    [Fact]
+    public void ANotesWarningIsInTheSentenceThatStaysOnScreen()
+    {
+        static string Shown(string note) => ShortText.FirstSentence(note);
+
+        Assert.Contains("max_connections", Shown(PgDisplay.ServerConfigNote(12, ["max_connections", "shared_buffers"])), StringComparison.Ordinal);
+        Assert.StartsWith("3 of 9 rows have no usable estimate", Shown(PgDisplay.TableBloatNote(9, 3)), StringComparison.Ordinal);
+        Assert.Contains("2 missing from some samples", Shown(PgDisplay.ReplicationStatsNote(3, 2, 1024)), StringComparison.Ordinal);
+        Assert.Contains("5 with every worker busy", Shown(PgDisplay.AutovacuumWorkersNote("1 worker running in the newest sample, longest first", "60 samples in the window, 5 with every worker busy (peak 3 at once)", 5)), StringComparison.Ordinal);
+
+        var partial = new PgColumnStatsCoverageVerdict(PgColumnStatsCoverageArm.PartialVisibility, "Counts.", "Partial.");
+        Assert.Contains("some tables are missing", Shown(PgDisplay.ColumnStatsNote(40, 4, partial)), StringComparison.Ordinal);
+        var hidden = new PgColumnStatsCoverageVerdict(PgColumnStatsCoverageArm.StatisticsNotVisible, "Tables at or above the 128 page floor in the last day: 14.", "The privilege filter.");
+        Assert.Equal("The monitoring login cannot read the column statistics of these tables.", Shown(PgDisplay.ColumnStatsNote(0, 0, hidden)));
     }
 }
