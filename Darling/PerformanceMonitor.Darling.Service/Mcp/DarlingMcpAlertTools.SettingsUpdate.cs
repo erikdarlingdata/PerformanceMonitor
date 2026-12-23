@@ -342,6 +342,20 @@ public sealed partial class DarlingMcpAlertTools
                 }
             }
 
+            /* #12944: the same lone-value rule for the identity capacity percentages. */
+            if (updates.Any(u => u.Column == IdentityWarningColumn || u.Column == IdentityCriticalColumn))
+            {
+                const string identitySql = "SELECT identity_capacity_warning_percent, identity_capacity_critical_percent FROM config_alert_settings WHERE id = 1";
+                await using var identityCommand = new NpgsqlCommand(identitySql, connection) { Transaction = transaction };
+                identityCommand.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+                await using var identityReader = await identityCommand.ExecuteReaderAsync();
+                if (await identityReader.ReadAsync() && identityReader.GetInt32(1) < identityReader.GetInt32(0))
+                {
+                    return Outcome("invalid", IdentityCapacityOrderMessage
+                        + $" (stored after this write: Warning {identityReader.GetInt32(0)}, Critical {identityReader.GetInt32(1)}; nothing was written.)");
+                }
+            }
+
             await transaction.CommitAsync();
 
             /* Re-read so the caller sees the authoritative merged state — the write fired the config-table trigger
@@ -429,6 +443,10 @@ public sealed partial class DarlingMcpAlertTools
 
     private const string RunnableQueueWarningColumn = "runnable_queue_warning_per_scheduler";
     private const string RunnableQueueCriticalColumn = "runnable_queue_critical_per_scheduler";
+    private const string IdentityWarningColumn = "identity_capacity_warning_percent";
+    private const string IdentityCriticalColumn = "identity_capacity_critical_percent";
+    private const string IdentityCapacityOrderMessage =
+        "'identity_capacity.critical_percent' must not be lower than 'identity_capacity.warning_percent' (the Critical bar can never sit below the Warning bar).";
     private const string ClientTimeoutsWarningColumn = "client_timeouts_warning_per_minute";
     private const string ClientTimeoutsCriticalColumn = "client_timeouts_critical_per_minute";
     private const string ClientTimeoutsWarningMultipleColumn = "client_timeouts_warning_multiple";
@@ -1244,8 +1262,8 @@ public sealed partial class DarlingMcpAlertTools
                         switch (k)
                         {
                             case "enabled": AddBool("identity_capacity_enabled", n, "identity_capacity.enabled"); break;
-                            case "warning_percent": AddInt("identity_capacity_warning_percent", n, "identity_capacity.warning_percent", 1, 100); break;
-                            case "critical_percent": AddInt("identity_capacity_critical_percent", n, "identity_capacity.critical_percent", 1, 100); break;
+                            case "warning_percent": AddInt(IdentityWarningColumn, n, "identity_capacity.warning_percent", 1, 100); break;
+                            case "critical_percent": AddInt(IdentityCriticalColumn, n, "identity_capacity.critical_percent", 1, 100); break;
                             default: error = $"Unknown field 'identity_capacity.{k}'."; break;
                         }
                     });
@@ -1495,6 +1513,15 @@ public sealed partial class DarlingMcpAlertTools
             && multipleCriticalParam.TypedValue < multipleWarningParam.TypedValue)
         {
             error = ClientTimeoutsMultiplesOrderMessage;
+        }
+
+        /* #12944: both identity percentages in one body must be in order; a lone one is compared with the stored other one. */
+        if (error == null
+            && updates.FirstOrDefault(u => u.Column == IdentityWarningColumn) is { Param: NpgsqlParameter<int> identityWarningParam }
+            && updates.FirstOrDefault(u => u.Column == IdentityCriticalColumn) is { Param: NpgsqlParameter<int> identityCriticalParam }
+            && identityCriticalParam.TypedValue < identityWarningParam.TypedValue)
+        {
+            error = IdentityCapacityOrderMessage;
         }
 
         if (error == null)

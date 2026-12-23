@@ -68,7 +68,7 @@ public sealed class McpAlertSettingsWriteTools
         I("client_timeouts.critical_multiple", 1, int.MaxValue, () => App.AlertClientTimeoutsCriticalMultiple, v => App.AlertClientTimeoutsCriticalMultiple = v),
         B("long_running_query.enabled", () => App.AlertLongRunningQueryEnabled, v => App.AlertLongRunningQueryEnabled = v),
         I("long_running_query.threshold_minutes", 1, int.MaxValue, () => App.AlertLongRunningQueryThresholdMinutes, v => App.AlertLongRunningQueryThresholdMinutes = v),
-        I("long_running_query.max_results", 1, int.MaxValue, () => App.AlertLongRunningQueryMaxResults, v => App.AlertLongRunningQueryMaxResults = v),
+        I("long_running_query.max_results", 1, 1000, () => App.AlertLongRunningQueryMaxResults, v => App.AlertLongRunningQueryMaxResults = v),
         B("long_running_query.exclude_sp_server_diagnostics", () => App.AlertLongRunningQueryExcludeSpServerDiagnostics, v => App.AlertLongRunningQueryExcludeSpServerDiagnostics = v),
         B("long_running_query.exclude_wait_for", () => App.AlertLongRunningQueryExcludeWaitFor, v => App.AlertLongRunningQueryExcludeWaitFor = v),
         B("long_running_query.exclude_backups", () => App.AlertLongRunningQueryExcludeBackups, v => App.AlertLongRunningQueryExcludeBackups = v),
