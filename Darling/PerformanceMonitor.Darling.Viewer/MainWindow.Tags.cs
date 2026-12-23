@@ -221,16 +221,10 @@ public partial class MainWindow
         }
     }
 
-    private async void TagHeaderContextMenu_NewTag_Click(object sender, RoutedEventArgs e)
-    {
-        var name = PromptTagName("New Tag", "Tag name:");
-        if (name is not null)
-        {
-            await CreateTagAndReloadAsync(name, parentId: null);
-        }
-    }
+    private void TagHeaderContextMenu_NewTag_Click(object sender, RoutedEventArgs e) =>
+        PromptTagName("New Tag", "Tag name:", "", name => CreateTagAndReloadAsync(name, parentId: null));
 
-    private async void TagHeaderContextMenu_NewChildTag_Click(object sender, RoutedEventArgs e)
+    private void TagHeaderContextMenu_NewChildTag_Click(object sender, RoutedEventArgs e)
     {
         var header = GetHeaderFromContextMenu(sender);
         if (header?.Tag is null)
@@ -244,14 +238,11 @@ public partial class MainWindow
             return;
         }
 
-        var name = PromptTagName("New Child Tag", $"New tag under ‘{header.Tag.Name}’:");
-        if (name is not null)
-        {
-            await CreateTagAndReloadAsync(name, header.Tag.Id);
-        }
+        var parentId = header.Tag.Id;
+        PromptTagName("New Child Tag", $"New tag under ‘{header.Tag.Name}’:", "", name => CreateTagAndReloadAsync(name, parentId));
     }
 
-    private async void TagHeaderContextMenu_Rename_Click(object sender, RoutedEventArgs e)
+    private void TagHeaderContextMenu_Rename_Click(object sender, RoutedEventArgs e)
     {
         var header = GetHeaderFromContextMenu(sender);
         if (header?.Tag is null || _dataService is null)
@@ -259,22 +250,30 @@ public partial class MainWindow
             return;
         }
 
-        var name = PromptTagName("Rename Tag", "New name:", header.Tag.Name);
-        if (name is null || name == header.Tag.Name)
+        var tagId = header.Tag.Id;
+        PromptTagName("Rename Tag", "New name:", header.Tag.Name, name => RenameTagAndReloadAsync(tagId, name));
+    }
+
+    /// <summary>Null when the tag was renamed, else what to show in the prompt.</summary>
+    private async Task<string?> RenameTagAndReloadAsync(int tagId, string name)
+    {
+        if (_dataService is null)
         {
-            return;
+            return null;
         }
 
         try
         {
-            await _dataService.RenameServerTagAsync(header.Tag.Id, name);
+            await _dataService.RenameServerTagAsync(tagId, name);
             await LoadTagsAsync();
             StatusText.Text = $"Renamed tag to ‘{name}’.";
+            return null;
         }
         catch (Exception ex)
         {
             ViewerLogger.Error("Tags", "Rename tag failed", ex);
             StatusText.Text = $"Could not rename the tag: {ex.Message}";
+            return StatusText.Text;
         }
     }
 
@@ -349,11 +348,12 @@ public partial class MainWindow
         }
     }
 
-    private async Task CreateTagAndReloadAsync(string name, int? parentId)
+    /// <summary>Null when the tag was created, else what to show in the prompt.</summary>
+    private async Task<string?> CreateTagAndReloadAsync(string name, int? parentId)
     {
         if (_dataService is null)
         {
-            return;
+            return null;
         }
 
         try
@@ -361,11 +361,13 @@ public partial class MainWindow
             await _dataService.CreateServerTagAsync(name, parentId);
             await LoadTagsAsync();
             StatusText.Text = $"Created tag ‘{name}’.";
+            return null;
         }
         catch (Exception ex)
         {
             ViewerLogger.Error("Tags", "Create tag failed", ex);
             StatusText.Text = $"Could not create the tag: {ex.Message}";
+            return StatusText.Text;
         }
     }
 
@@ -387,11 +389,9 @@ public partial class MainWindow
         return depth;
     }
 
-    private string? PromptTagName(string title, string prompt, string initial = "")
-    {
-        var dialog = new TagNameDialog(title, prompt, initial) { Owner = this };
-        return dialog.ShowDialog() == true ? dialog.TagName : null;
-    }
+    /* The prompt stays open until the write is saved, so a refused name can be corrected in place. */
+    private void PromptTagName(string title, string prompt, string initial, Func<string, Task<string?>> save) =>
+        new TagNameDialog(title, prompt, initial) { Owner = this, Save = save }.ShowDialog();
 
     // ── Server-row quick "Assign Tags" submenu ───────────────────────────────────────────────────────
 

@@ -82,19 +82,14 @@ public partial class KnownPatternsWindow : Window
     private async void Add_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new KnownPatternEditDialog(_servers) { Owner = this };
-        if (dialog.ShowDialog() != true || dialog.Input is null)
+        dialog.Save = async () =>
         {
-            return;
-        }
-
-        try
+            await _dataService.InsertKnownPatternAsync(dialog.Input!);
+            return null;
+        };
+        if (dialog.ShowDialog() == true)
         {
-            await _dataService.InsertKnownPatternAsync(dialog.Input);
             await LoadAsync();
-        }
-        catch (Exception ex)
-        {
-            ShowError("Could not save the known pattern", ex);
         }
     }
 
@@ -106,25 +101,12 @@ public partial class KnownPatternsWindow : Window
         }
 
         var dialog = new KnownPatternEditDialog(_servers, selected.Entry) { Owner = this };
-        if (dialog.ShowDialog() != true || dialog.Input is null)
-        {
-            return;
-        }
-
-        try
-        {
-            if (!await _dataService.UpdateKnownPatternAsync(selected.Id, dialog.Input))
-            {
-                MessageBox.Show("That known pattern no longer exists. It was probably deleted by another operator.", "Known Patterns",
-                    MessageBoxButton.OK, MessageBoxImage.Information);
-            }
-
-            await LoadAsync();
-        }
-        catch (Exception ex)
-        {
-            ShowError("Could not update the known pattern", ex);
-        }
+        dialog.Save = async () => await _dataService.UpdateKnownPatternAsync(selected.Id, dialog.Input!)
+            ? null
+            : "That known pattern no longer exists. It was probably deleted by another operator.";
+        dialog.ShowDialog();
+        /* Reloaded on Cancel too: a refused save can mean the list is behind the store. */
+        await LoadAsync();
     }
 
     private async void Delete_Click(object sender, RoutedEventArgs e)

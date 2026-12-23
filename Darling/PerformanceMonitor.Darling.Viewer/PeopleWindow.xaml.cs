@@ -124,14 +124,17 @@ public partial class PeopleWindow : Window
         }
     }
 
-    private async void AddPerson_Click(object sender, RoutedEventArgs e)
+    private void AddPerson_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new TagNameDialog("Add person", "Display name:", "", PersonDirectory.MaxDisplayNameLength) { Owner = this };
-        if (dialog.ShowDialog() == true)
-            await RunAsync(() => _dataService.AddPersonAsync(dialog.TagName, _login));
+        var dialog = new TagNameDialog("Add person", "Display name:", "", PersonDirectory.MaxDisplayNameLength)
+        {
+            Owner = this,
+            Save = async name => await RunAsync(() => _dataService.AddPersonAsync(name, _login)) ? null : StatusText.Text,
+        };
+        dialog.ShowDialog();
     }
 
-    private async void RenamePerson_Click(object sender, RoutedEventArgs e)
+    private void RenamePerson_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedPerson is not { } person)
         {
@@ -139,9 +142,12 @@ public partial class PeopleWindow : Window
             return;
         }
 
-        var dialog = new TagNameDialog("Rename person", "Display name:", person.DisplayName, PersonDirectory.MaxDisplayNameLength) { Owner = this };
-        if (dialog.ShowDialog() == true)
-            await RunAsync(() => _dataService.RenamePersonAsync(person.PersonId, dialog.TagName, _login));
+        var dialog = new TagNameDialog("Rename person", "Display name:", person.DisplayName, PersonDirectory.MaxDisplayNameLength)
+        {
+            Owner = this,
+            Save = async name => await RunAsync(() => _dataService.RenamePersonAsync(person.PersonId, name, _login)) ? null : StatusText.Text,
+        };
+        dialog.ShowDialog();
     }
 
     private async void TogglePerson_Click(object sender, RoutedEventArgs e)
@@ -179,8 +185,9 @@ public partial class PeopleWindow : Window
         }
 
         var dialog = new PersonIdentityDialog(person.DisplayName) { Owner = this };
-        if (dialog.ShowDialog() == true)
-            await RunAsync(() => _dataService.AddPersonIdentityAsync(person.PersonId, dialog.Kind, dialog.ExternalId, _login));
+        dialog.Save = async () =>
+            await RunAsync(() => _dataService.AddPersonIdentityAsync(person.PersonId, dialog.Kind, dialog.ExternalId, _login)) ? null : StatusText.Text;
+        dialog.ShowDialog();
     }
 
     private async void RemoveIdentity_Click(object sender, RoutedEventArgs e)
@@ -216,8 +223,9 @@ public partial class PeopleWindow : Window
         }
 
         var dialog = new PersonGrantDialog(person.DisplayName, inputs) { Owner = this };
-        if (dialog.ShowDialog() == true)
-            await RunAsync(() => _dataService.AddPersonGrantAsync(person.PersonId, dialog.Capability, dialog.Kinds, dialog.ScopeServerId, dialog.ScopeTagId, _login));
+        dialog.Save = async () =>
+            await RunAsync(() => _dataService.AddPersonGrantAsync(person.PersonId, dialog.Capability, dialog.Kinds, dialog.ScopeServerId, dialog.ScopeTagId, _login)) ? null : StatusText.Text;
+        dialog.ShowDialog();
     }
 
     private async void RemoveGrant_Click(object sender, RoutedEventArgs e)

@@ -75,24 +75,11 @@ public partial class MuteRulesWindow : Window
     private async void AddRule_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new MuteRuleEditDialog((MuteRule?)null, await _dataService.SupportsMuteRecurrenceAsync()) { Owner = this };
-        if (dialog.ShowDialog() != true)
+        dialog.Save = async () =>
+            await _dataService.InsertMuteRuleUnlessDuplicateAsync(dialog.Rule) is null ? null : MuteRuleDuplicates.Notice;
+        if (dialog.ShowDialog() == true)
         {
-            return;
-        }
-
-        try
-        {
-            if (await _dataService.InsertMuteRuleUnlessDuplicateAsync(dialog.Rule) is not null)
-            {
-                MessageBox.Show(this, MuteRuleDuplicates.Notice, "Mute Rule", MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
-            }
-
             await LoadRulesAsync();
-        }
-        catch (Exception ex)
-        {
-            ShowError("Could not save the mute rule", ex);
         }
     }
 
@@ -104,19 +91,14 @@ public partial class MuteRulesWindow : Window
         }
 
         var dialog = new MuteRuleEditDialog(selected, await _dataService.SupportsMuteRecurrenceAsync()) { Owner = this };
-        if (dialog.ShowDialog() != true)
-        {
-            return;
-        }
-
-        try
+        dialog.Save = async () =>
         {
             await _dataService.UpdateMuteRuleAsync(dialog.Rule);
-            await LoadRulesAsync();
-        }
-        catch (Exception ex)
+            return null;
+        };
+        if (dialog.ShowDialog() == true)
         {
-            ShowError("Could not update the mute rule", ex);
+            await LoadRulesAsync();
         }
     }
 

@@ -223,6 +223,21 @@ try {
       await clickText(main, "Test");
       return { calls, text: paint() };
     },
+    rulePriority: async () => {
+      responder = () => ({ status: 200, body: { status: "updated" } });
+      await mountPage();
+      const tries = [];
+      for (const open of ["Edit rule 6", "New rule"]) {
+        for (const typed of ["", "1.5"]) {
+          await fire(all(main, (n) => n.tag === "button" && (n.attrs["aria-label"] === open || n.textContent === open))[0], "click");
+          await typeInto(main, "priority", typed);
+          await clickText(main, "Save");
+          tries.push({ calls: calls.length, text: paint(), value: (field(main, "priority") || {}).value ?? null });
+          await clickText(main, "Cancel");
+        }
+      }
+      return { tries };
+    },
     ruleEdit: async () => {
       responder = () => ({ status: 200, body: { status: "updated" } });
       await mountPage();
