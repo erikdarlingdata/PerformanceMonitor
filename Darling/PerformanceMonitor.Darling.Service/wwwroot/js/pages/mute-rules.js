@@ -171,6 +171,8 @@ export function buildPatch(original, values) {
   const patch = {};
   for (const key of EDITABLE_KEYS) {
     if (key === SERVER_ID) continue; /* never edited on the form, so an edit must not clear it */
+    /* The box holds minutes, so an untouched time is told by its text and not sent: the stored seconds stay. */
+    if ((key === EXPIRY || key === STARTS) && String(values[key] || "").trim() === isoToLocalInput(original[key])) continue;
     const next = fieldValue(values, key);
     const old = original[key] == null || original[key] === "" ? null : original[key];
     const same = (key === EXPIRY || key === STARTS) && next !== null && old !== null

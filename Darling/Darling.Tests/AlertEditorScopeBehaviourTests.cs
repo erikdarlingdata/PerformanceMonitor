@@ -57,6 +57,30 @@ public sealed class AlertEditorScopeBehaviourTests
 
     private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()!).ToArray();
 
+    [Theory]
+    [InlineData("breach", "Breach samples must be at least 1.")]
+    [InlineData("clear", "Clear samples must be at least 1.")]
+    [InlineData("interval", "The evaluation interval must be at least 30 seconds.")]
+    public void TextThatIsNotAWholeNumberInRange_BlocksTheSaveAndThePreview(string box, string message)
+    {
+        // #12950: the typed text is refused, not replaced by another number. A box the browser cannot read is not blank.
+        foreach (var r in Run().GetProperty(box).EnumerateArray())
+        {
+            Assert.Equal(message, r.GetProperty("blocker").GetString());
+            Assert.False(r.GetProperty("previews").GetBoolean());
+        }
+    }
+
+    [Fact]
+    public void AWholeNumberInRange_AndABlankInterval_AreSaved()
+    {
+        var good = Run().GetProperty("good");
+        Assert.All(good.EnumerateArray(), r => Assert.Equal(JsonValueKind.Null, r.GetProperty("blocker").ValueKind));
+        Assert.Equal(3, good[0].GetProperty("hysteresis").GetProperty("breachSamples").GetInt32());
+        Assert.Equal(90, good[1].GetProperty("interval").GetInt32());
+        Assert.Equal(JsonValueKind.Null, good[2].GetProperty("interval").ValueKind);
+    }
+
     [Fact]
     public void AGroupedRule_SavesItsStoredDefinition_UntilASettingChanges()
     {

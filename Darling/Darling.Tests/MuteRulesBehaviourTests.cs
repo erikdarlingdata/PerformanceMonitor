@@ -73,6 +73,18 @@ public sealed class MuteRulesBehaviourTests
         Assert.False(r.GetProperty("withEnabled").GetBoolean());
     }
 
+    /// <summary>#12950: the box holds minutes, so a start or end nobody changed is not sent and keeps its seconds.</summary>
+    [Fact]
+    public void AnUntouchedStartOrEnd_IsNotSent_AndAChangedOneIs()
+    {
+        if (!TryRun("untouchedTimes", out var r)) return;
+
+        Assert.Equal("{\"reason\":\"now quiet\"}", r.GetProperty("reasonOnly").GetRawText());
+        var changed = r.GetProperty("changedEnd");
+        Assert.True(changed.TryGetProperty("expires_at_utc", out _));
+        Assert.False(changed.TryGetProperty("starts_at_utc", out _));
+    }
+
     [Fact]
     public void ABlankedField_IsSentAsAnExplicitNull()
     {

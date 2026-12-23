@@ -86,6 +86,14 @@ const scenarios = {
     p.closeForm();
     return { last: p.getLast() };
   },
+  untouchedTimes: () => {
+    const rule = { ...original, starts_at_utc: "2026-08-01T10:15:12.0000000Z", expires_at_utc: "2026-08-02T14:30:47.0000000Z" };
+    const form = p.valuesOf(rule);
+    return {
+      reasonOnly: j(p.buildPatch(rule, { ...form, reason: "now quiet" })),
+      changedEnd: j(p.buildPatch(rule, { ...form, expires_at_utc: "2026-08-03T09:00" })),
+    };
+  },
   patch: () => ({
     onlyChanged: j(p.buildPatch(original, formOf({ reason: "now quiet", expires_at_utc: "" }))),
     nothing: j(p.buildPatch(original, formOf({}))),

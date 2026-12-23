@@ -45,6 +45,13 @@ export function isoToLocalInput(iso) {
   return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "T" + p(d.getHours()) + ":" + p(d.getMinutes());
 }
 
+/** Why the form cannot be sent, or null. The window is blank or digits from 0 to MAX_WINDOW, so no other text is read as blank. */
+export function formRefusal(values) {
+  const text = values.window_minutes == null ? "" : String(values.window_minutes).trim();
+  if (text === "" || (/^\d+$/.test(text) && Number(text) <= MAX_WINDOW)) return null;
+  return "Window, minutes either side must be a whole number from 0 to " + MAX_WINDOW + ", or blank for " + DEFAULT_WINDOW + ".";
+}
+
 /** The write body for a form's raw string values. Blank server, metric, time and expiry are null (any / never); blank zone is the
  *  browser's zone only when a time of day is set. The whole entry is sent every time: PUT replaces. */
 export function formToBody(values, zoneFallback) {
@@ -315,7 +322,7 @@ function formNode() {
     labelled("Metric (blank = any alert)", textInput("metric_name", "Metric", "text")),
     labelled("Time of day (24-hour, blank = any time)", textInput("time_of_day", "Time of day", "time")),
     labelled("Time zone (IANA id)", textInput("time_zone", "Time zone", "text", { placeholder: browserZoneOrBlank() })),
-    labelled("Window, minutes either side (0 to " + MAX_WINDOW + ", blank = " + DEFAULT_WINDOW + ")", textInput("window_minutes", "Window minutes", "number", { min: "0", max: String(MAX_WINDOW) })),
+    labelled("Window, minutes either side (0 to " + MAX_WINDOW + ", blank = " + DEFAULT_WINDOW + ")", textInput("window_minutes", "Window minutes", "text", { inputmode: "numeric" })),
     labelled("Note (required, " + MAX_NOTE + " characters at most)", note, counter),
     labelled("Expires (local time; blank = never)", textInput("expires_at_utc", "Expires", "datetime-local")),
     el("div", { class: "form-actions" }, [
@@ -328,11 +335,12 @@ function formNode() {
 async function submit() {
   if (busy || !form) return;
   const f = form;
+  f.banner = formRefusal(f.values);
+  if (f.banner) return drawForm();
   busy = true;
   if (saveButton) saveButton.disabled = true;
   let res;
   try {
-    f.banner = null;
     const body = formToBody(f.values, browserZoneOrBlank());
     res = f.mode === "create" ? await createEntry(body) : await replaceEntry(f.id, body);
   } finally {

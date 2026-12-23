@@ -12,7 +12,14 @@ const jsDir = process.argv[2];
 
 /* The editor module only needs a window, a document and storage to import; nothing here renders. */
 const noop = () => {};
-const element = () => ({ style: {}, dataset: {}, classList: { add: noop, remove: noop, toggle: noop }, setAttribute: noop, appendChild: (c) => c, addEventListener: noop });
+class FakeNode {}
+const element = () => Object.assign(new FakeNode(), {
+  style: {}, dataset: {}, classList: { add: noop, remove: noop, toggle: noop }, children: [], attrs: {}, listeners: {},
+  setAttribute(k, v) { this.attrs[k] = String(v); },
+  appendChild(c) { this.children.push(c); return c; },
+  addEventListener(t, fn) { this.listeners[t] = fn; },
+});
+globalThis.Node = FakeNode;
 globalThis.window = globalThis;
 globalThis.document = { createElement: element, createTextNode: (t) => ({ text: String(t) }), addEventListener: noop, body: element(), documentElement: element(), getElementById: () => null, querySelector: () => null };
 const storage = { getItem: () => null, setItem: noop, removeItem: noop };
@@ -28,7 +35,7 @@ let mod;
 try {
   fs.cpSync(jsDir, dir, { recursive: true });
   const file = path.join(dir, "alert-editor.js");
-  fs.appendFileSync(file, "\nexport { definitionToModel as __scopeHarnessLoad, modelToDefinition as __scopeHarnessSave, previewRequest as __scopeHarnessPreview };\n");
+  fs.appendFileSync(file, "\nexport { definitionToModel as __scopeHarnessLoad, modelToDefinition as __scopeHarnessSave, previewRequest as __scopeHarnessPreview, hysteresisSection as __harnessSamples, advancedSection as __harnessAdvanced, alertSaveBlocker as __harnessBlocker, readyToCheck as __harnessReady };\n");
   mod = await import(pathToFileURL(file).href);
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
@@ -57,7 +64,27 @@ function groupedPreview(editingId, warn) {
   return mod.__scopeHarnessPreview(model, editingId);
 }
 
+/* #12950: text typed into a sample or interval box, then what the save gate, the preview gate and a save make of it. */
+const find = (node, label) => (node.attrs && node.attrs["aria-label"] === label ? node : (node.children || []).map((c) => find(c, label)).find(Boolean));
+
+function typed(label, text, badInput) {
+  const model = mod.__scopeHarnessLoad({ metric, predicate }, "rule", "", true);
+  const root = element();
+  root.appendChild(mod.__harnessSamples(model, noop));
+  root.appendChild(mod.__harnessAdvanced(model, noop));
+  const input = find(root, label);
+  input.value = text;
+  input.validity = { badInput: !!badInput };
+  input.listeners.input();
+  const def = mod.__scopeHarnessSave(model);
+  return { blocker: mod.__harnessBlocker(model), previews: mod.__harnessReady(model), hysteresis: def.hysteresis, interval: def.evaluationIntervalSeconds ?? null };
+}
+
 console.log(JSON.stringify({
+  breach: ["0", "-2", "2.5"].map((t) => typed("Breach samples", t)),
+  clear: ["0", "-2", "2.5"].map((t) => typed("Clear samples", t)),
+  interval: [typed("Evaluation interval (seconds)", "90.5"), typed("Evaluation interval (seconds)", "", true)],
+  good: [typed("Breach samples", "3"), typed("Evaluation interval (seconds)", "90"), typed("Evaluation interval (seconds)", "")],
   groupedPreviewUnchanged: groupedPreview("12", null),
   groupedPreviewChanged: groupedPreview("12", "2000"),
   groupedStored: grouped,

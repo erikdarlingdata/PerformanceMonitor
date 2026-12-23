@@ -194,6 +194,23 @@ try {
       out.listReads = listReads - readsAtStart;
       out.writes = writes.length;
     },
+    async badWindow() {
+      const main = newMain(); await page.renderKnownPatterns(main);
+      button(main, "New known pattern").fire("click");
+      type(main, "note", "Known quiet.");
+      type(main, "time_of_day", "02:00");
+      out.refused = [];
+      for (const text of ["-5", "1.5", "721"]) {
+        type(main, "window_minutes", text);
+        button(main, "Save").fire("click"); await tick();
+        out.refused.push({ message: role(main, "refusal") ? role(main, "refusal").textContent : null, kept: field(main, "window_minutes").attrs.value });
+      }
+      out.writesWhileBad = writes.length;
+      out.boxType = field(main, "window_minutes").attrs.type;
+      type(main, "window_minutes", "");
+      button(main, "Save").fire("click"); await tick();
+      out.blankBody = writes[writes.length - 1].req;
+    },
     async anyScope() {
       const main = newMain(); await page.renderKnownPatterns(main);
       button(main, "New known pattern").fire("click");

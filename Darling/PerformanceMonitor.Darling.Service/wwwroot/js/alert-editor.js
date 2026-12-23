@@ -313,12 +313,12 @@ function buildDefinition(model) {
   const def = {
     metric,
     predicate,
-    hysteresis: { breachSamples: model.breachSamples, clearSamples: model.clearSamples },
+    hysteresis: { breachSamples: Number(model.breachSamples), clearSamples: Number(model.clearSamples) },
     scope: scopeToDefinition(model),
   };
 
   const interval = model.intervalSeconds.trim();
-  if (interval !== "") def.evaluationIntervalSeconds = parseInt(interval, 10);
+  if (interval !== "") def.evaluationIntervalSeconds = Number(interval);
   return def;
 }
 
@@ -401,9 +401,6 @@ function alertSaveBlocker(model) {
     }
   }
 
-  if (!(model.breachSamples >= 1)) return "Breach samples must be at least 1.";
-  if (!(model.clearSamples >= 1)) return "Clear samples must be at least 1.";
-
   if (model.scopeMode === "servers" && !model.scopeServers.length) {
     return "Pick at least one server, or scope the rule to all servers.";
   }
@@ -412,18 +409,24 @@ function alertSaveBlocker(model) {
     return "Pick a tag, or scope the rule to all servers.";
   }
 
-  const interval = model.intervalSeconds.trim();
-  if (interval !== "") {
-    const n = parseInt(interval, 10);
-    if (!(n >= MIN_INTERVAL_SECONDS)) return "The evaluation interval must be at least " + MIN_INTERVAL_SECONDS + " seconds.";
-  }
+  return cadenceProblem(model);
+}
 
+/** Why the sample counts or the interval cannot be sent, or null: each is digits only, at or above its floor. */
+function cadenceProblem(model) {
+  if (!wholeAtLeast(model.breachSamples, 1)) return "Breach samples must be at least 1.";
+  if (!wholeAtLeast(model.clearSamples, 1)) return "Clear samples must be at least 1.";
+  const interval = model.intervalSeconds.trim();
+  if (interval !== "" && !wholeAtLeast(interval, MIN_INTERVAL_SECONDS)) {
+    return "The evaluation interval must be at least " + MIN_INTERVAL_SECONDS + " seconds.";
+  }
   return null;
 }
 
 /** Whether the definition is complete enough to send to /api/alerts/validate + /test (a chosen metric + a numeric
  *  warning threshold). Below this the preview area shows a neutral hint rather than a stream of "required" errors. */
 function readyToCheck(model) {
+  if (cadenceProblem(model)) return false;
   const metric = model.metric;
   if (!metric.measure && !metric.ratio) return false;
   if (metric.measure && !metric.aggregate) return false;
@@ -517,7 +520,7 @@ function buildAlertEditor(main, ctx) {
   async function runCheck() {
     const seq = ++checkSeq;
     if (!readyToCheck(model)) {
-      mount(previewBox, emptyStrip("Choose a metric and a warning threshold to preview what this rule would do."));
+      mount(previewBox, emptyStrip(cadenceProblem(model) || "Choose a metric and a warning threshold to preview what this rule would do."));
       return;
     }
     const request = previewRequest(model, ctx.editingId);
@@ -726,14 +729,14 @@ function hysteresisSection(model, onChange) {
   const breach = el("input", { class: "editor-input", type: "number", step: "1", min: "1", "aria-label": "Breach samples" });
   breach.value = String(model.breachSamples);
   breach.addEventListener("input", () => {
-    model.breachSamples = clampIntAtLeast(breach.value, 1);
+    model.breachSamples = typedText(breach);
     onChange();
   });
 
   const clear = el("input", { class: "editor-input", type: "number", step: "1", min: "1", "aria-label": "Clear samples" });
   clear.value = String(model.clearSamples);
   clear.addEventListener("input", () => {
-    model.clearSamples = clampIntAtLeast(clear.value, 1);
+    model.clearSamples = typedText(clear);
     onChange();
   });
 
@@ -851,7 +854,7 @@ function advancedSection(model, onChange) {
   const input = el("input", { class: "editor-input", type: "number", step: "1", min: String(MIN_INTERVAL_SECONDS), placeholder: "default", "aria-label": "Evaluation interval (seconds)" });
   input.value = model.intervalSeconds;
   input.addEventListener("input", () => {
-    model.intervalSeconds = input.value;
+    model.intervalSeconds = typedText(input);
     onChange();
   });
   return el("details", { class: "alert-advanced" }, [
@@ -995,10 +998,15 @@ function parseNumOrNull(raw) {
   return isFinite(n) ? n : null;
 }
 
-/** An integer >= min from a loose value, falling back to min. */
-function clampIntAtLeast(raw, min) {
-  const n = parseInt(raw, 10);
-  return isFinite(n) && n >= min ? n : min;
+/** A number box's text as typed. A box holding text it cannot read gives "", so that reads as "?" and is refused, not blank. */
+function typedText(input) {
+  return input.validity && input.validity.badInput ? "?" : input.value;
+}
+
+/** True when the value is digits only and at least min. */
+function wholeAtLeast(raw, min) {
+  const text = String(raw).trim();
+  return /^\d+$/.test(text) && Number(text) >= min;
 }
 
 /** An integer from a value, or a fallback. */

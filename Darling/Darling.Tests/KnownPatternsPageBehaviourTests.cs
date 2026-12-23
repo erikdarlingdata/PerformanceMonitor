@@ -254,4 +254,22 @@ public sealed class KnownPatternsPageBehaviourTests
 
         Assert.Equal(-1714925380, body.GetProperty("server_id").GetInt32());
     }
+
+    /// <summary>#12950: a window that is not a whole number from 0 to 720 is refused on the page and nothing is sent. Blank is still
+    /// sent as none. The box is a text box, so half-typed text is not read as blank.</summary>
+    [Fact]
+    public void AWindowThatIsNotAWholeNumberInRange_IsRefused_AndNothingIsSent()
+    {
+        var r = Run("badWindow");
+
+        foreach (var (refused, typed) in r.GetProperty("refused").EnumerateArray().Zip(new[] { "-5", "1.5", "721" }))
+        {
+            Assert.Equal("Window, minutes either side must be a whole number from 0 to 720, or blank for 30.", refused.GetProperty("message").GetString());
+            Assert.Equal(typed, refused.GetProperty("kept").GetString());
+        }
+
+        Assert.Equal(0, r.GetProperty("writesWhileBad").GetInt32());
+        Assert.Equal("text", r.GetProperty("boxType").GetString());
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("blankBody").GetProperty("window_minutes").ValueKind);
+    }
 }

@@ -288,8 +288,8 @@ SELECT has_table_privilege(current_user, 'config_notification_routes', 'INSERT')
                 return "metric_match must be text.";
             }
 
-            /* #7999: any spelling of Analysis: * is stored canonically, as the Viewer, Lite and MCP writers store it. */
-            draft.MetricMatch = NotificationRoute.CanonicalMatch(match.GetValue<string>());
+            /* A family name and any spelling of Analysis: * are stored canonically, as the Viewer, Lite and MCP writers store them. */
+            draft.MetricMatch = NotificationRouteKinds.MatchToSave(null, match.GetValue<string>());
         }
 
         if (body.ContainsKey("enabled"))
