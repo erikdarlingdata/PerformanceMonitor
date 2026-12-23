@@ -110,8 +110,10 @@ export const PG_BLOAT_COLUMNS = [
    omitting it would make this grid look like it disagreed with psql; the windowed one is the answer to the
    question actually being asked, and only stored history can produce it. */
 /* #12137: duplicate and overlapping indexes and foreign keys with no supporting index, one list in the order the read ranks it. An index row fills index and covering_index, a foreign key row fills constraint and references. */
+const INDEX_GAP_KINDS = { duplicate_index: "Duplicate", overlapping_index: "Overlapping", fk_without_index: "Foreign key" };
+
 export const PG_INDEX_GAPS_COLUMNS = [
-  { key: "kind", label: "Kind" },
+  { key: "kind", label: "Kind", display: (r) => INDEX_GAP_KINDS[r.kind] || r.kind },
   { key: "database", label: "Database" },
   { key: "schema", label: "Schema" },
   { key: "table", label: "Table" },
@@ -123,7 +125,7 @@ export const PG_INDEX_GAPS_COLUMNS = [
   { key: "table_bytes", label: "Table Size", format: "bytes" },
   { key: "scans", label: "Scans", format: "int" },
   { key: "covering_scans", label: "Covering Scans", format: "int" },
-  { key: "droppable", label: "Droppable" },
+  { key: "droppable", label: "Droppable", format: "bool" },
 ];
 
 export const PG_INDEX_USAGE_COLUMNS = [

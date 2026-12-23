@@ -424,9 +424,9 @@ export const PG_AUTOVACUUM_WORKER_COLUMNS = [
   { key: "operation", label: "Operation" },
   { key: "phase", label: "Phase" },
   { key: "percent_scanned", label: "% Scanned", format: "num1" },
-  { key: "index_vacuum_count", label: "Index Passes" },
-  { key: "running_seconds", label: "Running Seconds" },
-  { key: "to_prevent_wraparound", label: "Anti-Wraparound" },
+  { key: "index_vacuum_count", label: "Index Passes", format: "int" },
+  { key: "running_seconds", label: "Running Seconds", format: "int" },
+  { key: "to_prevent_wraparound", label: "Anti-Wraparound", format: "bool" },
 ];
 
 /* A phase with no counter has no figure, and a byte count reads as a size. */
@@ -870,7 +870,7 @@ export const PG_BLOCKING_CHAIN_COLUMNS = [
      reason in samples_as_root_note, which is why this renders as "—" rather than as 1. */
   { key: "samples_as_root", label: "Samples as Root", format: "int" },
   { key: "root_query", label: "Root Query", wrap: true, valueList: false, render: (row) => codeDisclosure(row.root_query) },
-  { key: "recommended_action", label: "Action", wrap: true },
+  { key: "recommended_action", label: "Action", clamp: true },
 ];
 
 /** #12276: the Blocking Chains grid with its row action, which opens every blocking tree of the capture the row came from. */
