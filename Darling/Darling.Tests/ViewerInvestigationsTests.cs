@@ -224,7 +224,7 @@ public sealed class InvestigationsWindowStaTests
             Assert.Null(fleet.TagId);
             window.ProfileTextBox.Text = new string('p', 4001);
             await window.SaveProfileCommandAsync();
-            Assert.Equal("A profile must be 4,000 characters or fewer.", window.StatusText.Text);
+            Assert.Equal("Profile has 4001 characters and the limit is 4000.", window.StatusText.Text);
         });
     }
 
