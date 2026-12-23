@@ -8,9 +8,10 @@
 
 using System;
 using System.Linq;
-using PerformanceMonitor.Common;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace PerformanceMonitor.Darling.Tests;
