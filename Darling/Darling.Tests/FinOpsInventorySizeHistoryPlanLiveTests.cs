@@ -128,7 +128,8 @@ public sealed class FinOpsInventorySizeHistoryPlanLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        Assert.SkipWhen(!await TimescaleSupport.TryEnableAsync(connection, null, ct), "The compressed size snapshot test needs TimescaleDB.");
+        var timescale = await TimescaleSupport.TryEnableAsync(connection, null, ct);
+        Assert.SkipWhen(!timescale, "The compressed size snapshot test needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
 
