@@ -18,7 +18,7 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer port of Lite's <c>ManageMuteRulesWindow</c>: Add/Edit/Toggle/Delete/Purge-Expired over the mute rules.
+/// The viewer port of Lite's <c>ManageMuteRulesWindow</c>: Add/Edit/Pause/Delete/Purge-Expired over the mute rules.
 /// Unlike Lite, which uses its in-memory <c>MuteRuleService</c> cache, writes go straight to Postgres through
 /// <see cref="ViewerDataService"/> and the service re-reads them on its next mute-rule load. The list reloads from the
 /// store after each write.
@@ -28,17 +28,10 @@ public partial class MuteRulesWindow : Window
     private readonly ViewerDataService _dataService;
     private readonly ObservableCollection<MuteRule> _rules = new();
 
-    /// <summary>
-    /// False when connected with the read-only <c>viewer</c> role. Bound to the Enabled checkbox's <c>IsEnabled</c>.
-    /// </summary>
-    public bool RulesAreEditable { get; }
-
     public MuteRulesWindow(ViewerDataService dataService)
     {
         InitializeComponent();
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
-        RulesAreEditable = !dataService.IsReadOnly;
-
         /* V8 security hardening: a read-only connection views rules but can't Add/Edit/Toggle/Delete/
            Purge them — replace the action buttons with an explaining banner. The reactive 42501 catch
            in the write paths is the backstop if grants change under the open window. */
@@ -179,24 +172,11 @@ public partial class MuteRulesWindow : Window
         }
     }
 
-    private async void EnabledCheckBox_Click(object sender, RoutedEventArgs e)
+    /* The button says what it will do to the selected rule (#12805). The access key avoids Edit's and Purge's. */
+    private void RulesGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (sender is not CheckBox cb || cb.DataContext is not MuteRule rule)
-        {
-            return;
-        }
-
-        try
-        {
-            await _dataService.SetMuteRuleEnabledAsync(rule.Id, cb.IsChecked == true);
-        }
-        catch (Exception ex)
-        {
-            /* The two-way binding already wrote the attempted value into rule.Enabled, so reload
-               from the store (unchanged by the failed write) to restore the grid to the truth. */
-            ShowError("Could not change the enabled state", ex);
-            await LoadRulesAsync();
-        }
+        var verb = (RulesGrid.SelectedItem as MuteRule)?.ToggleVerb ?? "Pause";
+        ToggleButton.Content = verb.Insert(verb == "Pause" ? 2 : 1, "_");
     }
 
     /* A double-click on a column header, the scrollbar or the empty area is not a row (#7210). */

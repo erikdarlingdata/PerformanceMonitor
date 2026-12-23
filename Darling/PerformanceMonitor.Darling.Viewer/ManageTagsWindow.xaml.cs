@@ -218,6 +218,11 @@ public partial class ManageTagsWindow : Window
         }
 
         TagTree.ItemsSource = nodes;
+        NoTagsMessage.Visibility = nodes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (nodes.Count == 0)
+        {
+            MembersHeader.Text = "No tags yet, so there is nothing to assign servers to.";
+        }
 
         _selectedNode = reselect;
         UpdateButtons();

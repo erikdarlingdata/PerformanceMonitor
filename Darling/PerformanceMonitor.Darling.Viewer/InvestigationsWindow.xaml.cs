@@ -334,7 +334,7 @@ public partial class InvestigationsWindow : Window
             BriefBox.Text = detail.BriefJson ?? "No brief yet: the brief is composed when an agent claims the request.";
             AlertsGrid.ItemsSource = detail.Alerts;
             JournalGrid.ItemsSource = detail.Journal;
-            ReportBox.Text = detail.Reports.Count == 0 ? "No report yet." : FormatReport(detail.Reports[0]);
+            ReportBox.Text = FormatReports(detail.Reports);
             ShowReportLinks(detail.Reports.Count == 0 ? null : detail.Reports[0]);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -342,6 +342,10 @@ public partial class InvestigationsWindow : Window
             ShowStatus("Could not read the request's detail: " + ex.Message);
         }
     }
+
+    /// <summary>Every report, one block each, in the order the read gave them (newest first), as the web page draws them (#12805).</summary>
+    internal static string FormatReports(IReadOnlyList<InvestigationReportViewRow> reports) =>
+        reports.Count == 0 ? "No report yet." : string.Join(Environment.NewLine + Environment.NewLine, reports.Select(FormatReport));
 
     /// <summary>The report as the detail pane shows it: verdict, root cause, summary, then the evidence as returned.</summary>
     internal static string FormatReport(InvestigationReportViewRow report)
@@ -359,7 +363,46 @@ public partial class InvestigationsWindow : Window
 
         text.Append(CorrectionsText(report.Corrections));
         text.Append("Evidence: ").Append(EvidenceText(report.EvidenceJson));
+        var queries = QueriesRun(report.QueriesRunJson);
+        if (queries.Count > 0)
+        {
+            text.AppendLine().Append("Queries run (").Append(queries.Count).Append("):");
+            foreach (var query in queries)
+            {
+                text.AppendLine().Append(query);
+            }
+        }
+
+        if (report.FamilyOf is { } familyOf)
+        {
+            text.AppendLine().Append("Family of: ").Append(familyOf);
+        }
+
         return text.ToString();
+    }
+
+    /// <summary>The statements the report says it ran; a stored value that is not a JSON array is shown as one, as stored.</summary>
+    private static List<string> QueriesRun(string? queriesRunJson)
+    {
+        if (string.IsNullOrWhiteSpace(queriesRunJson))
+        {
+            return [];
+        }
+
+        try
+        {
+            if (System.Text.Json.Nodes.JsonNode.Parse(queriesRunJson) is System.Text.Json.Nodes.JsonArray items)
+            {
+                return items.Select(i => i is System.Text.Json.Nodes.JsonValue v && v.TryGetValue<string>(out var s) ? s : i?.ToJsonString() ?? "")
+                    .ToList();
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            /* Not JSON: shown as stored. */
+        }
+
+        return [queriesRunJson];
     }
 
     /// <summary>The agent's dated corrections (#10245), one line each, oldest first as the read gave them; empty when there are none.</summary>

@@ -29,6 +29,10 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public sealed partial class ViewerDataService
 {
+    /// <summary>Each route's investigation requests in the last hour and day; a route that opened none is absent (#12805).</summary>
+    public Task<IReadOnlyDictionary<int, (int LastHour, int LastDay)>> GetNotificationRouteAgentUseAsync(CancellationToken cancellationToken = default) =>
+        new InvestigationRequestStore(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds).RouteUseAsync(cancellationToken);
+
     /* The five destination columns in the SAME order the service reads them
        (StoreConfigProvider.NotificationRoutesSelectSql), so the parity test pins one list against both ends. */
     private const string NotificationRouteDestinationColumns = NotificationRouteWriter.DestinationColumns;
@@ -470,6 +474,18 @@ public sealed class NotificationRouteRow
     /// <summary>Whether this route's destinations get an alert's resolution (#5825): null uses each channel's setting,
     /// true always sends it, false never does.</summary>
     public bool? SendResolutions { get; set; }
+
+    /// <summary>The Send resolutions column, in the web list's words (#12805).</summary>
+    public string SendResolutionsDisplay => SendResolutions switch { true => "Always", false => "Never", _ => "Use channel setting" };
+
+    /// <summary>The route's investigation requests in the last hour and day; null when not read. Filled by the window.</summary>
+    public (int LastHour, int LastDay)? AgentUse { get; set; }
+
+    /// <summary>The Agent use column (#12805), in the web list's words; "—" where the route sends no requests.</summary>
+    public string AgentUseDisplay =>
+        AgentLevel is not (NotificationRoute.AgentLevelInvestigate or NotificationRoute.AgentLevelAct or NotificationRoute.AgentLevelServerAct) ? "—"
+        : AgentUse is not { } use ? "use unknown"
+        : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{use.LastHour} of {AgentMaxPerHour} this hour, {use.LastDay} of {AgentMaxPerDay} today");
 
     /// <summary>The severity filter (V229, #6928): <see cref="NotificationRouteKinds.SeveritiesBoth"/>, <see cref="NotificationRouteKinds.SeveritiesCritical"/>
     /// or <see cref="NotificationRouteKinds.SeveritiesWarning"/>. A route the filter excludes an alert from is skipped and matching goes on.</summary>

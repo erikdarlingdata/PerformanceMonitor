@@ -194,6 +194,7 @@ public partial class MuteRuleEditDialog : Window
         PopulateSchedule(rule);
         ReasonBox.Text = rule.Reason ?? "";
         ServerNameBox.Text = rule.ServerName ?? "";
+        ExternalSourceBox.Text = rule.ExternalSource ?? "";
         DatabasePatternBox.Text = rule.DatabasePattern ?? "";
         QueryTextPatternBox.Text = rule.QueryTextPattern ?? "";
         WaitTypePatternBox.Text = rule.WaitTypePattern ?? "";
@@ -313,6 +314,15 @@ public partial class MuteRuleEditDialog : Window
         Rule.Reason = string.IsNullOrWhiteSpace(ReasonBox.Text) ? null : ReasonBox.Text.Trim();
         Rule.Action = ActionBox.SelectedIndex == 1 ? MuteRuleActions.Digest : MuteRuleActions.Mute;
         Rule.ServerName = string.IsNullOrWhiteSpace(ServerNameBox.Text) ? null : ServerNameBox.Text.Trim();
+        /* #12805: the registry holds lower-case names only, so a name it could never hold is refused, as the web does. */
+        var source = ExternalSourceBox.Text.Trim();
+        if (source.Length > 0 && !MuteRule.IsValidExternalSource(source))
+        {
+            MessageBox.Show(MuteRule.InvalidExternalSourceMessage(source), "Mute Rule", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        Rule.ExternalSource = source.Length == 0 ? null : source;
 
         Rule.DatabasePattern = DatabasePatternBox.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(DatabasePatternBox.Text)
             ? DatabasePatternBox.Text.Trim() : null;
@@ -353,7 +363,7 @@ public partial class MuteRuleEditDialog : Window
 
         if (Rule.ServerName == null && Rule.MetricName == null && Rule.DatabasePattern == null
             && Rule.QueryTextPattern == null && Rule.WaitTypePattern == null && Rule.JobNamePattern == null
-            && Rule.ClientAppPattern == null)
+            && Rule.ClientAppPattern == null && Rule.ExternalSource == null)
         {
             var result = MessageBox.Show(
                 MuteRuleDialogText.NoFilterConfirmation(Rule.IsDigestAction), MuteRuleDialogText.NoFilterCaption(Rule.IsDigestAction),

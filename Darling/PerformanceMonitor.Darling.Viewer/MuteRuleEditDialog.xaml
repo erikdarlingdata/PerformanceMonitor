@@ -90,7 +90,11 @@
                            Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,0,0,12"/>
 
                 <TextBlock Grid.Row="9" Text="Server Name (exact match)" HorizontalAlignment="Left" Margin="0,0,0,4"/>
-                <TextBox Grid.Row="10" x:Name="ServerNameBox" Margin="0,0,0,8"/>
+                <StackPanel Grid.Row="10">
+                    <TextBox x:Name="ServerNameBox" Margin="0,0,0,8"/>
+                    <TextBlock Text="External source (lower case, e.g. nagios)" HorizontalAlignment="Left" Margin="0,0,0,4"/>
+                    <TextBox x:Name="ExternalSourceBox" Margin="0,0,0,8"/>
+                </StackPanel>
 
                 <TextBlock Grid.Row="11" Text="Metric" HorizontalAlignment="Left" Margin="0,0,0,4"/>
                 <ComboBox Grid.Row="12" x:Name="MetricCombo" SelectedIndex="0" Margin="0,0,0,8"

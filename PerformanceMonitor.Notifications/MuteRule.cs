@@ -233,6 +233,21 @@ public class MuteRule
         ? (IsExpired ? "Expired" : ExpiresAtUtc.Value.ToLocalTime().ToString("g"))
         : "Never";
 
+    public string CreatedDisplay => CreatedAtUtc.ToLocalTime().ToString("g");
+
+    /// <summary>The Status column (#12805), in the web list's words: <see cref="StateAt"/> with <c>active</c> and
+    /// <c>disabled</c> worded as Enabled and Paused. Both desktop apps bind it.</summary>
+    public string StatusDisplay => StateAt(DateTime.UtcNow) switch
+    {
+        "expired" => "Expired",
+        "disabled" => "Paused",
+        "upcoming" => "Upcoming",
+        _ => "Enabled",
+    };
+
+    /// <summary>The text of the button that flips <see cref="Enabled"/> (#12805), as the web's rows word it.</summary>
+    public string ToggleVerb => Enabled ? "Pause" : "Enable";
+
     /// <summary>The match dimensions this rule constrains, one per entry, naming the fields <see cref="MatchesAt"/> tests.
     /// <see cref="Summary"/> and <see cref="MatchesEveryAlert"/> share it: a dimension missed here would make a rule
     /// narrowed only by it read as matching every alert.</summary>
