@@ -311,7 +311,12 @@ function serverSelect() {
 function formNode() {
   const expires = textInput("expires_at_utc", "Expires", "datetime-local");
   const expiresRow = labelled("Expires (local time; blank = never)", expires);
-  form.expiresBox = { input: expires, row: expiresRow, note: null };
+  const time = textInput("time_of_day", "Time of day", "time");
+  const timeRow = labelled("Time of day (24-hour, blank = any time)", time);
+  form.timeBoxes = [
+    { input: time, row: timeRow, note: null, refusal: "Time of day must be a complete time, or blank." },
+    { input: expires, row: expiresRow, note: null, refusal: "Expires must be a complete date and time, or blank." },
+  ];
   const counter = el("span", { class: "meta", "data-role": "note-counter", text: noteCounter(form.values.note).text });
   const note = el("textarea", { class: "mute-input", rows: "3", "aria-label": "Note", "data-field": "note" });
   note.value = form.values.note || "";
@@ -329,7 +334,7 @@ function formNode() {
     form.banner ? el("div", { class: "strip error", role: "alert", "data-role": "refusal", text: form.banner }) : null,
     labelled("Server", serverSelect()),
     labelled("Metric (blank = any alert)", textInput("metric_name", "Metric", "text")),
-    labelled("Time of day (24-hour, blank = any time)", textInput("time_of_day", "Time of day", "time")),
+    timeRow,
     labelled("Time zone (IANA id)", textInput("time_zone", "Time zone", "text", { placeholder: browserZoneOrBlank() })),
     labelled("Window, minutes either side (0 to " + MAX_WINDOW + ", blank = " + DEFAULT_WINDOW + ")", textInput("window_minutes", "Window minutes", "text", { inputmode: "numeric" })),
     labelled("Note (required, " + MAX_NOTE + " characters at most)", note, counter),
@@ -341,19 +346,23 @@ function formNode() {
   ]);
 }
 
-/** True when the date and time box is half-typed. Its value is then "", which would be sent as never, so the refusal is added
- *  under the box without redrawing the form: a redraw would blank what was typed. */
-function halfTyped(box) {
-  const bad = !!(box && box.input.validity && box.input.validity.badInput);
-  if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error", "data-role": "box-refusal" })));
-  if (box && box.note) box.note.textContent = bad ? "Expires must be a complete date and time, or blank." : "";
-  return bad;
+/** True when a time or date box is half-typed. Its value is then "", which would be sent as any time or never, so the refusal is
+ *  added under the box without redrawing the form: a redraw would blank what was typed. */
+function halfTyped(boxes) {
+  let found = false;
+  for (const box of boxes || []) {
+    const bad = !!(box.input.validity && box.input.validity.badInput);
+    if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error", "data-role": "box-refusal" })));
+    if (box.note) box.note.textContent = bad ? box.refusal : "";
+    found = found || bad;
+  }
+  return found;
 }
 
 async function submit() {
   if (busy || !form) return;
   const f = form;
-  if (halfTyped(f.expiresBox)) return;
+  if (halfTyped(f.timeBoxes)) return;
   f.banner = formRefusal(f.values);
   if (f.banner) return drawForm();
   busy = true;

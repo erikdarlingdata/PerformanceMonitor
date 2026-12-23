@@ -523,18 +523,25 @@ function fieldRow(key, label, type) {
     input,
     form.errors[key] ? el("span", { class: "mute-rules-field-error", text: form.errors[key] }) : null,
   ]);
-  if (type === "datetime-local") (form.boxes || (form.boxes = {}))[key] = { input, row, note: null };
+  if (TIME_BOX_REFUSALS[key]) (form.boxes || (form.boxes = {}))[key] = { input, row, note: null };
   return row;
 }
 
-/** True when a date and time box is half-typed. Its value is then "", which would be sent as no time, so the refusal is added
+const TIME_BOX_REFUSALS = {
+  [STARTS]: "Starts must be a complete date and time, or blank.",
+  [EXPIRY]: "Expires must be a complete date and time, or blank.",
+  [RECUR_START]: "From must be a complete time, or blank.",
+  [RECUR_END]: "To must be a complete time, or blank.",
+};
+
+/** True when a time or date box is half-typed. Its value is then "", which would be sent as no time, so the refusal is added
  *  under the box without redrawing the form: a redraw would blank what was typed. */
 function halfTyped() {
   let found = false;
   for (const [key, box] of Object.entries(form.boxes || {})) {
     const bad = !!(box.input.validity && box.input.validity.badInput);
     if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error" })));
-    if (box.note) box.note.textContent = bad ? (key === STARTS ? "Starts" : "Expires") + " must be a complete date and time, or blank." : "";
+    if (box.note) box.note.textContent = bad ? TIME_BOX_REFUSALS[key] : "";
     found = found || bad;
   }
   return found;

@@ -211,6 +211,16 @@ try {
       button(main, "Save").fire("click"); await tick();
       out.blankBody = writes[writes.length - 1].req;
     },
+    async halfTypedTime() {
+      const main = newMain(); await page.renderKnownPatterns(main);
+      button(main, "New known pattern").fire("click");
+      type(main, "note", "Known quiet.");
+      field(main, "time_of_day").validity = { badInput: true };
+      button(main, "Save").fire("click"); await tick();
+      button(main, "Save").fire("click"); await tick();
+      out.writes = writes.length;
+      out.message = role(main, "box-refusal").textContent;
+    },
     async halfTypedExpiry() {
       const main = newMain(); await page.renderKnownPatterns(main);
       button(main, "New known pattern").fire("click");

@@ -255,14 +255,17 @@ public sealed class KnownPatternsPageBehaviourTests
         Assert.Equal(-1714925380, body.GetProperty("server_id").GetInt32());
     }
 
-    /// <summary>#12950: a half-typed expiry has no value in the browser. It is refused, on a second Save too, not saved as never.</summary>
-    [Fact]
-    public void AHalfTypedExpiry_IsRefused_AndASecondSaveSendsNothingEither()
+    /// <summary>#12950: a half-typed time or expiry has no value in the browser. It is refused, on a second Save too, not saved as any
+    /// time or never.</summary>
+    [Theory]
+    [InlineData("halfTypedExpiry", "Expires must be a complete date and time, or blank.")]
+    [InlineData("halfTypedTime", "Time of day must be a complete time, or blank.")]
+    public void AHalfTypedTimeOrExpiry_IsRefused_AndASecondSaveSendsNothingEither(string scenario, string message)
     {
-        var r = Run("halfTypedExpiry");
+        var r = Run(scenario);
 
         Assert.Equal(0, r.GetProperty("writes").GetInt32());
-        Assert.Equal("Expires must be a complete date and time, or blank.", r.GetProperty("message").GetString());
+        Assert.Equal(message, r.GetProperty("message").GetString());
     }
 
     /// <summary>#12950: the box holds minutes, so an expiry nobody changed is sent with the stored seconds.</summary>

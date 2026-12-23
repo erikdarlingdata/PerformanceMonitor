@@ -98,6 +98,15 @@ const scenarios = {
       changedEnd: j(p.buildPatch(rule, { ...form, expires_at_utc: "2026-08-03T09:00" })),
     };
   },
+  halfTypedDailyStart: async () => {
+    let sent = 0;
+    context.fetch = async () => { sent++; return { status: 400, text: async () => "{}" }; };
+    p.openForm({ mode: "edit", id: "r1", original: expiring, values: formOf({}) });
+    const row = p.fieldRow("recur_start", "From (daily start, HH:mm)", "time");
+    row.children[1].validity = { badInput: true };
+    await p.submit();
+    return { sent, message: row.children[2] ? row.children[2].textContent : null };
+  },
   halfTypedEnd: async () => {
     let sent = 0;
     context.fetch = async () => { sent++; return { status: 400, text: async () => "{}" }; };
