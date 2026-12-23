@@ -56,6 +56,9 @@ public static partial class DarlingWebEndpoints
         Task<bool> HoldsAsync(HttpContext context, string[] tables) =>
             HoldsEditorGrantsAsync(WebAdminArm.SourceFor(adminArm, context, postgres), tables, context.RequestAborted);
 
+        /* A write that has started runs to its end when the caller leaves (each has its own deadline), so the log always names who made it. */
+        var writeToEnd = CancellationToken.None;
+
         async Task<(int Status, JsonObject Body)> WithAccessAsync(HttpContext context, string[] tables, (int Status, JsonObject Body) answer)
         {
             if (answer.Status == StatusCodes.Status200OK)
@@ -92,7 +95,7 @@ public static partial class DarlingWebEndpoints
                 if (body["reset"]?.GetValueKind() != JsonValueKind.True)
                 {
                     var result = ToolAnswer(await DarlingMcpDatabaseStateTools.SetDatabaseStateExpected(
-                        source, server, database, Text(body, "expected_state") ?? string.Empty, logger, context.RequestAborted));
+                        source, server, database, Text(body, "expected_state") ?? string.Empty, logger, writeToEnd));
                     if (result.Status == StatusCodes.Status200OK && Text(result.Body, "status") != "unchanged")
                     {
                         LogWrite(context, "/api/database-states", server, database, "expected_state");
@@ -109,7 +112,7 @@ public static partial class DarlingWebEndpoints
                 }
 
                 await using var command = DatabaseStateExpectedStore.CreateResetToCurrentCommand(source, resolved.ServerId, database, McpCommandDeadlines.ReadSeconds);
-                if (await command.ExecuteNonQueryAsync(context.RequestAborted) == 0)
+                if (await command.ExecuteNonQueryAsync(writeToEnd) == 0)
                 {
                     return (StatusCodes.Status404NotFound, new JsonObject { ["error"] = $"{database} is not listed for {server}, so nothing was reset." });
                 }
@@ -126,6 +129,12 @@ public static partial class DarlingWebEndpoints
                 var server = context.Request.Query["server_name"].ToString();
                 using var scopeError = new System.IO.StringWriter();
                 var scope = await DarlingCliCommands.ResolveCollectorScopeAsync(postgres, string.IsNullOrWhiteSpace(server) ? null : server, scopeError);
+                if (scope.FailureExitCode == DarlingCliCommands.CollectorToggleExitCode.StoreUnavailable)
+                {
+                    /* This text carries the driver's own message (the store's address), so it goes to the log only. */
+                    throw new InvalidOperationException(scopeError.ToString().Trim());
+                }
+
                 if (scope.FailureExitCode is not null)
                 {
                     return (StatusCodes.Status400BadRequest, new JsonObject { ["error"] = scopeError.ToString().Trim() });
@@ -151,7 +160,7 @@ public static partial class DarlingWebEndpoints
             return await WriteAsync(context, "/api/collector-schedules/reset", ScheduleTables, ["server_name"], async body =>
             {
                 var result = ToolAnswer(await DarlingMcpCollectorScheduleTools.ResetCollectorSchedules(
-                    WebAdminArm.SourceFor(adminArm, context, postgres), Text(body, "server_name"), logger, context.RequestAborted));
+                    WebAdminArm.SourceFor(adminArm, context, postgres), Text(body, "server_name"), logger, writeToEnd));
                 if (result.Status == StatusCodes.Status200OK && Text(result.Body, "status") != "unchanged")
                 {
                     LogWrite(context, "/api/collector-schedules/reset", Text(body, "server_name"), "every collector", "all schedule columns and run times");
@@ -169,16 +178,23 @@ public static partial class DarlingWebEndpoints
                 var rows = await DarlingCliCommands.ReadCollectorScheduleRowsAsync(source, null, context.RequestAborted);
                 var times = await DarlingCliCommands.ReadCollectorRunTimeRowsAsync(source, null, context.RequestAborted);
                 var (scheduleRows, runTimes) = (0, 0);
-                foreach (var serverId in rows.Select(r => r.ServerId).Concat(times.Select(t => t.ServerId)).OfType<int>().Distinct())
+                try
                 {
-                    var removed = await CollectorScheduleSql.ResetScopeAsync(source, serverId, ServiceCommandDeadlines.CommandPlaneSeconds, context.RequestAborted);
-                    (scheduleRows, runTimes) = (scheduleRows + removed.ScheduleRows, runTimes + removed.RunTimes);
+                    foreach (var serverId in rows.Select(r => r.ServerId).Concat(times.Select(t => t.ServerId)).OfType<int>().Distinct())
+                    {
+                        context.RequestAborted.ThrowIfCancellationRequested();
+                        var removed = await CollectorScheduleSql.ResetScopeAsync(source, serverId, ServiceCommandDeadlines.CommandPlaneSeconds, writeToEnd);
+                        (scheduleRows, runTimes) = (scheduleRows + removed.ScheduleRows, runTimes + removed.RunTimes);
+                    }
                 }
-
-                if (scheduleRows + runTimes > 0)
+                finally
                 {
-                    LogWrite(context, "/api/collector-schedules/apply-default-to-all", "every server with its own values", "every collector",
-                        $"{scheduleRows} schedule rows and {runTimes} run times removed");
+                    /* Each server's rows go in their own transaction, so a run that stops partway has still changed the servers before it. */
+                    if (scheduleRows + runTimes > 0)
+                    {
+                        LogWrite(context, "/api/collector-schedules/apply-default-to-all", "every server with its own values", "every collector",
+                            $"{scheduleRows} schedule rows and {runTimes} run times removed");
+                    }
                 }
 
                 return (StatusCodes.Status200OK, new JsonObject { ["status"] = "changed", ["schedule_rows"] = scheduleRows, ["run_times"] = runTimes });
@@ -209,7 +225,17 @@ public static partial class DarlingWebEndpoints
     /* A tool's answer as the route's: a refusal is 400 with the tool's own sentence, a failed call throws. */
     private static (int Status, JsonObject Body) ToolAnswer(string json)
     {
-        var answer = JsonNode.Parse(json)!.AsObject();
+        JsonObject answer;
+        try
+        {
+            answer = JsonNode.Parse(json)!.AsObject();
+        }
+        catch (JsonException)
+        {
+            /* A registry read that failed answers in plain text: the log gets that text, not a parse error. */
+            throw new InvalidOperationException(json);
+        }
+
         var status = answer["status"]?.GetValueKind() == JsonValueKind.String ? answer["status"]!.GetValue<string>() : null;
         if (status == "error")
         {
@@ -341,8 +367,10 @@ public static partial class DarlingWebEndpoints
 
     /* One tool call per changed cell, in order, stopping at the first refusal. The writes before it stand, and the answer says how many. */
     private static async Task<(int Status, JsonObject Body)> ApplyScheduleChangesAsync(
-        NpgsqlDataSource source, JsonObject body, ILogger logger, Action<string, string> log, CancellationToken ct)
+        NpgsqlDataSource source, JsonObject body, ILogger logger, Action<string, string> log, CancellationToken aborted)
     {
+        /* A caller that leaves stops the save between two writes, never inside one: a write that is saved is also logged. */
+        var ct = CancellationToken.None;
         var server = Text(body, "server_name");
         if (body["changes"] is not JsonArray changes)
         {
@@ -403,6 +431,7 @@ public static partial class DarlingWebEndpoints
             {
                 foreach (var (column, run) in calls)
                 {
+                    aborted.ThrowIfCancellationRequested();
                     var (status, answer) = ToolAnswer(await run());
                     if (status != StatusCodes.Status200OK)
                     {

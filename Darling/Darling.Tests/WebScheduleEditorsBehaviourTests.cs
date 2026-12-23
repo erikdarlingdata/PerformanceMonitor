@@ -175,6 +175,20 @@ public sealed class WebScheduleEditorsBehaviourTests
     }
 
     [Fact]
+    public async Task AStoreThatDoesNotAnswer_IsNotDescribedToTheReader()
+    {
+        await using var store = Unreachable();
+        await using var app = await HostAsync(store, canEdit: false);
+        foreach (var route in new[] { "/api/collector-schedules?server_name=one", "/api/database-states?server_name=one" })
+        {
+            var (status, body) = await SendAsync(app, HttpMethod.Get, route, "");
+            Assert.Equal(HttpStatusCode.InternalServerError, status);
+            Assert.DoesNotContain("127.0.0.1", body, StringComparison.Ordinal);
+            Assert.DoesNotContain("registry", body, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public async Task ResettingADatabaseThatIsNotListed_Is404()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
