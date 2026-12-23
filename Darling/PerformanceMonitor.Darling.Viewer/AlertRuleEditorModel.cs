@@ -277,7 +277,7 @@ public static class AlertRuleEditorModel
 
         if (string.IsNullOrWhiteSpace(form.IntervalSeconds))
         {
-            /* scratch break */
+            root.Remove("evaluationIntervalSeconds");
         }
         else if (int.TryParse(form.IntervalSeconds.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var interval)
             && interval >= CustomAlertRuleDefinition.MinEvaluationIntervalSeconds)
