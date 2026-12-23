@@ -215,13 +215,18 @@
                             </DataGridTextColumn.Header>
                         </DataGridTextColumn>
                         <!-- Finding and Detail share the width the fixed columns leave, so a long finding cannot push Est. Savings past the grid's edge. -->
-                        <DataGridTextColumn Binding="{Binding Finding}" MinWidth="200" Width="*" ElementStyle="{StaticResource TrimmedCell}">
+                        <DataGridTextColumn Binding="{Binding Finding}" MinWidth="200" Width="*">
                             <DataGridTextColumn.Header>
                                 <StackPanel Orientation="Horizontal">
                                     <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Finding" Click="FilterButton_Click" Margin="0,0,4,0"/>
                                     <TextBlock Text="Finding" FontWeight="Bold" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </DataGridTextColumn.Header>
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="TextWrapping" Value="Wrap"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
                         </DataGridTextColumn>
                         <!-- Detail wraps instead of running off the column edge, with the full text in a tooltip that wraps at a width a 900 px window can show. -->
                         <DataGridTextColumn Binding="{Binding Detail}" MinWidth="300" Width="2*">
@@ -382,8 +387,8 @@
                             <!-- CPU Details -->
                             <TextBlock Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11.5" Margin="0,2,0,0">
                                 <Run x:Name="CpuCountText" Text="-"/><Run x:Name="CpuCountUnitText" Text=" CPUs,"/>
-                                <Run x:Name="WorkerThreadsText" Text="-"/><Run Text=" workers,"/>
-                                <Run x:Name="CpuSamplesText" Text="-"/><Run Text=" samples (24h)"/>
+                                <Run x:Name="WorkerThreadsText" Text="-"/><Run x:Name="WorkerThreadsUnitText" Text=" workers,"/>
+                                <Run x:Name="CpuSamplesText" Text="-"/><Run Text=" samples"/>
                             </TextBlock>
                         </StackPanel>
                     </ui:ChartPanel>
@@ -501,7 +506,7 @@
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
 
                 <!-- Provisioning Trend (7-day) -->
-                <ui:ChartPanel x:Name="ProvisioningTrendCard" Title="7-Day Provisioning Trend" Subtitle="The badge above covers the last 24 hours; each row is one calendar day, judged on its CPU, memory grants and stolen memory: the six whole days before today, then today so far" Margin="10,8,10,0">
+                <ui:ChartPanel x:Name="ProvisioningTrendCard" Title="7-Day Provisioning Trend" Subtitle="One row per calendar day, today so far last" SubtitleDetail="The badge above covers the last 24 hours; each row is one calendar day, judged on its CPU, memory grants and stolen memory: the six whole days before today, then today so far" Margin="10,8,10,0">
                     <DataGrid x:Name="ProvisioningTrendGrid" MaxHeight="{x:Static ui:PageScroll.GridMaxHeight}"
                               AutoGenerateColumns="False" IsReadOnly="True"
                               CanUserSortColumns="False" HeadersVisibility="Column"

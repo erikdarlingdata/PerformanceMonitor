@@ -280,6 +280,7 @@ public partial class FinOpsTab
             FinOpsCpuCountText.Text = "-";
             FinOpsCpuCountUnitText.Text = ServerHardwareScope.CpuCountUnit(null);
             FinOpsWorkerThreadsText.Text = "-";
+            FinOpsWorkerThreadsUnitText.Text = " workers,";
             FinOpsAvgCpuBar.Width = FinOpsP95CpuBar.Width = FinOpsMaxCpuBar.Width = 0;
             FinOpsMemoryUtilBar.Width = FinOpsMemoryRatioBar.Width = 0;
             FinOpsMemoryUtilText.Text = FinOpsMemoryRatioText.Text = "-";
@@ -328,7 +329,8 @@ public partial class FinOpsTab
         FinOpsCpuCountText.Text = ServerHardwareScope.CpuCountText(data.EngineEdition, data.CpuCount);
         FinOpsCpuCountUnitText.Text = ServerHardwareScope.CpuCountUnit(data.EngineEdition);
         /* The in-use count is n/a where it was not collected (NULL on an Azure SQL Database), never 0; the maximum shows as stored. */
-        FinOpsWorkerThreadsText.Text = ServerHardwareScope.WorkerThreadsText(data.CurrentWorkersCount, data.MaxWorkersCount);
+        FinOpsWorkerThreadsText.Text = ServerHardwareScope.WorkerThreadsPart(data.CurrentWorkersCount, data.MaxWorkersCount);
+        FinOpsWorkerThreadsUnitText.Text = ServerHardwareScope.WorkerThreadsUnit(data.MaxWorkersCount);
 
         SetBar(FinOpsAvgCpuBar, FinOpsAvgCpuFilled, FinOpsAvgCpuEmpty, data.HasCpuSample ? (double)data.AvgCpuPct : 0);
         SetBar(FinOpsP95CpuBar, FinOpsP95CpuFilled, FinOpsP95CpuEmpty, data.HasCpuSample ? (double)data.P95CpuPct : 0);

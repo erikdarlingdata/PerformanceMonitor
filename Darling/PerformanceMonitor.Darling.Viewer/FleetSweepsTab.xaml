@@ -98,7 +98,13 @@
                                 <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="160"/>
                                 <DataGridTextColumn Header="From" Binding="{Binding From}" Width="90"/>
                                 <DataGridTextColumn Header="To" Binding="{Binding To}" Width="90"/>
-                                <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="*" MinWidth="200"/>
+                                <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="*" MinWidth="200">
+                                    <DataGridTextColumn.ElementStyle>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="TextWrapping" Value="Wrap"/>
+                                        </Style>
+                                    </DataGridTextColumn.ElementStyle>
+                                </DataGridTextColumn>
                             </DataGrid.Columns>
                         </DataGrid>
                         <TextBlock x:Name="ChangesNote" TextWrapping="Wrap" Margin="8" VerticalAlignment="Bottom"
@@ -112,7 +118,13 @@
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="160"/>
                                 <DataGridTextColumn Header="Family" Binding="{Binding Family}" Width="160"/>
-                                <DataGridTextColumn Header="Evidence" Binding="{Binding Evidence}" Width="*" MinWidth="200"/>
+                                <DataGridTextColumn Header="Evidence" Binding="{Binding Evidence}" Width="*" MinWidth="200">
+                                    <DataGridTextColumn.ElementStyle>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="TextWrapping" Value="Wrap"/>
+                                        </Style>
+                                    </DataGridTextColumn.ElementStyle>
+                                </DataGridTextColumn>
                             </DataGrid.Columns>
                         </DataGrid>
                         <TextBlock x:Name="WouldHavePagedEmpty" TextWrapping="Wrap" TextAlignment="Center"
@@ -129,7 +141,13 @@
                                 <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="160"/>
                                 <DataGridTextColumn Header="Previous" Binding="{Binding Previous}" Width="90"/>
                                 <DataGridTextColumn Header="Band" Binding="{Binding Band}" Width="90"/>
-                                <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="*" MinWidth="200"/>
+                                <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="*" MinWidth="200">
+                                    <DataGridTextColumn.ElementStyle>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="TextWrapping" Value="Wrap"/>
+                                        </Style>
+                                    </DataGridTextColumn.ElementStyle>
+                                </DataGridTextColumn>
                             </DataGrid.Columns>
                         </DataGrid>
                         <TextBlock x:Name="VerdictsEmpty" TextWrapping="Wrap" TextAlignment="Center"

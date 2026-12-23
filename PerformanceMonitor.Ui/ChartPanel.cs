@@ -29,6 +29,9 @@ public sealed class ChartPanel : ContentControl
     public static readonly DependencyProperty SubtitleProperty = DependencyProperty.Register(
         nameof(Subtitle), typeof(string), typeof(ChartPanel), new PropertyMetadata(string.Empty));
 
+    public static readonly DependencyProperty SubtitleDetailProperty = DependencyProperty.Register(
+        nameof(SubtitleDetail), typeof(string), typeof(ChartPanel), new PropertyMetadata(null, (d, _) => ((ChartPanel)d).ApplySubtitleDetail()));
+
     public static readonly DependencyProperty HeaderContentProperty = DependencyProperty.Register(
         nameof(HeaderContent), typeof(object), typeof(ChartPanel), new PropertyMetadata(null, OnHeaderContentChanged));
 
@@ -45,6 +48,9 @@ public sealed class ChartPanel : ContentControl
 
     /// <summary>The line under the title. Takes no room while empty.</summary>
     public string Subtitle { get => (string)GetValue(SubtitleProperty); set => SetValue(SubtitleProperty, value); }
+
+    /// <summary>The rest of a short <see cref="Subtitle"/>: its tooltip, and its help text for a screen reader.</summary>
+    public string? SubtitleDetail { get => (string?)GetValue(SubtitleDetailProperty); set => SetValue(SubtitleDetailProperty, value); }
 
     /// <summary>What sits on the right of the header: a legend note, a "0 throughout" mark, a button, a count.</summary>
     public object? HeaderContent { get => GetValue(HeaderContentProperty); set => SetValue(HeaderContentProperty, value); }
@@ -94,12 +100,26 @@ public sealed class ChartPanel : ContentControl
 
     private Border? _card;
     private FrameworkElement? _header;
+    private TextBlock? _subtitle;
 
     public override void OnApplyTemplate()
     {
         base.OnApplyTemplate();
         _card = GetTemplateChild("PART_Card") as Border;
         _header = GetTemplateChild("PART_Header") as FrameworkElement;
+        _subtitle = GetTemplateChild("PART_Subtitle") as TextBlock;
+        ApplySubtitleDetail();
+    }
+
+    private void ApplySubtitleDetail()
+    {
+        if (_subtitle is null || string.IsNullOrEmpty(SubtitleDetail))
+        {
+            return;
+        }
+
+        _subtitle.ToolTip = new TextBlock { Text = SubtitleDetail, TextWrapping = TextWrapping.Wrap, MaxWidth = 480 };
+        System.Windows.Automation.AutomationProperties.SetHelpText(_subtitle, SubtitleDetail);
     }
 
     /// <summary>

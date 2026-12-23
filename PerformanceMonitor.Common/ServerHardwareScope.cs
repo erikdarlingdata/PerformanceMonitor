@@ -249,6 +249,13 @@ public static class ServerHardwareScope
     public static string WorkerThreadsText(int? currentWorkers, int maxWorkers) =>
         string.Create(CultureInfo.CurrentCulture, $"{(currentWorkers is int inUse ? inUse.ToString("N0", CultureInfo.CurrentCulture) : NotApplicable)} / {maxWorkers:N0}");
 
+    /// <summary>The card's workers figure, empty when no maximum is known (#12805), so the line leaves workers out.</summary>
+    public static string WorkerThreadsPart(int? currentWorkers, int maxWorkers) =>
+        maxWorkers > 0 ? WorkerThreadsText(currentWorkers, maxWorkers) : "";
+
+    /// <summary>The word after <see cref="WorkerThreadsPart"/>.</summary>
+    public static string WorkerThreadsUnit(int maxWorkers) => maxWorkers > 0 ? " workers," : "";
+
     /// <summary>
     /// The tooltip on the FinOps health score when it has no CPU term: the 24-hour window held no CPU sample, so CPU is
     /// left out, not scored as zero or a default. Not specific to an Azure SQL Database.

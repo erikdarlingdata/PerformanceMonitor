@@ -1029,10 +1029,18 @@
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Border Cursor="Hand" Padding="2,3" Margin="0,1"
-                                                    ToolTip="Open this server's tab"
                                                     Focusable="True"
                                                     MouseLeftButtonUp="FleetWorstServer_Click"
                                                     KeyDown="FleetWorstServer_KeyDown">
+                                                <!-- #12805: the row trims the reason, so the tooltip holds all of it. -->
+                                                <Border.ToolTip>
+                                                    <ToolTip MaxWidth="480">
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding Reason}" TextWrapping="Wrap"/>
+                                                            <TextBlock Text="Open this server's tab" Margin="0,4,0,0"/>
+                                                        </StackPanel>
+                                                    </ToolTip>
+                                                </Border.ToolTip>
                                                 <Border.Style>
                                                     <Style TargetType="Border">
                                                         <Setter Property="Background" Value="Transparent"/>

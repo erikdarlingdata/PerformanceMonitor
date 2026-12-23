@@ -76,7 +76,7 @@ internal static class ViewerPostgresTabs
                answers the question the statement grid raises and cannot answer: a statement whose time
                makes no sense from its row count usually spilled, and pg_stat_database's temp counters are
                the only evidence of that we collect. */
-            "Blocking is sampled, so read chain counts against the number of samples."),
+            null),
 
         new ViewerPostgresTab(
             ViewerServerTab.PgVacuumInnerTabIndex,

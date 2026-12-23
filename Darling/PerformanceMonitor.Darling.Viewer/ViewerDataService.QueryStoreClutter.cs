@@ -103,6 +103,9 @@ public partial class ViewerDataService
         /// collector's top 25" — a RANK, not a zero.</summary>
         public string MemoryClerk { get; init; } = "";
 
+        /// <summary>#12805: the line shown under the grid; the whole text is its tooltip.</summary>
+        public string MemoryClerkShort { get; init; } = "";
+
         /// <summary>Set when every Query-Store-bearing database on this server is a readable secondary:
         /// no per-database verdict is issued, and the sentence says to read the primary.</summary>
         public string? ServerNote { get; init; }
@@ -277,6 +280,9 @@ public partial class ViewerDataService
             Waits = included,
             ExcludedWaitTypes = string.Join(", ", QueryStoreClutter.ExcludedQdsWaitTypes),
             MemoryClerk = clerkLine,
+            MemoryClerkShort = clerk.Captures == 0 || clerk.ClerkSamples == 0
+                ? "Query Store memory use is not known in this window."
+                : string.Create(CultureInfo.CurrentCulture, $"Query Store memory: {clerk.LatestMemoryMb:N1} MB latest{(clerk.LatestClerkCapture == clerk.LatestCapture ? "" : " (out of date)")}, {clerk.MaxMemoryMb:N1} MB window max."),
             ServerNote = QueryStoreClutter.IsReplicaServer(config)
                 ? "Every database with Query Store here is a readable secondary, so no per-database verdict is given. The overhead below is real. Check the primary for clutter."
                 : null,

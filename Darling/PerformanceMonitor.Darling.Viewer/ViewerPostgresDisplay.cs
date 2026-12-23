@@ -2157,6 +2157,7 @@ internal static class PgDisplay
         public long EstimatedWaitMs { get; init; }
         public int BackendCount { get; init; }
         public bool CounterReset { get; init; }
+        public string CounterResetText => CounterReset ? "Yes" : "No";
         public string CaptureTime { get; init; } = "";
         /// <summary>The UTC instant <see cref="CaptureTime"/> is formatted from. The column sorts by it, not by that text.</summary>
         public DateTime CaptureTimeUtc { get; init; }
@@ -3340,6 +3341,7 @@ internal static class PgDisplay
         public string ExecWriteBytes { get; init; } = "";
         public long MajorFaults { get; init; }
         public bool CounterReset { get; init; }
+        public string CounterResetText => CounterReset ? "Yes" : "No";
         /// <summary>The number <see cref="ExecReadBytes"/> is formatted from (#6104). The column sorts by it, not by that text; null where the cell shows the not-applicable dash.</summary>
         public long? ExecReadBytesSort { get; init; }
         /// <summary>The number <see cref="ExecWriteBytes"/> is formatted from (#6104). The column sorts by it, not by that text; null where the cell shows the not-applicable dash.</summary>

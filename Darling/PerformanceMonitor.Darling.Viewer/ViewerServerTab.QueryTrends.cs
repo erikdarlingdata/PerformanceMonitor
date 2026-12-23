@@ -185,12 +185,47 @@ public partial class ViewerServerTab
 
     /// <summary>Puts <see cref="DescribeTrendCoverage"/> on a chart as its title, coloured like its tick
     /// labels (the heatmap's title idiom) so it reads as chart chrome rather than as a series.</summary>
-    private static void ShowTrendCoverage(ScottPlot.WPF.WpfPlot chart, QueryTrendSeries series)
-        => ShowTrendCoverageTitle(chart, DescribeTrendCoverage(series));
+    private void ShowTrendCoverage(ScottPlot.WPF.WpfPlot chart, QueryTrendSeries series)
+        => ShowTrendCoverageTitle(chart, ShortTrendCoverage(series, ServerDataStartUtc), DescribeTrendCoverage(series));
 
     /// <summary>The Query Store chart's arm of <see cref="ShowTrendCoverage(ScottPlot.WPF.WpfPlot, QueryTrendSeries)"/> (#3653).</summary>
-    private static void ShowTrendCoverage(ScottPlot.WPF.WpfPlot chart, QueryStoreTrendSeries series)
-        => ShowTrendCoverageTitle(chart, DescribeQueryStoreTrendCoverage(series));
+    private void ShowTrendCoverage(ScottPlot.WPF.WpfPlot chart, QueryStoreTrendSeries series)
+        => ShowTrendCoverageTitle(chart, ShortTrendCoverage(series, ServerDataStartUtc), DescribeQueryStoreTrendCoverage(series));
+
+    /// <summary>
+    /// The chart title's short form (#12805): what a point is, and "Data begins" only when the picker's "Data starts" note does
+    /// not already show that instant. <see cref="DescribeTrendCoverage"/> is the tooltip.
+    /// </summary>
+    internal static string ShortTrendCoverage(QueryTrendSeries series, DateTime? serverDataStartUtc)
+        => ComposeShortTrendCoverage(
+            series.Tier != PerformanceMonitor.Darling.Storage.RetentionTier.Raw ? "Hourly averages"
+                : series.BucketMinutes > 0 ? $"One point per {DescribeBucketWidth(series.BucketMinutes)}"
+                : "One point per collection",
+            series.Truncated && (series.StartOlderThanTier || !NoteShows(serverDataStartUtc, series.EffectiveStartUtc))
+                ? series.EffectiveStartUtc : null);
+
+    internal static string ShortTrendCoverage(QueryStoreTrendSeries series, DateTime? serverDataStartUtc)
+        => ComposeShortTrendCoverage(
+            series.Route.UseRollup ? "Hourly averages, then one point per Query Store interval" : "One point per Query Store interval",
+            series.HeadUnserved && !NoteShows(serverDataStartUtc, series.EffectiveStartUtc) ? series.EffectiveStartUtc : null);
+
+    /// <summary>The note names the server's data start, so it shows a series head within an hour of it.</summary>
+    private static bool NoteShows(DateTime? serverDataStartUtc, DateTime? head)
+        => serverDataStartUtc is DateTime start && head is DateTime first && (first - start).Duration() <= TimeSpan.FromHours(1);
+
+    private static string ComposeShortTrendCoverage(string words, DateTime? dataBeginsUtc)
+        => dataBeginsUtc is DateTime head
+            ? $"{words}. Data begins {ViewerTimeHelper.FormatForDisplay(head, "yyyy-MM-dd HH:mm")}."
+            : words;
+
+    /// <summary>The short title on the chart and the whole text in its tooltip.</summary>
+    internal static void ShowTrendCoverageTitle(ScottPlot.WPF.WpfPlot chart, string shortText, string fullText)
+    {
+        ShowTrendCoverageTitle(chart, shortText);
+        chart.ToolTip = new System.Windows.Controls.TextBlock { Text = fullText, TextWrapping = TextWrapping.Wrap, MaxWidth = 480 };
+        System.Windows.Controls.ToolTipService.SetInitialShowDelay(chart, 1500);
+        System.Windows.Automation.AutomationProperties.SetHelpText(chart, fullText);
+    }
 
     /// <summary>The width a chart is taken to have before it is laid out (half of 1366 less the tab's margins, the four trend charts sit two across), so a caption set on a tab that was never shown still wraps.</summary>
     private const double UnlaidChartWidth = 650;

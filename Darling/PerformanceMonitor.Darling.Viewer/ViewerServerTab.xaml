@@ -2454,7 +2454,7 @@
                 <TabItem Header="Memory Clerks">
                     <Grid Margin="8">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="220"/>
+                            <ColumnDefinition Width="260"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
 
@@ -4531,8 +4531,13 @@
                     <CheckBox Grid.Row="0" Grid.Column="1" x:Name="LongQueriesIncludeMonitorCheckBox" Content="Include the monitor's own statements"
                               HorizontalAlignment="Right" VerticalAlignment="Top" Margin="12,0,0,8"
                               Foreground="{DynamicResource ForegroundBrush}"
-                              ToolTip="Off by default: on an idle server every long completion can be the monitor's own. Turn on to see a slow collector run."
-                              Checked="LongQueriesIncludeMonitorCheckBox_Changed" Unchecked="LongQueriesIncludeMonitorCheckBox_Changed"/>
+                              Checked="LongQueriesIncludeMonitorCheckBox_Changed" Unchecked="LongQueriesIncludeMonitorCheckBox_Changed">
+                        <CheckBox.ToolTip>
+                            <ToolTip MaxWidth="480">
+                                <TextBlock Text="Off by default: on an idle server every long completion can be the monitor's own. Turn on to see a slow collector run." TextWrapping="Wrap"/>
+                            </ToolTip>
+                        </CheckBox.ToolTip>
+                    </CheckBox>
                 </Grid>
                 <TextBlock Grid.Row="1" x:Name="LongQueriesDisabledWarning" Visibility="Collapsed"
                            Foreground="{DynamicResource WarningTextBrush}" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"/>
@@ -4944,6 +4949,9 @@
                             <StackPanel Grid.Row="0">
                                 <TextBlock x:Name="PgBlockingNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <TextBlock x:Name="PgBlockingSampledNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"
+                                           Text="Blocking is sampled, so read chain counts against the number of samples."/>
                                 <TextBlock x:Name="PgBlockingDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Padding="8,4" FontWeight="Bold"
                                            Foreground="{DynamicResource ForegroundBrush}"
@@ -5320,7 +5328,7 @@
                                     <DataGridTextColumn Header="Disk Read" Binding="{Binding ExecReadBytes}" SortMemberPath="ExecReadBytesSort" ElementStyle="{StaticResource NumericCell}" Width="140"/>
                                     <DataGridTextColumn Header="Disk Write" Binding="{Binding ExecWriteBytes}" SortMemberPath="ExecWriteBytesSort" ElementStyle="{StaticResource NumericCell}" Width="140"/>
                                     <DataGridTextColumn Header="Major Faults" Binding="{Binding MajorFaults}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                                    <DataGridTextColumn Header="Counter Reset" Binding="{Binding CounterReset}" Width="110"/>
+                                    <DataGridTextColumn Header="Counter Reset" Binding="{Binding CounterResetText}" SortMemberPath="CounterReset" Width="110"/>
                                     <!-- #7428: the statement behind the id, last like the statement grid above, so the numbers stay in view. -->
                                     <DataGridTemplateColumn Header="Statement" Width="*" MinWidth="200">
                                         <DataGridTemplateColumn.CellTemplate>
@@ -5910,14 +5918,14 @@
                         <DataGridTextColumn Header="Event" Binding="{Binding Event}" Width="200"/>
                         <!-- ESTIMATED, and the header says so: samples x profile period from a
                              sampling profiler, not a measured duration. -->
-                        <DataGridTextColumn Header="Est. Wait (ms)" Binding="{Binding EstimatedWaitMs}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
-                        <DataGridTextColumn Header="Samples" Binding="{Binding SampleCount}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
-                        <DataGridTextColumn Header="Backends Seen" Binding="{Binding BackendCount}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Est. Wait (ms)" Binding="{Binding EstimatedWaitMs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Samples" Binding="{Binding SampleCount, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Backends Seen" Binding="{Binding BackendCount, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                         <!-- Zero means the wait belonged to no statement - a background process -
                              rather than an unknown query. Joins pg_statement_stats.queryid. A dash is a target that
                              does not report a query id (PostgreSQL 10 to 13, #6836). -->
                         <DataGridTextColumn Header="Query ID" Binding="{Binding QueryIdText}" SortMemberPath="QueryId" Width="180"/>
-                        <DataGridTextColumn Header="Counter Reset" Binding="{Binding CounterReset}" Width="110"/>
+                        <DataGridTextColumn Header="Counter Reset" Binding="{Binding CounterResetText}" SortMemberPath="CounterReset" Width="110"/>
                         <DataGridTextColumn Header="Last Seen" Binding="{Binding CaptureTime}" Width="140" SortMemberPath="CaptureTimeUtc"/>
                         <!-- #7428: the statement behind the id, last like the statement grid on the Queries tab. -->
                         <DataGridTemplateColumn Header="Statement" Width="*" MinWidth="200">
@@ -6016,7 +6024,7 @@
                         <DataGridTemplateColumn Header="What It Means" SortMemberPath="Note" Width="*">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Note}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Note}"/>
+                                    <TextBlock Text="{Binding Note}" TextWrapping="Wrap" ToolTip="{Binding Note}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>

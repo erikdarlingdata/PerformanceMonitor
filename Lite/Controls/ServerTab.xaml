@@ -1839,7 +1839,7 @@
                     <TabItem Header="Memory Clerks">
                         <Grid Margin="8">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="220"/>
+                                <ColumnDefinition Width="260"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
 
@@ -3905,8 +3905,13 @@
                     <CheckBox Grid.Row="0" Grid.Column="1" x:Name="LongQueriesIncludeMonitorCheckBox" Content="Include the monitor's own statements"
                               HorizontalAlignment="Right" VerticalAlignment="Top" Margin="12,0,0,8"
                               Foreground="{DynamicResource ForegroundBrush}"
-                              ToolTip="Off by default: on an idle server every long completion can be the monitor's own. Turn on to see a slow collector run."
-                              Checked="LongQueriesIncludeMonitorCheckBox_Changed" Unchecked="LongQueriesIncludeMonitorCheckBox_Changed"/>
+                              Checked="LongQueriesIncludeMonitorCheckBox_Changed" Unchecked="LongQueriesIncludeMonitorCheckBox_Changed">
+                        <CheckBox.ToolTip>
+                            <ToolTip MaxWidth="480">
+                                <TextBlock Text="Off by default: on an idle server every long completion can be the monitor's own. Turn on to see a slow collector run." TextWrapping="Wrap"/>
+                            </ToolTip>
+                        </CheckBox.ToolTip>
+                    </CheckBox>
                     <!-- #8307: the title is one line; what the grid holds is the muted line under it, as a card's subtitle says it. -->
                     <TextBlock Grid.Row="0" Grid.Column="0" x:Name="LongQueriesTitle" Text="Long-Running Query Completions" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4" TextTrimming="CharacterEllipsis"/>
                     <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="LongQueriesSubtitle" Text="RPC and batch completions over the duration threshold, plus attentions and cancels" Style="{DynamicResource PanelSubtitleText}" Margin="0,0,0,8" TextWrapping="Wrap"/>

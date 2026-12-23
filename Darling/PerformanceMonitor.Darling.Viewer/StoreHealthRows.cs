@@ -425,6 +425,38 @@ internal static class StoreHealthRows
         return text;
     }
 
+    /// <summary>The counts line's short form (#12805): tables, total size and only the counts above zero.</summary>
+    internal static string HeaderShortText(IReadOnlyList<StoreTableHealthRow> rows)
+    {
+        var summary = Summarize(rows);
+        var parts = new List<string> { $"{CountText.Plural(summary.TableCount, "store table")}, {PgDisplay.Bytes(summary.TotalBytes)} in total" };
+        void Add(int count, string text)
+        {
+            if (count > 0)
+            {
+                parts.Add(text);
+            }
+        }
+
+        Add(summary.Behind, $"{CountText.Plural(summary.Behind, "table")} behind on autovacuum");
+        Add(summary.RepeatedlyCancelled, $"{CountText.Plural(summary.RepeatedlyCancelled, "table")} with autovacuum cancelled {RepeatedCancelMinimum} or more times in {WindowText(CancelWindow)}");
+        Add(summary.RewriteCandidates, CountText.Plural(summary.RewriteCandidates, "rewrite candidate"));
+        Add(summary.WithoutEstimate, $"{CountText.Plural(summary.WithoutEstimate, "table")} without a usable empty space estimate");
+        var unread = rows.Count(r => r.PastRewriteFloors && r.TailOccupied is null);
+        Add(unread, $"{unread} mostly empty, with the end of the file not checked");
+        var text = string.Join(", ", parts) + ".";
+        return rows.Any(r => !r.RatesKnown) ? text + " " + RatesUnknownText : text;
+    }
+
+    /// <summary>The settings line's short form (#12805): the write budget sentence, with autovacuum off and cancels kept.</summary>
+    internal static string AutovacuumSettingsShortText(StoreAutovacuumSettings s)
+    {
+        var full = AutovacuumSettingsText(s);
+        var budgetEnd = full.IndexOf(s.AutovacuumOn ? "Autovacuum is on" : "Autovacuum is off", StringComparison.Ordinal);
+        var text = (s.AutovacuumOn ? "" : "Autovacuum is off. ") + full[..budgetEnd].TrimEnd();
+        return s.CancelsInWindow == 0 ? text : text + " " + full[full.IndexOf("The store log has", StringComparison.Ordinal)..];
+    }
+
     /// <summary>A duration in seconds the way the web page writes it: "30 s", "1 min", "2 h".</summary>
     private static string SecondsText(int seconds) =>
         seconds < 60 ? $"{Number(seconds)} s"

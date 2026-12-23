@@ -359,7 +359,7 @@ public sealed class ViewerStoreHealthRefreshTests
             await tab.RefreshAsync(force: true);
             Assert.Equal([true], calls);
             Assert.Equal(Visibility.Visible, tab.AutovacuumSettingsTextBlock.Visibility);
-            Assert.Equal(StoreHealthRows.AutovacuumSettingsText(settings), tab.AutovacuumSettingsTextBlock.Text);
+            Assert.Equal(StoreHealthRows.AutovacuumSettingsShortText(settings), tab.AutovacuumSettingsTextBlock.Text);
             Assert.EndsWith(
                 ", tables and indexes read " + ViewerTimeHelper.RefreshedStamp(settingsAt, ViewerTimeHelper.CurrentDisplayMode),
                 tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);
