@@ -26,6 +26,7 @@ import { isWithheldMarker, WITHHELD_PLAN_WORDS } from "../mute-context.js";
 import { sqlPlanTreeView } from "./sql-plan-tree.js";
 
 const NO_PLAN = "No stored plan was found for this query.";
+const TRUNCATED_DRAWING_NOTE = "The drawing shows the whole plan. The XML is cut at 500 KB, so Download is turned off.";
 const TRUNCATED_NOTE =
   "The stored plan is larger than the 500 KB the read returns, so it is cut off here. A cut-off plan will not open " +
   "in a plan viewer, so Download is turned off; Copy still copies what is shown.";
@@ -456,7 +457,7 @@ function panelFor(key, stem, server, source) {
   return el("div", { class: "plan-panel" }, [
     el("div", { class: "grid-tools" }, tools),
     openRepros.has(key) ? reproPanel(key, stem) : null,
-    r.truncated ? el("div", { class: "strip notice", text: TRUNCATED_NOTE }) : null,
+    r.truncated ? el("div", { class: "strip notice", text: showXml ? TRUNCATED_NOTE : TRUNCATED_DRAWING_NOTE }) : null,
     r.tree ? null : el("div", { class: "muted plan-fallback", text: "This plan could not be drawn, so the XML is shown." }),
     showXml
       ? el("pre", { class: "code plan-xml", text: pretty })
