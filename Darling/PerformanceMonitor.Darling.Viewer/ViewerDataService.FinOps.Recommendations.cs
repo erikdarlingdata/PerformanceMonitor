@@ -224,6 +224,7 @@ public sealed class RecommendationRow
     public decimal? EstMonthlySavings { get; set; }
 
     /// <summary>The tooltip on an empty savings cell.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
     public string NoEstimateText { get; set; } = "No estimate: set this server's Monthly Cost ($) in its server settings to see estimated savings.";
 
     /// <summary>The savings as text ("$1,500"), or empty with no estimate. The grid binds the number itself (a dash with a tooltip when empty); this is the plain text form.</summary>

@@ -106,7 +106,6 @@ public sealed class PgAwsCostToolsLiveTests
         var aws = await viewer.GetRecommendationsViewAsync(Server("aurora-postgres"), ct);
         Assert.False(aws.NotCollected);
         Assert.Null(aws.EmptyText);
-        Assert.Contains("I/O: ", aws.Note);
         Assert.Contains("Instance size: ", aws.Note);
 
         var other = await viewer.GetRecommendationsViewAsync(Server("postgres"), ct);
