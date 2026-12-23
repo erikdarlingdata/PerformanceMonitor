@@ -173,7 +173,7 @@ public sealed class PgTimelineView : UserControl
                 Fill = Brush(row.Color),
                 ToolTip = ViewerTimeHelper.FormatForDisplay(mark.TimeUtc, "yyyy-MM-dd HH:mm:ss") + "  " + mark.Text,
             };
-            canvas.Children.Add(tick);
+            _ = canvas;
             ticks.Add((tick, (mark.TimeUtc - startUtc).TotalSeconds / span));
         }
 
