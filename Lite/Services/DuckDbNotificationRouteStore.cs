@@ -728,7 +728,7 @@ public sealed class DuckDbNotificationRouteStore
     {
         if (EmailSendCore.RecipientsRefusal(recipients) is { } refusal)
         {
-            throw new ArgumentException(refusal, "route");
+            throw new ArgumentException(refusal, nameof(recipients));
         }
     }
 
