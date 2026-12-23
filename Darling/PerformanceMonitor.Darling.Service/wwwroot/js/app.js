@@ -396,10 +396,15 @@ function setActiveNav(r) {
   updateViewActive(r);
 }
 
+/* The server the sidebar marks for a route. #12817: a server's log page and statement page keep that server marked. */
+function sidebarServerName(r) {
+  if (r.name === "server") return r.param;
+  return r.name === "pgLogs" || r.name === "pgQuery" ? r.server : null;
+}
+
 function updateServerActive(r) {
+  const name = sidebarServerName(r);
   serverList.querySelectorAll(".server-item").forEach((item) => {
-    /* #12817: a server's log page and statement page keep that server marked. */
-    const name = r.name === "server" ? r.param : r.name === "pgLogs" || r.name === "pgQuery" ? r.server : null;
     const active = !!name && (item.dataset.server === name || item.dataset.display === name);
     item.classList.toggle("active", active);
   });
@@ -462,17 +467,16 @@ function paintSidebar() {
   if (isSessionExpired()) return;
   if (frontDoor()) {
     if (!lastStoreFleets) return;
-    paintStoreServerLists(serverList, lastStoreFleets, currentRoute().name === "server" ? currentRoute().param : null, currentStore());
+    paintStoreServerLists(serverList, lastStoreFleets, sidebarServerName(currentRoute()), currentStore());
     /* The extras (size, ping) were started with the refresh above, so a repaint does not ask for them again. */
     updateStatusBar(lastSidebarFleet ? lastSidebarFleet.data : null, false);
     return;
   }
   const res = lastSidebarFleet;
   if (!res) return;
-  const r = currentRoute();
   /* The search box, the group-by-tag view and the list rows live in sidebar.js; the term is its module state, so
      this repaint (the 60 s poll, a favourite, a route change) never resets it. */
-  paintServerList(serverList, res.data, r.name === "server" ? r.param : null);
+  paintServerList(serverList, res.data, sidebarServerName(currentRoute()));
   updateStatusBar(res.data);
 }
 

@@ -656,4 +656,149 @@ VALUES (1, $3, $1, $2, 960, 16, 16, 0, 0, 20, 0, 0)",
                         postgres, ServerId, AsOf, Lookback, TimeSpan.FromMilliseconds(200), held, TestContext.Current.CancellationToken));
             });
     }
+
+    private static Task MaterializeServerHourlyAsync(NpgsqlConnection c, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            ServerHourlyRollup.CreateSql
+                .Replace("CREATE MATERIALIZED VIEW IF NOT EXISTS", "CREATE TABLE", StringComparison.Ordinal)
+                .Replace("WITH (timescaledb.continuous, timescaledb.materialized_only = true) AS", "AS", StringComparison.Ordinal)
+                .Replace("WITH NO DATA", "", StringComparison.Ordinal)
+                .Replace("time_bucket('1 hour', bucket)", "date_trunc('hour', bucket)", StringComparison.Ordinal));
+
+    private static async Task ChangeStoreAsync(NpgsqlDataSource postgres, CancellationToken ct, Func<NpgsqlConnection, Task> change)
+    {
+        await using var owner = await postgres.OpenConnectionAsync(ct);
+        await change(owner);
+    }
+
+    /* Doubles the server-hour rollup's CPU for one hour, so a read that takes the hour from it shows it. */
+    private static Task DoubleServerHourAsync(NpgsqlConnection c, CancellationToken ct, DateTime hour) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            $"UPDATE collect.{ServerHourlyRollup.View} SET worker_time_sum = worker_time_sum * 2 WHERE bucket = $1",
+            DarlingMcpTestData.Naive(hour));
+
+    /// <summary>#12860: hours the server-hour rollup holds come from it. A negative delta is left out the same way, and the hour it lacks and
+    /// the hours above the io hourly read the stitched source.</summary>
+    [Fact]
+    public async Task ServerHourly_HeldHoursComeFromIt_AndTheOthersFromTheStitchedSource()
+    {
+        await WithStoreAsync(
+            async (c, ct) =>
+            {
+                await QueriesAsync(c, ct, Hour(6), 3);
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "UPDATE collect.query_stats SET delta_worker_time = -1, delta_execution_count = -1 WHERE query_hash = '0x0000000000000001' AND collection_time = $1",
+                    DarlingMcpTestData.Naive(Hour(5).AddMinutes(20)));
+                await RunsAsync(c, ct);
+                await MaterializeIoHourlyAsync(c, ct);
+                await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.query_stats");
+                await QueriesAsync(c, ct, Hour(3), 3);
+            },
+            async (postgres, ct) =>
+            {
+                var stitched = await ReadAsync(postgres, ct);
+                await ChangeStoreAsync(postgres, ct, async c =>
+                {
+                    await MaterializeServerHourlyAsync(c, ct);
+                    await DarlingMcpTestData.ExecAsync(c, ct, $"DELETE FROM collect.{ServerHourlyRollup.View} WHERE bucket IN ($1, $2)",
+                        DarlingMcpTestData.Naive(Hour(4)), DarlingMcpTestData.Naive(Hour(6)));
+                });
+                Assert.Equal(stitched.QueryHours, (await ReadAsync(postgres, ct)).QueryHours);
+
+                await ChangeStoreAsync(postgres, ct, c => DoubleServerHourAsync(c, ct, Hour(5)));
+                var held = (await ReadAsync(postgres, ct)).QueryHours;
+                Assert.Equal(stitched.QueryHours.Select(h => h.HourUtc == Hour(5) ? h with { QueryCpuSeconds = h.QueryCpuSeconds * 2 } : h), held);
+            });
+    }
+
+    /// <summary>#12860: the io hourly's floor hour and below may come from an older rollup, so the server-hour rollup does not answer them.</summary>
+    [Fact]
+    public async Task ServerHourly_AtAndBelowTheIoFloor_ReadsTheStitchedSource()
+    {
+        await WithStoreAsync(
+            async (c, ct) =>
+            {
+                await QueriesAsync(c, ct, Hour(6), 6);
+                await RunsAsync(c, ct);
+                await MaterializeIoHourlyAsync(c, ct);
+                await MaterializeAsync(c, ct, TimescaleSupport.CreateQueryStatsIntervalHourlySql);
+                await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.query_stats");
+                await MaterializeServerHourlyAsync(c, ct);
+                await DoubleServerHourAsync(c, ct, Hour(6));
+                await DoubleServerHourAsync(c, ct, Hour(4));
+            },
+            async (postgres, ct) =>
+            {
+                var read = await ReadOverAsync(postgres, Hour(6), AsOf, ct);
+                Assert.Equal(12, read.QueryHours.Single(h => h.HourUtc == Hour(6)).QueryCpuSeconds);
+                Assert.Equal(24, read.QueryHours.Single(h => h.HourUtc == Hour(4)).QueryCpuSeconds);
+            });
+    }
+
+    [Fact]
+    public async Task ServerHourly_WithNothingBuilt_ReadsTheStitchedSource()
+    {
+        await WithStoreAsync(
+            async (c, ct) =>
+            {
+                await QueriesAsync(c, ct, Hour(6), 6);
+                await RunsAsync(c, ct);
+                await MaterializeIoHourlyAsync(c, ct);
+                await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.query_stats");
+                await MaterializeServerHourlyAsync(c, ct);
+                await DarlingMcpTestData.ExecAsync(c, ct, $"DELETE FROM collect.{ServerHourlyRollup.View}");
+            },
+            async (postgres, ct) =>
+                Assert.Equal(Enumerable.Range(1, 6).Reverse().Select(h => Full(Hour(h))), (await ReadAsync(postgres, ct)).QueryHours));
+    }
+
+    /// <summary>#12860: every other hour held over 40 hours leaves 20 holes, read as 8 ranges that cover each hole once.</summary>
+    [Fact]
+    public void ServerHourly_ManyHoles_AreReadAsAtMostEightRanges_CoveringEachHoleOnce()
+    {
+        var from = DarlingMcpTestData.Naive(Start);
+        var held = Enumerable.Range(0, 20).ToDictionary(i => Start.AddHours(2 * i), i => None(Start.AddHours(2 * i)));
+
+        var ranges = DarlingPerfCastResizeReader.Gaps(from, from.AddHours(40), held);
+
+        Assert.Equal(8, ranges.Count);
+        for (var i = 0; i < 20; i++)
+        {
+            var hole = from.AddHours((2 * i) + 1);
+            Assert.Single(ranges, r => r.From <= hole && hole < r.To);
+        }
+    }
+
+    /// <summary>#12860: the run minutes statement starts while the hours statement is held.</summary>
+    [Fact]
+    public async Task TheRunMinutesStatement_StartsWhileTheHoursStatementIsHeld()
+    {
+        await WithStoreAsync(
+            async (c, ct) =>
+            {
+                await QueriesAsync(c, ct, Hour(6), 6);
+                await RunsAsync(c, ct);
+                await MaterializeIoHourlyAsync(c, ct);
+            },
+            async (postgres, ct) =>
+            {
+                var runsStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                async Task Hook(string statement)
+                {
+                    if (statement == "runs")
+                    {
+                        runsStarted.TrySetResult();
+                    }
+                    else
+                    {
+                        await runsStarted.Task.WaitAsync(Deadline, ct);
+                    }
+                }
+
+                var read = await DarlingPerfCastResizeReader.ReadAsync(
+                    postgres, ServerId, AsOf, Lookback, Deadline, CoverageOf(Start.AddDays(-1), AsOf), ct, beforeStatement: Hook);
+                Assert.Equal(6, read.QueryHours.Count);
+                Assert.True(runsStarted.Task.IsCompleted);
+            });
+    }
 }
