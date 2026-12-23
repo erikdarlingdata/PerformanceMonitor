@@ -37,6 +37,7 @@ public partial class ServerTab : UserControl
     private const int SystemEventsCpuTasksSubTabIndex = 8;
     private const int SystemEventsIoIssuesSubTabIndex = 9;
     private const int SystemEventsDefaultTraceSubTabIndex = 10;
+    private const int SystemEventsEntriesSubTabIndex = 11;
 
     /// <summary>Tab 18, System Events. Loads the active sub-tab only. The two chart sub-tabs share one SYSTEM feed, so one load renders both.</summary>
     private async System.Threading.Tasks.Task RefreshSystemEventsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
@@ -68,6 +69,9 @@ public partial class ServerTab : UserControl
                     break;
                 case SystemEventsIoIssuesSubTabIndex:
                     await LoadIoIssuesAsync(hoursBack, fromDate, toDate);
+                    break;
+                case SystemEventsEntriesSubTabIndex:
+                    await LoadSystemHealthEntriesAsync(hoursBack, fromDate, toDate);
                     break;
                 case SystemEventsDefaultTraceSubTabIndex:
                     await LoadDefaultTraceEventsAsync(hoursBack, fromDate, toDate);
@@ -157,6 +161,41 @@ public partial class ServerTab : UserControl
         ShowSystemHealthEmptyState(IoIssuesNoDataMessage, data.Count);
         IoIssuesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
         await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, IoIssuesWindowTruncatedBanner, hoursBack, fromDate, toDate);
+    }
+
+    private async System.Threading.Tasks.Task LoadSystemHealthEntriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    {
+        try
+        {
+            var data = await Task.Run(() => _dataService.GetSystemHealthAsync(_serverId, hoursBack, fromDate, toDate));
+            ShowSystemHealthEntries(SystemHealthEntryRow.NewestFirst(data));
+        }
+        catch (Exception) when (!ReadScope.IsCancelled)
+        {
+            ShowSystemHealthEntriesReadFailed();
+            throw;
+        }
+
+        await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, SystemHealthEntriesWindowTruncatedBanner, hoursBack, fromDate, toDate);
+    }
+
+    internal const string SystemHealthEntriesEmptyText = "No system_health entries in this window.";
+    internal const string SystemHealthEntriesFailedText = "The system_health entries could not be read.";
+
+    internal void ShowSystemHealthEntries(List<SystemHealthEntryRow> rows)
+    {
+        _seEntriesFilterMgr!.UpdateData(rows);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(SystemHealthEntriesNoDataMessage, SystemHealthEntriesEmptyText);
+        ShowSystemHealthEmptyState(SystemHealthEntriesNoDataMessage, rows.Count);
+        SystemHealthEntriesCountIndicator.Text = rows.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(rows.Count, "entry", "entries") : "";
+    }
+
+    internal void ShowSystemHealthEntriesReadFailed()
+    {
+        _seEntriesFilterMgr!.UpdateData(new List<SystemHealthEntryRow>());
+        PerformanceMonitor.Ui.EmptyState.SetMessage(SystemHealthEntriesNoDataMessage, SystemHealthEntriesFailedText);
+        SystemHealthEntriesNoDataMessage.Visibility = Visibility.Visible;
+        SystemHealthEntriesCountIndicator.Text = "";
     }
 
     private async System.Threading.Tasks.Task LoadDefaultTraceEventsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
