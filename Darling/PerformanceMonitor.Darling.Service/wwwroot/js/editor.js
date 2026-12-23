@@ -1254,7 +1254,7 @@ export function buildComposedPanelBody(p, opts) {
 
   function groupByBlock(m) {
     const dims = dimNamesForMeasure(m, compose);
-    const disabled = p.shape === "scalar";
+    const disabled = p.shape === "scalar" && p.viz !== "table";
     const chips = dims.map((d) => {
       const on = (p.groupBy || []).includes(d);
       const btn = el("button", { class: "chip" + (on ? " on" : ""), type: "button", text: dimLabel(d), "aria-pressed": on ? "true" : "false" });

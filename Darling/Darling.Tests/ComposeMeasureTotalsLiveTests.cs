@@ -190,6 +190,54 @@ public sealed class ComposeMeasureTotalsLiveTests
         Assert.Equal(new[] { "450" }, await TableAsync(connection, string.Empty));
     }
 
+    [Fact]
+    public async Task AGroupedTableCutAtTheDefaultLimit_CarriesANotice_AndAFullOneDoesNot()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #12833 notice test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenAsync(scratch.ConnectionString);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        /* A row before the window keeps the data-start notice out of the answer. */
+        await InsertAsync(connection, "memory_clerks", WindowStart.AddHours(-1), ("clerk_type", "earlier"), ("memory_mb", 1m));
+        await using (var seed = new NpgsqlCommand(
+            "INSERT INTO collect.memory_clerks (collection_id, collection_time, server_id, server_name, clerk_type, memory_mb) " +
+            "SELECT 1000000 + g, $1, $2, $3, 'clerk_' || g, g FROM generate_series(1, $4) AS g", connection))
+        {
+            seed.Parameters.AddWithValue(NpgsqlDbType.Timestamp, C1);
+            seed.Parameters.AddWithValue(ServerId);
+            seed.Parameters.AddWithValue(ServerName);
+            seed.Parameters.AddWithValue(ComposeLimits.MaxTopN + 1);
+            await seed.ExecuteNonQueryAsync(ct);
+        }
+
+        var cut = await RunTableAsync(dataSource);
+        Assert.Equal(ComposeLimits.MaxTopN, cut["rows"]!.AsArray().Count);
+        Assert.NotNull(cut["notice"]);
+
+        await using (var delete = new NpgsqlCommand("DELETE FROM collect.memory_clerks WHERE clerk_type = 'clerk_1'", connection))
+        {
+            await delete.ExecuteNonQueryAsync(ct);
+        }
+
+        var full = await RunTableAsync(dataSource);
+        Assert.Equal(ComposeLimits.MaxTopN, full["rows"]!.AsArray().Count);
+        Assert.Null(full["notice"]);
+    }
+
+    private static async Task<JsonObject> RunTableAsync(NpgsqlDataSource dataSource)
+    {
+        var body = (JsonObject)JsonNode.Parse(
+            "{\"panel\":{\"source\":\"memory_clerks\",\"measure\":\"clerk_memory_mb\",\"aggregate\":\"avg\",\"viz\":\"table\",\"groupBy\":[\"clerk_type\"]},\"hours\":1}")!;
+        var outcome = await DarlingWebEndpoints.RunComposedPanelAsync(
+            dataSource, body, TestContext.Current.CancellationToken, nowUtc: DateTime.SpecifyKind(WindowEnd, DateTimeKind.Utc));
+        Assert.True(outcome.Payload is not null, outcome.Error);
+        return outcome.Payload!;
+    }
+
     private static async Task<List<string>> TableAsync(NpgsqlConnection connection, string shape)
     {
         var ct = TestContext.Current.CancellationToken;

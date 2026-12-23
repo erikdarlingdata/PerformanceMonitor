@@ -44,18 +44,6 @@ public class CustomAlertRuleDefinitionTests
         Assert.Equal(1.0, def.WindowHours);
     }
 
-    /// <summary>#12833: a rule saved with a grouped table metric keeps parsing as one value.</summary>
-    [Fact]
-    public void AGroupedTableMetric_StillParsesAsOneValue()
-    {
-        var (def, error) = CustomAlertRuleDefinition.TryParse(
-            "{" + Metric.Replace("\"hours\":1", "\"hours\":1,\"viz\":\"table\",\"groupBy\":[\"wait_type\"]") +
-            ",\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1000}}");
-
-        Assert.Null(error);
-        Assert.Equal(PanelMode.Scalar, def!.Plan.Mode);
-    }
-
     [Fact]
     public void FullRule_Parses_AllFields()
     {

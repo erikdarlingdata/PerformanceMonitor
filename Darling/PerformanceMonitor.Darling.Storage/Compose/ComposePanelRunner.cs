@@ -599,6 +599,12 @@ internal static class ComposePanelRunner
 
             var clientSeconds = ComposeClientDeadlineSeconds(composedQuerySeconds, clientDeadlineHeadroomSeconds);
             var rows = await RunComposedQueryAsync(postgres, compiled!, clientSeconds, cancellationToken, snapshot?.Connection);
+            var defaultTopNCut = plan!.TopNDefaulted && rows.Count > plan.TopN;
+            if (defaultTopNCut)
+            {
+                rows.RemoveAt(rows.Count - 1);
+            }
+
             if (snapshot is not null)
             {
                 await snapshot.DisposeAsync();
@@ -645,6 +651,7 @@ internal static class ComposePanelRunner
             if (ComposeStoreAvailability.CombineNotices(
                     retentionNotice,
                     ComposeStoreAvailability.BuildRowCapNotice(plan.Mode, rows.Count, rows.Count >= ComposeLimits.HardRowCap ? EarliestBucket(rows) : null),
+                    defaultTopNCut ? ComposeStoreAvailability.BuildDefaultTopNNotice(plan.TopN) : null,
                     ComposeSourceRouter.FleetAutoHourNoteFor(plan, (end - start).TotalSeconds, fleetScope)) is string notice)
             {
                 payload["notice"] = notice;
@@ -754,7 +761,7 @@ internal static class ComposePanelRunner
 
         var timeSeries = mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries;
         const string timeSeriesRemedy = "Narrow the window (a smaller 'hours', or 'windowStart' and 'windowEnd' for the part you need), use a coarser timeBucket, add a filter, or lower topN to see the rest.";
-        const string otherRemedy = "Add a filter or lower topN, or narrow the window, to see the rest.";
+        const string otherRemedy = "Add a filter, set or lower topN, or narrow the window, to see the rest.";
         McpResponseBudget.CapArray(
             payload, "rows", timeSeries ? "newest rows kept, oldest first" : "ranked order", "rows",
             _ => (timeSeries ? timeSeriesRemedy : otherRemedy) + (overlayNote is null ? "" : " " + overlayNote),

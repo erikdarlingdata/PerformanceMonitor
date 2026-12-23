@@ -656,7 +656,7 @@ internal static class ComposeStoreAvailability
     /// The row-cap sibling of <see cref="BuildRetentionNotice"/> (#1687): a time-series panel over
     /// <see cref="ComposeLimits.HardRowCap"/> is cut by the compiler's LIMIT, so the numbers are right and the window is
     /// wrong. <paramref name="rowCount"/> landing exactly on the cap is the only signal, so an exact fit reports too.
-    /// <para>Time-series shapes only: a Ranked LIMIT is the user's topN.</para>
+    /// <para>Time-series shapes only: a server-chosen Ranked limit has <see cref="BuildDefaultTopNNotice"/>.</para>
     /// <para>#7729: <paramref name="firstBucketUtc"/>, the earliest bucket held, says where the data starts.</para>
     /// </summary>
     internal static string? BuildRowCapNotice(PanelMode mode, int rowCount, DateTime? firstBucketUtc = null)
@@ -671,6 +671,10 @@ internal static class ComposeStoreAvailability
             CultureInfo.InvariantCulture,
             $"Row cap reached. This panel shows the most recent {ComposeLimits.HardRowCap:N0} buckets of the window{from}, not the whole of it. Coarsen the time bucket or narrow the group-by to fit the window into fewer rows.");
     }
+
+    /// <summary>The notice for a grouped table cut at the limit the server chose (#12833).</summary>
+    internal static string BuildDefaultTopNNotice(int topN) =>
+        string.Create(CultureInfo.InvariantCulture, $"The result stops at the highest {topN:N0} groups, highest first, and more groups exist. Add a filter or set topN to narrow it.");
 
     /// <summary>
     /// Joins the notices that apply into the single <c>notice</c> string the payload carries, or null when none do. Separate so the

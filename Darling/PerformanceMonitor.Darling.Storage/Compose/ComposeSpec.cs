@@ -175,8 +175,8 @@ public sealed record ComposeFilterValue(IReadOnlyList<string>? Literals, string?
 /// that resolves to bound parameters.</summary>
 public sealed record ComposeFilter(ComposeDimension Dimension, ComposeFilterOp Op, ComposeFilterValue Value);
 
-/// <summary>Which shape the compiler emits — chosen by which of timeBucket / topN the panel sets
-/// (both together = <see cref="RankedTimeSeries"/>, #2734).</summary>
+/// <summary>Which shape the compiler emits, chosen by which of timeBucket / topN the panel sets
+/// (both = <see cref="RankedTimeSeries"/>, #2734; a grouped table with neither is <see cref="Ranked"/>, #12833).</summary>
 public enum PanelMode
 {
     /// <summary>Bucketed over time: <c>date_trunc</c> + GROUP BY bucket [+ dims], ordered by bucket.</summary>
@@ -213,6 +213,9 @@ public sealed record PanelPlan
     public PanelMode Mode { get; init; }
     public ComposeTimeBucket TimeBucket { get; init; }
     public int TopN { get; init; }
+
+    /// <summary>The server chose <see cref="TopN"/> (#12833), so a cut answer says so.</summary>
+    public bool TopNDefaulted { get; init; }
 
     /// <summary>Whether a <see cref="PanelMode.RankedTimeSeries"/> panel folds the non-top-N remainder into one "(other)" series (#2734,
     /// default OFF). ON, the series sum to the window total at every bucket. OFF, the panel under-reports the total by the excluded
@@ -684,7 +687,7 @@ public static class ComposeSpec
         }
 
         /* mode: timeBucket + topN together => rank-then-bucket (#2734); a real timeBucket alone => time
-           series; else topN => ranked; else scalar. */
+           series; else topN => ranked; else scalar (a grouped table becomes ranked below). */
         var bucket = ComposeTimeBucket.None;
         var bucketWire = Str(panel, "timeBucket");
         if (bucketWire is not null && !MeasureCatalog.TryParseTimeBucket(bucketWire, out bucket))
@@ -758,7 +761,8 @@ public static class ComposeSpec
         }
 
         /* #12833: a grouped table with no topN ranks every group, since a single value returns one arbitrary group. */
-        if (rankGroupedTable && mode == PanelMode.Scalar && groupBy!.Count > 0 && viz == "table")
+        var topNDefaulted = rankGroupedTable && mode == PanelMode.Scalar && groupBy!.Count > 0 && viz == "table";
+        if (topNDefaulted)
         {
             mode = PanelMode.Ranked;
             topN = ComposeLimits.MaxTopN;
@@ -862,6 +866,7 @@ public static class ComposeSpec
             Mode = mode,
             TimeBucket = bucket,
             TopN = topN,
+            TopNDefaulted = topNDefaulted,
             IncludeOther = includeOther,
             Filters = filters!,
             GroupBy = groupBy!,
