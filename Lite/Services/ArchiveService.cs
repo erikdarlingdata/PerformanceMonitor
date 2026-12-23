@@ -2715,9 +2715,10 @@ COPY (
 
     /// <summary>
     /// #12229: warms what a process's first analysis comparison would read cold: Query Store archive footers
-    /// (<see cref="ArchiveIdBounds.WarmAsync"/>) and table archive spans (<see cref="DuckDbInitializer.WarmArchiveSpansAsync"/>).
+    /// (<see cref="ArchiveIdBounds.WarmAsync"/>) table archive spans (<see cref="DuckDbInitializer.WarmArchiveSpansAsync"/>)
+    /// and the day rows <c>get_object_usage</c> reads (<see cref="DuckDbInitializer.WarmArchiveDayRowsAsync"/>, #12953).
     /// Run at start (after archival and retention) and after the archive changes. Each read takes one limiter slot and
-    /// the read lock per file or span, so a writer waits for one read at most. A stop or fault ends it, since the
+    /// the read lock per file or span, and one for all new day rows, so a writer waits for one read at most. A stop or fault ends it, since the
     /// reader reads what it needs itself. Returns newly read footers and spans, (0, 0) if ended early.
     /// </summary>
     internal async Task<(int Footers, int Spans)> WarmArchiveReadsAsync(CancellationToken cancellationToken)
@@ -2729,13 +2730,14 @@ COPY (
             var footers = await ArchiveIdBounds.WarmAsync(
                 _duckDb, PerformanceMonitorLite.Analysis.DuckDbFactCollector.TextsTable, floor, cancellationToken).ConfigureAwait(false);
             var spans = await _duckDb.WarmArchiveSpansAsync(DuckDbInitializer.FactPassArchiveSpans, cancellationToken).ConfigureAwait(false);
+            var dayRowFiles = await _duckDb.WarmArchiveDayRowsAsync(cancellationToken).ConfigureAwait(false);
             var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
             /* #12240: logged when the warm read footers or spans, or was slow. */
-            if (footers > 0 || spans > 0 || elapsed > ReadLockWaitTally.SlowReadThreshold)
+            if (footers > 0 || spans > 0 || dayRowFiles > 0 || elapsed > ReadLockWaitTally.SlowReadThreshold)
             {
                 _logger?.LogInformation(
-                    "Archive reads warmed: {Footers} footer range file(s) and {Spans} archive span(s) in {Ms} ms",
-                    footers, spans, (long)elapsed.TotalMilliseconds);
+                    "Archive reads warmed: {Footers} footer range file(s), {Spans} archive span(s) and the day rows of {DayRowFiles} Query Store file(s) in {Ms} ms",
+                    footers, spans, dayRowFiles, (long)elapsed.TotalMilliseconds);
             }
 
             return (footers, spans);

@@ -215,7 +215,8 @@ JOIN wanted AS w
         long parseTicks = 0, executeTicks = 0, fetchTicks = 0;
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = ObjectUsageStatementsSqlFor(dayPlan, throughUtc);
+            var sql = ObjectUsageStatementsSqlFor(dayPlan, throughUtc);
+            var keptSql = OverKeptFiles(sql, open is null ? _duckDb.ArchiveDayRowsNow() : null, serverId, windowStartUtc, dayPlan, throughUtc);
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
             command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
@@ -223,7 +224,7 @@ JOIN wanted AS w
                aggregate before it hands over a row), fetch is the rest of the loop: the column reads and ReadAsync for each row, less the parse. */
             var executeStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             /* #11909: the statement read is profiled when the diagnostic switch is on (DuckDbReadProfile), so a slow field read can be split by operator. */
-            using var reader = await command.ExecuteProfiledReaderAsync("object_usage_statements");
+            using var reader = await ExecuteOverKeptFilesAsync(command, keptSql, sql, "object_usage_statements");
             var hasRow = await reader.ReadAsync();
             var fetchStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             executeTicks = fetchStarted - executeStarted;
@@ -310,16 +311,23 @@ JOIN wanted AS w
             /* #12459: no plan reads the rows, see GetObjectReferencesAsync. */
             dayPlan ??= ObjectUsageDayPlan.None;
 
+            /* #12953: the caller's transaction keeps the statements over the view. */
+            var kept = open is null ? _duckDb.ArchiveDayRowsNow() : null;
+
             DateTime? from = null;
             DateTime? to = null;
             int? daysWithData = null;
             using (var span = connection.CreateCommand())
             {
-                span.CommandText = ObjectUsageThroughSqlFor(ObjectUsageExecutionSpanSql, throughUtc);
                 span.Parameters.Add(new DuckDBParameter { Value = serverId });
                 span.Parameters.Add(new DuckDBParameter { Value = databaseName });
                 span.Parameters.Add(new DuckDBParameter { Value = start });
-                using var reader = await span.ExecuteReaderAsync();
+                using var reader = await ExecuteOverKeptFilesAsync(
+                    span,
+                    kept is null
+                        ? null
+                        : "SELECT MIN(min_start), MAX(max_ct), COUNT(DISTINCT day) FROM " + kept.SourceSql(serverId, start, "$3", throughUtc, databaseName, "$2"),
+                    ObjectUsageThroughSqlFor(ObjectUsageExecutionSpanSql, throughUtc));
                 if (await reader.ReadAsync())
                 {
                     daysWithData = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture);
@@ -334,12 +342,13 @@ JOIN wanted AS w
             var modules = new List<ObjectExecutionTotals>();
             using (var command = connection.CreateCommand())
             {
-                command.CommandText = ObjectUsageExecutionsSqlFor(dayPlan, throughUtc);
+                var sql = ObjectUsageExecutionsSqlFor(dayPlan, throughUtc);
                 command.Parameters.Add(new DuckDBParameter { Value = serverId });
                 command.Parameters.Add(new DuckDBParameter { Value = databaseName });
                 command.Parameters.Add(new DuckDBParameter { Value = start });
                 var executeStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-                using var reader = await command.ExecuteProfiledReaderAsync("object_usage_executions");
+                using var reader = await ExecuteOverKeptFilesAsync(
+                    command, OverKeptFiles(sql, kept, serverId, start, dayPlan, throughUtc), sql, "object_usage_executions");
                 var hasRow = await reader.ReadAsync();
                 var fetchStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 executeTicks = fetchStarted - executeStarted;
