@@ -12,6 +12,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 
@@ -31,6 +32,10 @@ public partial class CollectorScheduleEditorWindow : Window
     /// </summary>
     public bool Saved { get; private set; }
 
+    /// <summary>How "Reset to Defaults" and "Apply Default to All Servers" ask to go on (text, caption, icon), a Yes/No message box unless a test sets it.</summary>
+    internal Func<string, string, MessageBoxImage, MessageBoxResult> AskYesNo { get; set; } =
+        static (text, caption, image) => MessageBox.Show(text, caption, MessageBoxButton.YesNo, image);
+
     /// <summary>
     /// Opens the editor for a specific server's schedule.
     /// </summary>
@@ -48,7 +53,7 @@ public partial class CollectorScheduleEditorWindow : Window
 
         Title = $"Collector Schedules: {serverDisplayName}";
         HeaderText.Text = $"Collector Schedules: {serverDisplayName}";
-        SubHeaderText.Visibility = Visibility.Collapsed;
+        SubHeaderText.Text = "This server's custom schedule.";
 
         SetupCopyFromServerCombo();
         LoadServerSchedule();
@@ -70,19 +75,90 @@ public partial class CollectorScheduleEditorWindow : Window
 
         Title = "Default Collector Schedule";
         HeaderText.Text = "Default Collector Schedule";
-        SubHeaderText.Text = "This schedule applies to all servers without a custom override.";
+        SubHeaderText.Text = "The schedule for every server without its own override.";
 
         /* Hide server-specific controls */
         UseDefaultCheckBox.Visibility = Visibility.Collapsed;
         CopyFromDefaultButton.Visibility = Visibility.Collapsed;
 
-        _editingSchedules = CloneScheduleList(_scheduleManager.GetDefaultSchedule());
-        ScheduleGrid.ItemsSource = _editingSchedules;
-        DetectActivePreset();
+        LoadDefaultSchedule();
         SetDeltaBoundHint();
         SetLookBackHint();
         SetRunAtHint();
         RefreshNextRunText();
+    }
+
+    private void LoadDefaultSchedule()
+    {
+        _editingSchedules = CloneScheduleList(_scheduleManager.GetDefaultSchedule());
+        BindGrid();
+        DetectActivePreset();
+    }
+
+    /* A new ItemsSource is filtered again, so every bind goes through here. */
+    private void BindGrid()
+    {
+        ScheduleGrid.ItemsSource = null;
+        ScheduleGrid.ItemsSource = _editingSchedules;
+        ApplyFilter();
+    }
+
+    private void ApplyFilter() =>
+        CollectorScheduleFilter.Apply(ScheduleGrid, _editingSchedules, s => s.Name, s => s.Enabled,
+            FilterBox.Text, DisabledOnlyCheckBox.IsChecked == true, NoMatchText);
+
+    private void Filter_Changed(object sender, RoutedEventArgs e) => ApplyFilter();
+
+    private void FilterBox_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Escape && FilterBox.Text.Length > 0)
+        {
+            FilterBox.Clear();
+            e.Handled = true;   /* clears the text instead of closing the window; Escape in an empty box still cancels */
+        }
+    }
+
+    private void ResetDefaults_Click(object sender, RoutedEventArgs e)
+    {
+        var result = AskYesNo(
+            "Replace the current values with the built-in default frequencies and retention, and clear every run time?",
+            "Reset to Defaults", MessageBoxImage.Question);
+
+        if (result != MessageBoxResult.Yes) return;
+
+        _editingSchedules = ScheduleManager.GetDefaultSchedules();
+        BindGrid();
+        DetectActivePreset();
+        RefreshNextRunText();
+    }
+
+    /* Written at once, apart from Save, and the window re-reads so it shows what is stored. */
+    private void ApplyDefaultToAll_Click(object sender, RoutedEventArgs e)
+    {
+        var result = AskYesNo(
+            "Reset every server to the default schedule?\n\n" +
+            "This removes all per-server schedule overrides and run times; the default schedule and run times are not changed. " +
+            "This can't be undone.",
+            "Apply Default to All Servers", MessageBoxImage.Warning);
+
+        if (result != MessageBoxResult.Yes) return;
+
+        var removed = _scheduleManager.RemoveAllServerOverrides();
+        Saved = true;
+
+        if (_isEditingDefault)
+        {
+            LoadDefaultSchedule();
+            RefreshNextRunText();
+        }
+        else
+        {
+            LoadServerSchedule();
+        }
+
+        StatusText.Text = removed == 0
+            ? "No server had its own schedule."
+            : $"Removed {removed} server schedule override(s). Every server now follows the default schedule.";
     }
 
     private void SetupCopyFromServerCombo()
@@ -108,7 +184,7 @@ public partial class CollectorScheduleEditorWindow : Window
         UseDefaultCheckBox.IsChecked = usesDefault;
 
         _editingSchedules = CloneScheduleList(_scheduleManager.GetSchedulesForServer(_serverId!));
-        ScheduleGrid.ItemsSource = _editingSchedules;
+        BindGrid();
         UpdateEditableState(usesDefault);
         DetectActivePreset();
         SetRunAtHint();
@@ -124,6 +200,7 @@ public partial class CollectorScheduleEditorWindow : Window
         CopyFromDefaultButton.IsEnabled = editable;
         CopyFromServerButton.IsEnabled = editable;
         CopyFromServerCombo.IsEnabled = editable;
+        ResetDefaultsButton.IsEnabled = editable;
 
         StatusText.Text = usesDefault
             ? "Using default schedule (read-only). Uncheck 'Use default schedule' to customize this server."
@@ -138,7 +215,7 @@ public partial class CollectorScheduleEditorWindow : Window
 
         /* Reset to a fresh copy of the default schedule; UpdateEditableState makes it read-only when 'use default' is checked. */
         _editingSchedules = CloneScheduleList(_scheduleManager.GetDefaultSchedule());
-        ScheduleGrid.ItemsSource = _editingSchedules;
+        BindGrid();
 
         UpdateEditableState(usesDefault);
         DetectActivePreset();
@@ -192,8 +269,7 @@ public partial class CollectorScheduleEditorWindow : Window
         }
 
         ScheduleManager.ApplyPreset(_editingSchedules, presetName);
-        ScheduleGrid.ItemsSource = null;
-        ScheduleGrid.ItemsSource = _editingSchedules;
+        BindGrid();
         DetectActivePreset();
         RefreshNextRunText();
     }
@@ -209,7 +285,7 @@ public partial class CollectorScheduleEditorWindow : Window
         if (result != MessageBoxResult.Yes) return;
 
         _editingSchedules = CloneScheduleList(_scheduleManager.GetDefaultSchedule());
-        ScheduleGrid.ItemsSource = _editingSchedules;
+        BindGrid();
         DetectActivePreset();
         RefreshNextRunText();
     }
@@ -228,7 +304,7 @@ public partial class CollectorScheduleEditorWindow : Window
         if (result != MessageBoxResult.Yes) return;
 
         _editingSchedules = CloneScheduleList(_scheduleManager.GetSchedulesForServer(sourceServerId));
-        ScheduleGrid.ItemsSource = _editingSchedules;
+        BindGrid();
         DetectActivePreset();
         RefreshNextRunText();
     }
@@ -247,6 +323,16 @@ public partial class CollectorScheduleEditorWindow : Window
         bool revertingToDefault = !_isEditingDefault && UseDefaultCheckBox.IsChecked == true;
         if (!revertingToDefault && !ValidateSchedule(out var error))
         {
+            /* The refused row may be hidden by the filter. */
+            var refused = ScheduleGrid.SelectedItem;
+            FilterBox.Clear();
+            DisabledOnlyCheckBox.IsChecked = false;
+            if (refused != null)
+            {
+                ScheduleGrid.SelectedItem = refused;
+                ScheduleGrid.ScrollIntoView(refused);
+            }
+
             MessageBox.Show(error, "Collector Schedules", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }

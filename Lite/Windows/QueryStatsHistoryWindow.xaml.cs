@@ -316,6 +316,16 @@ public partial class QueryStatsHistoryWindow : Window
     private async void ViewPlan_Click(object sender, RoutedEventArgs e)
         => await _planActions.ViewPlanAsync(FetchPlanAsync, $"Est Plan - {_queryHash}", _queryText);
 
+    /* #12805: the plan the server's cache holds now, not the stored one. */
+    private async System.Threading.Tasks.Task<string?> FetchCachedPlanAsync()
+    {
+        if (string.IsNullOrEmpty(_queryHash) || string.IsNullOrEmpty(_connectionString)) return null;
+        return await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(_connectionString, _queryHash));
+    }
+
+    private async void ViewCachedPlan_Click(object sender, RoutedEventArgs e)
+        => await _planActions.ViewPlanAsync(FetchCachedPlanAsync, $"Cached Plan - {_queryHash}", _queryText);
+
     private async void GetActualPlan_Click(object sender, RoutedEventArgs e)
         /* #5639: the stored plan feeds the data-modification check, read before the prompt (read-only). An empty or
            all-zero hash names no particular query, so no plan is looked up by it: the check shows the warning. */

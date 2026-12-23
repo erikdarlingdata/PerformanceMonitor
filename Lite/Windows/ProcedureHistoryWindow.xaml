@@ -25,8 +25,9 @@
                     <MenuItem.Icon><TextBlock Text="&#x1F4CA;"/></MenuItem.Icon>
                 </MenuItem>
                 <Separator/>
-                <MenuItem Header="_View Stored Plan" Click="ViewPlan_Click">
-                    <MenuItem.Icon><TextBlock Text="&#x1F50D;"/></MenuItem.Icon>
+                <!-- #12805: Lite keeps no procedure plan, so this reads the server's plan cache and is named as the Viewer names that read. -->
+                <MenuItem Header="View Cac_hed Plan" Click="ViewPlan_Click">
+                    <MenuItem.Icon><TextBlock Text="&#x1F310;"/></MenuItem.Icon>
                 </MenuItem>
             </ContextMenu>
         </ResourceDictionary>
