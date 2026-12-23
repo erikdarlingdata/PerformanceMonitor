@@ -386,11 +386,11 @@ public sealed class PgCollectorsOnOldTargetsLiveTests(ITestOutputHelper output)
         await PgSchemaReads.ExecuteAsync(admin, "CREATE DATABASE " + database, ct);
         try
         {
-            /* The extra statement in front moves every parse position in the second send. */
-            var replaced = "CREATE OR REPLACE VIEW public.v AS SELECT id FROM public.t WHERE id > 0";
+            /* The SQL body uses the RETURN form: Npgsql splits a command at every semicolon, one inside BEGIN ATOMIC too. */
+            var replaced = new List<string> { "CREATE OR REPLACE VIEW public.v AS SELECT id FROM public.t WHERE id > 0" };
             if (major >= 14)
             {
-                replaced += "; CREATE OR REPLACE FUNCTION public.f() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT count(*) FROM public.t WHERE id > 0; END";
+                replaced.Add("CREATE OR REPLACE FUNCTION public.f() RETURNS bigint LANGUAGE sql RETURN (SELECT count(*) FROM public.t WHERE id > 0)");
             }
 
             await using (var seed = await PgSchemaReads.OpenAsync(inDatabase, ct))
@@ -425,7 +425,11 @@ public sealed class PgCollectorsOnOldTargetsLiveTests(ITestOutputHelper output)
             await using (var change = await PgSchemaReads.OpenAsync(inDatabase, ct))
             {
                 await PgSchemaReads.ExecuteAsync(change, "ALTER TABLE public.t ADD COLUMN extra text; CREATE INDEX t_ix ON public.t (id)", ct);
-                await PgSchemaReads.ExecuteAsync(change, replaced, ct);
+                foreach (var statement in replaced)
+                {
+                    await PgSchemaReads.ExecuteAsync(change, statement, ct);
+                }
+
                 if (major < 14)
                 {
                     await PgSchemaReads.ExecuteAsync(change, "CREATE FUNCTION public.f() RETURNS bigint LANGUAGE sql AS 'SELECT count(*) FROM public.t'", ct);
@@ -439,7 +443,8 @@ public sealed class PgCollectorsOnOldTargetsLiveTests(ITestOutputHelper output)
 
             await using (var again = await PgSchemaReads.OpenAsync(inDatabase, ct))
             {
-                await PgSchemaReads.ExecuteAsync(again, "SELECT 1; " + replaced, ct);
+                /* One EXECUTE string holds several statements, so each one starts further in, which moves its parse positions. */
+                await PgSchemaReads.ExecuteAsync(again, $"DO $do$ BEGIN EXECUTE $sql$SELECT 1; {string.Join("; ", replaced)}$sql$; END $do$", ct);
             }
 
             Assert.Equal(changes, await PassAsync());
