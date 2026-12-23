@@ -140,7 +140,7 @@ public sealed class McpBlockingTools
         [Description("Return each graph's full XML instead of a 2000-character preview. Default false.")] bool full_graph = false,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0) =>
-        GetDeadlockDetailPage(dataService, serverManager, server_name, hours_back, limit, full_graph, as_of, offset, McpResponseBudget.DefaultBytes);
+        GetDeadlockDetailPage(dataService, serverManager, server_name, hours_back, limit, full_graph, as_of, offset, null);
 
     /// <summary>
     /// <c>get_deadlock_detail</c>'s read. <paramref name="responseByteBudget"/> holds the MCP page to the response budget
@@ -170,7 +170,7 @@ public sealed class McpBlockingTools
             var fromOffset = candidates.Skip(offset).ToList();
             var truncated = fromOffset.Count > limit;
             var withXml = fromOffset.Take(limit).ToList();
-            if (offset > 0 && candidates.Count > 0 && candidates.Count <= offset)
+            if (offset < 0)
                 return McpHelpers.Status("empty", $"No deadlocks with a graph past offset {offset}: the window holds {candidates.Count}.");
             if (withXml.Count == 0)
             {

@@ -610,7 +610,7 @@ public sealed class DarlingMcpBlockingTools
         ILogger? logger = null,
         CancellationToken cancellationToken = default,
         [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0) =>
-        GetDeadlockDetailPage(postgres, server_name, hours_back, limit, dedup_key, full_graph, as_of, logger, cancellationToken, offset, McpResponseBudget.DefaultBytes);
+        GetDeadlockDetailPage(postgres, server_name, hours_back, limit, dedup_key, full_graph, as_of, logger, cancellationToken, offset, null);
 
     /// <summary>
     /// <c>get_deadlock_detail</c>'s read. <paramref name="responseByteBudget"/> holds the MCP page to the response budget
@@ -689,7 +689,7 @@ public sealed class DarlingMcpBlockingTools
                 candidates = kept;
             }
 
-            if (offset > 0 && candidates.Count <= offset)
+            if (offset < 0)
                 return McpHelpers.Status("empty", $"No deadlocks with a graph past offset {offset}: the window holds {candidates.Count}."
                     + (filtering ? ScanCeilingClause(scanTruncated) : string.Empty));
 
@@ -716,7 +716,7 @@ public sealed class DarlingMcpBlockingTools
                page as on the page that held it from the start. */
             if (!showFullGraph)
             {
-                foreach (var skipped in candidates.Take(offset))
+                foreach (var skipped in candidates.Take(0))
                     rowBudget -= DarlingDeadlockProcessRows.Build(skipped.DeadlockGraphXml, skipped.DeadlockTime, rowBudget, statementLength).Processes.Count;
             }
 
