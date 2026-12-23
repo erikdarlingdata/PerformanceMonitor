@@ -74,7 +74,7 @@ public sealed class WebClickthroughStaleStateTests
         /* CPU, Threads, Memory, Blocking and Deadlocks: n/a with the age, never 0% / OK / workers / ok. */
         for (var i = 0; i < 5; i++)
         {
-            Assert.Contains("n/a", texts[i], StringComparison.Ordinal);
+            Assert.Contains("--", texts[i], StringComparison.Ordinal);
             Assert.Contains("last collected 12d ago", texts[i], StringComparison.Ordinal);
             Assert.Contains("sev-Unknown", offline[i].GetProperty("cls").GetString(), StringComparison.Ordinal);
         }
@@ -180,7 +180,7 @@ public sealed class WebClickthroughStaleStateTests
     {
         var r = Run("azureThreads");
         Assert.DoesNotContain(Texts(r.GetProperty("azure")), t => t.StartsWith("Threads", StringComparison.Ordinal));
-        Assert.Equal("Threadsn/a", Texts(r.GetProperty("box"))[1]);
+        Assert.Equal("Threads--", Texts(r.GetProperty("box"))[1]);
     }
 
     /// <summary>#7590: a server whose connect failed shows its last values as "last known" in the Unknown tone and a Collectors chip that says collection is waiting on the connection with the error, not "Stale" and not the stale-server n/a tiles.</summary>

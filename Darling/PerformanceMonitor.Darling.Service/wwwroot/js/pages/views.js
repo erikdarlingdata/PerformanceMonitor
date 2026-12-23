@@ -25,7 +25,7 @@
  * descriptions) reaches the DOM through el()/textContent (R4 — never innerHTML).
  */
 
-import { el, mount, apiGetFleet, loadingStrip, errorStrip, emptyStrip, noticeStrip, relTime, localTime, localizeIsoText, localizeAlertDetail, fmtNum, isStateZero, storeHash } from "../util.js";
+import { el, mount, apiGetFleet, loadingStrip, errorStrip, emptyStrip, noticeStrip, relTime, localTime, localizeIsoText, localizeAlertDetail, fmtNum, alertValueText, storeHash } from "../util.js";
 import { rollingHoursPicker } from "../page-range.js";
 import { renderPanel, setPanelSignal, VIZ } from "../panels.js";
 import { holdsPage, keepScroll, refreshGridInPlace, showAround, showPage, showRefreshError } from "../refresh-in-place.js";
@@ -1119,12 +1119,6 @@ function notShownCard(title, message) {
   ]);
 }
 
-/* One side of the alert's value line: a state-only row's stored 0 (util.js's isStateZero, the rule Alert History applies) is not a
-   reading and shows as the dash Alert History shows; anything else is the number, in this page's format. */
-function stateOrNum(a, key) {
-  return isStateZero(a, key) ? "—" : fmtNum(a[key], 1);
-}
-
 /* The header cell: the endpoint's own alert facts, rendered directly (no read — they arrived with the envelope).
    A null `alert` (stale/no match) renders the honest empty state instead of blank fields. */
 function renderAlertHeaderCell(cell, opts) {
@@ -1145,8 +1139,8 @@ function renderAlertHeaderCell(cell, opts) {
     if (typeof a.current_value === "number" || typeof a.threshold_value === "number") {
       /* A state-only row's stored zeros are not readings (stateOrNum): the line is left out when both sides are dashes
          rather than print 0 against 0, the way Alert History shows a dash in each column. */
-      const current = stateOrNum(a, "current_value");
-      const threshold = stateOrNum(a, "threshold_value");
+      const current = alertValueText(a, "current_value");
+      const threshold = alertValueText(a, "threshold_value");
       if (current !== "—" || threshold !== "—") {
         rows.push(["Value vs threshold", "current " + current + " vs threshold " + threshold]);
       }

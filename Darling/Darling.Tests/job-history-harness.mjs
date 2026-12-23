@@ -143,7 +143,7 @@ try {
   const snapshot = (root) => ({
     calls: historyCalls(),
     selects: Object.fromEntries(["Server", "Status", "Category", "Rows"].map((l) => [l, byLabel(root, l).value])),
-    window: pickerText(root, "Window"),
+    window: pickerText(root, "Time Range"),
     job: byLabel(root, "Job name").value,
     jobFocused: byLabel(root, "Job name").focused,
     categories: byLabel(root, "Category").children.map((o) => o.attrs.value),
@@ -175,20 +175,20 @@ try {
   // length is read as the whole hour and trimmed at its start.
   fetches.length = 0;
   out.range = {};
-  out.range.past30d = pickRange(main, "Window", "30d");
+  out.range.past30d = pickRange(main, "Time Range", "30d");
   await settle();
   out.range.past30dCalls = historyCalls().length;
   fetches.length = 0;
-  pickRange(main, "Window", "2h");
+  pickRange(main, "Time Range", "2h");
   await settle();
-  out.range.twoHours = { calls: historyCalls().map((c) => c.q), text: pickerText(main, "Window") };
+  out.range.twoHours = { calls: historyCalls().map((c) => c.q), text: pickerText(main, "Time Range") };
   fetches.length = 0;
-  pickRange(main, "Window", "yesterday");
+  pickRange(main, "Time Range", "yesterday");
   await settle();
-  out.range.yesterday = { calls: historyCalls().map((c) => c.q), text: pickerText(main, "Window") };
+  out.range.yesterday = { calls: historyCalls().map((c) => c.q), text: pickerText(main, "Time Range") };
   fetches.length = 0;
   historyBody = JSON.stringify({ ...run, runs: [{ ...run.runs[0], run_time: new Date(Date.now() - 5 * 60000).toISOString() }, { ...run.runs[1], run_time: new Date(Date.now() - 50 * 60000).toISOString() }] });
-  pickRange(main, "Window", "30m");
+  pickRange(main, "Time Range", "30m");
   await settle();
   out.range.thirtyMinutes = { calls: historyCalls().map((c) => c.q), shown: all(main, "div").filter((d) => d.className === "muted").map((d) => d.textContent) };
   /* #7960: a read the row limit cut (truncated) whose oldest run lies before a sub-hour window's start. The runs are newest first, so the
@@ -198,12 +198,12 @@ try {
   const at = (minutesAgo) => new Date(Date.now() - minutesAgo * 60000).toISOString();
   fetches.length = 0;
   historyBody = JSON.stringify({ ...run, truncated: true, runs: [{ ...run.runs[0], run_time: at(5) }, { ...run.runs[1], run_time: at(50) }] });
-  pickRange(main, "Window", "45m");
+  pickRange(main, "Time Range", "45m");
   await settle();
   out.range.cutBeforeStart = { calls: historyCalls().map((c) => c.q), shown: strips(main, "muted"), notices: strips(main, "strip notice") };
   fetches.length = 0;
   historyBody = JSON.stringify({ ...run, truncated: true, runs: [{ ...run.runs[0], run_time: at(5) }, { ...run.runs[1], run_time: at(20) }] });
-  pickRange(main, "Window", "30m");
+  pickRange(main, "Time Range", "30m");
   await settle();
   out.range.cutInsideWindow = { calls: historyCalls().map((c) => c.q), shown: strips(main, "muted"), notices: strips(main, "strip notice") };
   /* The trim on the data itself: truncated is cleared only when a run was removed, and never set. */
@@ -226,7 +226,7 @@ try {
     Date.now = realNow;
   }
   out.range.shape = popupShape(main, "Window");
-  pickRange(main, "Window", "1d");
+  pickRange(main, "Time Range", "1d");
   await settle();
 
   // The poll rebuilds the page: the same choices, the typed text and the focus come back.

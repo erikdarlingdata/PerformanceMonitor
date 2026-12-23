@@ -164,7 +164,7 @@ public sealed class FinOpsPostgresTargetTests
 
         var nodes = Strings(Run("outline", Registry, reads, "AA-PG", "utilization").GetProperty("nodes"));
 
-        foreach (var title in new[] { "h3: Summary", "h3: Top Databases by CPU" })
+        foreach (var title in new[] { "h3: Utilization Efficiency", "h3: Top Databases by Total CPU" })
         {
             var at = Array.IndexOf(nodes, title);
             Assert.True(at >= 0, title + " is missing: " + string.Join(" | ", nodes));

@@ -438,6 +438,11 @@ public sealed class AlertNotebookEndpointTests
         Assert.False((bool?)AlertNotebookEndpoint.AlertRowNode(measured, null)["state_only"]);
         Assert.True((bool?)DarlingTriageEndpoint.AlertRowNode(resolution)["state_only"]);
         Assert.False((bool?)DarlingTriageEndpoint.AlertRowNode(measured)["state_only"]);
+
+        /* #12805: both row nodes carry the figures with the unit the desktop grids print. */
+        var percent = measured with { CurrentValue = 96, ThresholdValue = 90 };
+        Assert.Equal("96.0%", (string?)AlertNotebookEndpoint.AlertRowNode(percent, null)["current_value_text"]);
+        Assert.Equal("90.0%", (string?)DarlingTriageEndpoint.AlertRowNode(percent)["threshold_value_text"]);
     }
 
     /* ═══════════════════════════ pure: StatusFromHistory (#4366 review F1/F2/F4) ═══════════════════════════ */

@@ -1467,6 +1467,12 @@ export function fmtStatusWord(v) {
   if (word.toLowerCase() === "ok") return "OK";
   return /^[a-z][a-z_ ]*$/.test(word) ? word[0].toUpperCase() + word.slice(1).replace(/_/g, " ") : word;
 }
+/** #12805: an alert row's Value or Threshold with the unit the desktop apps show: the reply's own text (AlertMetricClassifier), else one decimal. */
+export function alertValueText(a, key) {
+  const text = a[key + "_text"];
+  if (typeof text === "string" && text) return text;
+  return isStateZero(a, key) ? "—" : fmtNum(a[key], 1);
+}
 export function fmtBool(v) {
   return v === true ? "yes" : v === false ? "no" : "—";
 }

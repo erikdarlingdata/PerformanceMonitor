@@ -37,7 +37,7 @@
   --band-healthy: var(--ok);
   --band-warning: var(--warn);
   --band-critical: var(--err);
-  --band-offline: var(--muted);
+  --band-offline: var(--err);
   --band-unknown: var(--muted);
 
   --font: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
