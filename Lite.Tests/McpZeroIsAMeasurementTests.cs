@@ -155,8 +155,13 @@ FROM range(0, 301) AS g(m), (SELECT DISTINCT server_id, server_name FROM system_
         var service = new LocalDataService(_duckDb);
         var stored = Truncate(DateTime.UtcNow.AddMinutes(-30));
         await SeedEventAsync(SystemHealthParser.SpServerDiagnosticsEvent, LoadFixture("sp_server_diagnostics_system.xml"), Truncate(DateTime.UtcNow.AddMinutes(-31)), stored);
-        /* An earlier success keeps the server online (a server with no success on record answers unavailable for an empty ladder rung), so the newest run is the refusal. */
-        await SeedRunAsync("system_health_events", DateTime.UtcNow.AddMinutes(-10), "SUCCESS", null);
+        /* An earlier success keeps the server online (a server with no success on record answers unavailable for an empty ladder rung), so the newest run is the refusal.
+           #12948: the successes cover the hour, which the healthy answer needs. */
+        for (var minutes = 70; minutes >= 5; minutes -= 5)
+        {
+            await SeedRunAsync("system_health_events", DateTime.UtcNow.AddMinutes(-minutes), "SUCCESS", null);
+        }
+
         await SeedRunAsync("system_health_events", DateTime.UtcNow.AddMinutes(-1), "PERMISSIONS", "The user does not have permission to perform this action.");
 
         var gated = JsonDocument.Parse(await McpHealthParserTools.GetMemoryConditions(service, _serverManager, ServerName, 1, 50)).RootElement;
