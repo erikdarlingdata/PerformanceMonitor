@@ -39,7 +39,7 @@ public static class DarlingPgLogSummaryReader
 {
     public sealed record Bucket(DateTime StartUtc, IReadOnlyDictionary<string, long> Families);
     public sealed record Family(string Name, long Count, DateTime First, DateTime Last);
-    public sealed record Error(string? SqlState, string ExampleMessage, long Count, DateTime First, DateTime Last, int Databases);
+    public sealed record ErrorGroup(string? SqlState, string ExampleMessage, long Count, DateTime First, DateTime Last, int Databases);
     public sealed record Named(string? Name, long Count, long Errors);
     public sealed record SignIn(string? User, string? Database, long Count, DateTime First, DateTime Last);
     public sealed record LockWait(string? Relation, long Count);
@@ -53,7 +53,7 @@ public static class DarlingPgLogSummaryReader
         TimeSpan Step,
         IReadOnlyList<Bucket> Buckets,
         IReadOnlyList<Family> Families,
-        TopList<Error> Errors,
+        TopList<ErrorGroup> Errors,
         TopList<Named> Applications,
         TopList<Named> Users,
         TopList<Named> Databases,
@@ -197,7 +197,7 @@ public static class DarlingPgLogSummaryReader
         for (var i = 0; i < bucketCount; i++) buckets[i] = new Dictionary<string, long>(StringComparer.Ordinal);
 
         var families = new List<Family>();
-        var errors = new List<Error>();
+        var errors = new List<ErrorGroup>();
         var applications = new List<Named>();
         var users = new List<Named>();
         var databases = new List<Named>();
@@ -225,7 +225,7 @@ public static class DarlingPgLogSummaryReader
                 case "family": families.Add(new Family(k1 ?? "other", n, first, last)); break;
                 case "error":
                     /* The message is brought to this build's redaction rules on the way out, as the events read does. */
-                    errors.Add(new Error(k1, PerformanceMonitor.Collectors.PgLogTextRedactor.RedactMessage(k2 ?? string.Empty, sqlState: k1) ?? string.Empty,
+                    errors.Add(new ErrorGroup(k1, PerformanceMonitor.Collectors.PgLogTextRedactor.RedactMessage(k2 ?? string.Empty, sqlState: k1) ?? string.Empty,
                         n, first, last, reader.GetInt32(8)));
                     break;
                 case "application": applications.Add(new Named(k1, n, reader.GetInt64(5))); break;
