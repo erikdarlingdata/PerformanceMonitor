@@ -113,7 +113,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
     }
 
     /// <summary>DuckDB picks FSST or no compression for a text column from a random sample at each CHECKPOINT that writes it, so the same rows can take
-    /// 1.5 times the blocks (#12999). Without FSST the same rows always take the same blocks. The setting lasts until the store closes.</summary>
+    /// many more blocks from one rewrite to the next (#12999). Without FSST that choice is gone. The setting lasts until the store closes.</summary>
     private void UseOneTextCompression() => Run("SET disabled_compression_methods = 'fsst'");
 
     /// <summary>Six closed days of two statements each, not built into the sums, and <paramref name="fillerRows"/> more statements of another database
