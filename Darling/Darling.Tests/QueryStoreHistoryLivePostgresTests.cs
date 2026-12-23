@@ -209,7 +209,7 @@ public sealed class QueryStoreHistoryLivePostgresTests
     /// <summary>
     /// #5300: Query Store keeps a plan's Regular and Aborted runs, and an availability group's replicas, in separate rows
     /// that share a collection time. The series draws ONE value per plan and instant, execution-weighted, and the plan table
-    /// folds the same rows the same way. A window under 24 hours never consults the interval table, so this reads raw.
+    /// folds the same rows the same way. The interval table does not answer a window under 24 hours that raw still holds, so this reads raw.
     /// </summary>
     [Fact]
     public async Task OutcomesAndReplicas_AtOneInstant_GiveOnePointPerPlan_ExecutionWeighted()
