@@ -122,7 +122,25 @@ public sealed class CollectorRunEmptyReasonTests
         var json = DarlingMcpDataTools.EmptyProcedureStatsStatus(new CollectorRunFacts(2, 0, Last, 0), 6);
 
         Assert.Equal("unavailable", Field(json, "status"));
-        Assert.Contains("no successful run inside the last 6h", Field(json, "message"), StringComparison.Ordinal);
+        Assert.Contains("no successful run in the last 6h", Field(json, "message"), StringComparison.Ordinal);
+    }
+
+    /// <summary>#12963: every sentence about the window names a past window by its end.</summary>
+    [Theory]
+    [InlineData(30, 0)]
+    [InlineData(30, 3)]
+    [InlineData(0, 0)]
+    public void ProcedureStats_ForAPastWindow_NamesItsEnd(int runsInWindow, int databasesLeftOut)
+    {
+        McpHelpers.AnchorAsOf(new DateTime(2026, 10, 6, 7, 15, 0, DateTimeKind.Utc));
+        try
+        {
+            Assert.Contains("2026-10-06 07:15", new CollectorRunFacts(2, runsInWindow, Last, 0).ProcedureStatsEmpty(6, databasesLeftOut).Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            McpHelpers.AnchorAsOf(null);
+        }
     }
 
     /* #7690: a count in an empty text carries the thousands separator the tiles and grids on the same page use. */

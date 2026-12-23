@@ -123,7 +123,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)";
         var json = await McpQueryTools.GetTopProceduresByCpu(service, _serverManager, ServerName, hours_back: 1);
 
         Assert.Equal("unavailable", Field(json, "status"));
-        Assert.Contains("no successful run inside", Field(json, "message"), StringComparison.Ordinal);
+        Assert.Contains("no successful run in the last 1h", Field(json, "message"), StringComparison.Ordinal);
     }
 
     /// <summary>#7459: "empty" means somebody looked. A trace_flags collector with no successful run answers unavailable, not the old

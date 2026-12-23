@@ -174,7 +174,8 @@ public sealed class DarlingMcpPgXminTools
                     postgres, "get_pg_xmin_horizon", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: true, logger, cancellationToken);
                 if (clearedHolders.Count == 0 && DarlingMcpWindowNotice.HoldsNothing(emptyNotice))
                 {
-                    return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, JsonSerializer.Serialize(new
+                    /* No offline sentence in front (#12963): the rows were recorded, so "nothing was recorded" would be false. */
+                    return JsonSerializer.Serialize(new
                     {
                         server = resolved.DisplayName,
                         hours_back,
@@ -182,7 +183,7 @@ public sealed class DarlingMcpPgXminTools
                         hints = emptyNotice.AsHints(),
                         finding = DarlingMcpWindowNotice.NotHeldFinding(
                             "xmin horizon", "no holder can be shown", capturesInWindow),
-                    }, McpHelpers.JsonOptions), cancellationToken, now.AddHours(-hours_back));
+                    }, McpHelpers.JsonOptions);
                 }
 
                 var keptCaptures = emptyAfter is DateTime after

@@ -201,10 +201,11 @@ public sealed class DarlingMcpPgBlockingTools
                         postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
                 }
 
-                /* #12933: captures are logged but no rows of this window are kept, so there is no all-clear and no count to give. */
+                /* #12933: captures are logged but no rows of this window are kept, so there is no all-clear and no count to give. It holds for an offline server too,
+                   so the offline sentence does not replace it (#12963). */
                 if (DarlingMcpWindowNotice.HoldsNothing(notice))
                 {
-                    return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, JsonSerializer.Serialize(new
+                    return JsonSerializer.Serialize(new
                     {
                         server = resolved.DisplayName,
                         hours_back,
@@ -213,7 +214,7 @@ public sealed class DarlingMcpPgBlockingTools
                         finding = DarlingMcpWindowNotice.NotHeldFinding(
                             "blocking", "no chain can be shown", captures.CapturesTotal,
                             $"{(captures.CapturesWithBlocking == 0 ? "none" : captures.CapturesWithBlocking.ToString(CultureInfo.InvariantCulture))} of them saw blocking"),
-                    }, McpHelpers.JsonOptions), cancellationToken, startUtc);
+                    }, McpHelpers.JsonOptions);
                 }
 
                 /* #12933: every successful capture of the window is older than its kept rows, so nobody looked in the kept part. */

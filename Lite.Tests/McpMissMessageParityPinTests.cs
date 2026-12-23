@@ -110,7 +110,7 @@ public sealed class McpMissMessageParityPinTests
         /* get_query_heatmap (#2484) — the three empty branches, one of which (a collected but IDLE
            window) no other read has. */
         "so this is NOT a report of a quiet server: there is nothing to draw. query_stats is a PERIODIC table rather than an edge table: the collector writes rows every cycle for whatever is in the plan cache, so an empty history means nobody looked. Check get_collection_health for this server.",
-        "{CountText.Plural(hours_back, \"hour\")}, so the grid has no columns rather than no hot cells. Widen hours_back, or check get_collection_health: a collector that stopped looks exactly like this.",
+        "{McpHelpers.InTheLast(CountText.Plural(hours_back, \"hour\"))}, so the grid has no columns rather than no hot cells. Widen hours_back, or check get_collection_health: a collector that stopped looks exactly like this.",
         "{McpHelpers.InTheLast(CountText.Plural(hours_back, \"hour\"))}, but no capture recorded an execution: every row carried a zero execution delta, so nothing lands on the grid",
         " Delta-based collection also needs a SECOND cycle before the first non-zero row exists.",
 

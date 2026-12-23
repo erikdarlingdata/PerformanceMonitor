@@ -319,9 +319,23 @@ public sealed partial class DarlingMcpDataTools
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
                     ?? (hourly ? null : EmptyCollectorRan(
-                        ranFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_stats", requestedStart, now, cancellationToken),
+                        ranFacts ??= await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_stats", requestedStart, now, cancellationToken),
                         "query_stats", hours_back, "executed statements", databases))
                     ?? McpHelpers.Status("unavailable", "No query stats available for the specified time range.");
+            }
+
+            /* A floor means raw holds a row at or before the window's end, so nothing of it was purged whole. */
+            if (rows.Count == 0 && !hourly && floor is null)
+            {
+                ranFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_stats", requestedStart, now, cancellationToken);
+                if (await PurgedRawAnswerAsync(
+                    postgres, resolved, "query_stats", "query_stats", requestedStart, now, ranFacts, "query stats", "no query can be ranked",
+                    async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken),
+                    cancellationToken) is { } purged)
+                {
+                    return purged;
+                }
             }
 
             if (rows.Count == 0)
@@ -663,6 +677,20 @@ public sealed partial class DarlingMcpDataTools
                here rather than per row, since it is a property of the tier, not the row. */
             string? precisionNote = null;
 
+            CollectorRunFacts? ranFacts = null;
+            if (rows.Count == 0 && routed.Tier != RetentionTier.Hourly && !routed.RawForced)
+            {
+                ranFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "procedure_stats", requestedStart, now, cancellationToken);
+                if (await PurgedRawAnswerAsync(
+                    postgres, resolved, "procedure_stats", "procedure_stats", requestedStart, now, ranFacts, "procedure stats", "no procedure can be ranked",
+                    async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken),
+                    cancellationToken) is { } purged)
+                {
+                    return purged;
+                }
+            }
+
             /* #5984: a tag that matched nothing is an answer, not a collection miss. */
             if (rows.Count == 0 && tagFilter.Active)
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.WithDatabasesLeftOut(McpHelpers.Status(
@@ -689,7 +717,7 @@ public sealed partial class DarlingMcpDataTools
                         /* #5633 item 3: the two-cycles reason is true only while the collector is new. Past two successful runs an
                            empty page means the collector looked and no procedure ran, so say that (shared words, Lite says the same). */
                         : EmptyProcedureStatsStatus(
-                            await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "procedure_stats", requestedStart, now, cancellationToken),
+                            ranFacts ?? await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "procedure_stats", requestedStart, now, cancellationToken),
                             hours_back, leftOut?.Count ?? 0));
                 /* #7724: the collector's no-run answers (no baseline yet, or no successful run inside the window) are unavailable, which EmptyAsync
                    below leaves alone. For a server that is offline by the SUCCESS-run rule the lead goes in front of them, so "check collection health"

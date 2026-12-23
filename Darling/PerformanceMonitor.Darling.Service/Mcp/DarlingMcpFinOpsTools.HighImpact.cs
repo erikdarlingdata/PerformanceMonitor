@@ -55,6 +55,12 @@ public sealed partial class DarlingMcpFinOpsTools
             if (unmet is not null) return unmet;
 
             var noRows = await NoticeAsync(emptyAnswer: true);
+            if (await DarlingMcpWindowNotice.NotHeldAsync(
+                postgres, resolved.ServerId, "query_stats", start, now, () => Task.FromResult(noRows), "query stats", "no query can be ranked", ct) is { } notHeld)
+            {
+                return McpHelpers.Status("empty", notHeld.Finding, notHeld.Notice.AsHints());
+            }
+
             return await DarlingMcpWindowNotice.FinishEmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty",
                 $"No query statistics were collected for this server {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, so there is nothing to rank.", noRows.AsHints()), noRows, ct, start);
         }

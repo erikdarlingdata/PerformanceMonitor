@@ -341,6 +341,16 @@ public sealed class DarlingMcpQueryHeatmapTools
             return precondition;
         }
 
+        /* #12963: the collector stored rows in the window and none is left, so the window was purged. Asked before the two sentences below,
+           which would say nothing was collected. */
+        if (!hasInWindow && await DarlingMcpWindowNotice.NotHeldAsync(
+            postgres, serverId, "query_stats", start, end, () => Task.FromResult(notice), "query stats", "the grid cannot be drawn", cancellationToken) is { } notHeld)
+        {
+            /* The offline sentence goes in front: the finding holds for an offline server too, and the caller learns that nothing new arrives. */
+            return await DarlingServerOfflineNote.WithLeadAsync(
+                McpHelpers.Status("unavailable", notHeld.Finding, notHeld.Notice.AsHints()), postgres, serverId, serverName, cancellationToken, end);
+        }
+
         if (!hasAny)
         {
             /* #6453: nothing ever stored, but the query_stats collector's newest run completed clean: the plan cache had
@@ -362,7 +372,7 @@ public sealed class DarlingMcpQueryHeatmapTools
             /* #7459: this answer says unavailable now, which the caller's EmptyAsync leaves as it is, so the offline check is asked here. */
             return await DarlingServerOfflineNote.UnavailableOrEmptyAsync(postgres, serverId, serverName, end, McpHelpers.Status(
                 "unavailable",
-                $"{serverName} has query stats from outside this window but nothing collected IN the last {CountText.Plural(hours_back, "hour")}, so the grid has no columns rather than no hot cells. Widen hours_back, or check get_collection_health: a collector that stopped looks exactly like this.",
+                $"{serverName} has query stats from outside this window but nothing collected {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, so the grid has no columns rather than no hot cells. Widen hours_back, or check get_collection_health: a collector that stopped looks exactly like this.",
                 notice.AsHints()), cancellationToken);
         }
 

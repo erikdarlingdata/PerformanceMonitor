@@ -74,19 +74,19 @@ public sealed record CollectorRunFacts(
                deny rows the collector did record there. Say what was measured: nothing in the databases it still has. */
             return ("empty",
                 string.Create(CultureInfo.InvariantCulture,
-                    $"No procedure ran in the last {hoursBack}h in a database this server still has: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for them."));
+                    $"No procedure ran {McpHelpers.InTheLast($"{hoursBack}h")} in a database this server still has: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for them."));
         }
 
         if (SuccessfulRunsInWindow is > 0)
         {
             return ("empty",
                 string.Create(CultureInfo.InvariantCulture,
-                    $"No procedure executed in the last {hoursBack}h that matches this request: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for it."));
+                    $"No procedure executed {McpHelpers.InTheLast($"{hoursBack}h")} that matches this request: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for it."));
         }
 
         var last = LastSuccessUtc is { } at ? string.Create(CultureInfo.InvariantCulture, $" (its last successful run was {at:yyyy-MM-dd HH:mm:ss} UTC)") : "";
         return ("unavailable",
-            $"The procedure_stats collector has no successful run inside the last {hoursBack}h{last}, so this window was not measured. This is a collection gap, not an all-clear: check collection health.");
+            $"The procedure_stats collector has no successful run {McpHelpers.InTheLast($"{hoursBack}h")}{last}, so this window was not measured. This is a collection gap, not an all-clear: check collection health.");
     }
 
     /// <summary>
@@ -110,12 +110,12 @@ public sealed record CollectorRunFacts(
         {
             var storedAll = scope is null ? "" : " across all databases";
             return string.Create(CultureInfo.InvariantCulture,
-                $"{collectorName} ran {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the last {CountText.Plural(hoursBack, "hour")} and stored {CountText.Plural(RowsCollectedInWindow ?? 0, "row")}{storedAll}, but none of them match this request. {storedRowsExplanation ?? "Check the filters, or try a wider window."}");
+                $"{collectorName} ran {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and stored {CountText.Plural(RowsCollectedInWindow ?? 0, "row")}{storedAll}, but none of them match this request. {storedRowsExplanation ?? "Check the filters, or try a wider window."}");
         }
 
         var verdict = scope is null ? $"found no {found} to store" : $"stored no {found} for {scope}";
         return string.Create(CultureInfo.InvariantCulture,
-            $"{collectorName} ran {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the last {CountText.Plural(hoursBack, "hour")} and {verdict}. This is not a collection gap: collection health showing successful runs that stored no rows is consistent with it.");
+            $"{collectorName} ran {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and {verdict}. This is not a collection gap: collection health showing successful runs that stored no rows is consistent with it.");
     }
 
     /// <summary>

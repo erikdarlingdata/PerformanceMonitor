@@ -115,8 +115,8 @@ public sealed class DarlingMcpPgTrendTools
                               + "the engine's cumulative wait counters. A point needs a collection with a measured interval, so a "
                               + "window holding only the event's first collection is legitimately empty here even when the event "
                               + "is being counted. get_pg_wait_stats lists the events this server does record."
-                            : $"No samples for wait event '{chosen}' on {resolved.DisplayName} in the last "
-                              + $"{CountText.Plural(hours_back, "hour")}. A trend needs at least TWO snapshots to difference, so a "
+                            : $"No samples for wait event '{chosen}' on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. "
+                              + "A trend needs at least TWO snapshots to difference, so a "
                               + "window holding one collection is legitimately empty here even when the event is "
                               + "being sampled. get_pg_wait_sampling lists the events this server does record."), cancellationToken, start);
             }
@@ -409,8 +409,8 @@ public sealed class DarlingMcpPgTrendTools
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_statement_stats", cancellationToken)
                         ?? EmptyStatus(await EmptyHintsAsync(postgres, "get_pg_query_duration_trend", resolved.ServerName, start, windowEnd, logger, cancellationToken),
                             "empty",
-                            $"No statement recorded execution time on {resolved.DisplayName} in the last "
-                            + $"{CountText.Plural(hours_back, "hour")}, so there is nothing to follow."), cancellationToken, start);
+                            $"No statement recorded execution time on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, "
+                            + "so there is nothing to follow."), cancellationToken, start);
                 }
 
                 parsedQueryId = top.Value;
@@ -429,8 +429,8 @@ public sealed class DarlingMcpPgTrendTools
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_statement_stats", cancellationToken)
                     ?? EmptyStatus(await EmptyHintsAsync(postgres, "get_pg_query_duration_trend", resolved.ServerName, start, windowEnd, logger, cancellationToken),
                         "empty",
-                        $"No samples for queryid {parsedQueryId} on {resolved.DisplayName} in the last "
-                        + $"{CountText.Plural(hours_back, "hour")}. pg_stat_statements evicts statements under memory "
+                        $"No samples for queryid {parsedQueryId} on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. "
+                        + "pg_stat_statements evicts statements under memory "
                         + "pressure, so a queryid that was there yesterday can be gone rather than idle - "
                         + "get_pg_top_queries shows what the server currently tracks."), cancellationToken, start);
             }
@@ -568,8 +568,8 @@ public sealed class DarlingMcpPgTrendTools
                                   + "one. pg_stat_io also needs PostgreSQL 16 or later - on an older major "
                                   + "the collector never runs, which get_collection_health reports."
                                 : $"Nothing matching {(askedBackend is not null ? $"backend type '{askedBackend}'" : $"context '{askedContext}'")} "
-                                  + $"recorded any I/O or buffer activity on {resolved.DisplayName} in the "
-                                  + $"last {CountText.Plural(hours_back, "hour")}. get_pg_io_stats lists the combinations "
+                                  + $"recorded any I/O or buffer activity on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. "
+                                  + "get_pg_io_stats lists the combinations "
                                   + "this server reports; omit both parameters to follow whichever pair is "
                                   + "busiest."), cancellationToken, start);
                 }
@@ -829,8 +829,8 @@ public sealed class DarlingMcpPgTrendTools
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_database_stats", cancellationToken)
                         ?? EmptyStatus(await EmptyHintsAsync(postgres, "get_pg_database_trend", resolved.ServerName, start, windowEnd, logger, cancellationToken),
                             "empty",
-                            $"No database recorded block accesses or temp files on {resolved.DisplayName} in "
-                            + $"the last {CountText.Plural(hours_back, "hour")}, so there is nothing to follow."), cancellationToken, start);
+                            $"No database recorded block accesses or temp files on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, "
+                            + "so there is nothing to follow."), cancellationToken, start);
                 }
             }
 
@@ -858,8 +858,7 @@ public sealed class DarlingMcpPgTrendTools
 
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, EmptyStatus(await EmptyHintsAsync(postgres, "get_pg_database_trend", resolved.ServerName, start, windowEnd, logger, cancellationToken),
                     "empty",
-                    $"No differenced intervals for database '{label}' on {resolved.DisplayName} in the last "
-                    + $"{CountText.Plural(hours_back, "hour")}. "
+                    $"No differenced intervals for database '{label}' on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. "
                     + (samplesInWindow >= 2
                         ? "The collector has samples in this window, so this database is either not one of "
                           + "the ones it reports or its name is spelled differently - get_pg_database_stats "
@@ -1205,11 +1204,11 @@ public sealed class DarlingMcpPgTrendTools
 
     private static string TrendCoverageMessage(string collector, string displayName, int hoursBack, int samplesInWindow, bool everCollected) =>
         samplesInWindow >= 2
-            ? $"{collector} has samples for {displayName} in the last {CountText.Plural(hoursBack, "hour")} but nothing could be differenced from them."
+            ? $"{collector} has samples for {displayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} but nothing could be differenced from them."
             : samplesInWindow == 1
-                ? $"Only ONE {collector} snapshot exists for {displayName} in the last {CountText.Plural(hoursBack, "hour")}, and a cumulative counter needs two before it can be differenced: this is too early rather than quiet, the next collection cycle fills it."
+                ? $"Only ONE {collector} snapshot exists for {displayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, and a cumulative counter needs two before it can be differenced: this is too early rather than quiet, the next collection cycle fills it."
                 : everCollected
-                    ? $"No {collector} snapshot landed for {displayName} in the last {CountText.Plural(hoursBack, "hour")}, though this server has been collected before. get_collection_health says whether the sweep is running."
+                    ? $"No {collector} snapshot landed for {displayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, though this server has been collected before. get_collection_health says whether the sweep is running."
                     : $"{collector} has never been collected for {displayName}.";
 
     /// <summary>
