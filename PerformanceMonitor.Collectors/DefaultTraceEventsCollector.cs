@@ -33,7 +33,8 @@ namespace PerformanceMonitor.Collectors;
 /// <para>Config changes (#3740): the snapshot diff owns WHAT changed, so the trace's config event classes are not
 /// collected. Only msg 15457 (the <c>sp_configure</c> ErrorLog line, class 22) records WHEN, for
 /// <c>ConfigChangeAttribution</c>. Its arm sits OUTSIDE every database predicate, since it is stamped with the session's
-/// database (often <c>master</c>). <c>Audit DBCC Event</c> stays: the diff does not track DBCC.</para>
+/// database (often <c>master</c>). <c>Audit DBCC Event</c> stays, except the monitor's own reads (#12830): the diff does
+/// not track DBCC.</para>
 /// <para>Not applied on Azure SQL Database, which has no default trace (<see cref="AppliesTo"/>).</para>
 /// </summary>
 public sealed class DefaultTraceEventsCollector : CollectorDefinitionBase<DefaultTraceEventsCollector.Row>

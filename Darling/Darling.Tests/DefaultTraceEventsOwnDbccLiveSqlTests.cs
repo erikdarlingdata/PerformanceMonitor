@@ -21,7 +21,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #12830: the default trace collector leaves out the monitor's own DBCC reads and keeps every other DBCC event.
-/// Gated like <see cref="DefaultTraceEventsEofRetryLiveSqlTests"/>. Writes only a temp table.
+/// Gated like <see cref="DefaultTraceEventsEofRetryLiveSqlTests"/>. Writes only temp tables.
 /// </summary>
 [Trait("LiveSql", "leg")]
 public sealed class DefaultTraceEventsOwnDbccLiveSqlTests
@@ -63,6 +63,20 @@ public sealed class DefaultTraceEventsOwnDbccLiveSqlTests
         await connection.OpenAsync(ct);
         await using var command = new SqlCommand(sql, connection);
         await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /* The column statistics batch names tables of the current database, so it reads a temp table of its own session. */
+    private static async Task RunColumnStatsBatchAsync(string connectionString, CancellationToken ct)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await connection.ChangeDatabaseAsync("tempdb", ct);
+        await using var setup = new SqlCommand(
+            "CREATE TABLE #s (i int NOT NULL, INDEX ix_s CLUSTERED (i)); INSERT #s (i) VALUES (1), (2); SELECT OBJECT_ID(N'tempdb..#s');",
+            connection);
+        var objectId = (int)(await setup.ExecuteScalarAsync(ct))!;
+        await using var batch = new SqlCommand(ColumnStatsQueries.BuildReadBatch([(objectId, 1)], true), connection);
+        await batch.ExecuteNonQueryAsync(ct);
     }
 
     /* The trace writes its events a few seconds late, so wait until the file holds every statement run above. */
@@ -114,21 +128,6 @@ public sealed class DefaultTraceEventsOwnDbccLiveSqlTests
         var other = ConnectionString(otherName)!;
         var ct = TestContext.Current.CancellationToken;
 
-        await ExecuteAsync(own!, $"EXECUTE(N'{TraceStatus};');", ct);
-        await ExecuteAsync(
-            own!,
-            """
-            CREATE TABLE #s (i int NOT NULL, INDEX ix_s CLUSTERED (i));
-            INSERT #s (i) VALUES (1), (2);
-            UPDATE STATISTICS #s;
-            EXECUTE(N'DBCC SHOW_STATISTICS (N''tempdb..#s'', N''ix_s'') WITH STAT_HEADER, NO_INFOMSGS');
-            EXECUTE(N'DBCC SHOW_STATISTICS (N''tempdb..#s'', N''ix_s'') WITH DENSITY_VECTOR, NO_INFOMSGS');
-            """,
-            ct);
-        await ExecuteAsync(own!, $"EXECUTE(N'{OtherDbcc};');", ct);
-        await ExecuteAsync(other, $"EXECUTE(N'{TraceStatus};');", ct);
-        await WaitForTraceAsync(other, token, 5, ct);
-
         var context = new CollectorContext
         {
             ServerId = 1,
@@ -139,6 +138,14 @@ public sealed class DefaultTraceEventsOwnDbccLiveSqlTests
             State = new Dictionary<string, string>(StringComparer.Ordinal),
             HasCollectedBefore = false,
         };
+
+        /* The collectors' own batches. */
+        await ExecuteAsync(own!, TraceFlagsCollector.Instance.BuildQuery(context).Text, ct);
+        await RunColumnStatsBatchAsync(own!, ct);
+        await ExecuteAsync(own!, $"EXECUTE(N'{OtherDbcc};');", ct);
+        await ExecuteAsync(other, $"EXECUTE(N'{TraceStatus};');", ct);
+        await WaitForTraceAsync(other, token, 5, ct);
+
         await using var connection = new SqlConnection(own);
         await connection.OpenAsync(ct);
         await using var command = SqlServerTargetProvider.Instance.CreateCommand(
