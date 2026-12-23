@@ -96,7 +96,7 @@ public partial class ServerTab : UserControl
         LatchSpinlockRenderer.Render(LatchStatsChart, _latchStatsHover, data,
             d => d.CollectionTime, d => d.LatchClass, d => d.WaitTimeMsPerSecond,
             "Latch Waits", "ms/sec", ChartXStart(rangeStart, rangeEnd), rangeEnd.ToOADate());
-        KeepPlottedInView(LatchStatsChart, rangeStart, rangeEnd);
+        if (data.Count > 0) KeepPlottedInView(LatchStatsChart, rangeStart, rangeEnd);
     }
 
     /// <summary>The spinlock collisions trend: one collisions/sec series per top-5 spinlock (heaviest
@@ -118,7 +118,7 @@ public partial class ServerTab : UserControl
         LatchSpinlockRenderer.Render(SpinlockStatsChart, _spinlockStatsHover, data,
             d => d.CollectionTime, d => d.SpinlockName, d => d.CollisionsPerSecond,
             "Spinlock Collisions", "count/sec", ChartXStart(rangeStart, rangeEnd), rangeEnd.ToOADate());
-        KeepPlottedInView(SpinlockStatsChart, rangeStart, rangeEnd);
+        if (data.Count > 0) KeepPlottedInView(SpinlockStatsChart, rangeStart, rangeEnd);
     }
 
     /// <summary>Tears down the latch/spinlock hover helpers (mirrors the other tabs' dispose) so their

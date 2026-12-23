@@ -69,6 +69,8 @@ public partial class ServerTab : UserControl
         _cpuSchedulerHover = new ChartHoverHelper(CpuSchedulerChart, "tasks", displayZone: GetPickerZone);
     }
 
+    private const string CpuSchedulerEmptyText = "No CPU scheduler data in this window.";
+
     /// <summary>
     /// Loads the CPU Scheduler tab over the toolbar's window: the pressure trend and the latest-snapshot read fire concurrently,
     /// then the chart and grid render.
@@ -86,8 +88,17 @@ public partial class ServerTab : UserControl
             CpuSchedulerGrid.ItemsSource = CpuSchedulerGridRow.Build(snapshotTask.Result);
 
             var gap = CpuSchedulerGapNote(_server.DisplayName, _isAzureSqlDatabase);
-            PerformanceMonitor.Ui.EmptyState.SetMessage(CpuSchedulerNoDataMessage, gap ?? "");
-            CpuSchedulerNoDataMessage.Visibility = gap is null ? Visibility.Collapsed : Visibility.Visible;
+            var noRows = CpuSchedulerGrid.Items.Count == 0;
+            var message = gap ?? (noRows ? CpuSchedulerEmptyText : null);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(CpuSchedulerNoDataMessage, message ?? "");
+            CpuSchedulerNoDataMessage.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
+            if (gap is not null && trendTask.Result.Count == 0)
+            {
+                /* The note says why, so the chart says nothing of its own. */
+                ClearChart(CpuSchedulerChart);
+                ApplyTheme(CpuSchedulerChart);
+                CpuSchedulerChart.Refresh();
+            }
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -112,6 +123,7 @@ public partial class ServerTab : UserControl
         }
 
         CpuSchedRenderer.Render(CpuSchedulerChart, _cpuSchedulerHover, data, ChartXStart(rangeStart, rangeEnd), rangeEnd.ToOADate());
+        if (data.Count == 0) return;
         SetYUnit(CpuSchedulerChart, "count");
         KeepPlottedInView(CpuSchedulerChart, rangeStart, rangeEnd);
     }

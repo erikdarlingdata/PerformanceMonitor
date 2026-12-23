@@ -94,7 +94,7 @@ public partial class ViewerServerTab
             d => d.CollectionTime, d => d.LatchClass, d => d.WaitTimeMsPerSecond,
             "Latch Waits", "ms/sec",
             ChartXStart(startUtc, endUtc), endUtc.ToOADate());
-        KeepPlottedInView(LatchStatsChart, startUtc, endUtc);
+        if (data.Count > 0) KeepPlottedInView(LatchStatsChart, startUtc, endUtc);
     }
 
     private void RenderSpinlockStatsChart(List<SpinlockStatsTrendPoint> data)
@@ -104,7 +104,7 @@ public partial class ViewerServerTab
             d => d.CollectionTime, d => d.SpinlockName, d => d.CollisionsPerSecond,
             "Spinlock Collisions", "count/sec",
             ChartXStart(startUtc, endUtc), endUtc.ToOADate());
-        KeepPlottedInView(SpinlockStatsChart, startUtc, endUtc);
+        if (data.Count > 0) KeepPlottedInView(SpinlockStatsChart, startUtc, endUtc);
     }
 
     /// <summary>Tears down the latch/spinlock hover helpers (mirrors the other tabs' dispose) so their

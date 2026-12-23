@@ -76,14 +76,14 @@ public sealed class ViewerShortPlotTests
         var (text, size) = ChartAxisTitle.Fit(PerformanceMonitor.Darling.Viewer.ViewerServerTab.BlockingTrendAxisTitle, MinRowTitleSpace);
         Assert.Equal(PerformanceMonitor.Darling.Viewer.ViewerServerTab.BlockingTrendAxisTitle, text);
         Assert.InRange(size, ChartAxisTitle.MinFontSize, ChartAxisTitle.BaseFontSize);
-        Assert.Equal("Blocking Incidents (blocked-process-report)", BlockingSourceLabel.For("Blocking Incidents", new string?[] { "blocked-process-report" }));
+        Assert.Equal("Blocking Incidents (blocked process report)", BlockingSourceLabel.For("Blocking Incidents", new string?[] { "blocked-process-report" }));
     }
 
     /// <summary>#7219: the trend counts blocked-process report rows, so the legend and the (short) axis title say reports, and the tool text says so too.</summary>
     [Fact]
     public void BlockingTrendLabels_SayReports_InTheLegendTheAxisAndTheToolText()
     {
-        Assert.Equal("Blocked-process reports per minute (blocked-process-report)", BlockingTrendLabels.LegendFor(new string?[] { "blocked-process-report" }));
+        Assert.Equal("Blocked-process reports per minute (blocked process report)", BlockingTrendLabels.LegendFor(new string?[] { "blocked-process-report" }));
         Assert.Contains("report", PerformanceMonitor.Darling.Viewer.ViewerServerTab.BlockingTrendAxisTitle, System.StringComparison.OrdinalIgnoreCase);
 
         var description = typeof(PerformanceMonitor.Darling.Service.Mcp.DarlingMcpBlockingTools)

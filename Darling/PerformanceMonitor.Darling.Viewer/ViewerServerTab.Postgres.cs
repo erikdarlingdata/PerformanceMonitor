@@ -16,6 +16,7 @@ using System.Windows.Controls;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Ui;
 
@@ -361,6 +362,7 @@ public partial class ViewerServerTab
             Section("collection caveats", PgOverviewNote, () => LoadPgCollectionCaveatsAsync(timer), PgCollectionCaveatsGrid),
             Section("extensions", PgExtensionsNote, () => LoadPgExtensionsAsync(startUtc, endUtc, timer), PgExtensionsGrid, PgExtensionCensusGrid),
             Section("configuration changes", PgConfigChangesNote, () => LoadPgConfigChangesAsync(startUtc, endUtc, timer), PgConfigChangesGrid),
+            Section("configuration audit", PgConfigAuditNote, () => LoadPgConfigAuditAsync(timer), PgConfigAuditGrid),
             Section("server configuration", PgServerConfigNote, () => LoadPgServerConfigAsync(timer), PgServerConfigGrid),
             Section("logging audit", PgLoggingAuditNote, () => LoadPgLoggingAuditAsync(timer), PgLoggingAuditGrid),
             Section("CPU utilization", PgCpuNote, () => LoadPgCpuUtilizationAsync(startUtc, endUtc, timer), PgCpuGrid),
@@ -518,6 +520,21 @@ public partial class ViewerServerTab
                   + (truncated
                       ? $"  Showing the newest {ViewerDataService.PgConfigChangesRowCap}; narrow the window to see the rest."
                       : string.Empty));
+    }
+
+    /// <summary>The configuration audit, the rows <c>audit_config</c> serves. Takes no window.</summary>
+    private async Task LoadPgConfigAuditAsync(ViewerLoadTimer? timer = null)
+    {
+        var rows = await Timed(timer, "PostgreSQL configuration audit read", _dataService.GetPgConfigAuditAsync(
+            _server.ServerId, _server.DisplayName, MonitoredEngineKind.IsAurora(_server.EngineKind)));
+        ClientStep(timer, "PostgreSQL configuration audit grid build", () => ShowPgConfigAudit(rows));
+    }
+
+    /// <summary>The PostgreSQL Configuration Audit grid, with its one sentence when the audit has no row.</summary>
+    internal void ShowPgConfigAudit(List<PgConfigRecommendation> rows)
+    {
+        PgConfigAuditGrid.ItemsSource = rows;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgConfigAuditNote, rows.Count == 0 ? "No configuration settings to audit." : string.Empty);
     }
 
     /// <summary>
@@ -1050,6 +1067,7 @@ public partial class ViewerServerTab
             PgWaitSamplingGrid.ItemsSource = null;
             PgWaitInsightsGrid.ItemsSource = null;
             ShowWaitSamplingSource(fromInsights: false);
+            PgWaitSamplingGridHost.Visibility = Visibility.Collapsed;
             ShowNote(PgWaitSamplingNote, PanelNoteParts("pg_wait_sampling", 0, string.Empty, string.Empty));
             PgWaitSamplingDataStartBanner.Visibility = Visibility.Collapsed;
             return;
@@ -1096,6 +1114,7 @@ public partial class ViewerServerTab
                       + "pg_wait_sampling is not in shared_preload_libraries. Check the Extensions panel, "
                       + "which says whether it is installed, available or absent. If it IS loaded, an empty "
                       + "grid means the server waited on nothing worth sampling, which is the healthy answer.";
+        PgWaitSamplingGridHost.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (rows.Count == 0)
         {
             ShowNote(PgWaitSamplingNote, PanelNoteParts("pg_wait_sampling", 0, waitSamplingEmptyShort, waitSamplingEmptyFull));
@@ -1643,6 +1662,8 @@ public partial class ViewerServerTab
 
         UpdateTruncationBanner(PgWaitStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Wait Stats"), startUtc);
         ClientStep(timer, "PostgreSQL wait stats grid build", () => PgWaitStatsGrid.ItemsSource = rows.Select(PgDisplay.Wait).ToList());
+        /* The note above says why there are no rows, so an empty grid is not drawn (#12805). */
+        PgWaitStatsGridHost.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgWaitsNote, PanelNote("pg_wait_stats", rows.Count,
             "No wait time was recorded for this server in this window."));
     }

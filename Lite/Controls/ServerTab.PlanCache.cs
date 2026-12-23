@@ -78,8 +78,13 @@ public partial class ServerTab : UserControl
             (rangeStart, rangeEnd) = GetChartWindow(hoursBack, null, null);
         }
 
+        if (data.Count == 0)
+        {
+            RefreshEmptyChart(PlanCacheChart, "Plan Cache", "");
+            return;
+        }
+
         double globalMax = 0;
-        if (data.Count > 0)
         {
             var ordered = data.OrderBy(d => d.CollectionTime).ToList();
             var times = ordered.Select(d => d.CollectionTime.ToOADate()).ToArray();

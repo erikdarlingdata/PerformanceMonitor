@@ -10,7 +10,7 @@ using System;
 using System.Collections.Generic;
 using PerformanceMonitor.Analysis;
 
-namespace PerformanceMonitor.Darling.Service.Mcp;
+namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
 /// The <c>recommendation</c> sentence of one PostgreSQL <c>audit_config</c> row (#7447). Most advice blocks are written for a fact that fired,

@@ -782,7 +782,7 @@ public sealed class McpAnalysisTools
             var (editionName, editionNote) = AuditEditionLabel(propertiesRow?.Edition, edition);
             totalMemoryMb = AuditPhysicalMemoryMb(totalMemoryMb, propertiesRow);
 
-            var recommendations = ConfigAuditRows.Build(factsByKey, totalMemoryMb);
+            var recommendations = ConfigAudit.Build(factsByKey, totalMemoryMb);
 
             if (recommendations.Count == 0)
             {
@@ -1789,10 +1789,3 @@ internal record ToolRecommendation(
     string Tool,
     string Reason,
     Dictionary<string, string>? SuggestedParams = null);
-
-internal record ConfigRecommendation(
-    string Setting,
-    int CurrentValue,
-    int SuggestedValue,
-    string Status,
-    string Recommendation);

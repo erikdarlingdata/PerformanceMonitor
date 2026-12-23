@@ -94,10 +94,15 @@ internal sealed class SessionStatsChartRenderer
         hover?.Clear();
         ChartStyle.ApplyThemeToChart(chart);
 
+        if (data.Count == 0)
+        {
+            _chartHelper.RefreshEmptyChart(chart, "Session Stats", "");
+            return;
+        }
+
         var ordered = data.OrderBy(d => d.CollectionTime).ToList();
 
         double globalMax = 0;
-        if (ordered.Count > 0)
         {
             var times = ordered.Select(d => PlotX(d.CollectionTime)).ToArray();
 

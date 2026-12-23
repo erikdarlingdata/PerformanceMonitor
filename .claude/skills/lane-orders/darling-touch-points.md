@@ -68,7 +68,7 @@ Only a pre-approved lane adds one. The version bump obligations are in `migratio
 Copy the eviction fact: grep `ConfigStatStatementsEviction` and `EvictionFinding` and add your own beside each hit.
 - `PerformanceMonitor.Analysis`: `<Name>Finding.cs`, `PgTargetFactKeys` (const, setting name switch, `ConfigAdvisoryRoots`), `PgTargetScorer.Config.cs`, `PgTargetAdvice.Config.cs`.
 - `Darling.Analysis`: `PgTarget<Name>Read.cs` and its `Named(Read...)` entry in `PgTargetFactCollector`. A read of a collect table takes a lower bound on `collection_time` (`PgTargetConfigSnapshotBoundTests`).
-- `Darling.Service/Mcp`: `PgConfigAuditText.cs`, `PgTargetToolRecommendations.cs` (tools that exist), the value display in `DarlingMcpTools.cs`.
+- `Darling.Service/Mcp`: `PgConfigAuditRows.cs` and `PgConfigAuditText.cs` (in `Darling.Analysis`), `PgTargetToolRecommendations.cs` (tools that exist), the value display in `DarlingMcpTools.cs`.
 - Pins: `PgConfigAuditTextTests` (add a `Case` with a healthy and a fired fact), `AnalysisTextPunctuationTests`, `PgTargetConfigSnapshotBoundTests`. Model your own tests on `PgStatementsEvictionFindingTests`.
 - A key that starts `CONFIG_PG_` also appears as a setting row in `audit_config`. A fact that is not a setting takes a `PG_` key on its source.
 - `ConfigAdvisoryRoots` has a census that allows only convention and posture keys. Score a new advisory above the 0.5 line instead of listing it there.

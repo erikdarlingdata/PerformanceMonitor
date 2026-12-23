@@ -49,7 +49,7 @@ public sealed class AutomaticTuningEmptyTextTests
         }
         else
         {
-            Assert.StartsWith("No plan correction data collected for this server yet", message, StringComparison.Ordinal);
+            Assert.StartsWith("No plan correction data has been collected for this server yet", message, StringComparison.Ordinal);
             Assert.Contains("has not stored a cycle", message, StringComparison.Ordinal);
             Assert.DoesNotContain("has no automatic tuning", message, StringComparison.Ordinal);
         }
@@ -63,7 +63,7 @@ public sealed class AutomaticTuningEmptyTextTests
     {
         var target = new CollectorTargetInfo { IsAzureSqlDb = azureSqlDb, IsAzureManagedInstance = managedInstance, SqlMajorVersion = 12 };
 
-        Assert.StartsWith("No plan correction data collected for this server yet", PlanCorrectionCollector.NoRowsMessage(target), StringComparison.Ordinal);
+        Assert.StartsWith("No plan correction data has been collected for this server yet", PlanCorrectionCollector.NoRowsMessage(target), StringComparison.Ordinal);
     }
 
     /// <summary>
