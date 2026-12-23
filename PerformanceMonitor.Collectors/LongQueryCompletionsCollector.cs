@@ -406,7 +406,13 @@ END;
 SELECT
     {RingBufferXml.TruncationColumnsSql},
     {RingBufferXml.PositionColumnsSql},
-    execution_count = @execution_count;";
+    execution_count =
+        CASE
+            WHEN @skip = 0
+            AND  @ring_text IS NULL
+            THEN NULL /* #12802: the target gave no text, so there is no count to skip on */
+            ELSE @execution_count
+        END;";
 
         /* The newest stored event, or with none the last successful read less the window (mirrors the blocked-process /
            deadlock collectors). */
@@ -445,7 +451,8 @@ SELECT
         new CollectorColumn("object_name", CollectorColumnType.Varchar),
     };
 
-    /// <summary>#8146: the ring-buffer position the loss accounting compares against the next run, per server or per database.</summary>
+    /// <summary>#8146: the ring-buffer position the loss accounting compares against the next run, the last successful read, and
+    /// the event count the next run may skip on (#12802), per server or per database.</summary>
     public override IReadOnlyList<string> StateKeys { get; } = new[] { RingBufferLossAccounting.StateKey, LastReadState.StateKey, XeShredGate.StateKey };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)

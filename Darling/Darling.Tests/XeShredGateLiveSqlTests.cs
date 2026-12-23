@@ -380,6 +380,13 @@ public sealed class XeShredGateLiveSqlTests
             var after = RingBufferLoss.TryParseState(quiet.State[positionKey])!.Value;
             Assert.Equal((before.Total, before.Held, before.Truncated), (after.Total, after.Held, after.Truncated));
 
+            /* The same count from a session created at another time is another session's count, so it reads. */
+            var otherSession = new Dictionary<string, string>(quiet.State)
+            {
+                [positionKey] = RingBufferLoss.ToStateValue(after with { Created = after.Created.AddHours(-1) }),
+            };
+            Assert.Single((await CollectAsync(otherSession)).Rows);
+
             await ExecuteAsync(events, "SELECT N'second-event';", ct);
             var next = await CollectUntilAsync(quiet.State, "second-event");
             var row = Assert.Single(next.Rows, r => r.StatementText?.Contains("second-event", StringComparison.Ordinal) == true);
