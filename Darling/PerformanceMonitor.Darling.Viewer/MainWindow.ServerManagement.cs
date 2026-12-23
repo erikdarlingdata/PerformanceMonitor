@@ -753,14 +753,11 @@ public partial class MainWindow
         }
 
         var dialog = new AddMultipleServersDialog(_dataService, _serverStore, ProfileStore) { Owner = this };
-        if (dialog.ShowDialog() == true && dialog.AddedCount > 0)
+        dialog.ShowDialog();
+        if (dialog.AddedCount > 0)
         {
             await LoadServersAsync(preserveSelection: true);
-            var msg = $"Added {CountText.Plural(dialog.AddedCount, "server")}";
-            if (dialog.SkippedCount > 0) msg += $", skipped {CountText.Plural(dialog.SkippedCount, "duplicate")}";
-            if (dialog.CollidedCount > 0) msg += $", {dialog.CollidedCount} collided (id matches another server)";
-            if (dialog.FailedCount > 0) msg += $", {dialog.FailedCount} failed";
-            StatusText.Text = msg + $". The Darling service will start collecting {(dialog.AddedCount == 1 ? "it" : "them")} on its next reload.";
+            StatusText.Text = dialog.CountsText() + $". The Darling service will start collecting {(dialog.AddedCount == 1 ? "it" : "them")} on its next reload.";
         }
     }
 

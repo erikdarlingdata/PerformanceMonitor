@@ -1872,6 +1872,9 @@ function noteWriteForm(servers) {
   const metric = el("input", { type: "text", class: "tag-input", "data-note-field": "metric_name", placeholder: "optional, such as Blocking", "aria-label": "Metric the note is about" });
   const text = el("textarea", { class: "tag-input", "data-note-field": "note_text", rows: "3", maxlength: String(NOTE_MAX_LENGTH), "aria-label": "Note text" });
   const days = el("input", { type: "number", class: "tag-input", "data-note-field": "days", min: "1", max: String(NOTE_MAX_DAYS), "aria-label": "Keep for days" });
+  /* A chosen server that is not in the list keeps its own choice, which is not saved: never the fleet in its place (#12970). */
+  const missing = noteDraft.server_id !== "" && !servers.some((s) => String(s.server_id) === noteDraft.server_id) ? noteDraft.server_id : null;
+  if (missing !== null) server.append(el("option", { value: missing, text: "(the chosen server is not in the list)" }));
   server.value = noteDraft.server_id;
   metric.value = noteDraft.metric_name;
   text.value = noteDraft.note_text;
@@ -1882,6 +1885,11 @@ function noteWriteForm(servers) {
   const save = el("button", { class: "btn primary", type: "button", text: "Write note", "data-action": "write-note" });
   save.addEventListener("click", async () => {
     sync();
+    if (missing !== null && server.value === missing) {
+      noteWriteMessage = "The note was not written. Choose the fleet or a server in About.";
+      status.textContent = noteWriteMessage;
+      return;
+    }
     save.disabled = true;
     const out = await writeNote(noteDraft);
     save.disabled = false;

@@ -2272,14 +2272,11 @@ public partial class MainWindow : Window
     private void AddMultipleServersButton_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new AddMultipleServersDialog(_serverManager, _profileManager) { Owner = this };
-        if (dialog.ShowDialog() == true && dialog.AddedCount > 0)
+        dialog.ShowDialog();
+        if (dialog.AddedCount > 0)
         {
             RefreshServerList();
-            var msg = $"Added {CountText.Plural(dialog.AddedCount, "server")}";
-            if (dialog.SkippedCount > 0) msg += $", skipped {CountText.Plural(dialog.SkippedCount, "duplicate")}";
-            if (dialog.CollidedCount > 0) msg += $", {dialog.CollidedCount} collided";
-            if (dialog.FailedCount > 0) msg += $", {dialog.FailedCount} failed";
-            StatusText.Text = msg + ".";
+            StatusText.Text = dialog.CountsText() + ".";
         }
     }
 

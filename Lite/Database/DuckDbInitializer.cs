@@ -98,6 +98,10 @@ public partial class DuckDbInitializer : IDisposable
     /// </summary>
     private static readonly ReaderWriterLockSlim s_dbLock = new(LockRecursionPolicy.NoRecursion);
 
+    /* #12954: one CreateArchiveViewsAsync at a time. The read lock admits two, and DuckDB fails the second CREATE OR REPLACE of one view.
+       Always taken before s_dbLock, and static for the same reason. */
+    private static readonly SemaphoreSlim s_archiveViewGate = new(1, 1);
+
     /* #10673: how many budgeted writers are polling for the lock right now, on any initializer, because the lock is one per process. A
        writer is registered from its ask until it holds the lock or gives up its poll (it parks, or its budget ends), so a split read
        about to ask for its next hold reads it to know a writer is waiting for a gap (YieldToPollingWriterAsync). */
