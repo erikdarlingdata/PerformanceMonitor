@@ -95,9 +95,10 @@ public static class PgSchemaCatalogSql
         FROM ({body} OFFSET 0) AS b
         """;
 
-    /* A stored node tree without its parse positions. */
+    /* A stored node tree without its parse positions. Up to PostgreSQL 16 a statement's offset and length in the command text are
+       stored too, so the same CREATE sent behind another statement would read as a change. */
     private static string Tree(string column) =>
-        $"pg_catalog.regexp_replace({column}::pg_catalog.text, ' :location -?[0-9]+', '', 'g')";
+        $"pg_catalog.regexp_replace({column}::pg_catalog.text, ' :(location|stmt_location|stmt_len|list_start|list_end) -?[0-9]+', '', 'g')";
 
     private static string Md5Of(params string[] columns) =>
         $"pg_catalog.md5(pg_catalog.json_build_array({string.Join(", ", columns)})::pg_catalog.text)";
@@ -287,7 +288,7 @@ public static class PgSchemaCatalogSql
             ? "p.prokind::pg_catalog.text"
             : "CASE WHEN p.proisagg THEN 'a' WHEN p.proiswindow THEN 'w' ELSE 'f' END";
         var sqlBody = majorVersion >= 14
-            ? "pg_catalog.regexp_replace(p.prosqlbody::pg_catalog.text, ' :location -?[0-9]+', '', 'g')"
+            ? Tree("p.prosqlbody")
             : "NULL::pg_catalog.text";
 
         /* The identity arguments are NULL for a function dropped mid-statement, which makes the name NULL and leaves the row out. */
