@@ -290,7 +290,7 @@ namespace PerformanceMonitor.Ui
             var month = FirstOfMonth(DisplayMonth);
             var rows = _daysByDate.Values
                 .Where(d => FirstOfMonth(d.Date) == month)
-                .OrderByDescending(d => d.Date)
+                .OrderBy(d => d.Date)
                 .Select(d => new PerformanceCalendarTableRow(d))
                 .ToList();
 
