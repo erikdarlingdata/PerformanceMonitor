@@ -50,7 +50,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default,
-        [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0)
+        [Description("Rows to skip. Default 0. Take offset and limit together from budget_note: another pair can skip or repeat rows.")] int offset = 0)
 #pragma warning restore CA1068
         => GetQueryStoreRegressions(
             postgres, server_name, hours_back, DatabaseFilter.One(database_name), limit, full_text, as_of, logger, cancellationToken,
