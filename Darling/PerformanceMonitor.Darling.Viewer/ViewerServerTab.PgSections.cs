@@ -62,7 +62,9 @@ public partial class ViewerServerTab
             }
 
             var text = ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL {name}", null, 0, failure, hasRange: true);
-            note.Text = text;
+            /* The Overview note is shared by two sections, so a second failure is added to the first. */
+            var earlier = note == PgOverviewNote && note.Text != ViewerPostgresTabs.NoteFor("overview") ? note.Text + " " : "";
+            ShowNote(note, new PanelNoteText(earlier + text, null));
             note.Visibility = Visibility.Visible;
             _partialFailureText ??= text;
         });

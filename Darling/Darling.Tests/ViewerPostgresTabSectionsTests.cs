@@ -141,6 +141,45 @@ public sealed class ViewerPostgresTabSectionsTests
         Assert.Equal(Visibility.Visible, visibility);
     }
 
+    [Fact]
+    public async Task AnOverviewLoadThatFails_ThenOneThatWorks_LeavesNoFailureText_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live overview note test.");
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        async Task Rename(string from, string to)
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await using var command = new NpgsqlCommand($"ALTER TABLE collect.{from} RENAME TO {to}", connection);
+            await command.ExecuteNonQueryAsync(ct);
+        }
+
+        var own = ViewerPostgresTabs.NoteFor("overview");
+        var afterFailure = "";
+        var afterSuccess = "";
+        await Rename("collection_log", "collection_log_away");
+        WithTab(new ViewerDataService(scratch.ConnectionString), PostgresServer, async tab =>
+        {
+            await tab.LoadInnerTabAsync(ViewerServerTab.PgOverviewInnerTabIndex, new ViewerLoadTimer(0));
+            afterFailure = tab.PgOverviewNote.Text;
+            await Rename("collection_log_away", "collection_log");
+            await tab.LoadInnerTabAsync(ViewerServerTab.PgOverviewInnerTabIndex, new ViewerLoadTimer(0));
+            afterSuccess = tab.PgOverviewNote.Text;
+        });
+
+        Assert.Contains("collector health", afterFailure, StringComparison.Ordinal);
+        Assert.Equal(own, afterSuccess);
+    }
+
     private static DarlingPgIndexUsageReader.PgIndexUsageRow IndexRow() =>
         new("appdb", "public", "widget", "widget_ix", DateTime.UtcNow, 0L, 0L, 0L, 0L, 0L, 5000L, 1_000_000L, 20_000_000L, false, false, true, true, false,
             false, false, false, "btree", 1, "CREATE INDEX widget_ix ON public.widget USING btree (grp)", null, null, DateTime.UtcNow.AddDays(-1), 2, false);

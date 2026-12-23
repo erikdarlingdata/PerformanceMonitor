@@ -323,6 +323,10 @@ public partial class ViewerServerTab
         var (startUtc, endUtc) = GetWindowUtc();
         var collectors = ViewerPostgresTabs.PostgresCollectors();
 
+        /* Two sections share this note: each load starts from the tab's own words, so a failure does not outlive it. */
+        ShowNote(PgOverviewNote, new PanelNoteText(ViewerPostgresTabs.NoteFor("overview"), null));
+        PgOverviewNote.Visibility = Visibility.Visible;
+
         await RunPgSectionsAsync(
         [
             Section("collector health", PgOverviewNote, () => LoadPgCollectorHealthAsync(collectors, startUtc, endUtc, timer), PgCollectorHealthGrid),
