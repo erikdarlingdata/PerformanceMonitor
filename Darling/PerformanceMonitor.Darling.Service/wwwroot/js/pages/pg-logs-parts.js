@@ -33,7 +33,7 @@ export function buildChips(route) {
   return chips.length ? el("div", { class: "chip-row", "data-part": "chips" }, chips) : null;
 }
 
-/** Events over time, one button per time step, stacked by family. A step's button narrows the page to it. */
+/** Events over time, one link per time step, stacked by family. A step's link narrows the page to it. */
 export function buildChart(d, route, deps) {
   const buckets = Array.isArray(d.buckets) ? d.buckets : [];
   const families = (Array.isArray(d.families) ? d.families : []).map((f) => f.family);
@@ -41,12 +41,15 @@ export function buildChart(d, route, deps) {
   const top = buckets.reduce((m, b) => Math.max(m, total(b)), 0);
   if (!top) return null;
   const stepMs = (Number(d.step_seconds) || 0) * 1000;
+  /* The last step can pass the window's end, and the reads refuse an end that is later than now. */
+  const windowEnd = parseUtc(d.window_end);
   const bars = buckets.map((b) => {
     const start = parseUtc(b.time);
     const n = total(b);
     const counted = families.filter((f) => b.counts && b.counts[f]);
     const name = localTime(b.time) + ", " + fmtInt(n) + " events" + (counted.length ? ": " + counted.map((f) => f + " " + fmtInt(b.counts[f])).join(", ") : "");
-    const to = start ? new Date(start.getTime() + stepMs).toISOString() : null;
+    const stepEnd = start ? start.getTime() + stepMs : null;
+    const to = start ? new Date(windowEnd ? Math.min(stepEnd, windowEnd.getTime()) : stepEnd).toISOString() : null;
     return el(
       "a",
       {
