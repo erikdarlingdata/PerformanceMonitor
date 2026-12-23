@@ -512,12 +512,12 @@ export function renderLineChart(spec) {
       scaleY2 = (v) => M.t + (1 - (v - s2.min) / (s2.max - s2.min)) * PLOT_H;
       for (let ti = 0; ti < s2.ticks.length; ti++) {
         const y = scaleY2(s2.ticks[ti]);
-        const label = svg("text", { x: plotRight + 8, y: y + 4, "text-anchor": "start", fill: normalizeColor(series2.color) });
+        const label = svg("text", { x: plotRight + 8, y: y + 4, "text-anchor": "start", style: "fill:" + normalizeColor(series2.color) });
         label.textContent = yLabels2[ti];
         axis.appendChild(label);
       }
       if (series2.unit && series2.unit !== "%" && !ticksCarryUnit(yLabels2)) {
-        axis.appendChild(unitCaption(series2.unit, plotRight + 8, "start", W, { fill: normalizeColor(series2.color) }, MENU_BTN_CLEAR_PX));
+        axis.appendChild(unitCaption(series2.unit, plotRight + 8, "start", W, { style: "fill:" + normalizeColor(series2.color) }, MENU_BTN_CLEAR_PX));
       }
     }
 

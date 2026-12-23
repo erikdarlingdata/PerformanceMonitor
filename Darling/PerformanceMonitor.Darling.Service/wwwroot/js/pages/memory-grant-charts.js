@@ -19,7 +19,7 @@
 
 import { el, readToolWithinKeptHistory, keptWindowStrip, mount, loadingStrip, readErrorStrip, emptyStrip, chartNote, chartNoteText, windowFromHours, fmtPlain, dbScopeChip } from "../util.js";
 import { zoomableLineChart, chartZoomScope, CATEGORICAL_COLORS } from "../charts.js";
-import { emptyHeadline } from "../panels.js";
+import { panelEmptyStrip } from "../panels.js";
 
 /* The desktop's sizing metrics. The two ceilings are the workspace-memory limit, not measured series. */
 export const GRANT_SIZING_METRICS = [
@@ -115,7 +115,7 @@ export function memoryGrantChartPanels(server, ctx) {
     for (const [target, metrics, emptyText, id, unit] of drawAll) {
       const spec = { emptyText };
       if (res.kind === "empty") {
-        mount(target.body, [keptWindowStrip(res), emptyStrip(emptyHeadline(spec, res) || emptyText)]);
+        mount(target.body, [keptWindowStrip(res), panelEmptyStrip({ ...spec, emptyText: spec.emptyText || emptyText }, res)]);
         continue;
       }
       const { points, series } = grantChartSeries(res.data.entries, metrics);

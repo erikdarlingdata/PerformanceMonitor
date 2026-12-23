@@ -275,6 +275,14 @@ if (scenario === "crosshair") {
   strips.fillOverviewStrips(body2, "A", { hours: 1, label: "1h", signal: null });
   await new Promise((r) => setTimeout(r, 50));
   out.afterFailure = stats(body2);
+} else if (scenario === "order") {
+  const drawn = strips.drawStrips(strips.buildStrips(reads), domain, 1000, null);
+  const stripNode = (key) => find(drawn.node, (n) => n.attrs["data-strip"] === key)[0];
+  out.cpuStrokes = [...new Set(find(stripNode("cpu"), (n) => n.tag === "polyline").map((n) => n.attrs.stroke))];
+  const keys = (key) => find(stripNode(key), (n) => n.attrs.class === "strip-key").map((n) => ({ text: n.textContent, style: n.attrs.style }));
+  out.cpuKeys = keys("cpu");
+  out.blockingKeys = keys("blocking");
+  out.waitKeys = keys("waits");
 } else if (scenario === "waitsaxis") {
   /* the waits sample runs 100..220 ms/sec; the strip's lower axis label must be 0, not the series minimum */
   const drawn = strips.drawStrips(strips.buildStrips(reads), domain, 1000, null);

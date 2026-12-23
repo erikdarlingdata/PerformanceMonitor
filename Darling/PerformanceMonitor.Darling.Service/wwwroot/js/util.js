@@ -19,7 +19,7 @@
  */
 
 import { FILTERED, readScope } from "./database-filter-reads.js";
-import { plainText, shortEmptyLine } from "./plain-text.js";
+import { plainText, shortEmptyLine, longEmptyLine } from "./plain-text.js";
 import { MEAN_ONLY_READS, TREND_POINT_READS, withPlotPoints } from "./trend-points.js";
 
 /* ─────────────────────────── DOM builders (textContent-only) ─────────────────────────── */
@@ -266,10 +266,10 @@ export function emptyStrip(message) {
 /**
  * #7410: an empty reply as the page shows it. When the reply names a setup step in its structured `hints` (shortEmptyLine) the strip
  * says one plain sentence and the tool's full text sits behind a click ("More detail", the native disclosure above). A reply with no
- * such field shows its text as emptyStrip always did. `line` (optional) is the sentence to use in place of the one built from `hints`.
+ * such field shows a short message whole and a long one as one sentence (longEmptyLine, #12805). `line` (optional) is the sentence to use in place of the one built from `hints`.
  */
 export function plainEmptyStrip(res, line) {
-  const short = line === undefined ? shortEmptyLine(res) : line;
+  const short = line === undefined ? shortEmptyLine(res) || longEmptyLine(res) : line;
   if (!short) return emptyStrip(res.message);
   const nodes = [localizeIsoText(short)];
   if (typeof res.message === "string" && res.message && res.message !== short) {

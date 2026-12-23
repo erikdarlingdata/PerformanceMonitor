@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, readTool, mount, readErrorStrip, emptyStrip, noticeStrip } from "../../util.js";
+import { el, readTool, mount, readErrorStrip, emptyStrip, noticeStrip, plainEmptyStrip } from "../../util.js";
 import { getPanelSignal, VIZ, newestFirst } from "../../panels.js";
 import { READ_FIELDS } from "../../read-fields.js";
 import { dailyHealthCalendar } from "../daily-calendar.js";
@@ -71,7 +71,7 @@ export function dailySummaryPanels(server) {
       mount(tile.body, emptyStrip(res.status === "empty" ? "Nothing has been collected for this server today (UTC)." : res.message));
       /* "empty" is a span with no day while the server has history elsewhere, so the calendar still opens, every day "no data", and an
          earlier month can be stepped to (#6294); "unavailable" is a server nothing was ever collected for, which has no month to show. */
-      if (res.status !== "empty") return mount(calendar.body, emptyStrip(res.message));
+      if (res.status !== "empty") return mount(calendar.body, plainEmptyStrip(res));
       return renderInto(calendar.body, () => dailyHealthCalendar({ server, initial: null, read: (tool, params) => readTool(tool, params, signal), renderTable: (month) => dailyRangeGrid(month.rows, month.missing) }));
     }
 

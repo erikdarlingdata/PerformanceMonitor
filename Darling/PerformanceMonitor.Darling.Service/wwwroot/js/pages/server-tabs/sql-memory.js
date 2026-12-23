@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, mount, loadingStrip, readErrorStrip, emptyStrip, noticeStrip, captionStrip, chartNote, parseUtc, fmtPlain, windowFromHours } from "../../util.js";
+import { el, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, mount, loadingStrip, readErrorStrip, emptyStrip, noticeStrip, captionStrip, chartNote, parseUtc, fmtPlain, windowFromHours, plainEmptyStrip } from "../../util.js";
 import { getPanelSignal, VIZ } from "../../panels.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS, CATEGORICAL_COLORS } from "../../charts.js";
 import { multiPicker, mergeSeriesRows } from "../../multi-picker.js";
@@ -220,7 +220,7 @@ export function memoryClerksTrendPanel(server, ctx) {
     const res = await readToolWithinKeptHistory("get_memory_clerks", { server }, ctx && ctx.signal);
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyStrip(res.message)]);
+    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), plainEmptyStrip(res)]);
     const options = (res.data.clerks || []).map((c) => c.clerk_type);
     if (!options.length) return mount(body, emptyStrip("No memory clerks in the latest snapshot — the clerk collector may not have run yet."));
 
@@ -276,7 +276,7 @@ export async function drawClerkTrends(slot, server, ctx, checked) {
     return mount(slot, [
       keptWindowStrip(trend),
       missingStrip(hints),
-      emptyStrip(trend.message || "No clerk samples in this window."),
+      (trend.message ? plainEmptyStrip(trend) : emptyStrip("No clerk samples in this window.")),
       heaviest.length ? el("div", { class: "mp-metric-note", text: "Heaviest clerks in this window: " + heaviest.join(", ") + "." }) : null,
     ]);
   }
@@ -326,7 +326,7 @@ export function memoryPressurePanels(server, ctx) {
     const empty = "No memory pressure events in this window, which is the healthy state. " + PRESSURE_COVERAGE_CAVEAT;
     if (res.kind === "empty") {
       mount(chart.body, [keptWindowStrip(res), emptyStrip(empty)]);
-      return mount(grid.body, [keptWindowStrip(res), windowFloorStrip(res.data, { viz: "table" }), emptyStrip(res.message)]);
+      return mount(grid.body, [keptWindowStrip(res), windowFloorStrip(res.data, { viz: "table" }), plainEmptyStrip(res)]);
     }
     renderInto(chart.body, () => {
       const hours = res.keptHours || ctx.hours;

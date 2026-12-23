@@ -74,7 +74,7 @@ import {
 } from "./util.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS } from "./charts.js";
 import { bucketMsOf } from "./chart-gaps.js";
-import { plainText, plainTextNamed, plainTextCounts, shortEmptyLine } from "./plain-text.js";
+import { plainText, plainTextNamed, plainTextCounts, shortEmptyLine, longEmptyLine, emptyCaveat } from "./plain-text.js";
 import { panelPlotPx } from "./trend-points.js";
 import { withheldDisplayText } from "./mute-context.js";
 import { toTsv, toCsv, isListValue, csvFileName, copyText, downloadCsv } from "./grid-tools.js";
@@ -124,7 +124,7 @@ export function emptyHeadline(desc, res) {
   /* Only a TRUE negative (status "empty") takes the panel's sentence. A "not_collected" (an Azure SQL Database has no system_health
      session), "unavailable" or "precondition" envelope is a different statement, and "No deadlocks" over it would be a false
      all-clear that also drops the server's own engine-gate line; those keep the read's message. */
-  return desc && desc.emptyWins && desc.emptyText && res.status === "empty" ? desc.emptyText : res.message;
+  return desc && desc.emptyWins && desc.emptyText && res.status === "empty" && !emptyCaveat(res) ? desc.emptyText : res.message;
 }
 
 /**
@@ -151,9 +151,9 @@ export function panelEmptyStrip(desc, res) {
   if (pin && typeof res.message === "string") res = { ...res, message: pinnedWindowText(res.message, pin) };
   if (emptyHeadline(desc, res) !== res.message) return emptyStrip(emptyHeadline(desc, res));
   /* A panel with `emptyLine` says that plain sentence for a true negative and keeps the tool's own text behind "More detail" (#7410). */
-  if (desc.emptyLine && res.status === "empty") return plainEmptyStrip(res, desc.emptyLine === true ? desc.emptyText : desc.emptyLine);
+  if (desc.emptyLine && res.status === "empty" && !emptyCaveat(res)) return plainEmptyStrip(res, desc.emptyLine === true ? desc.emptyText : desc.emptyLine);
   const extension = res.hints && res.hints.reason === "extension_missing" ? desc.extensionMissingLine : undefined;
-  return plainEmptyStrip(res, shortEmptyLine(res, extension));
+  return plainEmptyStrip(res, shortEmptyLine(res, extension) || longEmptyLine(res, desc.emptyText));
 }
 
 /**

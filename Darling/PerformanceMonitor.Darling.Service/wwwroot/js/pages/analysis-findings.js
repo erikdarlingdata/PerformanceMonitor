@@ -32,7 +32,7 @@
 
 import { getSession, peekSession } from "../views-api.js";
 import { pgQueryIdLink, badActorQueryId, planCompareCall, pgQueryHref } from "./pg-query-link.js";
-import { el, apiGet, apiWrite, listOnlyNote, readToolWithinKeptHistory, keptWindowStrip, noticeStrip, readErrorStrip, emptyStrip, loadingStrip, localTime, bandClass, dbScopeChip, storeHash } from "../util.js";
+import { el, apiGet, apiWrite, listOnlyNote, readToolWithinKeptHistory, keptWindowStrip, noticeStrip, readErrorStrip, emptyStrip, loadingStrip, localTime, bandClass, dbScopeChip, storeHash, plainEmptyStrip } from "../util.js";
 
 /** The desktop's severity cutoffs: >= 1.5 Critical, >= 0.75 Warning, else Info. */
 export function severityLabel(severity) {
@@ -541,7 +541,7 @@ function groupNode(server, group) {
 /** The nodes for one read result (kept apart from the fetch so a test can drive it). */
 export function renderFindings(server, res) {
   if (res.kind === "error") return [readErrorStrip(res.message)];
-  if (res.kind === "empty") return [keptWindowStrip(res), emptyStrip(res.message)];
+  if (res.kind === "empty") return [keptWindowStrip(res), plainEmptyStrip(res)];
   if (res.kind !== "data") return [];
   const data = res.data || {};
   const groups = groupFindings(data.findings);

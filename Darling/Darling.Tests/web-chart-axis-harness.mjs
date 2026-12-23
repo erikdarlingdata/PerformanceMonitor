@@ -120,6 +120,13 @@ function axesOf(host) {
 
 const out = {};
 
+/* The right axis' numbers and unit take the second line's colour through `style`, which the stylesheet's axis fill does not override. */
+{
+  const host = charts.renderLineChart({ xKey: "t", points: rows([1, 2, 3, 4]), series: [{ key: "a", label: "A", color: "#f00" }], series2: { key: "b", label: "B", color: "#00f", unit: "MB" } });
+  const second = find(host, (n) => n.tag === "text" && n.attrs.style === "fill:#00f");
+  out.rightColoured = { numbers: second.filter((n) => !cls(n).includes("axis-unit")).length, captions: second.filter((n) => cls(n).includes("axis-unit")).map((n) => n.textContent) };
+}
+
 /* The three charts the issue names: tiny values on a millisecond, a rate and a percent axis. */
 const small = rows([0.1, 0.4, 0.2, 0.9, 0.3, 0.6, 0.05]);
 const ms = (v, o) => util.applyFormat("ms", v, o);

@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, readTool, readToolWithinKeptHistory, mount, errorStrip, readErrorStrip, emptyStrip, noticeStrip, localTime, serverClockTime, dbFilteredEmptyText, fmtStatusWord } from "../../util.js";
+import { el, readTool, readToolWithinKeptHistory, mount, errorStrip, readErrorStrip, noticeStrip, localTime, serverClockTime, dbFilteredEmptyText, fmtStatusWord, plainEmptyStrip } from "../../util.js";
 import { getPanelSignal, VIZ } from "../../panels.js";
 import { panelShell } from "./shared.js";
 
@@ -70,7 +70,7 @@ export function scopedConfigPanel(server) {
     const res = await readTool("get_database_scoped_config", { server }, signal);
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, emptyStrip(res.message));
+    if (res.kind === "empty") return mount(body, plainEmptyStrip(res));
     const rows = [];
     for (const db of res.data.databases || [])
       for (const st of db.settings || [])
@@ -202,8 +202,8 @@ export function identityCapacityPanels(server) {
       /* "empty" is the one true negative: databases were scanned and none has a column above 10 percent, so the scan list still draws.
          unavailable, precondition and not_collected carry the read's own sentence in both panels. */
       if (res.kind === "empty" && res.status !== "empty") {
-        mount(columnsShell.body, [emptyStrip(res.message)]);
-        mount(scanShell.body, [emptyStrip(res.message)]);
+        mount(columnsShell.body, [plainEmptyStrip(res)]);
+        mount(scanShell.body, [plainEmptyStrip(res)]);
         return;
       }
       const spec = { read: "get_identity_capacity" };
@@ -211,7 +211,7 @@ export function identityCapacityPanels(server) {
       mount(columnsShell.body, [
         truncated,
         res.kind === "empty"
-          ? emptyStrip(res.message)
+          ? plainEmptyStrip(res)
           : VIZ.table(data, { ...spec, rowsKey: "columns", columns: IDENTITY_COLUMNS, emptyText: "No identity column is above 10 percent used." }),
       ]);
       mount(scanShell.body, [VIZ.table(data, { ...spec, rowsKey: "databases", columns: IDENTITY_SCAN_COLUMNS, emptyText: "No database has been scanned yet." })]);

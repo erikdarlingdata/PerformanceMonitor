@@ -374,6 +374,14 @@ export function drawStrips(strips, domain, width, onZoom) {
 
     const title = svg("text", { class: "strip-title", x: plotL, y: top + 12 });
     title.textContent = s.title + " (" + s.unit + ")";
+    /* Two lines in one strip: each name in its line's colour, after the title. */
+    if (s.series.length > 1) {
+      for (const ser of s.series) {
+        const key = svg("tspan", { class: "strip-key", dx: 8, style: "fill:" + ser.color });
+        key.textContent = ser.label;
+        title.appendChild(key);
+      }
+    }
     g.appendChild(title);
     const readout = svg("text", { class: "strip-readout", x: plotL, y: top + 25 });
     readout.textContent = "";
@@ -415,7 +423,8 @@ export function drawStrips(strips, domain, width, onZoom) {
       none.textContent = s.note || "No samples in this window.";
       g.appendChild(none);
     } else {
-      for (const c of clipped) {
+      /* CPU draws Total under SQL, so SQL shows where other processes use nothing. `series[0]` stays SQL: the markers read it. */
+      for (const c of s.key === "cpu" ? [...clipped].reverse() : clipped) {
         if (!c.shown.length) continue;
         if (s.event) {
           const barW = Math.max(2, Math.min(8, plotW / 120));

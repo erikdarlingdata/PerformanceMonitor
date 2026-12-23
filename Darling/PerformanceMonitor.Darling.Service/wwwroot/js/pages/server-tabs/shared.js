@@ -1231,7 +1231,7 @@ export function serverTrendPanel(server, ctx, kind) {
     const res = await readToolWithinKeptHistory("get_server_trend", { server, metric: spec.metric, hours: ctx.hours }, ctx && ctx.signal, { plotPx: estimatedPlotPx() });
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyStrip(emptyHeadline(spec, res) || spec.emptyText)]);
+    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), panelEmptyStrip(spec, res)]);
     const points = res.data.trend || [];
     if (!points.length) return mount(body, [keptWindowStrip(res), emptyStrip(spec.emptyText)]);
     /* #7416: these trends are levels (scheduler tasks, plan cache, tempdb allocated size), so a restart is no step in them and draws no restart strip. */
@@ -1316,7 +1316,7 @@ export function seriesTrendPanel(server, ctx, kind) {
     const res = await readToolWithinKeptHistory("get_server_trend", { server, metric: kind, hours: ctx.hours }, ctx && ctx.signal, { plotPx: estimatedPlotPx() });
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyStrip(emptyHeadline(spec, res) || spec.emptyText)]);
+    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), panelEmptyStrip(spec, res)]);
     const series = (res.data.series || []).filter((s) => s && s[spec.seriesKey] != null);
     if (!series.length) return mount(body, [keptWindowStrip(res), emptyStrip(spec.emptyText)]);
     /* #3653 A5: the payload's baseline discontinuities as a notice above the charts. */

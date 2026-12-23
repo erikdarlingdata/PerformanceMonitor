@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, mount, loadingStrip, errorStrip, readErrorStrip, emptyStrip, noticeStrip, chartNote, fmtInt, fmtPlain, fmtStatusWord, windowFromHours } from "../../util.js";
+import { el, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, mount, loadingStrip, errorStrip, readErrorStrip, emptyStrip, noticeStrip, chartNote, fmtInt, fmtPlain, fmtStatusWord, windowFromHours, plainEmptyStrip } from "../../util.js";
 import { estimatedPlotPx } from "../../trend-points.js";
 import { getPanelSignal, setPanelSignal, VIZ } from "../../panels.js";
 import { zoomableLineChart, chartZoomScope, CATEGORICAL_COLORS } from "../../charts.js";
@@ -39,7 +39,7 @@ export function waitsPanel(server, ctx) {
     const res = await readToolWithinKeptHistory("get_wait_stats", { server, hours: ctx.hours, limit: 20 }, signal);
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyStrip(res.message)]);
+    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), plainEmptyStrip(res)]);
 
     const waits = res.data.waits || [];
     /* #4966: the Wait Stats grid says where its table's data starts when that is after the window's start. */
@@ -274,7 +274,7 @@ export function namedTrendPanel(server, ctx, kind) {
     const res = await readToolWithinKeptHistory(spec.optionsTool, { server, hours: ctx.hours, top: MAX_NAMES_CHARTED }, ctx && ctx.signal);
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyStrip(res.message || spec.noOptions)]);
+    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), (res.message ? plainEmptyStrip(res) : emptyStrip(spec.noOptions))]);
     const options = (res.data[spec.rowsKey] || []).map((r) => r[spec.nameKey]).filter(Boolean);
     if (!options.length) return mount(body, emptyStrip(spec.noOptions));
 
@@ -326,7 +326,7 @@ export async function drawNamedTrends(slot, server, ctx, kind, checked) {
   };
   const missingStrip = (data) => (missingOf(data).length ? noticeStrip("No samples in this window for: " + missingOf(data).join(", ") + ".") : null);
   if (trend.kind === "empty") {
-    return mount(slot, [keptWindowStrip(trend), missingStrip(trend.hints || {}), emptyStrip(trend.message || "No " + spec.noun + " samples in this window.")]);
+    return mount(slot, [keptWindowStrip(trend), missingStrip(trend.hints || {}), (trend.message ? plainEmptyStrip(trend) : emptyStrip("No " + spec.noun + " samples in this window."))]);
   }
 
   const drawn = (trend.data.series || []).map((s, i) => ({

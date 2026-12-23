@@ -423,6 +423,19 @@ public sealed class WebOverviewStripsBehaviourTests
     /// from 292 to 500 ms/sec was drawn on a 292-500 axis and a small swing looked like a spike. The harness waits run 100 to 220.
     /// </summary>
     [Fact]
+    public void TwoLineStrips_NameEachLineInItsColour_AndCpuDrawsSqlOverTotal()
+    {
+        var r = Run("order");
+
+        Assert.Equal(["#9aa5b1", "#2eaef1"], r.GetProperty("cpuStrokes").EnumerateArray().Select(e => e.GetString()!).ToArray());
+        static string[] Keys(JsonElement list) => list.EnumerateArray()
+            .Select(e => e.GetProperty("text").GetString() + "|" + e.GetProperty("style").GetString()).ToArray();
+        Assert.Equal(["SQL|fill:#2eaef1", "Total|fill:#9aa5b1"], Keys(r.GetProperty("cpuKeys")));
+        Assert.Equal(["Blocked-process reports|fill:#ef5350", "Deadlocks|fill:#ab47bc"], Keys(r.GetProperty("blockingKeys")));
+        Assert.Empty(Keys(r.GetProperty("waitKeys")));
+    }
+
+    [Fact]
     public void TheWaitsAxis_StartsAtZero_NotAtTheLowestSample()
     {
         var r = Run("waitsaxis");

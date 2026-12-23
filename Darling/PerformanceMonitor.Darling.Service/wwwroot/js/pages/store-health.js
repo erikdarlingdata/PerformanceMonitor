@@ -35,7 +35,7 @@
  * and the Refresh button on this page is the way to run it again.
  */
 
-import { el, mount, loadingStrip, errorStrip, emptyStrip, noticeStrip, readTool, onPageLeave, fmtInt, fmtBytes, fmtPct, rollupTextId, localTime } from "../util.js";
+import { el, mount, loadingStrip, errorStrip, noticeStrip, readTool, onPageLeave, fmtInt, fmtBytes, fmtPct, rollupTextId, localTime, plainEmptyStrip } from "../util.js";
 import { gridTable } from "../panels.js";
 import { detailColumn, firstSentence } from "../pg-grid-text.js";
 import { countWord, plainText } from "../plain-text.js";
@@ -441,7 +441,7 @@ function usable(res) {
 /** The strip for a read that did not return data, or null when the answer is data. */
 function failure(res) {
   if (res.kind === "error") return errorStrip(res.message);
-  if (res.kind === "empty") return emptyStrip(res.message);
+  if (res.kind === "empty") return plainEmptyStrip(res);
   return res.kind === "data" ? null : errorStrip("The store did not answer.");
 }
 

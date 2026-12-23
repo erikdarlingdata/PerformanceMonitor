@@ -149,7 +149,7 @@ export async function drawQueryTrend(slot, server, ctx, query, signal) {
   }, signal);
   if (trend.kind === "aborted") return;
   if (trend.kind !== "data") {
-    mount(slot, trend.kind === "empty" ? [keptWindowStrip(trend), emptyStrip(trend.message)] : readErrorStrip(trend.message));
+    mount(slot, trend.kind === "empty" ? [keptWindowStrip(trend), plainEmptyStrip(trend)] : readErrorStrip(trend.message));
     return;
   }
 

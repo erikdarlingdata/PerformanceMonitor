@@ -69,6 +69,45 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Contains("SQLSTATE 42P01", e.GetProperty("detailBody").GetString()!, StringComparison.Ordinal);
     }
 
+    private static void AssertShort(JsonElement r, string name, string line, string full)
+    {
+        var strip = r.GetProperty(name);
+        Assert.Equal(line, strip.GetProperty("text").GetString()!.Split("More detail")[0]);
+        Assert.Equal(1, strip.GetProperty("hasDetails").GetInt32());
+        Assert.Equal(full, strip.GetProperty("detailBody").GetString());
+    }
+
+    [Fact]
+    public void ALongMessage_IsOneSentenceForItsStatus_AndTheWholeTextIsBehindAClick()
+    {
+        var r = Run();
+        var m = r.GetProperty("longMessages");
+        var never = m.GetProperty("never").GetString()!;
+        var quiet = m.GetProperty("quiet").GetString()!;
+        const string First = "No deadlock was recorded for example-sql-01 in the last 4 hours.";
+
+        AssertShort(r, "longUnavailable", "No data was collected for this range. Check Collection Health.", never);
+        AssertShort(r, "longEmpty", "No deadlocks in this window.", quiet);
+        AssertShort(r, "longEmptyNoText", First, quiet);
+        AssertShort(r, "longNotCollected", First, quiet);
+        var precondition = r.GetProperty("longPrecondition");
+        Assert.Equal(never, precondition.GetProperty("text").GetString());
+        Assert.Equal(0, precondition.GetProperty("hasDetails").GetInt32());
+    }
+
+    [Fact]
+    public void AnAnswerThatLostEventsOrWasCut_NeverBecomesTheCleanSentence()
+    {
+        var r = Run();
+        var m = r.GetProperty("longMessages");
+        var lossy = m.GetProperty("lossy").GetString()!;
+        const string First = "No deadlock was recorded for example-sql-01 in the last 4 hours.";
+
+        AssertShort(r, "longLossy", First + " Events were lost before collection, so this is incomplete.", lossy);
+        AssertShort(r, "longLossyWins", First + " Events were lost before collection, so this is incomplete.", lossy);
+        AssertShort(r, "longCut", First + " The collected data does not cover the whole range.", m.GetProperty("quiet").GetString()!);
+    }
+
     [Fact]
     public void AnExtensionThatNeedsAPreload_SaysSo()
     {

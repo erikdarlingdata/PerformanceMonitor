@@ -545,6 +545,44 @@ const ENGINE_GATE_MARK = "This is a permanent engine capability gap";
 /** #7548: the grant that lets the monitoring login read pg_stats, said once for the panels that need it. */
 const PG_STATS_GRANT = "Run GRANT pg_read_all_data TO <login> on PostgreSQL 14 and above, or GRANT SELECT on the tables on 13.";
 
+/** The longest message an empty strip shows whole (#12805). A longer one is cut to one sentence, with the full text behind "More detail". */
+const LONG_EMPTY = 110;
+
+/** The first sentence: up to the first stop that a new sentence follows, so a dot inside a server name or a version is not an end. */
+function firstSentence(text) {
+  const match = /^[\s\S]*?[.!?](?=\s+[A-Z("]|\s*$)/.exec(text);
+  return match ? match[0] : text;
+}
+
+/** #12805: what an empty answer says it cannot vouch for: events the ring buffer lost (`hints.ring_buffer_loss`), or a window the
+    collected data does not cover (`hints.window_truncated`). Null when it says neither. */
+export function emptyCaveat(res) {
+  const h = (res && res.hints) || {};
+  if (h.ring_buffer_loss || (res && res.data && res.data.ring_buffer_loss)) return "Events were lost before collection, so this is incomplete.";
+  return h.window_truncated === true ? "The collected data does not cover the whole range." : null;
+}
+
+/**
+ * #12805: the one short sentence for an empty reply whose message is too long for a panel, or null when the message is shown as it is
+ * (a short one, a setup step, the sentence an offline server collected through, or a reply with no status). `emptyText` is the panel's
+ * own sentence for a true negative; it is not used over an answer that lost events, was cut, or says it is not an all-clear.
+ */
+export function longEmptyLine(res, emptyText) {
+  const message = res && typeof res.message === "string" ? res.message : "";
+  if (message.length <= LONG_EMPTY || (res.data && typeof res.data.collected_through === "string")) return null;
+  const first = firstSentence(message);
+  if (res.status === "unavailable") {
+    /* Some `unavailable` answers did read something (one snapshot of a counter, or a purged day), so their own sentence stands. */
+    return /ran successfully|have been purged/.test(message) ? first : "No data was collected for this range. Check Collection Health.";
+  }
+  if (res.status === "empty") {
+    const caveat = emptyCaveat(res);
+    if (caveat) return first + " " + caveat;
+    return /not an all-clear/i.test(message) ? first : emptyText || first;
+  }
+  return res.status === "not_collected" ? first : null;
+}
+
 /**
  * #7410: the one plain sentence a panel shows for an empty reply that names a setup step, built from the reply's structured
  * `hints` (`reason`, and for a missing extension its `extensions` and `restart_required`) and never from the message text, which

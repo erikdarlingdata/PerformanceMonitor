@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, readTool, readToolWithinKeptHistory, keptWindowStrip, mount, loadingStrip, errorStrip, readErrorStrip, emptyStrip, noticeStrip, chartNote, fmtRate, fmtInt, fmtNum, fmtPlain, windowFromHours, clampText } from "../../util.js";
+import { el, readTool, readToolWithinKeptHistory, keptWindowStrip, mount, loadingStrip, errorStrip, readErrorStrip, emptyStrip, noticeStrip, chartNote, fmtRate, fmtInt, fmtNum, fmtPlain, windowFromHours, clampText, plainEmptyStrip } from "../../util.js";
 import { estimatedPlotPx } from "../../trend-points.js";
 import { getPanelSignal, VIZ } from "../../panels.js";
 import { zoomableLineChart, chartZoomScope, CATEGORICAL_COLORS } from "../../charts.js";
@@ -53,7 +53,7 @@ export function perfmonPanel(server, ctx) {
     const res = await readTool("get_perfmon_stats", { server }, signal);
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, emptyStrip(res.message));
+    if (res.kind === "empty") return mount(body, plainEmptyStrip(res));
 
     /* #7550: the store sends these in its name order without case, but the picker must not depend on reply order, so the page
        sorts the same way: names folded to lower case (A-Z only, as the store's lower() does), then the raw name. A plain .sort()
@@ -241,7 +241,7 @@ export function sessionStatsTrendPanel(server, ctx) {
     const res = await readToolWithinKeptHistory("get_server_trend", { server, metric: "session_stats", hours: ctx.hours }, ctx && ctx.signal);
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyStrip(res.message || "No session samples in this window.")]);
+    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), (res.message ? plainEmptyStrip(res) : emptyStrip("No session samples in this window."))]);
     const points = res.data.trend || [];
     if (!points.length) return mount(body, [keptWindowStrip(res), emptyStrip("No session samples in this window.")]);
     /* #3653 A5: the payload's baseline discontinuities as a notice above the chart. */

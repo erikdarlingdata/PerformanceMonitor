@@ -87,6 +87,24 @@ out.unknownReason = describe(panelEmptyStrip({}, { kind: "empty", status: "empty
 /* A panel's agreed sentence (emptyWins) still replaces an empty reply's message. */
 out.emptyWins = describe(panelEmptyStrip({ emptyWins: true, emptyText: "No deadlocks." }, { kind: "empty", status: "empty", message: "Long tool text about deadlocks.", hints: null }));
 
+/* #12805: a long message is one sentence per status, with the whole text behind "More detail". */
+{
+  const never = "No Waiting Tasks collector run has ever been recorded for example-sql-01, so nothing has been collected yet and this is not an all-clear: there is nothing to read.";
+  const quiet = "No deadlock was recorded for example-sql-01 in the last 4 hours. 48 collector runs did execute over this window, so this is a genuine all-clear rather than missing data: see hints.captures.";
+  const lossy = "No deadlock was recorded for example-sql-01 in the last 4 hours. 48 collector runs did execute over this window, but the ring buffer lost events before they were collected, so the window is incomplete.";
+  const strip = (status, message, desc, hints) => describe(panelEmptyStrip(desc || {}, { kind: "empty", status, message, hints: hints || null }));
+  const panel = { emptyText: "No deadlocks in this window." };
+  out.longMessages = { never, quiet, lossy };
+  out.longUnavailable = strip("unavailable", never, panel);
+  out.longEmpty = strip("empty", quiet, panel);
+  out.longEmptyNoText = strip("empty", quiet);
+  out.longPrecondition = strip("precondition", never, panel);
+  out.longNotCollected = strip("not_collected", quiet, panel);
+  out.longLossy = strip("empty", lossy, panel, { ring_buffer_loss: { events_lost: 3 } });
+  out.longLossyWins = strip("empty", lossy, { ...panel, emptyWins: true }, { ring_buffer_loss: { events_lost: 3 } });
+  out.longCut = strip("empty", quiet, { ...panel, emptyLine: true }, { window_truncated: true });
+}
+
 /* #7410: `emptyLine: true` says the panel's own empty sentence for a true negative and keeps the tool's text behind a click. A reply that is not a true negative keeps the tool's text. */
 out.emptyLineTrue = describe(panelEmptyStrip({ emptyLine: true, emptyText: "No lock activity was sampled in this window." }, { kind: "empty", status: "empty", message: longMessage, hints: null }));
 out.emptyLineUnavailable = describe(panelEmptyStrip({ emptyLine: true, emptyText: "No lock activity was sampled in this window." }, { kind: "empty", status: "unavailable", message: longMessage, hints: null }));
