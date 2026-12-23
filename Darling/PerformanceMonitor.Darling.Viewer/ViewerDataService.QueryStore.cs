@@ -1181,7 +1181,8 @@ public sealed partial class ViewerDataService
             /* #4689: bind the plan's ReadStart, which reaches below raw's chunk floor down to the earliest
                instant the table provably equals what raw held; the banner names it. */
             /* #12998: raw may have dropped the start of an old custom range, so its literal end does not send it to raw. Both
-               sources place a row by its interval's start and keep its newest snapshot, so the answer is the same (#7776). */
+               sources place a row with an interval start by that start and keep its newest snapshot, so its answer is the same (#7776).
+               A range raw still holds keeps its literal end, because raw is the faster read there. */
             var plan = await QueryStoreIntervalWide.ResolveReadAsync(
                 connection, serverId, startUtc, endUtc, QueryStoreIntervalWide.StartIsOlderThanRaw(startUtc) ? null : literalEndUtc, QueryStoreIntervalWide.GridWideMinWindow,
                 ViewerCommandDeadlines.CurrentInteractiveReadSeconds, logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, inTransaction: true);

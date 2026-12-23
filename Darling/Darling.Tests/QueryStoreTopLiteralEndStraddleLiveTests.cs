@@ -27,18 +27,18 @@ namespace Darling.Tests;
 /// the MCP/web top read
 /// (<see cref="DarlingDataReader.GetQueryStoreTopAsync(NpgsqlDataSource,int,DateTime,DateTime,int,string,CancellationToken)"/>).
 /// The interval is collected once inside the window (192) and re-fetched after the literal end (385). Both callers
-/// place the window by the interval's start, so both show its newest snapshot, 385. The grid passes the literal end
-/// to the gate, and <see cref="QueryStoreIntervalWide.UseTable"/> clause 4 sends it to raw with no scan of the
-/// table. The MCP read asks the gate with no literal end and reads the table. The seed goes through the real write
-/// path, so <c>applied_through</c> is the product's own apply-time stamp, not a forced value.
+/// place the window by the interval's start, so both show its newest snapshot, 385. Both ask the gate with no literal
+/// end here (the grid because the range starts before raw's retention, #12998) and read the table. A gate asked WITH
+/// the literal end refuses it (<see cref="QueryStoreIntervalWide.UseTable"/> clause 4), which is what the grid does for
+/// a range raw still holds. The seed goes through the real write path, so <c>applied_through</c> is the product's own apply-time stamp, not a forced value.
 ///
 /// <para><b>Isolating clause 4.</b> <see cref="SeedStraddleAsync"/>'s own coverage bookkeeping
 /// (<c>QueryStoreIntervalWide.EnsureCoverageSql</c>) raises <c>filled_since</c> to the wall clock the first apply
 /// ran at, not to <see cref="WindowStart"/>'s much earlier span, so left alone clause 2 would send both reads to
 /// raw. This test forces <c>filled_since</c> back below <see cref="WindowStart"/> after seeding (the same move
 /// <c>QueryStoreIntervalWideGridLiveTests</c> makes for the same reason), so every clause except 4 passes, and
-/// adds a positive control (the same seeded store, read with an open end) that proves the table path is live for
-/// this identity before the grid's zero scans are read as clause 4's doing.</para>
+/// adds a positive control (the same seeded store, asked with an open end) that proves the table can answer before
+/// the literal end's refusal is read as clause 4's doing.</para>
 /// </summary>
 /* #1776 own-store: reaches DARLING_TEST_PG only to CREATE and DROP its own database through ScratchPostgres and
    then works entirely inside it, the same shape as QueryStoreIntervalWideGridLiveTests and
@@ -57,7 +57,7 @@ public sealed class QueryStoreTopLiteralEndStraddleLiveTests
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     [Fact]
-    public async Task LiteralEndBeforeAppliedThrough_TheGridReadsRaw_TheMcpReadReadsTheTable_AndBothShowTheNewestSnapshot()
+    public async Task LiteralEndBeforeAppliedThrough_OnAnOldRange_BothReadsReadTheTable_AndShowTheNewestSnapshot()
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #3953 literal-end straddle live test.");

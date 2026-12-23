@@ -524,15 +524,15 @@ SELECT EXISTS
     public static readonly TimeSpan GridWideMinWindow = TimeSpan.FromHours(12);
 
     /// <summary>
-    /// The window the by-Query-Store-top reads must span before the interval table is read (#3953): 24 hours, because at 12 the
-    /// table lost to raw end to end. A read's own constant, not <see cref="GridWideMinWindow"/>.
+    /// The window the by-Query-Store-top reads must span before the interval table serves what raw still holds (#3953): 24 hours,
+    /// because at 12 the table lost to raw end to end. What raw dropped is read from the table at any length (#12998). A read's own constant, not <see cref="GridWideMinWindow"/>.
     /// <para>One value (#5971): the MCP top read (<c>DarlingDataReader.QueryStoreTopMinWindow</c>) and the by-tag rollup's Query Store
     /// section (<c>DarlingQueryTagRollupReader.QueryStoreMinWindow</c>) both read it. The 48-hour duration-trend threshold is separate.</para>
     /// </summary>
     public static readonly TimeSpan TopMinWindow = TimeSpan.FromHours(24);
 
     /// <summary>
-    /// The window the Viewer's Query Store slicer must span before it reads the interval table (#8549). A read's own constant,
+    /// The window the Viewer's Query Store slicer must span before the interval table serves what raw still holds (#8549). A read's own constant,
     /// like <see cref="GridWideMinWindow"/> and <see cref="TopMinWindow"/>.
     /// </summary>
     public static readonly TimeSpan SlicerWideMinWindow = TimeSpan.FromDays(7);
@@ -899,7 +899,8 @@ FROM (
     /// is the viewer's clock, and so does a splitting reader (#11340).</item>
     /// <item>The window is at least <paramref name="minWindow"/>, or raw no longer holds its start (#12998).</item>
     /// </list>
-    /// A NULL <paramref name="rawFloor"/> (a plain store) is minus infinity. Every input errs toward raw.
+    /// A NULL <paramref name="rawFloor"/> (a plain store) is minus infinity, so <see cref="ResolveReadAsync"/> passes no minimum then
+    /// for a start older than raw's retention span. Every input errs toward raw.
     /// </summary>
     public static bool UseTable(
         DateTime? filledSince,
@@ -1594,6 +1595,13 @@ FROM (
                 {
                     storeWide.Value = new StoreWideInputs(rawFloor);
                 }
+            }
+
+            /* #12998: with no chunk floor (raw is not a hypertable) nothing here shows what the purge deleted, so a start older than raw's
+               retention span has no minimum window. Clause 3 still proves the table. */
+            if (rawFloor is null && StartIsOlderThanRaw(windowStart, storeNow))
+            {
+                minWindow = TimeSpan.Zero;
             }
 
             /* Clause 2 (filledSince <= max(rawFloor, windowStart)) needs only rawFloor, already in hand from

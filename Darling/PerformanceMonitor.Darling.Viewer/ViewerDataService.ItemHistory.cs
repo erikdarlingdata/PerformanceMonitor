@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -337,7 +338,34 @@ public sealed partial class ViewerDataService
     /// of each interval, never a sum of execution_count (#5306). runtime_stats_interval_id and replica_role, not shown in the grid,
     /// are the rest of that identity.</para>
     /// </summary>
-    public const string QueryStoreHistorySql = """
+    public const string QueryStoreHistorySql = QueryStoreHistoryColumns + "\n" + """
+        FROM query_store_stats
+        WHERE server_id = $1
+        AND   database_name = $2
+        AND   query_id = $3
+        AND   collection_time > $4
+        AND   collection_time <= $5
+        ORDER BY collection_time
+        """;
+
+    /// <summary>
+    /// <see cref="QueryStoreHistorySql"/> over <c>query_store_interval_wide</c> (#12998): the same columns and order, one row per interval,
+    /// its newest snapshot. $4 is the gate's <c>ReadStart</c>. The window is the grid's, by interval start in [$4, $5), so a query the grid
+    /// lists from the table has its rows here. The <c>first_execution_time</c> bounds let the per-query index and partition pruning serve it.
+    /// </summary>
+    public static readonly string QueryStoreHistoryTableSql = QueryStoreHistoryColumns + "\n" + $"""
+        FROM query_store_interval_wide
+        WHERE server_id = $1
+        AND   database_name = $2
+        AND   query_id = $3
+        AND   COALESCE(interval_start_time_utc, collection_time) >= $4
+        AND   COALESCE(interval_start_time_utc, collection_time) < $5
+        AND   first_execution_time >= $4 - {QueryStoreIntervalWide.PurgeEdgeMarginSql}
+        AND   first_execution_time <= $5 + {QueryStoreIntervalWide.FirstExecUpperSlackSql}
+        ORDER BY collection_time
+        """;
+
+    private const string QueryStoreHistoryColumns = """
         SELECT
             collection_time,
             execution_count,
@@ -391,24 +419,74 @@ public sealed partial class ViewerDataService
             query_plan_hash,
             runtime_stats_interval_id,
             replica_role
-        FROM query_store_stats
-        WHERE server_id = $1
-        AND   database_name = $2
-        AND   query_id = $3
-        AND   collection_time > $4
-        AND   collection_time <= $5
-        ORDER BY collection_time
         """;
 
-    /// <summary>The selected Query Store row's full per-collection history for its query_id (every plan) over
-    /// [<paramref name="startUtc"/>, <paramref name="endUtc"/>], ordered by collection time.</summary>
+    /// <summary>
+    /// The selected Query Store row's history for its query_id (every plan) over the window, ordered by collection time. Two tiers can
+    /// answer (#12998): raw, every snapshot, whenever it holds the window's start, and the interval table, one row per interval, when raw
+    /// no longer does and the grid's gate proves the table. A start younger than raw's retention goes to raw with no gate read.
+    /// </summary>
     public async Task<List<ViewerQueryStoreHistoryRow>> GetQueryStoreHistoryAsync(
         int serverId, string databaseName, long queryId, DateTime startUtc, DateTime endUtc,
         CancellationToken cancellationToken = default)
     {
-        var rows = new List<ViewerQueryStoreHistoryRow>();
+        if (QueryStoreIntervalWide.StartIsOlderThanRaw(startUtc)
+            && (_cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken)) is int version
+            && version >= QueryStoreIntervalWideMinSchemaVersion
+            && await TryGetQueryStoreHistoryFromTableAsync(serverId, databaseName, queryId, startUtc, endUtc, cancellationToken) is { } tableRows)
+        {
+            return tableRows;
+        }
 
         await using var command = _dataSource.CreateCommand(QueryStoreHistorySql);
+        return await ReadQueryStoreHistoryAsync(command, serverId, databaseName, queryId, startUtc, endUtc, cancellationToken);
+    }
+
+    /// <summary>
+    /// The interval-table tier: gate and read in one read-only REPEATABLE READ transaction, as the grid's. Null when raw holds the window's
+    /// start, when the table is not proven, or on any fault except cancellation, and raw answers then.
+    /// </summary>
+    private async Task<List<ViewerQueryStoreHistoryRow>?> TryGetQueryStoreHistoryFromTableAsync(
+        int serverId, string databaseName, long queryId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+            await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+            await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
+            {
+                await readOnly.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            /* No window is long enough by length alone: raw lists every snapshot, so the table serves only what raw dropped. */
+            var plan = await QueryStoreIntervalWide.ResolveReadAsync(
+                connection, serverId, startUtc, endUtc, literalWindowEnd: null, minWindow: TimeSpan.MaxValue,
+                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, inTransaction: true);
+            if (!plan.UseTable)
+            {
+                if (plan.DecisionFailed)
+                {
+                    LogTableReadFallback("Query Store history", elapsed, "the source decision failed", null);
+                }
+
+                return null;
+            }
+
+            await using var command = new NpgsqlCommand(QueryStoreHistoryTableSql, connection, transaction);
+            return await ReadQueryStoreHistoryAsync(command, serverId, databaseName, queryId, plan.ReadStart, endUtc, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LogTableReadFallback("Query Store history", elapsed, "the interval-table read failed", ex);
+            return null;
+        }
+    }
+
+    private static async Task<List<ViewerQueryStoreHistoryRow>> ReadQueryStoreHistoryAsync(
+        NpgsqlCommand command, int serverId, string databaseName, long queryId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        var rows = new List<ViewerQueryStoreHistoryRow>();
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName ?? "" });

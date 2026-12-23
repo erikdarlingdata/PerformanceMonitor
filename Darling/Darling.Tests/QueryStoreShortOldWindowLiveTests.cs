@@ -42,6 +42,7 @@ public sealed class QueryStoreShortOldWindowLiveTests
         public required ScratchPostgres Scratch { get; init; }
         public required NpgsqlConnection Connection { get; init; }
         public required NpgsqlDataSource Postgres { get; init; }
+        public required bool Timescale { get; init; }
 
         public async ValueTask DisposeAsync()
         {
@@ -84,6 +85,32 @@ public sealed class QueryStoreShortOldWindowLiveTests
         var after = await TopAsync(rig, OldEnd, ct);
         Assert.Equal("interval_table", after.GetProperty("history_source").GetString());
         Assert.Equal(before.GetProperty("queries").GetRawText(), after.GetProperty("queries").GetRawText());
+    }
+
+    /// <summary>A plain store has no chunk floor to show what its purge deleted, so an old start asks the table by age alone.</summary>
+    [Fact]
+    public async Task Top_OnAPlainStore_KeepsItsAnswer_AfterThePurgeDeletesAShortOldWindow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, timescale: false);
+        var before = await TopAsync(rig, OldEnd, ct);
+        Assert.NotEqual(0, before.GetProperty("queries").GetArrayLength());
+
+        await DropDaySFromRawAsync(rig, ct);
+
+        var after = await TopAsync(rig, OldEnd, ct);
+        Assert.Equal("interval_table", after.GetProperty("history_source").GetString());
+        Assert.Equal(before.GetProperty("queries").GetRawText(), after.GetProperty("queries").GetRawText());
+    }
+
+    [Fact]
+    public async Task Top_OnAPlainStore_StaysOnRaw_WhereTheTableCannotProveTheWindow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, timescale: false);
+        await SetCoverageSinceAsync(rig, S.AddDays(3), ct);
+
+        Assert.Equal("raw: 2,3", await PartAsync(rig, ct));
     }
 
     [Fact]
@@ -185,7 +212,7 @@ public sealed class QueryStoreShortOldWindowLiveTests
 
     /* ---- the store ---------------------------------------------------------------------------------------- */
 
-    internal static async Task<Rig> StartAsync(CancellationToken ct, int? cadenceMinutes = null)
+    internal static async Task<Rig> StartAsync(CancellationToken ct, int? cadenceMinutes = null, bool timescale = true)
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #12998 live tests.");
@@ -194,9 +221,13 @@ public sealed class QueryStoreShortOldWindowLiveTests
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "TimescaleDB must be enabled on the test cluster");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        var rig = new Rig { Scratch = scratch, Connection = connection, Postgres = NpgsqlDataSource.Create(scratch.ConnectionString) };
+        if (timescale)
+        {
+            Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "TimescaleDB must be enabled on the test cluster");
+            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        }
+
+        var rig = new Rig { Scratch = scratch, Connection = connection, Postgres = NpgsqlDataSource.Create(scratch.ConnectionString), Timescale = timescale };
 
         /* An old interval keeps the table's own floor far below the window, as on a server watched for a while. */
         await WriteAsync(rig, 900, S.AddDays(-45), ct);
@@ -222,18 +253,20 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", null, ct);
         return rig;
     }
 
-    /// <summary>Drops raw's chunks that end by S + 1 day, as raw's retention does.</summary>
+    /// <summary>Drops raw's chunks that end by S + 1 day, as raw's retention does, or deletes their rows on a plain store.</summary>
     internal static async Task DropDaySFromRawAsync(Rig rig, CancellationToken ct)
     {
-        await ExecAsync(rig, "SELECT drop_chunks('collect.query_store_stats', older_than => @at)", S.AddDays(1), ct);
+        await ExecAsync(rig, rig.Timescale
+            ? "SELECT drop_chunks('collect.query_store_stats', older_than => @at)"
+            : "DELETE FROM collect.query_store_stats WHERE collection_time < @at", S.AddDays(1), ct);
         await using var left = new NpgsqlCommand("SELECT MIN(collection_time) FROM collect.query_store_stats", rig.Connection);
         Assert.True((DateTime)(await left.ExecuteScalarAsync(ct))! > S.AddDays(1), "raw must hold nothing of day S");
     }
 
-    private static Task SetCoverageSinceAsync(Rig rig, DateTime since, CancellationToken ct) =>
+    internal static Task SetCoverageSinceAsync(Rig rig, DateTime since, CancellationToken ct) =>
         ExecAsync(rig, "UPDATE collect.query_store_interval_wide_coverage SET filled_since = @at WHERE server_id = @server_id", since, ct);
 
-    private static async Task ExecAsync(Rig rig, string sql, DateTime? at, CancellationToken ct)
+    internal static async Task ExecAsync(Rig rig, string sql, DateTime? at, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, rig.Connection);
         if (sql.Contains("@server_id", StringComparison.Ordinal))
@@ -249,8 +282,10 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", null, ct);
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    /// <summary>One query's one interval at <paramref name="at"/>, written to raw and the table by the collector's own path.</summary>
-    private static async Task WriteAsync(Rig rig, long queryId, DateTime at, CancellationToken ct, string outcome = "Regular")
+    /// <summary>One query's one interval at <paramref name="at"/>, collected <paramref name="collectedAfterMinutes"/> later and written to
+    /// raw and the table by the collector's own path.</summary>
+    internal static async Task WriteAsync(
+        Rig rig, long queryId, DateTime at, CancellationToken ct, string outcome = "Regular", int collectedAfterMinutes = 10, long executions = 3)
     {
         var runner = new DarlingCollectorRunner(rig.Postgres, new CollectorDeltaCalculator());
         var context = new CollectorContext { ServerId = ServerId, ServerName = ServerName, CollectionTime = DateTime.UtcNow, Deltas = new CollectorDeltaCalculator() };
@@ -273,7 +308,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", null, ct);
             LastExecutionTime = at.AddMinutes(9),
             QueryHash = "0x" + queryId.ToString("X8", CultureInfo.InvariantCulture),
             QueryPlanHash = "0x" + (queryId * 10).ToString("X8", CultureInfo.InvariantCulture),
-            ExecutionCount = 3,
+            ExecutionCount = executions,
             AvgCpuTimeUs = 400,
             AvgDurationUs = 800,
             IsForcedPlan = false,
@@ -282,6 +317,6 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", null, ct);
             IntervalStartTimeUtc = at,
             IntervalEndTimeUtc = at.AddHours(1),
         };
-        await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, new List<QueryStoreCollector.Row> { row }, server, at.AddMinutes(10), context, ct);
+        await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, new List<QueryStoreCollector.Row> { row }, server, at.AddMinutes(collectedAfterMinutes), context, ct);
     }
 }

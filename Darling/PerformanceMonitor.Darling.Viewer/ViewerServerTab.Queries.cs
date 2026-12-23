@@ -432,7 +432,7 @@ public partial class ViewerServerTab
             }
 
             _queryStoreSlicerPlan = slicerPlan;
-            UpdateTruncationBanner(QueryStoreTruncationBanner, await DataStartOrNullAsync(floorTask, "Query Store"), startUtc, widePlan: widePlan, slicerPlan: slicerPlan);
+            UpdateTruncationBanner(QueryStoreTruncationBanner, await DataStartOrNullAsync(floorTask, "Query Store"), startUtc, widePlan: widePlan, slicerPlan: slicerPlan, rangeEndUtc: endUtc);
             await LoadQueryStoreSlicerAsync(startUtc, endUtc, slicerTask);
         }
         catch
@@ -451,15 +451,37 @@ public partial class ViewerServerTab
     /// #4231: the Queries-tab grid header's "Showing since &lt;effective start&gt;" disclosure, shown when <paramref name="floor"/>
     /// sits past <see cref="RawWindowFloor.IsTruncated"/>'s slack after <paramref name="requestedStartUtc"/>, collapsed otherwise.
     /// The time is <c>yyyy-MM-dd HH:mm:ss</c> in the display zone on the invariant culture (<see cref="BannerTime"/>).
+    /// <para>#12998: a plan whose start is at or after <paramref name="rangeEndUtc"/> covers none of the range, so the banner says the
+    /// store no longer holds it and names no start.</para>
     /// </summary>
     internal static void UpdateTruncationBanner(TextBlock banner, DateTime? floor, DateTime requestedStartUtc, string? tierSuffix = null,
-        HourlyServed? hourly = null, QueryStoreIntervalWide.WideReadPlan? widePlan = null, QueryStoreIntervalWide.WideReadPlan? slicerPlan = null)
+        HourlyServed? hourly = null, QueryStoreIntervalWide.WideReadPlan? widePlan = null, QueryStoreIntervalWide.WideReadPlan? slicerPlan = null,
+        DateTime? rangeEndUtc = null)
     {
+        const string NotHeld = "The store no longer holds this range";
+        if (widePlan?.EffectiveStart >= rangeEndUtc)
+        {
+            banner.Text = NotHeld;
+            banner.Visibility = Visibility.Visible;
+            return;
+        }
+
+        if (slicerPlan?.EffectiveStart >= rangeEndUtc)
+        {
+            /* The slicer has no start in the range. Raw's floor is the grid's own only when raw served the grid. */
+            UpdateTruncationBanner(banner, widePlan is null ? floor : null, requestedStartUtc, tierSuffix, hourly, widePlan);
+            banner.Text = banner.Visibility == Visibility.Visible
+                ? $"{banner.Text} · slicer: the store no longer holds this range"
+                : "Slicer: the store no longer holds this range";
+            banner.Visibility = Visibility.Visible;
+            return;
+        }
+
         /* #4689: when the interval table served, the rows start at the plan's EffectiveStart, not at raw's
            floor. The banner names that start and the bound that set it, and the slicer's start beside it when
            the slicer starts somewhere else.
            #8549: the slicer's start is its own source's. The interval table serves the Query Store slicer over a
-           window of seven days or more (slicerPlan is the plan that served it). The Top Queries and Top Procedures
+           window of seven days or more, and a shorter one raw no longer holds (slicerPlan is the plan that served it). The Top Queries and Top Procedures
            slicers read the hourly rollup the grid reads when HourlyServed.SlicerReadsRollup says so, and raw
            otherwise. So the slicer's start is that plan's EffectiveStart, the grid's first bucket, or raw's floor.
            A slicer that starts at the instant "Showing since" names is not named again.
@@ -1009,7 +1031,7 @@ public partial class ViewerServerTab
             _queryStoreFilterMgr!.UpdateData(rows);
             /* #8549: the interval table can serve a dragged range too, so the banner takes the grid's plan as a range load's does. The
                drag does not re-read the slicer, so the slicer's start is still the one its last read reported. */
-            UpdateTruncationBanner(QueryStoreTruncationBanner, await DataStartOrNullAsync(floorTask, "Query Store"), e.StartUtc, widePlan: widePlan, slicerPlan: _queryStoreSlicerPlan);
+            UpdateTruncationBanner(QueryStoreTruncationBanner, await DataStartOrNullAsync(floorTask, "Query Store"), e.StartUtc, widePlan: widePlan, slicerPlan: _queryStoreSlicerPlan, rangeEndUtc: e.EndUtc);
             await ApplyQueryStoreComparisonAsync(comparison);
         }
         catch (Exception ex)

@@ -539,7 +539,7 @@ internal static partial class DarlingDataReader
         databases.IsAll ? QueryStoreTopMayReadTable(startUtc, endUtc) : StorageVersion.SchemaVersion >= QueryStoreTopTableMinSchemaVersion;
 
     /// <summary>The shortest window the gate lets <see cref="QueryStoreTopMayReadTableFor"/>'s reads take from the interval
-    /// table: <see cref="QueryStoreTopMinWindow"/> for every database, none for a read that names its databases.</summary>
+    /// table while raw still holds its start: <see cref="QueryStoreTopMinWindow"/> for every database, none for a read that names its databases.</summary>
     internal static TimeSpan QueryStoreTopTableMinWindow(DatabaseFilter databases) =>
         databases.IsAll ? QueryStoreTopMinWindow : TimeSpan.Zero;
 
