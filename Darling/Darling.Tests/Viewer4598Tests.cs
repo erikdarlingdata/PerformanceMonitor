@@ -252,15 +252,12 @@ public class Viewer4598Tests
     }
 
     [Fact]
-    public void FindUnresolvedVariables_MatchesPerformanceStudiosAtAtQuirk()
+    public void FindUnresolvedVariables_DoesNotListASystemFunction()
     {
-        // The @\w+ regex (PerformanceStudio's own pattern) starts a match at the SECOND '@' of a
-        // "@@" system variable, since '@' is not a \w character — so the captured token is
-        // "@ROWCOUNT", not "@@ROWCOUNT", and the StartsWith("@@") skip below it never fires. This
-        // pins the port's fidelity to PerformanceStudio's actual behaviour, not an idealised one.
+        // The scan's token at "@@ROWCOUNT" is "@ROWCOUNT", which is a function and not a local variable (#12798).
         var unresolved = ParameterCard.FindUnresolvedVariables("SELECT @@ROWCOUNT", [], null);
 
-        Assert.Equal(["@ROWCOUNT"], unresolved);
+        Assert.Empty(unresolved);
     }
 
     [Fact]

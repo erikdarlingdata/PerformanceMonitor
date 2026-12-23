@@ -166,8 +166,7 @@ function firstRunHero(canEdit, templates) {
       el("div", {
         class: "hero-pitch",
         text:
-          "Your session could not be confirmed yet, so authoring is not available — reload the page to try again. Once " +
-          "a rule is created, alert rules evaluate on every collection and deliver to your configured channels.",
+          "Couldn't confirm your session, so you can't create rules. Reload the page to try again.",
       }),
     ]);
   }
@@ -176,9 +175,7 @@ function firstRunHero(canEdit, templates) {
     el("div", {
       class: "hero-pitch",
       text:
-        "Pick a metric, aggregate it over a recent window, and fire a Warning or Critical when it crosses a " +
-        "threshold you set — with hysteresis so a single spike doesn't page, and a scope of all servers or a chosen " +
-        "few. Start from a conservative template and tune it, or build one from scratch. No SQL to write.",
+        "A rule alerts when a metric crosses your threshold over a recent window. Start from a template or build your own.",
     }),
     el("div", { class: "hero-ctas" }, [
       el("a", { class: "btn primary hero-cta", href: storeHash("#/alert-rule/new"), text: "New rule" }),
@@ -212,7 +209,7 @@ function templateMenu(templates) {
    metric / condition / scope chips are filled in progressively from the rule's own definition (enrichCard), so the
    card renders immediately and never blocks on that fetch. */
 function ruleCard(r) {
-  const meta = "v" + r.version + " · updated " + relTime(r.updated_at) + (r.updated_by ? " by " + r.updated_by : "");
+  const meta = "v" + r.version + ", updated " + relTime(r.updated_at) + (r.updated_by ? " by " + r.updated_by : "");
   /* #6235: an expired rule is not evaluated; a rule with a future expiry says when it ends. */
   const expiry = r.expires_at_utc
     ? (r.expired ? "Expired " : "Expires ") + String(r.expires_at_utc).slice(0, 16).replace("T", " ") + " UTC"

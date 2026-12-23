@@ -107,7 +107,7 @@ const INDEX_COLUMNS = [
 ];
 
 // The desktop's line above the object grid (FinOpsTab.xaml ~:565).
-const OBJECT_GROWTH_NOTE = "Object / reserved footprint (daily). This is per-object reservation, not file allocation \u2014 it may not fully explain a database's file-level growth (log / free space).";
+const OBJECT_GROWTH_NOTE = "Daily reserved size by object. File growth can differ because of log and free space.";
 
 function databaseNotice(s) {
   const n = (s.rows || []).length;
@@ -159,7 +159,7 @@ function heatmap(section) {
         const known = Number.isInteger(shade) && shade >= 0 && shade <= 7;
         return el("td", {
           class: known ? "num heat-band-" + shade : "num",
-          title: r.schema_name + "." + r.table_name + " | " + String(d).slice(0, 10) + " | " + applyFormat("num1", mb) + " MB reserved",
+          title: r.schema_name + "." + r.table_name + ", " + String(d).slice(0, 10) + ", " + applyFormat("num1", mb) + " MB reserved",
           text: mb == null ? "" : applyFormat("num1", mb),
         });
       }),

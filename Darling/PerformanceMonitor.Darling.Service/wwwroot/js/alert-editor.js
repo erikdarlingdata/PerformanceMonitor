@@ -410,14 +410,14 @@ function readyToCheck(model) {
 function buildAlertEditor(main, ctx) {
   const { model } = ctx;
 
-  const nameInput = el("input", { class: "editor-input", type: "text", placeholder: "Rule name (required)", "aria-label": "Rule name" });
+  const nameInput = el("input", { class: "editor-input", type: "text", placeholder: "Rule name", "aria-label": "Rule name" });
   nameInput.value = model.name;
   nameInput.addEventListener("input", () => {
     model.name = nameInput.value;
     refreshSaveState();
   });
 
-  const descInput = el("input", { class: "editor-input", type: "text", placeholder: "Description (optional)", "aria-label": "Rule description" });
+  const descInput = el("input", { class: "editor-input", type: "text", placeholder: "Description", "aria-label": "Rule description" });
   descInput.value = model.description;
   descInput.addEventListener("input", () => {
     model.description = descInput.value;
@@ -430,7 +430,7 @@ function buildAlertEditor(main, ctx) {
   });
 
   /* #6235: the optional expiry, in UTC. Empty means the rule never expires; after it the rule stops evaluating and is marked expired. */
-  const expiresInput = el("input", { class: "editor-input", type: "datetime-local", "aria-label": "Rule expires (UTC)" });
+  const expiresInput = el("input", { class: "editor-input", type: "datetime-local", "aria-label": "Rule expires, UTC" });
   expiresInput.value = model.expiresAt;
   expiresInput.addEventListener("input", () => {
     model.expiresAt = expiresInput.value;
@@ -439,7 +439,7 @@ function buildAlertEditor(main, ctx) {
     class: "muted",
     text: model.expired
       ? "This rule has expired and is not evaluated. Move the expiry later or clear it to turn it back on."
-      : "UTC. Leave empty for a rule that does not expire.",
+      : "Leave empty for a rule that does not expire.",
   });
 
   const saveStatus = el("div", { class: "save-status" });
@@ -563,7 +563,7 @@ function buildAlertEditor(main, ctx) {
       field("Name", nameInput),
       field("Description", descInput),
       field("Enabled", enabledBox, "field-enabled"),
-      field("Expires (UTC)", el("div", {}, [expiresInput, expiresHint]), "field-expires"),
+      field("Expires, UTC", el("div", {}, [expiresInput, expiresHint]), "field-expires"),
     ]),
     el("h3", { class: "section-title", text: "Metric" }),
     el("div", { class: "panel-editor card" }, [metricBody]),
@@ -622,18 +622,11 @@ function conditionSection(model, onChange) {
         numField("Critical upper bound", "critUpper", "optional"),
       ]);
       helpBox.textContent =
-        "The metric is aggregated to one value over the window, then tested against the band. 'Is outside the range' " +
-        "fires when the value is below the lower bound or above the upper bound; 'is within the range' fires when it " +
-        "falls inside (bounds inclusive). Leave the critical bounds blank for a single Warning tier, or set both for a " +
-        "second, more-severe Critical tier: for 'is outside the range' the critical band must be WIDER than the " +
-        "warning band (Critical fires when the value is even further outside); for 'is within the range' it must be " +
-        "NARROWER (Critical fires when the value is even deeper inside).";
+        "Leave the critical bounds blank for Warning only. Bounds are inclusive for 'within'.";
     } else {
-      mount(thresholdBox, [numField("Warning threshold", "warn", "warning value"), numField("Critical threshold", "critical", "critical value (optional)")]);
+      mount(thresholdBox, [numField("Warning threshold", "warn", "warning value"), numField("Critical threshold", "critical", "optional")]);
       helpBox.textContent =
-        "The metric is aggregated to one value over the window, then compared. Crossing the warning threshold fires " +
-        "a Warning; crossing the (more-extreme) critical threshold fires a Critical. Leave critical blank for a " +
-        "single Warning tier.";
+        "Leave critical blank for Warning only.";
     }
   }
 
@@ -707,12 +700,12 @@ function hysteresisSection(model, onChange) {
 
   return el("div", {}, [
     el("div", { class: "composed-fields" }, [
-      field("Breach samples (to fire)", breach),
-      field("Clear samples (to resolve)", clear),
+      field("Samples to fire", breach),
+      field("Samples to resolve", clear),
     ]),
     el("div", {
       class: "block-help",
-      text: "The condition must hold for this many consecutive evaluations before the rule fires, and clear for this many before it resolves. 1 fires on the first breaching sample.",
+      text: "Consecutive evaluations needed to fire or resolve. 1 fires at once.",
     }),
   ]);
 }
@@ -763,7 +756,7 @@ function scopeSection(model, fleet, tags, onChange) {
       });
     });
     mount(list, rows);
-    mount(box, [list, el("div", { class: "block-help", text: "The rule fires per server; pick the servers it applies to." })]);
+    mount(box, [list, el("div", { class: "block-help", text: "The rule fires once per server." })]);
   }
 
   /* The tag picker: a single-select of the fleet tag forest, indented by depth. The rule evaluates every server
@@ -771,7 +764,7 @@ function scopeSection(model, fleet, tags, onChange) {
      — so adding or removing a server, or a sub-tag, re-scopes the rule without editing it. */
   function tagScope() {
     if (!tags.length) {
-      return noticeStrip("No fleet tags are defined yet. Create and assign tags in the desktop viewer's fleet view, then scope a rule to one.");
+      return noticeStrip("No fleet tags yet. Create and assign them in the desktop viewer's fleet view.");
     }
     const sel = el("select", { class: "editor-select", "aria-label": "Tag" });
     sel.appendChild(el("option", { value: "", text: "— pick a tag —" }));
@@ -794,7 +787,7 @@ function scopeSection(model, fleet, tags, onChange) {
       field("Tag", sel),
       el("div", {
         class: "block-help",
-        text: "The rule fires per server for every server assigned this tag OR any tag beneath it (the whole subtree). Membership is resolved fresh each evaluation, so adding or removing a server — or a sub-tag — re-scopes the rule automatically; a tag whose subtree has no servers matches nothing (the rule never fires).",
+        text: "Applies to servers with this tag or any tag under it.",
       }),
     ]);
   }
@@ -816,7 +809,7 @@ function checkRow(label, checked, onToggle) {
    default (the sweep's own interval) is right for almost every rule; a floor of MinEvaluationIntervalSeconds keeps
    a rule from asking to run faster than the collectors move. */
 function advancedSection(model, onChange) {
-  const input = el("input", { class: "editor-input", type: "number", step: "1", min: String(MIN_INTERVAL_SECONDS), placeholder: "default", "aria-label": "Evaluation interval (seconds)" });
+  const input = el("input", { class: "editor-input", type: "number", step: "1", min: String(MIN_INTERVAL_SECONDS), placeholder: "default", "aria-label": "Evaluation interval, seconds" });
   input.value = model.intervalSeconds;
   input.addEventListener("input", () => {
     model.intervalSeconds = input.value;
@@ -825,8 +818,8 @@ function advancedSection(model, onChange) {
   return el("details", { class: "alert-advanced" }, [
     el("summary", { text: "Advanced" }),
     el("div", { class: "cfg" }, [
-      field("Evaluation interval (seconds)", input),
-      el("div", { class: "block-help", text: "How often to evaluate this rule. Leave blank for the default cadence; at least " + MIN_INTERVAL_SECONDS + " seconds." }),
+      field("Evaluation interval, seconds", input),
+      el("div", { class: "block-help", text: "Leave blank for the default. Minimum " + MIN_INTERVAL_SECONDS + " seconds." }),
     ]),
   ]);
 }

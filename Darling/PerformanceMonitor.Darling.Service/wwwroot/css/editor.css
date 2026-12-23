@@ -496,7 +496,6 @@
 .cell-editor-head .cell-kind-tag {
   font-size: 0.64rem;
   font-weight: 700;
-  text-transform: capitalize;
   letter-spacing: 0.4px;
   color: var(--muted);
   background: var(--bg-dark);
@@ -543,7 +542,6 @@
    browser's button chrome so they sit flush with the notebook links above them. */
 .template-group-label {
   font-size: 0.74rem;
- 
   color: var(--muted);
   padding: 0.45rem 0.55rem 0.2rem;
 }
@@ -600,7 +598,6 @@ button.template-item:focus-visible { outline: 2px solid var(--muted); outline-of
   font-size: 0.68rem;
   font-weight: 700;
   letter-spacing: 0.3px;
-  text-transform: capitalize;
   background: var(--lighter);
   color: var(--muted);
   border: 1px solid var(--border);

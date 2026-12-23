@@ -193,7 +193,7 @@ SELECT 5101 + (n % 3), CASE WHEN n % 5 = 0 THEN 'procedure_stats' ELSE 'query_st
        md5('p' || n) || md5('q' || n), md5('s' || n) || md5('t' || n), 0, 400, 'plan_db', 'H' || (n % 500),
        2000000 + (n * 7919) % 60000000, TIMESTAMP '2026-06-01 12:00', TIMESTAMP '2026-06-01 12:00'
 FROM generate_series(1, 120000) AS n;", ct);
-        await ExecuteAsync(connection, "VACUUM (ANALYZE) collect.oversized_plan_backlog", ct);
+        await LiveVisibilityMap.VacuumUntilAllVisibleAsync(connection, "collect.oversized_plan_backlog", ct);
 
         var rollup = await PlanNodesAsync(connection, DarlingOversizedPlanBacklogReader.PerServerRollupSql, withLastDay: true, ct);
         Assert.Contains(rollup, n => n.NodeType == "Index Only Scan" && n.IndexName == ServerIndex);
@@ -226,7 +226,7 @@ SELECT 5201 + (n % 3), CASE WHEN n % 5 = 0 THEN 'procedure_stats' ELSE 'query_st
        md5('p' || n) || md5('q' || n), md5('s' || n) || md5('t' || n), 0, 400, 'once_db', 'H' || (n % 500),
        2000000 + (n * 7919) % 60000000, TIMESTAMP '2026-06-01 12:00', TIMESTAMP '2026-06-01 12:00'
 FROM generate_series(1, 120000) AS n;", ct);
-        await ExecuteAsync(connection, "VACUUM (ANALYZE) collect.oversized_plan_backlog", ct);
+        await LiveVisibilityMap.VacuumUntilAllVisibleAsync(connection, "collect.oversized_plan_backlog", ct);
 
         var census = await PlanNodesAsync(connection, DarlingOversizedPlanBacklogReader.CollectorCensusSql, withLastDay: false, ct);
         var heapScans = census.Count(n => n.Relation == "oversized_plan_backlog"

@@ -240,6 +240,8 @@ public static class McpPlanAnalysisFormatter
                             self_elapsed_note = r.Exchange ? ExchangeSelfElapsedNote : null,
                             actual_cpu_ms = n.HasActualStats ? n.ActualCPUMs : (long?)null,
                             logical_reads = n.HasActualStats ? n.ActualLogicalReads : (long?)null,
+                            segment_reads = n.ActualSegmentReads + n.ActualSegmentSkips > 0 ? n.ActualSegmentReads : (long?)null,
+                            segment_skips = n.ActualSegmentReads + n.ActualSegmentSkips > 0 ? n.ActualSegmentSkips : (long?)null,
                             object_name = n.ObjectName,
                             index_name = n.IndexName,
                             predicate = McpHelpers.Truncate(n.Predicate, 500),

@@ -25,7 +25,7 @@ const COLUMNS = [
      squeezing the Detail text into a one-word-wide column that made a row about 280 px tall. */
   { key: "finding", label: "Finding", wrap: true, cellClass: () => "rec-text" },
   { key: "detail", label: "Detail", wrap: true, cellClass: () => "rec-text" },
-  { key: "est_savings_usd_month", label: "Est. Savings ($/mo)", format: "int", nullKey: "est_savings_note" },
+  { key: "est_savings_usd_month", label: "Est. Savings ($/mo)", format: "int" },
 ];
 
 function noticeText(n) {
@@ -33,8 +33,7 @@ function noticeText(n) {
 }
 
 function displayRow(r) {
-  /* An empty estimate reads as a dash with the setting that fills it (the same words as the desktop viewer's tooltip). */
-  return { ...r, severity_sev: SEV[r.severity] ?? null, est_savings_note: r.est_savings_usd_month == null ? "No estimate: set this server's Monthly Cost ($) in Admin > Servers." : null };
+  return { ...r, severity_sev: SEV[r.severity] ?? null };
 }
 
 export const tab = {
@@ -52,10 +51,10 @@ export const tab = {
         const rows = (data.recommendations || []).map(displayRow);
         const skipped = data.skipped_checks || [];
         const parts = rows.length ? [captionStrip(noticeText(rows.length))] : [];
-        if (data.monthly_cost_usd == null) parts.push(noticeStrip("Monthly cost not set for this server, so savings estimates are blank."));
+        if (data.monthly_cost_usd == null) parts.push(noticeStrip("Monthly cost not set, so savings estimates are blank. Set it in Admin, Servers."));
         /* Databases this server holds only as an availability group secondary copy are left to the primary's findings (#5558). */
         if (data.secondary_replica_note) parts.push(noticeStrip(data.secondary_replica_note));
-        if (skipped.length) parts.push(noticeStrip("Some checks could not run, so their findings are missing (not clean): " + skipped.join(", ") + "."));
+        if (skipped.length) parts.push(noticeStrip("Some checks could not run, so their findings are missing: " + skipped.join(", ") + "."));
         parts.push(VIZ.table({ rows }, { rowsKey: "rows", columns: COLUMNS, emptyText: "No recommendations: nothing needs attention, or not enough has been collected yet." }));
         mount(body, parts);
       } catch (e) {

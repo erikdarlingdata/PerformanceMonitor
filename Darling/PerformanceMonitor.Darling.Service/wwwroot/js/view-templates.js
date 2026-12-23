@@ -42,7 +42,7 @@ export const DASHBOARD_TEMPLATES = [
   {
     key: "server-health",
     label: "Server health at a glance",
-    description: "The first screen for a server you have not looked at before: load, memory, what it waits on, and whether collection is actually working.",
+    description: "Load, memory, waits and collection health.",
     make: (server) => ({
       name: "Server health — " + server,
       description: "Load, memory, waits and collection health for " + server + ".",
@@ -115,7 +115,7 @@ export const DASHBOARD_TEMPLATES = [
   {
     key: "cpu-investigation",
     label: "CPU investigation",
-    description: "Why is this server busy: the utilization curve, scheduler pressure, and the queries and procedures spending the CPU.",
+    description: "CPU use, scheduler pressure and the top queries and procedures by CPU.",
     make: (server) => ({
       name: "CPU investigation — " + server,
       description: "Utilization, scheduler pressure and the top CPU consumers on " + server + ".",
@@ -170,7 +170,7 @@ export const DASHBOARD_TEMPLATES = [
   {
     key: "blocking-deadlocks",
     label: "Blocking and deadlocks",
-    description: "When contention spiked and what was contended: both trends, the blocking chains, and the deadlocks with their victims.",
+    description: "Blocking and deadlock trends, chains and victims.",
     make: (server) => ({
       name: "Blocking and deadlocks — " + server,
       description: "Contention trends, blocking chains and deadlocks on " + server + ".",
@@ -185,7 +185,7 @@ export const DASHBOARD_TEMPLATES = [
             viz: "line",
             rowsKey: "trend",
             xKey: "time",
-            emptyText: "No blocked process reports in this window: an empty trend here means none were captured, not that nothing was collected.",
+            emptyText: "No blocked process reports were recorded in this window.",
             series: [{ key: "count", label: "Reports or snapshot rows" }],
             format: "int",
             unit: "reports or snapshot rows",
@@ -227,7 +227,7 @@ export const DASHBOARD_TEMPLATES = [
   {
     key: "memory-pressure",
     label: "Memory pressure",
-    description: "Where the memory went: the target-versus-total curve, the clerks holding it, grant activity, and plan-cache bloat.",
+    description: "Target and total memory, clerks, grants and plan cache size.",
     make: (server) => ({
       name: "Memory pressure — " + server,
       description: "Memory split, clerks, grants and plan-cache bloat on " + server + ".",
@@ -278,7 +278,7 @@ export const DASHBOARD_TEMPLATES = [
             params: { server },
             viz: "table",
             rowsKey: "clerks",
-            emptyText: "No memory clerks in the latest snapshot: the clerk collector may not have run yet.",
+            emptyText: "No memory clerks in the latest snapshot. The clerk collector may not have run yet.",
             columns: [
               { key: "clerk_type", label: "Clerk" },
               { key: "memory_mb", label: "Memory", format: "mbfit" },
@@ -323,7 +323,7 @@ export const DASHBOARD_TEMPLATES = [
   {
     key: "configuration-review",
     label: "Configuration review",
-    description: "What this server is set to and what the audit thinks of it: sp_configure, database options, trace flags, and recent changes.",
+    description: "Server and database settings, audit results, trace flags and recent changes.",
     make: (server) => ({
       name: "Configuration review — " + server,
       description: "Audit findings, server and database configuration, trace flags and recent changes on " + server + ".",

@@ -215,14 +215,14 @@ function notebookSaveBlocker(model, catalog) {
 function buildNotebookEditor(main, ctx) {
   const { model } = ctx;
 
-  const nameInput = el("input", { class: "editor-input", type: "text", placeholder: "Notebook name (required)", "aria-label": "Notebook name" });
+  const nameInput = el("input", { class: "editor-input", type: "text", placeholder: "Notebook name", "aria-label": "Notebook name" });
   nameInput.value = model.name;
   nameInput.addEventListener("input", () => {
     model.name = nameInput.value;
     refreshSaveState();
   });
 
-  const descInput = el("input", { class: "editor-input", type: "text", placeholder: "Description (optional)", "aria-label": "Notebook description" });
+  const descInput = el("input", { class: "editor-input", type: "text", placeholder: "Description", "aria-label": "Notebook description" });
   descInput.value = model.description;
   descInput.addEventListener("input", () => {
     model.description = descInput.value;

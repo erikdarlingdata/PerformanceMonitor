@@ -73,7 +73,7 @@ VALUES
     }
 
     private static Task VacuumAnalyzeAsync(NpgsqlConnection connection, CancellationToken ct) =>
-        QueryStoreClosedDayRollupLiveTests.ExecuteAsync(connection, "VACUUM (ANALYZE) collect.query_store_grid_daily", ct);
+        LiveVisibilityMap.VacuumUntilAllVisibleAsync(connection, "collect.query_store_grid_daily", ct);
 
     /// <summary>
     /// The keys statement's plan with the scans that would hide the question turned off, as text, one line per node. <paramref name="splitBuilt"/>

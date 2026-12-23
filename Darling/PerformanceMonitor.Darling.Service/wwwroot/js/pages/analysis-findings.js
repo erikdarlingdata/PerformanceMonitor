@@ -174,7 +174,7 @@ export function plainChain(f) {
 /** One line for a chain of a merged row: its facts in words, its own severity and its own occurrences. */
 export function chainLine(c) {
   const n = Number(c.occurrences) || 0;
-  return c.path + " · " + c.label + " · " + n + (n === 1 ? " occurrence" : " occurrences");
+  return c.path + ", " + c.label + ", " + n + (n === 1 ? " occurrence" : " occurrences");
 }
 
 /**
@@ -292,7 +292,7 @@ export function groupFindings(findings) {
 export function groupHeader(group) {
   const title = findingTitle(group.primary);
   const n = group.items.length;
-  return title + " · " + (n > 1 ? n + " findings · " : "") + group.label.toUpperCase();
+  return title + ", " + (n > 1 ? n + " findings, " : "") + group.label;
 }
 
 /** A story key such as CONFIG_PG_TRACK_IO_TIMING as words: "Config PostgreSQL track io timing". Only used when a finding carries no headline. */
@@ -412,8 +412,8 @@ export async function runAnalyzeNow(server) {
 export function generateUnavailableNote(managedStore) {
   return managedStore === true
     ? listOnlyNote(true, "an analysis cannot be started from this page", "To generate recommendations now")
-    : "Generate now is not available. This seat can edit, but the store login this dashboard connects with (postgres.webConnectionString) is not allowed to queue an analysis: the store's roles script has not been run since the service was upgraded. " +
-      "To fix it, run provision-roles.sql (from the Darling/tools folder of the project's GitHub repository) against the store as its owner, then reload this page. Or use the Viewer's Generate now.";
+    : "Generate now is not available. The store login in postgres.webConnectionString cannot queue an analysis. " +
+      "Run provision-roles.sql (from Darling/tools in the project's GitHub repository) against the store as its owner, then reload, or use the Viewer's Generate now.";
 }
 
 /* The server page rebuilds this tab on every poll, and a pass can outlast a poll, so the lock, the status line and the reload hook live
@@ -497,12 +497,12 @@ function card(server, f, showTitle) {
   const kids = [
     el("div", { class: "reco-head" }, [
       el("span", { class: badgeClass(label), text: label.toUpperCase() + severityText(f.severity) }),
-      f.category ? el("span", { class: "muted", text: " · " + (f.category_name || f.category) }) : null,
+      f.category ? el("span", { class: "muted", text: ", " + (f.category_name || f.category) }) : null,
     ]),
     showTitle ? el("h4", { text: findingTitle(f) }) : null,
     advice.investigation ? el("p", { class: "reco-advice" }, adviceNodes(advice.investigation)) : null,
     advice.remediation ? el("p", { class: "reco-advice" }, adviceNodes(advice.remediation)) : null,
-    el("div", { class: "muted", text: "Seen " + f.occurrences + "× · last " + localTime(f.last_seen) + (f.recurring_at_this_hour ? " · recurs at this hour" : "") }),
+    el("div", { class: "muted", text: "Seen " + f.occurrences + "×, last " + localTime(f.last_seen) + (f.recurring_at_this_hour ? ", recurs at this hour" : "") }),
   ];
   if (f.chains && f.chains.length > 1) {
     kids.push(el("div", { class: "muted", text: "Seen as " + f.chains.length + " chains: " + f.chains.map(chainLine).join("; ") }));

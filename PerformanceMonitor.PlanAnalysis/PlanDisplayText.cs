@@ -114,16 +114,25 @@ public static class PlanDisplayText
     }
 
     /// <summary>
-    /// Formats a memory value given in KB to a human-readable string. Under 1,024 KB: show KB.
-    /// 1,024-1,048,576 KB: show MB (1 decimal). Over 1,048,576 KB: show GB (2 decimals).
+    /// A memory value given in KB: KB, MB (1 decimal) or GB (2 decimals). The unit goes up where the number, rounded
+    /// as it prints, would reach 1,024 of the smaller one.
     /// </summary>
     public static string FormatMemoryGrantKB(long kb)
     {
         if (kb < 1024)
             return $"{kb:N0} KB";
-        if (kb < 1024 * 1024)
+        if (kb < 1023.95 * 1024)
             return $"{kb / 1024.0:N1} MB";
         return $"{kb / (1024.0 * 1024.0):N2} GB";
+    }
+
+    /// <summary>A data size in bytes for the operator tooltip, with the unit chosen from the rounded number.</summary>
+    public static string FormatBytes(double bytes)
+    {
+        if (bytes < 1023.5) return $"{bytes:N0} B";
+        if (bytes < 1023.5 * 1024) return $"{bytes / 1024:N0} KB";
+        if (bytes < 1023.5 * 1024 * 1024) return $"{bytes / (1024 * 1024):N0} MB";
+        return $"{bytes / (1024L * 1024 * 1024):N1} GB";
     }
 
     /// <summary>

@@ -158,7 +158,7 @@ public sealed class WebNoticesAndRangeStripBehaviourTests
         Assert.Equal(new[] { "button", "p" }, live.GetProperty("kids").EnumerateArray().Select(k => k.GetString()).ToArray());
         Assert.Contains("muted", live.GetProperty("noteClass").GetString());
         var text = live.GetProperty("noteText").GetString();
-        Assert.StartsWith("Reads the running requests from the monitored server once, now.", text);
+        Assert.StartsWith("Queries the monitored server once.", text);
         Assert.DoesNotContain("a newer request more than an hour later removes it", text);
     }
 
