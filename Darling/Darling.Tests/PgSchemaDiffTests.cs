@@ -253,6 +253,16 @@ public class PgSchemaDiffTests
     }
 
     [Fact]
+    public void ARecreatedTablesLostPartitions_AreOnePartitionsChangedRow()
+    {
+        var root = T(1, "t");
+        var again = T(10, "t");
+        var result = Run([root, Part(2, "gone_a", root), Part(3, "gone_b", root)], [again]);
+
+        Assert.Equal("partitions_changed t", Summary(result));
+    }
+
+    [Fact]
     public void PartitionNames_StopAtTwenty()
     {
         var root = T(1, "t");

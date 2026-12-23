@@ -203,6 +203,43 @@ public sealed class PgSchemaCatalogSqlLiveTests
     }
 
     [Fact]
+    public async Task AViewAndASqlBodyFunctionSentAgainBehindAnotherStatement_KeepTheirHashAndDefinition()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, major) = await StartAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+
+        const string view = "CREATE OR REPLACE VIEW public.pos_view AS SELECT 1 AS n WHERE 2 > 1";
+        const string function = "CREATE OR REPLACE FUNCTION public.pos_fn() RETURNS integer LANGUAGE sql RETURN (SELECT 1 WHERE 2 > 1)";
+        var hasSqlBody = major >= 14;
+        await PgSchemaReads.ExecuteAsync(connection, view, ct);
+        if (hasSqlBody)
+            await PgSchemaReads.ExecuteAsync(connection, function, ct);
+
+        async Task<List<(string Hash, string? Definition)>> ReadAsync()
+        {
+            var rows = await HashesAsync(connection, major, ct);
+            var found = new List<(string, string?)>();
+            foreach (var row in rows.Where(r => r.Name is "pos_view" or "pos_fn()").OrderBy(r => r.Name, StringComparer.Ordinal))
+            {
+                var definitions = await PgSchemaReads.DefinitionsAsync(connection, major, [row], false, ct);
+                found.Add((row.Hash, definitions.Single().Definition));
+            }
+
+            return found;
+        }
+
+        var before = await ReadAsync();
+        Assert.Equal(hasSqlBody ? 2 : 1, before.Count);
+        await PgSchemaReads.ExecuteAsync(connection, "SELECT 'a longer statement ahead of it';\n" + view, ct);
+        if (hasSqlBody)
+            await PgSchemaReads.ExecuteAsync(connection, "SELECT 'a longer statement ahead of it';\n" + function, ct);
+
+        Assert.Equal(before, await ReadAsync());
+    }
+
+    [Fact]
     public async Task TheSessionsSettingsChangeNoHash()
     {
         var ct = TestContext.Current.CancellationToken;
