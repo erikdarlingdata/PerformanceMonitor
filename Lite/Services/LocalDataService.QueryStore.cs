@@ -1325,6 +1325,7 @@ OPTION(RECOMPILE);',
         var started = System.Diagnostics.Stopwatch.StartNew();
         var plans = new Dictionary<(string DatabaseName, long PlanId), string>();
         var problems = new Dictionary<string, string>(StringComparer.Ordinal);
+        var slow = new HashSet<string>(StringComparer.Ordinal);
         var gate = new object();
 
         int SecondsLeft() => Math.Max(1, (int)Math.Ceiling((budget - started.Elapsed).TotalSeconds));
@@ -1365,6 +1366,7 @@ OPTION(RECOMPILE);',
                     continue;
                 }
 
+                var readStarted = started.Elapsed;
                 try
                 {
                     var found = await read(databaseName, planIds, SecondsLeft(), cancellationToken);
@@ -1384,7 +1386,21 @@ OPTION(RECOMPILE);',
                 {
                     /* A cancel or timeout SqlClient raises as a SqlException while the deadline is spent is the budget too. The databases
                        not yet taken are named by the caller below. */
-                    lock (gate) problems[databaseName] = "the budget ran out while this database was being read";
+                    lock (gate)
+                    {
+                        problems[databaseName] = "the budget ran out while this database was being read";
+
+                        /* #12908: a database is slow only when its own read had half the budget or more. One that started late was cut
+                           by the time the others took. */
+                        if (started.Elapsed - readStarted >= budget / 2)
+                            slow.Add(databaseName);
+
+                        if (ex is CutPlanReadException cut)
+                        {
+                            foreach (var (planId, planXml) in cut.Found)
+                                plans[(databaseName, planId)] = planXml;
+                        }
+                    }
                     return;
                 }
                 catch (SqlException ex)
@@ -1400,7 +1416,7 @@ OPTION(RECOMPILE);',
         for (var j = taken + 1; j < databases.Count; j++)
             problems[databases[j].Key] = "the budget ran out before this database was read";
 
-        return new PerformanceMonitorLite.Mcp.LiveQueryStorePlans(plans, problems);
+        return new PerformanceMonitorLite.Mcp.LiveQueryStorePlans(plans, problems, slow);
     }
 
     private static async Task<IReadOnlyDictionary<long, string>?> ReadDatabasePlansAsync(
@@ -1429,11 +1445,18 @@ OPTION(RECOMPILE);',
             command.Parameters.Add(new SqlParameter(names[i], SqlDbType.BigInt) { Value = planIds[i] });
 
         var found = new Dictionary<long, string>();
-        using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        try
         {
-            if (!reader.IsDBNull(1))
-                found[reader.GetInt64(0)] = reader.GetString(1);
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (!reader.IsDBNull(1))
+                    found[reader.GetInt64(0)] = reader.GetString(1);
+            }
+        }
+        catch (Exception ex) when ((ex is OperationCanceledException || ex is SqlException) && cancellationToken.IsCancellationRequested)
+        {
+            throw new CutPlanReadException(found, ex);
         }
 
         return found;
