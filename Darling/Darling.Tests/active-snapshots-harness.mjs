@@ -33,6 +33,7 @@ class FakeNode {
   get parentNode() { return this.parent; }
   closest(tag) { for (let n = this; n; n = n.parent) if (n.tag === tag) return n; return null; }
   get firstChild() { return this.children[0] || null; }
+  get lastChild() { return this.children[this.children.length - 1] || null; }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { this._text = String(v); this.children = []; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
@@ -41,6 +42,13 @@ class FakeNode {
     if (c.parent) c.parent.children = c.parent.children.filter((x) => x !== c);
     c.parent = this;
     this.children.push(c);
+    return c;
+  }
+  insertBefore(c, ref) {
+    if (c.parent) c.parent.children = c.parent.children.filter((x) => x !== c);
+    c.parent = this;
+    const i = ref ? this.children.indexOf(ref) : -1;
+    this.children.splice(i < 0 ? this.children.length : i, 0, c);
     return c;
   }
   removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parent = null; }
@@ -131,6 +139,7 @@ const report = (root) => {
     options: select ? all(select).filter((n) => n.tag === "option").map((o) => ({ value: o.attrs.value, label: o.textContent })) : [],
     selected: select ? select.value : null,
     subtitle: card ? card.textContent : "",
+    headers: card ? all(card).filter((n) => n.tag === "th").map((n) => n.textContent) : [],
     asks: asks.splice(0),
   };
 };

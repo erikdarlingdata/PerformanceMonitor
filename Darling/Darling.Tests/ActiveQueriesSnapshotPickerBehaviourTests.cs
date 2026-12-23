@@ -60,6 +60,9 @@ public sealed class ActiveQueriesSnapshotPickerBehaviourTests
         }
     }
 
+    private static bool HasPlanColumn(JsonElement step) =>
+        step.GetProperty("headers").EnumerateArray().Any(h => h.GetString()!.StartsWith("Plan", StringComparison.Ordinal));
+
     private static string?[] Asks(JsonElement step, string key) =>
         step.GetProperty("asks").EnumerateArray().Select(a => a.GetProperty(key).GetString()).ToArray();
 
@@ -73,6 +76,7 @@ public sealed class ActiveQueriesSnapshotPickerBehaviourTests
         Assert.Equal(new string?[] { null, Newest }, Asks(first, "collection_time"));
         Assert.Equal("latest", first.GetProperty("selected").GetString());
         Assert.Contains("snapshot at", first.GetProperty("subtitle").GetString());
+        Assert.True(HasPlanColumn(first), "a row opens its stored plan");
     }
 
     [Fact]
@@ -155,6 +159,7 @@ public sealed class ActiveQueriesSnapshotPickerBehaviourTests
 
         /* #12805: the drill-down opens on the whole window, and the latest snapshot can still be picked. */
         Assert.Equal("all", first.GetProperty("selected").GetString());
+        Assert.True(HasPlanColumn(first), "a wait drill-down's rows open their stored plan");
         Assert.All(Asks(first, "collection_time"), Assert.Null);
         Assert.Equal("latest", run.GetProperty("latest").GetProperty("selected").GetString());
         Assert.Equal(new string?[] { Newest }, Asks(run.GetProperty("latest"), "collection_time"));
