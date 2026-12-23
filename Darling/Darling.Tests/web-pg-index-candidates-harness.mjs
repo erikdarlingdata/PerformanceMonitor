@@ -116,7 +116,7 @@ if (scenario === "rows") {
   await show("bothEmpty", answerOf("empty", 48, ["empty", cleanRun("pg_predicate_stats")], fkEmpty));
   await show("shortRange", answerOf("unavailable", 4, ["empty", cleanRun("pg_predicate_stats")], ["unavailable", noRun("pg_index_gaps")]));
   await show("longRange", answerOf("unavailable", 168, ["unavailable", noRun("pg_predicate_stats")], ["unavailable", noRun("pg_index_gaps")]));
-  await show("readFailed", answerOf("unavailable", 4, ["empty", cleanRun("pg_predicate_stats")], ["unavailable", "The stored read failed: timeout."]));
+  await show("readFailed", answerOf("unavailable", 4, ["empty", cleanRun("pg_predicate_stats")], ["unavailable", "The stored read failed: 57014: timeout"]));
   await show("precondition", answerOf("precondition", 48, ["precondition", "The extension is not installed."], fkEmpty));
   await show("notCollected", answerOf("not_collected", 48, ["not_collected", engine], ["not_collected", "Reason B."]));
   await show("noSources", { status: "unavailable", message: "The read gave no detail." });

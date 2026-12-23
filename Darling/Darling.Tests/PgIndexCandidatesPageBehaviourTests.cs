@@ -103,10 +103,10 @@ public sealed class PgIndexCandidatesPageBehaviourTests
         var r = Run("notes");
         Assert.Equal(JsonValueKind.Null, r.GetProperty("used").ValueKind);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("none").ValueKind);
-        Assert.Equal("Sampled predicates (pg_qualstats) was read clean and found nothing. reason for empty", Str(r, "empty"));
-        Assert.Equal("Sampled predicates (pg_qualstats) could not be read, so this is not an all-clear. reason for unavailable", Str(r, "unavailable"));
-        Assert.Equal("Sampled predicates (pg_qualstats) is not collected on this server. reason for not_collected", Str(r, "not_collected"));
-        Assert.Equal("Sampled predicates (pg_qualstats) is waiting on a setup step on the monitored server. reason for precondition", Str(r, "precondition"));
+        Assert.Equal("Sampled predicates (pg_qualstats) was read clean and found nothing. reason for empty.", Str(r, "empty"));
+        Assert.Equal("Sampled predicates (pg_qualstats) could not be read, so this is not an all-clear. reason for unavailable.", Str(r, "unavailable"));
+        Assert.Equal("Sampled predicates (pg_qualstats) is not collected on this server. reason for not_collected.", Str(r, "not_collected"));
+        Assert.Equal("Sampled predicates (pg_qualstats) is waiting on a setup step on the monitored server. reason for precondition.", Str(r, "precondition"));
         Assert.Equal("Sampled predicates (pg_qualstats) could not be read, so this is not an all-clear.", Str(r, "noReason"));
         Assert.Equal("The predicate read was cut.", Str(r, "warned"));
     }
@@ -147,7 +147,9 @@ public sealed class PgIndexCandidatesPageBehaviourTests
         }
 
         Assert.Equal(1, Count(Str(r, "precondition"), "The extension is not installed."));
-        Assert.Equal(1, Count(Str(r, "readFailed"), "The stored read failed: timeout."));
+        Assert.EndsWith("The stored read failed: 57014: timeout.", Str(r, "readFailed"), StringComparison.Ordinal);
+        // A source read clean says so and no more: the service's "stored nothing" can be untrue of rows the read filtered out.
+        Assert.DoesNotContain("stored nothing", Str(r, "bothEmpty"), StringComparison.Ordinal);
         Assert.Equal(1, Count(Str(r, "notCollected"), "Reason B."));
     }
 

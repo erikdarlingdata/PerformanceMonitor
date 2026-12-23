@@ -30,6 +30,7 @@
 import { el, mount, apiGetFleet, readToolWithinKeptHistory, storeHash } from "./util.js";
 import { renderPanel, VIZ } from "./panels.js";
 import { withCatalogWords } from "./read-fields.js";
+import { withEmptyText } from "./pages/pg-index-candidates.js";
 import { orderServers } from "./server-order.js";
 import { SERIES_COLORS, normalizeColor } from "./charts.js";
 import { renderComposedPanelCard } from "./compose.js";
@@ -940,9 +941,9 @@ function buildReadPanelEditor(p, index, ctx, kindToggle) {
       mount(previewBox, el("div", { class: "strip empty", text: problem }));
       return;
     }
-    /* #8492: the preview takes the catalog's words and rules for a read table's own columns (withCatalogWords), the step the saved view
+    /* #8492: the preview takes the catalog's words and rules for a read table's own columns (withCatalogWords) and the read's own empty text (withEmptyText), the steps the saved view
        takes on its way to renderPanel, so the two draw the same cells. */
-    mount(previewBox, renderPanel(withCatalogWords(panelToDesc(p))));
+    mount(previewBox, renderPanel(withCatalogWords(withEmptyText(panelToDesc(p)))));
   }
 
   rebuildParams();

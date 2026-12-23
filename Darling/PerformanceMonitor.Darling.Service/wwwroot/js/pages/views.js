@@ -37,7 +37,7 @@ import { NOTEBOOK_TEMPLATES, isNotebookDefinition } from "../notebook.js";
 import { DASHBOARD_TEMPLATES } from "../view-templates.js";
 import { resolveReadTable, withCatalogWords } from "../read-fields.js";
 import * as api from "../views-api.js";
-import { noCandidateText } from "./pg-index-candidates.js";
+import { withEmptyText } from "./pg-index-candidates.js";
 import { refreshChoiceOf } from "../refresh-policy.js";
 import { buildRefreshControl } from "../refresh-control.js";
 import { viewAccess, folderOf } from "../view-folders.js";
@@ -1413,11 +1413,6 @@ function withAsOfSupport(cell, readSet) {
   const read = cell && cell.read ? readSet.get(cell.read) : null;
   if (!read || !cell.params || cell.params.as_of == null) return cell;
   return (read.params || []).some((x) => x.name === "as_of") ? cell : { ...cell, asOfIgnored: true };
-}
-
-/* #12989: a cell of the index candidates read words an answer with no candidate as the Storage tab does. */
-function withEmptyText(cell) {
-  return cell && cell.read === "get_pg_index_candidates" ? { ...cell, emptyFrom: noCandidateText } : cell;
 }
 
 /* Why a panel cannot start a read (the catalog check), as {title, message}, or null when it can. A panel with a problem

@@ -50,6 +50,9 @@ const figure = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 const text = (v) => (typeof v === "string" && v !== "" ? v : null);
 
+/** A reason as a sentence: an engine's own error text often has no period, and the next source's sentence follows it. */
+const closed = (t) => (/[.!?]$/.test(t.trimEnd()) ? t : t.trimEnd() + ".");
+
 /** The columns the read named, as one list. */
 export function columnsText(columns) {
   return Array.isArray(columns) && columns.length ? columns.join(", ") : null;
@@ -128,7 +131,7 @@ export function sourceNotesText(data) {
     const words = SOURCE_STATE_TEXT[s.state] || "answered " + String(s.state);
     /* #12934: each reason is put into words by itself, so an engine sentence in one cannot replace the whole note. The general line adds nothing to the words above. */
     const reason = text(s.reason) ? plainText(s.reason) : null;
-    lines.push(sourceLabel(s.name) + " " + words + "." + (reason && reason !== NOT_COLLECTED_LINE ? " " + reason : ""));
+    lines.push(sourceLabel(s.name) + " " + words + "." + (reason && reason !== NOT_COLLECTED_LINE ? " " + closed(reason) : ""));
   }
   for (const w of (data && Array.isArray(data.warnings) ? data.warnings : [])) {
     if (text(w)) lines.push(w);
@@ -139,7 +142,8 @@ export function sourceNotesText(data) {
 /** The reason of a source that a page with no candidate shows. The lead has said it is not an all-clear, so a reason does not say it again. */
 function missReason(s) {
   const said = text(s.reason);
-  if (!said) return null;
+  /* `empty` needs none: the read filters rows the collector stored, so "stored nothing" in its reason can be untrue. */
+  if (!said || s.state === "empty") return null;
   /* An engine gap's sentence, which plainText reduces to one general line, holds the reason: the extension, or else the text before the mark. */
   const extension = /does not offer the (.+?) extension/.exec(said);
   if (s.state === "not_collected" && extension) return "This engine does not offer the " + extension[1] + " extension, and no setup step adds it.";
@@ -159,7 +163,7 @@ export function noCandidateText(data) {
     /* `unavailable` covers a range with no capture yet, a failed capture and a failed store read, so the words claim none of them. */
     const words = s.state === "unavailable" ? "gave no answer for this range" : SOURCE_STATE_TEXT[s.state] || "answered " + String(s.state);
     const reason = missReason(s);
-    lines.push(sourceLabel(s.name) + " " + words + "." + (reason ? " " + reason : ""));
+    lines.push(sourceLabel(s.name) + " " + words + "." + (reason ? " " + closed(reason) : ""));
     if (s.name === "fk" && s.state === "unavailable" && data.hours_back <= 24 && !String(s.reason).startsWith("The stored read failed"))
       lines.push("The foreign key capture runs once a day unless its schedule was changed, so a short range can hold none.");
   }
@@ -167,6 +171,11 @@ export function noCandidateText(data) {
     if (text(w)) lines.push(w);
   }
   return lines.join(" ");
+}
+
+/** #12989: a Custom View cell of the index candidates read, saved or in the editor's preview, words an answer with no candidate as the Storage tab does. */
+export function withEmptyText(cell) {
+  return cell && cell.read === "get_pg_index_candidates" ? { ...cell, emptyFrom: noCandidateText } : cell;
 }
 
 export const PG_INDEX_CANDIDATE_COLUMNS = [
