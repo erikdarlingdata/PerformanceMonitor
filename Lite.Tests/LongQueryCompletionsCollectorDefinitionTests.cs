@@ -122,14 +122,14 @@ public sealed class LongQueryCompletionsCollectorDefinitionTests
     {
         var watermark = new DateTime(2026, 7, 18, 11, 45, 0, DateTimeKind.Utc);
         var withWatermark = LongQueryCompletionsCollector.Instance.BuildQuery(MakeContext(watermark: watermark));
-        var parameter = Assert.Single(withWatermark.Parameters);
-        Assert.Equal("@cutoff_time", parameter.Name);
+        Assert.Equal(3, withWatermark.Parameters.Count);
+        var parameter = Assert.Single(withWatermark.Parameters, p => p.Name == "@cutoff_time");
         Assert.Equal(watermark, parameter.Value);
         Assert.Equal(CollectorParameterType.DateTime2, parameter.Type);
 
         var collectionTime = new DateTime(2026, 7, 18, 12, 0, 0, DateTimeKind.Utc);
         var fallback = LongQueryCompletionsCollector.Instance.BuildQuery(MakeContext(collectionTime: collectionTime));
-        Assert.Equal(collectionTime.AddMinutes(-10), Assert.Single(fallback.Parameters).Value);
+        Assert.Equal(collectionTime.AddMinutes(-10), Assert.Single(fallback.Parameters, p => p.Name == "@cutoff_time").Value);
     }
 
     [Fact]
@@ -784,5 +784,73 @@ public sealed class LongQueryCompletionsCollectorDefinitionTests
     public void LongQuery_DeclaresRingPositionStateKey()
     {
         Assert.Contains("xe_ring_position", LongQueryCompletionsCollector.Instance.StateKeys);
+    }
+
+    /* #12802: the read may skip only on a count that comes with a whole, readable stored position. */
+    [Fact]
+    public void BuildQuery_PassesTheStoredCountAndPosition_AndNoCountWithoutAUsablePosition()
+    {
+        static object? Passed(string parameter, string? databaseName, string? storedPosition)
+        {
+            var state = new System.Collections.Generic.Dictionary<string, string>
+            {
+                [XeShredGate.KeyFor(databaseName)] = "59",
+            };
+            if (storedPosition is not null)
+            {
+                state[RingBufferLossAccounting.KeyFor(databaseName)] = storedPosition;
+            }
+
+            var context = new CollectorContext
+            {
+                ServerId = 42,
+                ServerName = "test-server",
+                LongQuerySessionName = Session,
+                CollectionTime = s_ringReadAt,
+                Deltas = s_deltas,
+                Target = new CollectorTargetInfo { IsAzureSqlDb = databaseName is not null },
+                CurrentDatabaseName = databaseName,
+                State = state,
+            };
+            return LongQueryCompletionsCollector.Instance.BuildQuery(context).Parameters.Single(p => p.Name == parameter).Value;
+        }
+
+        var position = new PerformanceMonitor.Common.RingBufferPrior(59, 10, 0, s_ringCreated, s_ringReadAt, false);
+        var whole = PerformanceMonitor.Common.RingBufferLoss.ToStateValue(position);
+        var truncated = PerformanceMonitor.Common.RingBufferLoss.ToStateValue(position with { Truncated = true });
+
+        foreach (var databaseName in new[] { null, "alpha" })
+        {
+            Assert.Equal(59L, Passed("@last_execution_count", databaseName, whole));
+            Assert.Equal(s_ringCreated, Passed("@last_created", databaseName, whole));
+
+            Assert.Null(Passed("@last_execution_count", databaseName, truncated));
+            Assert.Null(Passed("@last_execution_count", databaseName, "not a position"));
+            Assert.Null(Passed("@last_execution_count", databaseName, null));
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("alpha")]
+    public async Task ReadAsync_StagesTheExecutionCount_AndNoneWhenItIsNull(string? databaseName)
+    {
+        static FakeCollectorDataReader Read(object executionCount) =>
+            FakeCollectorDataReader.WithResultSets(
+                Array.Empty<object[]>(),
+                new[] { new object[] { false, 0L, DBNull.Value, 40L, 10L, s_ringCreated, 0L, 1000L, s_ringReadAt, executionCount } });
+
+        var counted = LimitContext(databaseName);
+        using var countedReader = Read(59L);
+        await LongQueryCompletionsCollector.Instance.ReadAsync(countedReader, counted, CancellationToken.None);
+        counted.LandStagedItemState();
+
+        var uncounted = LimitContext(databaseName);
+        using var uncountedReader = Read(DBNull.Value);
+        await LongQueryCompletionsCollector.Instance.ReadAsync(uncountedReader, uncounted, CancellationToken.None);
+        uncounted.LandStagedItemState();
+
+        Assert.Equal("59", counted.PendingState[XeShredGate.KeyFor(databaseName)]);
+        Assert.False(uncounted.PendingState.ContainsKey(XeShredGate.KeyFor(databaseName)));
     }
 }

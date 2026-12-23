@@ -193,7 +193,7 @@ public sealed class RdsLogEventIngestor
 
         var (carry, carryKey, droppedByRotation, currentFileName) = pgLogUsesCsvlog
             ? _csvCarry.CarryFor(chunk.Value.Resume.Key, chunk.Value.StartsAtFileStart)
-            : (RdsCsvlogCarry.CsvCarry.Empty, null, 0, null);
+            : (RdsCsvlogCarry.CsvCarry.Empty, null, default(CsvDiscardCounts), null);
 
         var (heldEntry, entryKey, entryFileName, abandonedEntry) = pgLogUsesCsvlog
             ? (string.Empty, null, null, string.Empty)
@@ -232,7 +232,7 @@ public sealed class RdsLogEventIngestor
            it was is read again, and would count the same bytes again. */
         if (carryKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
-            csvDiscards = portionDiscards with { RotationDrop = _csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation) };
+            csvDiscards = portionDiscards.Plus(_csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation));
         }
 
         /* The held stderr entry moves with the marker and only when it advanced, as the csvlog carry does. The position is
