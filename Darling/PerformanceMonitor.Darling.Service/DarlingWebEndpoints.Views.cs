@@ -1870,7 +1870,7 @@ public static partial class DarlingWebEndpoints
             });
             /* #12805: how many servers the rule is firing on, when the caller read the state rows; a rule with none is 0. */
             if (firing is not null)
-                array[^1]!["firing_servers"] = firing.TryGetValue(rule.Id, out var servers) ? 0 : 0;
+                array[^1]!["firing_servers"] = firing.TryGetValue(rule.Id, out var servers) ? servers : 0;
         }
 
         return array;

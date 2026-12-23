@@ -66,7 +66,7 @@ public sealed class InvestigationsPageTests
         Assert.Equal("100", call.GetProperty("limit").GetString());
         Assert.False(call.TryGetProperty("state", out _));
         Assert.Empty(first.GetProperty("reportCalls").EnumerateArray());
-        Assert.Equal("Opened,State,Server,Metric,Family,Alerts,Agent,Lease until,Reported,Route", string.Join(",", Strings(first.GetProperty("headers"))));
+        Assert.Equal("Opened,State,Server,Metric,Family,Alerts,Agent,Lease until,Reported,Route,Verdict,Claims,Expires,Practice", string.Join(",", Strings(first.GetProperty("headers"))));
         var rows = first.GetProperty("rows").EnumerateArray().Select(Strings).ToArray();
         Assert.Equal(new[] { "srv-new", "srv-old" }, rows.Select(r => r[2]));
         Assert.Equal(new[] { "reported", "open" }, rows.Select(r => r[1]));
