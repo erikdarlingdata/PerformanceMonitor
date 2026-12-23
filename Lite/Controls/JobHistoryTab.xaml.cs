@@ -300,7 +300,7 @@ public partial class JobHistoryTab : UserControl
     /// </summary>
     private async System.Threading.Tasks.Task<WatchVerdict?> ShowDataStartNoteAsync(
         int? serverId, IReadOnlyDictionary<int, ServerClock> readClocks, DateTime startUtc, DateTime endUtc,
-        IReadOnlyCollection<JobHistoryRow> read, int gen)
+        List<JobHistoryRow> read, int gen)
     {
         if (_dataService == null) return null;
         var service = _dataService;
