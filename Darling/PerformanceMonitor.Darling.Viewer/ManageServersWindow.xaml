@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Manage Servers"
-        Height="500" Width="1240"
+        Height="500" Width="1260"
         WindowStartupLocation="CenterOwner"
         Icon="EDD.ico"
         Background="{DynamicResource BackgroundBrush}">
@@ -63,7 +63,7 @@
                 <DataGridTextColumn Header="Server" Binding="{Binding ServerNameDisplay}" Width="1.5*" MinWidth="150"/>
                 <DataGridTextColumn Header="Auth" Binding="{Binding AuthenticationDisplay}" Width="90"/>
                 <DataGridTextColumn Header="Engine" Binding="{Binding EngineDisplay}" Width="85"/>
-                <DataGridTextColumn Header="Version" Binding="{Binding VersionDisplay}" Width="120"/>
+                <DataGridTextColumn Header="Version" Binding="{Binding VersionDisplay}" Width="110"/>
                 <DataGridTextColumn Header="Status" Binding="{Binding StatusDisplay}" Width="80"/>
                 <DataGridTextColumn Header="Monthly Cost ($)" Binding="{Binding MonthlyCostUsd, StringFormat='{}{0:N0}'}" Width="120">
                     <DataGridTextColumn.ElementStyle>
@@ -74,7 +74,7 @@
                 </DataGridTextColumn>
                 <!-- "Added" (creation time), not Lite's "Last Connected": the viewer never connects to a
                      monitored server. -->
-                <DataGridTextColumn Header="Added" Binding="{Binding CreatedDisplay}" Width="130" SortMemberPath="CreatedAtUtc"/>
+                <DataGridTextColumn Header="Added" Binding="{Binding CreatedDisplay}" Width="120" SortMemberPath="CreatedAtUtc"/>
                 <!-- "Last Collected" (not "Last Connected"): the Darling SERVICE connects + collects, not the
                      viewer. Reuses the sidebar dots' MAX(collection_time) freshness read; "Never" until first collect,
                      "None retained" once retention has dropped a dark server's whole history (#3967). -->
