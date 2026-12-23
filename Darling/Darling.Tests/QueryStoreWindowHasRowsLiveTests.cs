@@ -628,7 +628,7 @@ VALUES (@collected, {serverId}, '{database}', {queryId}, {queryId}, 'Regular', @
             [
                 ("top", JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(source, "srv1", 72, 10, database_name: "dbnone", as_of: AsOf, cancellationToken: ct)).RootElement.Clone()),
                 ("tag", JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(source, "srv1", 72, 10, database_name: "dbnone", as_of: AsOf, tag: "untagged", cancellationToken: ct)).RootElement.Clone()),
-                ("history", JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(source, "db0", 999, "srv1", 72, AsOf, ct)).RootElement.Clone()),
+                ("history", JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(source, "db0", 999, "srv1", 72, AsOf, cancellationToken: ct)).RootElement.Clone()),
             ];
 
             foreach (var (name, answer) in await MissesAsync())
