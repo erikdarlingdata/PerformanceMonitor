@@ -16,6 +16,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Ui;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -380,19 +381,8 @@ public partial class CollectorScheduleEditorWindow : Window
     /// </summary>
     private void ApplyFilter()
     {
-        var text = FilterBox.Text;
-        var disabledOnly = DisabledOnlyCheckBox.IsChecked == true;
-        if (text.Trim().Length == 0 && !disabledOnly)
-        {
-            ScheduleGrid.Items.Filter = null;
-            NoMatchText.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        var shown = new HashSet<CollectorScheduleEditItem>(
-            _editing.Where(i => CollectorScheduleFilter.Matches(i.Name, i.Enabled, text, disabledOnly)));
-        ScheduleGrid.Items.Filter = row => row is CollectorScheduleEditItem item && shown.Contains(item);
-        NoMatchText.Visibility = shown.Count == 0 && _editing.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        CollectorScheduleFilter.Apply(ScheduleGrid, _editing, i => i.Name, i => i.Enabled,
+            FilterBox.Text, DisabledOnlyCheckBox.IsChecked == true, NoMatchText);
     }
 
     private void Filter_Changed(object sender, RoutedEventArgs e) => ApplyFilter();

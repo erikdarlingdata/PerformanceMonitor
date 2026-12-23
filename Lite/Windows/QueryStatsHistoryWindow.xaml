@@ -28,6 +28,9 @@
                 <MenuItem Header="_View Stored Plan" Click="ViewPlan_Click">
                     <MenuItem.Icon><TextBlock Text="&#x1F50D;"/></MenuItem.Icon>
                 </MenuItem>
+                <MenuItem Header="View Cac_hed Plan" Click="ViewCachedPlan_Click">
+                    <MenuItem.Icon><TextBlock Text="&#x1F310;"/></MenuItem.Icon>
+                </MenuItem>
                 <MenuItem Header="_Get Actual Plan (re-run)" Click="GetActualPlan_Click">
                     <MenuItem.Icon><TextBlock Text="&#x25B6;"/></MenuItem.Icon>
                 </MenuItem>
