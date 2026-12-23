@@ -124,10 +124,10 @@ out.r2 = {
   finopsTotal: cells(dbSizes.COLUMNS, [{ total_size_mb: 0.5 }], "Total Size"),
   finopsUsed: cells(dbSizes.COLUMNS, [{ used_size_mb: 0.25 }], "Used Size"),
   finopsFree: cells(dbSizes.COLUMNS, [{ free_space_mb: 0.25 }], "Free Space"),
-  finopsVolumeFree: cells(dbSizes.COLUMNS, [{ volume_free_mb: 0.5 }], "Volume free"),
+  finopsVolumeFree: cells(dbSizes.COLUMNS, [{ volume_free_mb: 0.5 }], "Volume Free"),
   versionStoreData: cells(versionStore.COLUMNS, [{ database_data_size_mb: 4.5 }], "Data Files"),
   /* #7945: the volume's total reads as its free space beside it does; a PostgreSQL byte column reads in bytes, not as a bare count. */
-  finopsVolumeTotal: cells(dbSizes.COLUMNS, [{ volume_total_mb: 500 }, { volume_total_mb: 80000 }], "Volume total"),
+  finopsVolumeTotal: cells(dbSizes.COLUMNS, [{ volume_total_mb: 500 }, { volume_total_mb: 80000 }], "Volume Total"),
   pgTempBytes: cells(pg.PG_DATABASE_COLUMNS, [{ database: "d", temp_bytes: 2 * 1024 * 1024, avg_temp_file_bytes: 1536 }], "Temp Bytes"),
   pgAvgTempFile: cells(pg.PG_DATABASE_COLUMNS, [{ database: "d", temp_bytes: 2 * 1024 * 1024, avg_temp_file_bytes: 1536 }], "Avg Temp File"),
   pgTotalTempBytesStat: util.applyFormat(pg.PG_DATABASE_STATS.find((s) => s.key === "total_temp_bytes").format, 1536),
