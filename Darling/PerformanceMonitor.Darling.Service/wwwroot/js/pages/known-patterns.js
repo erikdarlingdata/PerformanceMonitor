@@ -104,7 +104,7 @@ export function isExpired(e, now) {
 
 /** One line for the Scope column. */
 export function scopeText(e, serverLabel) {
-  const server = e.server_id == null ? "Every server" : serverLabel(e.server_id);
+  const server = e.server_id == null ? "All servers" : serverLabel(e.server_id);
   const metric = e.metric_name ? e.metric_name : "any alert";
   const when = e.time_of_day
     ? "around " + e.time_of_day + " " + (e.time_zone || "UTC") + " (+/- " + (e.window_minutes == null ? DEFAULT_WINDOW : e.window_minutes) + " min)"
@@ -284,7 +284,7 @@ function textInput(key, label, type, attrs) {
 }
 
 function serverSelect() {
-  const options = [el("option", { value: "", text: "Every server" })].concat(
+  const options = [el("option", { value: "", text: "All servers" })].concat(
     servers.map((s) => el("option", { value: String(s.id), text: s.label })));
   const current = form.values.server_id || "";
   /* A server the picker no longer lists stays selectable so an edit does not silently widen the entry to every server. */

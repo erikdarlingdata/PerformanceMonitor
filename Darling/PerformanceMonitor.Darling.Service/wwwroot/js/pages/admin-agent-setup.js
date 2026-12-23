@@ -21,7 +21,7 @@
    Self-contained: admin.js hands this file its helpers. */
 
 import { VIZ } from "../panels.js";
-import { el, mount, errorStrip, emptyStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { el, mount, errorStrip, emptyStrip, noticeStrip, noticeStripWithDetail, captionStrip, disclosure, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
 
 export const AGENT_LEVEL_CHOICES = [
   { value: "", label: "Inherit" },
@@ -48,7 +48,7 @@ export const SLACK_CHANNEL_ID_REFUSAL =
 /** Whether a bot channel box holds a channel id or nothing (blank is none, and fine). */
 export const slackChannelIdOk = (text) => String(text ?? "").trim() === "" || SLACK_CHANNEL_ID_SHAPE.test(String(text).trim());
 
-/** #7656: the bot setup text shown under the Slack bot channel box, one paragraph each, in the order a person does the work. */
+/** #7656: the bot setup text under the Slack bot channel box, in the order a person does the work. The first line shows; the rest is behind "More detail". */
 export const SLACK_BOT_SETUP_TEXT = [
   "One Slack thread per investigation request, posted by the bot. Blank means no threads.",
   "Requests opened before the channel was set get no thread. A post not sent within 7 days is never sent.",
@@ -62,6 +62,7 @@ export const SLACK_BOT_SETUP_TEXT = [
 ];
 
 export const routesListOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "routes are listed only", "To add, edit or delete a route", adminWritesOff);
+export const ROUTES_EDITING_SHORT = "A blank webhook or key box keeps the saved value.";
 export const ROUTES_EDITING_NOTE =
   "Saved webhook URLs and keys are never shown again. A blank box keeps the saved one. Email recipients show as plain text.";
 
@@ -284,7 +285,7 @@ function routeForm(options) {
     severities: select("severities", [{ value: "both", label: "Both (Warning and Critical)" }, { value: "critical", label: "Critical only" }, { value: "warning", label: "Warning only" }], entries.severities || "both"),
     reportNotice: select("reportNotice", REPORT_NOTICE_CHOICES, entries.reportNotice || "off"),
     /* #7109: whether a Level 3 action waits for a person's approval, and whether the person who asked may approve it. An admin seat sets any value. */
-    approval: select("approval", [{ value: "required", label: "Required (a person approves each Level 3 action)" }, { value: "off", label: "Off (Level 3 actions run without approval)" }], entries.approval || "required"),
+    approval: select("approval", [{ value: "required", label: "Required (a person approves each server action)" }, { value: "off", label: "Off (server actions run without approval)" }], entries.approval || "required"),
     singlePerson: select("singlePerson", [{ value: "false", label: "No (a second person approves)" }, { value: "true", label: "Yes (the person who asked may approve)" }], entries.singlePerson || "false"),
     level: select("level", AGENT_LEVEL_CHOICES, entries.level),
     perHour: text("perHour", entries.perHour, { inputmode: "numeric", title: "New requests this route opens in an hour, 1 to 60. Alerts that join an open request do not count." }),
@@ -296,8 +297,10 @@ function routeForm(options) {
     /* #7656: the Slack channel id the bot posts the route's request threads into. The setup text sits under the box. */
     botChannel: text("botChannel", entries.botChannel || "", { placeholder: "channel id such as C0123ABCDEF, blank = no threads", autocomplete: "off", spellcheck: "false" }),
   };
-  const botSetup = el("div", { class: "slack-bot-setup", "data-slack-bot-setup": "1" },
-    SLACK_BOT_SETUP_TEXT.map((line) => el("p", { class: "mute-label", text: line })));
+  const botSetup = el("div", { class: "slack-bot-setup", "data-slack-bot-setup": "1" }, [
+    el("span", { class: "mute-label", text: SLACK_BOT_SETUP_TEXT[0] }),
+    disclosure("More detail", SLACK_BOT_SETUP_TEXT.slice(1).map((line) => el("p", { class: "mute-label", text: line })), { title: "How to set up the Slack bot" }),
+  ]);
   const enabled = el("input", { type: "checkbox", "data-field": "enabled" });
   enabled.checked = entries.enabled;
   /* #6979: a report notice fires for a request of this route, and only a route with its own agent level (Investigate, Act or Act on servers)
@@ -376,7 +379,8 @@ export function routeEditorNodes(options) {
   const nodes = [];
   const status = statusNode(routeStatus);
   if (status) nodes.push(status);
-  nodes.push(captionStrip(ROUTES_EDITING_NOTE));
+  nodes.push(el("h3", { class: "section-title", text: routeEntries && routeEntries.id != null ? "Edit Route " + routeEntries.id : "Add Route" }));
+  nodes.push(noticeStripWithDetail(ROUTES_EDITING_SHORT, ROUTES_EDITING_NOTE, true));
   /* #7949: said when a list behind the Applies to box could not be read; a route's stored scope is kept either way. */
   if (options.scopesComplete === false) nodes.push(noticeStrip(SCOPES_UNREAD_NOTE));
   nodes.push(routeForm(options));

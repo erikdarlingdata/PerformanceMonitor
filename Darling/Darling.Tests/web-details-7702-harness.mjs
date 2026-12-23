@@ -195,6 +195,12 @@ try {
     daily_report: { enabled: true },
   }).map((s) => s.title));
   step("spServerDiagnosticsLabel", () => admin.settingLabel("long_running_query", "exclude_sp_server_diagnostics"));
+  step("settingRows", () => admin.settingSections({
+    deadlocks: { enabled: true },
+    long_running_query: { exclude_cdc: true },
+    health_bands: { deadlock_warn_per_hour: 1 },
+    daily_report: { enabled: false, time_zone: null, title: null },
+  }).flatMap((s) => s.rows.map((r) => r.label + " = " + r.value)));
   step("notifySeverity", () => [1.5, 0.75, 0.2, "1.5", null].map((v) => admin.notifySeverityText(v)));
   step("notifySeverityRow", () => admin.groupRows("analysis", { notify_severity: 1.5 }).map((r) => r.label + " = " + r.value));
 

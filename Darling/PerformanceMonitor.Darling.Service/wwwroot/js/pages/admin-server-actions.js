@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-/* Admin > Server actions (#6269): each server's agent action switches, who changed each and when, and an on/off control.
+/* Admin > Server Actions (#6269): each server's agent action switches, who changed each and when, and an on/off control.
      GET /api/server-actions                          {can_decide, signed_in_admin, servers: [{server_id, server_name, engine, engine_kind, actions: [{action, valid, enabled, set_by, updated_at_utc}]}]}
      PUT /api/servers/{id}/actions/{action}           {"enabled": true|false}  ->  200 {status: set|unchanged, message}; 403 viewer role; 404; 409 wrong engine
    Every switch is off until a person turns it on. Turning one ON shows a plain warning first and writes only after the person confirms it.

@@ -325,7 +325,7 @@ public sealed class InvestigationsPageTests
         var text = one.GetProperty("text").GetString()!;
         Assert.Contains("Request on srv-new", text);
         Assert.Contains("Verdict: needs_person", text);
-        Assert.Contains("Agent changes (1)", text);
+        Assert.Contains("Agent Changes (1)", text);
         Assert.Contains("set_config", text);
         Assert.DoesNotContain("other_tool", text);
         Assert.Contains("#/admin/agent-changes", Strings(one.GetProperty("links")));

@@ -76,7 +76,7 @@ export function sectionNodes({ title, rows, raw, url, table, repaint }) {
   const editable = rows.filter((r) => editableSetting(r.setting, raw[r.setting]));
   if (!draft) {
     if (!editable.length) return [table(rows)];
-    const edit = el("button", { class: "btn", type: "button", text: "Edit", "data-action": "edit-settings", "data-section": title, "aria-label": "Edit " + title });
+    const edit = el("button", { class: "btn settings-edit", type: "button", text: "Edit", "data-action": "edit-settings", "data-section": title, "aria-label": "Edit " + title });
     edit.addEventListener("click", () => {
       drafts.set(title, { base: Object.fromEntries(editable.map((r) => [r.setting, raw[r.setting]])), typed: {}, message: "", busy: false });
       return repaint();

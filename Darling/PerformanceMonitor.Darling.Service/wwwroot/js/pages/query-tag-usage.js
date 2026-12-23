@@ -370,7 +370,7 @@ export function renderQueryTagUsage(main) {
   const rangePicker = pageRangePicker({
     read: "get_resource_use_by_tag",
     spec: state.spec,
-    label: "Window",
+    label: "Range",
     onChange: (spec) => {
       state.spec = spec;
       load();
@@ -399,7 +399,7 @@ export function renderQueryTagUsage(main) {
       el("h2", { text: "Query Tag Usage" }),
       el("div", { class: "spacer" }),
       el("label", { class: "range-control" }, [el("span", { text: "Server" }), serverSel]),
-      el("div", { class: "range-control" }, [el("span", { text: "Window" }), rangePicker.node]),
+      el("div", { class: "range-control" }, [el("span", { text: "Range" }), rangePicker.node]),
     ]),
     tagSlot,
     body,

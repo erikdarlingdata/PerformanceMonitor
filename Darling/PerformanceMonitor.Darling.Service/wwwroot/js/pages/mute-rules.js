@@ -272,11 +272,12 @@ export async function renderMuteRules(main, query) {
   }
   const session = await api.getSession();
   const canEdit = !!session.can_edit;
-  const newBtn = canEdit ? el("button", { class: "btn primary", type: "button", text: "New rule" }) : null;
+  const newBtn = canEdit ? el("button", { class: "btn primary", type: "button", text: "New Rule" }) : null;
   const purgeBtn = canEdit ? el("button", { class: "btn", type: "button", text: "Purge Expired", onClick: () => purge() }) : null;
   const headEl = el("div", { class: "page-head" }, [
     el("h2", { text: "Mute Rules" }),
-    el("div", { class: "meta", text: "Muted alerts are collected and logged, but send no notification. Digest rules send them to the Daily Digest instead of paging." }),
+    el("div", { class: "meta", text: "Muted alerts are collected and logged, but send no notification.",
+      title: "Digest rules send them to the Daily Digest instead of paging." }),
     el("div", { class: "spacer" }),
     purgeBtn,
     newBtn,

@@ -193,7 +193,7 @@ export async function renderManageTags(main) {
   }
   const session = await getSession();
   const canEdit = !!session.can_edit;
-  const newRoot = canEdit ? lockButton({ class: "btn primary", type: "button", text: "New tag", onClick: () => openForm({ mode: "create", values: { name: "", colour: "", parent_id: "" } }) }) : null;
+  const newRoot = canEdit ? lockButton({ class: "btn primary", type: "button", text: "New Tag", onClick: () => openForm({ mode: "create", values: { name: "", colour: "", parent_id: "" } }) }) : null;
   const headEl = el("div", { class: "page-head" }, [
     el("h2", { text: "Manage Tags" }),
     el("div", { class: "meta", text: canEdit ? "Tags are folders in the sidebar. A server can have several." : session.probe_failed === true ? "could not check this sign-in: tags can be viewed, not changed until you reload" : "read-only sign-in: tags can be viewed, not changed" }),
@@ -250,7 +250,7 @@ function refreshParentOptions(state) {
 function draw(state) {
   drawNotice(state);
   if (!state.forest.length) {
-    return mount(state.body, emptyStrip("No tags yet." + (state.canEdit ? " Use New tag to add one." : "")));
+    return mount(state.body, emptyStrip("No tags yet." + (state.canEdit ? " Use New Tag to add one." : "")));
   }
   mount(state.body, el("div", { class: "tags-layout" }, [treeNode(state), el("div", { class: "tags-detail" }, [detailNode(state)])]));
 }
@@ -320,7 +320,7 @@ function detailNode(state) {
   const moves = movePossible(state.forest, tag);
   const actions = state.canEdit
     ? el("div", { class: "form-actions" }, [
-        lockButton({ class: "btn", type: "button", text: "New child tag", onClick: () => openForm({ mode: "create", values: { name: "", colour: "", parent_id: String(tag.id) } }) }),
+        lockButton({ class: "btn", type: "button", text: "New Child Tag", onClick: () => openForm({ mode: "create", values: { name: "", colour: "", parent_id: String(tag.id) } }) }),
         lockButton({ class: "btn", type: "button", text: "Edit", onClick: () => openForm({ mode: "edit", id: tag.id, original: tag, values: { name: tag.name, colour: tag.colour || "", parent_id: tag.parent_id == null ? "" : String(tag.parent_id) } }) }),
         el("button", { class: "btn", type: "button", text: "Move up", disabled: moves.up ? null : "", onClick: () => move(tag, "up") }),
         el("button", { class: "btn", type: "button", text: "Move down", disabled: moves.down ? null : "", onClick: () => move(tag, "down") }),
@@ -531,7 +531,7 @@ function formNode() {
   parentSelect.addEventListener("change", () => { form.values.parent_id = parentSelect.value; });
   form.parentSelect = parentSelect;
   return el("div", { class: "card tag-form" }, [
-    el("h3", { text: form.mode === "create" ? "New tag" : "Edit tag" }),
+    el("h3", { text: form.mode === "create" ? "New Tag" : "Edit Tag" }),
     form.banner ? el("div", { class: "strip error", role: "alert", text: form.banner }) : null,
     el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Name" }), nameInput]),
     el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Colour" }), colourInput, el("span", {}, swatches)]),

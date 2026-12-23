@@ -9,7 +9,10 @@
    A signed-in admin sees the form, anyone else sees the saved values as rows. Self-contained: admin.js hands this file its
    helpers, the way admin-agent-setup.js gets them. */
 
-import { el, readTool, apiWrite, browserZoneOrBlank } from "../util.js";
+import { el, readTool, apiWrite } from "../util.js";
+
+/** What a blank time zone means, in the settings row and in the form's empty box. */
+export const SERVICE_HOST_ZONE = "Service host's time zone";
 
 /** The PUT body from the form's values. A blank time zone or title is sent as null, which clears the saved value (a blank zone
     means the service host's zone, a blank title means "Daily Health Report"). */
@@ -115,9 +118,7 @@ export function dailyReportEditor(group, repaint) {
   const saved = {
     enabled: g.enabled === true,
     send_at: typeof g.send_at === "string" ? g.send_at : "07:00",
-    /* A report that is off and has no zone yet starts at the browser's zone, since the person setting it up is most likely in the
-       zone they want the report in. A saved zone, or a saved blank on a report that is already on, is left as it is. */
-    time_zone: typeof g.time_zone === "string" ? g.time_zone : (g.enabled === true ? "" : browserZoneOrBlank()),
+    time_zone: typeof g.time_zone === "string" ? g.time_zone : "",
     title: typeof g.title === "string" ? g.title : "",
   };
   const values = reportDraft || saved;
@@ -127,7 +128,7 @@ export function dailyReportEditor(group, repaint) {
   sendAt.value = values.send_at;
   const zone = el("input", {
     type: "text", class: "tag-input", "data-field": "daily-report-time-zone", maxlength: "64",
-    placeholder: "Blank uses the service host's time zone",
+    placeholder: SERVICE_HOST_ZONE,
   });
   zone.value = values.time_zone;
   const title = el("input", {

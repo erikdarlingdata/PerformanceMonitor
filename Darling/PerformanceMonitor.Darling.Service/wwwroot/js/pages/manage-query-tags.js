@@ -27,7 +27,7 @@
  * Servers (#5971): a rule or an assignment names its server by id, and list_servers rows carry no id, so the names come from
  * the fleet read's cards (server_id, display_name, server_name), the read the sidebar already makes each tick. A server-scoped
  * rule shows its server's display name, then its server name, then "server N" for an id the fleet no longer lists (a removed
- * server). The rule list has a server filter: "Every server" asks GET /api/query-tag-rules with no server_id, one server sends
+ * server). The rule list has a server filter: "All servers" asks GET /api/query-tag-rules with no server_id, one server sends
  * ?server_id=N and shows what the route answered (that server's rules plus the every-server rules). The filter is module scope,
  * so the 60 s repaint keeps it. The rule and assignment forms pick a server from the same list; when the fleet read failed
  * they keep the typed id, so a write is never blocked by a failed name lookup.
@@ -180,8 +180,8 @@ export async function renderManageQueryTags(main) {
   }
   const session = await getSession();
   const canEdit = !!session.can_edit;
-  const newRoot = canEdit ? lockButton({ class: "btn primary", type: "button", text: "New tag", onClick: () => openForm(tagFormFor("create", null, "")) }) : null;
-  const newRule = canEdit ? lockButton({ class: "btn", type: "button", text: "New rule", onClick: () => openForm(ruleFormFor(null)) }) : null;
+  const newRoot = canEdit ? lockButton({ class: "btn primary", type: "button", text: "New Tag", onClick: () => openForm(tagFormFor("create", null, "")) }) : null;
+  const newRule = canEdit ? lockButton({ class: "btn", type: "button", text: "New Rule", onClick: () => openForm(ruleFormFor(null)) }) : null;
   const headEl = el("div", { class: "page-head" }, [
     el("h2", { text: "Manage Query Tags" }),
     el("div", { class: "meta", text: canEdit ? "Tag queries by hand or by rule. Changes show after the next tag update." : session.probe_failed === true ? "could not check this sign-in: query tags can be viewed, not changed until you reload" : "read-only sign-in: query tags can be viewed, not changed" }),
@@ -269,7 +269,7 @@ function draw(state) {
     : null;
   const tagsPart = state.tags.length
     ? el("div", { class: "tags-layout" }, [treeNode(state), el("div", { class: "tags-detail" }, [detailNode(state)])])
-    : emptyStrip("No query tags yet." + (state.canEdit ? " Use New tag to add one." : ""));
+    : emptyStrip("No query tags yet." + (state.canEdit ? " Use New Tag to add one." : ""));
   /* #12912: a cut list says so; each tag's own count stays complete. */
   const cutLine = state.listCut != null
     ? el("div", { class: "meta", text: "Only the first " + state.listCut + " hand assignments are listed. The count on each tag is complete." })
@@ -322,14 +322,14 @@ function detailNode(state) {
   if (!tag) return emptyStrip("Select a tag to see and change its hand assignments.");
   const actions = state.canEdit
     ? el("div", { class: "form-actions" }, [
-        lockButton({ class: "btn", type: "button", text: "New child tag", onClick: () => openForm(tagFormFor("create", null, String(tag.id))) }),
+        lockButton({ class: "btn", type: "button", text: "New Child Tag", onClick: () => openForm(tagFormFor("create", null, String(tag.id))) }),
         lockButton({ class: "btn", type: "button", text: "Edit", onClick: () => openForm(tagFormFor("edit", tag, tag.parent_id == null ? "" : String(tag.parent_id))) }),
         lockButton({ class: "btn", type: "button", text: "Assign a query", onClick: () => openForm(assignFormFor(tag)) }),
         el("button", { class: "btn", type: "button", text: "Delete", onClick: () => remove(tag) }),
       ])
     : null;
   const rows = tag.assignments.map((a) => el("li", { "data-assignment-id": a.assignment_id }, [
-    el("span", { text: a.kind + " " + keyText(a) + " — " + (a.server_name || (a.server_id == null ? "every server" : serverLabel(state, a.server_id))) }),
+    el("span", { text: a.kind + " " + keyText(a) + " — " + (a.server_name || (a.server_id == null ? "all servers" : serverLabel(state, a.server_id))) }),
     state.canEdit ? lockButton({ class: "btn", type: "button", text: "Remove", "aria-label": "Remove assignment " + keyText(a), onClick: () => unassign(tag, a) }) : null,
   ]));
   return el("div", {}, [
@@ -350,7 +350,7 @@ function filterNode(state) {
       refresh(state);
     });
   }
-  mount(state.filterSel, serverOptions(state, "Every server", ruleServerFilter).map((o) => el("option", { value: o.value, text: o.label })));
+  mount(state.filterSel, serverOptions(state, "All servers", ruleServerFilter).map((o) => el("option", { value: o.value, text: o.label })));
   state.filterSel.value = ruleServerFilter;
   return el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Server" }), state.filterSel]);
 }
@@ -360,7 +360,7 @@ function rulesNode(state) {
   const filter = filterNode(state);
   if (state.rulesError) return el("div", { class: "tags-rules" }, [head, filter, errorStrip(state.rulesError)]);
   if (!state.rules.length) {
-    const none = state.rulesFilter ? "No rules apply to " + serverLabel(state, state.rulesFilter) + "." : "No rules are defined." + (state.canEdit ? " Use New rule to create one." : "");
+    const none = state.rulesFilter ? "No rules apply to " + serverLabel(state, state.rulesFilter) + "." : "No rules are defined." + (state.canEdit ? " Use New Rule to create one." : "");
     return el("div", { class: "tags-rules" }, [head, filter, emptyStrip(none)]);
   }
   const rows = state.rules.map((r) => el("li", { "data-rule-id": r.id }, [
@@ -509,10 +509,10 @@ function reflow() {
   if (live && form) mount(live.formBox, formNode());
 }
 
-/* A server pick list (#5971) with "every server" as the blank choice. With no fleet read to build it from, the typed id stays. */
+/* A server pick list (#5971) with "All servers" as the blank choice. With no fleet read to build it from, the typed id stays. */
 function serverField(label, field) {
   if (!live.servers.length) return input(label, field);
-  const node = el("select", { class: "tag-input", "aria-label": label, "data-field": field }, serverOptions(live, "Every server", form.values[field]).map((o) => el("option", { value: o.value, text: o.label })));
+  const node = el("select", { class: "tag-input", "aria-label": label, "data-field": field }, serverOptions(live, "All servers", form.values[field]).map((o) => el("option", { value: o.value, text: o.label })));
   node.value = form.values[field];
   node.addEventListener("change", () => { form.values[field] = node.value; });
   return el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: label }), node]);
@@ -544,9 +544,9 @@ function formNode() {
     fields = [select2("Key kind", "kind", ["hash", "object"])];
     if (v.kind === "hash") fields.push(input("Query hash", "query_hash", { placeholder: "0x..." }));
     else fields.push(input("Database", "database_name"), input("Schema", "schema_name"), input("Object", "object_name"));
-    fields.push(serverField("Server (blank for every server)", "server_id"), input("Query id (display only, optional)", "query_id"));
+    fields.push(serverField("Server (blank for all servers)", "server_id"), input("Query id (display only, optional)", "query_id"));
   } else {
-    title = form.mode === "create" ? "New rule" : "Edit rule " + form.id;
+    title = form.mode === "create" ? "New Rule" : "Edit rule " + form.id;
     const v = form.values;
     const create = form.mode === "create";
     fields = [create ? select2("Match on", "field", RULE_FIELDS) : el("div", { class: "meta", text: "Matches on " + v.field + " (a rule's field cannot change)." })];
@@ -556,7 +556,7 @@ function formNode() {
       fields.push(el("div", { class: "meta", text: "A text_tag rule reads the tag name from a /* tag:NAME */ comment in the query text." }));
     }
     if (v.field === "comment") fields.push(el("div", { class: "meta", text: "PostgreSQL servers only. The pattern is key=value or key, read from the statement comment." }));
-    fields.push(input("Priority (lower runs first)", "priority"), serverField("Server (blank for every server)", "server_id"));
+    fields.push(input("Priority (lower runs first)", "priority"), serverField("Server (blank for all servers)", "server_id"));
     const enabled = el("input", { type: "checkbox", "data-field": "enabled", "aria-label": "Enabled" });
     enabled.checked = !!v.enabled;
     enabled.addEventListener("change", () => { form.values.enabled = enabled.checked; });

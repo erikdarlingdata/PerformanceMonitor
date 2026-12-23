@@ -78,7 +78,7 @@ public sealed class KnownPatternsPageBehaviourTests
 
         /* The zone box starts as the browser's zone, and the picker offers any server plus each registered one. */
         Assert.Equal(r.GetProperty("browserZone").GetString(), r.GetProperty("zoneDefault").GetString());
-        Assert.Equal(new[] { "=Every server", "7=Server A", "9=srv-b" }, r.GetProperty("serverChoices").EnumerateArray().Select(x => x.GetString()).ToArray());
+        Assert.Equal(new[] { "=All servers", "7=Server A", "9=srv-b" }, r.GetProperty("serverChoices").EnumerateArray().Select(x => x.GetString()).ToArray());
     }
 
     /// <summary>#7958: two clicks on Save before the service answers send one POST, not two; Save is disabled while the write is out, and

@@ -169,7 +169,7 @@ public sealed class ManageQueryTagsBehaviourTests
         Assert.DoesNotContain("server 7", rules[1]);
         Assert.Contains("(server 99)", rules[2]);
         Assert.Contains("(srv-i)", rules[3]);
-        Assert.Equal(new[] { "Every server", "Server G", "Server H", "srv-i" }, Strings(r.GetProperty("options")));
+        Assert.Equal(new[] { "All servers", "Server G", "Server H", "srv-i" }, Strings(r.GetProperty("options")));
     }
 
     [Fact]
@@ -194,7 +194,7 @@ public sealed class ManageQueryTagsBehaviourTests
     {
         if (!TryRun("ruleServerPick", out var pick)) return;
         Assert.Equal("select", pick.GetProperty("tag").GetString());
-        Assert.Equal(new[] { "Every server", "Server G", "Server H", "srv-i" }, Strings(pick.GetProperty("options")));
+        Assert.Equal(new[] { "All servers", "Server G", "Server H", "srv-i" }, Strings(pick.GetProperty("options")));
         Assert.Equal(8, pick.GetProperty("calls")[0].GetProperty("body").GetProperty("server_id").GetInt32());
 
         if (!TryRun("fleetDown", out var down)) return;
