@@ -5029,8 +5029,36 @@
 
                                  LoadPgActivityAsync is the only caller of LoadPgLogEventsAsync. -->
                             <StackPanel Grid.Row="5">
+                                <!-- #12817 the log summary: the window's top groups. A selected row filters the grid below. -->
+                                <StackPanel x:Name="PgLogSummaryPanel" Visibility="Collapsed">
+                                    <TextBlock x:Name="PgLogSummaryNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                    <DataGrid x:Name="PgLogSummaryGrid" Style="{StaticResource DarkGrid}" MaxHeight="220"
+                                              SelectionMode="Single" SelectionChanged="PgLogSummaryGrid_SelectionChanged"
+                                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="False">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Group" Binding="{Binding Group}" Width="110"/>
+                                            <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="*">
+                                                <DataGridTextColumn.ElementStyle>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                                        <Setter Property="ToolTip" Value="{Binding NameDetail}"/>
+                                                    </Style>
+                                                </DataGridTextColumn.ElementStyle>
+                                            </DataGridTextColumn>
+                                            <DataGridTextColumn Header="Events" Binding="{Binding Events}" Width="80"/>
+                                            <DataGridTextColumn Header="Errors" Binding="{Binding Errors}" Width="80"/>
+                                            <DataGridTextColumn Header="Last" Binding="{Binding Last, Converter={StaticResource PgUtcTime}}" Width="150"/>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                </StackPanel>
                                 <TextBlock x:Name="PgLogEventsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <StackPanel x:Name="PgLogFilterPanel" Orientation="Horizontal" Margin="0,0,0,6" Visibility="Collapsed">
+                                    <TextBlock x:Name="PgLogFilterText" FontSize="12" VerticalAlignment="Center" MaxWidth="520"
+                                               TextTrimming="CharacterEllipsis" Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <Button Content="Clear filter" Margin="8,0,0,0" Padding="8,2" Click="PgLogClearFilter_Click"/>
+                                </StackPanel>
                                 <TextBlock x:Name="PgLogEventsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Padding="8,4" FontWeight="Bold"
                                            Foreground="{DynamicResource ForegroundBrush}"
