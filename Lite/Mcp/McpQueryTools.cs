@@ -349,7 +349,7 @@ public sealed class McpQueryTools
             var rows = await dataService.GetTopProceduresByCpuAsync(resolved.ServerId, hours_back, fetch, serverClock: serverClock, databaseNames: string.IsNullOrEmpty(database_name) ? null : new[] { database_name }, asOfUtc: windowEnd, excludeDatabaseNames: droppedDatabases, tags: tagScope);
             /* #7725: the databases the server still lists rank first, as above. What the limit leaves is filled from the left-out databases,
                ranked the same way and marked database_dropped (Darling twin does the same), so a dropped database rows never push out a
-               listed row and the grid is not empty while the work is on record. databases_left_out then names only the databases with no row. */
+               listed row and the grid is not empty while the work is on record. databases_left_out then names only the databases with no row up to the page's end. */
             if (droppedDatabases is { Count: > 0 } && rows.Count < fetch)
             {
                 var fill = await dataService.GetTopProceduresByCpuAsync(resolved.ServerId, hours_back, fetch - rows.Count, serverClock: serverClock, databaseNames: droppedDatabases, asOfUtc: windowEnd, tags: tagScope);
@@ -470,7 +470,7 @@ public sealed class McpQueryTools
                     DroppedDatabaseMark.Mark(procedureRows, rows.Select(r => (string?)r.DatabaseName).ToList(), droppedDatabases);
                 }
 
-                /* True when the window held more procedures than top; the page is the heaviest top of them. */
+                /* True when the window held more procedures than the page reaches. */
                 node["truncated"] = moreThanTop;
             });
             /* #12909: the page ends at the last whole row that fits the response budget. */

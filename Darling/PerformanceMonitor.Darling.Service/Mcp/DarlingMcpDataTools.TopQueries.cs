@@ -647,7 +647,7 @@ public sealed partial class DarlingMcpDataTools
             var routed = await DarlingDataReader.GetTopProceduresByCpuRoutedAsync(postgres, resolved.ServerId, requestedStart, now, fetch, databases, ranking, cancellationToken, tagFilter);
             /* #7725: the databases the server still lists rank first; what the limit leaves is filled from the left-out databases, ranked the same
                way and marked database_dropped, so a dropped database's rows never push out a listed row and the grid is not empty while the work is
-               on record. databases_left_out below then names only the databases with no row in the reply. */
+               on record. databases_left_out below then names only the databases with no row up to the page's end. */
             var fetched = await DroppedDatabaseRows.FillAsync(routed.Rows, fetch, leftOut,
                 async (leftOutFilter, fillTop) => (await DarlingDataReader.GetTopProceduresByCpuRoutedAsync(
                     postgres, resolved.ServerId, requestedStart, now, fillTop, leftOutFilter, ranking, cancellationToken, tagFilter)).Rows);
@@ -831,7 +831,7 @@ public sealed partial class DarlingMcpDataTools
                 proceduresPayload["tag_filter"] = procedureTagName;
             }
 
-            /* True when the window held more procedures than top; the page is the heaviest top of them. */
+            /* True when the window held more procedures than the page reaches. */
             proceduresPayload["truncated"] = moreThanTop;
             var reply = proceduresPayload.ToJsonString(McpHelpers.JsonOptions);
             /* #12909: the MCP page is held to the response budget. The web page passes none and keeps every row. */
