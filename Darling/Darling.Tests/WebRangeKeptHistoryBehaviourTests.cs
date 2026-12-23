@@ -323,7 +323,7 @@ public sealed class WebRangeKeptHistoryBehaviourTests
 
         Assert.Equal(new[] { "notice: Older data in this range was not read.More detail" + WindowNote, "notice: " + LeftOut, "table" }, Order(true, true));
         Assert.Equal(new[] { "notice: " + LeftOut, "table" }, Order(false, true));
-        Assert.Equal(new[] { "notice: " + WindowNote, "table" }, Order(true, false));
+        Assert.Equal(new[] { "notice: Older data in this range was not read.More detail" + WindowNote, "table" }, Order(true, false));
     }
 
     /// <summary>
