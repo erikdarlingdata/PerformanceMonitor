@@ -156,9 +156,10 @@ public sealed class DarlingMcpStoreHostTools
             cts.CancelAfter(TimeSpan.FromSeconds(ServiceCommandDeadlines.McpStoreHostProfileSeconds));
 
             /* Round-1 review, Medium 2: the store/settings facts are cached for up to 5 minutes and shared
-               across callers, so a burst of calls costs one live read. The connection opens INSIDE the
+               across callers of one login role, so a burst of calls costs one live read per role. The connection opens INSIDE the
                gather delegate — a cache hit never calls this delegate at all, so a hit opens no connection. */
             var (profile, gatheredAtUtc) = await cache.GetOrGatherAsync(
+                postgres,
                 async token =>
                 {
                     await using var connection = await postgres.OpenConnectionAsync(token);
