@@ -2060,14 +2060,14 @@ public sealed class McpQueryTools
             if (node.ContainsKey("effective_hours_back"))
                 node["effective_hours_back"] = Math.Round((windowEnd - (DateTime.TryParseExact(notice.EffectiveStart, "o", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var parsed) ? parsed : requestedStart)).TotalHours, 1);
 
-            return node.ToJsonString(McpHelpers.JsonOptions);
+            return McpHelpers.WatchedStatus(node.ToJsonString(McpHelpers.JsonOptions));
         }
 
         var hints = node["hints"] as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
         if (hints.ContainsKey("window_truncated"))
         {
             /* The tool's own rung already said it, from its own probe and in step with its message. */
-            return answer;
+            return McpHelpers.WatchedStatus(answer);
         }
 
         hints["effective_start"] = notice.EffectiveStart;
@@ -2080,7 +2080,7 @@ public sealed class McpQueryTools
         }
 
         node["hints"] = hints;
-        return node.ToJsonString(McpHelpers.JsonOptions);
+        return McpHelpers.WatchedStatus(node.ToJsonString(McpHelpers.JsonOptions));
     }
 
     /// <summary>
@@ -2213,10 +2213,12 @@ public sealed class McpQueryTools
             var noted = WithWatchSentence(
                 CollectionGapNote.Apply(answer, snapshotCollector, gaps),
                 await dataService.JudgeWatchedRangeAsync(serverId, snapshotCollector, start, windowEnd), windowEnd);
-            return ReferenceEquals(noted, answer) ? (answer, status) : (noted, ReadStatus(noted));
+            answer = noted;
         }
 
-        return (answer, status);
+        /* #12948: a range nobody watched is not a true negative. After the offline answer, which replaces only an empty one. */
+        var worded = McpHelpers.WatchedStatus(answer);
+        return (worded, ReadStatus(worded));
     }
 
     /// <summary>

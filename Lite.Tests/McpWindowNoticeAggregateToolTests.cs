@@ -523,7 +523,7 @@ public sealed class McpWindowNoticeAggregateToolTests : IDisposable
 
         var root = Root(await BlockingAsync());
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         var hints = root.GetProperty("hints");
         Assert.True(hints.GetProperty("window_truncated").GetBoolean());
         Assert.Equal(JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
@@ -543,7 +543,7 @@ public sealed class McpWindowNoticeAggregateToolTests : IDisposable
 
         var root = Root(await BlockingAsync(hoursBack: 1));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         var hints = root.GetProperty("hints");
         Assert.True(hints.GetProperty("window_truncated").GetBoolean());
         Assert.Equal(JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);

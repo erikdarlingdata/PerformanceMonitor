@@ -53,6 +53,8 @@ const answers = (words) => ({
   pastWindow: { status: "empty", ...words, message: noData, hints: { effective_start: at } },
   /* The tool's answer for a window with no kept collection (a gap). */
   nothingKept: { status: "empty", ...words, hints: { window_truncated: true, truncation_note: nothingRead } },
+  /* The same range once the service says "unavailable" for it (#12948). */
+  nothingWatched: { status: "unavailable", ...words, message: nothingRead, hints: { window_truncated: true, window_state: "every_run_failed", truncation_note: nothingRead } },
   /* The web adds its note at the top level of a partly held answer. */
   partly: { status: "empty", ...words, hints: toolPart, ...part },
   held: { status: "empty", ...words, hints: { window_truncated: false, effective_start: at } },

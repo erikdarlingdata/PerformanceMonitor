@@ -341,8 +341,13 @@ public sealed partial class DarlingMcpDataTools
             }
 
             if (rows.Count == 0)
+            {
+                var emptyPage = await EmptyPageAsync();
+                /* #12948: "not_held" is about the raw rows, and an hourly read was served from the rollup, which holds the range. */
+                var heldInRollup = hourly && watched?.State == "not_held";
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now,
-                    WithWindowHints(await EmptyPageAsync(), DarlingMcpWindowNotice.Build(floor, requestedStart, "query_stats", emptyAnswer: true), ranFacts, requestedStart, "query_stats", watched, now), cancellationToken, requestedStart);
+                    WithWindowHints(emptyPage, DarlingMcpWindowNotice.Build(floor, requestedStart, "query_stats", emptyAnswer: true), ranFacts, requestedStart, "query_stats", heldInRollup ? null : watched, now), cancellationToken, requestedStart);
+            }
 
             /* #2320: what fraction of the box's measured CPU the RETURNED rows explain — numerator is
                the caller-visible ranking (post top-N, post filters), denominator is measured, and the

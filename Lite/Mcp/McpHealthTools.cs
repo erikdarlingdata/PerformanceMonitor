@@ -1270,18 +1270,18 @@ public sealed class McpHealthTools
 
                 if (filtered)
                 {
-                    return McpHelpers.Status(
+                    return McpHelpers.WatchedStatus(McpHelpers.Status(
                         "empty",
                         $"No collector runs on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))} matched {McpHelpers.DescribeCollectionLogFilters(collector_name, min_duration_ms, status)}. This says nothing about the window as a whole: the filters were applied, so unfiltered runs may well exist. Drop them to see what the window holds, and check collector_name against the names get_collection_health lists, since it is matched exactly.",
-                        emptyNotice.AsHints());
+                        emptyNotice.AsHints()));
                 }
 
-                return McpHelpers.Status(
+                return McpHelpers.WatchedStatus(McpHelpers.Status(
                     "empty",
                     emptyNotice.QuietUnlessCut(
                         factual: $"No collector runs recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
                         coveredClaim: ". This server HAS collected before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent runs."),
-                    emptyNotice.AsHints());
+                    emptyNotice.AsHints()));
             }
 
             var notice = await NoticeAsync(emptyAnswer: false);
@@ -1459,10 +1459,10 @@ public sealed class McpHealthTools
                         $"No collector runs fleet-wide {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))} matched {McpHelpers.DescribeCollectionLogFilters(collector_name, min_duration_ms, status)}. This says nothing about the window as a whole: the filters were applied, so unfiltered runs may well exist. Drop them to see what the window holds.");
                 }
 
-                return McpHelpers.Status(
+                return McpHelpers.WatchedStatus(McpHelpers.Status(
                     "empty",
                     $"No collector runs recorded fleet-wide {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}. At least one enabled server has collected before, but no run is logged in this window, so nothing shows that any server was watched in it: widen hours_back to find the most recent runs.",
-                    new { window_state = "not_held" });
+                    new { window_state = "not_held" }));
             }
 
             var result = rows.Select(r => new

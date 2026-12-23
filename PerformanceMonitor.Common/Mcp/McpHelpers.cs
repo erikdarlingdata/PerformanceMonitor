@@ -1055,6 +1055,47 @@ internal static class McpHelpers
             : JsonSerializer.Serialize(new { status, message, hints }, JsonOptions);
     }
 
+    /// <summary>
+    /// #12948: <paramref name="answer"/> with <c>empty</c> changed to <c>unavailable</c> when its <c>window_state</c> (under <c>hints</c>, or
+    /// beside <c>status</c> in the trend envelope) says nothing in the range was watched, because clients read <c>empty</c> as a true negative.
+    /// Any other answer comes back as the same string. Call it after the offline check, which looks for <c>empty</c>.
+    /// </summary>
+    public static string WatchedStatus(string answer)
+    {
+        if (!answer.Contains("\"window_state\"", StringComparison.Ordinal))
+        {
+            return answer;
+        }
+
+        try
+        {
+            if (System.Text.Json.Nodes.JsonNode.Parse(answer) is System.Text.Json.Nodes.JsonObject node
+                && WordAt(node, "status") == "empty"
+                && SaysNothingWatched(node))
+            {
+                node["status"] = "unavailable";
+                return node.ToJsonString(JsonOptions);
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            /* Not an envelope: it has no status word to change. */
+        }
+
+        return answer;
+    }
+
+    private static bool SaysNothingWatched(System.Text.Json.Nodes.JsonObject node) =>
+        (WordAt(node["hints"] as System.Text.Json.Nodes.JsonObject, "window_state") ?? WordAt(node, "window_state"))
+            is "not_watched" or "every_run_failed" or "not_held" or "unknown";
+
+    private static string? WordAt(System.Text.Json.Nodes.JsonObject? node, string key) =>
+        node?[key] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<string>(out var word) ? word : null;
+
+    /// <summary><c>empty</c>, or the <c>unavailable</c> <see cref="WatchedStatus"/> writes for it, so a more exact reason can still replace it.</summary>
+    private static bool IsEmptyOrUnwatched(System.Text.Json.Nodes.JsonObject node) =>
+        WordAt(node, "status") is { } word && (word == "empty" || (word == "unavailable" && SaysNothingWatched(node)));
+
     /// <summary>The first words of <see cref="CollectedThroughSentence"/>; a client or a product's own check can tell the answer by them.</summary>
     public const string CollectedThroughOpening = "Nothing was recorded through the last collection at ";
 
@@ -1195,7 +1236,7 @@ internal static class McpHelpers
     public static string NeverRanUnavailable(string emptyAnswer, string serverName, string collectorName, string? message = null)
     {
         if (System.Text.Json.Nodes.JsonNode.Parse(emptyAnswer) is not System.Text.Json.Nodes.JsonObject node
-            || node["status"]?.GetValue<string>() != "empty")
+            || !IsEmptyOrUnwatched(node))
         {
             return emptyAnswer;
         }
@@ -1207,12 +1248,12 @@ internal static class McpHelpers
             : Status("unavailable", message);
     }
 
-    /// <summary>Whether <paramref name="answer"/> is an <c>empty</c> status envelope (the only answer <see cref="NeverRanUnavailable"/> changes).</summary>
+    /// <summary>Whether <paramref name="answer"/> is an <c>empty</c> status envelope, or the <c>unavailable</c> of an unwatched range (#12948) (the only answer <see cref="NeverRanUnavailable"/> changes).</summary>
     public static bool IsEmptyEnvelope(string answer)
     {
         try
         {
-            return System.Text.Json.Nodes.JsonNode.Parse(answer) is System.Text.Json.Nodes.JsonObject node && node["status"]?.GetValue<string>() == "empty";
+            return System.Text.Json.Nodes.JsonNode.Parse(answer) is System.Text.Json.Nodes.JsonObject node && IsEmptyOrUnwatched(node);
         }
         catch (JsonException)
         {

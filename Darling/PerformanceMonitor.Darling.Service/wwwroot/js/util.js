@@ -1024,9 +1024,12 @@ export function rowsUnder(data, key) {
  * ways under `hints`: a cut window (`window_truncated`) with no `effective_start`, or the web's own "no data for this window" answer,
  * which names `effective_start` (where the data starts, after the window) and no `window_truncated`.
  */
+const NOTHING_WATCHED = ["not_watched", "every_run_failed", "not_held", "unknown"];
 function windowNotHeld(body) {
-  const hints = body && body.status === "empty" ? body.hints : null;
+  const hints = body && (body.status === "empty" || body.status === "unavailable") ? body.hints : null;
   if (!hints) return false;
+  /* #12948: a range nobody watched answers "unavailable" and names why in `window_state`. */
+  if (body.status === "unavailable") return NOTHING_WATCHED.includes(hints.window_state);
   if (hints.window_truncated === true) return !hints.effective_start;
   return hints.window_truncated === undefined && typeof hints.effective_start === "string";
 }
@@ -1035,6 +1038,9 @@ function windowNotHeld(body) {
    offline server keeps its collected-through sentence). */
 function notHeld(res, body) {
   const note = !body.collected_through_note && body.hints.truncation_note;
+  /* An "unavailable" reply can name a more exact reason than the note, so its own sentence stays in front. */
+  const own = body.status === "unavailable" && typeof body.message === "string" ? body.message : "";
+  if (own && note) return { ...res, notHeld: true, message: own.includes(note) ? res.message : `${res.message} ${plainText(note)}` };
   return { ...res, notHeld: true, message: note ? plainText(note) : res.message };
 }
 
@@ -2363,7 +2369,7 @@ async function classifyResponse(resp) {
   /* #12933: some reads answer "empty" with a finding and no message, which the pages read as data; over a window the store does not hold
      that is an empty answer. */
   if (resp.ok && windowNotHeld(body)) {
-    return notHeld({ kind: "empty", status: "empty", message: "", hints: body.hints, data: body }, body);
+    return notHeld({ kind: "empty", status: body.status, message: "", hints: body.hints, data: body }, body);
   }
 
   if (resp.ok && raw && body === null) {

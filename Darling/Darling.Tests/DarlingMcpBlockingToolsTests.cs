@@ -926,7 +926,6 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
 
             var root = ParseEvent(await CallEventAsync(postgres, tool, name, 1, end.AddDays(-5)));
 
-            Assert.Equal("empty", root.GetProperty("status").GetString());
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean(), tool.Name);
             /* #12948: a tool whose collector ran once in the range names that run. One with no run says nothing was watched, and a tool the
@@ -939,6 +938,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
                 "get_long_query_completions" => (System.Text.Json.JsonValueKind.Null, "no collection of " + tool.Label),
                 _ => (System.Text.Json.JsonValueKind.Null, "so nothing was watched."),
             };
+            Assert.Equal(words == "so nothing was watched." ? "unavailable" : "empty", root.GetProperty("status").GetString());
             Assert.True(startKind == start, tool.Name + ": " + note);
             Assert.Contains(words, note, StringComparison.Ordinal);
             Assert.False(root.TryGetProperty("window_truncated", out _), tool.Name);

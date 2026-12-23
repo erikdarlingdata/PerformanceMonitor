@@ -455,7 +455,7 @@ public sealed class DarlingMcpSchemaTools
             if (fetched.Count == 0)
             {
                 return await MissStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, resolution, true, cancellationToken)
-                    ?? DarlingMcpWindowNotice.FinishEmpty(
+                    ?? McpHelpers.WatchedStatus(DarlingMcpWindowNotice.FinishEmpty(
                         McpHelpers.Status(
                             "empty",
                             /* #12948: a range that was not watched to its end says so in the message, not only in hints. */
@@ -465,7 +465,7 @@ public sealed class DarlingMcpSchemaTools
                                     + (include_baseline ? string.Empty : ", apart from baseline versions (include_baseline lists them)"),
                                 coveredClaim: "."),
                             notice.AsHints()),
-                        notice);
+                        notice));
             }
 
             var (rows, hasMore) = McpHelpers.BoundPage(fetched, limit);

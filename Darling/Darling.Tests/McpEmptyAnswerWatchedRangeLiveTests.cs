@@ -94,11 +94,31 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
 
             Assert.Contains(runs == "failed" ? "and no run succeeded" : "was watched, and nothing was found in it.", message, StringComparison.Ordinal);
             Assert.Equal(runs == "failed" ? "every_run_failed" : "partly_watched", root.GetProperty("hints").GetProperty("window_state").GetString());
+            Assert.Equal(runs == "failed" ? "unavailable" : "empty", root.GetProperty("status").GetString());
             if (allClear is not null)
             {
                 Assert.DoesNotContain(allClear, message, StringComparison.Ordinal);
             }
         });
+    }
+
+    /// <summary>The word for each state, under <c>hints</c> and beside <c>status</c>. An answer that is not <c>empty</c> is the same string.</summary>
+    [Theory]
+    [InlineData("all_clear", "empty")]
+    [InlineData("partly_watched", "empty")]
+    [InlineData("not_watched", "unavailable")]
+    [InlineData("every_run_failed", "unavailable")]
+    [InlineData("not_held", "unavailable")]
+    [InlineData("unknown", "unavailable")]
+    public void EachWindowState_GivesItsStatusWord(string state, string word)
+    {
+        var hinted = McpHelpers.WatchedStatus(McpHelpers.Status("empty", "m", new { window_state = state }));
+        var beside = McpHelpers.WatchedStatus(JsonSerializer.Serialize(new { status = "empty", message = "m", window_state = state }));
+        Assert.Equal(word, JsonDocument.Parse(hinted).RootElement.GetProperty("status").GetString());
+        Assert.Equal(word, JsonDocument.Parse(beside).RootElement.GetProperty("status").GetString());
+
+        var precondition = McpHelpers.Status("precondition", "m", new { window_state = state });
+        Assert.Same(precondition, McpHelpers.WatchedStatus(precondition));
     }
 
     /// <summary>A filter that matches nothing over a range the collector never ran in is not a filter that matched no query.</summary>
@@ -119,6 +139,7 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
 
             Assert.Contains($"The {collector} collector did not run in this range, so nothing was watched.", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
             Assert.Equal("not_watched", root.GetProperty("hints").GetProperty("window_state").GetString());
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
         });
     }
 
