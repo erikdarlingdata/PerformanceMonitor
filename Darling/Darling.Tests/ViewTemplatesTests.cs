@@ -308,7 +308,7 @@ public sealed class ViewTemplatesTests
            closing, and a starter dashboard is the worst place to blur it. */
         /* The blocking trend counts blocked process REPORTS (or DMV snapshot rows), so its sentence says "captured" (#5644 W16);
            the deadlock trend panel spreads READ_FIELDS and keeps "happened". */
-        Assert.Contains("an empty trend here means none were captured, not that nothing was collected", js, StringComparison.Ordinal);
+        Assert.Contains("No blocked process reports were recorded in this window.", js, StringComparison.Ordinal);
         Assert.Contains("an empty trend here means none happened, not that nothing was collected",
             ReadRepoFileLf(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "read-fields.js")), StringComparison.Ordinal);
 

@@ -80,7 +80,7 @@ public sealed class WebDeadlockGraphBehaviourTests
         Assert.Equal(2, Int(r, "markerEnds"));
         Assert.Equal(0, Int(r, "cycleFrames"));
         Assert.Equal("0 0 700 300", Str(r, "viewBox"));
-        Assert.All(r.GetProperty("labels").EnumerateArray(), l => Assert.Equal("t · X", l.GetString()));
+        Assert.All(r.GetProperty("labels").EnumerateArray(), l => Assert.Equal("t, X", l.GetString()));
         Assert.Contains("KEY AppDb.dbo.t\nWaiter requests X, owner holds U (keylock)", r.GetProperty("titles").EnumerateArray().Select(t => t.GetString()));
         Assert.Equal("SPID 51", r.GetProperty("selectedAtOpen")[0].GetString());
         Assert.Equal("SPID 51 (victim)", Str(r, "head"));
@@ -166,7 +166,7 @@ public sealed class WebDeadlockGraphBehaviourTests
     public void AnEdgeLabel_ShowsTheTableName_AndTheTooltipTheWholeResource()
     {
         var r = Run("shortLabel");
-        Assert.Equal("new_order · X", Str(r, "label"));
+        Assert.Equal("new_order, X", Str(r, "label"));
         Assert.StartsWith("PAGE hammerdb_tpcc.dbo.new_order\n", Str(r, "title"), StringComparison.Ordinal);
     }
 

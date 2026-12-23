@@ -72,7 +72,7 @@ public sealed class WebStatusTextsTests
         Assert.DoesNotContain("Current Active Queries", banner, StringComparison.Ordinal);
 
         /* The notice says why a seat that can edit still cannot do this, and where the script is. */
-        Assert.Contains("This seat can edit", notice, StringComparison.Ordinal);
+        Assert.Contains("Run live now is not available.", notice, StringComparison.Ordinal);
         Assert.Contains("postgres.webConnectionString", notice, StringComparison.Ordinal);
         Assert.Contains("provision-roles.sql", notice, StringComparison.Ordinal);
         Assert.Contains("GitHub repository", notice, StringComparison.Ordinal);

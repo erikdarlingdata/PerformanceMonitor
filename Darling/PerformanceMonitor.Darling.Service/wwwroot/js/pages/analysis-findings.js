@@ -413,7 +413,7 @@ export function generateUnavailableNote(managedStore) {
   return managedStore === true
     ? listOnlyNote(true, "an analysis cannot be started from this page", "To generate recommendations now")
     : "Generate now is not available. The store login in postgres.webConnectionString cannot queue an analysis. " +
-      "Run provision-roles.sql (Darling/tools) against the store as its owner, then reload, or use the Viewer's Generate now.";
+      "Run provision-roles.sql (from Darling/tools in the project's GitHub repository) against the store as its owner, then reload, or use the Viewer's Generate now.";
 }
 
 /* The server page rebuilds this tab on every poll, and a pass can outlast a poll, so the lock, the status line and the reload hook live

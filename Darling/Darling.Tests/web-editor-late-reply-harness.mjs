@@ -181,7 +181,7 @@ async function readPanelEditor() {
   const main = new FakeNode("main");
   await editor.renderEditor(main, "new");
   await flush();
-  byText(main, "button", "Read (advanced)").fire("click");
+  byText(main, "button", "Data set").fire("click");
   await flush();
   return main;
 }
@@ -192,7 +192,7 @@ const out = {};
       replace the pick. */
 {
   const main = await readPanelEditor();
-  await pick(main, "Read", "r1");
+  await pick(main, "Data set", "r1");
   out.pickInFlight = open().map((r) => r.tool);
   await pick(main, "Visualization", "line");
   out.pickVizBeforeReply = byLabel(main, "Visualization").value;
@@ -206,8 +206,8 @@ const out = {};
       the read the panel is on, not the one it left. */
 {
   const main = await readPanelEditor();
-  await pick(main, "Read", "r1");
-  await pick(main, "Read", "r2");
+  await pick(main, "Data set", "r1");
+  await pick(main, "Data set", "r2");
   out.twiceInFlight = open().map((r) => r.tool);
   answer(reads.find((r) => r.tool === "r2"), { b2_rows: [{ y: 1 }] });
   await flush();
@@ -216,7 +216,7 @@ const out = {};
   answer(reads.find((r) => r.tool === "r1"), { a1_rows: [{ x: 1 }] });
   await flush();
   out.twiceRowsKeysAfterOlder = rowsKeyOptions(main);
-  out.twiceReadAtEnd = byLabel(main, "Read").value;
+  out.twiceReadAtEnd = byLabel(main, "Data set").value;
 }
 
 /* 3. The alert-rule editor: a second check starts while the first is still waiting on validate. The first check's replies must not
@@ -292,10 +292,10 @@ const out = {};
       the new read's sample, not the old read's. */
 {
   const main = await readPanelEditor();
-  await pick(main, "Read", "r1");
+  await pick(main, "Data set", "r1");
   answer(reads.find((r) => r.tool === "r1"), { a1_rows: [{ x: 1 }] });
   await flush();
-  await pick(main, "Read", "r2");
+  await pick(main, "Data set", "r2");
   await pick(main, "Visualization", "line");
   out.switchFieldsWhileInFlight = fieldsPicked(main);
   answer(reads.find((r) => r.tool === "r2"), { b2_rows: [{ y: 1 }] });

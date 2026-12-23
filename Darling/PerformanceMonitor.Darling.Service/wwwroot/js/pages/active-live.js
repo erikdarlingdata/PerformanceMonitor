@@ -85,7 +85,7 @@ export function liveUnavailableNote(managedStore) {
   return managedStore === true
     ? listOnlyNote(true, "the live read cannot be queued from this page", "To read the active queries live")
     : "Run live now is not available. The store login in postgres.webConnectionString cannot queue a live read. " +
-      "Run provision-roles.sql (Darling/tools) against the store as its owner, then reload, or use the Viewer's Current Active Queries.";
+      "Run provision-roles.sql (from Darling/tools in the project's GitHub repository) against the store as its owner, then reload, or use the Viewer's Current Active Queries.";
 }
 
 /** The note a read-only seat sees where the Run live now button would be: the same sentence every list-only page gives that seat

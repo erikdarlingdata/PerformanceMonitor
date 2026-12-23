@@ -83,7 +83,7 @@ public sealed class InvestigationsPageTests
         var text = picked.GetProperty("text").GetString()!;
         Assert.Contains("Verdict: needs_person", text);
         Assert.Contains("agent-a", text);
-        Assert.Contains("unreviewed and self-attributed", text);
+        Assert.Contains("nobody has reviewed it", text);
         Assert.Contains("Stored brief (data detail: maskLiterals)", text);
         // Markup in the stored data is drawn as its characters, never built into elements.
         Assert.Contains("SUMMARY <img src=x onerror=alert(1)>", text);
