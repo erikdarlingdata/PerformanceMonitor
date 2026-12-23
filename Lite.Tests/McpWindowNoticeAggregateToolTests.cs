@@ -179,7 +179,7 @@ public sealed class McpWindowNoticeAggregateToolTests : IDisposable
         var root = Root(await TraceAsync());
 
         Assert.Equal("empty", root.GetProperty("status").GetString());
-        AssertTruncatedAt(root.GetProperty("hints"), Anchor.AddDays(-2), "default_trace_events");
+        AssertWatchedFrom(root.GetProperty("hints"), Anchor.AddDays(-2));
     }
 
     [Fact]
@@ -189,13 +189,13 @@ public sealed class McpWindowNoticeAggregateToolTests : IDisposable
         await SeedServerClockAsync();
         await SeedRunsAsync("default_trace_events", WindowStart.AddDays(-9), WindowStart.AddDays(-8), everyMinutes: 60);
         /* #7167: the server is being collected now (a run of another collector a minute ago), so the empty window is the collector's
-           alone and stays empty. A server with no successful run of any collector up to the window's end answers unavailable instead. */
+           alone and its hints say nothing was watched (#12948). An offline server's answer carries no hints. */
         await SeedRunsAsync("wait_stats", DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(-1), everyMinutes: 1);
 
         var root = Root(await TraceAsync());
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
-        AssertNothingHeld(root.GetProperty("hints"), "default_trace_events");
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        AssertNothingWatched(root.GetProperty("hints"));
     }
 
     [Fact]
@@ -203,15 +203,15 @@ public sealed class McpWindowNoticeAggregateToolTests : IDisposable
     {
         await _duckDb.InitializeFromTemplateAsync();
         await SeedServerClockAsync();
-        /* #10250: empty means the collector ran, so the store holds a run of it, an old one outside the one-hour window. A server with no
-           run of the collector at all answers unavailable (the next test). */
+        /* #12948: the collector's runs are all older than the one-hour window, so the hints say nothing was watched. A server with no
+           run of the collector at all answers with no window notice (the next test). */
         await SeedRunsAsync("default_trace_events", WindowStart.AddDays(-9), WindowStart.AddDays(-8), everyMinutes: 60);
         await SeedRunsAsync("wait_stats", DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(-1), everyMinutes: 1);
 
         var root = Root(await TraceAsync(hoursBack: 1));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
-        AssertNothingHeld(root.GetProperty("hints"), "default_trace_events");
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        AssertNothingWatched(root.GetProperty("hints"));
     }
 
     /// <summary>#10250: a Default Trace collector with no logged run at all has collected nothing, so the empty window is unavailable, with no window notice.</summary>
@@ -518,7 +518,7 @@ public sealed class McpWindowNoticeAggregateToolTests : IDisposable
         await _duckDb.InitializeFromTemplateAsync();
         await SeedRunsAsync("blocked_process_report", WindowStart.AddDays(-9), WindowStart.AddDays(-8), everyMinutes: 60);
         /* #7167: the server is being collected now (a run of another collector a minute ago), so the empty window is the collector's
-           alone and stays empty. A server with no successful run of any collector up to the window's end answers unavailable instead. */
+           alone and its hints say nothing was watched (#12948). An offline server's answer carries no hints. */
         await SeedRunsAsync("wait_stats", DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(-1), everyMinutes: 1);
 
         var root = Root(await BlockingAsync());
@@ -538,7 +538,7 @@ public sealed class McpWindowNoticeAggregateToolTests : IDisposable
         await _duckDb.InitializeFromTemplateAsync();
         await SeedRunsAsync("blocked_process_report", WindowStart.AddDays(-9), WindowStart.AddDays(-8), everyMinutes: 60);
         /* #7167: the server is being collected now (a run of another collector a minute ago), so the empty window is the collector's
-           alone and stays empty. A server with no successful run of any collector up to the window's end answers unavailable instead. */
+           alone and its hints say nothing was watched (#12948). An offline server's answer carries no hints. */
         await SeedRunsAsync("wait_stats", DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(-1), everyMinutes: 1);
 
         var root = Root(await BlockingAsync(hoursBack: 1));
@@ -618,15 +618,26 @@ public sealed class McpWindowNoticeAggregateToolTests : IDisposable
         Assert.False(root.TryGetProperty("effective_hours_back", out _));
     }
 
-    /// <summary>An empty answer over a window the store holds no collection in: not covered, and no start to name.</summary>
-    private static void AssertNothingHeld(JsonElement root, string table)
+    /// <summary>#12948: an empty answer over a window watched only from <paramref name="floor"/> on names the watched part.</summary>
+    private static void AssertWatchedFrom(JsonElement hints, DateTime floor)
     {
-        Assert.True(root.GetProperty("window_truncated").GetBoolean());
-        Assert.Equal(JsonValueKind.Null, root.GetProperty("effective_start").ValueKind);
-        var note = root.GetProperty("truncation_note").GetString();
-        Assert.NotNull(note);
-        Assert.Contains($"holds no collection of {table}", note, StringComparison.Ordinal);
-        Assert.False(root.TryGetProperty("effective_hours_back", out _));
+        Assert.True(hints.GetProperty("window_truncated").GetBoolean());
+        Assert.Equal("partly_watched", hints.GetProperty("window_state").GetString());
+        var text = hints.GetProperty("effective_start").GetString()!;
+        Assert.EndsWith("Z", text, StringComparison.Ordinal);
+        Assert.True(Math.Abs((ParseUtc(text) - floor).TotalSeconds) < 5,
+            $"effective_start {text} should be the seeded floor {floor:o}");
+        Assert.Contains("was watched", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+        Assert.False(hints.TryGetProperty("effective_hours_back", out _));
+    }
+
+    /// <summary>#12948: a window no run of the collector read: no start to name, and the note says nothing was watched.</summary>
+    private static void AssertNothingWatched(JsonElement hints)
+    {
+        Assert.True(hints.GetProperty("window_truncated").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
+        Assert.Contains("nothing was watched", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+        Assert.False(hints.TryGetProperty("effective_hours_back", out _));
     }
 
     /// <summary>The store held the whole window: the keys are present, false and null, at the requested start.</summary>

@@ -372,6 +372,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     [Fact]
     public async Task BlockedProcessReports_FilteredEmpty_SaysForTheDatabase_AndStaysEmpty()
     {
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "blocked_process_report", 24);
         await SeedThreeDatabaseReportsAsync();
 
         var root = Parse(await McpBlockingTools.GetBlockedProcessReports(
@@ -385,6 +386,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     [Fact]
     public async Task BlockedProcessReports_UnfilteredEmpty_KeepsItsWords()
     {
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "blocked_process_report", 24);
         var root = Parse(await McpBlockingTools.GetBlockedProcessReports(_service, _serverManager, ServerName));
 
         Assert.Equal("empty", root.GetProperty("status").GetString());

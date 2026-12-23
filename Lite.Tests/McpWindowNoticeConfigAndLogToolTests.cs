@@ -333,8 +333,8 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
         await _duckDb.InitializeFromTemplateAsync();
         await SeedDataAsync(tool, WindowStart.AddDays(-9), baselineAt: WindowStart.AddDays(-10));
         await SeedLogRunsAsync("wait_stats", Anchor.AddDays(-3), Anchor, everyMinutes: 60);
-        /* #10250: the config collector has a run logged (the snapshot's own, before the window), so this is a window it covered and not a never-ran server. */
-        await SeedLogRunsAsync(CollectorOf(tool), WindowStart.AddDays(-9), WindowStart.AddDays(-9), everyMinutes: 60);
+        /* #12948: the config collector's own runs watched the whole window. A trace_flags run that stored no row would be the flag turned off. */
+        await SeedLogRunsAsync(CollectorOf(tool), WindowStart.AddDays(-9), Anchor, everyMinutes: 60, rowsCollected: tool is Tool.TraceFlags ? 1 : 0);
 
         var root = Root(await CallAsync(tool));
 
@@ -481,13 +481,13 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
         /* #10250: the config collector ran once, before the window (the snapshot's own run), so the empty window is not a never-ran answer. */
         await SeedLogRunsAsync(CollectorOf(tool), WindowStart.AddDays(-9), WindowStart.AddDays(-9), everyMinutes: 60);
         /* #7167: the server is being collected now (another collector ran a minute ago), so the empty window is this collector's
-           alone and stays empty. A server with no successful run of any collector up to the window's end answers unavailable instead. */
+           alone and its hints say nothing was watched (#12948). An offline server's answer carries no hints. */
         await SeedLogRunsAsync("cpu_utilization", DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(-1), everyMinutes: 1);
 
         var root = Root(await CallAsync(tool));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
-        AssertNothingHeld(root.GetProperty("hints"), TableOf(tool));
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        AssertNothingWatched(root.GetProperty("hints"));
     }
 
     /// <summary>The collection log's probe is the log itself, unfiltered: a collector filter that matches nothing still says where the log starts.</summary>
@@ -566,7 +566,7 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
         var root = Root(await CallAsync(tool));
 
         Assert.Equal("empty", root.GetProperty("status").GetString());
-        AssertTruncatedAt(root.GetProperty("hints"), Anchor.AddDays(-2), TableOf(tool));
+        AssertWatchedFrom(root.GetProperty("hints"), Anchor.AddDays(-2));
     }
 
     [Theory]
@@ -589,8 +589,8 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
 
         var root = Root(await CallAsync(tool));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
-        AssertNothingHeld(root.GetProperty("hints"), TableOf(tool));
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        AssertNothingWatched(root.GetProperty("hints"));
     }
 
     [Theory]
@@ -634,6 +634,28 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
         Assert.NotNull(note);
         Assert.Contains($"raw {table} retains", note, StringComparison.Ordinal);
         AssertNoReachKey(root);
+    }
+
+    /// <summary>#12948: an empty answer over a window watched only from <paramref name="floor"/> on names the watched part.</summary>
+    private static void AssertWatchedFrom(JsonElement hints, DateTime floor)
+    {
+        Assert.True(hints.GetProperty("window_truncated").GetBoolean());
+        Assert.Equal("partly_watched", hints.GetProperty("window_state").GetString());
+        var text = hints.GetProperty("effective_start").GetString()!;
+        Assert.EndsWith("Z", text, StringComparison.Ordinal);
+        Assert.True(Math.Abs((ParseUtc(text) - floor).TotalSeconds) < 5,
+            $"effective_start {text} should be the seeded floor {floor:o}");
+        Assert.Contains("was watched", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+        AssertNoReachKey(hints);
+    }
+
+    /// <summary>#12948: a window no run of the collector read: no start to name, and the note says nothing was watched.</summary>
+    private static void AssertNothingWatched(JsonElement hints)
+    {
+        Assert.True(hints.GetProperty("window_truncated").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
+        Assert.Contains("nothing was watched", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+        AssertNoReachKey(hints);
     }
 
     /// <summary>An empty answer over a window the store holds no collection in: not covered, and no start to name.</summary>
