@@ -276,8 +276,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     public async Task WaitingTasks_UnfilteredEmpty_KeepsItsWords()
     {
         /* #10250: empty means the collector ran, so the store holds a run of it (no run ever logged answers unavailable). */
-        await ExecAsync(@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) VALUES ($1, $2, $3, 'waiting_tasks', $4, 'SUCCESS', 0)",
-            9_000_002L, _serverId, ServerName, DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-2), DateTimeKind.Unspecified));
+        /* #12948: hourly runs watch the whole day, so the answer keeps its exact words. */
+        for (var hours = 24; hours >= 0; hours--)
+        {
+            await ExecAsync(@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) VALUES ($1, $2, $3, 'waiting_tasks', $4, 'SUCCESS', 0)",
+                9_000_002L + hours, _serverId, ServerName, DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-hours), DateTimeKind.Unspecified));
+        }
 
         var root = Parse(await McpWaitTools.GetWaitingTasks(_service, _serverManager, ServerName));
 

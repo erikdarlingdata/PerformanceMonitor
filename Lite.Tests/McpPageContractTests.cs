@@ -761,6 +761,12 @@ VALUES ($1, $2, $3, $4, $5, 'attention', 'Db', '0', NULL)",
         Assert.Equal(new[] { "0xPARALLEL" }, Hashes(parallel));
         Assert.Contains("max_dop >= 2", parallel.GetProperty("filter_applied").GetString(), StringComparison.Ordinal);
 
+        for (var minutes = 60; minutes >= 0; minutes -= 5)
+        {
+            await ExecAsync("INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) VALUES ($1, $2, $3, 'query_stats', $4, 'SUCCESS', 4)",
+                _nextId--, _serverId, ServerName, Naive(WholeSecondsNow().AddMinutes(-minutes)));
+        }
+
         /* min_dop above the seeded DOP: an empty FILTERED page is the window's answer, not a collection miss. */
         var tooHigh = Parse(await McpQueryTools.GetTopQueriesByCpu(_dataService, _serverManager, ServerName, 1, 2, min_dop: 16));
         Assert.Equal("empty", tooHigh.GetProperty("status").GetString());
