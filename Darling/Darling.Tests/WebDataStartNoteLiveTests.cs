@@ -363,6 +363,30 @@ public sealed class WebDataStartNoteLiveTests
         }
     }
 
+    [Fact]
+    public async Task AWindowThatEndsBeforeCollectionStarted_SaysSo_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string unavailable = "{\"status\":\"unavailable\",\"message\":\"x\"}";
+        var started = store.End.AddDays(-1);
+        var (reads, id) = (new[] { ("get_pg_connection_trend", "pg_connection_stats", (string?)null), ("get_pg_progress", "pg_progress", "pg_progress") }, -496700);
+
+        foreach (var (read, table, collector) in reads)
+        {
+            var name = "web-data-start-later-" + read.Replace('_', '-');
+            await store.SeedTableAsync(table, id--, name, started, started, ct, runsCollector: collector);
+            var before = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-3));
+
+            var answer = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, before, unavailable, null, ct)));
+            Assert.NotEqual("x", answer["message"]!.GetValue<string>());
+            Assert.True(ParseUtc(answer["hints"]!["effective_start"]) >= started.AddSeconds(-1), read + " names where its data starts");
+
+            /* A window the collector had reached keeps the read's own sentence. */
+            Assert.Same(unavailable, await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, null, unavailable, null, ct));
+        }
+    }
+
     /// <summary>Each event read: table, the column that holds the event's own time, and the tool's rows key.</summary>
     private static readonly (string Read, string Table, string EventColumn)[] EventReads =
     [

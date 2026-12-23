@@ -621,6 +621,13 @@ internal static class WebDataStartNote
             return result;
         }
 
+        /* #12836: a window that ends before collection started says so, in place of the sentence that points at the collector. */
+        if (payload is not null && NotStartedReads.Contains(tool)
+            && payload["status"] is JsonValue word && word.TryGetValue<string>(out var said) && said == "unavailable")
+        {
+            return await AddNotStartedAsync(postgres, tool, server, hours, asOf, sources, payload, result, logger, cancellationToken);
+        }
+
         /* Strips the parsed copy: a note goes out on it. The early returns below send `result` itself, and AddAsync strips the
            tool's keys from that. */
         StripToolWindowFloor(payload);
@@ -711,6 +718,40 @@ internal static class WebDataStartNote
             payload["truncation_note"] = ComposeStoreAvailability.BuildDataStartNotice(start.Value, windowStart, windowEnd);
             AddInstants(payload, DataStartField, start.Value, windowStart, windowEnd);
             return payload.ToJsonString();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return ProbeFailed(result, ex, tool, logger, cancellationToken);
+        }
+    }
+
+    /// <summary>The reads whose unavailable answer says when collection started, if that is after the window (#12836).</summary>
+    internal static readonly string[] NotStartedReads = ["get_pg_connection_trend", "get_pg_progress"];
+
+    /* Probes from the window's start to now, so it runs only for an answer that holds nothing. */
+    private static async Task<string> AddNotStartedAsync(
+        NpgsqlDataSource postgres, string tool, string server, int hours, string? asOf, IReadOnlyList<DataWindowFloor.Source> sources,
+        JsonObject payload, string result, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server, cancellationToken);
+            if (error is not null || ValidateWindowFor(tool, hours, asOf, out var windowEnd) is not null)
+            {
+                return result;
+            }
+
+            var first = await DataWindowFloor.GetAsync(
+                postgres, sources, [resolved.ServerName], windowEnd.AddHours(-hours), DateTime.UtcNow, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+            if (first is not { } start || start <= windowEnd)
+            {
+                return result;
+            }
+
+            /* The page puts the hinted instant, in the browser's zone, where the sentence names effective_start (emptyMessageText). */
+            payload["message"] = "Collection had not started in this window: the data for this panel starts at effective_start (see hints), after the window ends.";
+            payload["hints"] = new JsonObject { ["effective_start"] = Instant(start) };
+            return payload.ToJsonString(McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -85,6 +85,12 @@ export const PG_VACUUM_ADVICE_COLUMNS = [
   { key: "sql", label: "SQL", mono: true, wrap: true, display: (r) => (r.sql == null || r.sql === "" ? "—" : r.sql) },
 ];
 
+/* #12836: how the advice is built, as the panel's help line. The read's words start in lower case. */
+export function pgVacuumAdviceBasis(data) {
+  const basis = data && data.recommendations && data.recommendations.basis;
+  return typeof basis === "string" && basis ? "The advice is built from " + basis : null;
+}
+
 /* The lines the section says under the grid: why it has no items when the read failed, that more tables fell behind than it names, and the
    large-table caveat. The section's own words, so the page decides nothing about the advice. */
 export function pgVacuumAdviceBelow(data) {

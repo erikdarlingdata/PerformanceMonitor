@@ -1,0 +1,89 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Linq;
+using System.Text.Json;
+using Xunit;
+using static Darling.Tests.RepoFile;
+
+namespace Darling.Tests;
+
+/// <summary>#12836: the web PostgreSQL screens' scripts, run as shipped under Node (skipped when Node is not installed).</summary>
+public sealed class WebPgScreensTests
+{
+    private static JsonElement Run()
+    {
+        var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-pg-screens-harness.mjs"));
+        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
+
+        Process proc;
+        try
+        {
+            proc = Process.Start(psi)!;
+        }
+        catch (Win32Exception)
+        {
+            Assert.Skip("Node is not installed, so the shipped web scripts cannot be run.");
+            throw; // not reached: Assert.Skip throws
+        }
+
+        using (proc)
+        {
+            var error = proc.StandardError.ReadToEnd();
+            var output = proc.StandardOutput.ReadToEnd().Trim();
+            Assert.True(proc.WaitForExit(30000), "the harness did not finish in 30 s");
+            Assert.True(proc.ExitCode == 0, "the harness failed: " + error);
+            return JsonDocument.Parse(output.Split('\n')[0]).RootElement.Clone();
+        }
+    }
+
+    [Fact]
+    public void EachTimelineLegendEntry_IsStyledInItsLinesColour()
+    {
+        var r = Run();
+        var colours = r.GetProperty("legend").EnumerateArray().Select(e => e.GetProperty("color").GetString()).ToArray();
+        var lines = r.GetProperty("lines").EnumerateArray().Select(e => e.GetString()).ToArray();
+
+        Assert.Equal(2, colours.Length);
+        Assert.Equal(lines, colours);
+    }
+
+    [Fact]
+    public void TheCeilingIsDrawnOnlyWhenUseComesNearIt_AndTheCaptionGivesIt()
+    {
+        var r = Run();
+
+        Assert.All(r.GetProperty("ceilingFar").EnumerateArray(), e => Assert.Equal(JsonValueKind.Null, e.ValueKind));
+        Assert.All(r.GetProperty("ceilingNear").EnumerateArray(), e => Assert.Equal(1000, e.GetInt32()));
+        Assert.Contains("1,000", r.GetProperty("caption").GetString());
+    }
+
+    [Fact]
+    public void TheConnectionCharts_SayWhereTheirDataStarts()
+    {
+        var r = Run();
+
+        Assert.Equal(JsonValueKind.String, r.GetProperty("stateNote").ValueKind);
+        Assert.Equal(JsonValueKind.String, r.GetProperty("sessionNote").ValueKind);
+    }
+
+    [Fact]
+    public void SecondsAndBytes_PrintAsADurationAndASize_AndTheAdviceBasisIsASentence()
+    {
+        var r = Run();
+
+        Assert.Equal(r.GetProperty("longestExpected").GetString(), r.GetProperty("longest").GetString());
+        Assert.Equal(129600, r.GetProperty("longestSort").GetInt32());
+        Assert.EndsWith("B", r.GetProperty("tempAxis")[0].GetString(), System.StringComparison.Ordinal);
+        Assert.StartsWith("The advice", r.GetProperty("basis").GetString(), System.StringComparison.Ordinal);
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("noBasis").ValueKind);
+    }
+}
