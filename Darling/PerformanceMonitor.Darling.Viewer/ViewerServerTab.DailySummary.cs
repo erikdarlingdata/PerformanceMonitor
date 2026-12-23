@@ -52,6 +52,7 @@ public partial class ViewerServerTab
         /* #12805: a day with no row before this horizon reads as purged in the day detail. */
         DailyCalendar.RetentionHorizon = await Timed(timer, "retention horizon read", _dataService.ReadRetentionHorizonAsync(System.Threading.CancellationToken.None));
         DailyCalendar.ServerName = _server.DisplayName;
+        DailyCalendar.CsvSeparator = ViewerExportSettings.CsvSeparator;
 
         ClientStep(timer, "calendar days build", () => DailyCalendar.Days = rows.Select(r => new PerformanceCalendarDay
         {

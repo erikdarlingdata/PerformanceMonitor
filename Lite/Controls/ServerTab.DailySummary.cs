@@ -37,6 +37,7 @@ public partial class ServerTab : UserControl
             /* #12805: a day with no row before this horizon reads as purged in the day detail. */
             DailyCalendar.RetentionHorizon = _dataService.GetDailySummaryHorizon();
             DailyCalendar.ServerName = _server.DisplayName;
+            DailyCalendar.CsvSeparator = App.CsvSeparator;
             DailyCalendar.Days = rows.Select(r => new PerformanceCalendarDay
             {
                 Date = r.SummaryDate.Date,
