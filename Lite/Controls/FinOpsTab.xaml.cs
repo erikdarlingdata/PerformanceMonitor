@@ -508,6 +508,8 @@ public partial class FinOpsTab : UserControl
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
             }
             var (data, skippedNote) = read!.Value;
+            /* #12805: this grid has no time window, and the panel's own sentence is the one empty message. */
+            PerformanceMonitor.Ui.EmptyState.SetText(RecommendationsDataGrid, "");
             _recommendationsFilterMgr!.UpdateData(data);
             /* #5558: databases this server holds only as an Availability Group secondary copy are left to the primary's findings. */
             RecommendationsSecondaryNoteText.Text = skippedNote ?? "";

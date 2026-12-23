@@ -181,7 +181,7 @@ internal static class FleetSweepsRows
         var departed = NameList(changes["departed_servers"]);
         if (Bool(report, "no_previous_sweep", false))
         {
-            return "First sweep: there is no previous sweep to diff against, so this document states absolutes.";
+            return "First sweep, so there is nothing to compare.";
         }
 
         if (transitions == 0 && newServers.Length == 0 && departed.Length == 0)

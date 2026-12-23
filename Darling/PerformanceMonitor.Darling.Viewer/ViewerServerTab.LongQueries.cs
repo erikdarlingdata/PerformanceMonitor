@@ -53,9 +53,8 @@ public partial class ViewerServerTab
         if (await TraceEnabledOrNullAsync(check) is bool traceEnabled)
         {
             LongQueriesDisabledWarning.Visibility = traceEnabled ? Visibility.Collapsed : Visibility.Visible;
-            /* The banner above the grid says the trace is off and where its switch is, so the grid's own empty text does not say it
-               again (#8307): with the trace on or off it reads as the grid of a trace with nothing in the window. */
-            PerformanceMonitor.Ui.EmptyState.SetText(LongQueryCompletionsGrid, PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true));
+            /* The banner says the trace is off and where its switch is, so an empty grid shows no second message then (#8307, #12805). */
+            PerformanceMonitor.Ui.EmptyState.SetText(LongQueryCompletionsGrid, traceEnabled ? PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true) : "");
         }
     }
 
@@ -100,7 +99,7 @@ public partial class ViewerServerTab
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in place of the driver's text. */
-            LongQueriesDisabledWarning.Text = ViewerRefreshFailure.Report($"{_server.DisplayName}: Long Query Completions", null, clock.ElapsedMilliseconds, ex, hasRange: true);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(LongQueriesDisabledWarning, ViewerRefreshFailure.Report($"{_server.DisplayName}: Long Query Completions", null, clock.ElapsedMilliseconds, ex, hasRange: true));
             LongQueriesDisabledWarning.Visibility = Visibility.Visible;
         }
     }
@@ -112,7 +111,7 @@ public partial class ViewerServerTab
     /// </summary>
     private async Task LoadLongQueriesAsync(ViewerLoadTimer? timer = null)
     {
-        LongQueriesDisabledWarning.Text = LongQueriesDisabledText(_server.EngineEdition);
+        PerformanceMonitor.Ui.EmptyState.SetShortened(LongQueriesDisabledWarning, LongQueriesDisabledText(_server.EngineEdition), null);
 
         /* #5555: the trace check does not depend on the grid's reads, so it starts beside them and is awaited once the grid is in.
            It used to be awaited first, which put one whole store round trip in front of the grid's two reads on every load. */

@@ -61,8 +61,9 @@ public partial class ViewerServerTab : UserControl
         });
 
         /* Where the collector behind a grid cannot run (Azure SQL Database) or has never run for this server, its empty state says
-           so in place of the "no changes in this window" text. Database config changes come from a collector that does run there. */
+           so in place of the "no changes in this window" text. */
         await Timed(timer, "Server Config Changes engine gap read", SetChangesNoDataTextAsync(ServerConfigChangesNoDataMessage, "server_config", serverChanges.Count));
+        await Timed(timer, "Database Config Changes engine gap read", SetChangesNoDataTextAsync(DatabaseConfigChangesNoDataMessage, "database_config", databaseChanges.Count));
         await Timed(timer, "Trace Flag Changes engine gap read", SetChangesNoDataTextAsync(TraceFlagChangesNoDataMessage, "trace_flags", traceFlagChanges.Count));
 
         /* Empty state keyed on the unfiltered change count (a real "no drift in this window" signal), matching

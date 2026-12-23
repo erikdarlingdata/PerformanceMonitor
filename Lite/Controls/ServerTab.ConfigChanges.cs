@@ -70,7 +70,7 @@ public partial class ServerTab : UserControl
     {
         var data = await Task.Run(() => _dataService.GetDatabaseConfigChangesAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
         _databaseConfigChangesFilterMgr!.UpdateData(data);
-        DatabaseConfigChangesNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowEngineGap(DatabaseConfigChangesNoDataMessage, "database_config", data.Count, keepsOwnEmptyText: true);
         DatabaseConfigChangesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "change") : "";
         await RefreshStoredWindowBannerAsync(QueryWindowRelation.DatabaseConfig, DatabaseConfigChangesWindowTruncatedBanner, hoursBack, fromDate, toDate);
     }

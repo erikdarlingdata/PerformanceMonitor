@@ -56,6 +56,10 @@ public partial class FinOpsTab
 
         var nothingCollected = result.DatabaseRollups.Count == 0;
 
+        /* #12805: these grids have no time window, so the shared default empty text never shows over them. */
+        PerformanceMonitor.Ui.EmptyState.SetText(FinOpsIndexAnalysisRollupGrid, "");
+        PerformanceMonitor.Ui.EmptyState.SetText(FinOpsIndexAnalysisDetailGrid, nothingCollected ? "" : "No cleanup recommendations, indexes look clean.");
+
         if (nothingCollected)
         {
             _finopsIndexAnalysisRollupFilterMgr!.UpdateData(new List<IndexCleanupRollupRow>());

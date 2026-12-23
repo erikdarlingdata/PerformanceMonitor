@@ -127,8 +127,17 @@ public partial class ViewerServerTab
     {
         var gap = PgCollectorGap(collectorName, rowCount);
 
-        return EmptyNote(gap, _pgOffline, rowCount, healthyEmptyText);
+        var text = PgDidNotRun(collectorName) && healthyEmptyText.Length > 0 ? NotCollectedInWindowText : healthyEmptyText;
+        return EmptyNote(gap, _pgOffline, rowCount, text);
     }
+
+    /// <summary>What a panel with no rows says when its collector had no successful run in the window (#12805).</summary>
+    internal const string NotCollectedInWindowText = "Not collected in this window. Check Collection Health.";
+
+    /// <summary>The PostgreSQL collectors with a successful run in the window, read with each tab load. Null until read or when the read fails, which makes no claim.</summary>
+    private System.Collections.Generic.HashSet<string>? _pgRanInWindow;
+
+    private bool PgDidNotRun(string collectorName) => _pgRanInWindow is { } ran && !ran.Contains(collectorName);
 
     /// <summary>
     /// #7410: <see cref="PanelNote"/> for a panel whose empty state has a long explanation. <paramref name="shortText"/> is the plain sentence
@@ -137,6 +146,11 @@ public partial class ViewerServerTab
     private PanelNoteText PanelNoteParts(string collectorName, int rowCount, string shortText, string fullText, ClearedRows? cleared = null)
     {
         var gap = PgCollectorGap(collectorName, rowCount + (cleared?.Count ?? 0));
+
+        if (PgDidNotRun(collectorName) && rowCount == 0 && cleared is not { Count: > 0 } && shortText.Length > 0)
+        {
+            (shortText, fullText) = (NotCollectedInWindowText, string.Empty);
+        }
 
         return EmptyNoteParts(gap, _pgOffline, rowCount, shortText, fullText, cleared);
     }
@@ -248,6 +262,18 @@ public partial class ViewerServerTab
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _rdsEndpointRan = null;
+        }
+
+        try
+        {
+            var (windowStartUtc, windowEndUtc) = GetWindowUtc();
+            var names = ViewerPostgresTabs.PostgresCollectors().Select(c => c.Name).ToList();
+            var facts = await Timed(timer, "PostgreSQL collector runs read", _dataService.GetPostgresCollectorLogFactsAsync(_server.ServerId, windowStartUtc, windowEndUtc, names));
+            _pgRanInWindow = facts.Where(f => f.LastSuccessAt is not null).Select(f => f.CollectorName).ToHashSet(StringComparer.Ordinal);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _pgRanInWindow = null;
         }
 
         try
@@ -433,7 +459,7 @@ public partial class ViewerServerTab
         var rows = census.Where(r => r.ExtensionName is not null).Select(PgExtensionCensusGridRow.From).ToList();
         ClientStep(timer, "PostgreSQL extension census grid build", () => PgExtensionCensusGrid.ItemsSource = rows);
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgExtensionCensusNote, rows.Count == 0
-            ? "Extensions: nothing is created on this server beyond what PostgreSQL installs itself, or the inventory has not been collected yet."
+            ? PanelNote("pg_extension_availability", 0, "Extensions: nothing is created on this server beyond what PostgreSQL installs itself, or the inventory has not been collected yet.")
             : $"Extensions: {CountText.Plural(rows.Count, "extension")} created on this server, counted across all {CountText.Plural(census[0].DatabasesTotal, "database")}.");
     }
 
@@ -1345,7 +1371,7 @@ public partial class ViewerServerTab
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgSessionStatesNote, PgCollectorIsGatedOff("pg_session_states")
             ? PanelNote("pg_session_states", 0, string.Empty)
             : sessionsTask.Result.Count == 0
-                ? "No session held a transaction open past the collector's floor in this window. This is sampled, so a short transaction between two samples is not seen."
+                ? PanelNote("pg_session_states", 0, "No session held a transaction open past the collector's floor in this window. This is sampled, so a short transaction between two samples is not seen.")
                 : "Duration alone does not show that a session starves vacuum. \"" + PgDisplay.PinsNothingText + "\" means it held no snapshot "
                   + "or transaction id in any sample, so terminating it would not reclaim a dead row. Sampled, so short transactions are missed. "
                   + "A grey row is redacted because the monitoring login lacks pg_monitor.");
@@ -1673,7 +1699,7 @@ public partial class ViewerServerTab
         }
 
         PerformanceMonitor.Ui.EmptyState.SetShortened(PgBufferUsageNote, rows.Count == 0
-            ? "Nothing recorded. This panel needs the pg_buffercache extension, see Extensions on the Overview tab."
+            ? PanelNote("pg_buffer_usage", 0, "Nothing recorded. This panel needs the pg_buffercache extension, see Extensions on the Overview tab.")
             : $"Latest snapshot: {used:N0} of {total:N0} buffers in use "
               + $"({(total == 0 ? 0 : 100.0 * used / total):N1}% of the pool)"
               + (rows[0].RelationsInSnapshot > rows.Count

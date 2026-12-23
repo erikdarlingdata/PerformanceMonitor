@@ -328,7 +328,7 @@ public sealed class SkippedCycleSurfaceShapeTests
     [Fact]
     public void TheViewerLine_SaysAllClear_ThenCountsAndTheNewestCause()
     {
-        Assert.Equal("No skipped collection slots in 24 h", SkippedCycleLine.Format(SkippedCycleSummary.None));
+        Assert.Equal("No skipped cycles in 24 h", SkippedCycleLine.Format(SkippedCycleSummary.None));
 
         var line = SkippedCycleLine.Format(new SkippedCycleSummary
         {

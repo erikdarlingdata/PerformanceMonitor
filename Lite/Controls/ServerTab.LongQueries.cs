@@ -74,14 +74,13 @@ public partial class ServerTab
 
     private async Task RefreshLongQueriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
-        LongQueriesDisabledWarning.Text = LongQueriesDisabledText(_isAzureSqlDatabase);
+        EmptyState.SetShortened(LongQueriesDisabledWarning, LongQueriesDisabledText(_isAzureSqlDatabase), null);
         var traceEnabled = _isLongQueryTraceEnabled();
         LongQueriesDisabledWarning.Visibility = traceEnabled
             ? Visibility.Collapsed
             : Visibility.Visible;
-        /* The banner above the grid says the trace is off and where its switch is, so the grid's own empty text does not say it
-           again (#8307): with the trace on or off it reads as the grid of a trace with nothing in the window. */
-        EmptyState.SetText(LongQueryCompletionsGrid, LongQueriesEmptyText.Text(traceEnabled: true));
+        /* The banner says the trace is off and where its switch is, so an empty grid shows no second message then (#8307, #12805). */
+        EmptyState.SetText(LongQueryCompletionsGrid, traceEnabled ? LongQueriesEmptyText.Text(traceEnabled: true) : "");
 
         var includeMonitor = LongQueriesIncludeMonitorCheckBox.IsChecked == true;
         try

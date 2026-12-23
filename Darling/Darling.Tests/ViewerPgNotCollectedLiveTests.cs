@@ -1,0 +1,131 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#12805: a PostgreSQL panel says nothing happened only when its collector ran in the window, and the long-query grid shows no second message while the trace is off.</summary>
+[InMemoryCredentials]
+[Collection("application-theme")]
+public sealed class ViewerPgNotCollectedLiveTests
+{
+    private const int ServerId = 7;
+    private const string ServerName = "pg-notrun";
+
+    private static readonly DarlingServer Server =
+        new(ServerId, ServerName, ServerName, true, null, engineKind: MonitoredEngineKind.Postgres, postgresMajorVersion: 17);
+
+    [Fact]
+    public async Task VacuumPanels_SayNotCollectedWithNoRun_AndNothingHappenedAfterOne()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, MonitoredEngineKind.Postgres);
+
+            var before = LoadVacuum(scratch.ConnectionString);
+            Assert.Equal(ViewerServerTab.NotCollectedInWindowText.Split(". ")[0] + ".", before.Sessions);
+            Assert.Equal(before.Sessions, before.Xmin);
+
+            foreach (var collector in new[] { "pg_session_states", "pg_xmin_horizon" })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms) "
+                    + "VALUES ($1, $2, $3, $4, $5, 100, 'SUCCESS', NULL, 0, 80, 20)",
+                    CollectionIdGenerator.Next(), ServerId, ServerName, collector, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-10)));
+            }
+
+            var after = LoadVacuum(scratch.ConnectionString);
+            Assert.StartsWith("No session held a transaction open", after.Sessions, StringComparison.Ordinal);
+            Assert.StartsWith("Nothing held the xmin horizon back", after.Xmin, StringComparison.Ordinal);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public void LongQueryGrid_ShowsNoSecondMessageWhileTheTraceIsOff()
+    {
+        StaTestThread.Run(async () =>
+        {
+            using var theme = Theme();
+            var tab = new ViewerServerTab(new ViewerDataService("Host=/no-such-socket-dir;Port=5432;Database=darling;Username=darling;Timeout=5"), Server);
+            var apply = typeof(ViewerServerTab).GetMethod("ApplyTraceNoteAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            await (Task)apply.Invoke(tab, new object[] { Task.FromResult(false) })!;
+            Assert.Equal(string.Empty, PerformanceMonitor.Ui.EmptyState.GetText(tab.LongQueryCompletionsGrid));
+        });
+    }
+
+    private static (string Sessions, string Xmin) LoadVacuum(string connectionString)
+    {
+        var shown = (Sessions: string.Empty, Xmin: string.Empty);
+        StaTestThread.Run(async () =>
+        {
+            using var theme = Theme();
+            var tab = new ViewerServerTab(new ViewerDataService(connectionString), Server);
+            tab.SlowLoadSink = _ => { };
+            var window = new System.Windows.Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                await tab.LoadInnerTabAsync(ViewerServerTab.PgVacuumInnerTabIndex, new ViewerLoadTimer(0));
+                shown = (tab.PgSessionStatesNote.Text, tab.PgXminNote.Text);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+        return shown;
+    }
+
+    private static ThemeScope Theme()
+    {
+        var app = System.Windows.Application.Current ?? new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+        if (app.Resources.Contains("NumericCell"))
+        {
+            return new ThemeScope(app, null);
+        }
+
+        var added = new System.Windows.ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") };
+        app.Resources.MergedDictionaries.Add(added);
+        return new ThemeScope(app, added);
+    }
+
+    private sealed class ThemeScope(System.Windows.Application app, System.Windows.ResourceDictionary? added) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (added is not null)
+            {
+                app.Resources.MergedDictionaries.Remove(added);
+            }
+        }
+    }
+}

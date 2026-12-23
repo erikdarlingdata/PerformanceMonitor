@@ -4905,8 +4905,23 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
+                <!-- #12805: the note is about sampled blocking and locks, so only those two sub-tabs show it. -->
                 <TextBlock Grid.Row="0" x:Name="PgActivityNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
-                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                           Foreground="{DynamicResource ForegroundMutedBrush}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding SelectedIndex, ElementName=PgActivitySubTabs}" Value="0">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding SelectedIndex, ElementName=PgActivitySubTabs}" Value="1">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
                 <TabControl Grid.Row="1" x:Name="PgActivitySubTabs" Background="Transparent" BorderThickness="0"
                             ItemContainerStyle="{DynamicResource SubTabItemStyle}">
                     <TabItem Header="Blocking">
@@ -6211,6 +6226,7 @@
                 <TextBlock Grid.Row="0" x:Name="PgStorageNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <StackPanel Grid.Row="1">
+                    <TextBlock Text="Bloat Estimates" Style="{StaticResource SectionHeader}"/>
                     <TextBlock x:Name="PgTableBloatNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <TextBlock x:Name="PgTableBloatDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
@@ -6256,7 +6272,8 @@
                     </DataGrid.Columns>
                 </DataGrid>
                 <StackPanel Grid.Row="3">
-                    <TextBlock x:Name="PgIndexUsageNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                    <TextBlock Text="Index Usage" Style="{StaticResource SectionHeader}" Margin="0,10,0,6"/>
+                    <TextBlock x:Name="PgIndexUsageNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <TextBlock x:Name="PgIndexUsageDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
                                Padding="8,4" FontWeight="Bold"
@@ -6307,8 +6324,11 @@
                      answer in its own right: a plan says what the planner did, these say why it thought so.
                      Deliberately carries NO most_common_vals or histogram_bounds - those hold raw column
                      values, and collecting them would copy customer data into the monitoring store. -->
-                <TextBlock Grid.Row="5" x:Name="PgColumnStatsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
-                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <StackPanel Grid.Row="5">
+                    <TextBlock Text="Column Statistics" Style="{StaticResource SectionHeader}" Margin="0,10,0,6"/>
+                    <TextBlock x:Name="PgColumnStatsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                </StackPanel>
                 <DataGrid Grid.Row="6" x:Name="PgColumnStatsGrid" Style="{StaticResource DarkGrid}" MinHeight="220" MaxHeight="420"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>

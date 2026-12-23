@@ -724,7 +724,6 @@ public partial class FinOpsTab
     // ── Refresh buttons + time-range combos (all route through the shell's overlap-guarded loop where they
     //    reload the active sub-tab, or call the specific loader directly for a non-active grid) ──
 
-    private async void FinOpsRefreshUtilization_Click(object sender, RoutedEventArgs e) => await RunFinOpsLoad(LoadFinOpsUtilizationAsync);
     private async void FinOpsRefreshDatabaseResources_Click(object sender, RoutedEventArgs e) => await RunFinOpsLoad(LoadFinOpsDatabaseResourcesAsync);
     private async void FinOpsRefreshDatabaseSizes_Click(object sender, RoutedEventArgs e) => await RunFinOpsLoad(LoadFinOpsDatabaseSizesAsync);
 

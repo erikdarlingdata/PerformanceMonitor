@@ -298,7 +298,6 @@
                         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="10,8" Height="36">
                             <TextBlock Text="Utilization Efficiency" VerticalAlignment="Center" Margin="0,0,10,0"
                                        FontWeight="Bold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
-                            <Button Content="Refresh" Click="FinOpsRefreshUtilization_Click" Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
                             <Border x:Name="FinOpsProvisioningStatusBorder" CornerRadius="4" Padding="8,2" Margin="12,0,0,0"
                                     VerticalAlignment="Center" Background="Gray">
                                 <TextBlock x:Name="FinOpsProvisioningStatusText" Text="No Data" FontWeight="Bold" Foreground="White"/>
