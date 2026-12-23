@@ -377,7 +377,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
             var shown = new Dictionary<string, object?>();
 
             /* 1. The existing gate: its findings are warnings; the one that says this very plan is forced is the blocker below. */
-            var selfForcedByGate = await AddGateWarningsAsync(postgres, resolved.ServerId, database_name, query_id, candidate, windowEnd, logger, warnings, unknown, cancellationToken);
+            var selfForcedByGate = await AddGateWarningsAsync(postgres, resolved.ServerId, database_name, query_id, candidate, windowEnd, string.IsNullOrWhiteSpace(as_of) ? null : windowEnd, logger, warnings, unknown, cancellationToken);
             if (candidate.IsForced || selfForcedByGate)
                 blockers.Add(new Finding(BlockerPlanAlreadyForced,
                     $"Plan {plan_id} is already the forced plan of query {query_id}, so a force would change nothing.",
@@ -633,7 +633,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
     /// <c>plan_already_forced</c>, so the method returns true. On another plan it stays a warning (an agent may replace a force).</para>
     /// </summary>
     private static async Task<bool> AddGateWarningsAsync(
-        NpgsqlDataSource postgres, int serverId, string database, long queryId, PlanFold candidate, DateTime windowEnd, ILogger? logger,
+        NpgsqlDataSource postgres, int serverId, string database, long queryId, PlanFold candidate, DateTime windowEnd, DateTime? asOfUtc, ILogger? logger,
         List<Finding> warnings, List<Unknown> unknown, CancellationToken ct)
     {
         ForcePlanTarget? fromFinding = null;
@@ -681,7 +681,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
             RootFactKey = "PLAN_REGRESSION",
             Remediation = new RemediationAction("PLAN_REGRESSION", "force", new[] { target }),
         };
-        var (states, reason) = await DarlingForcePlanTargetStateReader.TryReadAsync(postgres, serverId, new[] { carrier }, McpCommandDeadlines.ReadSeconds, windowEnd, logger, ct);
+        var (states, reason) = await DarlingForcePlanTargetStateReader.TryReadAsync(postgres, serverId, new[] { carrier }, McpCommandDeadlines.ReadSeconds, windowEnd, logger, asOfUtc, ct);
         ForcePlanTargetState? state = null;
         states?.TryGetValue(ForcePlanTargetKey.Of(target), out state);
         var selfForced = state?.PlanIsForced == true;

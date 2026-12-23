@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -191,7 +192,9 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
     public static string ValuesRow(int index) =>
         $"(${3 + index * 3}::text, ${4 + index * 3}::bigint, ${5 + index * 3}::bigint)";
 
-    public static string BuildSql(int targetCount)
+    /// <summary>The complete statement. With <paramref name="withEnd"/> each scan also stops at the end (#13009), the parameter after the last
+    /// target. Without it the text has no upper bound, so a caller whose clock is behind the service's still reads the newest row.</summary>
+    public static string BuildSql(int targetCount, bool withEnd = false)
     {
         if (targetCount <= 0)
         {
@@ -205,14 +208,17 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
             rows.Append(ValuesRow(i));
         }
 
-        return SqlTemplate.Replace("{0}", rows.ToString(), StringComparison.Ordinal);
+        var template = withEnd
+            ? Regex.Replace(SqlTemplate, @"(\w+\.collection_time) > \$2", $"$1 <= $${3 + targetCount * 3} AND $1 > $$2")
+            : SqlTemplate;
+        return template.Replace("{0}", rows.ToString(), StringComparison.Ordinal);
     }
 
     /// <summary>
     /// The state for every distinct target across <paramref name="findings"/>' remediations, or null with the reason when the read failed.
     /// The MCP tools put the reason on every target's <c>state_note</c> and never fail the finding read over its enrichment.
     /// <paramref name="nowUtc"/> is the service clock (the one that stamped <c>collection_time</c>), exposed so a rig test can pin the
-    /// window edge.
+    /// window edge. <paramref name="endUtc"/> is for a caller asked about a past instant: no row collected after it is read (#13009).
     /// </summary>
     public static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason)> TryReadAsync(
         NpgsqlDataSource postgres, int serverId, IEnumerable<AnalysisFinding> findings, int commandTimeoutSeconds,
@@ -221,16 +227,17 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
            an MCP tool method (no [Description] there); null is the accepted degraded state for a caller
            with no host logger behind it, same as get_sweep_reports's logger seat (#3473 review, #4316). */
         ILogger? logger = null,
+        DateTime? endUtc = null,
         CancellationToken cancellationToken = default)
     {
-        var (states, reason, _) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, nowUtc, logger, cancellationToken);
+        var (states, reason, _) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, nowUtc, endUtc, logger, cancellationToken);
         return (states, reason);
     }
 
     /// <summary><see cref="TryReadAsync"/> and the exception a failed read ended with (null when it did not fail), so a caller can tell why it failed.</summary>
     private static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason, Exception? Failure)> TryReadWithFailureAsync(
         NpgsqlDataSource postgres, int serverId, IEnumerable<AnalysisFinding> findings, int commandTimeoutSeconds,
-        DateTime? nowUtc, ILogger? logger, CancellationToken cancellationToken)
+        DateTime? nowUtc, DateTime? endUtc, ILogger? logger, CancellationToken cancellationToken)
     {
         var targets = new List<ForcePlanTarget>();
         foreach (var finding in findings)
@@ -244,7 +251,7 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
 
         try
         {
-            return (await ReadAsync(postgres, serverId, targets, nowUtc ?? DateTime.UtcNow, commandTimeoutSeconds, cancellationToken), null, null);
+            return (await ReadAsync(postgres, serverId, targets, nowUtc ?? DateTime.UtcNow, commandTimeoutSeconds, endUtc, cancellationToken), null, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -280,7 +287,7 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
     {
         try
         {
-            var (states, reason, failure) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, null, logger, passEnd);
+            var (states, reason, failure) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, null, null, logger, passEnd);
             /* A read is left out for time only when the instant ended it. One that failed for its own reason just before the
                instant fired keeps its failed reason, so the reply does not say time ended a read that a fault ended. */
             return states is null && passEnd.IsCancellationRequested && IsCancellation(failure)
@@ -307,9 +314,10 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
     /// <c>ServiceCommandDeadlines.PostAnalysisForcePlanSeconds</c> (a timeout there journals <c>state_unavailable</c> and forces nothing),
     /// and the worker's notification read (#8542) <c>ServiceCommandDeadlines.NotificationForcePlanStateSeconds</c> (a timeout sends the
     /// message with its not-checked line).</param>
+    /// <param name="endUtc">The newest <c>collection_time</c> to read, for a past instant. Null reads the newest row there is.</param>
     public static async Task<IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>> ReadAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyList<ForcePlanTarget> targets, DateTime nowUtc,
-        int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+        int commandTimeoutSeconds, DateTime? endUtc = null, CancellationToken cancellationToken = default)
     {
         var result = new Dictionary<ForcePlanTargetKey, ForcePlanTargetState>(ForcePlanTargetKey.Comparer);
         var keys = targets.Select(ForcePlanTargetKey.Of).Distinct(ForcePlanTargetKey.Comparer).ToList();
@@ -318,7 +326,7 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
             return result;
         }
 
-        await using var command = postgres.CreateCommand(BuildSql(keys.Count));
+        await using var command = postgres.CreateCommand(BuildSql(keys.Count, endUtc is not null));
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(nowUtc - ForcePlanTargetState.Lookback, DateTimeKind.Unspecified));
@@ -327,6 +335,11 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
             command.Parameters.AddWithValue(key.Database);
             command.Parameters.AddWithValue(key.QueryId);
             command.Parameters.AddWithValue(key.PlanId);
+        }
+
+        if (endUtc is { } end)
+        {
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
         }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
