@@ -33,7 +33,7 @@ public partial class ViewerServerTab
     private sealed record PgTrendLine(string Label, double[] Times, double[] Values);
 
     /// <summary>One chart of a trend: its key, card title (<c>YLabel</c>), hover unit (also the Y axis title), and the lines it draws.</summary>
-    private sealed record PgTrendPanel(string Key, string YLabel, string Unit, IReadOnlyList<PgTrendLine> Lines);
+    private sealed record PgTrendPanel(string Key, string YLabel, string Unit, IReadOnlyList<PgTrendLine> Lines, Func<double, string>? Tick = null);
 
     private (WpfPlot Chart, ChartHoverHelper Hover) PgTrendChart(Panel host, string key, string unit, string title)
     {
@@ -105,6 +105,10 @@ public partial class ViewerServerTab
             chart.Plot.Axes.SetLimitsX(ChartXStart(chart.Plot, startUtc, endUtc), endUtc.ToOADate());
             ReapplyAxisColors(chart);
             chart.Plot.YLabel(panel.Unit);
+            if (panel.Tick is { } tick)
+            {
+                chart.Plot.Axes.Left.TickGenerator = new ScottPlot.TickGenerators.NumericAutomatic { LabelFormatter = tick };
+            }
             SetChartYLimitsWithLegendPadding(chart, 0, max > 0 ? max : 1);
             ShowChartLegend(chart);
             chart.Refresh();
@@ -145,7 +149,7 @@ public partial class ViewerServerTab
             new PgTrendPanel("PgDb_Temp", "Temp Bytes", "bytes", d.Count == 0 ? Array.Empty<PgTrendLine>() : new[]
             {
                 new PgTrendLine("Temp Bytes", Times(d, p => p.CollectionTimeUtc), Values(d, p => p.TempBytes)),
-            }),
+            }, v => PgDisplay.Bytes((long)v)),
             new PgTrendPanel("PgDb_Counts", "Temp Files and Deadlocks", "count", d.Count == 0 ? Array.Empty<PgTrendLine>() : new[]
             {
                 new PgTrendLine("Temp Files", Times(d, p => p.CollectionTimeUtc), Values(d, p => p.TempFiles)),

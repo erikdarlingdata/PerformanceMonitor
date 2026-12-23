@@ -92,4 +92,5 @@ console.log(JSON.stringify({
   headers: all(card).filter((n) => n.tag === "th").map((n) => n.textContent),
   rows: all(card).filter((n) => n.tag === "tr" && n.children.some((c) => c.tag === "td")).map((tr) => tr.children.filter((c) => c.tag === "td").map((c) => c.textContent)),
   notices: all(card).filter((n) => n.tag === "div" && /\bstrip\b/.test(n.className)).map((n) => n.textContent),
+  yellow: all(card).filter((n) => n.tag === "div" && /\bstrip\b/.test(n.className) && /\bnotice\b/.test(n.className)).map((n) => n.textContent),
 }));
