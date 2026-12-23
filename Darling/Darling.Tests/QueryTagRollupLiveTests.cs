@@ -148,6 +148,17 @@ public sealed class QueryTagRollupLiveTests
             c.Ct, CollectionIdGenerator.Next(), DateTime.UtcNow.AddMinutes(-15), server,
             "<deadlock><process-list>" + string.Concat(apps.Select((a, i) => $"<process id=\"p{i}\" clientapp=\"{a}\" loginname=\"lg\" hostname=\"h\" currentdbname=\"db1\" />")) + "</process-list></deadlock>");
 
+    /// <summary>#12948: good runs of the blocking and deadlock collectors over the last day, so their empty sections are an all-clear.</summary>
+    private static async Task WatchedAsync(Ctx c, int server)
+    {
+        await ExecAsync(c.Store, "UPDATE servers SET created_date = now() - INTERVAL '30 days' WHERE server_id = $1", c.Ct, server);
+        await ExecAsync(c.Store, """
+            INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+            SELECT 700000 + row_number() OVER (), $1, 'x', collector, (now() AT TIME ZONE 'UTC') - make_interval(mins => m), 10, 'SUCCESS', 0
+            FROM unnest(ARRAY['blocked_process_report', 'dmv_blocking_snapshot', 'deadlocks']) AS collector, generate_series(0, 1440, 5) AS m
+            """, c.Ct, server);
+    }
+
     private static async Task<JsonDocument> ReadAsync(Ctx c, string? server, int hours = 24, string? tag = null, int limit = 25) =>
         JsonDocument.Parse(await DarlingMcpQueryTagRollupTools.GetResourceUseByTagCore(c.Source, server, hours, tag, limit, null, null, c.Ct));
 
@@ -495,6 +506,7 @@ public sealed class QueryTagRollupLiveTests
             var a = await TagAsync(c, "A");
             await MapAsync(c, ServerOne, "hash", "0xA1", a);
             await PlanCacheAsync(c, ServerOne, "0xA1", 30, 4_000_000, 7);
+            await WatchedAsync(c, ServerOne);
 
             using var doc = await ReadAsync(c, "srv-one", tag: "A");
             var blocking = Section(doc, "blocking_reports");
@@ -961,6 +973,7 @@ public sealed class QueryTagRollupLiveTests
     {
         await WithStoreAsync(async c =>
         {
+            await WatchedAsync(c, ServerOne);
             using var doc = await ReadAsync(c, "srv-one", hours: 1);
             Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
             Assert.Contains("query_store", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);

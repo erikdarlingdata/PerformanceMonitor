@@ -140,7 +140,7 @@ public sealed class LiteQueryTagRollupStatusTests : IDisposable
         using var doc = JsonDocument.Parse(await McpQueryTagUsageTools.GetResourceUseByTag(_service, _serverManager, ServerName, 1));
         var root = doc.RootElement;
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal(state == "every_run_failed" ? "unavailable" : "empty", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
         Assert.StartsWith("No resource use was collected in the window on this server.", message, StringComparison.Ordinal);
         Assert.Equal(state, root.GetProperty("hints").GetProperty("window_state").GetString());
@@ -157,9 +157,17 @@ public sealed class LiteQueryTagRollupStatusTests : IDisposable
         }
     }
 
+    /// <summary>#12948: good runs of every section's collector over the last day, so an empty answer is an all-clear.</summary>
+    private Task WatchedAsync() => ExecAsync("""
+        INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+        SELECT 700000 + row_number() OVER (), $1, 'x', c.name, $2 - to_minutes(CAST(m.range AS BIGINT)), 'SUCCESS', 0
+        FROM (VALUES ('query_stats'), ('query_store'), ('procedure_stats'), ('blocked_process_report'), ('dmv_blocking_snapshot'), ('deadlocks')) AS c (name), range(0, 1445, 5) AS m
+        """, _serverId, DateTime.UtcNow);
+
     [Fact]
     public async Task OneSectionUnavailable_OthersEmpty_IsEmptyAndStillCarriesTheSections()
     {
+        await WatchedAsync();
         await DropDeadlocksAsync();
 
         var json = await McpQueryTagUsageTools.GetResourceUseByTag(_service, _serverManager, ServerName, 24);

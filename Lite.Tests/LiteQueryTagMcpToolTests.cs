@@ -119,9 +119,17 @@ public sealed class LiteQueryTagMcpToolTests : IDisposable
         Assert.Equal(8000.0, plan.GetProperty("fleet_total").GetProperty("cpu_ms").GetDouble());
     }
 
+    /// <summary>#12948: good runs of every section's collector over the last day, so an empty answer is an all-clear.</summary>
+    private Task WatchedAsync() => ExecAsync("""
+        INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+        SELECT 700000 + row_number() OVER (), $1, 'x', c.name, $2 - to_minutes(CAST(m.range AS BIGINT)), 'SUCCESS', 0
+        FROM (VALUES ('query_stats'), ('query_store'), ('procedure_stats'), ('blocked_process_report'), ('dmv_blocking_snapshot'), ('deadlocks')) AS c (name), range(0, 1445, 5) AS m
+        """, _idA, DateTime.UtcNow);
+
     [Fact]
     public async Task ResourceUse_AKnownTagThatMatchesNothing_IsEmptyWithItsOwnMessage()
     {
+        await WatchedAsync();
         await _service.CreateQueryTagAsync("Idle", null);
         await PlanAsync(_idA, "0x01", 1_000_000);
 
@@ -271,6 +279,7 @@ public sealed class LiteQueryTagMcpToolTests : IDisposable
     [Fact]
     public async Task ResourceUse_OnAnAzureSqlDatabaseServerWithNoRows_IsEmptyWithItsSections_BecauseNoSourceCollectorSkipsThatEdition()
     {
+        await WatchedAsync();
         /* #8083: the tool reads no section on a store that defines no tag, so one is defined; it maps nothing. */
         await _service.CreateQueryTagAsync("fixture", null);
         await ExecAsync(
