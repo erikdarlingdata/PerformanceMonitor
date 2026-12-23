@@ -1033,7 +1033,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
     }
 
     /// <summary>
-    /// #10953: a budget cancel that breaks the copy's connection still steps the batch down and records the failed pass. The test
+    /// #10953: a budget cancel that breaks the copy's connection still records the failed pass. The test
     /// copy runs on a connection through a proxy that cuts it when the cancel reaches the cut waiting on a held lock, with the old
     /// backend still alive (<see cref="CancelAndBreakTheCopysConnectionAsync"/>, the stand-in for a server whose answer to the cancel
     /// arrives after the Cancellation Timeout), and the cut's old backend is then terminated from a second session so the old session
@@ -1045,7 +1045,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// again when the step returns (its holds and unlocks balance).
     /// </summary>
     [Fact]
-    public Task ABudgetCancelThatBreaksTheConnection_StillStepsTheBatchDown_AndRecordsTheFailedPass()
+    public Task ABudgetCancelThatBreaksTheConnection_StillRecordsTheFailedPass()
         => RunLiveAsync("budget cancel breaks the connection", async (connection, connectionString, ct) =>
         {
             await using var proxy = new BreakableProxy(connectionString);
@@ -1064,6 +1064,31 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Contains("could not run this pass: budget:", probe.Log.Joined, StringComparison.Ordinal);
             Assert.DoesNotContain("Could not make the Query Store corrected daily copy's batch smaller", probe.Log.Joined, StringComparison.Ordinal);
             Assert.DoesNotContain("Could not record the Query Store corrected daily copy's pass", probe.Log.Joined, StringComparison.Ordinal);
+        });
+
+    /// <summary>
+    /// #10953: a batch of two days that outruns the budget on a connection the cancel breaks is halved on the reopened connection, and the
+    /// failed pass is counted once.
+    /// </summary>
+    [Fact]
+    public Task ABatchOfSeveralDaysCutByTheBudget_IsHalved_AfterTheConnectionBroke()
+        => RunLiveAsync("several-day batch halves after the reopen", async (connection, connectionString, ct) =>
+        {
+            await SeedServersBelowFloorAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            await DropCorrectedDayAsync(connection, D0.AddDays(8), ct);
+            await DropCorrectedDayAsync(connection, D0.AddDays(10), ct);
+
+            await using var proxy = new BreakableProxy(connectionString);
+            await using var copy = await proxy.OpenAsync(ct);
+            var sessionBefore = copy.ProcessID;
+            var probe = new LockProbeLogger(connectionString, copy, "could not run this pass: budget:");
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await CutTheStepOnAHeldLockAsync(connection, copy, proxy, connectionString, ct, probe.Log));
+
+            Assert.NotEqual(sessionBefore, copy.ProcessID);
+            Assert.Equal(TimescaleSupport.QueryStoreDailyCopyBatchDays / 2, (await MarkerAsync(connection, ct))!.BatchDays);
+            Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
         });
 
     /// <summary>
@@ -1136,7 +1161,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
 
     /// <summary>
     /// #10953: a broken session that keeps the copy's lock past the reopen's wait leaves the copy with no lock and no writes. The
-    /// store and the cut of <see cref="ABudgetCancelThatBreaksTheConnection_StillStepsTheBatchDown_AndRecordsTheFailedPass"/>, but the
+    /// store and the cut of <see cref="ABudgetCancelThatBreaksTheConnection_StillRecordsTheFailedPass"/>, but the
     /// old backend is never ended while the step runs. The reopen's lock wait runs out and logs one Warning that names the lock, the
     /// step-down writes nothing (the marker's batch stays at 30 days) and the failed pass is not counted.
     /// </summary>

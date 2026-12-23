@@ -44,14 +44,18 @@ public enum QueryStoreDailyCopyOutcome
 }
 
 /// <summary>What the copy needs to grow a batch back (#12938): the time since the pass step's budget started, and that budget.
-/// <see cref="Grown"/> is set once this pass grew its batch.</summary>
+/// <see cref="Start"/> is the size the pass began with, which a cut of a larger batch goes back to.</summary>
 public sealed class QueryStoreDailyCopyGrowth(Func<TimeSpan> elapsed, TimeSpan budget)
 {
     public TimeSpan Elapsed => elapsed();
 
     public TimeSpan Budget => budget;
 
-    public bool Grown { get; set; }
+    internal (int BatchDays, int Slices)? Start { get; set; }
+
+    /// <summary>The size to go back to when the cut batch of <paramref name="failedDays"/> days was larger than the pass began with, else null.</summary>
+    internal (int BatchDays, int Slices)? StartIfLarger(int failedDays, QueryStoreDailyCopyMarker stored)
+        => Start is { } start && failedDays > 0 && (failedDays > start.BatchDays || (start.BatchDays == 1 && stored.Slices < start.Slices)) ? start : null;
 
     /// <summary>Whether a batch expected to take <paramref name="expected"/> fits twice over in what is left of the budget.</summary>
     internal bool Fits(TimeSpan expected) => expected * 2 <= Budget - Elapsed;
@@ -620,7 +624,7 @@ AND   c.range_end::timestamp <= $3";
 
     /// <summary>The legacy daily's days in [<paramref name="fromUtc"/>, <paramref name="toUtc"/>) that the materialization
     /// <paramref name="materialization"/> lacks (<paramref name="onlyMissing"/>), or every one of them, newest first, at most
-    /// <paramref name="limit"/>. A skip scan over the bucket index on both sides.</summary>
+    /// <paramref name="limit"/>, each with the count of all of them. A skip scan over the bucket index on both sides.</summary>
     internal static string QueryStoreDailyCopyDaysSql(string materialization, bool onlyMissing) => $@"
 WITH RECURSIVE d(day) AS (
     SELECT (SELECT max(bucket) FROM collect.{QueryStoreStatsDailyView} WHERE bucket >= $1 AND bucket < $2)
@@ -628,7 +632,7 @@ WITH RECURSIVE d(day) AS (
     SELECT (SELECT max(bucket) FROM collect.{QueryStoreStatsDailyView} WHERE bucket >= $1 AND bucket < d.day)
     FROM d WHERE d.day IS NOT NULL
 )
-SELECT d.day FROM d
+SELECT d.day, (count(*) OVER ())::integer FROM d
 WHERE d.day IS NOT NULL
 {(onlyMissing ? $"AND NOT EXISTS (SELECT 1 FROM {materialization} AS m WHERE m.bucket = d.day)" : string.Empty)}
 ORDER BY d.day DESC
@@ -668,9 +672,9 @@ LIMIT $3";
     }
 
     /// <summary>
-    /// The copy as a Periodic pass step on <paramref name="copyBudget"/>. A budget cancel counts a failed pass, shrinks the
-    /// batch (#10560) and answers <see cref="QueryStoreDailyCopyOutcome.Copying"/> so later steps run. A batch grows back after a
-    /// quick commit (#12938), and a cut of a batch this pass grew counts no failed pass. <paramref name="budget"/> is what
+    /// The copy as a Periodic pass step on <paramref name="copyBudget"/>. A budget cancel counts a failed pass, shrinks the batch
+    /// under way (#10560) and answers <see cref="QueryStoreDailyCopyOutcome.Copying"/> so later steps run. A batch grows back after a
+    /// quick commit (#12938). A cut of a batch larger than the pass began with goes back to that size and counts no failed pass. <paramref name="budget"/> is what
     /// <paramref name="copyBudget"/> was given, and <paramref name="elapsed"/> is a test seam.
     /// </summary>
     public static async Task<QueryStoreDailyCopyOutcome> RunQueryStoreDailyCopyStepAsync(
@@ -708,10 +712,9 @@ LIMIT $3";
 
             try
             {
-                var (next, whole) = await StepDownQueryStoreDailyCopyBatchAsync(connection, logger, failedDays, passToken);
+                var (next, whole, grownCut) = await StepDownQueryStoreDailyCopyBatchAsync(connection, logger, failedDays, growth, passToken);
                 var what = failedDays > 0 ? "and the batch under way rolled back" : "with no batch under way, so no batch rolled back";
-                /* #12938: a batch this pass grew was a try at a larger size after committed batches, so its cut is no failed pass. */
-                var grownCut = failedDays > 0 && growth.Grown;
+                /* #12938: a batch larger than the pass began with was a try after committed batches, so its cut is no failed pass. */
                 if (grownCut)
                 {
                     logger?.LogInformation(
@@ -921,11 +924,11 @@ LIMIT $3";
     /// <summary>
     /// The next smaller batch: halve to 1 day, then double the slices (#10560). A new slice count restarts the day at
     /// slice 0, since slices of different counts differ. At the most slices the cursor stays (#10649). A cut with no batch
-    /// under way leaves the size as it is (#12938).
+    /// under way leaves the size as it is, and a cut of a batch larger than the pass began with goes back to that size (#12938).
     /// Returns a null description when nothing could be written.
     /// </summary>
-    private static async Task<(string? Next, bool Whole)> StepDownQueryStoreDailyCopyBatchAsync(
-        NpgsqlConnection connection, ILogger? logger, int failedDays, CancellationToken cancellationToken)
+    private static async Task<(string? Next, bool Whole, bool GrownCut)> StepDownQueryStoreDailyCopyBatchAsync(
+        NpgsqlConnection connection, ILogger? logger, int failedDays, QueryStoreDailyCopyGrowth growth, CancellationToken cancellationToken)
     {
         var whole = false;
         try
@@ -936,30 +939,33 @@ LIMIT $3";
                advisory lock stacks, so this try-lock succeeds and its unlock below balances it. */
             if (await ScalarAsync(connection, "SELECT pg_try_advisory_lock($1)", cancellationToken, QueryStoreDailyCopyLockKey) is not true)
             {
-                return (null, whole);
+                return (null, whole, false);
             }
 
             try
             {
                 if (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken) is not { } marker)
                 {
-                    return (null, whole);
+                    return (null, whole, false);
                 }
 
                 /* #10560, #12938: no batch was under way (the heal's cut, a day list, a count or the server id read outran the budget, or
                    the cut fell between batches). A smaller batch cannot make any of those shorter, so the marker stays as it is. */
                 if (failedDays == 0)
                 {
-                    return (DescribeQueryStoreDailyCopyBatch(marker), marker.IsDone);
+                    return (DescribeQueryStoreDailyCopyBatch(marker), marker.IsDone, false);
                 }
 
-                var smaller = marker.BatchDays > 1 && failedDays != 1
+                var start = growth.StartIfLarger(failedDays, marker);
+                var smaller = start is { } began
+                    ? marker with { BatchDays = began.BatchDays, Slices = began.Slices, SliceNext = 0 }
+                    : marker.BatchDays > 1 && failedDays != 1
                     ? marker with { BatchDays = Math.Max(1, marker.BatchDays / 2) }
                     : marker.Slices >= QueryStoreDailyCopyMaxSlices
                         ? marker with { BatchDays = 1 }
                         : marker with { BatchDays = 1, Slices = Math.Min(QueryStoreDailyCopyMaxSlices, marker.Slices * 2), SliceNext = 0 };
                 await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, smaller.Serialize(), cancellationToken);
-                return (DescribeQueryStoreDailyCopyBatch(smaller), smaller.IsDone);
+                return (DescribeQueryStoreDailyCopyBatch(smaller), smaller.IsDone, start is not null);
             }
             finally
             {
@@ -977,7 +983,7 @@ LIMIT $3";
                 logger?.LogWarning("Could not make the Query Store corrected daily copy's batch smaller (#10227): {Message}", ex.Message);
             }
 
-            return (null, whole);
+            return (null, whole, false);
         }
     }
 
@@ -1743,7 +1749,14 @@ LIMIT 1";
         var commits = 0;
         var complete = false;
         var daysMoved = 0;
+        int? daysLeft = null;
         var stoppedAtCap = false;
+        DateTime? wholeDay = null;
+        var longestSlice = TimeSpan.Zero;
+        if (growth is not null)
+        {
+            growth.Start = (marker.BatchDays, marker.Slices);
+        }
 
         /* #10580: the long-batch step has nothing to copy once the marker owes no long day (the check above found the copy no longer
            needs it): it runs no ordinary batch. */
@@ -1811,7 +1824,8 @@ LIMIT 1";
             }
             else
             {
-                days = await CopyDaysAsync(connection, materialization, legacyFirst ?? marker.Floor, upper, onlyMissing: !firstCopy, marker.BatchDays, cancellationToken);
+                (days, daysLeft) = await CopyDaysAndTotalAsync(
+                    connection, materialization, legacyFirst ?? marker.Floor, upper, onlyMissing: !firstCopy, marker.BatchDays, cancellationToken);
             }
 
             /* #10580: the day the marker owes the long-batch step is left alone by every other pass: it ran out of the copy's budget as one
@@ -2126,21 +2140,32 @@ LIMIT 1";
             {
                 batches++;
                 daysMoved += days.Count;
+                daysLeft -= days.Count;
             }
 
-            /* #12938: a batch made smaller grows back. Slices go down only after a day's last slice, since slices of different counts
-               differ, and not while a long day is owed. Days double once the day is no longer sliced. Either way only when the larger
-               batch, judged by this one's time, fits well inside what is left of the budget: the time per day, or the slice, doubles. */
+            /* #12938: a batch made smaller grows back, unless a long day is owed. Slices go down after a day this pass copied whole, judged
+               by its longest slice, since the servers' rows are uneven. Days double once the day is no longer sliced. Either way the
+               larger batch has to fit twice over in what is left of the budget. */
             if (growth is not null && !longBatch && marker.LongDay is null && !isLongDay)
             {
                 var took = growth.Elapsed - batchStarted;
                 var slices = marker.Slices;
                 var batchDays = marker.BatchDays;
-                if (sliced && lastSlice && growth.Fits(took * 2))
+                if (sliced)
                 {
-                    slices /= 2;
+                    if (slice == 0)
+                    {
+                        wholeDay = days[0];
+                        longestSlice = TimeSpan.Zero;
+                    }
+
+                    longestSlice = took > longestSlice ? took : longestSlice;
+                    if (lastSlice && wholeDay == days[0] && growth.Fits(longestSlice * 2))
+                    {
+                        slices /= 2;
+                    }
                 }
-                else if (!sliced && batchDays < QueryStoreDailyCopyBatchDays)
+                else if (batchDays < QueryStoreDailyCopyBatchDays)
                 {
                     var larger = Math.Min(QueryStoreDailyCopyBatchDays, batchDays * 2);
                     if (growth.Fits(took * larger / days.Count))
@@ -2156,7 +2181,6 @@ LIMIT 1";
                     await WriteQueryStoreDailyCopyStateAsync(
                         connection, null, QueryStoreDailyCopyKey, (stored with { BatchDays = batchDays, Slices = slices }).Serialize(), cancellationToken);
                     marker = marker with { BatchDays = batchDays, Slices = slices };
-                    growth.Grown = true;
                 }
             }
 
@@ -2184,25 +2208,14 @@ LIMIT 1";
         StartFinishBudget(finish, finishSpan);
         var progressed = commits > 0;
 
-        /* #12938: a pass that stops at its batches or its cap with days left says so. The day list walks every day already for each
-           batch, so reading it without a limit costs about one batch's list. A read that is cut leaves the line out. */
-        if (!longBatch && !complete && commits > 0 && (stoppedAtCap || batches >= maxBatches))
+        /* #12938: a pass that stops at its batches or its cap with days left says so. The count is the last day list's, less what was
+           copied since. A pass that only went on with a day from an earlier pass read no list. */
+        if (!longBatch && !complete && commits > 0 && (stoppedAtCap || batches >= maxBatches) && daysLeft != 0)
         {
-            using var shortWait = AfterCutTimeout(pass);
-            await RunOnFinishBudgetAsync(
-                async () =>
-                {
-                    var left = (await CopyDaysAsync(
-                        connection, materialization, legacyFirst ?? marker.Floor, marker.IsDone ? healUpper : marker.Low, onlyMissing: marker.IsDone,
-                        int.MaxValue, shortWait.Token)).Count;
-                    if (left > 0)
-                    {
-                        logger?.LogInformation(
-                            "The Query Store corrected daily copy (#12938) moved {Moved} days this pass and stops at its limit with {Left} days left: the next pass takes {Next} per batch.",
-                            daysMoved, left, DescribeQueryStoreDailyCopyBatch(marker));
-                    }
-                },
-                shortWait, pass);
+            logger?.LogInformation(
+                "The Query Store corrected daily copy (#12938) moved {Moved} days{Part} this pass and stops at its limit with {Left} days left: the next pass takes {Next} per batch.",
+                daysMoved, marker.SliceDay is null ? "" : " and a part of one more", daysLeft?.ToString(CultureInfo.InvariantCulture) ?? "an uncounted number of",
+                DescribeQueryStoreDailyCopyBatch(marker));
         }
 
         var outside = written.Where(d => marker.AnalyzeFrom is not DateTime from || d < from || d >= marker.Floor).ToList();
@@ -2566,11 +2579,17 @@ WHERE i.hi >= (extract(epoch FROM $1::timestamp) * 1000000)::bigint
 
     private static async Task<List<DateTime>> CopyDaysAsync(
         NpgsqlConnection connection, string materialization, DateTime fromUtc, DateTime toUtc, bool onlyMissing, int batchDays, CancellationToken cancellationToken)
+        => (await CopyDaysAndTotalAsync(connection, materialization, fromUtc, toUtc, onlyMissing, batchDays, cancellationToken)).Days;
+
+    /// <summary>The next <paramref name="batchDays"/> days to copy, and how many there are in all.</summary>
+    private static async Task<(List<DateTime> Days, int Total)> CopyDaysAndTotalAsync(
+        NpgsqlConnection connection, string materialization, DateTime fromUtc, DateTime toUtc, bool onlyMissing, int batchDays, CancellationToken cancellationToken)
     {
         var days = new List<DateTime>();
+        var total = 0;
         if (fromUtc >= toUtc)
         {
-            return days;
+            return (days, total);
         }
 
         using var command = new NpgsqlCommand(QueryStoreDailyCopyDaysSql(materialization, onlyMissing), connection) { CommandTimeout = SetupTimeoutSeconds };
@@ -2581,9 +2600,10 @@ WHERE i.hi >= (extract(epoch FROM $1::timestamp) * 1000000)::bigint
         while (await reader.ReadAsync(cancellationToken))
         {
             days.Add(reader.GetDateTime(0));
+            total = reader.GetInt32(1);
         }
 
-        return days;
+        return (days, total);
     }
 
     /// <summary>Starts the finish budget: <see cref="Timeout.InfiniteTimeSpan"/> is no budget (only the pass's token cuts the work), and

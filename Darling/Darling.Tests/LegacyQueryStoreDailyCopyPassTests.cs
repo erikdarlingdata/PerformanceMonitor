@@ -194,7 +194,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
             Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
         });
 
-    /// <summary>#12938: a cut of a batch this pass made larger rolls back to the smaller size and counts no failed pass.</summary>
+    /// <summary>#12938: a cut of a batch this pass made larger (1, 2, 4, then 8 days) goes back to the size the pass began with, which is known
+    /// to fit, and counts no failed pass.</summary>
     [Fact]
     public Task ACutOfAGrownBatch_IsNotAFailedPass()
         => RunLiveAsync("copy grown cut", async (connection, ct) =>
@@ -205,38 +206,63 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
             await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
                 connection, null, Reached, copyBudget, TimeSpan.FromHours(1), ct, beforeCommit: _ =>
                 {
-                    if (++batches == 2)
+                    if (++batches == 4)
                     {
                         copyBudget.Cancel();
                     }
                 });
 
-            Assert.Equal(1, (await MarkerAsync(connection, ct))!.BatchDays);
+            var marker = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(1, marker.BatchDays);
+            Assert.Null(marker.LongDay);
             Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
         });
 
-    /// <summary>#12938: the slice count goes down only with a day's last slice, never while a day is part copied.</summary>
+    /// <summary>#12938: the slice count goes down after a day that one pass copied whole, and stays while a day is part copied or was begun
+    /// by an earlier pass, whose slices this pass did not time.</summary>
     [Fact]
-    public Task Slices_GoDownAtTheEndOfADay_NotInsideOne()
+    public Task Slices_GoDownAfterADayCopiedWhole_NotAfterAPartOfOne()
         => RunLiveAsync("copy slices grow back", async (connection, ct) =>
         {
             await SeedServersBelowFloorAsync(connection, ct);
             await SetOneDayAsync(connection, slices: 4, ct);
-            var commits = 0;
-            QueryStoreDailyCopyMarker marker;
-            do
+
+            async Task<QueryStoreDailyCopyMarker> PassAsync(bool oneSlice)
             {
                 await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                    connection, null, Reached, ct, capSpent: () => true,
+                    connection, null, Reached, ct, maxBatches: 1, capSpent: () => oneSlice,
                     growth: new QueryStoreDailyCopyGrowth(() => TimeSpan.Zero, TimeSpan.FromMinutes(2)));
-                marker = (await MarkerAsync(connection, ct))!;
-                Assert.True(++commits <= 8, "the slice count never went down");
-                Assert.True(marker.Slices == 4 || marker.SliceDay is null, "the slice count changed inside a day");
+                return (await MarkerAsync(connection, ct))!;
             }
-            while (marker.Slices == 4);
 
-            Assert.True(commits > 1, "the day was never part copied");
-            Assert.Equal(2, marker.Slices);
+            var part = await PassAsync(oneSlice: true);
+            Assert.NotNull(part.SliceDay);
+            Assert.Equal(4, part.Slices);
+
+            var rest = await PassAsync(oneSlice: false);
+            Assert.Null(rest.SliceDay);
+            Assert.Equal(4, rest.Slices);
+
+            Assert.Equal(2, (await PassAsync(oneSlice: false)).Slices);
+        });
+
+    /// <summary>#12938: a day whose first slice was slow keeps its slice count, however quick the last slice was.</summary>
+    [Fact]
+    public Task ASlowFirstSlice_KeepsTheSliceCount()
+        => RunLiveAsync("copy uneven slices", async (connection, ct) =>
+        {
+            await SeedServersBelowFloorAsync(connection, ct);
+            await SetOneDayAsync(connection, slices: 4, ct);
+            var now = TimeSpan.Zero;
+            var commits = 0;
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, null, Reached, ct, maxBatches: 1, beforeCommit: _ => now += TimeSpan.FromSeconds(commits++ == 0 ? 40 : 1),
+                growth: new QueryStoreDailyCopyGrowth(() => now, TimeSpan.FromMinutes(2)));
+
+            Assert.True(commits > 1, "the day was not sliced");
+            var marker = (await MarkerAsync(connection, ct))!;
+            Assert.Null(marker.SliceDay);
+            Assert.Equal(4, marker.Slices);
         });
 
     /// <summary>A marker saved at 1 day with nothing copied below the floor: the number of days that are missing.</summary>
