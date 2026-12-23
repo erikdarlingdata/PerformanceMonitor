@@ -607,4 +607,58 @@ VALUES (@collected, {serverId}, '{database}', {queryId}, {queryId}, 'Regular', @
             Assert.DoesNotContain(MeasuredZero, Message(noAborts), StringComparison.Ordinal);
         });
     }
+
+    /// <summary>#12948: the interval table holds the 72 hours, so raw's newer floor cuts nothing, and only the collector's runs can.</summary>
+    [Fact]
+    public async Task AMissServedByTheIntervalTable_IsJudgedOnTheRuns_NotOnTheRawFloor()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            await RegisterServerAsync(connection, 1, tableCoverage: true, ct);
+            await SeedWideAsync(connection, 1, "db0", 1, 3, 0, LastSeedHour, ct);
+            await SeedRawAsync(connection, 1, "db0", 1, 3, End.AddHours(-2), ct);
+            await FillSelfKeysAsync(connection, ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "query_store", End.AddHours(-80), End, ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "wait_stats", End.AddHours(-80), End, ct);
+            await ExecAsync(connection, "UPDATE collect.collection_log SET rows_collected = 5", ct);
+
+            async Task<(string Name, JsonElement Answer)[]> MissesAsync() =>
+            [
+                ("top", JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(source, "srv1", 72, 10, database_name: "dbnone", as_of: AsOf, cancellationToken: ct)).RootElement.Clone()),
+                ("tag", JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(source, "srv1", 72, 10, database_name: "dbnone", as_of: AsOf, tag: "untagged", cancellationToken: ct)).RootElement.Clone()),
+                ("history", JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(source, "db0", 999, "srv1", 72, AsOf, ct)).RootElement.Clone()),
+            ];
+
+            foreach (var (name, answer) in await MissesAsync())
+            {
+                Assert.True(answer.GetProperty("status").GetString() == "empty", name + ": " + answer);
+                Assert.False(Message(answer).Contains("was watched", StringComparison.Ordinal), name + ": " + answer);
+            }
+
+            await ExecAsync(connection, "UPDATE collect.collection_log SET status = 'ERROR' WHERE collector_name = 'query_store' AND collection_time > TIMESTAMP '2026-01-12 18:00:00'", ct);
+            foreach (var (name, answer) in await MissesAsync())
+            {
+                Assert.True(Message(answer).Contains("Only 2026-01-11 06:00:00 UTC to 2026-01-12 18:00:00 UTC was watched", StringComparison.Ordinal), name + ": " + answer);
+                Assert.Equal("partly_watched", answer.GetProperty("hints").GetProperty("window_state").GetString());
+            }
+        });
+    }
+
+    /// <summary>#12948: an interval table whose history starts after the window read none of it, so there is no zero to report.</summary>
+    [Fact]
+    public async Task Aborts_OverAWindowBeforeTheTablesHistory_AreUnavailable_NotEmpty()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            await RegisterServerAsync(connection, 1, tableCoverage: true, ct);
+            await ExecAsync(connection, "UPDATE collect.query_store_interval_wide_coverage SET filled_since = TIMESTAMP '2026-01-14 12:00:00', applied_through = TIMESTAMP '2026-01-14 12:00:00'", ct);
+            await SeedWideAsync(connection, 1, "db0", 1, 3, 230, 250, ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "query_store", End.AddHours(-24), End, ct);
+            await ExecAsync(connection, "UPDATE collect.collection_log SET rows_collected = 5", ct);
+
+            var answer = await AbortsToolAsync(source, "srv1", ct);
+            Assert.True(answer.GetProperty("status").GetString() == "unavailable", answer.ToString());
+            Assert.Equal("not_held", answer.GetProperty("hints").GetProperty("window_state").GetString());
+        });
+    }
 }

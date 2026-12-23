@@ -483,7 +483,8 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 /* #12948: "no history" is a claim about the whole range, so the collector's runs over it are asked. */
                 var watched = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(
                     postgres, resolved.ServerId, start, windowEnd, heldElsewhere: table is not null, cancellationToken, table?.Plan.ReadStart);
-                emptyNotice = emptyNotice.Judged(watched, windowEnd);
+                /* An all-clear covers what the store holds too, also when the runs stored nothing and left no row to start from. */
+                emptyNotice = (watched.IsAllClear ? DarlingMcpWindowNotice.Build(start, start, "query_store_stats", emptyAnswer: true) : emptyNotice).Judged(watched, windowEnd);
                 /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
                     await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)

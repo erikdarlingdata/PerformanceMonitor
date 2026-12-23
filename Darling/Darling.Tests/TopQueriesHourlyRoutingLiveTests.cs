@@ -710,7 +710,8 @@ VALUES ($1,$2,$3,$4,'Enterprise Edition (64-bit)','15.0.4322.2','RTM',3,4,16,655
             await using var hourlyDataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
             using var doc = System.Text.Json.JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(
                 hourlyDataSource, ServerName, hours_back: hoursBack, top: 10, parallel_only: true, as_of: asOf));
-            Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("not_held", doc.RootElement.GetProperty("hints").GetProperty("window_state").GetString());
             Assert.Contains("raw query_stats holds nothing in this window", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.True(doc.RootElement.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
             Assert.Equal(System.Text.Json.JsonValueKind.Null, doc.RootElement.GetProperty("hints").GetProperty("effective_start").ValueKind);

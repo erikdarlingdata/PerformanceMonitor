@@ -149,6 +149,14 @@ public sealed class DarlingMcpQueryStoreAbortsTools
 
                 /* #12948: a table whose proven history starts after the window reached none of it, so no start is named. */
                 var reachedNothing = read.Table is { } late && late.ReadStart >= windowEnd;
+                if (reachedNothing && watched.IsAllClear)
+                {
+                    /* The runs stored nothing, so there is no row the table could be missing. */
+                    reachedNothing = truncated = false;
+                    effectiveStart = requestedStart;
+                    truncationNote = null;
+                }
+
                 DateTime? effectiveEnd = null;
                 if (!watched.IsAllClear)
                 {
@@ -164,7 +172,7 @@ public sealed class DarlingMcpQueryStoreAbortsTools
                     effective_start = reachedNothing ? null : McpHelpers.FormatEffectiveStart(effectiveStart),
                     effective_end = effectiveEnd is { } watchedTo ? McpHelpers.FormatEffectiveStart(watchedTo) : null,
                     window_truncated = truncated,
-                    window_state = watched.IsAllClear && reachedNothing ? "not_held" : watched.IsAllClear && truncated ? "partly_watched" : watched.State,
+                    window_state = watched.IsAllClear && truncated ? "partly_watched" : watched.State,
                     truncation_note = truncationNote,
                     history_source = read.Table is null ? "raw" : "interval_table"
                 };
@@ -201,7 +209,7 @@ public sealed class DarlingMcpQueryStoreAbortsTools
                        ?? McpHelpers.StatusForDatabase(
                            "empty",
                            $"No Query Store rows for {resolved.DisplayName} in the {hours_back}-hour window searched"
-                           + (!watched.IsAllClear ? ". " + watched.Sentence : reachedNothing ? ", and the store holds none of it." : truncated ? ", and the store does not hold the whole window (see effective_start)." : ". Query Store may be off for the target databases, or nothing ran."),
+                           + (!watched.IsAllClear ? ". " + watched.Sentence : truncated ? ", and the store does not hold the whole window (see effective_start)." : ". Query Store may be off for the target databases, or nothing ran."),
                            scopeName, hints), cancellationToken, requestedStart);
             }
 
