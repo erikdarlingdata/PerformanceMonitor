@@ -1163,7 +1163,7 @@ export const SERVER_TABS = [
         "waits",
         withWaitLink(SIGNIFICANT_WAIT_COLUMNS, server, "event_time"),
         ctx.label,
-        "No significant waits (a real session waiting 500 ms+ on a non-idle wait type) in this window."
+        "No significant waits (500 ms+ on a non-idle wait type, from a real session or for a worker thread) in this window."
       ),
       tablePanel(
         "Default Trace",
