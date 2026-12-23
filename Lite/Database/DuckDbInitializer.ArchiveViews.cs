@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
 using System.Diagnostics;
@@ -63,6 +64,14 @@ public partial class DuckDbInitializer
     /// </summary>
     internal long ArchiveViewGeneration => Interlocked.Read(ref _archiveViewGeneration);
 
+    /* The parquet source each table's view was last built over, "" with no files. No entry: the view leaves files out. */
+    private readonly ConcurrentDictionary<string, string> _viewSources = new();
+
+    /// <summary>False when the <c>v_</c> view of <paramref name="table"/> does not read all of <paramref name="globs"/>: it leaves files out
+    /// (#12596, or the table-only fallback), or the table's first file came after it. A read of the files can then see rows the pages do not show.</summary>
+    internal bool ArchiveViewReads(string table, List<string> globs)
+        => _viewSources.TryGetValue(table, out var source) && source == (globs.Count == 0 ? "" : ParquetSourceSql(globs));
+
     private async Task CreateArchiveViewsBodyAsync()
     {
         /* Runs before anything else, on the caller's thread: a test reads the lock state here, or throws to
@@ -110,15 +119,18 @@ public partial class DuckDbInitializer
             {
                 var parquetGlobs = ArchiveParquetGlobs(table);
                 hasParquetFiles = parquetGlobs.Count > 0;
+                var source = hasParquetFiles ? ParquetSourceSql(parquetGlobs) : "";
 
                 using var cmd = connection.CreateCommand();
                 cmd.CommandText = hasParquetFiles
-                    ? ArchiveViewSql(table, hot, ParquetSourceSql(parquetGlobs))
+                    ? ArchiveViewSql(table, hot, source)
                     : TableOnlyViewSql(table, hot);
                 await cmd.ExecuteNonQueryAsync();
+                _viewSources[table] = source;
             }
             catch (Exception ex)
             {
+                _viewSources.TryRemove(table, out _);
                 if (hasParquetFiles && await TryCreateViewOverReadableFilesAsync(connection, table, hot)) continue;
 
                 /* Schema mismatch between hot table and old parquet — fall back to table-only view */
