@@ -182,6 +182,18 @@ public sealed class ObjectUsageViewReadTests : IDisposable
         Assert.Equal(DaysAgo(2), await ThroughAsync(service));
     }
 
+    [Fact]
+    public async Task TheNewestStamp_FollowsAnArchivePassAfterAnEarlierRead()
+    {
+        var service = await ArchivedStatementsAsync();
+        Assert.Equal(DaysAgo(8), await ThroughAsync(service));
+        StatementRow(DaysAgo(6));
+        await ArchiveAsync();
+        Assert.Equal(0L, HotRows("query_store_stats"));
+
+        Assert.Equal(DaysAgo(6), await ThroughAsync(service));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -212,17 +224,5 @@ public sealed class ObjectUsageViewReadTests : IDisposable
             new[] { (days[0].MinCt, days[2].MaxCt), (days[4].MinCt, days[5].MaxCt) },
             plan.RawRanges.ToArray());
         Assert.Equal(new[] { DateOnly.FromDateTime(days[3].Day) }, plan.SummedDays.ToArray());
-    }
-
-    [Fact]
-    public void ARunThatEnds_MovesTheWriteCount()
-    {
-        var runs = new QueryStoreRunsInFlight();
-        var run = runs.Enter(ServerId, DaysAgo(1));
-        var during = runs.Mark(ServerId);
-
-        run.Dispose();
-
-        Assert.False(runs.NoWriteSince(ServerId, during));
     }
 }

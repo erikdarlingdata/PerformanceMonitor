@@ -115,7 +115,7 @@ public partial class LocalDataService
 
     /// <summary>
     /// True when the catalog still holds each day the plan summed, usable and with the fingerprint the plan read (#12566). A build or a
-    /// removal of a day changes its row. Changes to the raw rows are what the write mark and the archive generation see (#12496).
+    /// removal of a day changes its row. The write mark and the archive generation see the raw rows change, all but those of a run still writing, which the bound leaves out (#12496).
     /// </summary>
     private async Task<bool> SummedDaysStillCatalogedAsync(int serverId, ObjectUsagePlanRead planned)
     {
@@ -165,6 +165,12 @@ public partial class LocalDataService
 
             /* The newest finished run's collection_time bounds the raw rows of both reads, so a batch landing between them is outside both (#12648), with sums or without (#12758). */
             var through = await ReadObjectUsageCollectedThroughTimedAsync(serverId, windowStartUtc, phases, betweenBoundReads);
+            if (plan.UsesSums && !_duckDb.QueryStoreRuns.NoRunEndedSince(serverId, writes))
+            {
+                /* The bound takes that run's rows, and a day the plan summed may hold some of them (#12496). */
+                continue;
+            }
+
             await _duckDb.YieldToPollingWriterAsync(token);
             var executions = await GetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, throughUtc: through);
             await _duckDb.YieldToPollingWriterAsync(token);

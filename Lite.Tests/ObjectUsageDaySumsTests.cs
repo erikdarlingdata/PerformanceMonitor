@@ -1228,6 +1228,34 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         }
     }
 
+    /// <summary>A run that was writing before the read and ends once the bound is read changes nothing the read took, so the read runs once (#12496).</summary>
+    [Fact]
+    public async Task ARunThatEndsAfterTheBound_DoesNotRunTheReadAgain()
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        var expected = await ScannedReplyAsync(service, "Sales", start);
+        var run = _store!.QueryStoreRuns.Enter(ServerId, _today.AddHours(1));
+        var plans = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(
+            ServerId, "Sales", start,
+            afterPlan: () =>
+            {
+                plans++;
+                return Task.CompletedTask;
+            },
+            betweenReads: () =>
+            {
+                run.Dispose();
+                return Task.CompletedTask;
+            });
+
+        Assert.Equal(1, plans);
+        Assert.Equal(expected.Executions, Canon(executions));
+        Assert.Equal(expected.References, Canon(references));
+    }
+
     /// <summary>What a build's first slice does to a day: its catalog row and its sums go.</summary>
     private void ClearDay(DateTime day)
     {
