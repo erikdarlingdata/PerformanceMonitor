@@ -450,6 +450,60 @@ public sealed class WebDataStartNoteLiveTests
         ("get_deadlock_detail", "deadlocks", "deadlock_time"),
     ];
 
+    /// <summary>#12880: the collector logged runs for longer than the table keeps rows, so a run before the purge edge says nothing
+    /// about them: a window that crosses the edge gets a note, one before it names the start, and a covered quiet one is plain.</summary>
+    [Theory]
+    [InlineData("get_pg_blocking", "pg_blocking_edges", "pg_blocking", 30)]
+    [InlineData("get_pg_session_states", "pg_session_states", "pg_session_states", 30)]
+    [InlineData("get_pg_replication_stats", "pg_replication_stats", "pg_replication_stats", 30)]
+    [InlineData("get_pg_xmin_horizon", "pg_xmin_horizon", "pg_xmin_horizon", 30)]
+    [InlineData("get_pg_cron_jobs", "pg_cron_job_runs", "pg_cron_job_runs", 30)]
+    [InlineData("get_pg_progress", "pg_progress", "pg_progress", 7)]
+    public async Task ASparseRead_PastTheRowsItsTableKeeps_SaysWhereTheDataStarts_AgainstDevPostgres(
+        string read, string table, string collector, int keptDays)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string empty = "{\"status\":\"empty\",\"message\":\"x\"}";
+        var name = "web-data-start-purged-" + read.Replace('_', '-');
+        var recent = store.End.AddHours(-1);
+        await store.SeedTableAsync(table, -496720, name, store.End.AddDays(-55), recent, ct, runsCollector: collector, lastRow: recent);
+        var edge = store.End.AddDays(-keptDays);
+
+        var across = WebDataStartNote.FormatWindowEnd(edge.AddDays(2));
+        var partly = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, across, StandInRows, null, ct)));
+        Assert.True(partly["window_truncated"]?.GetValue<bool>(), read + " gives a note");
+        Assert.InRange(ParseUtc(partly["effective_start"]), edge.AddHours(-1), edge.AddHours(1));
+
+        var before = WebDataStartNote.FormatWindowEnd(edge.AddDays(-5));
+        var gone = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, before, empty, null, ct)));
+        Assert.NotEqual("x", gone["message"]!.GetValue<string>());
+        Assert.InRange(ParseUtc(gone["hints"]!["effective_start"]), edge.AddHours(-1), edge.AddHours(1));
+
+        var covered = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-1));
+        Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, covered, empty, null, ct));
+        Assert.Same(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, StandInRows, null, ct));
+    }
+
+    /// <summary>#12880: these tables keep rows for longer than the log keeps runs, so the log's edge must not be named as where
+    /// their data starts.</summary>
+    [Theory]
+    [InlineData("get_pg_autovacuum_health", "pg_autovacuum_stats", "pg_autovacuum_stats")]
+    [InlineData("get_pg_replication_slots", "pg_replication_slot_stats", "pg_replication_slots")]
+    [InlineData("get_pg_subscriptions", "pg_subscription_stats", "pg_subscription_stats")]
+    public async Task ASparseRead_PastTheLogButWithinItsTable_GetsNoNote_AgainstDevPostgres(string read, string table, string collector)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        var name = "web-data-start-past-log-" + read.Replace('_', '-');
+        var recent = store.End.AddHours(-1);
+        await store.SeedTableAsync(table, -496730, name, store.End.AddDays(-100), recent, ct, runsCollector: collector, lastRow: recent);
+        await store.CutAsync(table, -496730, store.End.AddDays(-100), store.End.AddDays(-60), ct);
+
+        var across = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-57));
+        Assert.Same(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, across, StandInRows, null, ct));
+    }
+
     /// <summary>A server added two days ago whose stored events carry times from before it (a first collection stores the
     /// server's event history): over 7 days the note names the earliest event shown, which is earlier than the coverage start
     /// and still after the window's start.</summary>

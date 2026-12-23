@@ -56,8 +56,9 @@ public static class DataWindowFloor
     {
         private Source(
             string relation, string timeColumn, bool endExclusive, string? collectorName = null, int? retentionDefaultDays = null,
-            DateTime? lowerBoundUtc = null, string? logCollectorName = null, bool pairsCollectionTime = false)
+            DateTime? lowerBoundUtc = null, string? logCollectorName = null, bool pairsCollectionTime = false, int? retentionFloorDays = null)
         {
+            RetentionFloorDays = retentionFloorDays;
             Relation = relation;
             TimeColumn = timeColumn;
             EndExclusive = endExclusive;
@@ -71,10 +72,13 @@ public static class DataWindowFloor
         /// <summary>
         /// The one collector whose runs a collection-log source counts (#5022), lower case as the log stores it; null otherwise and
         /// for the log read whole (<see cref="ForCollectionLog"/>). A server that logged other collectors' runs but never this one
-        /// does not count. Only <see cref="ForCollectorRuns"/> sets it, from a catalog name, so it is spliced into SQL like
+        /// does not count. Only <see cref="ForCollectorRuns"/> and <see cref="ForSparseCollectorRuns"/> set it, from a catalog name, so it is spliced into SQL like
         /// <see cref="CollectorName"/>.
         /// </summary>
         public string? LogCollectorName { get; }
+
+        /// <summary>The fewest days the purge keeps, whatever the schedule says; set only by <see cref="ForSparseCollectorRuns"/>.</summary>
+        public int? RetentionFloorDays { get; }
 
         /// <summary>
         /// True when the window read pairs the time column with a <c>collection_time</c> floor (#5022): the table is partitioned on
@@ -94,7 +98,7 @@ public static class DataWindowFloor
 
         /// <summary>
         /// The collector that writes the table, whose runs collection_log records; null for a rollup, which no
-        /// collector writes, and for the collection log itself.
+        /// collector writes, and for the collection log itself (not for <see cref="ForSparseCollectorRuns"/>, which reads a table's edge).
         /// </summary>
         public string? CollectorName { get; }
 
@@ -180,6 +184,21 @@ public static class DataWindowFloor
             return new Source(
                 "collection_log", "collection_time", endExclusive: false, retentionDefaultDays: DarlingRetentionHorizons.CollectionLogRetentionDays,
                 logCollectorName: schema.Name.ToLowerInvariant());
+        }
+
+        /// <summary>
+        /// A sparse table (a row only while the thing exists), read by its collector's runs with the TABLE's purge edge (#12880): a
+        /// run older than the edge does not count, because its rows are gone, and the edge can lie before or after the log's horizon.
+        /// </summary>
+        /// <param name="collectorName">A collector the catalog lists, in any case.</param>
+        /// <param name="retentionFloorDays">The fewest days the purge keeps this table.</param>
+        public static Source ForSparseCollectorRuns(string collectorName, int retentionFloorDays)
+        {
+            var name = ForCollectorRuns(collectorName).LogCollectorName!;
+            var schema = CollectorCatalog.All.First(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+            return new Source(
+                "collection_log", "collection_time", endExclusive: false, schema.Name, CollectorScheduleDefaults.All[schema.Name].RetentionDays,
+                logCollectorName: name, retentionFloorDays: retentionFloorDays);
         }
 
         /// <summary>
@@ -278,6 +297,7 @@ public static class DataWindowFloor
                 : "$" + (nextBoundParameter++).ToString(System.Globalization.CultureInfo.InvariantCulture);
 
             string coverage;
+            string? sparseEdge = null;
             if (source.RetentionDefaultDays is int days)
             {
                 /* The table's edge is the purge cutoff: the schedule's horizon is the purge's, as written (the
@@ -286,6 +306,12 @@ public static class DataWindowFloor
                 var horizon = collector is null
                     ? days.ToString(System.Globalization.CultureInfo.InvariantCulture)
                     : $"COALESCE((SELECT LEAST(o.retention_days, {CollectorScheduleDefaults.MaxRetentionDays}) FROM config.config_collector_schedules AS o WHERE o.server_id IS NULL AND lower(o.collector_name) = '{collector}' AND o.retention_days >= 1 LIMIT 1), {days.ToString(System.Globalization.CultureInfo.InvariantCulture)})";
+                if (source.RetentionFloorDays is int floor)
+                {
+                    horizon = $"GREATEST({horizon}, {floor.ToString(System.Globalization.CultureInfo.InvariantCulture)})";
+                    sparseEdge = $"$3 - make_interval(days => {horizon})";
+                }
+
                 /* #12846: a runs source's window read (w) is already the collector's first run; a table source reads it once (r). */
                 var runs = source.LogCollectorName ?? collector;
                 var firstRun = runs is null ? string.Empty : ", " + FirstRunSql(runs, source.LogCollectorName is null ? "r.t" : "w.t");
@@ -321,6 +347,12 @@ public static class DataWindowFloor
             }
 
             sql.Append("        AND   f.").Append(time).Append(source.EndExclusive ? " >= $2\n" : " > $2\n");
+            if (sparseEdge is not null)
+            {
+                /* #12880: a run from before the table's purge edge says nothing about the rows. */
+                sql.Append("        AND   f.").Append(time).Append(" >= ").Append(sparseEdge).Append('\n');
+            }
+
             if (source.PairsCollectionTime)
             {
                 /* #5022: the table is partitioned on collection_time, so the time column's bound alone skips no chunk. The floor is
@@ -340,7 +372,7 @@ public static class DataWindowFloor
             sql.Append("        LIMIT 1\n");
             sql.Append("    ) AS w ON TRUE\n");
             /* #12846: a schedule-edge table's collector run in the window both counts the server and may start its coverage. */
-            var runsInWindow = collector is null
+            var runsInWindow = collector is null || source.LogCollectorName is not null
                 ? null
                 : $"FROM {schema}.collection_log AS c WHERE c.server_id = s.server_id AND c.collector_name = '{collector}' AND c.collection_time > $2 AND c.collection_time <= $1";
             var runsJoined = runsInWindow is not null && source.RetentionDefaultDays is not null;
