@@ -8,10 +8,10 @@
 
 /* #12810: #/pg-compare?server=&end=&hours=&with=, two periods of one PostgreSQL server side by side. All state is in the
    address. Existing reads only, each made for both periods with hours and as_of. It reads once and does not refresh. */
-import { el, mount, loadingStrip, errorStrip, localTime, onPageLeave, readToolWithinKeptHistory, storeHash } from "../util.js";
+import { el, mount, loadingStrip, errorStrip, noticeStrip, noticeStripWithDetail, disclosure, localTime, onPageLeave, readToolWithinKeptHistory, storeHash } from "../util.js";
 import { downloadText } from "../grid-tools.js";
 import {
-  WITH_OPTIONS, SECTIONS, SAMPLED_WAITS, CONFIG_SECTION, sharedQueryIds, periods, sideOf, buildSection, buildConfigSection, periodText, reportMarkdown, compareHref, clampHours,
+  WITH_OPTIONS, SECTIONS, SAMPLED_WAITS, CONFIG_SECTION, sharedQueryIds, periods, sideOf, buildSection, buildConfigSection, periodText, reportMarkdown, wasText, compareHref, clampHours,
 } from "./pg-compare-model.js";
 
 let pageAbort = null;
@@ -28,13 +28,20 @@ function zoneName() {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || "local time";
 }
 
+function cellNode(c, numeric) {
+  const cls = numeric ? "num" : "label";
+  if (c == null || typeof c !== "object") return el("td", { class: cls, text: c });
+  if (c.more) return el("td", { class: cls }, [el("div", { text: c.v }), disclosure("Full text", el("div", { text: c.more }), { cell: true })]);
+  return el("td", { class: cls }, [el("div", { text: c.v }), el("div", { class: "muted was", text: wasText(c) })]);
+}
+
 function sectionNode(s) {
   const children = [el("h3", { text: s.title })];
-  for (const n of s.notes) children.push(el("div", { class: "strip notice", role: "status", text: n }));
+  for (const n of s.notes) children.push(typeof n === "string" ? noticeStrip(n) : noticeStripWithDetail(n.text, n.detail));
   if (s.rows.length) {
     children.push(el("div", { class: "table-wrap" }, [el("table", { class: "data" }, [
-      el("thead", {}, [el("tr", {}, s.headers.map((h) => el("th", { text: h })))]),
-      el("tbody", {}, s.rows.map((r) => el("tr", {}, r.map((c) => el("td", { text: c }))))),
+      el("thead", {}, [el("tr", {}, s.headers.map((h, i) => el("th", { class: i < s.textColumns ? null : "num", text: h })))]),
+      el("tbody", {}, s.rows.map((r) => el("tr", {}, r.map((c, i) => cellNode(c, i >= s.textColumns))))),
     ])]));
   }
   return el("section", { "data-section": s.id }, children);
@@ -98,7 +105,6 @@ export async function renderPgCompare(main, route) {
     el("h2", { text: "Compare periods" }),
     el("div", { text: "Earlier: " + report.earlier }),
     el("div", { text: "Later: " + report.later }),
-    el("p", { class: "muted", text: "Each value: earlier, later, change." }),
     body,
   ]));
 
@@ -106,6 +112,8 @@ export async function renderPgCompare(main, route) {
     const params = { server: state.server, hours, as_of: new Date(window.endMs).toISOString() };
     if (limit) params.limit = limit;
     if (read === SAMPLED_WAITS.read) params.full_text = false;
+    /* A cell cuts a long statement, so these two reads ask for the whole text to keep behind it. */
+    if (read === "get_pg_top_queries" || read === "get_pg_plans") params.full_text = true;
     return readToolWithinKeptHistory(read, params, signal).catch((e) => ({ kind: "error", message: String((e && e.message) || e) }));
   };
 

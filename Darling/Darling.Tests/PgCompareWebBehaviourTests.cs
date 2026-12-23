@@ -52,7 +52,18 @@ public sealed class PgCompareWebBehaviourTests
         }
     }
 
-    private static string?[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()).ToArray();
+    private static string?[] Strings(JsonElement e) => e.EnumerateArray().Select(Cell).ToArray();
+
+    private static string? Cell(JsonElement x)
+    {
+        if (x.ValueKind != JsonValueKind.Object)
+        {
+            return x.GetString();
+        }
+
+        var change = x.GetProperty("change").GetString();
+        return x.GetProperty("v").GetString() + " (was " + x.GetProperty("from").GetString() + (change!.Length > 0 ? ", " + change : "") + ")";
+    }
 
     [Fact]
     public void TheTwoPeriodsHaveOneLength_AndNeverOverlap()
@@ -71,10 +82,32 @@ public sealed class PgCompareWebBehaviourTests
         var rows = r.GetProperty("rows").EnumerateArray().Select(Strings).ToArray();
 
         Assert.Equal(3, rows.Length);
-        Assert.Equal(new[] { "app: select 1", "", "100, 400, +300.0%", "10, 20, +100.0%", "10, 20, +100.0%" }, rows[0]);
-        Assert.Equal(new[] { "app: select 3", "new", "0, 8", "0, 2", "0, 4" }, rows[1]);
-        Assert.Equal(new[] { "app: select 2", "gone", "5, 0, -100.0%", "1, 0, -100.0%", "5, 0, -100.0%" }, rows[2]);
-        Assert.Equal("0, 5, new", r.GetProperty("zeroThenSome").GetString());
+        Assert.Equal(new[] { "app: select 1", "", "400 ms (was 100 ms, +300%)", "20 (was 10, +100%)", "20 ms (was 10 ms, +100%)" }, rows[0]);
+        Assert.Equal(new[] { "app: select 3", "new", "8 ms (was 0 ms)", "2 (was 0)", "4 ms (was 0 ms)" }, rows[1]);
+        Assert.Equal(new[] { "app: select 2", "gone", "0 ms (was 5 ms, -100%)", "0 (was 1, -100%)", "0 ms (was 5 ms, -100%)" }, rows[2]);
+        Assert.Equal("new", r.GetProperty("zeroThenSome").GetString());
+        Assert.Equal(new[] { "same", "about the same", "+8%" }, Strings(r.GetProperty("words")));
+    }
+
+    [Fact]
+    public void ThePageReads_WithUnitsColumnsAndNothingCutForGood()
+    {
+        var r = Run("readable");
+
+        var note = Assert.Single(r.GetProperty("plans").EnumerateArray());
+        Assert.Equal("No plan was captured in either period.", note.GetProperty("text").GetString());
+        Assert.EndsWith(new string('z', 200), note.GetProperty("detail").GetString());
+
+        var activity = r.GetProperty("activity");
+        Assert.Equal(new[] { "Measure", "Earlier", "Later", "Change" }, Strings(activity.GetProperty("headers")));
+        var rows = activity.GetProperty("rows").EnumerateArray().Select(Strings).ToArray();
+        Assert.Contains(rows, x => x.SequenceEqual(new[] { "Transactions", "62,000", "59,000", "-4.8%" }));
+        Assert.Contains(rows, x => x.SequenceEqual(new[] { "Temp files written", "1.0 MB", "1.0 MB", "same" }));
+
+        var top = r.GetProperty("top");
+        Assert.DoesNotContain("Status", Strings(top.GetProperty("headers")));
+        Assert.EndsWith(new string('y', 300), top.GetProperty("more").GetString());
+        Assert.Contains("| 1.1 min (was 1.0 min, +8%) |", top.GetProperty("md").GetString());
     }
 
     [Fact]
@@ -112,7 +145,7 @@ public sealed class PgCompareWebBehaviourTests
         var row = lines.Single(l => l.StartsWith("| app: select"));
         Assert.StartsWith("| app: select a \\| b from t\\\\ xxx", row);
         Assert.Contains("x... | new |", row);
-        Assert.DoesNotContain(", new", row);
+        Assert.DoesNotContain("+", row);
         Assert.Equal(200 - "select a | b\nfrom t\\ ".Length, row.Count(c => c == 'x'));
     }
 
@@ -122,7 +155,7 @@ public sealed class PgCompareWebBehaviourTests
         var r = Run("cut");
 
         Assert.Equal("new", Strings(r.GetProperty("whole")[0])[1]);
-        Assert.Equal(new[] { "app: select 1", "below top 100", "\u2014, 8", "\u2014, 2", "\u2014, 4" }, Strings(r.GetProperty("cut")[0]));
+        Assert.Equal(new[] { "app: select 1", "below top 100", "8 ms (was \u2014)", "2 (was \u2014)", "4 ms (was \u2014)" }, Strings(r.GetProperty("cut")[0]));
     }
 
     [Fact]
@@ -140,7 +173,7 @@ public sealed class PgCompareWebBehaviourTests
         var r = Run("sampled");
         var waits = r.GetProperty("sections").EnumerateArray().Single(s => s.GetProperty("id").GetString() == "waits");
 
-        Assert.Equal(new[] { "IO: DataFileRead", "", "10, 50, +400.0%" }, Strings(waits.GetProperty("cells")));
+        Assert.Equal(new[] { "IO: DataFileRead", "50 mswas 10 ms (+400%)" }, Strings(waits.GetProperty("cells")));
         Assert.Equal(16, r.GetProperty("asked").GetArrayLength());
     }
 

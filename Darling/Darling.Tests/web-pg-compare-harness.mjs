@@ -37,7 +37,8 @@ if (scenario === "periods") {
   }
 } else if (scenario === "matching") {
   out.rows = queries([query("1", 10, 100), query("2", 1, 5), query("4", 0, 0)], [query("1", 20, 400), query("3", 2, 8), query("4", 0, 0)]).rows;
-  out.zeroThenSome = model.changeText(0, 5);
+  out.zeroThenSome = model.changeWord(0, 5);
+  out.words = [model.changeWord(7, 7), model.changeWord(100000, 100001), model.changeWord(60000, 64800)];
 } else if (scenario === "sides") {
   const failed = model.buildSection(def("queries"), model.sideOf({ kind: "error", message: "boom" }), good({ queries: [query("1", 1, 1)] }));
   const none = model.buildSection(def("waits"), good({ waits: [] }), model.sideOf({ kind: "empty", status: "unavailable", message: "not collected then" }));
@@ -63,6 +64,15 @@ if (scenario === "periods") {
 } else if (scenario === "markdown") {
   const section = queries([], [query("1", 1, 1, "select a | b\nfrom t\\ " + "x".repeat(300))]);
   out.md = model.reportMarkdown({ server: "pg|one", earlier: "e1 to e2 (Zone)", later: "l1 to l2 (Zone)", sections: [section] });
+} else if (scenario === "readable") {
+  const long = "select " + "y".repeat(300);
+  const same = (at) => model.sideOf({ kind: "empty", status: "empty", message: "Nothing was captured in the hour ending " + at + ". " + "z".repeat(200) });
+  const plans = model.buildSection(def("plans"), same("2026-03-10 03:00"), same("2026-03-10 04:00"));
+  const activity = model.buildSection(def("activity"), good({ databases: [{ xact_commit: 62000, temp_bytes: 1048576 }] }), good({ databases: [{ xact_commit: 59000, temp_bytes: 1048576 }] }));
+  const top = queries([query("1", 1000, 60000, long)], [query("1", 1000, 64800, long)]);
+  out.plans = plans.notes;
+  out.activity = { headers: activity.headers, rows: activity.rows };
+  out.top = { headers: top.headers, more: top.rows[0][0].more, md: model.reportMarkdown({ server: "s", earlier: "e", later: "l", sections: [activity, top] }) };
 } else if (scenario === "address") {
   const state = { server: "a b&c", end: "2026-03-10T12:00:00.000Z", hours: 6, with: "lastweek" };
   out.back = model.compareQueryRoute(model.compareHref(state));
