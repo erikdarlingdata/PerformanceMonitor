@@ -34,7 +34,7 @@ public partial class ServerTab : UserControl
         : "No query regressed against the 7 days before.";
 
     /// <summary>What the rows alone do not say: the row cap, a baseline shorter than 7 days, and the dropped databases left out. Empty when none applies.</summary>
-    internal static string RegressionsNote(int shown, int total, string? baselineStartLocal, IReadOnlyList<string>? leftOut)
+    internal static string RegressionsNote(int shown, long total, string? baselineStartLocal, IReadOnlyList<string>? leftOut)
     {
         var culture = System.Globalization.CultureInfo.InvariantCulture;
         var parts = new List<string>();

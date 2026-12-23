@@ -3363,6 +3363,58 @@
                             </Grid>
                         </ScrollViewer>
                         </TabItem>
+                        <!-- #12805: the web's Sweep Pressure, Heaviest Collectors and Alerting Reads panels. -->
+                        <TabItem Header="Sweep Pressure">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel>
+                                <TextBlock Text="Sweep Pressure (trailing 7 days)" FontWeight="SemiBold" Margin="0,4,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <DataGrid x:Name="SweepPressureStatsGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                                          RowStyle="{StaticResource GridRowStyle}" HeadersVisibility="Column" GridLinesVisibility="Horizontal" Margin="0,0,0,12">
+                                    <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Measure" Binding="{Binding Label}" Width="180"/>
+                                            <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="*"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <TextBlock Text="Heaviest Collectors (trailing 7 days)" FontWeight="SemiBold" Margin="0,4,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBlock x:Name="SweepPressureNoDataMessage" Margin="0,0,0,4" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <DataGrid x:Name="HeaviestCollectorsGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                                          RowStyle="{StaticResource GridRowStyle}" HeadersVisibility="Column" GridLinesVisibility="Horizontal" Margin="0,0,0,12">
+                                    <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Collector" Binding="{Binding Collector}" Width="200"/>
+                                            <DataGridTextColumn Header="Avg" Binding="{Binding Avg}" Width="90" SortMemberPath="AvgMs" ElementStyle="{StaticResource NumericCell}"/>
+                                            <DataGridTextColumn Header="p95" Binding="{Binding P95}" Width="90" SortMemberPath="P95Ms" ElementStyle="{StaticResource NumericCell}"/>
+                                            <DataGridTextColumn Header="Max" Binding="{Binding Max}" Width="90" SortMemberPath="MaxMs" ElementStyle="{StaticResource NumericCell}"/>
+                                            <DataGridTextColumn Header="Every (min)" Binding="{Binding EveryMinutes}" Width="90" SortMemberPath="Every" ElementStyle="{StaticResource NumericCell}"/>
+                                            <DataGridTextColumn Header="ms/min" Binding="{Binding MsPerMinute}" Width="90" SortMemberPath="PerMinute" ElementStyle="{StaticResource NumericCell}"/>
+                                            <DataGridTextColumn Header="% of run budget" Binding="{Binding PctOfRunBudget}" Width="120" SortMemberPath="PctBudget" ElementStyle="{StaticResource NumericCell}"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <TextBlock Text="Alerting Reads" FontWeight="SemiBold" Margin="0,4,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBlock Text="Counted since Lite started." Margin="0,0,0,4" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <DataGrid x:Name="AlertingReadsGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                                          RowStyle="{StaticResource GridRowStyle}" HeadersVisibility="Column" GridLinesVisibility="Horizontal">
+                                    <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Failed alert reads (server)" Binding="{Binding ServerFailures}" Width="Auto" ElementStyle="{StaticResource NumericCell}"/>
+                                            <DataGridTextColumn Header="Alert passes" Binding="{Binding Passes}" Width="Auto" ElementStyle="{StaticResource NumericCell}"/>
+                                            <DataGridTextColumn Header="Failed alert reads (all servers)" Binding="{Binding ServiceFailures}" Width="Auto" ElementStyle="{StaticResource NumericCell}"/>
+                                            <DataGridTextColumn Header="Which read" Binding="{Binding Read}" Width="Auto" x:Name="AlertReadColumn"/>
+                                            <DataGridTextColumn Header="Ran for" Binding="{Binding RanFor}" Width="Auto" x:Name="AlertRanForColumn" ElementStyle="{StaticResource NumericCell}"/>
+                                            <DataGridTextColumn Header="Newest" Binding="{Binding Newest}" Width="Auto" SortMemberPath="NewestUtc" x:Name="AlertNewestColumn"/>
+                                            <DataGridTextColumn Header="Failed alert reads (no server)" Binding="{Binding FleetFailures}" Width="Auto" ElementStyle="{StaticResource NumericCell}"/>
+                                            <DataGridTextColumn Header="Which read (no server)" Binding="{Binding FleetRead}" Width="Auto" x:Name="AlertFleetReadColumn"/>
+                                            <DataGridTextColumn Header="Ran for (no server)" Binding="{Binding FleetRanFor}" Width="Auto" x:Name="AlertFleetRanForColumn" ElementStyle="{StaticResource NumericCell}"/>
+                                            <DataGridTextColumn Header="Newest (no server)" Binding="{Binding FleetNewest}" Width="Auto" SortMemberPath="FleetNewestUtc" x:Name="AlertFleetNewestColumn"/>
+                                            <DataGridTextColumn Header="Which read (all servers)" Binding="{Binding ServiceRead}" Width="Auto" x:Name="AlertServiceReadColumn"/>
+                                            <DataGridTextColumn Header="Ran for (all servers)" Binding="{Binding ServiceRanFor}" Width="Auto" x:Name="AlertServiceRanForColumn" ElementStyle="{StaticResource NumericCell}"/>
+                                            <DataGridTextColumn Header="Newest (all servers)" Binding="{Binding ServiceNewest}" Width="Auto" SortMemberPath="ServiceNewestUtc" x:Name="AlertServiceNewestColumn"/>
+                                            <DataGridTextColumn Header="Retried reads (server)" Binding="{Binding Retried}" Width="Auto" ElementStyle="{StaticResource NumericCell}"/>
+                                            <DataGridTextColumn Header="Retried reads (all servers)" Binding="{Binding ServiceRetried}" Width="Auto" ElementStyle="{StaticResource NumericCell}"/>
+                                            <DataGridTextColumn Header="Counting since" Binding="{Binding CountingSince}" Width="Auto" SortMemberPath="CountingSinceUtc"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </StackPanel>
+                            </ScrollViewer>
+                        </TabItem>
                     </TabControl>
                 </Grid>
             </TabItem>
