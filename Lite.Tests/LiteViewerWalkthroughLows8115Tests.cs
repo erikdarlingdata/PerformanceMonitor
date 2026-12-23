@@ -7,6 +7,8 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Services;
+using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Helpers;
 using Xunit;
 
 namespace Lite.Tests;
@@ -85,8 +87,41 @@ public sealed class LiteViewerWalkthroughLows8115Tests
         Assert.True(field is not null, "QueryTagUsageWindow has no NoTagsMessage constant.");
         var message = (string)field!.GetRawConstantValue()!;
         Assert.StartsWith("No query tags are defined", message, StringComparison.Ordinal);
-        Assert.Contains("untagged", message, StringComparison.Ordinal);
+        Assert.Contains("Manage Query Tags", message, StringComparison.Ordinal);
     }
+
+    /// <summary>#12805: an empty section, a section not served and a section where nothing is tagged draw no grid, and a failed read leaves no old table.</summary>
+    [Fact]
+    public void Window_DrawsNoGridForEmptyNotServedOrUntagged_AndAFailedReadClearsTheTables() => StaTestThread.Run(async () =>
+    {
+        string[] columns = ["Tag", "CPU (ms)", "Executions"];
+        QueryTagUsageRow[] zeros = [new("total", "Total", ["0", "0"])];
+        QueryTagUsageRow[] untagged = [new("untagged", "untagged", [QueryTagUsageLabels.Figure(0.04), "4"]), new("total", "Total", ["0.04", "4"])];
+        var window = new PerformanceMonitorLite.Windows.QueryTagUsageWindow(null!, (1, "s"), []);
+
+        window.Render(new QueryTagUsageResult(null,
+        [
+            new("plan_cache", "Plan cache", "empty", "None in the last 24 hours.", null, columns, zeros),
+            new("query_store", "Query Store", "not_collected", "Not collected here.", null, columns, zeros),
+            new("procedures", "Procedures", "ok", null, null, columns, untagged),
+        ]));
+
+        var panel = window.TablesPanel.Children;
+        Assert.Empty(panel.OfType<DataGrid>());
+        Assert.Equal(
+            ["Plan cache", "None in the last 24 hours.", "Query Store", "Not collected here.", "Procedures",
+             "Nothing here is tagged. The total is all untagged: CPU (ms) 0.04, Executions 4."],
+            panel.OfType<TextBlock>().Select(t => t.Text));
+
+        window.Render(new QueryTagUsageResult(null, [new("plan_cache", "Plan cache", "ok", null, null, columns, [new("tag", "Web", ["1", "1"]), .. untagged])]));
+        Assert.Single(panel.OfType<DataGrid>());
+
+        /* No store behind the window, so the read fails. */
+        await window.LoadTablesAsync();
+
+        Assert.StartsWith("Could not read resource use by tag: ", window.MessageText, StringComparison.Ordinal);
+        Assert.Empty(panel);
+    });
 
     private static T WithTheme<T>(Func<T> body)
     {

@@ -145,7 +145,7 @@ public sealed class LiteQueryTagGridTests : IClassFixture<SharedDuckDbFixture>
     }
 
     [Fact]
-    public async Task ByTagView_TagRowsPlusUntaggedEqualEachSectionsTotal_AndSectionsAreNeverAdded()
+    public async Task ByTagView_AParentRowHoldsItsChildren_AndSectionsAreNeverAdded()
     {
         await SeedAsync();
         var data = await _service.GetQueryTagRollupDataAsync([Server], _now.AddHours(-2), _now);
@@ -155,8 +155,11 @@ public sealed class LiteQueryTagGridTests : IClassFixture<SharedDuckDbFixture>
         var plan = view.Tables.Single(t => t.Section == "plan_cache");
         Assert.Equal("Tag", plan.Columns[0]);
         double Cpu(QueryTagUsageRow r) => double.Parse(r.Cells[plan.Columns.ToList().IndexOf("CPU (ms)") - 1], System.Globalization.CultureInfo.InvariantCulture);
-        var own = plan.Rows.Where(r => r.Kind == "tag").Sum(r => OwnCpu(r, plan));
-        Assert.Equal(Cpu(plan.Rows.Single(r => r.Kind == "total")), own + Cpu(plan.Rows.Single(r => r.Kind == "untagged")), 3);
+        /* #12805: a tag row holds the tag with its children, so only the top-level rows and untagged add up to the total. */
+        var parent = plan.Rows.Single(r => r.Kind == "tag" && r.Label == "A");
+        Assert.Equal(6_000, Cpu(parent), 3);
+        Assert.Equal(1_000, Cpu(plan.Rows.Single(r => r.Kind == "tag" && r.Label != "A")), 3);
+        Assert.Equal(Cpu(plan.Rows.Single(r => r.Kind == "total")), Cpu(parent) + Cpu(plan.Rows.Single(r => r.Kind == "untagged")), 3);
         Assert.Equal(15_000, Cpu(plan.Rows.Single(r => r.Kind == "total")), 3);
         Assert.Equal(6, view.Tables.Count);
         Assert.Equal("empty", view.Tables.Single(t => t.Section == "query_store").Status);
@@ -164,9 +167,6 @@ public sealed class LiteQueryTagGridTests : IClassFixture<SharedDuckDbFixture>
         /* The by-tag view writes a child's path with the same separator as the grids' Tag column and the reads (#6037 review). */
         Assert.Contains(plan.Rows, r => r.Kind == "tag" && r.Label == "A" + QueryTagReadScope.PathSeparator + "A2");
     }
-
-    private static double OwnCpu(QueryTagUsageRow row, QueryTagUsageTable table) =>
-        double.Parse(row.Cells[table.Columns.ToList().IndexOf("CPU (ms)") - 1], System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>#12805: an empty section says the range, and a tag row's label is a choice of the tag picker.</summary>
     [Fact]
