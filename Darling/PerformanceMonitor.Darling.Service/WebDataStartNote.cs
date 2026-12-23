@@ -621,11 +621,16 @@ internal static class WebDataStartNote
             return result;
         }
 
-        /* #12836: a window that ends before collection started says so, in place of the sentence that points at the collector. */
+        /* #12836: a window that ends before the data starts says so, in place of the sentence that points at the collector. Any
+           other unavailable answer goes on, so a partly covered window keeps the note its read admits (NothingFoundStatusByRead). */
         if (payload is not null && NotStartedReads.Contains(tool)
             && payload["status"] is JsonValue word && word.TryGetValue<string>(out var said) && said == "unavailable")
         {
-            return await AddNotStartedAsync(postgres, tool, server, hours, asOf, sources, payload, result, logger, cancellationToken);
+            var answered = await AddNotStartedAsync(postgres, tool, server, hours, asOf, sources, payload, result, logger, cancellationToken);
+            if (!ReferenceEquals(answered, result))
+            {
+                return answered;
+            }
         }
 
         /* Strips the parsed copy: a note goes out on it. The early returns below send `result` itself, and AddAsync strips the

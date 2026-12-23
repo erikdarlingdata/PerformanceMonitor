@@ -366,10 +366,11 @@ public sealed class WebDataStartNoteLiveTests
     /// <summary>#12836: a server registered months before the read's first row, another collector logging since. That is a collector an
     /// upgrade added, and a table whose older rows are purged, so the sentence must not say collection had not started.</summary>
     [Theory]
-    [InlineData("get_pg_connection_trend", "pg_connection_stats", null)]
-    [InlineData("get_pg_connections", "pg_connection_stats", null)]
-    [InlineData("get_pg_progress", "pg_progress", "pg_progress")]
-    public async Task AWindowThatEndsBeforeTheData_SaysWhereTheDataStarts_AgainstDevPostgres(string read, string table, string? collector)
+    [InlineData("get_pg_connection_trend", "pg_connection_stats", null, true)]
+    [InlineData("get_pg_connections", "pg_connection_stats", null, true)]
+    [InlineData("get_pg_progress", "pg_progress", "pg_progress", false)]
+    public async Task AWindowThatEndsBeforeTheData_SaysWhereTheDataStarts_AgainstDevPostgres(
+        string read, string table, string? collector, bool notedWhenPartlyCovered)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var store = await Store.CreateAsync(ct);
@@ -388,6 +389,10 @@ public sealed class WebDataStartNoteLiveTests
 
         /* A window the data reaches keeps the read's own sentence. */
         Assert.Same(unavailable, await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, null, unavailable, null, ct));
+
+        /* A partly covered one keeps the data-start note of a read whose unavailable answer means it found nothing. */
+        var partly = await WebDataStartNote.AddAsync(store.DataSource, read, name, 96, null, unavailable, null, ct);
+        Assert.Equal(notedWhenPartlyCovered, JsonNode.Parse(partly)!["window_truncated"]?.GetValue<bool>() == true);
     }
 
     /// <summary>Each event read: table, the column that holds the event's own time, and the tool's rows key.</summary>
