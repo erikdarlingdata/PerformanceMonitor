@@ -293,7 +293,7 @@ function snapshotSection(key, server, row, w) {
         data.truncated ? el("div", { class: "strip notice", text: "The grid shows the newest 1,000 snapshots of the window." }) : null,
         snapshotGrid(server, data, key),
       ]);
-    } else if (res.kind === "error") body = el("div", { class: "strip empty", text: res.message || "The snapshots could not be read." });
+    } else if (res.kind === "error") body = el("div", { class: "strip error", text: res.message || "The snapshots could not be read." });
     else body = replyStrip(res, "No snapshots are stored for this query in this window.");
   }
   return el("div", {}, [button, body]);

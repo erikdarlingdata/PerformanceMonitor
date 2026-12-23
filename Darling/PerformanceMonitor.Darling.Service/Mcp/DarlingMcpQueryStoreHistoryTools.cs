@@ -663,7 +663,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         AND   query_id = $3
         AND   collection_time > $4
         AND   collection_time <= $5
-        ORDER BY collection_time ASC, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+        ORDER BY collection_time DESC, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
         LIMIT $6 OFFSET $7
         """;
 
