@@ -35,7 +35,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// <para>Says nothing when the window is covered, nothing in scope holds a row or logged a run, the answer is an error or
 /// a status other than the read's nothing-found word (<see cref="NothingFoundStatusByRead"/>, #6130), the window is at
 /// most the 90-minute slack, or the probe fails. A failed probe costs the notice, never the rows. The
-/// <see cref="NotStartedReads"/> are the exception for a window that ends before their data starts.</para>
+/// <see cref="NotStartedReads"/> and the sparse reads over a past window are the exception when it ends before their data starts.</para>
 /// </summary>
 internal static class WebDataStartNote
 {
@@ -182,8 +182,9 @@ internal static class WebDataStartNote
 
     /// <summary>
     /// Listed reads whose rows are sparse (a row only while the thing exists), probed on the collector's logged runs, not
-    /// the table (#4966). Each name must be one <see cref="DataWindowFloor.Source.ForCollectorRuns"/> accepts (it throws
-    /// otherwise). The read stays in <see cref="TableByRead"/> too, and this map is consulted first.
+    /// the table (#4966), with the table's own purge edge (#12880). Each name must be one
+    /// <see cref="DataWindowFloor.Source.ForSparseCollectorRuns"/> accepts. The read stays in <see cref="TableByRead"/> too, and this
+    /// map is consulted first.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> CollectorRunsByRead = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -261,7 +262,7 @@ internal static class WebDataStartNote
     {
         if (CollectorRunsByRead.TryGetValue(read, out var collector))
         {
-            source = DataWindowFloor.Source.ForCollectorRuns(collector);
+            source = DataWindowFloor.Source.ForSparseCollectorRuns(collector, DarlingRetention.EffectivePurgeRetentionDays(collector, 1));
             return true;
         }
 
@@ -387,11 +388,9 @@ internal static class WebDataStartNote
         ["get_deadlocks"] = "empty",
         ["get_deadlock_detail"] = "empty",
 
-        /* The horizon read answers empty only when the collector captured in the window and recorded none (it answers
-           unavailable when no capture is logged), so it is the one of the vacuum, horizon, slot and write reads that says "looked
-           and found nothing". Wraparound answers unavailable, autovacuum and slots empty, and write stats empty for a window too short
-           to difference: none of them is admitted, so the web does not use those words for them. (The MCP all-clear for
-           autovacuum and slots does probe the collector's logged runs before it claims a quiet window; the web answer does not.) */
+        /* The horizon read answers empty only when the collector captured in the window and recorded none, so it says "looked and
+           found nothing". Wraparound, autovacuum, slots and write stats are not admitted: a partly covered window gets no note on
+           their empty or unavailable answer (autovacuum and slots probe only a past window that ends before their data starts). */
         ["get_pg_xmin_horizon"] = "empty",
 
         /* Index usage (#4966): empty means collection ran and every index is under the size floor, a looked-and-found-nothing answer.
@@ -622,14 +621,13 @@ internal static class WebDataStartNote
             return result;
         }
 
-        /* #12836: a window that ends before the data starts says so, in place of the read's own sentence. Any other answer goes on,
-           so a partly covered window keeps the note its read admits (NothingFoundStatusByRead). "empty" is Operation Progress over
-           logged runs whose rows are purged, which only a window with its own end can reach. */
-        if (payload is not null && NotStartedReads.Contains(tool)
+        /* #12836, #12880: a window ending before the data starts says so ("empty" only with its own end), else the note below
+           applies. The other sparse reads probe only a past window: one ending now cannot lie before their table edge. */
+        if (payload is not null && (NotStartedReads.Contains(tool) || (asOf is not null && CollectorRunsByRead.ContainsKey(tool)))
             && payload["status"] is JsonValue word && word.TryGetValue<string>(out var said)
             && (said == "unavailable" || (said == "empty" && asOf is not null)))
         {
-            var answered = await AddNotStartedAsync(postgres, tool, server, hours, asOf, sources[0], said, payload, result, logger, cancellationToken);
+            var answered = await AddNotStartedAsync(postgres, tool, server, hours, asOf, sources[0], payload, result, logger, cancellationToken);
             if (!ReferenceEquals(answered, result))
             {
                 return answered;
@@ -738,7 +736,7 @@ internal static class WebDataStartNote
 
     /* Probes from the window's start to now, so it runs only for an answer that holds nothing. */
     private static async Task<string> AddNotStartedAsync(
-        NpgsqlDataSource postgres, string tool, string server, int hours, string? asOf, DataWindowFloor.Source source, string said,
+        NpgsqlDataSource postgres, string tool, string server, int hours, string? asOf, DataWindowFloor.Source source,
         JsonObject payload, string result, ILogger? logger, CancellationToken cancellationToken)
     {
         try
@@ -749,10 +747,9 @@ internal static class WebDataStartNote
                 return result;
             }
 
-            /* The table's own edge, not the logged runs': pg_progress keeps its rows for less time than the log keeps its runs. */
             var windowStart = windowEnd.AddHours(-hours);
             var first = await DataWindowFloor.GetAsync(
-                postgres, [DataWindowFloor.Source.ForCollectorTable(TableByRead[tool])], [resolved.ServerName], windowStart, DateTime.UtcNow,
+                postgres, [source], [resolved.ServerName], windowStart, DateTime.UtcNow,
                 StorageCommandDeadlines.McpReadSeconds, cancellationToken);
             if (first is not { } start || start <= windowEnd)
             {
@@ -760,8 +757,7 @@ internal static class WebDataStartNote
             }
 
             /* Data on both sides of the window is a gap in the collector's history, so the read's own sentence stands. */
-            if (said == "unavailable"
-                && await DataWindowFloor.HoldsRowAtOrBeforeAsync(postgres, source, resolved.ServerId, windowStart, StorageCommandDeadlines.McpReadSeconds, cancellationToken))
+            if (await DataWindowFloor.HoldsRowAtOrBeforeAsync(postgres, source, resolved.ServerId, windowStart, StorageCommandDeadlines.McpReadSeconds, cancellationToken))
             {
                 return result;
             }
