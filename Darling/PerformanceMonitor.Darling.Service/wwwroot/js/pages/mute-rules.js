@@ -518,14 +518,30 @@ function fieldRow(key, label, type) {
     form.values[key] = input.value;
     form.confirmEmpty = false;
   });
-  return el("label", { class: "mute-field" }, [
+  const row = el("label", { class: "mute-field" }, [
     el("span", { class: "mute-label", text: label }),
     input,
     form.errors[key] ? el("span", { class: "mute-rules-field-error", text: form.errors[key] }) : null,
   ]);
+  if (type === "datetime-local") (form.boxes || (form.boxes = {}))[key] = { input, row, note: null };
+  return row;
+}
+
+/** True when a date and time box is half-typed. Its value is then "", which would be sent as no time, so the refusal is added
+ *  under the box without redrawing the form: a redraw would blank what was typed. */
+function halfTyped() {
+  let found = false;
+  for (const [key, box] of Object.entries(form.boxes || {})) {
+    const bad = !!(box.input.validity && box.input.validity.badInput);
+    if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error" })));
+    if (box.note) box.note.textContent = bad ? (key === STARTS ? "Starts" : "Expires") + " must be a complete date and time, or blank." : "";
+    found = found || bad;
+  }
+  return found;
 }
 
 async function submit() {
+  if (halfTyped()) return;
   form.errors = {};
   form.banner = null;
   form.exists = null;

@@ -639,13 +639,7 @@ function conditionSection(model, onChange) {
 
   /** A numeric input bound to model[key], re-checking save state + preview on every edit (like the old warn/crit). */
   function numField(label, key, placeholder) {
-    const input = el("input", { class: "editor-input", type: "number", step: "any", placeholder, "aria-label": label });
-    input.value = model[key];
-    input.addEventListener("input", () => {
-      model[key] = input.value;
-      onChange();
-    });
-    return field(label, input);
+    return field(label, thresholdInput(model, label, key, placeholder, onChange));
   }
 
   function drawCondition() {
@@ -719,6 +713,17 @@ function windowLabel(hours) {
     return "Last " + mins + (mins === 1 ? " minute" : " minutes");
   }
   return "Last " + hours + (hours === 1 ? " hour" : " hours");
+}
+
+/** One threshold or bound box, bound to model[key]. */
+function thresholdInput(model, label, key, placeholder, onChange) {
+  const input = el("input", { class: "editor-input", type: "number", step: "any", placeholder, "aria-label": label });
+  input.value = model[key];
+  input.addEventListener("input", () => {
+    model[key] = typedText(input);
+    onChange();
+  });
+  return input;
 }
 
 /* ─────────────────────────── hysteresis ─────────────────────────── */

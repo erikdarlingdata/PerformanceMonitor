@@ -211,6 +211,24 @@ try {
       button(main, "Save").fire("click"); await tick();
       out.blankBody = writes[writes.length - 1].req;
     },
+    async halfTypedExpiry() {
+      const main = newMain(); await page.renderKnownPatterns(main);
+      button(main, "New known pattern").fire("click");
+      type(main, "note", "Known quiet.");
+      field(main, "expires_at_utc").validity = { badInput: true };
+      button(main, "Save").fire("click"); await tick();
+      button(main, "Save").fire("click"); await tick();
+      out.writes = writes.length;
+      out.message = role(main, "box-refusal").textContent;
+    },
+    async untouchedExpiry() {
+      entries = [entry({ expires_at_utc: "2030-01-02T03:04:47.0000000" })];
+      const main = newMain(); await page.renderKnownPatterns(main);
+      button(main, "Edit").fire("click");
+      type(main, "note", "Nightly backup, moved.");
+      button(main, "Save").fire("click"); await tick();
+      out.expires = writes[0].req.expires_at_utc;
+    },
     async anyScope() {
       const main = newMain(); await page.renderKnownPatterns(main);
       button(main, "New known pattern").fire("click");

@@ -85,6 +85,16 @@ public sealed class MuteRulesBehaviourTests
         Assert.False(changed.TryGetProperty("starts_at_utc", out _));
     }
 
+    /// <summary>#12950: a half-typed end has no value in the browser. It is refused, on a second Save too, not sent as null.</summary>
+    [Fact]
+    public void AHalfTypedEnd_IsRefused_AndASecondSaveSendsNothingEither()
+    {
+        if (!TryRun("halfTypedEnd", out var r)) return;
+
+        Assert.Equal(0, r.GetProperty("sent").GetInt32());
+        Assert.Equal("Expires must be a complete date and time, or blank.", r.GetProperty("message").GetString());
+    }
+
     [Fact]
     public void ABlankedField_IsSentAsAnExplicitNull()
     {

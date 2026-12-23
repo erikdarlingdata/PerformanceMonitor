@@ -255,6 +255,23 @@ public sealed class KnownPatternsPageBehaviourTests
         Assert.Equal(-1714925380, body.GetProperty("server_id").GetInt32());
     }
 
+    /// <summary>#12950: a half-typed expiry has no value in the browser. It is refused, on a second Save too, not saved as never.</summary>
+    [Fact]
+    public void AHalfTypedExpiry_IsRefused_AndASecondSaveSendsNothingEither()
+    {
+        var r = Run("halfTypedExpiry");
+
+        Assert.Equal(0, r.GetProperty("writes").GetInt32());
+        Assert.Equal("Expires must be a complete date and time, or blank.", r.GetProperty("message").GetString());
+    }
+
+    /// <summary>#12950: the box holds minutes, so an expiry nobody changed is sent with the stored seconds.</summary>
+    [Fact]
+    public void AnUntouchedExpiry_IsSentAsStored()
+    {
+        Assert.Equal("2030-01-02T03:04:47.000Z", Run("untouchedExpiry").GetProperty("expires").GetString());
+    }
+
     /// <summary>#12950: a window that is not a whole number from 0 to 720 is refused on the page and nothing is sent. Blank is still
     /// sent as none. The box is a text box, so half-typed text is not read as blank.</summary>
     [Fact]

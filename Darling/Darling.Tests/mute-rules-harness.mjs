@@ -20,8 +20,12 @@ const context = vm.createContext({
   reportSessionExpired: () => { expiredCalls++; },
   browserZoneOrBlank: () => Intl.DateTimeFormat().resolvedOptions().timeZone || "", /* util.js, same body */
   storeHeaders: (h) => h, /* util.js: adds X-Darling-Store behind a front door (#6840); a store is not behind one */
+  el: (tag, attrs = {}, children = []) => ({
+    value: attrs.value, textContent: attrs.text || "", children: children.filter(Boolean),
+    appendChild(c) { this.children.push(c); }, addEventListener() {},
+  }),
 });
-vm.runInContext(source + "\nglobalThis.__p = { TEXT_FIELDS, actionOf, scheduleOf, scheduleCell, valuesOf, formToCreateBody, buildPatch, isEmptyCreate, interpretWrite, EMPTY_CREATE_WARNING, send, closeForm, parsePrefill, openForm: (f) => { form = { errors: {}, ...f }; }, setLast: (v) => { lastPrefillQuery = v; }, getLast: () => lastPrefillQuery };", context);
+vm.runInContext(source + "\nglobalThis.__p = { TEXT_FIELDS, actionOf, scheduleOf, scheduleCell, valuesOf, formToCreateBody, buildPatch, isEmptyCreate, interpretWrite, EMPTY_CREATE_WARNING, send, closeForm, parsePrefill, openForm: (f) => { form = { errors: {}, ...f }; }, setLast: (v) => { lastPrefillQuery = v; }, getLast: () => lastPrefillQuery, fieldRow, submit };", context);
 const ctx2 = vm.createContext({});
 vm.runInContext(ctxSource + "\nglobalThis.__c = { mutePrefillParams, parseDetailContext };", ctx2);
 const c = ctx2.__c;
@@ -93,6 +97,16 @@ const scenarios = {
       reasonOnly: j(p.buildPatch(rule, { ...form, reason: "now quiet" })),
       changedEnd: j(p.buildPatch(rule, { ...form, expires_at_utc: "2026-08-03T09:00" })),
     };
+  },
+  halfTypedEnd: async () => {
+    let sent = 0;
+    context.fetch = async () => { sent++; return { status: 400, text: async () => "{}" }; };
+    p.openForm({ mode: "edit", id: "r1", original: expiring, values: formOf({}) });
+    const row = p.fieldRow("expires_at_utc", "Expires (local time; blank = never)", "datetime-local");
+    row.children[1].validity = { badInput: true };
+    await p.submit();
+    await p.submit();
+    return { sent, message: row.children[2] ? row.children[2].textContent : null };
   },
   patch: () => ({
     onlyChanged: j(p.buildPatch(original, formOf({ reason: "now quiet", expires_at_utc: "" }))),

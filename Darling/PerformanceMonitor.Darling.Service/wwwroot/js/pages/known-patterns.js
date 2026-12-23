@@ -52,9 +52,15 @@ export function formRefusal(values) {
   return "Window, minutes either side must be a whole number from 0 to " + MAX_WINDOW + ", or blank for " + DEFAULT_WINDOW + ".";
 }
 
+/** The box holds minutes, so an untouched expiry is sent as the stored instant, seconds included. */
+function expiryToSend(boxText, stored) {
+  if (!stored || boxText !== isoToLocalInput(stored)) return localInputToIso(boxText);
+  return parseUtc(stored).toISOString();
+}
+
 /** The write body for a form's raw string values. Blank server, metric, time and expiry are null (any / never); blank zone is the
  *  browser's zone only when a time of day is set. The whole entry is sent every time: PUT replaces. */
-export function formToBody(values, zoneFallback) {
+export function formToBody(values, zoneFallback, storedExpiry) {
   const text = (k) => (values[k] == null ? "" : String(values[k]).trim());
   const time = text("time_of_day");
   const zone = text("time_zone");
@@ -67,7 +73,7 @@ export function formToBody(values, zoneFallback) {
     time_zone: time ? zone || zoneFallback || null : null,
     window_minutes: time && /^\d+$/.test(windowText) ? Number(windowText) : null,
     note: values.note == null ? "" : String(values.note),
-    expires_at_utc: localInputToIso(text("expires_at_utc")),
+    expires_at_utc: expiryToSend(text("expires_at_utc"), storedExpiry),
   };
 }
 
@@ -245,7 +251,7 @@ function entryRow(e, canEdit) {
   ];
   if (canEdit) {
     cells.push(el("td", { class: "mute-actions" }, [
-      el("button", { class: "btn", type: "button", text: "Edit", onClick: () => openForm({ mode: "edit", id: e.id, values: valuesOf(e, browserZoneOrBlank()) }) }),
+      el("button", { class: "btn", type: "button", text: "Edit", onClick: () => openForm({ mode: "edit", id: e.id, storedExpiry: e.expires_at_utc, values: valuesOf(e, browserZoneOrBlank()) }) }),
       el("button", { class: "btn", type: "button", text: "Delete", onClick: () => remove(e) }),
     ]));
   }
@@ -303,6 +309,9 @@ function serverSelect() {
 }
 
 function formNode() {
+  const expires = textInput("expires_at_utc", "Expires", "datetime-local");
+  const expiresRow = labelled("Expires (local time; blank = never)", expires);
+  form.expiresBox = { input: expires, row: expiresRow, note: null };
   const counter = el("span", { class: "meta", "data-role": "note-counter", text: noteCounter(form.values.note).text });
   const note = el("textarea", { class: "mute-input", rows: "3", "aria-label": "Note", "data-field": "note" });
   note.value = form.values.note || "";
@@ -324,7 +333,7 @@ function formNode() {
     labelled("Time zone (IANA id)", textInput("time_zone", "Time zone", "text", { placeholder: browserZoneOrBlank() })),
     labelled("Window, minutes either side (0 to " + MAX_WINDOW + ", blank = " + DEFAULT_WINDOW + ")", textInput("window_minutes", "Window minutes", "text", { inputmode: "numeric" })),
     labelled("Note (required, " + MAX_NOTE + " characters at most)", note, counter),
-    labelled("Expires (local time; blank = never)", textInput("expires_at_utc", "Expires", "datetime-local")),
+    expiresRow,
     el("div", { class: "form-actions" }, [
       saveButton,
       el("button", { class: "btn", type: "button", text: "Cancel", onClick: closeForm }),
@@ -332,16 +341,26 @@ function formNode() {
   ]);
 }
 
+/** True when the date and time box is half-typed. Its value is then "", which would be sent as never, so the refusal is added
+ *  under the box without redrawing the form: a redraw would blank what was typed. */
+function halfTyped(box) {
+  const bad = !!(box && box.input.validity && box.input.validity.badInput);
+  if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error", "data-role": "box-refusal" })));
+  if (box && box.note) box.note.textContent = bad ? "Expires must be a complete date and time, or blank." : "";
+  return bad;
+}
+
 async function submit() {
   if (busy || !form) return;
   const f = form;
+  if (halfTyped(f.expiresBox)) return;
   f.banner = formRefusal(f.values);
   if (f.banner) return drawForm();
   busy = true;
   if (saveButton) saveButton.disabled = true;
   let res;
   try {
-    const body = formToBody(f.values, browserZoneOrBlank());
+    const body = formToBody(f.values, browserZoneOrBlank(), f.storedExpiry);
     res = f.mode === "create" ? await createEntry(body) : await replaceEntry(f.id, body);
   } finally {
     busy = false;

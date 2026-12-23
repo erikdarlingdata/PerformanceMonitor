@@ -35,7 +35,7 @@ let mod;
 try {
   fs.cpSync(jsDir, dir, { recursive: true });
   const file = path.join(dir, "alert-editor.js");
-  fs.appendFileSync(file, "\nexport { definitionToModel as __scopeHarnessLoad, modelToDefinition as __scopeHarnessSave, previewRequest as __scopeHarnessPreview, hysteresisSection as __harnessSamples, advancedSection as __harnessAdvanced, alertSaveBlocker as __harnessBlocker, readyToCheck as __harnessReady };\n");
+  fs.appendFileSync(file, "\nexport { definitionToModel as __scopeHarnessLoad, modelToDefinition as __scopeHarnessSave, previewRequest as __scopeHarnessPreview, hysteresisSection as __harnessSamples, advancedSection as __harnessAdvanced, alertSaveBlocker as __harnessBlocker, readyToCheck as __harnessReady, thresholdInput as __harnessThreshold };\n");
   mod = await import(pathToFileURL(file).href);
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
@@ -80,7 +80,18 @@ function typed(label, text, badInput) {
   return { blocker: mod.__harnessBlocker(model), previews: mod.__harnessReady(model), hysteresis: def.hysteresis, interval: def.evaluationIntervalSeconds ?? null };
 }
 
+/* #12950: a threshold box holding text the browser cannot read. */
+function unreadableCritical() {
+  const model = mod.__scopeHarnessLoad({ metric, predicate }, "rule", "", true);
+  const input = mod.__harnessThreshold(model, "Critical threshold", "critical", "", noop);
+  input.value = "";
+  input.validity = { badInput: true };
+  input.listeners.input();
+  return mod.__harnessBlocker(model);
+}
+
 console.log(JSON.stringify({
+  critical: unreadableCritical(),
   breach: ["0", "-2", "2.5"].map((t) => typed("Breach samples", t)),
   clear: ["0", "-2", "2.5"].map((t) => typed("Clear samples", t)),
   interval: [typed("Evaluation interval (seconds)", "90.5"), typed("Evaluation interval (seconds)", "", true)],
