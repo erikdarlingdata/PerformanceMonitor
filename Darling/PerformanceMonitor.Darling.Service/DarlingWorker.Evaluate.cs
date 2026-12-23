@@ -2759,7 +2759,7 @@ public sealed partial class DarlingWorker
     /// </summary>
     internal static HashSet<string> PgGateObserve(
         ConcurrentDictionary<string, (PersistenceState State, DateTime? LastSampleUtc)> gateState, string prefix, DateTime? sampleUtc,
-        IReadOnlySet<string> breachingSubjects, int breachSamples, int clearSamples)
+        IReadOnlySet<string> breachingSubjects, int breachSamples, int clearSamples, Func<string, DateTime?>? sampleOf = null)
     {
         var subjects = new HashSet<string>(breachingSubjects, StringComparer.Ordinal);
         foreach (var key in gateState.Keys)
@@ -2775,10 +2775,12 @@ public sealed partial class DarlingWorker
         {
             var key = prefix + subject;
             var (state, last) = gateState.TryGetValue(key, out var prior) ? prior : (PersistenceState.Initial, (DateTime?)null);
-            if (sampleUtc is null || last != sampleUtc)
+            /* #12844: a subject read from an older run than the family's newest advances on its own run's time. */
+            var at = sampleOf?.Invoke(subject) ?? sampleUtc;
+            if (at is null || last != at)
             {
                 state = AlertPersistenceGate.Evaluate(state, breachingSubjects.Contains(subject), breachSamples, clearSamples).State;
-                last = sampleUtc ?? last;
+                last = at ?? last;
             }
 
             if (state.Firing)
@@ -2911,6 +2913,29 @@ public sealed partial class DarlingWorker
                 (PostgresAlertEvaluator.PatroniMemberDownBreachSamples, PostgresAlertEvaluator.PatroniClearSamples));
         }
 
+        /* #12844: only a server with PgBouncer addresses is read. */
+        if (!string.IsNullOrWhiteSpace(runtime.Target.PgBouncerAddresses))
+        {
+            PostgresPgBouncerRead? pools = null;
+            await EvaluatePgStandingFamilyAsync(
+                runtime, snapshot, PostgresAlertEvaluator.PgBouncerWaitingMetric, PostgresAlertEvaluator.PgBouncerWaitingClearedTitle,
+                "PgBouncer clients waiting alert read",
+                pool => $"{snapshot.ServerName}: {pool}: no client is waiting, or the pool is no longer read",
+                async () =>
+                {
+                    pools = await adapter.GetPgBouncerPoolsAsync(
+                        runtime.ServerId,
+                        CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+                            StoreConfigProvider.ResolveSchedule("pg_pgbouncer_pools", runtime.ServerId, _scheduleOverrides).FrequencyMinutes),
+                        runtime.Target.PgBouncerAddresses.Contains(','),
+                        cancellationToken);
+                    return new PgStandingRead(pools.Status, pools.NewestSampleUtc, PostgresAlertEvaluator.EvaluatePgBouncerWaiting(pools));
+                },
+                cancellationToken,
+                (PostgresAlertEvaluator.PgBouncerBreachSamples, PostgresAlertEvaluator.PgBouncerClearSamples),
+                subject => pools?.SampleOf(subject));
+        }
+
         /* #12274: the Low Disk switch turns the PostgreSQL storage alert off with the SQL Server one, and a standing alert stays where it stands, as High CPU does. The bars are the shared
            Low Disk knobs as resolved for this server, so a per-server override of the SQL Server alert holds here too. */
         var alertSettings = new DarlingAlertSettings(config, _logger);
@@ -2946,7 +2971,7 @@ public sealed partial class DarlingWorker
     private async Task EvaluatePgStandingFamilyAsync(
         ServerRuntime runtime, AlertServerSnapshot snapshot, string metricName, string clearedTitle, string alertReadName,
         Func<string, string> clearedMessage, Func<Task<PgStandingRead>> read, CancellationToken cancellationToken,
-        (int BreachSamples, int ClearSamples)? gate = null)
+        (int BreachSamples, int ClearSamples)? gate = null, Func<string, DateTime?>? sampleOf = null)
     {
         var readClock = Stopwatch.StartNew();
         try
@@ -2969,7 +2994,7 @@ public sealed partial class DarlingWorker
                 /* #12287: a presence-shaped condition pages at K consecutive collections and closes after the clear count, so one breaching sample pages nothing and one dip clears nothing. */
                 var gateOpen = PgGateObserve(
                     _pgStandingGate, string.Create(CultureInfo.InvariantCulture, $"{snapshot.ServerKey}|{metricName}|"), result.NewestSampleUtc,
-                    firing, persistence.BreachSamples, persistence.ClearSamples);
+                    firing, persistence.BreachSamples, persistence.ClearSamples, sampleOf);
                 findings = result.Findings.Where(f => gateOpen.Contains(f.Subject)).ToList();
                 firing = gateOpen;
             }

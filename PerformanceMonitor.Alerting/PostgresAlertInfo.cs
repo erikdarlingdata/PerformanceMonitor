@@ -381,6 +381,40 @@ public sealed record PostgresPatroniRead(
     bool Paused,
     IReadOnlyList<PostgresPatroniMember> Members);
 
+/// <summary>#12844: one PgBouncer pool from the newest run in which its address answered.</summary>
+public sealed record PostgresPgBouncerPool(
+    string Address,
+    string Database,
+    string User,
+    long? ClientsWaiting,
+    long? MaxWaitUs,
+    long? ServersInUse,
+    long? PoolSize,
+    bool? Paused);
+
+/// <summary>#12844: the waiting pools of a server's PgBouncer addresses. <paramref name="JudgedAtUtc"/> is, per address, the run its pools were judged on.</summary>
+public sealed record PostgresPgBouncerRead(
+    PostgresReadStatus Status,
+    DateTime? NewestSampleUtc,
+    bool ManyAddresses,
+    IReadOnlyList<PostgresPgBouncerPool> Pools,
+    IReadOnlyDictionary<string, DateTime> JudgedAtUtc)
+{
+    /// <summary>The run a subject was judged on, so a run its address did not answer is not counted as a new sample. Null when the address is not read.</summary>
+    public DateTime? SampleOf(string subject)
+    {
+        foreach (var (address, at) in JudgedAtUtc)
+        {
+            if (!ManyAddresses || subject.EndsWith(" on " + address, StringComparison.Ordinal))
+            {
+                return at;
+            }
+        }
+
+        return null;
+    }
+}
+
 /// <summary>One volume of the storage alert. Total and percent are null when no honest percent exists: RDS
 /// autoscaling or no allocated size, and Aurora local storage (#12274).</summary>
 /// <param name="Volume">Mount point, <c>RDS storage</c> or <c>Aurora local storage</c>.</param>

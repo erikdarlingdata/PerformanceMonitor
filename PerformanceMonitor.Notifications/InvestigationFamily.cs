@@ -114,6 +114,8 @@ public static class InvestigationFamily
         /* #12875: a Patroni cluster's leader and members, the replication lag alert's room. */
         ["PostgreSQL Cluster No Leader"] = Availability,
         ["PostgreSQL Cluster Member Down"] = Availability,
+        /* #12844: the connection saturation alert's family. */
+        ["PgBouncer Clients Waiting"] = Availability,
         /* #12274: the PostgreSQL twin of "Volume Free Space". */
         ["PostgreSQL Low Storage"] = Resources,
         /* Not in the draft: the target cannot be reached. */

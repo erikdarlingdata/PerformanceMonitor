@@ -77,6 +77,7 @@ internal static class DarlingTriageEndpoint
         (PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagMetric),
         (PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniNoLeaderClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniNoLeaderMetric),
         (PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniMemberDownClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniMemberDownMetric),
+        (PerformanceMonitor.Alerting.PostgresAlertEvaluator.PgBouncerWaitingClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.PgBouncerWaitingMetric),
         (PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowMetric),
         (PerformanceMonitor.Alerting.WaitPileupEvaluator.ClearedTitle, PerformanceMonitor.Alerting.WaitPileupEvaluator.MetricName),
         ("tempdb Space Resolved", "tempdb Space"),
@@ -393,6 +394,11 @@ internal static class DarlingTriageEndpoint
             },
             /* #12274: the sessions that hold the connections. */
             ["PostgreSQL Connection Saturation"] = new[]
+            {
+                S("Connections", "get_pg_connections", ("hours", "1"), ("limit", "25")),
+                S("Session states", "get_pg_session_states", ("hours", "1"), ("limit", "25")),
+            },
+            ["PgBouncer Clients Waiting"] = new[]
             {
                 S("Connections", "get_pg_connections", ("hours", "1"), ("limit", "25")),
                 S("Session states", "get_pg_session_states", ("hours", "1"), ("limit", "25")),

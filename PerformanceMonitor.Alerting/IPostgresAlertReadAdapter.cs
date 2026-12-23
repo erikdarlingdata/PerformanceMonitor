@@ -97,6 +97,12 @@ public interface IPostgresAlertReadAdapter
     Task<PostgresPatroniRead> GetPatroniAsync(int serverId, int collectorMinutes, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// #12844: the pools with clients waiting, per address from its newest <c>pg_pgbouncer_pools</c> run that answered inside the freshness
+    /// floor. <paramref name="manyAddresses"/> says the server has more than one address set.
+    /// </summary>
+    Task<PostgresPgBouncerRead> GetPgBouncerPoolsAsync(int serverId, int collectorMinutes, bool manyAddresses, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// #12274: free space of each volume the server has a source for. Self-hosted: the data directory's volume and other real mounts from
     /// the newest <c>pg_host_stats</c> row (<c>system_stats</c>). RDS: <c>FreeStorageSpace</c> and stored allocated
     /// size. Aurora: <c>FreeLocalStorage</c>.

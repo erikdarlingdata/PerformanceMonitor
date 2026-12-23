@@ -1146,6 +1146,99 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         return new PostgresPatroniRead(status, newest, scope, paused, members);
     }
 
+    /// <summary>
+    /// #12844: of server <c>$1</c>'s runs since <c>$2</c>, each address's newest answered run and its pools at or over <c>$3</c> waiters and
+    /// <c>$4</c> microseconds, worst wait first.
+    /// </summary>
+    internal const string PgBouncerPoolsSql = """
+        WITH recent AS (
+            SELECT collection_time, pgbouncer_address, is_total, console_status, database_name, username, clients_waiting, max_wait_us,
+                   servers_active, servers_used, servers_tested, servers_login, pool_size, paused
+            FROM pg_pgbouncer_pools
+            WHERE server_id = $1
+            AND   collection_time >= $2
+        ),
+        answered AS (
+            SELECT pgbouncer_address, MAX(collection_time) AS judged
+            FROM recent
+            WHERE is_total AND console_status = 'ok'
+            GROUP BY pgbouncer_address
+        ),
+        breach AS (
+            SELECT r.*
+            FROM recent AS r
+            JOIN answered AS a ON a.pgbouncer_address = r.pgbouncer_address AND a.judged = r.collection_time
+            WHERE NOT r.is_total
+            AND   r.clients_waiting >= $3
+            AND   r.max_wait_us >= $4
+            ORDER BY r.max_wait_us DESC
+            LIMIT 200
+        )
+        SELECT
+            h.newest,
+            a.pgbouncer_address,
+            a.judged,
+            b.database_name,
+            b.username,
+            b.clients_waiting,
+            b.max_wait_us,
+            b.servers_active + b.servers_used + b.servers_tested + b.servers_login AS servers_in_use,
+            b.pool_size,
+            b.paused
+        FROM (SELECT MAX(collection_time) AS newest FROM recent) AS h
+        LEFT JOIN answered AS a ON TRUE
+        LEFT JOIN breach AS b ON b.pgbouncer_address = a.pgbouncer_address
+        ORDER BY b.max_wait_us DESC NULLS LAST
+        """;
+
+    /// <summary>#12844: the PgBouncer pools the waiting alert judges, in one round trip.</summary>
+    public async Task<PostgresPgBouncerRead> GetPgBouncerPoolsAsync(
+        int serverId, int collectorMinutes, bool manyAddresses, CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        var freshFor = TimeSpan.FromMinutes(Math.Max(
+            (double)DarlingWorker.PgLongRunningSampleMaxCycles * Math.Max(1, collectorMinutes), DarlingWorker.PgLongRunningSampleFloorMinutes));
+        await using var command = _postgres.CreateCommand(PgBouncerPoolsSql);
+        command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(now - freshFor, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(1L);
+        command.Parameters.AddWithValue(PostgresAlertEvaluator.PgBouncerWaitMicroseconds);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        DateTime? newest = null;
+        var judged = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        var pools = new List<PostgresPgBouncerPool>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            newest = reader.IsDBNull(0) ? null : DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
+            if (reader.IsDBNull(1))
+            {
+                continue;
+            }
+
+            var address = reader.GetString(1);
+            judged[address] = DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc);
+            if (!reader.IsDBNull(3) && !reader.IsDBNull(4))
+            {
+                pools.Add(new PostgresPgBouncerPool(
+                    address,
+                    reader.GetString(3),
+                    reader.GetString(4),
+                    reader.IsDBNull(5) ? null : reader.GetInt64(5),
+                    reader.IsDBNull(6) ? null : reader.GetInt64(6),
+                    reader.IsDBNull(7) ? null : reader.GetInt64(7),
+                    reader.IsDBNull(8) ? null : reader.GetInt64(8),
+                    reader.IsDBNull(9) ? null : reader.GetBoolean(9)));
+            }
+        }
+
+        var status = newest is null || DarlingWorker.IsPgLongRunningSampleStale(newest, now, collectorMinutes)
+            ? PostgresReadStatus.NoSample
+            : PostgresReadStatus.Ok;
+        return new PostgresPgBouncerRead(status, newest, manyAddresses, pools, judged);
+    }
+
     /// <summary>#12274: the newest <c>pg_host_stats</c> row inside the freshness floor ($2, naive UTC) that carries a disk figure, and when it was collected. <c>$1</c> is the server id.</summary>
     internal const string StorageHostSql = """
         SELECT collection_time, data_dir_mount, data_dir_total_bytes, data_dir_free_bytes, disks
