@@ -885,8 +885,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
 
             /* A quiet hour before the server was registered: the server has collected, but not in this window. */
             var past = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "empty", 1, end.AddDays(-5)));
-            Assert.Equal("empty", past.GetProperty("status").GetString());
+            Assert.Equal("unavailable", past.GetProperty("status").GetString());
             var hints = past.GetProperty("hints");
+            Assert.Equal("not_held", hints.GetProperty("window_state").GetString());
             Assert.True(hints.GetProperty("window_truncated").GetBoolean());
             Assert.Equal(System.Text.Json.JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
             Assert.Contains("no collection of collection_log", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
@@ -942,7 +943,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             Assert.False(root.TryGetProperty("truncation_note", out _));
 
             var empty = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "probefail", 1, end.AddDays(-5)));
-            Assert.Equal("empty", empty.GetProperty("status").GetString());
-            Assert.False(empty.TryGetProperty("hints", out _));
+            /* #12948: an hour with no logged run was not watched, which needs no probe to say. */
+            Assert.Equal("unavailable", empty.GetProperty("status").GetString());
+            Assert.Equal("not_held", empty.GetProperty("hints").GetProperty("window_state").GetString());
         });
 }
