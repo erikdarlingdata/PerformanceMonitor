@@ -35,7 +35,7 @@ public sealed class PatroniClientTests
     private const string Marker = "body-text-that-must-never-be-quoted";
 
     private static string PatroniBody(string version = "4.1.0", string identifier = Identifier) =>
-        $$"""{"state":"running","role":"replica","database_system_identifier":"{{identifier}}","patroni":{"version":"{{version}}","scope":"orders","name":"pg2"}}""";
+        $$$"""{"state":"running","role":"replica","database_system_identifier":"{{{identifier}}}","patroni":{"version":"{{{version}}}","scope":"orders","name":"pg2"}}""";
 
     private static string ClusterBody(string members, string extra = "") => $$"""{"members":[{{members}}],"scope":"orders"{{extra}}}""";
 
