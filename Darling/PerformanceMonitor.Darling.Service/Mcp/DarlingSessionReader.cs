@@ -104,7 +104,7 @@ internal static class DarlingSessionReader
     /// hidden (#7573).
     /// </summary>
     private static string PopulationPredicate(string row, string head) => $$"""
-        ({{row}}.query_text NOT LIKE 'WAITFOR%' OR {{head}}.session_id IS NOT NULL)
+        ({{row}}.query_text IS NULL OR {{row}}.query_text NOT LIKE 'WAITFOR%' OR {{head}}.session_id IS NOT NULL)
             {{DatabaseFilter.All.Clause(row + ".database_name", 5)}}
             /*TAG:hash:{{row}}.query_hash*/
             AND   (NOT $6::boolean OR {{row}}.blocking_session_id > 0 OR {{head}}.session_id IS NOT NULL)

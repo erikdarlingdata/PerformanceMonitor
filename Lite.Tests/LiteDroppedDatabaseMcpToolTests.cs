@@ -11,6 +11,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -121,6 +122,38 @@ public sealed class LiteDroppedDatabaseMcpToolTests : IDisposable
         var one = Parse(await McpQueryTools.GetTopProceduresByCpu(_service, _serverManager, ServerName, 24, 1));
         Assert.Equal(new[] { "LiveDb" }, Databases(one, "procedures"));
         Assert.Equal(new[] { "GoneDb" }, LeftOut(one));
+    }
+
+    /* #12909: a later page counts the rows of the pages before it, so it does not name a database they showed. */
+    [Fact]
+    public async Task TopProcedures_ALaterPage_DoesNotNameADroppedDatabaseAnEarlierPageShowed()
+    {
+        await SeedDropAsync();
+        await ExecAsync(
+            "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1, $2, $3, 'x', 'OldDb', 6, 'ONLINE', false)",
+            _nextId++, Ago(180), _serverId);
+        await ProcedureAsync("LiveDb", "usp_Live", 100_000);
+        await ProcedureAsync("GoneDb", "usp_Gone", 900_000);
+        await ProcedureAsync("OldDb", "usp_Old", 500_000);
+
+        var second = Parse(await McpQueryTools.GetTopProceduresByCpu(_service, _serverManager, ServerName, 24, 1, offset: 1));
+        Assert.Equal(new[] { "GoneDb" }, Databases(second, "procedures"));
+        Assert.Equal(new[] { "OldDb" }, LeftOut(second));
+
+        var last = Parse(await McpQueryTools.GetTopProceduresByCpu(_service, _serverManager, ServerName, 24, 1, offset: 2));
+        Assert.Equal(new[] { "OldDb" }, Databases(last, "procedures"));
+        Assert.Empty(LeftOut(last));
+    }
+
+    /* #12909: offset and top share one limit, so a cut page never names a page the tool refuses. */
+    [Fact]
+    public async Task TopProcedures_RefuseAPageThatEndsPastTheLimit()
+    {
+        var past = Parse(await McpQueryTools.GetTopProceduresByCpu(_service, _serverManager, ServerName, 24, 1, offset: McpHelpers.MaxTop));
+        Assert.Equal("offset", past.GetProperty("hints").GetProperty("parameter").GetString());
+
+        var atTheLimit = Parse(await McpQueryTools.GetTopProceduresByCpu(_service, _serverManager, ServerName, 24, 1, offset: McpHelpers.MaxTop - 1));
+        Assert.False(atTheLimit.TryGetProperty("hints", out var hints) && hints.ValueKind == JsonValueKind.Object && hints.TryGetProperty("parameter", out _));
     }
 
     /* truncated says the window held more procedures than top, as Darling's twin writes it; the dropped databases' fill counts. */
