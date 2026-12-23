@@ -54,12 +54,12 @@ export function metricSpecFromDesc(desc) {
 }
 
 /**
- * Whether a composed-panel model is a legal alert metric source: a SCALAR panel (no timeBucket/topN) that names a
- * measure or ratio. An alert metric is a single value, so only a scalar panel can seed one — a timeseries/ranked
- * panel would carry a shape the alert editor can't use. Mirrors the CustomAlertRuleDefinition Scalar rule.
+ * Whether a composed-panel model can seed an alert metric: one value from a measure or ratio, with no timeBucket or topN.
+ * A grouped table is ranked by the server (#12833), so it holds no single value.
  */
 function isScalarMetricPanel(p) {
-  return !!p && p.shape === "scalar" && !!(p.measure || p.ratio);
+  const groupedTable = !!p && p.viz === "table" && (p.groupBy || []).length > 0;
+  return !!p && p.shape === "scalar" && !groupedTable && !!(p.measure || p.ratio);
 }
 
 /**
