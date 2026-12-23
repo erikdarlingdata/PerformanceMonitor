@@ -240,6 +240,10 @@ SELECT COALESCE(MAX(log_id), 0) + 1, @server_id, '{ServerName}', 'query_store_in
     {
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(ct, recentCpuUs: 1_000, timeouts: false);
+        await using (var connection = await rig.Postgres.OpenConnectionAsync(ct))
+        {
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", DateTime.UtcNow.AddHours(-170), DateTime.UtcNow, ct);
+        }
 
         var clear = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(rig.Postgres, ServerName, 168)).RootElement;
         Assert.Equal("empty", clear.GetProperty("status").GetString());

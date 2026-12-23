@@ -172,8 +172,7 @@ public sealed class DarlingMcpQueryHeatmapTools
                     ? DarlingMcpWindowNotice.Probe(postgres, "query_stats", resolved.ServerName, start, end, cancellationToken)
                     /* #8570: the rollup reaches further back than raw, so the floor is the earliest of the sources the read used. */
                     : DarlingMcpWindowNotice.Probe(postgres, DarlingQueryHeatmapReader.NoticeSources(coverage, plan, start), resolved.ServerName, start, end, cancellationToken),
-                start, end, "query_stats", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken,
-                watched: emptyAnswer ? DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, start, end, logger, cancellationToken, "query_stats") : null);
+                start, end, "query_stats", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken);
             var notice = await ReadNoticeAsync(emptyAnswer: false);
 
             var labels = DarlingQueryHeatmapReader.BucketLabels[parsedMetric];
@@ -365,6 +364,11 @@ public sealed class DarlingMcpQueryHeatmapTools
                 "unavailable",
                 $"{serverName} has query stats from outside this window but nothing collected IN the last {CountText.Plural(hours_back, "hour")}, so the grid has no columns rather than no hot cells. Widen hours_back, or check get_collection_health: a collector that stopped looks exactly like this.",
                 notice.AsHints()), cancellationToken);
+        }
+
+        if (!notice.IsUnavailable)
+        {
+            notice = notice.Judged(await CollectorWatchReader.JudgeAsync(postgres, serverId, null, "query_stats", start, end, cancellationToken: cancellationToken), end);
         }
 
         /* #12948: a filtered answer keeps its own sentence, and the part of the range nobody watched is said after it. */

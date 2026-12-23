@@ -107,9 +107,11 @@ public sealed class DarlingMcpClientTimeoutTools
             if (kind == ClientTimeoutsKind.Quiet)
             {
                 var quietNotice = await NoticeAsync(emptyAnswer: true);
+                /* #12948: a count of zero covers the runs there were, so the part nobody watched is said after it. */
+                var unwatched = quietNotice.WatchSentence is { } sentence ? " " + sentence : "";
                 return await DarlingMcpWindowNotice.FinishEmptyAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
-                    McpHelpers.Status("empty", ClientTimeoutsRead.EmptyMessage(resolved.DisplayName, reading!, hours_back), quietNotice.AsHints()),
+                    McpHelpers.Status("empty", ClientTimeoutsRead.EmptyMessage(resolved.DisplayName, reading!, hours_back) + unwatched, quietNotice.AsHints()),
                     quietNotice, cancellationToken, windowStart);
             }
 

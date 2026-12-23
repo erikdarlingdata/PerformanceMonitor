@@ -429,6 +429,7 @@ public sealed class DarlingQueryHeatmapLiveTests
                 caller to widen the window here would point them at the wrong problem.
             */
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), "0xIDLE", deltaExec: 0, deltaElapsed: 999_000);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_stats", baseNow.AddHours(-25), baseNow, ct);
 
             var idle = Root(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24));
             Assert.Equal("empty", idle.GetProperty("status").GetString());
@@ -654,16 +655,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTime), ServerId, ServerName,
             Db, queryHash, 60, deltaExec, 0L, deltaElapsed, 0L, 0L, "SELECT * FROM dbo.Widgets");
 
-    /// <summary>#12948: clean runs of the collector from <paramref name="from"/> to <paramref name="to"/>, on a server added before them, so the range between was watched.</summary>
-    private static async Task SeedWatchedAsync(NpgsqlConnection connection, CancellationToken ct, DateTime from, DateTime to)
-    {
-        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(from.AddHours(-15)));
-        await DarlingMcpTestData.ExecAsync(connection, ct, @"
-INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-SELECT row_number() OVER (), $1, $2, 'query_stats', t, 12, 'SUCCESS', 0 FROM generate_series($3::timestamp, $4::timestamp, interval '15 minutes') AS t",
-            ServerId, ServerName, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to));
-    }
-
     /// <summary>One <c>query_stats</c> collector run, for the read that asks the collector's newest outcome (#10212).</summary>
     private static async Task SeedRunAsync(NpgsqlConnection connection, CancellationToken ct, string status, DateTime collectionTime, string? error) =>
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
@@ -857,6 +848,7 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, 'query_stats', $3, 12, $4, 5, $5 FR
             Assert.Contains("no collection of query_stats", outsideHints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
 
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), "0xIDLE", deltaExec: 0, deltaElapsed: 999_000);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_stats", baseNow.AddHours(-25), baseNow, ct);
 
             var idle = Root(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24));
             Assert.Equal("empty", idle.GetProperty("status").GetString());
@@ -880,7 +872,7 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, 'query_stats', $3, 12, $4, 5, $5 FR
         {
             await SeedAsync(connection, ct, baseNow.AddHours(-3), "0xIDLE1", deltaExec: 0, deltaElapsed: 999_000);
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), "0xIDLE2", deltaExec: 0, deltaElapsed: 999_000);
-            await SeedWatchedAsync(connection, ct, baseNow.AddHours(-3), baseNow);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_stats", baseNow.AddHours(-3), baseNow, ct);
 
             var cut = Root(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24));
             Assert.Equal("empty", cut.GetProperty("status").GetString());

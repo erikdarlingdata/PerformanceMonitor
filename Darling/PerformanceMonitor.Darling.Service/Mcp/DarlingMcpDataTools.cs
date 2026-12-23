@@ -90,8 +90,8 @@ public sealed partial class DarlingMcpDataTools
     /// answered, so raw rows that are gone take nothing from the miss and only a range without a successful run does.
     /// </summary>
     private static async Task<string?> UnwatchedMissAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, string displayName, string collector, string table, DateTime start, DateTime end,
-        bool rolledUp, string factual, string filterNote, CancellationToken cancellationToken, object? filterApplied = null)
+        NpgsqlDataSource postgres, string serverName, string table, DateTime start, DateTime end,
+        Func<Task<string?>> whyNothingRan, bool rolledUp, string factual, string filterNote, CancellationToken cancellationToken, object? filterApplied = null)
     {
         var notice = await TableNoticeAsync(postgres, table, serverName, start, end, emptyAnswer: true, cancellationToken);
         var nothingRan = notice.WindowState is "not_watched" or "every_run_failed";
@@ -101,9 +101,7 @@ public sealed partial class DarlingMcpDataTools
         }
 
         /* #12948: an engine gap or a named skip says why nothing ran, so it answers before the range does. */
-        if (nothingRan
-            && (await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, displayName, collector, cancellationToken)
-                ?? await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, displayName, collector, cancellationToken)) is { } cause)
+        if (nothingRan && await whyNothingRan() is { } cause)
         {
             return cause;
         }

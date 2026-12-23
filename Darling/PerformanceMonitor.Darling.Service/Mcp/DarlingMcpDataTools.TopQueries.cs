@@ -265,7 +265,10 @@ public sealed partial class DarlingMcpDataTools
                 if (tagFilter.Active)
                 {
                     return await UnwatchedMissAsync(
-                        postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, "query_stats", "query_stats", requestedStart, now, rolledUp: hourly,
+                        postgres, resolved.ServerName, "query_stats", requestedStart, now,
+                        async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
+                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken),
+                        rolledUp: hourly,
                         $"No query-stats group on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'",
                         $"The tag filter was applied in SQL before the top-{top} ranking.", cancellationToken)
                     ?? McpHelpers.Status(
@@ -279,7 +282,10 @@ public sealed partial class DarlingMcpDataTools
                 if (minMaxDop > 0)
                 {
                     return await UnwatchedMissAsync(
-                        postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, "query_stats", "query_stats", requestedStart, now, rolledUp: hourly,
+                        postgres, resolved.ServerName, "query_stats", requestedStart, now,
+                        async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
+                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken),
+                        rolledUp: hourly,
                         $"No query-stats group on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} has a cached plan with lifetime max_dop >= {minMaxDop}",
                         "The filter was applied in SQL: drop parallel_only / min_dop to see the unfiltered ranking.", cancellationToken, filterApplied)
                     ?? McpHelpers.Status(
@@ -683,7 +689,9 @@ public sealed partial class DarlingMcpDataTools
                 if (tagFilter.Active)
                 {
                     var miss = await UnwatchedMissAsync(
-                        postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, "procedure_stats", "procedure_stats", requestedStart, now,
+                        postgres, resolved.ServerName, "procedure_stats", requestedStart, now,
+                        async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
+                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken),
                         rolledUp: routed.Tier == RetentionTier.Hourly,
                         $"No procedure on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'",
                         $"The tag filter was applied in SQL before the top-{top} ranking.", cancellationToken)

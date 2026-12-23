@@ -607,8 +607,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0, $6)",
             Assert.DoesNotContain("NOT an all-clear", message, StringComparison.Ordinal);
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean());
-            var start = hints.TryGetProperty("effective_start", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
-            Assert.Contains(McpHelpers.CutWindowClaim(start), message, StringComparison.Ordinal);
+            Assert.EndsWith($". The {Collector} collector did not run in this range, so nothing was watched.", message, StringComparison.Ordinal);
         });
 
     /* #6650: events of the tool's type WERE read in the window and its gate dropped them. The truncation answer must say

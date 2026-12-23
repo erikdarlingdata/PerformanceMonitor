@@ -178,7 +178,9 @@ public sealed partial class DarlingMcpDataTools
                 if (tagFilter.Active)
                 {
                     return await UnwatchedMissAsync(
-                        postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, "query_store", "query_store_stats", requestedStart, now,
+                        postgres, resolved.ServerName, "query_store_stats", requestedStart, now,
+                        async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
+                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken),
                         rolledUp: tablePlan is not null || read.DailyDaysUsed > 0,
                         $"No Query Store query on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'",
                         $"The tag filter was applied in SQL before the top-{top} ranking.", cancellationToken)

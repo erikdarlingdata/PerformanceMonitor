@@ -36,11 +36,11 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
     [InlineData("heatmap", "query_stats", "held", "A server that is up and idle looks exactly like this")]
     [InlineData("heatmap_filtered", "query_stats", "held", "A server that is up and idle looks exactly like this")]
     [InlineData("regressions", "query_store", "held", "this is the all-clear")]
-    [InlineData("timeouts", "attention", "held", "true negative rather than missing data")]
-    [InlineData("queries_tag", "query_stats", "held", "carries query tag 'NoSuchTag'. The tag filter was applied in SQL")]
+    [InlineData("timeouts", "attention", "held", "No client timeouts on")]
+    [InlineData("queries_tag", "query_stats", "held", "carries query tag 'untagged'. The tag filter was applied in SQL")]
     [InlineData("queries_parallel", "query_stats", "held", "has a cached plan with lifetime max_dop >= 2. The filter was applied in SQL over the whole window")]
-    [InlineData("procedures_tag", "procedure_stats", "held", "carries query tag 'NoSuchTag'. The tag filter was applied in SQL")]
-    [InlineData("query_store_tag", "query_store", "held", "carries query tag 'NoSuchTag'. The tag filter was applied in SQL")]
+    [InlineData("procedures_tag", "procedure_stats", "held", "carries query tag 'untagged'. The tag filter was applied in SQL")]
+    [InlineData("query_store_tag", "query_store", "held", "carries query tag 'untagged'. The tag filter was applied in SQL")]
     /* Stopped partway. */
     [InlineData("health_other_type", "system_health_events", "partway", "Not a blind spot.")]
     [InlineData("health_nothing_stored", "system_health_events", "partway", "true negative rather than missing data")]
@@ -48,22 +48,22 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
     [InlineData("heatmap", "query_stats", "partway", "A server that is up and idle looks exactly like this")]
     [InlineData("heatmap_filtered", "query_stats", "partway", null)]
     [InlineData("regressions", "query_store", "partway", "this is the all-clear")]
-    [InlineData("queries_tag", "query_stats", "partway", "carries query tag 'NoSuchTag'. The tag filter")]
+    [InlineData("queries_tag", "query_stats", "partway", "carries query tag 'untagged'. The tag filter")]
     [InlineData("queries_parallel", "query_stats", "partway", "over the whole window")]
-    [InlineData("procedures_tag", "procedure_stats", "partway", "carries query tag 'NoSuchTag'. The tag filter")]
-    [InlineData("query_store_tag", "query_store", "partway", "carries query tag 'NoSuchTag'. The tag filter")]
-    /* Watched from partway on: client timeouts only take a fresh newest run for a measurement. */
-    [InlineData("timeouts", "attention", "late", "true negative rather than missing data")]
+    [InlineData("procedures_tag", "procedure_stats", "partway", "carries query tag 'untagged'. The tag filter")]
+    [InlineData("query_store_tag", "query_store", "partway", "carries query tag 'untagged'. The tag filter")]
+    /* Watched from partway on: client timeouts only take a fresh newest run for an answer. */
+    [InlineData("timeouts", "attention", "late", null)]
     /* Every run failed. */
     [InlineData("health_other_type", "system_health_events", "failed", "Not a blind spot.")]
     [InlineData("wait_types", "wait_stats", "failed", "so this window was quiet")]
     [InlineData("heatmap", "query_stats", "failed", "A server that is up and idle looks exactly like this")]
     [InlineData("heatmap_filtered", "query_stats", "failed", null)]
     [InlineData("regressions", "query_store", "failed", "this is the all-clear")]
-    [InlineData("queries_tag", "query_stats", "failed", "carries query tag 'NoSuchTag'. The tag filter")]
+    [InlineData("queries_tag", "query_stats", "failed", "carries query tag 'untagged'. The tag filter")]
     [InlineData("queries_parallel", "query_stats", "failed", "over the whole window")]
-    [InlineData("procedures_tag", "procedure_stats", "failed", "carries query tag 'NoSuchTag'. The tag filter")]
-    [InlineData("query_store_tag", "query_store", "failed", "carries query tag 'NoSuchTag'. The tag filter")]
+    [InlineData("procedures_tag", "procedure_stats", "failed", "carries query tag 'untagged'. The tag filter")]
+    [InlineData("query_store_tag", "query_store", "failed", "carries query tag 'untagged'. The tag filter")]
     public async Task AnEmptyAnswer_ClaimsAQuietRange_OnlyWhenTheRangeWasWatchedToItsEnd_AgainstDevPostgres(string read, string collector, string runs, string? allClear)
     {
         var name = $"darling-mcp-watched-{read}-{runs}";
@@ -75,6 +75,8 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
             await WindowFloorLiveHarness.SeedServerAsync(connection, name, end.AddDays(-30), collector, null, 60, end, Tables, ct);
             await SeedRunsAsync(connection, name, collector, runs == "late" ? end.AddHours(-10) : end.AddHours(-26), runs == "partway" ? end.AddHours(-5) : end,
                 runs == "failed" ? "ERROR" : "SUCCESS", read == "health_nothing_stored" ? "event_file_events=0" : runs == "failed" ? "Execution Timeout Expired." : null, ct);
+            /* The server itself stays reachable: another collector keeps running, so the offline answer does not speak first. */
+            await SeedRunsAsync(connection, name, "cpu_utilization", end.AddHours(-26), end, "SUCCESS", null, ct);
             await SeedRowsAsync(connection, name, read, end, ct);
 
             var root = JsonDocument.Parse(await CallAsync(postgres, name, read, ct)).RootElement;
@@ -126,17 +128,17 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
         "heatmap_filtered" => DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, name, 24, database_name: Db),
         "regressions" => DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, name, 24, cancellationToken: ct),
         "timeouts" => DarlingMcpClientTimeoutTools.GetClientTimeouts(postgres, name, 24, cancellationToken: ct),
-        "queries_tag" => DarlingMcpDataTools.GetTopQueriesByCpu(postgres, name, 24, 10, tag: "NoSuchTag", cancellationToken: ct),
+        "queries_tag" => DarlingMcpDataTools.GetTopQueriesByCpu(postgres, name, 24, 10, tag: "untagged", cancellationToken: ct),
         "queries_parallel" => DarlingMcpDataTools.GetTopQueriesByCpu(postgres, name, 24, 10, parallel_only: true, cancellationToken: ct),
-        "procedures_tag" => DarlingMcpDataTools.GetTopProceduresByCpu(postgres, name, 24, 10, tag: "NoSuchTag", cancellationToken: ct),
-        "query_store_tag" => DarlingMcpDataTools.GetQueryStoreTop(postgres, name, 24, 10, tag: "NoSuchTag", cancellationToken: ct),
+        "procedures_tag" => DarlingMcpDataTools.GetTopProceduresByCpu(postgres, name, 24, 10, tag: "untagged", cancellationToken: ct),
+        "query_store_tag" => DarlingMcpDataTools.GetQueryStoreTop(postgres, name, 24, 10, tag: "untagged", cancellationToken: ct),
         _ => throw new ArgumentOutOfRangeException(nameof(read), read, null)
     };
 
     private static Task SeedRunsAsync(NpgsqlConnection connection, string name, string collector, DateTime from, DateTime to, string status, string? note, CancellationToken ct) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
-SELECT row_number() OVER (), $1, $2, $3, t, 10, $6, NULLIF($7, ''), 0 FROM generate_series($4::timestamp, $5::timestamp, interval '15 minutes') AS t",
+SELECT row_number() OVER () + (SELECT COALESCE(MAX(log_id), 0) FROM collection_log), $1, $2, $3, t, 10, $6, NULLIF($7, ''), 0 FROM generate_series($4::timestamp, $5::timestamp, interval '15 minutes') AS t",
             ServerIdHelper.GetDeterministicHashCode(name), name, collector, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to), status, note ?? "");
 
     /// <summary>The rows without which the read answers from an earlier branch: history before the range, or idle captures inside it.</summary>
