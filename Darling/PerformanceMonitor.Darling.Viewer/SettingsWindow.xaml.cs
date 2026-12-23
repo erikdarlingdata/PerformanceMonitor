@@ -1377,8 +1377,8 @@ public partial class SettingsWindow : Window
         if (int.TryParse(AlertFileGrowthLookbackMinutesBox.Text, out var growthLookback) && growthLookback is >= 5 and <= 1440)
             row.FileGrowthLookbackMinutes = growthLookback;
         /* #12805: the service clamps warning to 1..100 and critical to warning..100, so a value outside that is refused here. */
-        var warningOk = int.TryParse(AlertIdentityCapacityWarningBox.Text, out var identityWarning) && identityWarning is >= 1 and <= 100;
-        if (warningOk)
+        var identityWarningOk = int.TryParse(AlertIdentityCapacityWarningBox.Text, out var identityWarning) && identityWarning is >= 1 and <= 100;
+        if (identityWarningOk)
             row.IdentityCapacityWarningPercent = identityWarning;
         else
             errors.Add("Identity column warning percent must be a whole number from 1 to 100.", AlertIdentityCapacityWarningBox);
