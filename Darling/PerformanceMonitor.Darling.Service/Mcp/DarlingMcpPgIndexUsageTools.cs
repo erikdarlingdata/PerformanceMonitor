@@ -289,9 +289,9 @@ public sealed class DarlingMcpPgIndexUsageTools
         + "indexes than get_pg_index_bloat, which is the complete btree census with no size floor - 1,517 "
         + "against 2,500 on one measured target, a difference that is entirely that floor. Neither is "
         + "missing objects, and for indexes too large for get_pg_index_bloat to measure this is the only "
-        + "collector carrying their size over time. This is what bounds the page - read truncated to know "
-        + "whether the server held more indexes than were returned; it is observed by fetching one row past "
-        + "this cap, never inferred from a full page.")]
+        + "collector carrying their size over time. limit and the 32 KB reply budget (budget_note) bound the "
+        + "page - read truncated to know whether the server held more indexes than were returned; a cut by "
+        + "limit is observed by fetching one row past it, never inferred from a full page.")]
     public static Task<string> GetPgIndexUsage(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,

@@ -59,6 +59,7 @@ public sealed class McpReplyBudget12829LiveTests
         Assert.True(root.GetProperty("budget_truncated").GetBoolean());
         Assert.NotEmpty(root.GetProperty("budget_note").GetString()!);
         Assert.Equal(events[^1].GetProperty("occurred_at").GetDateTime(), root.GetProperty("oldest_returned_at").GetDateTime());
+        Assert.Equal(50, await WebCountAsync(source, "get_pg_log_events", $"hours_back=2&as_of={WebDataStartNote.FormatWindowEnd(end)}", "events"));
     });
 
     [Fact]
@@ -82,9 +83,7 @@ VALUES ($1,$2,$3,$4,'postgres','public','widget',$5, 0, 0,0,0,0, $6, 20000000, f
 
         var asOf = WebDataStartNote.FormatWindowEnd(end);
         var json = await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(source, ServerName, 24, as_of: asOf, cancellationToken: ct);
-        var context = new DefaultHttpContext();
-        context.Request.QueryString = new QueryString($"?server_name={ServerName}&hours_back=24&as_of={Uri.EscapeDataString(asOf)}");
-        var web = await DarlingWebEndpoints.BuildReadDispatch()["get_pg_index_usage"](context, source, null!);
+        var web = await WebAsync(source, "get_pg_index_usage", $"hours_back=24&as_of={asOf}");
 
         using var mcpDoc = JsonDocument.Parse(json);
         using var webDoc = JsonDocument.Parse(web);
@@ -126,6 +125,10 @@ FROM generate_series(0, 287) AS g, generate_series(1, $5) AS p",
         using var oneDoc = JsonDocument.Parse(one);
         Assert.Equal(10, oneDoc.RootElement.GetProperty("bucket_minutes").GetInt32());
         Assert.True(Encoding.UTF8.GetByteCount(one) <= McpResponseBudget.DefaultBytes, "over the budget");
+        Assert.True(oneDoc.RootElement.GetProperty("budget_truncated").GetBoolean());
+
+        var web = await WebCountAsync(source, "get_memory_grants", $"hours_back=24&as_of={asOf}&chart=true&bucket_minutes=10", "entries");
+        Assert.True(web >= 3 * 144, $"the web chart keeps every point, got {web}");
     });
 
     [Fact]
@@ -153,7 +156,31 @@ FROM generate_series(0, 287) AS g, generate_series(1, $5) AS p",
         Assert.True(root.GetProperty("budget_truncated").GetBoolean());
         Assert.NotEmpty(root.GetProperty("budget_note").GetString()!);
         Assert.StartsWith("2026-03-06T10:00:00", points[^1].GetProperty("collection_time").GetString(), StringComparison.Ordinal);
+        Assert.True(await WebCountAsync(source, "get_pg_wait_load_trend", "hours_back=24&as_of=2026-03-06T10:00:00Z&bucket_minutes=15", "points") > 95);
+
+        /* A longer name moves the cut by less than the window notice's size, so some of these replies end within a notice of the budget. */
+        for (var i = 1; i <= 12; i++)
+        {
+            var display = new string('x', 60 * i);
+            await DarlingMcpTestData.ExecAsync(store, ct, "UPDATE servers SET display_name = $2 WHERE server_id = $1", ServerId, display);
+            var named = await DarlingMcpPgTrendTools.GetPgWaitLoadTrend(source, ServerName, 24, "2026-03-06T10:00:00Z", 15, cancellationToken: ct);
+            Assert.Contains(display, named, StringComparison.Ordinal);
+            Assert.True(Encoding.UTF8.GetByteCount(named) <= McpResponseBudget.DefaultBytes, $"over the budget with a {display.Length} character name");
+        }
     });
+
+    private static Task<string> WebAsync(NpgsqlDataSource source, string tool, string query)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.QueryString = new QueryString($"?server_name={ServerName}&{query}");
+        return DarlingWebEndpoints.BuildReadDispatch()[tool](context, source, null!);
+    }
+
+    private static async Task<int> WebCountAsync(NpgsqlDataSource source, string tool, string query, string rows)
+    {
+        using var doc = JsonDocument.Parse(await WebAsync(source, tool, query));
+        return doc.RootElement.GetProperty(rows).GetArrayLength();
+    }
 
     private static async Task RunAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body)
     {

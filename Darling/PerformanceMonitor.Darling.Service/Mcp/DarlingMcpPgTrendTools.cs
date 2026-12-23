@@ -289,7 +289,7 @@ public sealed class DarlingMcpPgTrendTools
 
             var notice = await WindowNoticeAsync(emptyAnswer: false);
 
-            var reply = JsonSerializer.Serialize(new
+            var reply = DarlingMcpWindowNotice.Attach(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -326,9 +326,9 @@ public sealed class DarlingMcpPgTrendTools
                         peak_wait_ms_per_second = c.PeakWaitMsPerSecond is { } peak ? Math.Round(peak, 3) : (double?)null,
                     }),
                 }),
-            }, McpHelpers.JsonOptions);
+            }, McpHelpers.JsonOptions), notice);
 
-            /* #12829: a series past the budget keeps its newest whole buckets, and the counts describe them. */
+            /* #12829: a series past the budget, the window notice included, keeps its newest whole buckets, and the counts describe them. */
             if (responseByteBudget is int byteBudget)
             {
                 reply = McpResponseBudget.CapArrayInReply(
@@ -343,7 +343,7 @@ public sealed class DarlingMcpPgTrendTools
                     });
             }
 
-            return DarlingMcpWindowNotice.Attach(reply, notice);
+            return reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
