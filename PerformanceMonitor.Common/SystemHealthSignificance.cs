@@ -337,14 +337,20 @@ public static partial class SystemHealthSignificance
     /// <summary>
     /// A wait_info row is a significant wait when it has a real session, a non-BACKUP statement, a duration of at least
     /// <see cref="SignificantWaitMinDurationMs"/> and a wait type not on the ignore list, per sp_HealthParser.sql lines
-    /// 1957-1967. Always on, not gated by warnings_only.
+    /// 1957-1967. A worker-thread wait (#12884) has session 0 and no statement, so it needs neither. Always on, not
+    /// gated by warnings_only.
     /// </summary>
     public static bool IsSignificant(SignificantWaitRecord record) =>
-        record.SessionId != 0 &&                                                    // session_id <> 0 (line 1957)
-        !string.IsNullOrEmpty(record.QueryText) &&                                  // sql_text present (line 1958)
-        record.QueryText.IndexOf("BACKUP", StringComparison.OrdinalIgnoreCase) < 0 && // not a BACKUP (line 1959)
+        (IsWorkerThreadWait(record.WaitType) ||
+         (record.SessionId != 0 && !string.IsNullOrEmpty(record.QueryText))) &&     // session_id <> 0, sql_text present
+        record.QueryText?.Contains("BACKUP", StringComparison.OrdinalIgnoreCase) != true && // not a BACKUP (line 1959)
         record.DurationMs >= SignificantWaitMinDurationMs &&                        // duration >= @wait_duration_ms (line 1960)
         !IgnoredWaitTypes.Contains(record.WaitType ?? string.Empty);               // wait_type NOT IN #ignore_waits (line 1961-1967)
+
+    /// <summary>A task waiting for a worker thread: <c>SOS_WORKER</c> in the event, <c>THREADPOOL</c> in the DMVs.</summary>
+    private static bool IsWorkerThreadWait(string? waitType) =>
+        string.Equals(waitType, "SOS_WORKER", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(waitType, "THREADPOOL", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// A CPU-task-details row is significant when the QUERY_PROCESSING state is WARNING and <c>pendingTasks</c> is at

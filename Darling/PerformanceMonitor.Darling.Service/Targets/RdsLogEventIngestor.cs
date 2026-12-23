@@ -112,7 +112,8 @@ public sealed class RdsLogEventIngestor
            cycle's passes together store at most PgSlowStatementCap.MaxRowsPerCycle, as the self-hosted route's single read does. */
         var slowAllowance = new StrongBox<int>(PgSlowStatementCap.MaxRowsPerCycle);
 
-        var outcome = await RdsLogSource.RunPassesAsync(
+        var outcome = await _logs.RunPassesAsync(
+            nameof(RdsLogEventIngestor), serverId, host,
             () => IngestPassAsync(serverId, storageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity, loginConnectionString, role, zoneCheck, store, slowAllowance, cancellationToken));
 
         /* #9523: the store time of the whole cycle (the restore above, each pass's COPY and position save) goes out

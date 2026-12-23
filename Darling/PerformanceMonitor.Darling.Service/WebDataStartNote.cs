@@ -34,7 +34,8 @@ namespace PerformanceMonitor.Darling.Service;
 /// <see cref="WindowStartField"/>, <see cref="WindowEndField"/>) so the page can compose the note in browser time.</para>
 /// <para>Says nothing when the window is covered, nothing in scope holds a row or logged a run, the answer is an error or
 /// a status other than the read's nothing-found word (<see cref="NothingFoundStatusByRead"/>, #6130), the window is at
-/// most the 90-minute slack, or the probe fails. A failed probe costs the notice, never the rows.</para>
+/// most the 90-minute slack, or the probe fails. A failed probe costs the notice, never the rows. The
+/// <see cref="NotStartedReads"/> and the sparse reads over a past window are the exception when it ends before their data starts.</para>
 /// </summary>
 internal static class WebDataStartNote
 {
@@ -181,8 +182,9 @@ internal static class WebDataStartNote
 
     /// <summary>
     /// Listed reads whose rows are sparse (a row only while the thing exists), probed on the collector's logged runs, not
-    /// the table (#4966). Each name must be one <see cref="DataWindowFloor.Source.ForCollectorRuns"/> accepts (it throws
-    /// otherwise). The read stays in <see cref="TableByRead"/> too, and this map is consulted first.
+    /// the table (#4966), with the table's own purge edge (#12880). Each name must be one
+    /// <see cref="DataWindowFloor.Source.ForSparseCollectorRuns"/> accepts. The read stays in <see cref="TableByRead"/> too, and this
+    /// map is consulted first.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> CollectorRunsByRead = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -260,7 +262,7 @@ internal static class WebDataStartNote
     {
         if (CollectorRunsByRead.TryGetValue(read, out var collector))
         {
-            source = DataWindowFloor.Source.ForCollectorRuns(collector);
+            source = DataWindowFloor.Source.ForSparseCollectorRuns(collector, DarlingRetention.EffectivePurgeRetentionDays(collector, 1));
             return true;
         }
 
@@ -386,11 +388,9 @@ internal static class WebDataStartNote
         ["get_deadlocks"] = "empty",
         ["get_deadlock_detail"] = "empty",
 
-        /* The horizon read answers empty only when the collector captured in the window and recorded none (it answers
-           unavailable when no capture is logged), so it is the one of the vacuum, horizon, slot and write reads that says "looked
-           and found nothing". Wraparound answers unavailable, autovacuum and slots empty, and write stats empty for a window too short
-           to difference: none of them is admitted, so the web does not use those words for them. (The MCP all-clear for
-           autovacuum and slots does probe the collector's logged runs before it claims a quiet window; the web answer does not.) */
+        /* The horizon read answers empty only when the collector captured in the window and recorded none, so it says "looked and
+           found nothing". Wraparound, autovacuum, slots and write stats are not admitted: a partly covered window gets no note on
+           their empty or unavailable answer (autovacuum and slots probe only a past window that ends before their data starts). */
         ["get_pg_xmin_horizon"] = "empty",
 
         /* Index usage (#4966): empty means collection ran and every index is under the size floor, a looked-and-found-nothing answer.
@@ -621,6 +621,19 @@ internal static class WebDataStartNote
             return result;
         }
 
+        /* #12836, #12880: a window ending before the data starts says so ("empty" only with its own end), else the note below
+           applies. The other sparse reads probe only a past window: one ending now cannot lie before their table edge. */
+        if (payload is not null && (NotStartedReads.Contains(tool) || (asOf is not null && CollectorRunsByRead.ContainsKey(tool)))
+            && payload["status"] is JsonValue word && word.TryGetValue<string>(out var said)
+            && (said == "unavailable" || (said == "empty" && asOf is not null)))
+        {
+            var answered = await AddNotStartedAsync(postgres, tool, server, hours, asOf, sources[0], payload, result, logger, cancellationToken);
+            if (!ReferenceEquals(answered, result))
+            {
+                return answered;
+            }
+        }
+
         /* Strips the parsed copy: a note goes out on it. The early returns below send `result` itself, and AddAsync strips the
            tool's keys from that. */
         StripToolWindowFloor(payload);
@@ -628,8 +641,8 @@ internal static class WebDataStartNote
         /* Rows, or the answer that says the read looked and found nothing (#4966, NothingFoundStatusByRead): an empty span
            over a short history reads as "nothing happened" when it is only short, so that answer gets the note too. The
            probe counts a server only when it holds a row or logged a run in the window, so a server that did neither is
-           left without one, as before. Any other envelope (unavailable, not_collected, invalid), an error, or a tool that
-           already reports its own window floor is left as it is. */
+           left without one, as before. Any other envelope (unavailable, not_collected, invalid; NotStartedReads are handled
+           above), an error, or a tool that already reports its own window floor is left as it is. */
         if (payload is null
             || (payload.ContainsKey("status") && !IsRowStatus(tool, payload) && !IsNothingFoundStatus(tool, payload))
             || payload.ContainsKey("error")
@@ -711,6 +724,49 @@ internal static class WebDataStartNote
             payload["truncation_note"] = ComposeStoreAvailability.BuildDataStartNotice(start.Value, windowStart, windowEnd);
             AddInstants(payload, DataStartField, start.Value, windowStart, windowEnd);
             return payload.ToJsonString();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return ProbeFailed(result, ex, tool, logger, cancellationToken);
+        }
+    }
+
+    /// <summary>The reads whose answer for a window with nothing in it says where the store's data starts, if that is after the window (#12836).</summary>
+    internal static readonly string[] NotStartedReads = ["get_pg_connection_trend", "get_pg_connections", "get_pg_progress"];
+
+    /* Probes from the window's start to now, so it runs only for an answer that holds nothing. */
+    private static async Task<string> AddNotStartedAsync(
+        NpgsqlDataSource postgres, string tool, string server, int hours, string? asOf, DataWindowFloor.Source source,
+        JsonObject payload, string result, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server, cancellationToken);
+            if (error is not null || ValidateWindowFor(tool, hours, asOf, out var windowEnd) is not null)
+            {
+                return result;
+            }
+
+            var windowStart = windowEnd.AddHours(-hours);
+            var first = await DataWindowFloor.GetAsync(
+                postgres, [source], [resolved.ServerName], windowStart, DateTime.UtcNow,
+                StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+            if (first is not { } start || start <= windowEnd)
+            {
+                return result;
+            }
+
+            /* Data on both sides of the window is a gap in the collector's history, so the read's own sentence stands. */
+            if (await DataWindowFloor.HoldsRowAtOrBeforeAsync(postgres, source, resolved.ServerId, windowStart, StorageCommandDeadlines.McpReadSeconds, cancellationToken))
+            {
+                return result;
+            }
+
+            /* The page puts the hinted instant, in the browser's zone, where the sentence names effective_start (emptyMessageText). */
+            /* True for a window before collection started and for one whose rows are purged. */
+            payload["message"] = "The store holds no data for this window: this panel's data starts at effective_start (see hints), after the window ends.";
+            payload["hints"] = new JsonObject { ["effective_start"] = Instant(start) };
+            return payload.ToJsonString(McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

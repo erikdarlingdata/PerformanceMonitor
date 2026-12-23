@@ -117,9 +117,10 @@ public sealed class AttentionCollectorDefinitionTests
         Assert.True(counter >= 0 && sum > counter && gate > sum && cast > gate && shred > cast, "counter, then gate, then cast, then shred");
 
         var gateText = text[gate..cast];
-        Assert.Contains("@execution_count <> @last_execution_count", gateText, StringComparison.Ordinal);
-        Assert.Contains("@event_count <> @last_event_count", gateText, StringComparison.Ordinal);
-        Assert.Contains("@last_event_count IS NULL", gateText, StringComparison.Ordinal);
+        Assert.Contains(XeShredGate.UnchangedSql, gateText, StringComparison.Ordinal);
+        Assert.Contains("@event_count = @last_event_count", gateText, StringComparison.Ordinal);
+        var sessionRead = text.IndexOf("@ring_created = xes.create_time", StringComparison.Ordinal);
+        Assert.True(sessionRead >= 0 && sessionRead < gate, "the create time is read before the gate");
         /* The cutoff filters on the attribute without shredding every event first (XeTimeFilterSweepTests), strictly after it. */
         Assert.Contains("evt.exist('@timestamp[. > sql:variable(\"@cutoff_time\")]') = 1", text, StringComparison.Ordinal);
     }
@@ -154,6 +155,31 @@ public sealed class AttentionCollectorDefinitionTests
         Assert.Equal(Now.AddMinutes(-10), first.Parameters.Single(p => p.Name == "@cutoff_time").Value);
         Assert.Contains(AttentionCollector.CountStateKey, AttentionCollector.Instance.StateKeys);
         Assert.Contains(XeShredGate.StateKey, AttentionCollector.Instance.StateKeys);
+    }
+
+    [Fact]
+    public async Task ReadAsync_StoresTheCountAndCreateTimeTogether_AndTheNextRunPassesThem()
+    {
+        var created = new DateTime(2026, 9, 1, 8, 30, 0);
+
+        async Task<IReadOnlyDictionary<string, string>> ReadAsync(bool textMissing)
+        {
+            var context = MakeContext();
+            using var reader = FakeCollectorDataReader.WithResultSets(
+                Array.Empty<object[]>(), new[] { new object[] { 9L, 40L, false, created, textMissing } });
+            await AttentionCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+            return context.StagedItemState;
+        }
+
+        var stored = AttentionCollector.Instance.BuildQuery(MakeContext(state: new Dictionary<string, string>(await ReadAsync(false))));
+        Assert.Equal(9L, stored.Parameters.Single(p => p.Name == "@last_execution_count").Value);
+        Assert.Equal(created, stored.Parameters.Single(p => p.Name == "@last_created").Value);
+
+        /* A read with no text stores no count, so the next run reads. */
+        var unread = AttentionCollector.Instance.BuildQuery(MakeContext(state: new Dictionary<string, string>(await ReadAsync(true))));
+        Assert.Null(unread.Parameters.Single(p => p.Name == "@last_execution_count").Value);
+
+        Assert.Null(AttentionCollector.Instance.BuildQuery(MakeContext()).Parameters.Single(p => p.Name == "@last_created").Value);
     }
 
     [Theory]

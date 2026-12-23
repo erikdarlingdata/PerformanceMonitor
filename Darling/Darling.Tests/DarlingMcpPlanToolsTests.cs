@@ -117,7 +117,7 @@ public sealed class DarlingMcpPlanToolsSurfaceAndSqlTests
     public void ParamContract_AnalyzeQueryPlan_QueryHashRequired_DatabaseAndServerOptional()
     {
         var p = McpParams("analyze_query_plan");
-        Assert.Equal(new[] { "query_hash", "server_name", "database_name" }, p.Select(x => x.Name).ToArray());
+        Assert.Equal(new[] { "query_hash", "server_name", "database_name", "statement_offset" }, p.Select(x => x.Name).ToArray());
         Assert.False(Optional(p, "query_hash"));      /* required — the Dashboard's key */
         Assert.True(Optional(p, "server_name"));      /* optional — sole-server auto-select */
         Assert.True(Optional(p, "database_name"));    /* optional refinement over the Dashboard's contract */
@@ -127,7 +127,7 @@ public sealed class DarlingMcpPlanToolsSurfaceAndSqlTests
     public void ParamContract_AnalyzeProcedurePlan_SqlHandleRequired_ServerOptional()
     {
         var p = McpParams("analyze_procedure_plan");
-        Assert.Equal(new[] { "sql_handle", "server_name" }, p.Select(x => x.Name).ToArray());
+        Assert.Equal(new[] { "sql_handle", "server_name", "statement_offset" }, p.Select(x => x.Name).ToArray());
         Assert.False(Optional(p, "sql_handle"));
         Assert.True(Optional(p, "server_name"));
     }
@@ -136,7 +136,7 @@ public sealed class DarlingMcpPlanToolsSurfaceAndSqlTests
     public void ParamContract_AnalyzeQueryStorePlan_DatabaseAndQueryIdRequired_PlanIdAndServerOptional()
     {
         var p = McpParams("analyze_query_store_plan");
-        Assert.Equal(new[] { "database_name", "query_id", "server_name", "plan_id" }, p.Select(x => x.Name).ToArray());
+        Assert.Equal(new[] { "database_name", "query_id", "server_name", "plan_id", "statement_offset" }, p.Select(x => x.Name).ToArray());
         Assert.False(Optional(p, "database_name"));   /* required — the Dashboard's key */
         Assert.False(Optional(p, "query_id"));        /* required — the Dashboard's key */
         Assert.True(Optional(p, "server_name"));
@@ -144,10 +144,10 @@ public sealed class DarlingMcpPlanToolsSurfaceAndSqlTests
     }
 
     [Fact]
-    public void ParamContract_AnalyzePlanXml_TakesOnlyRawXml_NoDbFetch()
+    public void ParamContract_AnalyzePlanXml_TakesRawXmlAndAnOffset_NoDbFetch()
     {
         var p = McpParams("analyze_plan_xml");
-        Assert.Equal(new[] { "plan_xml" }, p.Select(x => x.Name).ToArray());
+        Assert.Equal(new[] { "plan_xml", "statement_offset" }, p.Select(x => x.Name).ToArray());
         Assert.False(Optional(p, "plan_xml"));
     }
 

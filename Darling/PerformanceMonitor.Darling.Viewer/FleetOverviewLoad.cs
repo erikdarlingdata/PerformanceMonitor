@@ -139,25 +139,13 @@ internal static class FleetOverviewLoad
            and the cards stay in fleet order. */
         /* #3368, #6927: the band tiers, read once for the whole refresh, so every card agrees on the same numbers. A failed read falls back to
            the shipped pair rather than emptying the panel. */
-        DeadlockRateThresholds deadlockTiers;
-        try
-        {
-            deadlockTiers = await Tracked(timer, "deadlock tiers", reads.DeadlockTiers());
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            deadlockTiers = DeadlockRateThresholds.Default;
-        }
-
-        BlockingBandThresholds blockingTiers;
-        try
-        {
-            blockingTiers = await Tracked(timer, "blocking tiers", reads.BlockingTiers());
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            blockingTiers = BlockingBandThresholds.Default;
-        }
+        /* #12862: the two tiers and the fleet totals need no other read's answer, so they start together. The summaries stamp the tiers
+           on every card, so they wait for both tiers. */
+        var deadlockRead = ReadOrAsync(timer, "deadlock tiers", reads.DeadlockTiers, DeadlockRateThresholds.Default);
+        var blockingRead = ReadOrAsync(timer, "blocking tiers", reads.BlockingTiers, BlockingBandThresholds.Default);
+        var totalsReading = ReadTotalsAsync(timer, reads.Totals);
+        var deadlockTiers = await deadlockRead;
+        var blockingTiers = await blockingRead;
 
         /* #11968: every card from one fleet read, then the remaining facts from the extras read beside it. A failed fleet read is the per-server reads
            this load used to make, so one failure blanks nothing and a server whose read fails is an absent card, as before. */
@@ -262,22 +250,13 @@ internal static class FleetOverviewLoad
             }));
         }
 
-        /* The per-server reads are done; the fleet-totals read below does not contend with them. */
+        /* The per-server reads are done. */
         readFanOut.Release();
 
         var built = Snapshot(slots);
         Run(timer, "show the cards", () => cardsRead(built));
 
-        FleetTotals? totals;
-        try
-        {
-            totals = await Tracked(timer, "fleet totals", reads.Totals());
-        }
-        catch (Exception ex)
-        {
-            ViewerLogger.Warn("Overview", $"fleet totals read failed: {ex.Message}");
-            totals = null;
-        }
+        var totals = await totalsReading;
 
         Run(timer, "roll-up", () => totalsRead(totals));
 
@@ -307,6 +286,33 @@ internal static class FleetOverviewLoad
                     Run(null, "roll-up", () => totalsRead(totals));
                 }
             }
+        }
+    }
+
+    /// <summary>A tiers read that falls back to <paramref name="fallback"/> when it fails. A cancellation is not caught.</summary>
+    private static async Task<T> ReadOrAsync<T>(ViewerLoadTimer? timer, string phase, Func<Task<T>> read, T fallback)
+    {
+        try
+        {
+            return await Tracked(timer, phase, read());
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return fallback;
+        }
+    }
+
+    /// <summary>The fleet totals, null when the read failed.</summary>
+    private static async Task<FleetTotals?> ReadTotalsAsync(ViewerLoadTimer? timer, Func<Task<FleetTotals>> read)
+    {
+        try
+        {
+            return await Tracked(timer, "fleet totals", read());
+        }
+        catch (Exception ex)
+        {
+            ViewerLogger.Warn("Overview", $"fleet totals read failed: {ex.Message}");
+            return null;
         }
     }
 

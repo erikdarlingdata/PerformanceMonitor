@@ -363,6 +363,102 @@ public sealed class WebDataStartNoteLiveTests
         }
     }
 
+    /// <summary>#12836: a server registered months before the read's first row, another collector logging since. That is a collector an
+    /// upgrade added, and a table whose older rows are purged, so the sentence must not say collection had not started.</summary>
+    [Theory]
+    [InlineData("get_pg_connection_trend", "pg_connection_stats", null, true)]
+    [InlineData("get_pg_connections", "pg_connection_stats", null, true)]
+    [InlineData("get_pg_progress", "pg_progress", "pg_progress", false)]
+    public async Task AWindowThatEndsBeforeTheData_SaysWhereTheDataStarts_AgainstDevPostgres(
+        string read, string table, string? collector, bool notedWhenPartlyCovered)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string unavailable = "{\"status\":\"unavailable\",\"message\":\"x\"}";
+        var started = store.End.AddDays(-1);
+        var name = "web-data-start-later-" + read.Replace('_', '-');
+        await store.SeedTableAsync(table, -496700, name, started, started, ct, runsCollector: collector);
+        await store.AgeServerAsync(-496700, name, store.End.AddDays(-150), store.End.AddDays(-10), ct);
+        var before = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-3));
+
+        var answer = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, before, unavailable, null, ct)));
+        var message = answer["message"]!.GetValue<string>();
+        Assert.NotEqual("x", message);
+        Assert.DoesNotContain("had not started", message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(ParseUtc(answer["hints"]!["effective_start"]) >= started.AddSeconds(-1), read + " names where its data starts");
+
+        /* A window the data reaches keeps the read's own sentence. */
+        Assert.Same(unavailable, await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, null, unavailable, null, ct));
+
+        /* A partly covered one keeps the data-start note of a read whose unavailable answer means it found nothing. */
+        var partly = await WebDataStartNote.AddAsync(store.DataSource, read, name, 96, null, unavailable, null, ct);
+        Assert.Equal(notedWhenPartlyCovered, JsonNode.Parse(partly)!["window_truncated"]?.GetValue<bool>() == true);
+    }
+
+    /// <summary>#12836: data on both sides of the window is a gap in the collector's history, so the read's own sentence stands.</summary>
+    [Theory]
+    [InlineData("get_pg_connection_trend", "pg_connection_stats", "pg_connection_stats", "unavailable")]
+    [InlineData("get_pg_connections", "pg_connection_stats", "pg_connection_stats", "unavailable")]
+    [InlineData("get_pg_progress", "pg_progress", "pg_progress", "unavailable")]
+    [InlineData("get_pg_replication_stats", "pg_replication_stats", "pg_replication_stats", "empty")]
+    [InlineData("get_pg_autovacuum_health", "pg_autovacuum_stats", "pg_autovacuum_stats", "empty")]
+    [InlineData("get_pg_replication_slots", "pg_replication_slot_stats", "pg_replication_slots", "empty")]
+    [InlineData("get_pg_subscriptions", "pg_subscription_stats", "pg_subscription_stats", "empty")]
+    [InlineData("get_pg_cron_jobs", "pg_cron_job_runs", "pg_cron_job_runs", "empty")]
+    public async Task AWindowInAGapOfTheCollector_KeepsTheReadsOwnSentence_AgainstDevPostgres(string read, string table, string collector, string status)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        var answer = "{\"status\":\"" + status + "\",\"message\":\"x\"}";
+        var name = "web-data-start-gap-" + read.Replace('_', '-');
+        var added = store.End.AddDays(-20);
+        await store.SeedTableAsync(table, -496710, name, added, added, ct, runsCollector: collector);
+        await store.AgeServerAsync(-496710, name, added, added, ct);
+        await store.CutAsync(table, -496710, store.End.AddDays(-5), store.End.AddDays(-2), ct);
+
+        var inside = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-3));
+        Assert.Same(answer, await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, inside, answer, null, ct));
+    }
+
+    /// <summary>#12836: Operation Progress keeps its rows for days and the log keeps the runs for weeks, so "nothing was running" over purged rows says where the data starts.</summary>
+    [Fact]
+    public async Task AnEmptyProgressWindow_BeforeTheRowsTheStoreKeeps_SaysWhereTheDataStarts_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string empty = "{\"status\":\"empty\",\"message\":\"x\"}";
+        const string name = "web-data-start-progress-purged";
+        await store.SeedTableAsync("pg_progress", -496711, name, store.End.AddDays(-30), store.End.AddDays(-6), ct, runsCollector: "pg_progress");
+
+        var purged = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-10));
+        var answer = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, "get_pg_progress", name, 24, purged, empty, null, ct)));
+        Assert.NotEqual("x", answer["message"]!.GetValue<string>());
+        Assert.InRange(ParseUtc(answer["hints"]!["effective_start"]), store.End.AddDays(-9), store.End.AddDays(-5));
+
+        var kept = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-1));
+        Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, "get_pg_progress", name, 24, kept, empty, null, ct));
+    }
+
+    /// <summary>#12836: a window between two operations is quiet, not uncollected: the logged runs show the collector looked.</summary>
+    [Fact]
+    public async Task AQuietProgressWindow_BetweenTwoOperations_KeepsTheReadsOwnSentence_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string empty = "{\"status\":\"empty\",\"message\":\"x\"}";
+        const string name = "web-data-start-progress-quiet";
+        var added = store.End.AddDays(-20);
+        var first = store.End.AddDays(-4);
+        var second = store.End.AddHours(-20);
+        await store.SeedTableAsync("pg_progress", -496712, name, added, second, ct, runsCollector: "pg_progress", lastRow: second);
+
+        var between = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-2));
+        Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, "get_pg_progress", name, 24, between, empty, null, ct));
+
+        await store.SeedTableAsync("pg_progress", -496712, name, added, first, ct, lastRow: first);
+        Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, "get_pg_progress", name, 24, between, empty, null, ct));
+    }
+
     /// <summary>Each event read: table, the column that holds the event's own time, and the tool's rows key.</summary>
     private static readonly (string Read, string Table, string EventColumn)[] EventReads =
     [
@@ -378,6 +474,68 @@ public sealed class WebDataStartNoteLiveTests
         ("get_deadlocks", "deadlocks", "deadlock_time"),
         ("get_deadlock_detail", "deadlocks", "deadlock_time"),
     ];
+
+    /// <summary>#12880: the collector logged runs for longer than the table keeps rows, so a run before the purge edge says nothing
+    /// about them: a window that crosses the edge gets a note, one before it names the start, and a covered quiet one is plain.</summary>
+    [Theory]
+    [InlineData("get_pg_blocking", "pg_blocking_edges", "pg_blocking", 30)]
+    [InlineData("get_pg_session_states", "pg_session_states", "pg_session_states", 30)]
+    [InlineData("get_pg_replication_stats", "pg_replication_stats", "pg_replication_stats", 30)]
+    [InlineData("get_pg_xmin_horizon", "pg_xmin_horizon", "pg_xmin_horizon", 30)]
+    [InlineData("get_pg_cron_jobs", "pg_cron_job_runs", "pg_cron_job_runs", 30)]
+    [InlineData("get_pg_progress", "pg_progress", "pg_progress", 7)]
+    public async Task ASparseRead_PastTheRowsItsTableKeeps_SaysWhereTheDataStarts_AgainstDevPostgres(
+        string read, string table, string collector, int keptDays)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string empty = "{\"status\":\"empty\",\"message\":\"x\"}";
+        var name = "web-data-start-purged-" + read.Replace('_', '-');
+        var recent = store.End.AddHours(-1);
+        await store.SeedTableAsync(table, -496720, name, store.End.AddDays(-55), recent, ct, runsCollector: collector, lastRow: recent);
+        var edge = store.End.AddDays(-keptDays);
+
+        var across = WebDataStartNote.FormatWindowEnd(edge.AddDays(2));
+        var partly = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, across, StandInRows, null, ct)));
+        Assert.True(partly["window_truncated"]?.GetValue<bool>(), read + " gives a note");
+        Assert.InRange(ParseUtc(partly["effective_start"]), edge.AddHours(-1), edge.AddHours(1));
+
+        var before = WebDataStartNote.FormatWindowEnd(edge.AddDays(-5));
+        var gone = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, name, 24, before, empty, null, ct)));
+        Assert.NotEqual("x", gone["message"]!.GetValue<string>());
+        Assert.InRange(ParseUtc(gone["hints"]!["effective_start"]), edge.AddHours(-1), edge.AddHours(1));
+
+        var covered = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-1));
+        Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, covered, empty, null, ct));
+        Assert.Same(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, StandInRows, null, ct));
+
+        /* A whole chunk outlives the edge until the purge takes it, and its rows are still on screen. */
+        var keptName = name + "-kept";
+        var kept = edge.AddHours(-20);
+        await store.SeedTableAsync(table, -496721, keptName, store.End.AddDays(-55), kept, ct, runsCollector: collector, lastRow: kept);
+        var shown = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, keptName, 168, across, StandInRows, null, ct)));
+        Assert.True(shown["window_truncated"]?.GetValue<bool>(), read + " gives a note over the kept row");
+        Assert.True(ParseUtc(shown["effective_start"]) <= kept.AddSeconds(1), read + " names no start after a row it shows");
+    }
+
+    /// <summary>#12880: these tables keep rows for longer than the log keeps runs, so the log's edge must not be named as where
+    /// their data starts.</summary>
+    [Theory]
+    [InlineData("get_pg_autovacuum_health", "pg_autovacuum_stats", "pg_autovacuum_stats")]
+    [InlineData("get_pg_replication_slots", "pg_replication_slot_stats", "pg_replication_slots")]
+    [InlineData("get_pg_subscriptions", "pg_subscription_stats", "pg_subscription_stats")]
+    public async Task ASparseRead_PastTheLogButWithinItsTable_GetsNoNote_AgainstDevPostgres(string read, string table, string collector)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        var name = "web-data-start-past-log-" + read.Replace('_', '-');
+        var recent = store.End.AddHours(-1);
+        await store.SeedTableAsync(table, -496730, name, store.End.AddDays(-100), recent, ct, runsCollector: collector, lastRow: recent);
+        await store.CutAsync(table, -496730, store.End.AddDays(-100), store.End.AddDays(-60), ct);
+
+        var across = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-57));
+        Assert.Same(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, across, StandInRows, null, ct));
+    }
 
     /// <summary>A server added two days ago whose stored events carry times from before it (a first collection stores the
     /// server's event history): over 7 days the note names the earliest event shown, which is earlier than the coverage start
@@ -593,6 +751,47 @@ FROM generate_series($3::timestamp, $4::timestamp, make_interval(mins => $5)) AS
             insert.Parameters.AddWithValue(DateTime.SpecifyKind(End, DateTimeKind.Unspecified));
             insert.Parameters.AddWithValue(stepMinutes);
             await insert.ExecuteNonQueryAsync(ct);
+        }
+
+        /// <summary>Registers the seeded server at <paramref name="added"/> and logs another collector's runs from <paramref name="from"/> to the end.</summary>
+        public async Task AgeServerAsync(int serverId, string serverName, DateTime added, DateTime from, CancellationToken ct)
+        {
+            await using var connection = await DataSource.OpenConnectionAsync(ct);
+            await using (var update = new NpgsqlCommand("UPDATE collect.servers SET created_date = $2 WHERE server_id = $1", connection))
+            {
+                update.Parameters.AddWithValue(serverId);
+                update.Parameters.AddWithValue(DateTime.SpecifyKind(added, DateTimeKind.Unspecified));
+                await update.ExecuteNonQueryAsync(ct);
+            }
+
+            await using var log = new NpgsqlCommand(@"
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT $1::bigint * 1000000 - row_number() OVER (), $1, $2, 'pg_database_stats', t, 12, 'SUCCESS', 0
+FROM generate_series($3::timestamp, $4::timestamp, interval '30 minutes') AS t", connection);
+            log.Parameters.AddWithValue(serverId);
+            log.Parameters.AddWithValue(serverName);
+            log.Parameters.AddWithValue(DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
+            log.Parameters.AddWithValue(DateTime.SpecifyKind(End, DateTimeKind.Unspecified));
+            await log.ExecuteNonQueryAsync(ct);
+        }
+
+        /// <summary>Takes a collector's rows and logged runs away between two instants, as if it was switched off.</summary>
+        public async Task CutAsync(string table, int serverId, DateTime from, DateTime to, CancellationToken ct)
+        {
+            var schema = CollectorCatalog.All.First(c => c.TargetTable == table);
+            await using var connection = await DataSource.OpenConnectionAsync(ct);
+            foreach (var sql in new[]
+            {
+                $"DELETE FROM collect.{table} WHERE server_id = $1 AND {schema.PrefixTimeColumnName} BETWEEN $2 AND $3",
+                $"DELETE FROM collect.collection_log WHERE server_id = $1 AND collector_name = '{schema.Name}' AND collection_time BETWEEN $2 AND $3",
+            })
+            {
+                await using var delete = new NpgsqlCommand(sql, connection);
+                delete.Parameters.AddWithValue(serverId);
+                delete.Parameters.AddWithValue(DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
+                delete.Parameters.AddWithValue(DateTime.SpecifyKind(to, DateTimeKind.Unspecified));
+                await delete.ExecuteNonQueryAsync(ct);
+            }
         }
 
         /// <summary>A server first collected at <paramref name="added"/> with one row an hour in <paramref name="table"/>

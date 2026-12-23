@@ -415,7 +415,7 @@ public sealed class DarlingMcpCustomAlertTools
             var row = currentOk.Rule;
             if (parsed is not null)
             {
-                var (stored, _) = CustomAlertRuleDefinition.TryParse(row.DefinitionJson, enforcePerfmonRate: false);
+                var (stored, _) = CustomAlertRuleDefinition.TryParse(row.DefinitionJson, enforceWriteRules: false);
                 var alreadyInScope = stored is { ScopeMode: CustomAlertScopeMode.Servers } ? stored.ScopeServers : [];
                 if (await ScopeRefusalAsync(parsed, postgres, alreadyInScope: alreadyInScope) is { } scopeRefusal)
                 {
@@ -593,7 +593,7 @@ public sealed class DarlingMcpCustomAlertTools
                     return Outcome("not_found", $"No custom alert rule with id {rule_id.Value}.");
                 }
 
-                var (parsedSaved, savedError) = CustomAlertRuleDefinition.TryParse(ok.Rule.DefinitionJson, enforcePerfmonRate: false);
+                var (parsedSaved, savedError) = CustomAlertRuleDefinition.TryParse(ok.Rule.DefinitionJson, enforceWriteRules: false);
                 if (parsedSaved is null || savedError is not null)
                 {
                     // A drifted saved rule: surface the validator error rather than throwing (test-now on a
@@ -791,7 +791,7 @@ public sealed class DarlingMcpCustomAlertTools
                     return Outcome("not_found", $"No custom alert rule with id {rule_id.Value}.");
                 }
 
-                var (parsedSaved, savedError) = CustomAlertRuleDefinition.TryParse(ok.Rule.DefinitionJson, enforcePerfmonRate: false);
+                var (parsedSaved, savedError) = CustomAlertRuleDefinition.TryParse(ok.Rule.DefinitionJson, enforceWriteRules: false);
                 if (parsedSaved is null || savedError is not null)
                 {
                     return Outcome("invalid", $"The saved rule no longer validates: {savedError}");
