@@ -42,9 +42,21 @@ public sealed partial class DarlingMcpDataTools
         [Description("With server_name \"*\": the one collector to report on every server (e.g. query_store, wait_stats). Required then; ignored for one server.")] string? collector_name = null,
         [Description("With server_name \"*\": hours of history, 1 to 168. Default 24. Ignored for one server (always 7 days).")] int? hours_back = null,
         CancellationToken cancellationToken = default) =>
+        GetCollectionHealth(postgres, server_name, full_detail, logger, collector_name, hours_back, McpResponseBudget.DefaultBytes, cancellationToken);
+
+    /// <summary>The same read under a caller's reply budget. The web passes null and keeps every collector (#12837).</summary>
+    internal static Task<string> GetCollectionHealth(
+        NpgsqlDataSource postgres,
+        string? server_name,
+        bool full_detail,
+        Microsoft.Extensions.Logging.ILogger? logger,
+        string? collector_name,
+        int? hours_back,
+        int? responseByteBudget,
+        CancellationToken cancellationToken) =>
         server_name is not null && server_name.Trim() == "*"
             ? GetCollectionHealthFleetAsync(postgres, collector_name, hours_back ?? 24, full_detail, cancellationToken)
-            : GetCollectionHealthCoreAsync(postgres, server_name, full_detail, uncutText: false, logger, cancellationToken);
+            : GetCollectionHealthCoreAsync(postgres, server_name, full_detail, uncutText: false, logger, cancellationToken, responseByteBudget: responseByteBudget);
 
     /// <summary>The enabled servers and the engine facts the fleet liveness read needs to say which servers a collector does not apply to
     /// (the same columns <see cref="DarlingEngineCapability.ServerEngineSql"/> reads, for every enabled server at once, plus the stored PostgreSQL role, V366 #12033).</summary>
@@ -240,7 +252,7 @@ ORDER BY server_name";
         bool uncutText,
         Microsoft.Extensions.Logging.ILogger? logger,
         CancellationToken cancellationToken,
-        Func<Task<SkippedCycleSummary>>? skippedCycleRead = null)
+        Func<Task<SkippedCycleSummary>>? skippedCycleRead = null, int? responseByteBudget = McpResponseBudget.DefaultBytes)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -797,7 +809,9 @@ ORDER BY server_name";
                    collectors_total (#12204), so the keys after that one sit a place later in it. */
                 collection_health_age_seconds = collectionHealthAgeSeconds
             }, "collectors_total", "collectors_omitted", leftOffEntries.Select(e => e.Name).ToList(), McpHelpers.JsonOptions), resolved.ServerId, McpHelpers.JsonOptions), McpHelpers.JsonOptions), collectionCaveats), readSources), planFetchPending);
-            return McpResponseBudget.FitPrefixByRank(cutEntries, e => e.Rank, healthReply).Json;
+            return responseByteBudget is int budget
+                ? McpResponseBudget.FitPrefixByRank(cutEntries, e => e.Rank, healthReply, budget).Json
+                : healthReply(cutEntries.Count);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

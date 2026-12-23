@@ -73,13 +73,24 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
         "Pass rung (a schema version, 1 to the highest this build knows) to list what that rung changed instead: each start that applied it, newest first, with objects (schema, object, column for a column row, kind of table, column, index, constraint, view, function, hypertable or policy, and action of create, alter or drop; alter is a column type, nullability or default, an index or constraint definition, a view or function body or a policy setting that changed; a constraint row names the table and the constraint) and objects_total, objects_omitted and objects_truncated (a start lists at most 40). " +
         "A column or index of a table the same rung created or dropped is not listed, the table row says it. Only a start that applied the rung to a store that already had a version records objects. status precondition means the store predates " +
         "the start tables; empty means no start (or, with rung, no object row) is recorded for the filter.")]
-    public static async Task<string> GetServiceStarts(
+    public static Task<string> GetServiceStarts(
         NpgsqlDataSource postgres,
         [Description("How many starts, newest first. Default 10, max 100.")] int limit = DefaultLimit,
         [Description("Only this service host's starts. Omit for every host.")] string? service_host = null,
         [Description("List the objects this migration rung (a schema version) created, changed or dropped, for each start that applied it. Omit for the starts themselves.")] int? rung = null,
         [Description("Only the starts that began in the last this many hours (1 to 9600). Omit for every start.")] int? hours_back = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetServiceStarts(postgres, limit, service_host, rung, hours_back, McpResponseBudget.DefaultBytes, cancellationToken);
+
+    /// <summary>The same read under a caller's reply budget. The web passes null and keeps every row it asked for.</summary>
+    internal static async Task<string> GetServiceStarts(
+        NpgsqlDataSource postgres,
+        int limit,
+        string? service_host,
+        int? rung,
+        int? hours_back,
+        int? responseByteBudget,
+        CancellationToken cancellationToken)
     {
         var limitError = McpHelpers.ValidateTop(limit, MaxLimit);
         if (limitError != null)
@@ -152,7 +163,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
                 starts = page.Take(kept).Select(r => Shape(r, upgradeRuns)),
             }, McpHelpers.JsonOptions);
 
-            return McpResponseBudget.FitPrefix(page.Count, Reply).Json;
+            return responseByteBudget is int budget ? McpResponseBudget.FitPrefix(page.Count, Reply, budget).Json : Reply(page.Count);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -219,7 +230,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
             }),
         }, McpHelpers.JsonOptions);
 
-        return McpResponseBudget.FitPrefix(page.Count, Reply).Json;
+        return responseByteBudget is int budget ? McpResponseBudget.FitPrefix(page.Count, Reply, budget).Json : Reply(page.Count);
     }
 
     /// <summary>
