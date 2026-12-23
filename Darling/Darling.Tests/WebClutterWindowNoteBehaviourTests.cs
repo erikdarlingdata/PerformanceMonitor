@@ -148,6 +148,6 @@ public sealed class WebClutterWindowNoteBehaviourTests
     {
         var notice = Assert.Single(NoticesOf("\"72\"", "null", Clutter));
 
-        Assert.Contains("covers the last 3 days", notice);
+        Assert.Contains("covers only the last 3 days", notice);
     }
 }
