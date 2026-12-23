@@ -205,12 +205,12 @@ const EVENT_COLUMNS = [
   { label: "Family", cell: (r) => node(txt(r.family)) },
   { label: "Severity", cell: (r) => node(txt(r.severity)) },
   { label: "SQLSTATE", cell: (r) => node(txt(r.sqlstate)) },
+  { label: "Message", wrap: true, cell: (r) => node(txt(r.message)) },
   { label: "Database", cell: (r) => node(txt(r.database_name)) },
   { label: "User", cell: (r) => node(txt(r.user_name)) },
   { label: "Application", cell: (r) => node(txt(r.application_name)) },
   { label: "Client", cell: (r) => node(txt(r.client)) },
   { label: "PID", cell: (r) => node(txt(r.pid)) },
-  { label: "Message", wrap: true, cell: (r) => node(txt(r.message)) },
   { label: "Detail", key: "detail", wrap: true, cell: (r) => node(txt(r.detail)) },
   { label: "Context", key: "context", wrap: true, cell: (r) => node(txt(r.context)) },
 ];
