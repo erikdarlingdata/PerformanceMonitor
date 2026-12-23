@@ -59,9 +59,8 @@ public class FinOpsFleetReadParityTests : IDisposable
     }
 
     /// <summary>
-    /// The merged statement must keep each old grid's own filter: ByTotal drops a NULL database_name (the old
-    /// WHERE c.database_name IS NOT NULL) but keeps a zero-execution database; ByAvg keeps a NULL-name database
-    /// but drops a zero-execution one (the old HAVING SUM(delta_execution_count) > 0).
+    /// The merged statement keeps each grid's own filter: ByTotal keeps a zero-execution database, ByAvg drops it
+    /// (the old HAVING SUM(delta_execution_count) > 0). Both keep a NULL database_name, with a blank name (#12805).
     /// </summary>
     [Fact]
     public async Task TopResourceConsumers_KeepsEachGridsOwnFilter()
@@ -83,15 +82,14 @@ public class FinOpsFleetReadParityTests : IDisposable
                          VALUES ($1,$2,$3,$4,'DbActive','0xA',100,500000,900000,1000)",
                 nextId--, now, serverId, "SRV1");
 
-            // DbZeroExec: delta_worker_time present but 0 executions -> ByTotal keeps it (name not null),
+            // DbZeroExec: delta_worker_time present but 0 executions -> ByTotal keeps it,
             // ByAvg drops it (old HAVING SUM(delta_execution_count) > 0).
             Exec(conn, @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash,
                           delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads)
                          VALUES ($1,$2,$3,$4,'DbZeroExec','0xB',0,200000,300000,500)",
                 nextId--, now, serverId, "SRV1");
 
-            // Unattributed (NULL database_name): ByTotal drops it (old WHERE database_name IS NOT NULL),
-            // ByAvg keeps it (old ByAvg statement never filtered NULL names).
+            // Unattributed (NULL database_name): both grids keep it, with a blank name.
             Exec(conn, @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash,
                           delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads)
                          VALUES ($1,$2,$3,$4,NULL,'0xC',50,900000,100000,200)",
@@ -101,12 +99,12 @@ public class FinOpsFleetReadParityTests : IDisposable
         var svc = new LocalDataService(initializer);
         var (byTotal, byAvg) = await svc.GetTopResourceConsumersAsync(serverId, hoursBack: 24, topN: 10);
 
-        Assert.Equal(new[] { "DbActive", "DbZeroExec" }, byTotal.Select(r => r.DatabaseName).OrderBy(n => n));
+        Assert.Equal(new[] { "", "DbActive", "DbZeroExec" }, byTotal.Select(r => r.DatabaseName).OrderBy(n => n));
         Assert.Equal(new[] { "", "DbActive" }, byAvg.Select(r => r.DatabaseName).OrderBy(n => n));
 
         // ByTotal ranks by total CPU time descending. delta_worker_time is microseconds; cpu_time_ms = /1000.0.
-        Assert.Equal("DbActive", byTotal[0].DatabaseName);
-        Assert.Equal(500L, byTotal[0].CpuTimeMs);
+        Assert.Equal(["", "DbActive", "DbZeroExec"], byTotal.Select(r => r.DatabaseName));
+        Assert.Equal([900L, 500L, 200L], byTotal.Select(r => r.CpuTimeMs));
 
         // ByAvg's CpuTimeMs field carries the AVERAGE (500 total ms / 100 executions = 5), not the total.
         var active = byAvg.Single(r => r.DatabaseName == "DbActive");
