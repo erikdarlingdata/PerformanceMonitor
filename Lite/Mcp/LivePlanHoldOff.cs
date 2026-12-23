@@ -28,7 +28,8 @@ internal sealed class LivePlanHoldOff(TimeProvider clock)
             return _entries.TryGetValue((server, database), out hold) && clock.GetUtcNow() < hold.NextTry;
     }
 
-    internal void Hold(string server, string database)
+    /// <summary>Holds the database from now and returns when the next try is.</summary>
+    internal DateTimeOffset Hold(string server, string database)
     {
         lock (_gate)
         {
@@ -36,6 +37,7 @@ internal sealed class LivePlanHoldOff(TimeProvider clock)
             foreach (var ended in _entries.Where(e => now >= e.Value.NextTry).Select(e => e.Key).ToList())
                 _entries.Remove(ended);
             _entries[(server, database)] = (now, now + Duration);
+            return now + Duration;
         }
     }
 

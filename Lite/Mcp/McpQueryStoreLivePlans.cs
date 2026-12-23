@@ -211,7 +211,7 @@ internal static class McpQueryStoreLivePlans
         {
             if (!string.Equals(database, namedDatabase, StringComparison.OrdinalIgnoreCase) && holdOff.TryGet(serverKey, database, out var hold))
                 held[database] = "not asked in this call, because its last try at " + Stamp(hold.LastTry) +
-                    " did not answer in time. The next try is from " + Stamp(hold.NextTry) + ", or now with database_name set to it";
+                    " did not answer in time. The next try is from " + NextStamp(hold.NextTry) + ", or now with database_name set to it";
         }
 
         var planIds = missing
@@ -221,6 +221,7 @@ internal static class McpQueryStoreLivePlans
 
         LiveQueryStorePlans? fetched = null;
         string? failure = null;
+        var holdsStarted = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         using var deadline = new CancellationTokenSource(budget);
         try
         {
@@ -230,6 +231,10 @@ internal static class McpQueryStoreLivePlans
         catch (OperationCanceledException) when (deadline.IsCancellationRequested)
         {
             failure = "the " + BudgetWords(budget) + " budget ran out";
+
+            /* #12908: the reads catch their own cancel, so this one means the connection did not open in time. */
+            foreach (var database in planIds.Keys)
+                holdsStarted[database] = holdOff.Hold(serverKey, database);
         }
         catch (Exception ex)
         {
@@ -241,7 +246,7 @@ internal static class McpQueryStoreLivePlans
             foreach (var database in planIds.Keys)
             {
                 if (fetched.Slow?.Contains(database) == true)
-                    holdOff.Hold(serverKey, database);
+                    holdsStarted[database] = holdOff.Hold(serverKey, database);
                 else if (!fetched.Problems.ContainsKey(database))
                     holdOff.Clear(serverKey, database);
             }
@@ -255,8 +260,8 @@ internal static class McpQueryStoreLivePlans
         {
             if (fetched is not null && fetched.Plans.TryGetValue((key.DatabaseName, plan.PlanId), out var xml) && !string.IsNullOrEmpty(xml))
             {
-                /* The values the response reads, from the statement-filtered plan, as before. Only a plan the fetch returned is kept: a
-                   database it could not read, a purged plan and a failed or late fetch cache nothing, so the next call asks again. The
+                /* The values the response reads, from the statement-filtered plan, as before. Only a plan the fetch returned is kept, a cut
+                   fetch's finished plans among them (#12908). A plan that did not come back caches nothing and is asked for again. The
                    filter answers the withheld-plan marker when it runs out of its time (or fails) as well as when it names the plan, and
                    the two look alike, so a withheld plan gives this call no values and is not kept: a large plan on a busy machine
                    would otherwise lose its values for the life of the process. */
@@ -275,10 +280,14 @@ internal static class McpQueryStoreLivePlans
             }
 
             rowsWithout++;
-            unfetched[key.DatabaseName] = held.GetValueOrDefault(key.DatabaseName) ?? failure
-                ?? (fetched!.Problems.TryGetValue(key.DatabaseName, out var why)
-                    ? why
-                    : "the plan was not returned (Query Store is off there, or the plan was purged)");
+            unfetched[key.DatabaseName] = held.GetValueOrDefault(key.DatabaseName)
+                ?? (failure
+                    ?? (fetched!.Problems.TryGetValue(key.DatabaseName, out var why)
+                        ? why
+                        : "the plan was not returned (Query Store is off there, or the plan was purged)"))
+                + (holdsStarted.TryGetValue(key.DatabaseName, out var nextTry)
+                    ? ". The next try is from " + NextStamp(nextTry) + ", or now with database_name set to it"
+                    : "");
         }
 
         if (rowsWithout == 0)
@@ -299,6 +308,10 @@ internal static class McpQueryStoreLivePlans
 
     private static string Stamp(DateTimeOffset time) =>
         time.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+    /// <summary>Rounded up to the whole second, so the printed time is never before the hold ends.</summary>
+    private static string NextStamp(DateTimeOffset time) =>
+        Stamp(time.AddTicks((TimeSpan.TicksPerSecond - time.UtcTicks % TimeSpan.TicksPerSecond) % TimeSpan.TicksPerSecond));
 
     private static string BudgetWords(TimeSpan budget) =>
         budget.TotalSeconds >= 1

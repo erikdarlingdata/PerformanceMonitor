@@ -1232,7 +1232,7 @@ OPTION(RECOMPILE);',
 
         using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
         command.Parameters.Add(new SqlParameter("@plan_id", SqlDbType.BigInt) { Value = planId });
-        return await command.ExecuteScalarAsync(cancellationToken) as string;
+        return await LivePlanXmlRead.FirstValueAsync(command, cancellationToken);
     }
 
     /// <summary>
@@ -1392,7 +1392,8 @@ OPTION(RECOMPILE);',
 
                         /* #12908: a database is slow only when its own read had half the budget or more. One that started late was cut
                            by the time the others took. */
-                        if (started.Elapsed - readStarted >= budget / 2)
+                        var readUntil = started.Elapsed < budget ? started.Elapsed : budget;
+                        if (readUntil - readStarted >= budget / 2)
                             slow.Add(databaseName);
 
                         if (ex is CutPlanReadException cut)
@@ -1444,22 +1445,7 @@ OPTION(RECOMPILE);',
         for (var i = 0; i < planIds.Count; i++)
             command.Parameters.Add(new SqlParameter(names[i], SqlDbType.BigInt) { Value = planIds[i] });
 
-        var found = new Dictionary<long, string>();
-        try
-        {
-            using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                if (!reader.IsDBNull(1))
-                    found[reader.GetInt64(0)] = reader.GetString(1);
-            }
-        }
-        catch (Exception ex) when ((ex is OperationCanceledException || ex is SqlException) && cancellationToken.IsCancellationRequested)
-        {
-            throw new CutPlanReadException(found, ex);
-        }
-
-        return found;
+        return await CutPlanReadException.ReadRowsAsync(command, cancellationToken);
     }
 
     /// <summary>

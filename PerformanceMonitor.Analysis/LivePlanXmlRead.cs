@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
 using System.Text;
@@ -16,7 +17,7 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Reads the one value a live plan fetch returns (#9195), the first column of the first row. SqlClient's asynchronous reads of one
+/// Reads the plan text a live plan fetch returns (#9195): one value, or one per row (#12908). SqlClient's asynchronous reads of one
 /// large value (even under <see cref="CommandBehavior.SequentialAccess"/>) re-parse the buffer at each packet, so CPU grows faster
 /// than the value. This reads it with synchronous <see cref="DbDataReader.GetChars"/>, <see cref="ChunkChars"/> a call.
 /// <para>The command timeout is cumulative network read time per call, so chunks make it bound a stalled server, not the transfer.</para>
@@ -51,24 +52,59 @@ public static class LivePlanXmlRead
                 if (reader.IsDBNull(0))
                     return null;
 
-                // A provider that knows the value's length says so here. SqlClient does not know an xml value's
-                // length before it has read it, and answers -1.
-                var length = reader.GetChars(0, 0, null, 0, 0);
-                var text = length is > 0 and <= MaxPresizeChars ? new StringBuilder((int)length) : new StringBuilder();
-                var chunk = new char[ChunkChars];
-                long read;
-                while ((read = reader.GetChars(0, text.Length, chunk, 0, chunk.Length)) > 0)
-                {
-                    text.Append(chunk, 0, (int)read);
-                    cancellationToken.ThrowIfCancellationRequested();
-                }
-
-                return text.ToString();
+                return ReadText(reader, 0, new char[ChunkChars], cancellationToken);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException && cancellationToken.IsCancellationRequested)
         {
             throw new OperationCanceledException("The plan read was cancelled.", ex, cancellationToken);
         }
+    }
+
+    /// <summary>
+    /// #12908: reads rows of (bigint id, text) into <paramref name="rows"/>. A row is added when its text is whole, so a cut read
+    /// leaves every finished row there and no partial one. A NULL text adds nothing. The caller's deadline ends the read through the
+    /// token, which cancels the command, since the command timeout does not bound the whole transfer.
+    /// </summary>
+    public static async Task ReadRowsAsync(DbCommand command, IDictionary<long, string> rows, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(rows);
+
+        try
+        {
+            var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, cancellationToken).ConfigureAwait(false);
+            await using (reader.ConfigureAwait(false))
+            {
+                using var abandon = cancellationToken.Register(static state => ((DbCommand)state!).Cancel(), command);
+                var chunk = new char[ChunkChars];
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    var id = reader.GetInt64(0);
+                    if (!reader.IsDBNull(1))
+                        rows[id] = ReadText(reader, 1, chunk, cancellationToken);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("The plan read was cancelled.", ex, cancellationToken);
+        }
+    }
+
+    private static string ReadText(DbDataReader reader, int ordinal, char[] chunk, CancellationToken cancellationToken)
+    {
+        // A provider that knows the value's length says so here. SqlClient does not know an xml value's
+        // length before it has read it, and answers -1.
+        var length = reader.GetChars(ordinal, 0, null, 0, 0);
+        var text = length is > 0 and <= MaxPresizeChars ? new StringBuilder((int)length) : new StringBuilder();
+        long read;
+        while ((read = reader.GetChars(ordinal, text.Length, chunk, 0, chunk.Length)) > 0)
+        {
+            text.Append(chunk, 0, (int)read);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        return text.ToString();
     }
 }

@@ -157,16 +157,61 @@ public sealed class QueryStoreRegressionLivePlanHoldOffTests : IClassFixture<Sha
     }
 
     [Fact]
+    public async Task AConnectionThatNeverOpens_HoldsEveryDatabaseAskedFor()
+    {
+        await SeedRegressedAsync(SlowDb, 1, 51);
+        await SeedRegressedAsync(FastDb, 2, 52);
+        var fetches = 0;
+        LiveQueryStorePlanFetch neverOpens = async (_, _, ct) =>
+        {
+            fetches++;
+            await Task.Delay(Timeout.Infinite, ct);
+            return null!;
+        };
+
+        var first = await ReadAsync(fetch: neverOpens);
+        var second = await ReadAsync(fetch: neverOpens);
+
+        Assert.Equal(1, fetches);
+        Assert.Contains("2030-01-01T00:10:00Z", Note(first), StringComparison.Ordinal);
+        Assert.Contains(SlowDb, Note(second), StringComparison.Ordinal);
+        Assert.Contains(FastDb, Note(second), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ACutInTheSecondRow_KeepsTheFirstRow_AndDropsThePartialOne()
+    {
+        using var deadline = new CancellationTokenSource();
+        var command = new global::Lite.Tests.FakeRowsCommand((51, Plan(51)), (52, new string('p', 100_000)));
+        command.Reader.DuringChunkRead = (row, call) =>
+        {
+            if (row == 2 && call == 2)
+                deadline.Cancel();
+        };
+
+        var cut = await Assert.ThrowsAsync<CutPlanReadException>(
+            () => CutPlanReadException.ReadRowsAsync(command, deadline.Token));
+
+        Assert.Equal(new long[] { 51 }, cut.Found.Keys);
+        Assert.Equal(Plan(51), cut.Found[51]);
+    }
+
+    [Fact]
     public async Task ADatabaseReadThatStartedLate_IsNotCalledSlow()
     {
         var planIds = new Dictionary<string, IReadOnlyList<long>> { [FastDb] = new long[] { 1 }, [SlowDb] = new long[] { 2 } };
-        var budget = TimeSpan.FromMilliseconds(400);
-        using var deadline = new CancellationTokenSource(budget);
+        var budget = TimeSpan.FromMinutes(10);
+        using var deadline = new CancellationTokenSource();
 
         var result = await LocalDataService.ReadQueryStorePlansAsync(planIds, budget, async (database, ids, seconds, token) =>
         {
-            /* The first read takes over half the budget, so the second has less than half left. */
-            await Task.Delay(database == FastDb ? TimeSpan.FromMilliseconds(300) : Timeout.InfiniteTimeSpan, token);
+            /* The deadline fires as soon as the second read starts, so that read had almost none of the budget. */
+            if (database == SlowDb)
+            {
+                deadline.Cancel();
+                await Task.Delay(Timeout.Infinite, token);
+            }
+
             return new Dictionary<long, string>();
         }, deadline.Token);
 
@@ -204,10 +249,10 @@ public sealed class QueryStoreRegressionLivePlanHoldOffTests : IClassFixture<Sha
         + $"<ParameterList><ColumnReference Column=\"@p1\" ParameterCompiledValue=\"({planId})\" /></ParameterList>"
         + "</QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>";
 
-    private Task<string> ReadAsync(string? databaseName = null) =>
+    private Task<string> ReadAsync(string? databaseName = null, LiveQueryStorePlanFetch? fetch = null) =>
         McpQueryTools.GetQueryStoreRegressionsAsync(
             new LocalDataService(_duckDb), _serverManager, ServerName, 24, databaseName, 30, false, null, McpDataDetail.Full,
-            (ids, budget, ct) => LocalDataService.ReadQueryStorePlansAsync(ids, budget, ReadPlansAsync, ct, 2),
+            fetch ?? ((ids, budget, ct) => LocalDataService.ReadQueryStorePlansAsync(ids, budget, ReadPlansAsync, ct, 2)),
             TimeSpan.FromSeconds(1), livePlanCache: _cache, livePlanHoldOff: _holdOff);
 
     private static string Note(string json) =>
