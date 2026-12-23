@@ -22,7 +22,7 @@
                    Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
         <StackPanel Grid.Row="1" Margin="0,0,0,12">
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundDimBrush}"
-                       Text="Only notes you approve reach later briefs." ToolTip="Notes an agent proposed with its investigation report. A rejected note is kept with your decision. The text can't be edited here."/>
+                       Text="Only notes you approve reach later investigations." ToolTip="Notes an agent proposed with its investigation report. A rejected note is kept with your decision. The text can't be edited here."/>
             <!-- #5903: shown only when the list was cut at its 200 notes (the code sets it); the web Admin page says the same. -->
             <TextBlock x:Name="CutNotice" TextWrapping="Wrap" Margin="0,6,0,0" FontWeight="SemiBold"
                        Foreground="{DynamicResource ForegroundBrush}" Visibility="Collapsed"/>
