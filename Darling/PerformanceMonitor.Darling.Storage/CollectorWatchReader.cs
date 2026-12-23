@@ -28,6 +28,7 @@ public static class CollectorWatchReader
     public const string WatchSql = $$"""
         WITH ok AS (
             SELECT collection_time AS t, status AS s, rows_collected AS n, {{CollectorWatchRules.GoodRunPredicateSql}} AS ok,
+                   {{CollectorWatchRules.LostRunPredicateSql}} AS lost,
                    collection_time > $3 AND collection_time <= $4 AS i
             FROM collect.collection_log
             WHERE server_id = $1
@@ -38,12 +39,14 @@ public static class CollectorWatchReader
             SELECT ok.*, MAX(t) FILTER (WHERE ok) OVER (ORDER BY t ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS p
             FROM ok
         ), g AS (
-            SELECT r.*, GREATEST(p, $3) AS c
+            SELECT r.*, GREATEST(p, $3) AS c,
+                   MAX(t) FILTER (WHERE ok AND t <= $3) OVER () AS before,
+                   MIN(t) FILTER (WHERE ok AND t > $4) OVER () AS after
             FROM r
         )
         SELECT COUNT(*) FILTER (WHERE ok AND i),
                COUNT(*) FILTER (WHERE NOT ok AND i),
-               COUNT(*) FILTER (WHERE s = 'SESSION_MISSING' AND i),
+               COUNT(*) FILTER (WHERE lost AND t > COALESCE(before, $3) AND (i OR t <= $3 OR t < after)),
                MIN(t) FILTER (WHERE ok AND t <= $4),
                MAX(t) FILTER (WHERE ok AND t <= $4),
                MIN(t) FILTER (WHERE ok AND t > $4),
@@ -55,6 +58,32 @@ public static class CollectorWatchReader
                (ARRAY_AGG(s ORDER BY t DESC) FILTER (WHERE NOT ok AND i))[1],
                MAX(t) FILTER (WHERE NOT ok AND i)
         FROM g
+        """;
+
+    /// <summary>The last good run at most a day before the start, and whether a lost run follows it: $1 server_id, $2 collector,
+    /// $3 start, $4 the run that can have caught up. Asked only for <see cref="WatchedRange.NeedsPriorRun"/> (#12948).</summary>
+    public const string PriorRunSql = $$"""
+        SELECT prior.t,
+               EXISTS (
+                   SELECT 1
+                   FROM collect.collection_log
+                   WHERE server_id = $1
+                   AND   collector_name = $2
+                   AND   collection_time > prior.t
+                   AND   collection_time < $4
+                   AND   {{CollectorWatchRules.LostRunPredicateSql}}
+               )
+        FROM (
+            SELECT collection_time AS t
+            FROM collect.collection_log
+            WHERE server_id = $1
+            AND   collector_name = $2
+            AND   collection_time >= $3 - INTERVAL '1 day'
+            AND   collection_time <= $3
+            AND   {{CollectorWatchRules.GoodRunPredicateSql}}
+            ORDER BY collection_time DESC
+            LIMIT 1
+        ) AS prior
         """;
 
     private const string ServerSql = """
@@ -142,7 +171,8 @@ public static class CollectorWatchReader
         var gap = WatchedRange.Gap(start, end, interval);
         var range = new WatchedRange(
             collectorName, start, end, interval, CollectorWatchRules.CatchesUp(collectorName),
-            LogFromUtc: now.AddDays(-DarlingRetentionHorizons.CollectionLogRetentionDays), ServerAddedUtc: added);
+            LogFromUtc: now.AddDays(-DarlingRetentionHorizons.CollectionLogRetentionDays), ServerAddedUtc: added,
+            MaxCatchup: CollectorWatchRules.MaxCatchup(collectorName));
 
         await using (var command = Command(postgres, WatchSql))
         {
@@ -170,8 +200,21 @@ public static class CollectorWatchReader
             };
         }
 
+        if (range.NeedsPriorRun)
+        {
+            await using var command = Command(postgres, PriorRunSql);
+            AddServerAndCollector(command, id, collectorName);
+            AddTimestamp(command, start);
+            AddTimestamp(command, range.FirstCatchUpUtc!.Value);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken) && !reader.GetBoolean(1))
+            {
+                range = range with { PriorOkUtc = Utc(reader, 0) };
+            }
+        }
+
         /* Runs that stored nothing have no rows to lose, so the floor is asked only when it can change the verdict. */
-        if (range is not { RowsStored: 0 } && range.LastOkUtc is not null)
+        if (range is not { RowsStored: 0 } && (range.LastOkUtc ?? range.PriorOkUtc) is not null)
         {
             range = range with { HeldFromUtc = await HeldFromAsync(postgres, id, name, collectorName, start, end, gap, range.RowsStored > 0, cancellationToken) };
         }

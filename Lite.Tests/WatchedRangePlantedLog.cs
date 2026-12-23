@@ -39,6 +39,17 @@ internal static class WatchedRangePlantedLog
         .. Hourly("tempdb_stats", 3, 0),
         .. Hourly("perfmon_stats", 24, 0).Where(r => r.HoursBefore % 4 == 0),
         new("trace_flags", 20),
+        /* Catching-up collectors (#12948). The two rules read a run's status and note, so any collector can carry the threshold note. */
+        .. Hourly("job_history", 24, 15),
+        .. Hourly("job_history", 14, 9).Select(r => r with { Note = ThresholdOffNote }),
+        .. Hourly("job_history", 8, 0),
+        new("system_health_events", 26),
+        .. Hourly("system_health_events", 20, 0),
+        new("cpu_utilization", 26),
+        new("cpu_utilization", 25.75, "SESSION_MISSING"),
+        .. Hourly("cpu_utilization", 20, 0),
+        new("query_store", 26),
+        .. Hourly("query_store", 20, 0),
     ];
 
     private static IEnumerable<Run> Hourly(string collector, int from, int to) =>
@@ -73,5 +84,9 @@ internal static class WatchedRangePlantedLog
         Expect("tempdb_stats", 24, WatchKind.PartlyWatched, 3, 0);
         Expect("perfmon_stats", 24, WatchKind.AllClear);
         Expect("trace_flags", 4, WatchKind.AllClear);
+        Expect("job_history", 24, WatchKind.PartlyWatched, 24, 0, (15, 8));
+        Expect("system_health_events", 24, WatchKind.AllClear, 24, 0);
+        Expect("cpu_utilization", 24, WatchKind.PartlyWatched, 20, 0);
+        Expect("query_store", 24, WatchKind.PartlyWatched, 20, 0);
     }
 }

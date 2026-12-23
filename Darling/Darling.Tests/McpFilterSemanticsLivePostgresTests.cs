@@ -462,8 +462,9 @@ public sealed class McpFilterSemanticsLivePostgresTests
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             /* One reading of the clock (#5496), through LiveClock so a run can be placed at a day's last second: every
                seed, the expected horizon and today's row come from this instant. The reader's own horizon and default-date
-               clock is pinned to the same instant, since a midnight between the two readings moves both by a day. */
-            var now = LiveClock.Now();
+               clock is pinned to the same instant, since a midnight between the two readings moves both by a day. The
+               range tool ends at the real clock, so a test clock on a later day would put today's row outside it. */
+            var now = LiveClock.NowNotAfterReal();
             DarlingHealthReader.ClockForTests = () => now;
             var today = now.Date;
             /* Inside the collection log's 60-day horizon, outside the signals' 30 — the ghost stretch. */
