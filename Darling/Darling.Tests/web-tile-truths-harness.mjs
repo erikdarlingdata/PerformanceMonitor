@@ -239,6 +239,11 @@ try {
   const blockingTile = {
     both: blockingTileTitle("SQL Server blocked waits plus PostgreSQL blocking captures, in one number"),
     none: blockingTileTitle(null),
+    /* #12948: the two event totals by whether any card measured them: value, class, hover. */
+    totals: Object.fromEntries([true, false].map((measured) => [measured ? "measured" : "unmeasured",
+      findAll(fleet.rollup({ total_servers: 2, total_blocking_events: 0, total_blocking_measured: measured, total_blocking_severity: "Unknown", total_deadlocks: 0, total_deadlocks_measured: measured, total_deadlock_severity: "Unknown", deadlock_coverage: { servers_total: 2, servers_read: 1, note: "NOTE" } }), (n) => hasClass(n, "tile"))
+        .filter((n) => /\(recent\)/.test(n.textContent))
+        .map((n) => [n.children[0].textContent, hasClass(n, "warning") ? "warning" : "", n.getAttribute("title")].join("|"))])),
   };
   const quietChips = Object.fromEntries(findAll(quietCard, (n) => hasClass(n, "metric-chip")).map((n) => [n.textContent, true]));
   /* #7507: the Blocking and Deadlocks tiles name the window the reply covered. The reply is read through the shipped apiGetFleet, so the

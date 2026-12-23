@@ -60,12 +60,15 @@ public sealed partial class ViewerDataService
             return HasNoCollector(picked) ? null : (await JudgeJobHistoryAsync(picked, startUtc, endUtc, cancellationToken)).Sentence;
         }
 
-        foreach (var server in servers?.Choices ?? [])
+        /* #12948: eight at a time, so a large fleet does not wait on one read after another. The first in list order is named. */
+        foreach (var block in (servers?.Choices ?? []).Where(s => !HasNoCollector(s.ServerId)).Chunk(8))
         {
-            if (!HasNoCollector(server.ServerId)
-                && (await JudgeJobHistoryAsync(server.ServerId, startUtc, endUtc, cancellationToken)).Sentence is { } sentence)
+            cancellationToken.ThrowIfCancellationRequested();
+            var verdicts = await Task.WhenAll(block.Select(s => JudgeJobHistoryAsync(s.ServerId, startUtc, endUtc, cancellationToken)));
+            var first = Array.FindIndex(verdicts, v => v.Sentence is not null);
+            if (first >= 0)
             {
-                return $"{server.ServerName}: {sentence}";
+                return $"{block[first].ServerName}: {verdicts[first].Sentence}";
             }
         }
 

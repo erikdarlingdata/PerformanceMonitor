@@ -93,9 +93,9 @@ public sealed class DarlingMcpFleetTools
         "against the same per-hour tiers as SQL Server's, so a slower schedule or a young target does not read quieter. " +
         "Fewer than 3 captures in the window is Unknown, and blocking_detail says so. total_blocking_events adds SQL Server " +
         "blocked waits and PostgreSQL blocking captures into one number. " +
-        "On a SQL Server card a blocking_count or deadlock_count of 0 is a measurement only when blocking_measured or " +
+        "A SQL Server card's blocking_count of 0 and any card's deadlock_count of 0 are measurements only when blocking_measured or " +
         "deadlock_measured is true: false means its collector did not watch the window to its end, so the severity is " +
-        "Unknown and the rate is null. " +
+        "Unknown and the rate is null. total_blocking_measured or total_deadlocks_measured false: no card measured it. " +
         "collection_health_age_seconds says how old the COLLECTOR-HEALTH half of the payload is: the per-card " +
         "healthy/failed/collector_count, collector_severity, deadlock_collector_band and deadlock_source, and the " +
         "fleet's servers_with_collection_failures and deadlock_coverage, come from one 7-day scan of the collection " +

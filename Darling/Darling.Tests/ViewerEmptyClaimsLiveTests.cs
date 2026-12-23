@@ -103,17 +103,18 @@ public sealed class ViewerEmptyClaimsLiveTests
 
                 foreach (var isPostgres in new[] { false, true })
                 {
-                    var card = new ServerSummaryItem { ServerId = id, IsPostgres = isPostgres };
+                    var card = new ServerSummaryItem { ServerId = id, IsPostgres = isPostgres, PgDeadlockIntervals = isPostgres ? 5 : 0 };
                     cards(card);
                     Assert.Equal(zero, card.DeadlockDisplay);
                     Assert.Equal(isPostgres ? "--" : zero, card.BlockingDisplay);
+                    /* The dot and the rate follow the value on both engines: no green dot beside a "--". */
+                    card.BlockingWindow = card.DeadlockWindow = TimeSpan.FromHours(1);
+                    var measured = zero == "0";
+                    var band = measured ? HealthSeverity.Healthy : HealthSeverity.Unknown;
+                    Assert.Equal((band, measured), (card.DeadlockSeverity, card.DeadlockRatePerHour.HasValue));
                     if (!isPostgres)
                     {
-                        card.BlockingWindow = card.DeadlockWindow = TimeSpan.FromHours(1);
-                        var measured = zero == "0";
-                        var band = measured ? HealthSeverity.Healthy : HealthSeverity.Unknown;
-                        Assert.Equal((band, band), (card.BlockingSeverity, card.DeadlockSeverity));
-                        Assert.Equal((measured, measured), (card.BlockingRatePerHour.HasValue, card.DeadlockRatePerHour.HasValue));
+                        Assert.Equal((band, measured), (card.BlockingSeverity, card.BlockingRatePerHour.HasValue));
                     }
 
                     card.DeadlockCount = 2;
@@ -124,6 +125,16 @@ public sealed class ViewerEmptyClaimsLiveTests
             /* All Servers: the first server that was not watched to the end is named. */
             var servers = new ViewerDataService.JobHistoryServers([new(Watched, "s-watched"), new(Failed, "s-failed")], new HashSet<int>());
             Assert.StartsWith("s-failed: The job_history collector ran", await viewer.JobHistoryEmptyClaimAsync(null, servers, start, end, ct), StringComparison.Ordinal);
+            /* Past the first eight, and with a later server also unwatched, the first in list order is still the one named. */
+            var many = new ViewerDataService.JobHistoryServers(
+                [.. Enumerable.Range(0, 9).Select(i => new JobHistoryFilterChoices.ServerChoice(Watched, "s-watched" + i)), new(Stopped, "s-stopped"), new(Failed, "s-failed")], new HashSet<int>());
+            Assert.StartsWith("s-stopped: Only ", await viewer.JobHistoryEmptyClaimAsync(null, many, start, end, ct), StringComparison.Ordinal);
+            using (var cancelled = new CancellationTokenSource())
+            {
+                await cancelled.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => viewer.JobHistoryEmptyClaimAsync(null, many, start, end, cancelled.Token));
+            }
+
             /* A server with no SQL Agent has no collector to judge. */
             Assert.Null(await viewer.JobHistoryEmptyClaimAsync(null, servers with { AzureSqlDatabaseIds = new HashSet<int> { Failed } }, start, end, ct));
 
@@ -169,8 +180,38 @@ public sealed class ViewerEmptyClaimsLiveTests
             await cpu.ExecuteNonQueryAsync(ct);
         }
 
+        /* Two PostgreSQL servers with the same flat deadlock counter: one watched to the end, one stopped halfway. */
+        await using (var pg = new NpgsqlCommand($"""
+            INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, engine_kind, created_date, modified_date)
+            SELECT id, 's' || id, 's' || id, TRUE, 'postgres', TIMESTAMP '{end:yyyy-MM-dd HH:mm:ss}' - INTERVAL '30 days', TIMESTAMP '{end:yyyy-MM-dd HH:mm:ss}' - INTERVAL '30 days'
+            FROM unnest(ARRAY[9305, 9306]) AS id;
+            INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+            SELECT 950000 + row_number() OVER (), id, 's' || id, 'pg_database_stats', TIMESTAMP '{end:yyyy-MM-dd HH:mm:ss}' - make_interval(mins => m), 10, 'SUCCESS', 1
+            FROM unnest(ARRAY[9305, 9306]) AS id, generate_series(0, 60, 5) AS m WHERE id = 9305 OR m >= 30;
+            INSERT INTO collect.pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, deadlocks)
+            SELECT 950000 + row_number() OVER (), TIMESTAMP '{end:yyyy-MM-dd HH:mm:ss}' - make_interval(mins => m), id, 's' || id, 'app', 12
+            FROM unnest(ARRAY[9305, 9306]) AS id, generate_series(0, 60, 5) AS m WHERE id = 9305 OR m >= 30;
+            """, connection))
+        {
+            await pg.ExecuteNonQueryAsync(ct);
+        }
+
         var fleet = await DarlingFleetReader.GetFleetOverviewAsync(postgres, end.AddHours(-1), end, nowUtc: end, cancellationToken: ct);
         Assert.Equal((0L, 0L), ((long)fleet.TotalBlockingEvents, (long)fleet.TotalDeadlocks));
+        foreach (var (id, measured) in new[] { (9305, true), (9306, false) })
+        {
+            var card = fleet.Cards.Single(c => c.ServerId == id);
+            Assert.Equal(
+                (0, measured, measured ? HealthSeverity.Healthy : HealthSeverity.Unknown, measured),
+                (card.DeadlockCount, card.DeadlockMeasured, card.DeadlockSeverity, card.DeadlockRatePerHour.HasValue));
+        }
+
+        /* The totals are measured when any card is, and not when none is. */
+        Assert.Equal((true, true), (fleet.TotalBlockingMeasured, fleet.TotalDeadlocksMeasured));
+        var unwatched = DarlingFleetReader.BuildRollup(
+            fleet.Cards.Where(c => c.ServerId is Stopped or Failed or 9306).ToList(), end, end.AddHours(-1), end);
+        Assert.Equal((false, false, 0L, 0L), (unwatched.TotalBlockingMeasured, unwatched.TotalDeadlocksMeasured, unwatched.TotalBlockingEvents, unwatched.TotalDeadlocks));
+
         foreach (var (id, measured) in new[] { (Watched, true), (Stopped, false), (Failed, false) })
         {
             var card = JsonSerializer.SerializeToElement(fleet.Cards.Single(c => c.ServerId == id), McpHelpers.JsonOptions);

@@ -903,7 +903,7 @@ export function rollup(d) {
     const lblId = rollupTextId(lbl, "lbl", usedIds);
     const subId = sub ? rollupTextId(lbl, "sub", usedIds) : null;
     return el("div", { class: "tile " + (cls || ""), title: title || null }, [
-      el("div", { class: "num", text: fmtInt(num), "aria-describedby": subId ? lblId + " " + subId : lblId }),
+      el("div", { class: "num", text: num === "n/a" ? num : fmtInt(num), "aria-describedby": subId ? lblId + " " + subId : lblId }),
       el("div", { class: "lbl", id: lblId, text: lbl }),
       /* The sub-line's colour tracks COVERAGE, not the tile's number severity: "read all 12 servers" under a
          red count is good news about a bad number and must not be painted as part of the alarm. */
@@ -920,7 +920,10 @@ export function rollup(d) {
      incomplete denominator, and the sub-line under it already says the count may be short. */
   /* #6927: banded by the service through the same classifier and the store's tiers as the cards, not on any non-zero count. */
   const totalClass = (sev) => (sev === "Critical" ? "critical" : sev === "Warning" ? "warning" : "");
-  const deadlockClass = totalClass(d.total_deadlock_severity) || (deadlockSub && deadlockSub.partial ? "warning" : "");
+  /* #12948: a total of 0 that no card measured is "n/a", with no severity colour. */
+  const blockingUnwatched = d.total_blocking_measured === false;
+  const deadlocksUnwatched = d.total_deadlocks_measured === false;
+  const deadlockClass = deadlocksUnwatched ? "" : totalClass(d.total_deadlock_severity) || (deadlockSub && deadlockSub.partial ? "warning" : "");
 
   /* Two fixed groups (server-band counts | event counts) split by a divider; a non-zero blocking / deadlock
      total takes a severity color. */
@@ -935,12 +938,18 @@ export function rollup(d) {
     el("div", { class: "rollup-divider" }),
     el("div", { class: "rollup-group" }, [
       /* #7616 / #3631: the total adds SQL Server blocked waits and PostgreSQL blocking captures, so the hover names the unit(s) the fleet has. */
-      tile(d.total_blocking_events, "Blocking (recent)", totalClass(d.total_blocking_severity), null, d.total_blocking_detail ? plainText(d.total_blocking_detail) : null),
+      tile(
+        blockingUnwatched ? "n/a" : d.total_blocking_events,
+        "Blocking (recent)",
+        blockingUnwatched ? "" : totalClass(d.total_blocking_severity),
+        null,
+        blockingUnwatched ? "No server's blocking was watched in this window." : d.total_blocking_detail ? plainText(d.total_blocking_detail) : null,
+      ),
       /* The API's own note rides along as the tile's title — the causes and the two windows, in the words the
          service already renders for get_fleet_overview, so the hover is DETAIL on a signal that is already
          visible rather than the only place the signal exists. */
       tile(
-        d.total_deadlocks,
+        deadlocksUnwatched ? "n/a" : d.total_deadlocks,
         "Deadlocks (recent)",
         deadlockClass,
         deadlockSub,

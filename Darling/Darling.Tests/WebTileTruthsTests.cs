@@ -554,6 +554,11 @@ public sealed class WebTileTruthsTests
         Assert.Contains("SQL Server blocked waits", both, StringComparison.Ordinal);
         Assert.Contains("PostgreSQL blocking captures", both, StringComparison.Ordinal);
         Assert.Equal(JsonValueKind.Null, tile.GetProperty("none").ValueKind);
+
+        /* #12948: a total no card measured is n/a with no colour. A measured 0 stays 0. */
+        string?[] Totals(string key) => tile.GetProperty("totals").GetProperty(key).EnumerateArray().Select(t => t.GetString()).ToArray();
+        Assert.Equal(["0||", "0|warning|NOTE"], Totals("measured"));
+        Assert.Equal(["n/a||No server's blocking was watched in this window.", "n/a||NOTE"], Totals("unmeasured"));
     }
 
     [Fact]
