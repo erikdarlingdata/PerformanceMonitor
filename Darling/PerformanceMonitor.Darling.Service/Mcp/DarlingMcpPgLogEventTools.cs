@@ -271,9 +271,13 @@ public sealed class DarlingMcpPgLogEventTools
                     {
                         var cutTo = width!.Value;
                         payload["message_cut_to_chars"] = cutTo;
+                        /* The web route cuts only messages and holds no byte budget, so its note claims neither. */
+                        var (texts, reason) = responseByteBudget is null
+                            ? ("messages", "to keep the page small")
+                            : ("message, detail or context texts", FormattableString.Invariant($"so the reply fits the {McpResponseBudget.DefaultBytes:#,0}-byte response budget"));
                         budgetNote = (budgetNote.Length > 0 ? budgetNote + " " : string.Empty)
                             + FormattableString.Invariant(
-                                $"TRUNCATED: {cutCount:#,0} message, detail or context texts were longer than {cutTo:#,0} characters and were cut to that width so the reply fits the {McpResponseBudget.DefaultBytes:#,0}-byte response budget. ")
+                                $"TRUNCATED: {cutCount:#,0} {texts} were longer than {cutTo:#,0} characters and were cut to that width {reason}. ")
                             + "The store keeps them whole (a slow statement up to 4,000 characters, every literal masked), only this reply shortens them. A lower limit leaves more room for the text of fewer events.";
                     }
 
