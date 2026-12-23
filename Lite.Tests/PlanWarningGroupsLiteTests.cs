@@ -156,52 +156,47 @@ public sealed class PlanWarningGroupsLiteTests
         Assert.False(string.IsNullOrEmpty(statement.GetProperty("statement_text").GetString()));
     }
 
-    /// <summary>The groups of the cut-order reply: statement, id, severity and max_benefit_percent (null for an unscored finding).</summary>
-    private static readonly (int Statement, char Id, string Severity, double? Benefit)[] CutOrderGroups =
+    /// <summary>The groups of the cut-order statement: id, severity and max_benefit_percent (null for an unscored finding).</summary>
+    private static readonly (char Id, string Severity, double? Benefit)[] CutOrderGroups =
     {
-        (0, 'A', "Critical", 10), (0, 'B', "Info", 5), (0, 'C', "Warning", 5),
-        (1, 'D', "Warning", 40), (1, 'E', "Info", 70), (1, 'F', "Critical", null),
-        (2, 'G', "Info", 20), (2, 'H', "Warning", 90), (2, 'I', "Critical", 90),
+        ('A', "Critical", 10), ('B', "Info", 5), ('C', "Warning", 5),
+        ('D', "Warning", 40), ('E', "Info", 70), ('F', "Critical", null),
+        ('G', "Info", 20), ('H', "Warning", 90), ('I', "Critical", 90),
     };
 
     /// <summary>
     /// The ids of <see cref="CutOrderGroups"/> in the order a cut leaves them off: lowest severity first, within a severity the
-    /// lowest max_benefit_percent first (an unscored finding is the lowest), then the latest statement, then the latest group.
+    /// lowest max_benefit_percent first (an unscored finding is the lowest), then the latest group.
     /// </summary>
     private const string CutOrder = "BGECDHFAI";
 
-    /// <summary>A reply of three statements holding every <see cref="CutOrderGroups"/> entry except the ids in <paramref name="leftOff"/>, each message padded to about 800 bytes.</summary>
+    /// <summary>A reply of one statement holding every <see cref="CutOrderGroups"/> entry except the ids in <paramref name="leftOff"/>, each message padded to about 800 bytes.</summary>
     private static JsonObject CutOrderReply(string leftOff)
     {
-        var statements = new JsonArray();
-        for (var s = 0; s < 3; s++)
+        var warnings = new JsonArray();
+        foreach (var g in CutOrderGroups.Where(d => !leftOff.Contains(d.Id, StringComparison.Ordinal)))
         {
-            var warnings = new JsonArray();
-            foreach (var g in CutOrderGroups.Where(d => d.Statement == s && !leftOff.Contains(d.Id, StringComparison.Ordinal)))
+            warnings.Add(new JsonObject
             {
-                warnings.Add(new JsonObject
-                {
-                    ["severity"] = g.Severity,
-                    ["type"] = "Test Finding",
-                    ["message"] = g.Id + new string('x', 800),
-                    ["max_benefit_percent"] = g.Benefit,
-                    ["count"] = 1
-                });
-            }
-
-            statements.Add(new JsonObject { ["statement_text"] = "SELECT 1", ["warnings"] = warnings });
+                ["severity"] = g.Severity,
+                ["type"] = "Test Finding",
+                ["message"] = g.Id + new string('x', 800),
+                ["max_benefit_percent"] = g.Benefit,
+                ["count"] = 1
+            });
         }
 
+        var statements = new JsonArray { new JsonObject { ["statement_text"] = "SELECT 1", ["warnings"] = warnings } };
         return new JsonObject { ["budget_truncated"] = false, ["budget_note"] = null, ["statements"] = statements };
     }
 
     [Fact]
-    public void AnOverBudgetReply_LeavesOffLowestSeverityFirst_ThenLowestBenefit_ThenLatestStatement()
+    public void AStatementOverTheBudgetAlone_LeavesOffLowestSeverityFirst_ThenLowestBenefit()
     {
         for (var leftOff = 1; leftOff < CutOrder.Length; leftOff++)
         {
             // A budget the reply holds when exactly the first leftOff groups of the cut order are gone, with room for the note and not for one more group.
-            var budget = Encoding.UTF8.GetByteCount(McpPlanAnalysisFormatter.FitWarningsToBudget(CutOrderReply(CutOrder[..leftOff]), int.MaxValue)) + 600;
+            var budget = Encoding.UTF8.GetByteCount(McpPlanAnalysisFormatter.FitWarningsToBudget(CutOrderReply(CutOrder[..leftOff]), int.MaxValue)) + 650;
 
             var reply = McpPlanAnalysisFormatter.FitWarningsToBudget(CutOrderReply(string.Empty), budget);
 

@@ -60,4 +60,34 @@ public sealed class PlanStatementPagingLiteTests
         using var refused = JsonDocument.Parse(McpPlanTools.AnalyzePlanXml(plan, statement_offset: -1));
         Assert.False(refused.RootElement.TryGetProperty("statements", out _));
     }
+
+    [Fact]
+    public void TwoStatementsOverTheBudgetTogether_ReturnEveryWarningGroupOnce_ByFollowingTheOffsets()
+    {
+        /* Each statement has more than half the budget in warnings, and fits it alone. */
+        var plan = Plans.Plan(Enumerable.Range(1, 2)
+            .Select(i => Plans.Statement(i, $"SELECT {i}", Plans.ComputeScalar(0, Enumerable.Range(0, 45).Select(f => $"fn_{i}_{f:00}"), Plans.ConstantScan(1))))
+            .ToArray());
+
+        var statements = new List<int>();
+        var groups = new List<string>();
+        var total = 0;
+        int? offset = 0;
+        while (offset is { } at)
+        {
+            using var doc = JsonDocument.Parse(McpPlanTools.AnalyzePlanXml(plan, statement_offset: at));
+            total = doc.RootElement.GetProperty("total_warnings").GetInt32();
+            foreach (var statement in doc.RootElement.GetProperty("statements").EnumerateArray())
+            {
+                statements.Add(statement.GetProperty("statement_ordinal").GetInt32());
+                groups.AddRange(statement.GetProperty("warnings").EnumerateArray().Select(w => statements[^1] + w.GetProperty("message").GetString()));
+            }
+
+            offset = doc.RootElement.TryGetProperty("next_statement_offset", out var next) ? next.GetInt32() : null;
+        }
+
+        Assert.Equal(new[] { 1, 2 }, statements.OrderBy(s => s));
+        Assert.Equal(total, groups.Distinct().Count());
+        Assert.Equal(total, groups.Count);
+    }
 }

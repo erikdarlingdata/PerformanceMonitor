@@ -501,61 +501,74 @@ public static class McpPlanAnalysisFormatter
     }
 
     /// <summary>
-    /// Holds the reply to <see cref="McpResponseBudget.DefaultBytes"/> (#11486). While every statement fits, only warning groups are
-    /// left off: lowest severity, then lowest <c>max_benefit_percent</c> (none is lowest), then latest statement and group. When they
-    /// do not all fit, statements are paged (#12847) in <see cref="StatementsByValue"/> order: a page holds as many as fit with their
-    /// warnings, at least one (whose groups are cut if it alone is over), listed in plan order. <paramref name="statementOffset"/>
-    /// skips that many of that order and <c>next_statement_offset</c> names the next page. The counts stay whole-plan.
+    /// Holds the reply to <see cref="McpResponseBudget.DefaultBytes"/> (#11486). A reply that does not fit is paged (#12847) in
+    /// <see cref="StatementsByValue"/> order: a page holds as many statements as fit with their warnings, at least one, listed in
+    /// plan order. Only a statement over the budget by itself loses warning groups: lowest severity, then lowest
+    /// <c>max_benefit_percent</c> (none is lowest), then latest. <c>next_statement_offset</c> names the next page; counts stay whole-plan.
     /// </summary>
     internal static string FitWarningsToBudget(JsonObject root, int budgetBytes = McpResponseBudget.DefaultBytes, int statementOffset = 0)
     {
-        var whole = root.ToJsonString(McpHelpers.JsonOptions);
-        if (root["statements"] is not JsonArray statements || (statementOffset == 0 && Bytes(whole) <= budgetBytes))
-            return whole;
-
-        var cuts = new List<(int Statement, int Group, int Rank, double Benefit)>();
-        for (var s = 0; s < statements.Count; s++)
+        if (root["statements"] is not JsonArray statements)
+            return root.ToJsonString(McpHelpers.JsonOptions);
+        if (statementOffset == 0)
         {
-            if (statements[s]?["warnings"] is not JsonArray warnings)
-                continue;
-            for (var g = 0; g < warnings.Count; g++)
-                cuts.Add((s, g, SeverityRank(warnings[g]), Number(warnings[g]?["max_benefit_percent"]) ?? double.NegativeInfinity));
+            var whole = root.ToJsonString(McpHelpers.JsonOptions);
+            if (Bytes(whole) <= budgetBytes)
+                return whole;
         }
 
-        cuts = cuts.OrderBy(c => c.Rank).ThenBy(c => c.Benefit).ThenByDescending(c => c.Statement).ThenByDescending(c => c.Group).ToList();
         var statementTotal = statements.Count;
 
+        /* Copies only the page's statements, so a page costs the same whatever the plan's size. */
         string Render(IReadOnlyList<(int Statement, int Group, int Rank, double Benefit)> cutList, int groupsOff, IReadOnlyList<int> page)
         {
-            var clone = (JsonObject)root.DeepClone();
-            var cloneStatements = (JsonArray)clone["statements"]!;
+            var clone = new JsonObject();
+            var onPage = new Dictionary<int, JsonNode>();
+            foreach (var (key, value) in root)
+            {
+                if (key != "statements")
+                {
+                    clone[key] = value?.DeepClone();
+                    continue;
+                }
+
+                var list = new JsonArray();
+                foreach (var s in page.OrderBy(i => i))
+                {
+                    var copy = statements[s]!.DeepClone();
+                    onPage[s] = copy;
+                    list.Add(copy);
+                }
+
+                clone[key] = list;
+            }
+
             foreach (var byStatement in cutList.Take(groupsOff).GroupBy(c => c.Statement))
             {
-                var warnings = (JsonArray)cloneStatements[byStatement.Key]!["warnings"]!;
+                var warnings = (JsonArray)onPage[byStatement.Key]["warnings"]!;
                 foreach (var group in byStatement.Select(c => c.Group).OrderByDescending(g => g))
                     warnings.RemoveAt(group);
             }
 
-            var onPage = page.ToHashSet();
-            for (var s = statementTotal - 1; s >= 0; s--)
-            {
-                if (!onPage.Contains(s))
-                    cloneStatements.RemoveAt(s);
-            }
-
             var read = Math.Min(statementTotal, statementOffset + page.Count);
             var left = statementTotal - read;
-            if (left > 0)
+            if (page.Count > 0 && left > 0)
                 clone["next_statement_offset"] = read;
-            clone["budget_truncated"] = groupsOff > 0 || left > 0;
-            clone["budget_note"] = WarningBudgetNote(groupsOff, cutList.Count, left, statementTotal, read);
+            clone["budget_truncated"] = groupsOff > 0 || (page.Count > 0 && left > 0);
+            clone["budget_note"] = page.Count == 0 && statementOffset > 0
+                ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"statement_offset={statementOffset} is past the last statement: the plan has {statementTotal:#,0}.")
+                : WarningBudgetNote(groupsOff, cutList.Count, left, statementTotal, read);
             return clone.ToJsonString(McpHelpers.JsonOptions);
         }
 
         /* The fewest groups of cutList that must be left off for the page to fit; cutList.Count when none does. */
         int FewestGroupsOff(IReadOnlyList<(int Statement, int Group, int Rank, double Benefit)> cutList, IReadOnlyList<int> page)
         {
-            var lo = 0;
+            /* #12847: tried first, because a last page grows when its first group comes off (the note appears). */
+            if (Bytes(Render(cutList, 0, page)) <= budgetBytes)
+                return 0;
+
+            var lo = Math.Min(1, cutList.Count);
             var hi = cutList.Count;
             while (lo < hi)
             {
@@ -569,19 +582,26 @@ public static class McpPlanAnalysisFormatter
             return lo;
         }
 
-        if (statementOffset == 0)
+        var rest = StatementsByValue(statements).Skip(statementOffset).ToList();
+        int PageBytes(int n) => Bytes(Render(Array.Empty<(int, int, int, double)>(), 0, rest.Take(n).ToList()));
+
+        /* Doubles up to the first size that is over, so no render is much larger than the page it looks for. */
+        var most = Math.Min(1, rest.Count);
+        while (most < rest.Count && PageBytes(most) <= budgetBytes)
+            most = Math.Min(rest.Count, most * 2);
+        var kept = rest.Take(McpResponseBudget.RowsThatFit(most, PageBytes, budgetBytes)).ToList();
+
+        var cuts = new List<(int Statement, int Group, int Rank, double Benefit)>();
+        foreach (var s in kept)
         {
-            var every = Enumerable.Range(0, statementTotal).ToList();
-            var off = FewestGroupsOff(cuts, every);
-            if (off < cuts.Count || Bytes(Render(cuts, cuts.Count, every)) <= budgetBytes)
-                return Render(cuts, off, every);
+            if (statements[s]?["warnings"] is not JsonArray warnings)
+                continue;
+            for (var g = 0; g < warnings.Count; g++)
+                cuts.Add((s, g, SeverityRank(warnings[g]), Number(warnings[g]?["max_benefit_percent"]) ?? double.NegativeInfinity));
         }
 
-        var rest = StatementsByValue(statements).Skip(statementOffset).ToList();
-        var size = rest.Count == 0 ? 0 : McpResponseBudget.RowsThatFit(rest.Count, n => Bytes(Render(cuts, 0, rest.Take(n).ToList())), budgetBytes);
-        var kept = rest.Take(size).ToList();
-        var keptCuts = cuts.Where(c => kept.Contains(c.Statement)).ToList();
-        return Render(keptCuts, FewestGroupsOff(keptCuts, kept), kept);
+        cuts = cuts.OrderBy(c => c.Rank).ThenBy(c => c.Benefit).ThenByDescending(c => c.Statement).ThenByDescending(c => c.Group).ToList();
+        return Render(cuts, FewestGroupsOff(cuts, kept), kept);
     }
 
     /// <summary>
@@ -634,14 +654,14 @@ public static class McpPlanAnalysisFormatter
         if (statementsLeft > 0)
             parts.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{statementsLeft:#,0} of {statementTotal:#,0} statements were left off this reply (statement_count and the total_ fields still count them)"));
 
-        var advice = statementsLeft > 0
-            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Call again with statement_offset={nextOffset} for the next statements: they are taken warnings and missing indexes first, then by estimated_cost, and listed in plan order by statement_ordinal.")
-            : statementTotal > 1
-                ? "A higher statement_offset returns fewer statements, which leaves more room for their warning groups."
-                : "Analyze a smaller plan to see the rest.";
+        var advice = new List<string>();
+        if (groupsOff > 0)
+            advice.Add("This statement is over the budget by itself, so no statement_offset returns its left-off warning groups.");
+        if (statementsLeft > 0)
+            advice.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Call again with statement_offset={nextOffset} for the next statements: they are taken warnings and missing indexes first, then by estimated_cost, and listed in plan order by statement_ordinal."));
 
         return string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"TRUNCATED: to fit the {McpResponseBudget.DefaultBytes:#,0}-byte response budget, {string.Join(" and ", parts)}. warning_count and warning_occurrences still count every group and copy. top_operators and statement_text are not cut. {advice}");
+            $"TRUNCATED: to fit the {McpResponseBudget.DefaultBytes:#,0}-byte response budget, {string.Join(" and ", parts)}. warning_count and warning_occurrences still count every group and copy. top_operators and statement_text are not cut. {string.Join(" ", advice)}");
     }
 
     /// <summary>
