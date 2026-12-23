@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -29,28 +30,75 @@ public static partial class DarlingWebEndpoints
 {
     /// <summary>
     /// The Database States and Collector Schedules editors (#12805). Every write calls the method the MCP tool calls, so the two
-    /// cannot differ. Writes need <c>application/json</c>, and a read-only seat is answered 403.
+    /// cannot differ. Writes are Admin writes, as threshold overrides are: they need <c>application/json</c>, and a sign-in that
+    /// cannot make them is answered 403 with a reason code.
     /// </summary>
-    internal static void MapScheduleAndStateEditors(WebApplication app, NpgsqlDataSource postgres, ILogger logger, WebAdminArm? adminArm = null)
+    internal static void MapScheduleAndStateEditors(WebApplication app, NpgsqlDataSource postgres, ILogger logger, bool managedStore = false,
+        WebAdminArm? adminArm = null)
     {
+        var adminWritesOff = DarlingWebStoreWrites.AdminWritesOff(managedStore, adminArm);
+        var refusedSentence = DarlingWebStoreWrites.Refused("change collector schedules or database states", managedStore, adminWritesOff: adminWritesOff);
+
+        /* What this sign-in can write without asking the store: null when the store's grants decide. */
+        (string Sentence, string Reason)? SeatRefusal(HttpContext context)
+        {
+            if (!DarlingWebSeat.FromContext(context).CanEdit)
+            {
+                return (ReadOnlyAccountText, DarlingWebStoreWrites.RefusalReason.ReadOnlySeat);
+            }
+
+            /* The managed web login holds a grant on the state table, so only the admin seat's pool may write here. */
+            return adminWritesOff || (managedStore && !DarlingWebSeat.IsSignedInAdmin(context))
+                ? (refusedSentence, DarlingWebStoreWrites.RefusalReason.ForStore(adminWritesOff))
+                : null;
+        }
+
+        Task<bool> HoldsAsync(HttpContext context, string[] tables) =>
+            HoldsEditorGrantsAsync(WebAdminArm.SourceFor(adminArm, context, postgres), tables, context.RequestAborted);
+
+        async Task<(int Status, JsonObject Body)> WithAccessAsync(HttpContext context, string[] tables, (int Status, JsonObject Body) answer)
+        {
+            if (answer.Status == StatusCodes.Status200OK)
+            {
+                var refusal = SeatRefusal(context)?.Sentence ?? (await HoldsAsync(context, tables) ? null : refusedSentence);
+                answer.Body["can_edit"] = refusal is null;
+                answer.Body["edit_note"] = refusal;
+            }
+
+            return answer;
+        }
+
+        Task<IResult> WriteAsync(HttpContext context, string route, string[] tables, string[] keys, Func<JsonObject, Task<(int Status, JsonObject Body)>> write) =>
+            WriteEditorAsync(context, route, logger, SeatRefusal(context), refusedSentence, () => HoldsAsync(context, tables), keys, write);
+
+        void LogWrite(HttpContext context, string route, string? server, string what, string columns) =>
+            logger.LogInformation("Web editor write {Route}: {Server}, {What}, changed {Columns}, by {Editor}",
+                route, string.IsNullOrWhiteSpace(server) ? "every server" : server, what, columns, DarlingWebSeat.FromContext(context).EditorPrincipal);
+
         app.MapGet("/api/database-states", async (HttpContext context) =>
         {
             return await AnswerEditorAsync(context, "/api/database-states", logger, async () =>
-                ToolAnswer(await DarlingMcpDatabaseStateTools.GetDatabaseStateExpectations(
-                    postgres, context.Request.Query["server_name"].ToString(), null, context.RequestAborted)));
+                await WithAccessAsync(context, StateTables, ToolAnswer(await DarlingMcpDatabaseStateTools.GetDatabaseStateExpectations(
+                    postgres, context.Request.Query["server_name"].ToString(), null, context.RequestAborted))));
         });
 
         app.MapPut("/api/database-states", async (HttpContext context) =>
         {
-            return await WriteEditorAsync(context, "/api/database-states", logger, async body =>
+            return await WriteAsync(context, "/api/database-states", StateTables, ["server_name", "database_name", "expected_state", "reset"], async body =>
             {
                 var source = WebAdminArm.SourceFor(adminArm, context, postgres);
                 var server = Text(body, "server_name") ?? string.Empty;
                 var database = Text(body, "database_name") ?? string.Empty;
                 if (body["reset"]?.GetValueKind() != JsonValueKind.True)
                 {
-                    return ToolAnswer(await DarlingMcpDatabaseStateTools.SetDatabaseStateExpected(
+                    var result = ToolAnswer(await DarlingMcpDatabaseStateTools.SetDatabaseStateExpected(
                         source, server, database, Text(body, "expected_state") ?? string.Empty, logger, context.RequestAborted));
+                    if (result.Status == StatusCodes.Status200OK && Text(result.Body, "status") != "unchanged")
+                    {
+                        LogWrite(context, "/api/database-states", server, database, "expected_state");
+                    }
+
+                    return result;
                 }
 
                 /* The Viewer's "Reset Selected to Last Known State", which no MCP tool does: the store's one command for it. */
@@ -61,9 +109,14 @@ public static partial class DarlingWebEndpoints
                 }
 
                 await using var command = DatabaseStateExpectedStore.CreateResetToCurrentCommand(source, resolved.ServerId, database, McpCommandDeadlines.ReadSeconds);
-                await command.ExecuteNonQueryAsync(context.RequestAborted);
+                if (await command.ExecuteNonQueryAsync(context.RequestAborted) == 0)
+                {
+                    return (StatusCodes.Status404NotFound, new JsonObject { ["error"] = $"{database} is not listed for {server}, so nothing was reset." });
+                }
+
+                LogWrite(context, "/api/database-states", server, database, "expected_state (reset)");
                 return (StatusCodes.Status200OK, new JsonObject { ["status"] = "set" });
-        });
+            });
         });
 
         app.MapGet("/api/collector-schedules", async (HttpContext context) =>
@@ -78,29 +131,39 @@ public static partial class DarlingWebEndpoints
                     return (StatusCodes.Status400BadRequest, new JsonObject { ["error"] = scopeError.ToString().Trim() });
                 }
 
-                return (StatusCodes.Status200OK, EffectiveSchedules(
+                return await WithAccessAsync(context, ScheduleTables, (StatusCodes.Status200OK, EffectiveSchedules(
                     await DarlingCliCommands.ReadCollectorScheduleRowsAsync(postgres, null, context.RequestAborted),
                     await DarlingCliCommands.ReadCollectorRunTimeRowsAsync(postgres, null, context.RequestAborted),
-                    scope.ServerId));
-        });
+                    scope.ServerId)));
+            });
         });
 
         app.MapPut("/api/collector-schedules", async (HttpContext context) =>
         {
-            return await WriteEditorAsync(context, "/api/collector-schedules", logger, async body =>
-                await ApplyScheduleChangesAsync(WebAdminArm.SourceFor(adminArm, context, postgres), body, logger, context.RequestAborted));
+            return await WriteAsync(context, "/api/collector-schedules", ScheduleTables, ["server_name", "changes"], async body =>
+                await ApplyScheduleChangesAsync(WebAdminArm.SourceFor(adminArm, context, postgres), body, logger,
+                    (collector, columns) => LogWrite(context, "/api/collector-schedules", Text(body, "server_name"), collector, columns),
+                    context.RequestAborted));
         });
 
         app.MapPost("/api/collector-schedules/reset", async (HttpContext context) =>
         {
-            return await WriteEditorAsync(context, "/api/collector-schedules/reset", logger, async body =>
-                ToolAnswer(await DarlingMcpCollectorScheduleTools.ResetCollectorSchedules(
-                    WebAdminArm.SourceFor(adminArm, context, postgres), Text(body, "server_name"), logger, context.RequestAborted)));
+            return await WriteAsync(context, "/api/collector-schedules/reset", ScheduleTables, ["server_name"], async body =>
+            {
+                var result = ToolAnswer(await DarlingMcpCollectorScheduleTools.ResetCollectorSchedules(
+                    WebAdminArm.SourceFor(adminArm, context, postgres), Text(body, "server_name"), logger, context.RequestAborted));
+                if (result.Status == StatusCodes.Status200OK && Text(result.Body, "status") != "unchanged")
+                {
+                    LogWrite(context, "/api/collector-schedules/reset", Text(body, "server_name"), "every collector", "all schedule columns and run times");
+                }
+
+                return result;
+            });
         });
 
         app.MapPost("/api/collector-schedules/apply-default-to-all", async (HttpContext context) =>
         {
-            return await WriteEditorAsync(context, "/api/collector-schedules/apply-default-to-all", logger, async _ =>
+            return await WriteAsync(context, "/api/collector-schedules/apply-default-to-all", ScheduleTables, [], async _ =>
             {
                 var source = WebAdminArm.SourceFor(adminArm, context, postgres);
                 var rows = await DarlingCliCommands.ReadCollectorScheduleRowsAsync(source, null, context.RequestAborted);
@@ -112,37 +175,73 @@ public static partial class DarlingWebEndpoints
                     (scheduleRows, runTimes) = (scheduleRows + removed.ScheduleRows, runTimes + removed.RunTimes);
                 }
 
-                logger.LogInformation("Web schedule write apply-default-to-all: removed {ScheduleRows} schedule rows and {RunTimes} run times, by {Editor}",
-                    scheduleRows, runTimes, DarlingWebSeat.FromContext(context).EditorPrincipal);
+                if (scheduleRows + runTimes > 0)
+                {
+                    LogWrite(context, "/api/collector-schedules/apply-default-to-all", "every server with its own values", "every collector",
+                        $"{scheduleRows} schedule rows and {runTimes} run times removed");
+                }
+
                 return (StatusCodes.Status200OK, new JsonObject { ["status"] = "changed", ["schedule_rows"] = scheduleRows, ["run_times"] = runTimes });
+            });
         });
-        });
+    }
+
+    private const int MaxEditorBodyBytes = 64 * 1024;
+    private const int MaxScheduleChanges = 1000;
+    private static readonly string[] ScheduleTables = ["config.config_collector_schedules", "config.config_collector_run_times"];
+    private static readonly string[] StateTables = ["config.database_state_expected"];
+
+    /* Whether the login can change every table: column grants count for INSERT and UPDATE. */
+    private static async Task<bool> HoldsEditorGrantsAsync(NpgsqlDataSource source, string[] tables, CancellationToken ct)
+    {
+        await using var command = source.CreateCommand(
+            "SELECT bool_and(COALESCE(has_any_column_privilege(current_user, to_regclass(t), 'INSERT') " +
+            "AND has_any_column_privilege(current_user, to_regclass(t), 'UPDATE') " +
+            "AND has_table_privilege(current_user, to_regclass(t), 'DELETE'), false)) FROM unnest($1::text[]) AS t");
+        command.Parameters.AddWithValue(tables);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        return await command.ExecuteScalarAsync(ct) is true;
     }
 
     private static string? Text(JsonObject body, string name) =>
         body[name]?.GetValueKind() == JsonValueKind.String ? body[name]!.GetValue<string>() : null;
 
-    /* A tool's answer as the route's: a refusal is 400 with the tool's own sentence, a failed call 500. */
+    /* A tool's answer as the route's: a refusal is 400 with the tool's own sentence, a failed call throws. */
     private static (int Status, JsonObject Body) ToolAnswer(string json)
     {
         var answer = JsonNode.Parse(json)!.AsObject();
         var status = answer["status"]?.GetValueKind() == JsonValueKind.String ? answer["status"]!.GetValue<string>() : null;
-        if (status is "invalid" or "refused" or "error")
+        if (status == "error")
+        {
+            /* The tool's text is for the log only: AnswerEditorAsync reports it and answers as for any exception. */
+            throw new InvalidOperationException(answer["message"]?.ToString());
+        }
+
+        if (status is "invalid" or "refused")
         {
             answer["error"] = answer["message"]?.DeepClone();
-            return (status == "error" ? StatusCodes.Status500InternalServerError : StatusCodes.Status400BadRequest, answer);
+            return (StatusCodes.Status400BadRequest, answer);
         }
 
         return (StatusCodes.Status200OK, answer);
     }
 
-    private static async Task<IResult> AnswerEditorAsync(HttpContext context, string route, ILogger logger, Func<Task<(int Status, JsonObject Body)>> answer)
+    private static (int Status, JsonObject Body) EditorRefusal((string Sentence, string Reason) refusal) =>
+        (StatusCodes.Status403Forbidden, new JsonObject { ["error"] = refusal.Sentence, ["reason"] = refusal.Reason });
+
+    private static async Task<IResult> AnswerEditorAsync(HttpContext context, string route, ILogger logger, Func<Task<(int Status, JsonObject Body)>> answer,
+        string? refusedSentence = null)
     {
         var stopwatch = Stopwatch.StartNew();
         try
         {
             var (status, body) = await answer();
             return DarlingWebStatementSweep.JsonText(body, route, logger, stopwatch.ElapsedMilliseconds, context.RequestAborted, status);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.InsufficientPrivilege && refusedSentence is not null)
+        {
+            var (status, body) = EditorRefusal((refusedSentence, DarlingWebStoreWrites.RefusalReason.StoreRefused));
+            return Results.Json(body, statusCode: status);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -151,11 +250,14 @@ public static partial class DarlingWebEndpoints
         }
     }
 
-    private static async Task<IResult> WriteEditorAsync(HttpContext context, string route, ILogger logger, Func<JsonObject, Task<(int Status, JsonObject Body)>> write)
+    /* Order: what needs no store (the seat, the content type, the body), then the store's grants, then the write. */
+    private static async Task<IResult> WriteEditorAsync(HttpContext context, string route, ILogger logger, (string Sentence, string Reason)? seatRefusal,
+        string refusedSentence, Func<Task<bool>> holdsGrants, string[] keys, Func<JsonObject, Task<(int Status, JsonObject Body)>> write)
     {
-        if (!DarlingWebSeat.FromContext(context).CanEdit)
+        if (seatRefusal is { } early)
         {
-            return ErrorResult("This sign-in is read-only, so it cannot make this change.", StatusCodes.Status403Forbidden);
+            var (status, refusal) = EditorRefusal(early);
+            return Results.Json(refusal, statusCode: status);
         }
 
         if (!IsJsonContentType(context.Request.ContentType))
@@ -166,16 +268,45 @@ public static partial class DarlingWebEndpoints
         JsonObject? body;
         try
         {
-            body = await JsonNode.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted) as JsonObject;
+            body = JsonNode.Parse(await ReadBoundedBodyAsync(context, MaxEditorBodyBytes)) as JsonObject;
+            /* Reading a property is what finds a duplicate key, so it is read here. */
+            _ = body?.ContainsKey("server_name");
         }
-        catch (JsonException)
+        catch (InvalidDataException)
+        {
+            return ErrorResult(BodyTooLargeText(MaxEditorBodyBytes), StatusCodes.Status400BadRequest);
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
         {
             body = null;
         }
 
-        return body is null
-            ? ErrorResult("The body must be a JSON object.", StatusCodes.Status400BadRequest)
-            : await AnswerEditorAsync(context, route, logger, () => write(body));
+        if (body is null)
+        {
+            return ErrorResult("The body must be a JSON object.", StatusCodes.Status400BadRequest);
+        }
+
+        var unknown = body.Select(p => p.Key).FirstOrDefault(k => !keys.Contains(k, StringComparer.Ordinal));
+        if (unknown is not null)
+        {
+            return ErrorResult($"Unknown field: {unknown}.", StatusCodes.Status400BadRequest);
+        }
+
+        if (body["server_name"] is { } server && server.GetValueKind() != JsonValueKind.String)
+        {
+            return ErrorResult("server_name must be a string.", StatusCodes.Status400BadRequest);
+        }
+
+        if (body["changes"] is JsonArray changes && changes.Count > MaxScheduleChanges)
+        {
+            return ErrorResult($"changes holds more than {MaxScheduleChanges} entries. Send less data.", StatusCodes.Status400BadRequest);
+        }
+
+        return await AnswerEditorAsync(context, route, logger,
+            async () => await holdsGrants()
+                ? await write(body)
+                : EditorRefusal((refusedSentence, DarlingWebStoreWrites.RefusalReason.StoreRefused)),
+            refusedSentence);
     }
 
     /// <summary>Every collector as the scope runs it: this server's value, else the all-servers one, else the built-in default.
@@ -199,6 +330,7 @@ public static partial class DarlingWebEndpoints
                 ["frequency_minutes"] = own?.FrequencyMinutes ?? fleet?.FrequencyMinutes ?? def.FrequencyMinutes,
                 ["run_at"] = minute is int m and >= 0 ? CollectorRunTime.Format(m) : minute is null ? "" : "none",
                 ["retention_days"] = fleet?.RetentionDays ?? def.RetentionDays,
+                ["default_retention_days"] = def.RetentionDays,
                 ["databases"] = databases is null ? "" : string.Join(", ", databases),
                 ["source"] = own is not null || ownTime is not null ? "This server" : fleet is not null || fleetTime is not null ? "All servers" : "Default",
             });
@@ -209,7 +341,7 @@ public static partial class DarlingWebEndpoints
 
     /* One tool call per changed cell, in order, stopping at the first refusal. The writes before it stand, and the answer says how many. */
     private static async Task<(int Status, JsonObject Body)> ApplyScheduleChangesAsync(
-        NpgsqlDataSource source, JsonObject body, ILogger logger, CancellationToken ct)
+        NpgsqlDataSource source, JsonObject body, ILogger logger, Action<string, string> log, CancellationToken ct)
     {
         var server = Text(body, "server_name");
         if (body["changes"] is not JsonArray changes)
@@ -221,14 +353,14 @@ public static partial class DarlingWebEndpoints
         foreach (var change in changes.OfType<JsonObject>())
         {
             var collector = Text(change, "collector") ?? string.Empty;
-            var calls = new List<Func<Task<string>>>();
+            var calls = new List<(string Column, Func<Task<string>> Run)>();
             if (change["enabled"]?.GetValueKind() == JsonValueKind.True)
             {
-                calls.Add(() => DarlingMcpCollectorScheduleTools.EnableCollector(source, collector, server, false, logger, ct));
+                calls.Add(("enabled", () => DarlingMcpCollectorScheduleTools.EnableCollector(source, collector, server, false, logger, ct)));
             }
             else if (change["enabled"]?.GetValueKind() == JsonValueKind.False)
             {
-                calls.Add(() => DarlingMcpCollectorScheduleTools.DisableCollector(source, collector, server, false, logger, ct));
+                calls.Add(("enabled", () => DarlingMcpCollectorScheduleTools.DisableCollector(source, collector, server, false, logger, ct)));
             }
 
             foreach (var column in new[] { "frequency_minutes", "retention_days" })
@@ -249,33 +381,49 @@ public static partial class DarlingWebEndpoints
                     number = parsed;
                 }
 
-                calls.Add(column == "frequency_minutes"
+                calls.Add((column, column == "frequency_minutes"
                     ? () => DarlingMcpCollectorScheduleTools.SetCollectorFrequency(source, collector, number, number is null, server, logger, ct)
                     /* Days kept are one value for every server, so a change from a server's page is refused by the tool. */
-                    : () => DarlingMcpCollectorScheduleTools.SetCollectorRetention(source, collector, number, number is null, server, logger, ct));
+                    : () => DarlingMcpCollectorScheduleTools.SetCollectorRetention(source, collector, number, number is null, server, logger, ct)));
             }
 
             if (Text(change, "run_at") is { } runAt)
             {
-                calls.Add(() => DarlingMcpCollectorScheduleTools.SetCollectorRunAt(source, collector, runAt.Length == 0 ? "default" : runAt, server, logger, ct));
+                calls.Add(("run_at", () => DarlingMcpCollectorScheduleTools.SetCollectorRunAt(source, collector, runAt.Length == 0 ? "default" : runAt, server, logger, ct)));
             }
 
             if (Text(change, "databases") is { } databases)
             {
                 var clear = databases.Trim().Length == 0;
-                calls.Add(() => DarlingMcpCollectorScheduleTools.SetCollectorDatabases(source, collector, clear ? null : databases, clear, server, logger, ct));
+                calls.Add(("databases", () => DarlingMcpCollectorScheduleTools.SetCollectorDatabases(source, collector, clear ? null : databases, clear, server, logger, ct)));
             }
 
-            foreach (var call in calls)
+            var changed = new List<string>();
+            try
             {
-                var (status, answer) = ToolAnswer(await call());
-                if (status != StatusCodes.Status200OK)
+                foreach (var (column, run) in calls)
                 {
-                    answer["error"] = $"{collector}: {answer["error"]}" + (saved > 0 ? $" ({saved} earlier changes were saved.)" : "");
-                    return (status, answer);
-                }
+                    var (status, answer) = ToolAnswer(await run());
+                    if (status != StatusCodes.Status200OK)
+                    {
+                        answer["error"] = $"{collector}: {answer["error"]}" + (saved > 0 ? $" ({saved} earlier changes were saved.)" : "");
+                        return (status, answer);
+                    }
 
-                saved++;
+                    if (Text(answer, "status") != "unchanged")
+                    {
+                        changed.Add(column);
+                    }
+
+                    saved++;
+                }
+            }
+            finally
+            {
+                if (changed.Count > 0)
+                {
+                    log(collector, string.Join(", ", changed));
+                }
             }
         }
 

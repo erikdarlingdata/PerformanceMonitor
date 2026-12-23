@@ -835,7 +835,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
         MapInvestigationNotes(app, postgres, new InvestigationRequestStore(postgres, McpCommandDeadlines.ReadSeconds), logger, managedStore, adminArm);
         MapThresholdOverrides(app, postgres, logger, managedStore, adminArm);
         MapAgentSetup(app, postgres, logger, passwordKeys, managedStore, adminArm);
-        MapScheduleAndStateEditors(app, postgres, logger, adminArm);
+        MapScheduleAndStateEditors(app, postgres, logger, managedStore, adminArm);
         MapAgentChanges(app, postgres, new AgentChangeUndo(postgres, McpCommandDeadlines.ReadSeconds), logger, ownerSource, managedStore, adminArm);
         MapServerTags(app, postgres, logger);
         MapServerActions(app, postgres, new AgentChangeUndo(postgres, McpCommandDeadlines.ReadSeconds), logger, ownerSource, managedStore, adminArm);

@@ -23,6 +23,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Hosting;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -95,6 +96,105 @@ public sealed class WebScheduleEditorsBehaviourTests
         Assert.Equal("{\"changes\":[{\"collector\":\"wait_stats\",\"frequency_minutes\":5}]}", sent[0].GetProperty("body").GetRawText());
         Assert.Equal("/api/collector-schedules/apply-default-to-all", sent[1].GetProperty("url").GetString());
         Assert.StartsWith("Reset EVERY server to the fleet-wide default schedule?", Assert.Single(Texts(page.GetProperty("asked"))), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void APageThatCannotWrite_ShowsTheListsAndTheSentence_WithNoEditControls()
+    {
+        var page = Run("readonly");
+
+        Assert.Equal(0, page.GetProperty("controls").GetInt32());
+        foreach (var (tab, row) in new[] { ("states", "Sales"), ("schedules", "wait_stats") })
+        {
+            Assert.Contains("No writes here.", page.GetProperty(tab).GetString(), StringComparison.Ordinal);
+            Assert.Contains(row, page.GetProperty(tab).GetString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void KeepingFewerDays_AsksFirst_AndSendsNothingWhenDeclined()
+    {
+        var page = Run("shorter");
+
+        Assert.Equal(0, page.GetProperty("sentAfterNo").GetInt32());
+        Assert.Single(page.GetProperty("sent").EnumerateArray());
+        Assert.Equal("Keep 7 days of wait_stats? Older data is deleted at the next daily purge.", Texts(page.GetProperty("asked"))[0]);
+    }
+
+    private static async Task<WebApplication> HostAsync(NpgsqlDataSource store, bool canEdit, bool managedStore = false)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        var app = builder.Build();
+        app.Use((context, next) =>
+        {
+            context.Items[DarlingWebSeat.HttpContextItemKey] = new DarlingWebSeat("vi", canEdit);
+            return next(context);
+        });
+        DarlingWebEndpoints.MapScheduleAndStateEditors(app, store, NullLogger.Instance, managedStore);
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        return app;
+    }
+
+    private static async Task<(HttpStatusCode Status, string Body)> SendAsync(WebApplication app, HttpMethod method, string url, string json)
+    {
+        using var client = app.GetTestClient();
+        using var request = new HttpRequestMessage(method, url) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+        using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+        return (response.StatusCode, await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+    }
+
+    private static NpgsqlDataSource Unreachable() => NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=none;Database=none");
+
+    /* The store cannot be reached, so an answer other than 500 shows the request never got to it. */
+    [Fact]
+    public async Task ARefusedWrite_IsAnsweredBeforeTheStoreIsAsked()
+    {
+        await using var store = Unreachable();
+        await using var off = await HostAsync(store, canEdit: true, managedStore: true);
+        var (status, body) = await SendAsync(off, HttpMethod.Put, "/api/database-states", "{\"server_name\":\"X\",\"database_name\":\"d\",\"reset\":true}");
+        Assert.Equal(HttpStatusCode.Forbidden, status);
+        Assert.Contains("\"admin_writes_off\"", body, StringComparison.Ordinal);
+
+        await using var on = await HostAsync(store, canEdit: true);
+        foreach (var (method, url, json, said) in new[]
+        {
+            (HttpMethod.Put, "/api/collector-schedules", "{\"changes\":[],\"server_name\":\"" + new string('a', 70_000) + "\"}", "64 KB"),
+            (HttpMethod.Put, "/api/collector-schedules", "{\"changes\":[" + string.Join(",", System.Linq.Enumerable.Repeat("{}", 1001)) + "]}", "1000"),
+            (HttpMethod.Post, "/api/collector-schedules/reset", "{\"server\":\"X\"}", "Unknown field: server."),
+            (HttpMethod.Post, "/api/collector-schedules/apply-default-to-all", "{\"server_name\":\"X\"}", "Unknown field: server_name."),
+            (HttpMethod.Post, "/api/collector-schedules/reset", "{\"server_name\":5}", "server_name must be a string."),
+        })
+        {
+            var (refused, text) = await SendAsync(on, method, url, json);
+            Assert.Equal(HttpStatusCode.BadRequest, refused);
+            Assert.Contains(said, text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task ResettingADatabaseThatIsNotListed_Is404()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(baseConnectionString), "DARLING_TEST_PG is not set.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var owner = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await owner.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(owner, ct);
+        }
+        await using (var seed = store.CreateCommand(
+            "INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date) VALUES (1, 'SRV1', 'SRV1', TRUE, 16, now(), now())"))
+        {
+            await seed.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var app = await HostAsync(store, canEdit: true);
+        var (status, body) = await SendAsync(app, HttpMethod.Put, "/api/database-states", "{\"server_name\":\"SRV1\",\"database_name\":\"nope\",\"reset\":true}");
+        Assert.True(status == HttpStatusCode.NotFound, status + " " + body);
     }
 
     [Fact]

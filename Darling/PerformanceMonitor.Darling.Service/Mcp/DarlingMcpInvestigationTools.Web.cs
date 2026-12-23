@@ -28,17 +28,17 @@ public sealed partial class DarlingMcpInvestigationTools
     internal static async Task<string> WebListAsync(NpgsqlDataSource postgres, string? state, string? server_name, string? family, int limit,
         string? held, CancellationToken cancellationToken) =>
         await WithRequestExtrasAsync(postgres,
-            await ListInvestigationRequests(postgres, state, server_name, family, limit, held, cancellationToken), null, cancellationToken);
+            await ListInvestigationRequests(postgres, state, server_name, family, limit, held, cancellationToken), null, "list_investigation_requests", cancellationToken);
 
     /// <summary>The web read of <c>get_investigation_reports</c>: the answer at full detail with the same two keys, and for one request its alerts.</summary>
     internal static async Task<string> WebReportsAsync(NpgsqlDataSource postgres, string? server_name, string? request_id, int hours_back,
         CancellationToken cancellationToken) =>
         await WithRequestExtrasAsync(postgres,
             await ReportsAsync(postgres, McpDataDetail.Full, server_name, request_id, hours_back, cancellationToken),
-            request_id, cancellationToken);
+            request_id, "get_investigation_reports", cancellationToken);
 
     private static async Task<string> WithRequestExtrasAsync(NpgsqlDataSource postgres, string answer, string? requestId,
-        CancellationToken cancellationToken)
+        string operation, CancellationToken cancellationToken)
     {
         /* A refusal or an error envelope has no requests array and goes back as it is. */
         if (JsonNode.Parse(answer) is not JsonObject body || body["requests"] is not JsonArray requests || requests.Count == 0)
@@ -81,7 +81,7 @@ public sealed partial class DarlingMcpInvestigationTools
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return McpHelpers.FormatError("get_investigation_reports", ex);
+            return McpHelpers.FormatError(operation, ex);
         }
     }
 }

@@ -29,7 +29,7 @@ globalThis.location = { hash: "#/admin/states" };
 const [jsDir, scenario] = process.argv.slice(2);
 const sent = [];
 const asked = [];
-globalThis.window = { confirm: (text) => { asked.push(text); return true; }, addEventListener: () => {} };
+globalThis.window = { confirm: (text) => { asked.push(text); return !(scenario === "shorter" && asked.length === 1); }, addEventListener: () => {} };
 globalThis.fetch = async (url, init) => {
   const u = String(url);
   const reply = (body) => ({ status: 200, ok: true, text: async () => JSON.stringify(body), json: async () => body, headers: { get: () => "application/json" } });
@@ -40,12 +40,14 @@ globalThis.fetch = async (url, init) => {
   if (u.includes("list_servers")) return reply({ servers: [{ server_name: "SRV1", display_name: "SRV1" }] });
   if (u.includes("/api/database-states")) {
     return reply({
+      can_edit: scenario !== "readonly",
+      edit_note: scenario === "readonly" ? "No writes here." : null,
       allowed_states: ["ONLINE", "OFFLINE", "RESTORING", "IGNORE", "CLEAR"],
       databases: [{ database_name: "Sales", current_state: "RESTORING", expected_state: "ONLINE", is_user_override: false }],
     });
   }
-  const collector = (name, enabled) => ({ collector: name, enabled, frequency_minutes: 1, run_at: "", retention_days: 30, databases: "", source: "Default" });
-  return reply({ collectors: [collector("wait_stats", true), collector("query_store", false)] });
+  const collector = (name, enabled) => ({ collector: name, enabled, frequency_minutes: 1, run_at: "", retention_days: 30, default_retention_days: 30, databases: "", source: "Default" });
+  return reply({ can_edit: scenario !== "readonly", edit_note: scenario === "readonly" ? "No writes here." : null, collectors: [collector("wait_stats", true), collector("query_store", false)] });
 };
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "schedule-editors-"));
@@ -54,7 +56,7 @@ try {
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   const mod = await import(pathToFileURL(path.join(scratch, "pages", "admin-schedules.js")).href);
   const body = new FakeNode("div");
-  const build = scenario === "states" ? mod.buildDatabaseStates : mod.buildCollectorSchedules;
+  const build = scenario === "states" || scenario === "readonly" ? mod.buildDatabaseStates : mod.buildCollectorSchedules;
   const draw = () => build(body, () => true, () => {});
   await draw();
 
@@ -63,7 +65,21 @@ try {
   const rows = () => body.every((n) => n.tag === "tr").slice(1);
   const out = { headers: body.every((n) => n.tag === "th").map((n) => n.textContent) };
 
-  if (scenario === "states") {
+  if (scenario === "readonly") {
+    const controls = () => body.every((n) => n.attrs["data-action"] || n.attrs["aria-label"]?.startsWith("Expected state of") || n.attrs["aria-label"]?.startsWith("Every (min)"));
+    out.controls = controls().length;
+    out.states = body.textContent;
+    await mod.buildCollectorSchedules(body, () => true, () => {});
+    out.controls += controls().length;
+    out.schedules = body.textContent;
+  } else if (scenario === "shorter") {
+    const keep = find((n) => n.tag === "input" && n.attrs["aria-label"] === "Keep (days) of wait_stats");
+    keep.value = "7";
+    await keep.fire("input");
+    await action("save-schedules").fire("click");
+    out.sentAfterNo = sent.length;
+    await action("save-schedules").fire("click");
+  } else if (scenario === "states") {
     const box = find((n) => n.tag === "select" && n.attrs["aria-label"] === "Expected state of Sales");
     out.expected = box.value;
     out.cells = rows()[0].every((n) => n.tag === "td").map((n) => n.textContent).slice(0, 2);
