@@ -290,7 +290,7 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
   const waitText = wait ? el("span", { text: "Only requests waiting on " + wait + ". " }) : null;
   const describeWait = (data) => {
     const view = data && data.wait_view;
-    if (view && view.kind === "filtered") waitText.textContent = wait + ". " + view.description + " ";
+    if (view && view.kind !== "filtered") waitText.textContent = wait + ". " + view.description + " ";
     return null;
   };
   const panel = tablePanel(
@@ -300,7 +300,7 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
       ? withTagPick({ ...base, limit: SNAPSHOT_ROW_CAP, collection_time: snapshotTime }, "active")
       : withTagPick(base, "active"),
     "queries",
-    [...(wait ? WAIT_COLUMNS : ACTIVE_COLUMNS), ...activePlanColumns(server)],
+    [...(wait ? DRILL_COLUMNS : ACTIVE_COLUMNS), ...activePlanColumns(server)],
     snapshotTime ? "snapshot at " + localTime(snapshotTime) : [narrowedLabel(ctx), wait ? "waiting on " + wait : ""].filter(Boolean).join(", "),
     snapshotTime
       ? "No active queries" + (wait ? " waiting on " + wait : "") + " in this snapshot."
@@ -522,7 +522,7 @@ export function qsWaitsWithDelta(rows) {
   return rows.filter((w) => !w || Number(w.wait_ms_total) > 0 || Number(w.waiting_tasks_total) > 0 || w.wait_ms_total == null);
 }
 
-export const QS_OVERHEAD_WAIT_COLUMNS = [
+export const QS_OVERHEAD_DRILL_COLUMNS = [
   { key: "wait_type", label: "Wait Type" },
   { key: "wait_ms_per_hour", label: "Wait ms/hour", format: "num1" },
   { key: "wait_ms_total", label: "Wait ms (window)", format: "int" },
@@ -642,7 +642,7 @@ const ACTIVE_COLUMNS = [
 
 /* #12805: the wait drill-down's grid, the apps' window: the head blocker columns lead and the memory, tempdb and transaction columns follow Memory (GB). Each shows only when a row has it. */
 const drillColumn = (key, label, format) => ({ key, label, ...(format ? { format } : {}), hideWhenEmpty: true });
-const WAIT_COLUMNS = [
+const DRILL_COLUMNS = [
   drillColumn("blocked_session_count", "Blocked sessions", "int"),
   drillColumn("blocking_path", "Blocking path"),
   ...ACTIVE_COLUMNS.flatMap((c) => (c.key !== "granted_query_memory_gb" ? [c] : [

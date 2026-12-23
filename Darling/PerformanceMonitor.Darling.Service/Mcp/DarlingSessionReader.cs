@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -65,12 +66,6 @@ internal static class DarlingSessionReader
 
         /// <summary>The snapshot carries a live/actual plan (#5228); see <see cref="HasQueryPlan"/>.</summary>
         public bool HasLiveQueryPlan { get; init; }
-
-        /// <summary>The memory grant columns and tempdb allocations (#12805), served only to the wait drill-down.</summary>
-        public double? RequestedMemoryMb { get; init; }
-        public double? UsedMemoryMb { get; init; }
-        public double? MaxUsedMemoryMb { get; init; }
-        public double? TempdbAllocationsMb { get; init; }
 
         /// <summary>Current tempdb space held by the session in MB (#10350); null when not captured or zero.</summary>
         public double? TempdbCurrentMb { get; init; }
@@ -296,11 +291,7 @@ internal static class DarlingSessionReader
             p.has_live_query_plan,
             p.tempdb_current_mb,
             p.tran_log_used_mb,
-            p.tran_start_time,
-            p.requested_memory_mb,
-            p.used_memory_mb,
-            p.max_used_memory_mb,
-            p.tempdb_allocations_mb
+            p.tran_start_time
         FROM (
             SELECT
                 w.collection_time,
@@ -334,11 +325,7 @@ internal static class DarlingSessionReader
                 (w.live_query_plan IS NOT NULL) AS has_live_query_plan,
                 CAST(w.tempdb_current_mb AS double precision) AS tempdb_current_mb,
                 CAST(w.tran_log_used_mb AS double precision) AS tran_log_used_mb,
-                w.tran_start_time,
-                CAST(w.requested_memory_mb AS double precision) AS requested_memory_mb,
-                CAST(w.used_memory_mb AS double precision) AS used_memory_mb,
-                CAST(w.max_used_memory_mb AS double precision) AS max_used_memory_mb,
-                CAST(w.tempdb_allocations_mb AS double precision) AS tempdb_allocations_mb
+                w.tran_start_time
             FROM query_snapshots AS w
             LEFT JOIN heads AS h
               ON  h.collection_time = w.collection_time
@@ -353,6 +340,43 @@ internal static class DarlingSessionReader
         ORDER BY p.collection_time DESC, p.cpu_time_ms DESC, p.session_id, p.request_id
         LIMIT $4
         """;
+
+    /// <summary>One snapshot row's memory grant and tempdb allocation figures, which only the wait drill-down shows.</summary>
+    public sealed record DrillDownMemory(double? RequestedMb, double? UsedMb, double? MaxUsedMb, double? TempdbAllocationsMb);
+
+    /// <summary>#12805: those figures for the rows of a drill-down page, by (collection_time, session_id). $1 server, $2 and $3 the rows' keys.</summary>
+    internal static async Task<Dictionary<(DateTime, int), DrillDownMemory>> GetDrillDownMemoryAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<ActiveQueryRow> rows, CancellationToken cancellationToken)
+    {
+        var memory = new Dictionary<(DateTime, int), DrillDownMemory>();
+        if (rows.Count == 0) return memory;
+
+        await using var command = postgres.CreateCommand("""
+            SELECT collection_time, session_id,
+                CAST(requested_memory_mb AS double precision), CAST(used_memory_mb AS double precision),
+                CAST(max_used_memory_mb AS double precision), CAST(tempdb_allocations_mb AS double precision)
+            FROM query_snapshots
+            WHERE server_id = $1
+            AND   collection_time >= $4
+            AND   collection_time <= $5
+            AND   (collection_time, session_id) IN (SELECT * FROM unnest($2::timestamp[], $3::integer[]))
+            """);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = rows.Select(r => DateTime.SpecifyKind(r.CollectionTime, DateTimeKind.Unspecified)).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = rows.Select(r => r.SessionId).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(rows.Min(r => r.CollectionTime), DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(rows.Max(r => r.CollectionTime), DateTimeKind.Unspecified) });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            memory[(reader.GetDateTime(0), reader.GetInt32(1))] = new DrillDownMemory(
+                reader.IsDBNull(2) ? null : reader.GetDouble(2), reader.IsDBNull(3) ? null : reader.GetDouble(3),
+                reader.IsDBNull(4) ? null : reader.GetDouble(4), reader.IsDBNull(5) ? null : reader.GetDouble(5));
+        }
+
+        return memory;
+    }
 
     /// <summary>The filtered page plus the filtered population's size, from one statement.</summary>
     public sealed record ActiveQueriesPage(List<ActiveQueryRow> Rows, long PopulationCount);
@@ -439,10 +463,6 @@ internal static class DarlingSessionReader
                 TempdbCurrentMb = reader.IsDBNull(32) ? null : reader.GetDouble(32),
                 TranLogUsedMb = reader.IsDBNull(33) ? null : reader.GetDouble(33),
                 TranStartTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 34),
-                RequestedMemoryMb = reader.IsDBNull(35) ? null : reader.GetDouble(35),
-                UsedMemoryMb = reader.IsDBNull(36) ? null : reader.GetDouble(36),
-                MaxUsedMemoryMb = reader.IsDBNull(37) ? null : reader.GetDouble(37),
-                TempdbAllocationsMb = reader.IsDBNull(38) ? null : reader.GetDouble(38),
             });
             populationCount = reader.GetInt64(25);
         }

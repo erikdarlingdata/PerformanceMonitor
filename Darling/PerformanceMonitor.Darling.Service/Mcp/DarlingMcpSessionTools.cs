@@ -377,17 +377,21 @@ public sealed class DarlingMcpSessionTools
                 }
 
                 /* #12805: the drill-down's own columns, on its rows only. */
+                var memory = view == null ? null : await DarlingSessionReader.GetDrillDownMemoryAsync(postgres, resolved.ServerId, shown, cancellationToken);
                 for (var i = 0; view != null && i < shown.Count && i < queryRows.Count; i++)
                 {
                     if (queryRows[i] is not JsonObject drillRow) continue;
                     var source = shown[i];
-                    foreach (var (key, value) in new[]
+                    if (memory!.TryGetValue((source.CollectionTime, source.SessionId), out var grant))
                     {
-                        ("requested_memory_mb", source.RequestedMemoryMb), ("used_memory_mb", source.UsedMemoryMb),
-                        ("max_used_memory_mb", source.MaxUsedMemoryMb), ("tempdb_allocations_mb", source.TempdbAllocationsMb),
-                    })
-                    {
-                        if (value is > 0) drillRow[key] = value.Value;
+                        foreach (var (key, value) in new[]
+                        {
+                            ("requested_memory_mb", grant.RequestedMb), ("used_memory_mb", grant.UsedMb),
+                            ("max_used_memory_mb", grant.MaxUsedMb), ("tempdb_allocations_mb", grant.TempdbAllocationsMb),
+                        })
+                        {
+                            if (value is > 0) drillRow[key] = value.Value;
+                        }
                     }
 
                     if (view.Heads.TryGetValue((source.CollectionTime, source.SessionId), out var head))
@@ -501,7 +505,7 @@ public sealed class DarlingMcpSessionTools
             WaitDrillDownHelper.WaitCategory.Correlated => "related",
             _ => "filtered",
         };
-        return new WaitView(kind, description + capNote, sortedBy, sortedBy + "_desc", page.PopulationCount, page.Rows, noHeads);
+        return new WaitView(kind, description + capNote, sortedBy, sortedBy + "_desc", page.PopulationCount, page.Rows.OrderByDescending(key).ToList(), noHeads);
     }
 
     private static WaitDrillDownHelper.SnapshotInfo ToSnapshotInfo(DarlingSessionReader.ActiveQueryRow row) => new()
