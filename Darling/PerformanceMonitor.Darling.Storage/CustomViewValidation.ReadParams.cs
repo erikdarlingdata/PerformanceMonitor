@@ -72,7 +72,7 @@ public static partial class CustomViewValidation
             ["get_query_store_regressions"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("database_name", false), new("limit", false), new("full_text", false), new("as_of", false) },
             ["get_query_store_clutter"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("include_fleet_median", false), new("as_of", false), new("database_name", false) },
             ["get_resource_use_by_tag"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("tag", false), new("limit", false), new("as_of", false) },
-            ["get_query_store_query_history"] = new ReadPanelParam[] { new("database_name", true), new("query_id", true), new("server", false), new("hours", false), new("as_of", false) },
+            ["get_query_store_query_history"] = new ReadPanelParam[] { new("database_name", true), new("query_id", true), new("server", false), new("hours", false), new("as_of", false), new("detail", false), new("limit", false), new("offset", false) },
             ["get_forced_plans"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false), new("database_name", false) },
             ["get_query_store_hints"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false), new("database_name", false) },
             ["get_plan_force_precheck"] = new ReadPanelParam[] { new("database_name", true), new("query_id", true), new("plan_id", true), new("compare_plan_id", false), new("server", false), new("hours", false), new("as_of", false) },

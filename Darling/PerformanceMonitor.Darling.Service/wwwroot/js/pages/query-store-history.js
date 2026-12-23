@@ -17,7 +17,7 @@
  * was read for (hours and the custom range), and a rebuild under a different window reads it again. Every string is
  * drawn through el() as text.
  */
-import { el, readTool, fmtMs, fmtInt, fmtRate, localTime, wholeWindowFromHours, widenedWindowNote, activeRangeStamp, windowNoteText } from "../util.js";
+import { el, readTool, replyStrip, fmtMs, fmtInt, fmtRate, localTime, wholeWindowFromHours, widenedWindowNote, activeRangeStamp, windowNoteText } from "../util.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS } from "../charts.js";
 import { planSourceCell } from "./plan-viewer.js";
 import { dockPanelUnderRow, undockPanel } from "../plan-row.js";
@@ -27,6 +27,9 @@ import { gridTable } from "../panels.js";
 /* key -> { phase: "loading" | "done", stamp, window, result: { kind: "data" | "none" | "error", ... } }. `window` is the chart's
    axis ({ windowStart, windowEnd } or null), taken when the read was made so a redraw later keeps the axis the data was read for. */
 const openHistories = new Map();
+/* #12805: key -> the open snapshot grid's read ({ stamp, phase, result }), kept beside the panel so a rebuild keeps it without a second read. */
+const snapshotReads = new Map();
+const SNAPSHOT_LIMIT = 1000;
 /* key -> Set of redraw functions, one per cell currently showing the key. Each draw carries `draw.host`, the cell it draws
    into, so redraw() can tell a cell the page threw away (a grid rebuild, a tab switch) from one still on it. */
 const views = new Map();
@@ -137,6 +140,7 @@ function toggle(server, row, w) {
   const key = keyOf(server, row);
   if (openHistories.has(key)) {
     openHistories.delete(key);
+    snapshotReads.delete(key);
     redraw(key);
     return;
   }
@@ -197,6 +201,104 @@ function planTable(server, data, scope) {
   });
 }
 
+async function loadSnapshots(key, server, row, w, stamp) {
+  snapshotReads.set(key, { phase: "loading", stamp });
+  const { hours, extra } = historyWindow(w);
+  let res;
+  try {
+    res = await readTool("get_query_store_query_history", {
+      server,
+      database_name: row.database_name,
+      query_id: row.query_id,
+      hours,
+      ...extra,
+      detail: "snapshots",
+      limit: SNAPSHOT_LIMIT,
+    }, undefined, { wholeWindow: true });
+  } catch (e) {
+    res = { kind: "error", message: e && e.message ? e.message : String(e) };
+  }
+  const current = snapshotReads.get(key);
+  if (!current || current.stamp !== stamp) return; // hidden, closed, or read again for another window
+  if (!res || res.kind === "aborted" || res.kind === "auth") snapshotReads.delete(key);
+  else snapshotReads.set(key, { phase: "done", stamp, result: res });
+  redraw(key);
+}
+
+/* The desktop history window's columns, in its order and with its header texts. A column no row has a value for is dropped. */
+const SNAPSHOT_COLUMNS = [
+  ["collection_time", "Collection Time", "time"], ["plan_id", "Plan ID", "id"], ["execution_type_desc", "Exec Type"],
+  ["first_execution_time", "First Execution", "time"], ["last_execution_time", "Last Execution", "time"], ["plan", "Plan"], ["module_name", "Module"],
+  ["execution_count", "Executions", "int"], ["total_duration_ms", "Total Duration (ms)", "num1"], ["avg_duration_ms", "Avg Duration (ms)", "num2"],
+  ["min_duration_ms", "Min Duration (ms)", "num2"], ["max_duration_ms", "Max Duration (ms)", "num2"], ["total_cpu_ms", "Total CPU (ms)", "num1"],
+  ["avg_cpu_time_ms", "Avg CPU (ms)", "num2"], ["min_cpu_time_ms", "Min CPU (ms)", "num2"], ["max_cpu_time_ms", "Max CPU (ms)", "num2"],
+  ["avg_clr_time_ms", "Avg CLR (ms)", "num2"], ["min_clr_time_ms", "Min CLR (ms)", "num2"], ["max_clr_time_ms", "Max CLR (ms)", "num2"],
+  ["avg_logical_reads", "Avg Reads", "num1"], ["min_logical_reads", "Min Reads", "int"], ["max_logical_reads", "Max Reads", "int"],
+  ["avg_logical_writes", "Avg Writes", "num1"], ["min_logical_writes", "Min Writes", "int"], ["max_logical_writes", "Max Writes", "int"],
+  ["avg_log_mb", "Avg Log (MB)", "num2"], ["min_log_mb", "Min Log (MB)", "num2"], ["max_log_mb", "Max Log (MB)", "num2"],
+  ["avg_physical_reads", "Avg Physical Reads", "num1"], ["min_physical_reads", "Min Physical Reads", "int"], ["max_physical_reads", "Max Physical Reads", "int"],
+  ["avg_num_physical_reads", "Avg Num Physical Reads", "num1"], ["min_num_physical_reads", "Min Num Physical Reads", "num1"], ["max_num_physical_reads", "Max Num Physical Reads", "num1"],
+  ["avg_rowcount", "Avg Rows", "num1"], ["min_rowcount", "Min Rows", "int"], ["max_rowcount", "Max Rows", "int"],
+  ["avg_memory_mb", "Avg Memory (MB)", "num2"], ["min_memory_mb", "Min Memory (MB)", "num2"], ["max_memory_mb", "Max Memory (MB)", "num2"],
+  ["avg_tempdb_mb", "Avg tempdb (MB)", "num2"], ["min_tempdb_mb", "Min tempdb (MB)", "num2"], ["max_tempdb_mb", "Max tempdb (MB)", "num2"],
+  ["min_dop", "Min DOP", "int"], ["max_dop", "Max DOP", "int"], ["plan_type", "Plan Type"], ["forced", "Forced"], ["force_failure_count", "Force Failures", "int"],
+  ["last_force_failure_reason", "Last Failure Reason"], ["plan_forcing_type", "Forcing Type"], ["compatibility_level", "Compat Level", "id"],
+  ["query_hash", "Query Hash"], ["query_plan_hash", "Query Plan Hash"],
+];
+
+function snapshotGrid(server, data, scope) {
+  /* Each row has its own plan panel scope: one plan id repeats across snapshots, and only the row clicked opens. */
+  const rows = data.snapshots.map((s, i) => ({ ...s, forced: s.is_forced_plan == null ? null : s.is_forced_plan ? "Yes" : "No", row_scope: scope + "|snapshot|" + s.collection_time + "|" + i }));
+  return gridTable(rows, {
+    id: "qs-history-snapshots",
+    title: "Query Store snapshots",
+    columns: SNAPSHOT_COLUMNS.map(([key, label, format]) =>
+      key === "plan"
+        ? {
+            key,
+            label,
+            render: (s) =>
+              planSourceCell(
+                server,
+                { kind: "query_store", database_name: data.database_name, query_id: data.query_id, plan_id: s.plan_id, scope: s.row_scope },
+                "Plan",
+                "Show the stored plan for plan " + s.plan_id
+              ),
+            sortable: false,
+            filter: false,
+            csv: false,
+            copy: false,
+          }
+        : { key, label, format, hideWhenEmpty: true }
+    ),
+  });
+}
+
+/* The button under the plan table, and the grid it opens. */
+function snapshotSection(key, server, row, w) {
+  const state = snapshotReads.get(key);
+  const button = el("button", { type: "button", class: "btn grid-tool qs-snapshots-button", text: state ? "Hide snapshots" : "Show snapshots", "aria-expanded": state ? "true" : "false" });
+  button.addEventListener("click", () => {
+    if (snapshotReads.has(key)) snapshotReads.delete(key);
+    else loadSnapshots(key, server, row, w, stampOf(w));
+    redraw(key);
+  });
+  let body = null;
+  if (state && state.phase === "loading") body = el("div", { class: "strip loading", text: "Loading snapshots..." });
+  else if (state) {
+    const res = state.result;
+    const data = res.kind === "data" && res.data && Array.isArray(res.data.snapshots) ? res.data : null;
+    if (data) {
+      body = el("div", { class: "qs-snapshots" }, [
+        data.truncated ? el("div", { class: "strip notice", text: "The grid shows the newest 1,000 snapshots of the window." }) : null,
+        snapshotGrid(server, data, key),
+      ]);
+    } else if (res.kind === "error") body = el("div", { class: "strip error", text: res.message || "The snapshots could not be read." });
+    else body = replyStrip(res, "No snapshots are stored for this query in this window.");
+  }
+  return el("div", {}, [button, body]);
+}
+
 /* `axis` is the chart's window ({ windowStart, windowEnd }, or null for the data's own extent) as it was when the read was made.
    Under a preset, windowFromHours() reads the clock, so asking again at each redraw would slide the axis away from the data. */
 /* The chart's id is built from the panel's own key, so two panels of one query (two grid rows) never share a chart's zoom or
@@ -223,7 +325,7 @@ function chartFor(key, data, hours, axis, metric) {
   );
 }
 
-function panelFor(key, server, hours) {
+function panelFor(key, server, hours, row, w) {
   const state = openHistories.get(key);
   if (state.phase === "loading") return el("div", { class: "plan-panel qs-history" }, [el("div", { class: "strip loading", text: "Loading the query's history..." })]);
   const r = state.result;
@@ -249,7 +351,7 @@ function panelFor(key, server, hours) {
     redraw(key);
   });
   const picker = el("div", { class: "picker-row" }, [select]);
-  return el("div", { class: "plan-panel qs-history" }, [widened, notice, plansCut, cut, picker, chartFor(key, d, hours, state.window, picked), planTable(server, d, key)]);
+  return el("div", { class: "plan-panel qs-history" }, [widened, notice, plansCut, cut, picker, chartFor(key, d, hours, state.window, picked), planTable(server, d, key), snapshotSection(key, server, row, w)]);
 }
 
 /**
@@ -274,6 +376,7 @@ export function queryStoreHistoryColumn(server, w) {
         const stamp = stampOf(w);
         openHistories.set(key, { phase: "loading", stamp, window: axisOf(w), widened: widenedOf(w) });
         load(key, server, row, w, stamp);
+        if (snapshotReads.has(key)) loadSnapshots(key, server, row, w, stamp);
       }
       const draw = () => {
         while (host.firstChild) host.removeChild(host.firstChild);
@@ -287,7 +390,7 @@ export function queryStoreHistoryColumn(server, w) {
         });
         button.addEventListener("click", () => toggle(server, row, w));
         host.appendChild(button);
-        if (isOpen) dockPanelUnderRow(host, panelFor(key, server, hours));
+        if (isOpen) dockPanelUnderRow(host, panelFor(key, server, hours, row, w));
         else undockPanel(host);
       };
       draw.host = host;
