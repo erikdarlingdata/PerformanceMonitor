@@ -48,14 +48,14 @@
                     <ComboBox Grid.Column="0" Grid.Row="1" x:Name="AggregateCombo" SelectionChanged="AggregateCombo_SelectionChanged"/>
                     <TextBlock Grid.Column="2" Grid.Row="0" Text="Unit" TextWrapping="Wrap" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,4"/>
                     <ComboBox Grid.Column="2" Grid.Row="1" x:Name="UnitCombo"/>
-                    <TextBlock Grid.Column="4" Grid.Row="0" Text="Window (hours, 0.017 to 24)" TextWrapping="Wrap" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,4"/>
+                    <TextBlock Grid.Column="4" Grid.Row="0" Text="Evaluate over (hours, 0.017 to 24)" TextWrapping="Wrap" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,4"/>
                     <TextBox Grid.Column="4" Grid.Row="1" x:Name="HoursBox" Text="0.25"/>
                 </Grid>
                 <TextBlock x:Name="GroupsNote" Visibility="Collapsed" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,0,0,8"
                            Foreground="{DynamicResource ForegroundMutedBrush}"
                            Text="This rule has groups. If you change its settings, it checks one value for each server."/>
 
-                <TextBlock Text="Predicate" FontWeight="Bold" HorizontalAlignment="Left" Margin="0,0,0,4"/>
+                <TextBlock Text="Condition" FontWeight="Bold" HorizontalAlignment="Left" Margin="0,0,0,4"/>
                 <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/>
@@ -64,7 +64,7 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <TextBlock Grid.Column="0" Grid.Row="0" Text="Operator" TextWrapping="Wrap" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,4"/>
+                    <TextBlock Grid.Column="0" Grid.Row="0" Text="When the value" TextWrapping="Wrap" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,4"/>
                     <ComboBox Grid.Column="0" Grid.Row="1" x:Name="OpCombo" Margin="0,0,0,6" SelectionChanged="OpCombo_SelectionChanged"/>
                     <TextBlock Grid.Column="2" Grid.Row="0" Text="Warning threshold" TextWrapping="Wrap" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,4"/>
                     <TextBox Grid.Column="2" Grid.Row="1" x:Name="WarnBox" Margin="0,0,0,6"/>
@@ -87,17 +87,17 @@
                 <TextBlock Text="Checks in a row" FontWeight="Bold" HorizontalAlignment="Left"/>
                 <TextBlock Text="Blank keeps the default." HorizontalAlignment="Left" Margin="0,0,0,4"/>
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                    <TextBlock Text="Breach" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBlock Text="Samples to fire" VerticalAlignment="Center" Margin="0,0,6,0"/>
                     <TextBox x:Name="BreachBox" Width="60" Text="3"/>
-                    <TextBlock Text="Clear" VerticalAlignment="Center" Margin="16,0,6,0"/>
+                    <TextBlock Text="Samples to resolve" VerticalAlignment="Center" Margin="16,0,6,0"/>
                     <TextBox x:Name="ClearBox" Width="60" Text="2"/>
                 </StackPanel>
 
                 <TextBlock Text="Scope" FontWeight="Bold" HorizontalAlignment="Left" Margin="0,0,0,4"/>
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                    <RadioButton x:Name="ScopeAll" Content="All servers" IsChecked="True" Margin="0,0,16,0" Checked="Scope_Changed"/>
-                    <RadioButton x:Name="ScopeServers" Content="These servers" Margin="0,0,16,0" Checked="Scope_Changed"/>
-                    <RadioButton x:Name="ScopeTag" Content="Servers with tag" Checked="Scope_Changed"/>
+                    <RadioButton x:Name="ScopeAll" Content="All servers (fleet)" IsChecked="True" Margin="0,0,16,0" Checked="Scope_Changed"/>
+                    <RadioButton x:Name="ScopeServers" Content="Specific servers" Margin="0,0,16,0" Checked="Scope_Changed"/>
+                    <RadioButton x:Name="ScopeTag" Content="Servers with a tag" Checked="Scope_Changed"/>
                 </StackPanel>
                 <!-- #8839: the theme's list colors (the unstyled list drew white with pale names in the dark theme). -->
                 <ListBox x:Name="ServerList" SelectionMode="Multiple" Height="80" Margin="0,0,0,4" Visibility="Collapsed"
@@ -114,13 +114,27 @@
                 <TextBlock Text="Expires (UTC)" HorizontalAlignment="Left" Margin="0,4,0,0"/>
                 <TextBlock Text="Blank is never. Example: 2026-12-01T00:00:00Z" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,0,0,4"/>
                 <TextBox x:Name="ExpiresBox" Margin="0,0,0,8"/>
+
+                <TextBlock Text="Evaluation interval, seconds" HorizontalAlignment="Left" Margin="0,4,0,0"/>
+                <TextBlock Text="Leave blank for the default. Minimum 30 seconds." TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,0,0,4"/>
+                <TextBox x:Name="IntervalBox" Margin="0,0,0,8"/>
             </StackPanel>
         </ScrollViewer>
 
         <StackPanel Grid.Row="1" Margin="20,0,20,20">
             <TextBlock x:Name="StatusText" TextWrapping="Wrap" Margin="0,0,0,4" MinHeight="18"/>
+            <TextBlock x:Name="TestText" TextWrapping="Wrap" Margin="0,0,0,4" Visibility="Collapsed"/>
+            <DataGrid x:Name="TestGrid" Style="{StaticResource DarkGrid}" AutoGenerateColumns="False" CanUserAddRows="False"
+                      CanUserDeleteRows="False" IsReadOnly="True" MaxHeight="140" Visibility="Collapsed">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="*"/>
+                    <DataGridTextColumn Header="Current value" Binding="{Binding ValueText}" SortMemberPath="Value" Width="140"/>
+                    <DataGridTextColumn Header="Would fire now" Binding="{Binding Verdict}" Width="140"/>
+                </DataGrid.Columns>
+            </DataGrid>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
                 <Button Content="_Validate" Width="80" Height="30" Margin="0,0,8,0" Click="Validate_Click"/>
+                <Button x:Name="TestButton" Content="_Test" Width="80" Height="30" Margin="0,0,8,0" Click="Test_Click"/>
                 <Button Content="_Save" Width="80" Height="30" Margin="0,0,8,0" Click="Save_Click"/>
                 <Button Content="_Cancel" Width="80" Height="30" Click="Cancel_Click" IsCancel="True"/>
             </StackPanel>

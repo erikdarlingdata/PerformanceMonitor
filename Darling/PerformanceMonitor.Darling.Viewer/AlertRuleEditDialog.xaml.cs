@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Darling.Storage;
@@ -41,6 +42,9 @@ public partial class AlertRuleEditDialog : Window
 
     /// <summary>The rule being edited, or null for a new one. The window saves under <c>Rule.Version</c>, the version this dialog loaded.</summary>
     public CustomAlertRule? Rule => _existing;
+
+    /// <summary>Asks the service to test the rule; the argument is the body the web posts. Set by the window (#12805).</summary>
+    internal Func<string, Task<AlertRuleTestAnswer>>? TestRequest { get; set; }
 
     public AlertRuleEditDialog(
         IReadOnlyList<string> serverNames, IReadOnlyList<DarlingTag> tags, CustomAlertRule? existing = null, CustomAlertTemplate? template = null)
@@ -108,6 +112,7 @@ public partial class AlertRuleEditDialog : Window
         CriticalUpperBox.Text = form.CriticalUpper;
         BreachBox.Text = form.BreachSamples;
         ClearBox.Text = form.ClearSamples;
+        IntervalBox.Text = form.IntervalSeconds;
         switch (form.Scope)
         {
             case AlertRuleScopeKind.Servers:
@@ -216,7 +221,8 @@ public partial class AlertRuleEditDialog : Window
         ClearBox.Text,
         ScopeServers.IsChecked == true ? AlertRuleScopeKind.Servers : ScopeTag.IsChecked == true ? AlertRuleScopeKind.Tag : AlertRuleScopeKind.All,
         ServerList.SelectedItems.Cast<string>().ToList(),
-        (TagCombo.SelectedItem as DarlingTag)?.Id);
+        (TagCombo.SelectedItem as DarlingTag)?.Id,
+        IntervalBox.Text);
 
     /// <summary>Builds and validates the whole form; null when it is acceptable, else the text to show.</summary>
     private string? Check(out string definitionJson, out DateTime? expiry)
@@ -244,6 +250,50 @@ public partial class AlertRuleEditDialog : Window
         var refusal = Check(out _, out _);
         StatusText.Text = refusal ?? "Valid: this definition parses.";
         StatusText.Foreground = (System.Windows.Media.Brush)FindResource(refusal is null ? "ForegroundMutedBrush" : "WarningTextBrush");
+    }
+
+    private async void Test_Click(object sender, RoutedEventArgs e)
+    {
+        if (TestRequest is not { } request)
+        {
+            return;
+        }
+
+        var (args, refusal) = AlertRuleTest.BuildRequest(_existing?.Id, _existing?.DefinitionJson, _baseJson, ReadForm());
+        if (refusal is not null)
+        {
+            ShowTest(new AlertRuleTestAnswer(refusal, Array.Empty<AlertRuleTestRow>()));
+            return;
+        }
+
+        var unit = ChosenUnit;
+        TestButton.IsEnabled = false;
+        ShowTest(new AlertRuleTestAnswer(AlertRuleTest.TestingText, Array.Empty<AlertRuleTestRow>()));
+        try
+        {
+            var answer = await request(args);
+            ShowTest(answer with { Rows = answer.Rows.Select(r => r.WithUnit(unit)).ToList() });
+        }
+        catch (ViewerReadOnlyException)
+        {
+            ShowTest(new AlertRuleTestAnswer(AlertRuleTest.NeedEditText, Array.Empty<AlertRuleTestRow>()));
+        }
+        catch (Exception)
+        {
+            ShowTest(new AlertRuleTestAnswer(AlertRuleTest.FailedText, Array.Empty<AlertRuleTestRow>()));
+        }
+        finally
+        {
+            TestButton.IsEnabled = true;
+        }
+    }
+
+    private void ShowTest(AlertRuleTestAnswer answer)
+    {
+        TestText.Text = answer.Text;
+        TestText.Visibility = answer.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        TestGrid.ItemsSource = answer.Rows;
+        TestGrid.Visibility = answer.Rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void Save_Click(object sender, RoutedEventArgs e)

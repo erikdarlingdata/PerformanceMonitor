@@ -43,7 +43,8 @@ public sealed record AlertRuleForm(
     string ClearSamples,
     AlertRuleScopeKind Scope,
     IReadOnlyList<string> Servers,
-    int? TagId);
+    int? TagId,
+    string IntervalSeconds = "");
 
 /// <summary>
 /// The rule edit form's logic, kept out of the dialog so a test can drive it. It hands the definition JSON the web editor
@@ -214,7 +215,7 @@ public static class AlertRuleEditorModel
             metric["unit"] = form.Unit;
         }
 
-        if (!TryNumber(form.Hours, "Window (hours)", required: true, out var hours, out var error))
+        if (!TryNumber(form.Hours, "Evaluate over (hours)", required: true, out var hours, out var error))
         {
             return error;
         }
@@ -242,8 +243,8 @@ public static class AlertRuleEditorModel
         root["predicate"] = predicate;
 
         var hysteresis = new JsonObject();
-        if (!TryAdd(hysteresis, "breachSamples", form.BreachSamples, "Breach samples", false, out error)
-            || !TryAdd(hysteresis, "clearSamples", form.ClearSamples, "Clear samples", false, out error))
+        if (!TryAdd(hysteresis, "breachSamples", form.BreachSamples, "Samples to fire", false, out error)
+            || !TryAdd(hysteresis, "clearSamples", form.ClearSamples, "Samples to resolve", false, out error))
         {
             return error;
         }
@@ -272,6 +273,20 @@ public static class AlertRuleEditorModel
             default:
                 root["scope"] = new JsonObject { ["mode"] = "all" };
                 break;
+        }
+
+        if (string.IsNullOrWhiteSpace(form.IntervalSeconds))
+        {
+            root.Remove("evaluationIntervalSeconds");
+        }
+        else if (int.TryParse(form.IntervalSeconds.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var interval)
+            && interval >= CustomAlertRuleDefinition.MinEvaluationIntervalSeconds)
+        {
+            root["evaluationIntervalSeconds"] = interval;
+        }
+        else
+        {
+            return $"The evaluation interval must be at least {CustomAlertRuleDefinition.MinEvaluationIntervalSeconds} seconds.";
         }
 
         definitionJson = root.ToJsonString();
@@ -349,7 +364,44 @@ public static class AlertRuleEditorModel
             Text(hysteresis?["clearSamples"]),
             kind,
             servers,
-            tagId);
+            tagId,
+            Text(root["evaluationIntervalSeconds"]));
+    }
+
+    /// <summary>The rule list's Metric text, in the web card's words (#12805): "max cpu_utilization", or a ratio's key.</summary>
+    public static string DescribeMetric(string definitionJson) =>
+        Load(definitionJson) is not { MeasureKey.Length: > 0 } form ? ""
+        : MeasureCatalog.Measure(form.MeasureKey)?.Kind == MeasureKind.Ratio || form.Aggregate is not { Length: > 0 } ? form.MeasureKey
+        : $"{form.Aggregate} {form.MeasureKey}";
+
+    /// <summary>The rule list's Condition text, in the web card's words (#12805).</summary>
+    public static string DescribeCondition(string definitionJson)
+    {
+        if (Load(definitionJson) is not { } form)
+        {
+            return "";
+        }
+
+        if (IsRangeOp(form.Op))
+        {
+            if (form.Lower.Length == 0 || form.Upper.Length == 0)
+            {
+                return "";
+            }
+
+            var band = $"{form.Op} {form.Lower}\u2013{form.Upper}";
+            return form.CriticalLower.Length == 0 || form.CriticalUpper.Length == 0
+                ? band
+                : $"{band} (crit {(form.Op == "outside" ? "outside " : "")}{form.CriticalLower}\u2013{form.CriticalUpper})";
+        }
+
+        if (form.Warn.Length == 0)
+        {
+            return "";
+        }
+
+        var symbol = form.Op switch { "gt" => ">", "ge" => "\u2265", "lt" => "<", "le" => "\u2264", "" => "?", _ => form.Op };
+        return $"{symbol} {form.Warn}" + (form.Critical.Length == 0 ? "" : $" / crit {form.Critical}");
     }
 
     private static string Text(JsonNode? node) => node is null ? string.Empty : Convert.ToString(node.ToString(), CultureInfo.InvariantCulture) ?? string.Empty;
