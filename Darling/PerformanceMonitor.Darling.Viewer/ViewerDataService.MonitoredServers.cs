@@ -137,18 +137,18 @@ ORDER BY name";
 SELECT server_id, name, host, database, auth, username, encrypted_password, encrypt_mode,
        trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
        monthly_cost_usd, capture_plans, is_enabled, created_at, alert_delivery_mode_override, engine, port,
-       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id
+       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id, modified_at
 FROM config_monitored_servers
 WHERE server_id = $1";
 
     /// <summary>One configured server by id without <c>encrypted_password</c>, for the read-only <c>viewer</c> Edit prefill.
     /// The viewer role lost SELECT on that column (#1416), so <see cref="MonitoredServerByIdSql"/> would fail with 42501.
-    /// The columns match the list read (<see cref="ReadMonitoredServerRowNoSecret"/>). $1 server_id.</summary>
+    /// The columns match the list read (<see cref="ReadMonitoredServerRowNoSecret"/>), plus a last <c>modified_at</c>. $1 server_id.</summary>
     public const string MonitoredServerByIdNoSecretSql = @"
 SELECT server_id, name, host, database, auth, username, encrypt_mode,
        trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
        monthly_cost_usd, capture_plans, is_enabled, created_at, alert_delivery_mode_override, engine, port,
-       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id
+       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id, modified_at
 FROM config_monitored_servers
 WHERE server_id = $1";
 
@@ -476,14 +476,24 @@ GROUP BY s.server_id";
             noSecretCommand.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             noSecretCommand.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             await using var noSecretReader = await noSecretCommand.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-            return await noSecretReader.ReadAsync(cancellationToken) ? ReadMonitoredServerRowNoSecret(noSecretReader) : null;
+            return await noSecretReader.ReadAsync(cancellationToken)
+                ? WithModifiedAt(ReadMonitoredServerRowNoSecret(noSecretReader), noSecretReader)
+                : null;
         }
 
         await using var command = _dataSource.CreateCommand(MonitoredServerByIdSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-        return await reader.ReadAsync(cancellationToken) ? ReadMonitoredServerRow(reader) : null;
+        return await reader.ReadAsync(cancellationToken) ? WithModifiedAt(ReadMonitoredServerRow(reader), reader) : null;
+    }
+
+    /// <summary>The by-id reads end in <c>modified_at</c>, which an edit's save compares (#12951).</summary>
+    private static MonitoredServerRow WithModifiedAt(MonitoredServerRow row, NpgsqlDataReader reader)
+    {
+        var last = reader.FieldCount - 1;
+        row.ModifiedAt = reader.IsDBNull(last) ? null : reader.GetDateTime(last);
+        return row;
     }
 
     /// <summary>
@@ -544,6 +554,7 @@ GROUP BY s.server_id";
             throw new MonitoredServerAddressClaimedException(claimant);
         }
 
+        await RefuseChangedSinceReadAsync(connection, transaction, row, cancellationToken);
         await RefuseStoredPasswordOnMovedReachAsync(connection, transaction, row, cancellationToken);
 
         await using var command = new NpgsqlCommand(MonitoredServerUpsertSql, connection, transaction);
@@ -574,6 +585,35 @@ GROUP BY s.server_id";
         }
 
         await transaction.CommitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Refuses an edit of a row that was changed or removed after it was read (#12951). The row is locked until the write
+    /// commits. A row with no <see cref="MonitoredServerRow.ModifiedAt"/> is not checked.
+    /// </summary>
+    private async Task RefuseChangedSinceReadAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, MonitoredServerRow row, CancellationToken cancellationToken)
+    {
+        if (row.ModifiedAt is not { } read)
+        {
+            return;
+        }
+
+        try
+        {
+            await using var command = new NpgsqlCommand(
+                "SELECT modified_at FROM config_monitored_servers WHERE server_id = $1 FOR UPDATE", connection, transaction);
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = row.ServerId });
+            if (await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken)) is not DateTime stored || stored != read)
+            {
+                throw new MonitoredServerChangedException();
+            }
+        }
+        catch (PostgresException ex) when (ex.SqlState == InsufficientPrivilegeSqlState)
+        {
+            throw new ViewerReadOnlyException(ex);
+        }
     }
 
     /// <summary>The SQLSTATE the store's trigger raises for a new AWS role that keeps the external ID stored for the old
@@ -1091,6 +1131,11 @@ public sealed class MonitoredServerRow
     public const string EnginePostgres = "postgres";
 
     public int ServerId { get; set; }
+
+    /// <summary>The row's <c>modified_at</c> as a by-id read returned it. An upsert that carries it is refused when the stored
+    /// row has another value or is gone (#12951); null is not checked.</summary>
+    public DateTime? ModifiedAt { get; set; }
+
     public string Name { get; set; } = "";
     public string Host { get; set; } = "";
     public string? Database { get; set; }
@@ -1197,6 +1242,17 @@ public enum MonitoredServerAddOutcome
 /// taken, the secret-free row that holds it (the server to name in the refusal). <see cref="Occupant"/> is null
 /// for <see cref="MonitoredServerAddOutcome.Added"/> and <see cref="MonitoredServerAddOutcome.NotSaved"/>.</summary>
 public sealed record MonitoredServerAddResult(MonitoredServerAddOutcome Outcome, MonitoredServerRow? Occupant);
+
+/// <summary><see cref="ViewerDataService.UpsertMonitoredServerAsync"/> refused an edit (#12951): the row changed or was
+/// removed after it was read. Nothing was written.</summary>
+public sealed class MonitoredServerChangedException : InvalidOperationException
+{
+    public MonitoredServerChangedException()
+        : base("Another person or tool changed or removed this server since this window opened, so nothing was saved. " +
+               "Close this window and open the server again.")
+    {
+    }
+}
 
 /// <summary>
 /// <see cref="ViewerDataService.UpsertMonitoredServerAsync"/> refused an edit (#5240) that would reuse a stored secret
