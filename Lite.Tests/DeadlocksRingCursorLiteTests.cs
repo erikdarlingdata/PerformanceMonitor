@@ -166,7 +166,7 @@ public class DeadlocksRingCursorLiteTests
         var q = DeadlocksCollector.Instance.BuildQuery(Ctx(
             azure: azure, managedInstance: managedInstance, db: null, watermark: At(0, 30), state: State((ZetaKey, At(0, 10)))));
 
-        Assert.Equal(new[] { "@cutoff_time", "@last_execution_count" }, q.Parameters.Select(p => p.Name).ToArray());
+        Assert.Equal(new[] { "@cutoff_time", "@last_execution_count", "@last_created" }, q.Parameters.Select(p => p.Name).ToArray());
         Assert.Equal(At(0, 30), Param(q, "@cutoff_time"));
         Assert.DoesNotContain("@telemetry_cutoff_time", q.Text, StringComparison.Ordinal);
     }

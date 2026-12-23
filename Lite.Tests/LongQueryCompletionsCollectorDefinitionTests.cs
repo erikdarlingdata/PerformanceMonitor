@@ -851,6 +851,8 @@ public sealed class LongQueryCompletionsCollectorDefinitionTests
         uncounted.LandStagedItemState();
 
         Assert.Equal("59", counted.PendingState[XeShredGate.KeyFor(databaseName)]);
-        Assert.False(uncounted.PendingState.ContainsKey(XeShredGate.KeyFor(databaseName)));
+        /* #12812: the run stores a create time, so the stored count is blanked. */
+        Assert.Null(XeShredGate.ReadLast(uncounted.PendingState, databaseName));
+        Assert.True(uncounted.PendingState.ContainsKey(XeShredGate.KeyFor(databaseName)));
     }
 }
