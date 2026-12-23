@@ -371,6 +371,11 @@ public sealed class WebPlainTextTests
                 SystemHealthParser.MemoryNodeOomEvent => "memory node out-of-memory",
                 SystemHealthParser.ErrorReportedEvent => "error",
                 SystemHealthParser.WaitInfoEvent => "wait",
+                SystemHealthParser.DeadlockedSchedulersEvent => "deadlocked schedulers",
+                SystemHealthParser.NonYieldingSchedulerEvent => "non-yielding scheduler",
+                SystemHealthParser.NonYieldingIocpEvent => "non-yielding IOCP listener",
+                SystemHealthParser.NonYieldingResourceMonitorEvent => "non-yielding resource monitor",
+                SystemHealthParser.StalledDispatcherEvent => "stalled dispatcher",
                 _ => throw new InvalidOperationException("an event type the page has no words for: " + types[i]),
             };
             Assert.StartsWith($"1431 {word} events were captured for SQL2025 in the last 24 hours", o[i * 3]);
