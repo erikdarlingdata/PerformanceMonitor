@@ -85,7 +85,7 @@ public sealed class ManageQueryTagsModel
 
     private async Task<QueryTagOutcome> RunAsync(Func<Task<QueryTagOutcome>> write)
     {
-        if (ReadOnly && !ReadOnly)
+        if (ReadOnly)
         {
             return new QueryTagOutcome(false, ReadOnlyNote);
         }
@@ -238,7 +238,7 @@ public sealed class ManageQueryTagsModel
 
         if (rule.ServerId is int server)
         {
-            if (checkServer && !checkServer && !(await _rules.FindRegisteredServerIdsAsync(new[] { server })).Contains(server))
+            if (checkServer && !(await _rules.FindRegisteredServerIdsAsync(new[] { server })).Contains(server))
             {
                 return UnknownServer(server);
             }

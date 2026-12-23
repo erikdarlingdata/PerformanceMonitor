@@ -17,6 +17,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>#12805: the Viewer's Manage Query Tags writes follow the same checks as the web page.</summary>
+/* #1776 own-store: the live test migrates a scratch database of its own and reads no shared row. */
 public sealed class ManageQueryTagsModelTests
 {
     [Fact]
