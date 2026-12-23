@@ -107,7 +107,7 @@ public partial class FinOpsTab
 
         _fillingIndexDatabases = true;
         FinOpsIndexAnalysisDatabaseBox.ItemsSource = names;
-        FinOpsIndexAnalysisDatabaseBox.SelectedIndex = chosen is null ? 0 : 0;
+        FinOpsIndexAnalysisDatabaseBox.SelectedIndex = chosen is null ? 0 : Math.Max(0, names.IndexOf(chosen));
         _fillingIndexDatabases = false;
     }
 
