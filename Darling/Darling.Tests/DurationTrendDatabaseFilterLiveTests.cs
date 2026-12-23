@@ -318,7 +318,7 @@ public sealed class DurationTrendDatabaseFilterLiveTests
 
             foreach (var collector in new[] { "query_stats", "procedure_stats", "query_store" })
             {
-                await WindowFloorLiveHarness.SeedWatchedAsync(connection, serverName, collector, now.AddHours(-25), DateTime.UtcNow, ct);
+                await WindowFloorLiveHarness.SeedWatchedAsync(connection, serverName, collector, now.AddHours(-50), DateTime.UtcNow, ct);
             }
 
             var budget = TrendBudget.Mcp(TrendBuckets.DurationMaxPoints);
