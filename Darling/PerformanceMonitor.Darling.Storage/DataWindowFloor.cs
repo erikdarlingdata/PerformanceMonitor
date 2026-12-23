@@ -30,7 +30,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <item><b>Table edge:</b> the purge cutoff (<see cref="DarlingRetentionHorizons.ResolveFleetRetentionDays"/>). Rollups, raw
 /// relations the gated purge owns and <see cref="DarlingRetentionHorizons.BaselineServingRawCollectors"/> have no schedule
 /// edge. They use the server's oldest row at or before the window end (<see cref="FloorSql"/>), valid because these are
-/// dense.</item>
+/// dense. The two sparse baseline collectors read their runs instead (#12887).</item>
 /// <item><b>The collector's first run in the window</b> (#12846, a source with a schedule edge and a collector): counted when the
 /// collector logged no run in the lookback before the window (a day, or two default intervals if longer) and the log shows the
 /// server there at least one interval before the window. So a collector stopped longer than the lookback that restarts inside the
@@ -134,11 +134,17 @@ public static class DataWindowFloor
         private static readonly HashSet<string> s_configSnapshotTables =
             new HashSet<string>(StringComparer.Ordinal) { "server_config", "database_config" };
 
+        /// <summary>The baseline-floored collectors that write a row only while the thing exists (blocking, a standby), so their
+        /// oldest row is not where coverage starts (#12887).</summary>
+        private static readonly HashSet<string> s_sparseBaselineCollectors =
+            new HashSet<string>(StringComparer.Ordinal) { "pg_blocking", "pg_replication_stats" };
+
         /// <summary>
         /// The raw collector table <paramref name="table"/>, or false when the catalog does not list it or its index does not lead
         /// with <c>(server_id, time)</c> (<see cref="PgSchemaGenerator.CreateIndex"/>). The config snapshot tables are exempt and
         /// read bounded by the window. index_object_stats orders by object before time, so a probe would read every row of the
-        /// server. The collection log has its own factory (<see cref="ForCollectionLog"/>).
+        /// server. The collection log has its own factory (<see cref="ForCollectionLog"/>). A sparse baseline collector's table is
+        /// answered by <see cref="ForSparseCollectorRuns"/>.
         /// </summary>
         public static bool TryForCollectorTable(string table, out Source source)
         {
@@ -149,6 +155,12 @@ public static class DataWindowFloor
                     && !s_configSnapshotTables.Contains(schema.TargetTable)))
             {
                 return false;
+            }
+
+            if (s_sparseBaselineCollectors.Contains(schema.Name))
+            {
+                source = ForSparseCollectorRuns(schema.Name, CollectorScheduleBounds.RetentionFloorDays(schema.Name));
+                return true;
             }
 
             /* The schedule's horizon is the purge's only where the daily sweep applies it as written: the gated
