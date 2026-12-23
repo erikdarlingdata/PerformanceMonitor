@@ -21,7 +21,7 @@
  * server names render inert.
  */
 
-import { notePanelKey } from "./refresh-in-place.js";
+import { notePanelKey, balanceNow } from "./refresh-in-place.js";
 import {
   storeHash,
   el,
@@ -246,7 +246,9 @@ export function isEmptyLine(node) {
  *  and the panels below do not move up. It still drops the class when it draws data. */
 function mountLoaded(body, content, desc = null, empty = false) {
   body.className = empty ? holdBodyClass(desc) : filledBodyClass(desc);
-  return mount(body, content);
+  const mounted = mount(body, content);
+  balanceNow(body);
+  return mounted;
 }
 
 /* #12569: a loading stat panel draws a blank tile for each tile its answer draws, in the same grid columns (balanceTiles). When the answer decides the
@@ -1633,14 +1635,17 @@ export function visibleStats(stats, data) {
    row keeps one column a tile. Where there is no ResizeObserver (a test's fake DOM) the CSS auto-fit stays. */
 function balanceTiles(grid, count) {
   if (count < 3 || typeof ResizeObserver !== "function") return;
-  new ResizeObserver(() => {
+  const balance = () => {
     const width = grid.clientWidth;
     if (!width) return;
     const gap = parseFloat(getComputedStyle(grid).columnGap) || 12;
     const across = Math.max(1, Math.floor((width + gap) / (150 + gap)));
     const rows = Math.ceil(count / across);
     grid.style.gridTemplateColumns = "repeat(" + Math.ceil(count / rows) + ", minmax(0, 1fr))";
-  }).observe(grid);
+  };
+  /* The observer's first call comes after a grid that replaced another has painted, so the code that puts it on the page calls this too (balanceNow). */
+  grid.balanceTiles = balance;
+  new ResizeObserver(balance).observe(grid);
 }
 
 /* stat: desc = { stats:[{key,label,format,small?,sev?,nullKey?}], emptyText? } over the tool's top-level object. A stat
@@ -1677,7 +1682,9 @@ function vizStat(data, desc) {
     /* `small` shrinks a long text value (a state name, a database name). A dash is not text, and at 1rem it drew
        smaller than the dashes of the tiles beside it (#7409), so a missing value keeps the full tile size. */
     const hasValue = raw != null || (why != null && why !== "");
-    const valueClass = "value" + (s.small && hasValue ? " small" : "") + (sev ? " " + sevClass(sev) : "");
+    /* A small text value (an edition name) stays on one line, so the row is as tall as its loading tile; the title has the whole text. A wait name wraps instead. */
+    const cut = !!(s.small && hasValue && !s.breakAfterUnderscore);
+    const valueClass = "value" + (s.small && hasValue ? " small" : "") + (cut ? " cut" : "") + (sev ? " " + sevClass(sev) : "");
     /* `appendKey` adds a second field of the payload after the value, when it has one: the product level "RTM" and its update level "CU20" read "RTM CU20" (#6159). */
     const extra = raw != null && s.appendKey ? getPath(data, s.appendKey) : null;
     const shownValue = applyFormat(made != null ? "text" : s.format, raw) + (extra != null && extra !== "" ? " " + String(extra) : "");
@@ -1685,7 +1692,7 @@ function vizStat(data, desc) {
     /* #7552: a wait name (SOS_SCHEDULER_YIELD) may break after an underscore, so a narrow tile wraps between words and not at its last letter. */
     const valueKids = s.breakAfterUnderscore ? valueText.split(/(?<=_)/).flatMap((part, i) => (i ? [el("wbr"), part] : [part])) : null;
     return el("div", { class: "stat", title: s.hint || null }, [
-      valueKids ? el("div", { class: valueClass }, valueKids) : el("div", { class: valueClass, text: valueText }),
+      valueKids ? el("div", { class: valueClass }, valueKids) : el("div", { class: valueClass, text: valueText, title: cut ? valueText + (s.hint ? "\n" + s.hint : "") : null }),
       el("div", { class: "label", text: s.label }),
     ]);
   };

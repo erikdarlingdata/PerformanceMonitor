@@ -27,7 +27,10 @@ export function holdsPage(container, key, isPoll) {
 /** Draw `nodes` into `container` in one step, keeping the reader's scroll position, and remember them as page `key`. */
 export function showPage(container, key, nodes) {
   cancelPending(container);
-  keepScroll(() => mount(container, nodes));
+  keepScroll(() => {
+    mount(container, nodes);
+    balanceNow(container);
+  });
   held.set(container, { key, first: container.firstChild });
 }
 
@@ -312,6 +315,12 @@ function flushSwaps() {
   if (batch.length) keepScroll(() => batch.forEach((job) => swapUnit(job.old, job.fresh)));
 }
 
+/** Set the columns of each stat grid under `root` now that it is on the page (panels.js balanceTiles), before its first paint. */
+export function balanceNow(root) {
+  if (typeof root.querySelectorAll !== "function") return;
+  for (const grid of root.querySelectorAll(".stats")) if (grid.balanceTiles) grid.balanceTiles();
+}
+
 function swapUnit(old, fresh) {
   const solo = hasClass(old, SOLO);
   clear(old);
@@ -319,6 +328,7 @@ function swapUnit(old, fresh) {
   old.className = fresh.className + (solo ? " " + SOLO : "");
   old.hidden = fresh.hidden;
   if (old.style && fresh.style) old.style.display = fresh.style.display;
+  balanceNow(old);
 }
 
 /** Run `done` once none of `nodes` has a loading strip left; at once when none has one now. Returns a cancel function. */
