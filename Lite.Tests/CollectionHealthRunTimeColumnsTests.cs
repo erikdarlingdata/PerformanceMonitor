@@ -19,9 +19,9 @@ public sealed class CollectionHealthRunTimeColumnsTests
     [Fact]
     public void RowWithARunTime_ShowsRunAtAndNextRun_AndOneWithoutDoesNot()
     {
-        var withTime = new CollectorHealthRow { CollectorName = "index_usage_stats" };
+        var withTime = new CollectorHealthRow { CollectorName = "index_object_stats" };
         var without = new CollectorHealthRow { CollectorName = "wait_stats" };
-        ScheduleManager.RunTimeSetting[] settings = [new("index_usage_stats", 120, 1440, Enabled: true)];
+        ScheduleManager.RunTimeSetting[] settings = [new("index_object_stats", 120, 1440, Enabled: true)];
         var readings = McpCollectorRunTimes.Compute(
             1, settings, new[] { withTime, without }, clock: null, new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc));
 

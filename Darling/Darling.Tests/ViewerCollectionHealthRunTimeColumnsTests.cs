@@ -20,10 +20,10 @@ public sealed class ViewerCollectionHealthRunTimeColumnsTests
     [Fact]
     public void ViewerRowWithARunTime_ShowsRunAtAndNextRun_AndOneWithoutDoesNot()
     {
-        var withTime = new CollectorHealthRow { CollectorName = "index_usage_stats" };
+        var withTime = new CollectorHealthRow { CollectorName = "index_object_stats" };
         var without = new CollectorHealthRow { CollectorName = "wait_stats" };
         var readings = CollectorRunTimeReads.Compute(
-            1, [new ScheduleOverride(1, "index_usage_stats", 1440, null, true, null, 120)],
+            1, [new ScheduleOverride(1, "index_object_stats", 1440, null, true, null, 120)],
             [new CollectorLastRunRow(withTime.CollectorName, null, 1440), new CollectorLastRunRow(without.CollectorName, null, 1)],
             CollectorRunTime.LocalIsUtc, new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc), CollectorRunTimeReads.LastRunLookback);
 
