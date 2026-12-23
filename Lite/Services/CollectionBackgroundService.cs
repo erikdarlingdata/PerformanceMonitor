@@ -1441,6 +1441,12 @@ public class CollectionBackgroundService : BackgroundService
         }
     }
 
+    /// <summary>The clock the pass's waits for running calls are counted on (#12910).</summary>
+    internal TimeProvider AnalysisClock { get; set; } = TimeProvider.System;
+
+    /// <summary>Raised as the scheduled pass takes up a server.</summary>
+    internal Action<string>? AnalysisServerStartingForTests { get; set; }
+
     /// <summary>
     /// Runs the triage engine for each enabled server on the independent AnalysisIntervalMinutes cadence and persists findings to DuckDB.
     /// Gated by App.AnalysisEnabled (default ON, D0). Findings reach the notification channels only when the master alerts switch AND
@@ -1469,9 +1475,12 @@ public class CollectionBackgroundService : BackgroundService
 
         var timeout = TimeSpan.FromSeconds(App.AnalysisTimeoutSeconds);
         var planFetcher = new SqlPlanFetcher(_serverManager);
+        /* #12910: nobody waits on the pass, so before each server it lets a running call finish first. */
+        var stepAside = new AnalysisPassStepAside(PersonCallGate.For(_duckDb), AnalysisClock);
 
         foreach (var server in _serverManager.GetEnabledServers())
         {
+            await stepAside.WaitAsync(stoppingToken);
             if (stoppingToken.IsCancellationRequested)
             {
                 break;
@@ -1489,6 +1498,7 @@ public class CollectionBackgroundService : BackgroundService
                 continue;
             }
 
+            AnalysisServerStartingForTests?.Invoke(serverName);
             CancellationTokenSource? passCts = null;
             var passStarted = false;
 
