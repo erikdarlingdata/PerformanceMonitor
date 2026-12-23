@@ -480,7 +480,7 @@ function watchStateSev(state) {
 
    #4214 round-1 review: a poll tick (opts.poll — see app.js's route() doc comment) with an already-fetched
    payload replays it instead of re-fetching. The tool's own server-side cache already makes a burst of calls
-   cheap (5 minutes, shared across callers), but this page's 60s poll would still cross the network and pay
+   cheap (5 minutes per login role), but this page's 60s poll would still cross the network and pay
    the JSON round-trip every tick for a profile that changes only on a hardware or version change — never
    per-tick. A hashchange/first-paint/span-change call (opts.poll not true) always fetches fresh. */
 async function renderStoreHost(box, opts) {

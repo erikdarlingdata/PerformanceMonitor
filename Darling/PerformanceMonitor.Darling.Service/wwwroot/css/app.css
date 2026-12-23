@@ -626,6 +626,7 @@ a:hover { text-decoration: underline; }
    overflow-wrap: anywhere breaks it only when it does not fit, so the tile grows taller and a wide tile looks as before. */
 .stat .value { font-size: 1.4rem; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .stat .value.small { font-size: 1rem; font-weight: 600; }
+.stat .value.small.cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* A stat whose descriptor carries a pre-computed severity hint colors its value (coloring only, never a re-band). */
 .stat .value.sev-Healthy { color: var(--ok); }
 .stat .value.sev-Warning { color: var(--warn); }

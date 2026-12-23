@@ -77,8 +77,8 @@ public static partial class DarlingHeadroomReader
     /// $8 each hash's database (text[], in $2's order, null for no name), $9 <see cref="PlanRiskWalkRows"/>.
     /// <list type="bullet">
     /// <item>recent: each hash's rows in its database among its newest $9 rows in ($5, $3] (#11115), at most $6. One index
-    /// walk per hash (idx_query_stats_server_hash_time), ordered by collection_time alone with FETCH FIRST $9 ROWS WITH TIES
-    /// (#11404), the database a filter then LIMIT $6. No content test in the walk. Ties keep picked's order (#10978), so the
+    /// walk per hash (idx_query_stats_server_hash_time), ordered by collection_time alone with FETCH FIRST (SELECT $9) ROWS
+    /// WITH TIES (#11404), the database a filter then LIMIT $6. No content test in the walk. Ties keep picked's order (#10978), so the
     /// cut keeps the larger grants.</item>
     /// <item>picked: the newest of those whose plan is stored (inline, or a digest with content), ties by max_grant_kb,
     /// digest, collection_id (#10978). Pruned dimension rows, blank content (#10992, <see cref="HasPlanContent"/>), zero
@@ -140,7 +140,8 @@ WITH recent AS MATERIALIZED (
                     AND   s.query_hash = h.query_hash
                     AND   s.collection_time > $5
                     AND   s.collection_time <= $3
-                    ORDER BY s.collection_time DESC FETCH FIRST $9 ROWS WITH TIES
+                    /* #12831: a limit the planner knows is pushed into a compressed chunk's sort, which then fails on WITH TIES. */
+                    ORDER BY s.collection_time DESC FETCH FIRST (SELECT $9) ROWS WITH TIES
                 ) AS w0
                 ORDER BY w0.collection_time DESC, w0.max_grant_kb DESC NULLS LAST, w0.query_plan_digest DESC NULLS LAST, w0.collection_id DESC
                 LIMIT $9
