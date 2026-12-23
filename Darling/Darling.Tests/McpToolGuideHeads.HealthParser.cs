@@ -46,7 +46,7 @@ public sealed class McpToolGuideHeadsHealthParserTests
         ("get_health_parser_memory_conditions", "Gated: only snapshots whose last notification is RESOURCE_MEMPHYSICAL_LOW."),
         ("get_health_parser_cpu_tasks", "Gated: WARNING-state results with at least 10 pending tasks only."),
         ("get_health_parser_memory_broker", "Gated: SHRINK notifications only."),
-        ("get_health_parser_significant_waits", "Floors: a real session, a non-BACKUP statement, at least 500 ms, and a wait type off the idle/background list; shorter waits are never listed."),
+        ("get_health_parser_significant_waits", "Floors: a real session and a non-BACKUP statement (a worker-thread wait, SOS_WORKER, needs neither), at least 500 ms, and a wait type off the idle/background list; shorter waits are never listed."),
     ];
 
     /// <summary>D9: what an empty answer means, tied to the gate (or the floors, or the absence of one) beside
