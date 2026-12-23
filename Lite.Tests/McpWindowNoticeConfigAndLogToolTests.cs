@@ -614,7 +614,7 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
 
         var root = Root(await CallAsync(Tool.CollectionLog, hoursBack: 24));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         AssertNothingHeld(root.GetProperty("hints"), "collection_log");
     }
 
