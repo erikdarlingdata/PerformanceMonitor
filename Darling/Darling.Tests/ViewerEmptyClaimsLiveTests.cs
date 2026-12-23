@@ -140,6 +140,7 @@ public sealed class ViewerEmptyClaimsLiveTests
                 var withRows = await viewer.CurrentWaitsUnwatchedAsync(id, hasDuration: true, hasBlocked: false, start, end, At);
                 Assert.Equal((null, waits.Blocked), withRows);
 
+                await using (var tag = new NpgsqlCommand("INSERT INTO config.query_tags (name) SELECT 'fixture' WHERE NOT EXISTS (SELECT 1 FROM config.query_tags)", connection)) await tag.ExecuteNonQueryAsync(ct);
                 var byTag = await viewer.GetQueryTagRollupDataAsync([id], hour, end, ct);
                 var deadlocks = QueryTagUsageView.Build(byTag, [(id, "s" + id)], allServers: false, tagFilter: null).Tables.Single(t => t.Section == "deadlocks");
                 Assert.StartsWith(starts ?? "No deadlock graphs in the window.", deadlocks.Message, StringComparison.Ordinal);

@@ -133,14 +133,17 @@ public sealed class LiteQueryTagRollupTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(5000, Fig(section["total"], "cpu_ms"));
     }
 
-    /// <summary>#12948: an empty blocking or deadlock section is an all-clear only for a server whose collector watched the window.</summary>
+    /// <summary>#12948: an empty section is an all-clear only for a server whose collector watched the window.</summary>
     [Fact]
     public async Task AnEmptyEventSection_SaysWhatWasWatched()
     {
-        /* Server one watched all three. Server two: every blocked process report run failed, the snapshots stopped an hour ago, deadlocks never ran. */
+        await _service.CreateQueryTagAsync("A", null);
+        /* Server one watched every source. Server two: no plan cache run, the Query Store runs stopped, every procedure run failed, every blocked process report run failed, the snapshots stopped an hour ago, deadlocks never ran. */
         foreach (var (server, collector, status, newest) in new[]
         {
             (ServerOne, "blocked_process_report", "SUCCESS", 0), (ServerOne, "dmv_blocking_snapshot", "SUCCESS", 0), (ServerOne, "deadlocks", "SUCCESS", 0),
+            (ServerOne, "query_stats", "SUCCESS", 0), (ServerOne, "query_store", "SUCCESS", 0), (ServerOne, "procedure_stats", "SUCCESS", 0),
+            (ServerTwo, "query_store", "SUCCESS", 60), (ServerTwo, "procedure_stats", "ERROR", 0),
             (ServerTwo, "blocked_process_report", "ERROR", 0), (ServerTwo, "dmv_blocking_snapshot", "SUCCESS", 60),
         })
         {
@@ -157,6 +160,9 @@ public sealed class LiteQueryTagRollupTests : IClassFixture<SharedDuckDbFixture>
         var all = PerformanceMonitorLite.Helpers.QueryTagUsageView.Build(data, Scope, allServers: true, tagFilter: null).Tables;
         foreach (var (name, quiet, status, starts) in new[]
         {
+            ("plan_cache", "No rows in the window.", "unavailable", "The query_stats collector did not run in this range"),
+            ("query_store", "No rows in the window.", "empty", "Only "),
+            ("procedures", "No rows in the window.", "unavailable", "The procedure_stats collector ran"),
             ("blocking_reports", "No rows in the window.", "unavailable", "The blocked_process_report collector ran"),
             ("blocking_snapshots", "No rows in the window.", "empty", "Only "),
             ("deadlocks", "No deadlock graphs in the window.", "unavailable", "The deadlocks collector did not run in this range"),

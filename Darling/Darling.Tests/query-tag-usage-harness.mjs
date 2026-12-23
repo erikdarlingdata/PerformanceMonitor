@@ -350,6 +350,9 @@ for (const [label, refusals] of [["busyOnce", 1], ["busyTwice", 2]]) {
     return { text: card.textContent, tables: all(card).filter((n) => n.tag === "table").length };
   };
   out.unwatched = [failed, partly, { ...failed, message: "s1: " + failed.message, fleet_total: { deadlocks: 0, processes: 0 }, servers: [{ ...failed, server: "s1" }, { ...partly, server: "s2" }, { ...deadlocks(), server: "s3" }] }].map(drawn);
+  /* A fleet total that leaves an unwatched server out says so, and an unwatched PostgreSQL fleet section keeps each server's sentence. */
+  out.unwatchedTotal = drawn({ ...deadlocks(), status: "ok", fleet_total: { deadlocks: 2, processes: 4 }, fleet_total_note: "1 of 2 servers measured", servers: [{ ...failed, server: "s1" }, { ...deadlocks(), server: "s2" }] }).text;
+  out.unwatchedPg = modules.page.sectionCards([{ section: "pg_active_sessions", status: "unavailable", window_state: "not_watched", message: "pg1: nothing was watched.", source: "collect.pg_session_states", fleet_total: pgFig(0, 0), servers: [{ section: "pg_active_sessions", status: "unavailable", window_state: "not_watched", message: "The pg_session_states collector did not run in this range.", server: "pg1" }] }], () => {}, range, []).map((c) => c.textContent).join(" ");
   out.pgFleet = shape(modules.page.sectionCards([{
     section: "pg_active_sessions", status: "ok", source: "collect.pg_session_states",
     servers: [{ ...pgBlock, server: "pg1" }, { section: "pg_active_sessions", status: "empty", message: "No rows in the window for this server.", tag_rows: [], total: pgFig(0, 0), server: "pg2" }],

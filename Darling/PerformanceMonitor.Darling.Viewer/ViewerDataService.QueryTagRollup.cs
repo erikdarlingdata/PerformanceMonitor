@@ -22,7 +22,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// #5988 part B: what the "Resource use by tag" view reads, from the shared <see cref="DarlingQueryTagRollupReader"/> (the code <c>get_resource_use_by_tag</c> runs).
 /// <see cref="Unavailable"/> names each section that could not be served and why, <see cref="Refused"/> the servers the Query Store gate refused,
 /// <see cref="Notes"/> a section's reach disclosure (a window the raw tier does not hold in full), and <see cref="Unwatched"/> why a
-/// server's empty blocking or deadlock section is no all-clear (#12948).
+/// server's empty section is no all-clear (#12948).
 /// </summary>
 public sealed record QueryTagRollupData(
     IReadOnlyList<QueryTagNode> Tags,
@@ -55,6 +55,8 @@ public sealed partial class ViewerDataService
         var unavailable = new Dictionary<string, string>();
         var notes = new Dictionary<string, string>();
         var at = QueryTagUsageNotes.Stamper(ids.Length);
+        /* #12948: the collectors whose section a rollup or the interval table serves. Those keep their rows longer than the raw tables. */
+        var heldElsewhere = new HashSet<string> { "query_store" };
 
         async Task StatsAsync(
             QueryTagRollupSection section, string hourlySql, string rawSql, string midSql, string ioView,
@@ -76,6 +78,7 @@ public sealed partial class ViewerDataService
                         _dataSource, coverage, ioView, rawSql, midSql, section, ids, startUtc, endUtc, cancellationToken, seconds);
                 if (hourly)
                 {
+                    heldElsewhere.Add(section == QueryTagRollupSection.PlanCache ? "query_stats" : "procedure_stats");
                     notes[section.Name] = QueryTagUsageNotes.Hourly(HourlyWindowEdges.Describe(startUtc, null, endUtc, ceiling), at);
                 }
                 else
@@ -181,16 +184,34 @@ public sealed partial class ViewerDataService
             }
         }
 
-        /* #12948: four at a time, so a fleet read does not take the whole connection pool. A fleet read's times take the clock its notes take. */
+        /* #12948: a fleet read's times take the clock its notes take. With no tag defined the window shows no section, so nothing is judged. */
+        IEnumerable<int>? Quiet(string name)
+        {
+            if (tags.Count == 0 || unavailable.ContainsKey(name))
+            {
+                return null;
+            }
+
+            if (name == QueryTagRollupSection.Deadlocks.Name)
+            {
+                return ids.Except(pgIds).Except(deadlocks.Select(d => d.ServerId));
+            }
+
+            if (!sections.TryGetValue(name, out var facts))
+            {
+                return null;
+            }
+
+            var asked = name == QueryTagRollupSection.PgActiveSessions.Name ? pgIds : ids.Except(pgIds);
+            return (name == QueryTagRollupSection.QueryStore.Name ? asked.Except(qs.Refused.Keys) : asked).Except(facts.Select(f => f.ServerId));
+        }
+
         var unwatched = await QueryTagSectionWatch.JudgeAsync(
-            ids.Except(pgIds),
-            name => unavailable.ContainsKey(name) ? null
-                : (name == QueryTagRollupSection.Deadlocks.Name ? deadlocks.Select(d => d.ServerId) : sections[name].Select(f => f.ServerId)).ToHashSet(),
-            (id, collector) => CollectorWatchReader.JudgeAsync(
-                _dataSource, id, null, collector, startUtc, endUtc,
+            Quiet,
+            pairs => CardWatchReader.JudgePairsAsync(
+                _dataSource, pairs, (_, collector) => heldElsewhere.Contains(collector), startUtc, endUtc, seconds,
                 t => ids.Length == 1 ? ViewerTimeHelper.FormatForDisplay(t, EmptyClaimTimeFormat) : ViewerTimeHelper.FormatFleetWide(t, EmptyClaimTimeFormat),
-                onFailure: ex => ViewerLogger.Warn("Viewer", $"{collector} watched range read failed: {ex.Message}"), cancellationToken: cancellationToken),
-            atOnce: 4);
+                onFailure: ex => ViewerLogger.Warn("Viewer", $"Query tag watched range read failed: {ex.Message}"), cancellationToken: cancellationToken));
 
         return new QueryTagRollupData(tags, sections, deadlocks, scanTruncated, unavailable, qs.Refused, notes, pgIds, unwatched);
     }

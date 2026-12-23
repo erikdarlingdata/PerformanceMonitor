@@ -14,41 +14,48 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #12948: the blocking and deadlock sections of "resource use by tag". An empty section is an all-clear only for a server whose
+/// #12948: the sections of "resource use by tag". An empty section is an all-clear only for a server whose
 /// collector watched the range, so every other server's section says what was watched instead.
 /// </summary>
 public static class QueryTagSectionWatch
 {
-    /// <summary>The event sections and the collector that fills each one.</summary>
+    /// <summary>The sections and the collector that fills each one.</summary>
     private static readonly (string Section, string Collector)[] Collectors =
     [
+        ("plan_cache", "query_stats"),
+        ("query_store", "query_store"),
+        ("procedures", "procedure_stats"),
         ("blocking_reports", "blocked_process_report"),
         ("blocking_snapshots", "dmv_blocking_snapshot"),
         ("deadlocks", "deadlocks"),
+        ("pg_active_sessions", "pg_session_states"),
     ];
 
     /// <summary>
-    /// Judges each server with no row in an event section, <paramref name="atOnce"/> at a time, and returns the verdicts that are no
-    /// all-clear. <paramref name="serversWithRows"/> answers null for a section that could not be read, which is not judged.
+    /// Judges every (server, collector) pair whose section is quiet, in one call, and returns the verdicts that are no all-clear.
+    /// <paramref name="quietServers"/> answers the servers with no row in a section, or null for a section that is not judged.
+    /// A pair <paramref name="judge"/> leaves out is unknown.
     /// </summary>
     public static async Task<IReadOnlyDictionary<(string Section, int ServerId), WatchVerdict>> JudgeAsync(
-        IEnumerable<int> serverIds, Func<string, IReadOnlyCollection<int>?> serversWithRows, Func<int, string, Task<WatchVerdict>> judge, int atOnce)
+        Func<string, IEnumerable<int>?> quietServers,
+        Func<IReadOnlyList<(int ServerId, string Collector)>, Task<IReadOnlyDictionary<(int ServerId, string Collector), WatchVerdict>>> judge)
     {
-        var ids = serverIds.ToList();
         var asks = Collectors
-            .Select(c => (c.Section, c.Collector, WithRows: serversWithRows(c.Section)))
-            .Where(c => c.WithRows is not null)
-            .SelectMany(c => ids.Where(id => !c.WithRows!.Contains(id)).Select(id => (c.Section, c.Collector, Id: id)));
+            .SelectMany(c => (quietServers(c.Section) ?? []).Select(id => (c.Section, Pair: (ServerId: id, c.Collector))))
+            .ToList();
         var unwatched = new Dictionary<(string Section, int ServerId), WatchVerdict>();
-        foreach (var part in asks.Chunk(atOnce))
+        if (asks.Count == 0)
         {
-            var verdicts = await Task.WhenAll(part.Select(a => judge(a.Id, a.Collector)));
-            for (var i = 0; i < part.Length; i++)
+            return unwatched;
+        }
+
+        var verdicts = await judge(asks.Select(a => a.Pair).ToList());
+        foreach (var (section, pair) in asks)
+        {
+            var verdict = verdicts.GetValueOrDefault(pair) ?? WatchVerdict.Unknown;
+            if (!verdict.IsAllClear)
             {
-                if (!verdicts[i].IsAllClear)
-                {
-                    unwatched[(part[i].Section, part[i].Id)] = verdicts[i];
-                }
+                unwatched[(section, pair.ServerId)] = verdict;
             }
         }
 
@@ -57,7 +64,8 @@ public static class QueryTagSectionWatch
 
     /// <summary>
     /// Writes the verdicts into a built section: each empty server block gets its own sentence, and an empty all-servers section names the
-    /// first server nothing is known about, else the first partly watched one. Only an <c>empty</c> block changes.
+    /// first server nothing is known about, else the first partly watched one. Only an <c>empty</c> block changes. A section whose all-servers
+    /// total leaves servers out says how many it holds in <c>fleet_total_note</c>.
     /// </summary>
     public static Dictionary<string, object?> Apply(
         Dictionary<string, object?> block, IReadOnlyList<(int Id, string Name)> scope, bool allServers,
@@ -93,11 +101,25 @@ public static class QueryTagSectionWatch
 
         if (named.Count > 0)
         {
+            if (MeasuredNote(block) is { } note)
+            {
+                block["fleet_total_note"] = note;
+            }
+
             var (name, verdict) = named.OrderBy(n => n.Verdict.Kind == WatchKind.PartlyWatched).First();
             Write(block, verdict, $"{name}: {verdict.Sentence}");
         }
 
         return block;
+    }
+
+    /// <summary>"N of M servers measured": a server whose section is <c>unavailable</c> adds nothing, and one that does not collect it is not counted.</summary>
+    private static string? MeasuredNote(Dictionary<string, object?> block)
+    {
+        var statuses = ((IEnumerable<object>)block["servers"]!).OfType<Dictionary<string, object?>>()
+            .Select(s => s.GetValueOrDefault("status") as string).Where(s => s != "not_collected").ToList();
+        var measured = statuses.Count(s => s != "unavailable");
+        return measured == statuses.Count ? null : $"{measured} of {statuses.Count} servers measured";
     }
 
     private static bool Write(Dictionary<string, object?> block, WatchVerdict verdict, string? sentence)

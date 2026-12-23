@@ -235,6 +235,7 @@ public sealed class DarlingMcpQueryTagRollupTools
 
                 if (!unavailable)
                 {
+                    rowsBySection[QueryTagRollupSection.QueryStore.Name] = facts.Select(f => f.ServerId).ToHashSet();
                     qsRefusedNoRows.AddRange(refused.Keys.Where(id => !facts.Any(f => f.ServerId == id)));
                 }
 
@@ -359,14 +360,33 @@ public sealed class DarlingMcpQueryTagRollupTools
                 }
             }
 
-            /* #12948: four at a time, so a fleet read does not take the whole connection pool. */
+            Dictionary<string, object?>? pgBlock = null;
+            if (pgScope.Count > 0)
+            {
+                (pgBlock, var pgFacts) = await BuildPgSessionSectionAsync(
+                    postgres, fleet, pgScope, names, tags, tagFilter, limit, windowStart, windowEnd, cancellationToken);
+                if (pgFacts is not null)
+                {
+                    anyWork |= pgFacts.Count > 0;
+                    anyData |= HasMatch(pgFacts, tags, tagFilter);
+                    rowsBySection[QueryTagRollupSection.PgActiveSessions.Name] = pgFacts.Select(f => f.ServerId).ToHashSet();
+                }
+            }
+
+            /* #12948: an empty section is an all-clear only for a server whose collector watched the window. The rollups and the interval table
+               keep their rows longer than the raw tables, so a section they serve is judged on its runs alone. */
+            var refusedQueryStore = (await queryStoreRead).Refused;
             var unwatched = await QueryTagSectionWatch.JudgeAsync(
-                scope.Select(s => s.ServerId).Where(id => !pgIds.Contains(id) && !notCollected.ContainsKey(id)),
-                name => rowsBySection.GetValueOrDefault(name),
-                (id, collector) => CollectorWatchReader.JudgeAsync(
-                    postgres, id, null, collector, windowStart, windowEnd,
-                    onFailure: ex => logger?.LogWarning(ex, "The watched range of {Collector} could not be read", collector), cancellationToken: cancellationToken),
-                atOnce: 4);
+                name => rowsBySection.GetValueOrDefault(name) is not { } withSectionRows ? null
+                    : name == QueryTagRollupSection.PgActiveSessions.Name
+                        ? pgScope.Select(s => s.ServerId).Where(id => !withSectionRows.Contains(id))
+                        : scope.Select(s => s.ServerId).Where(id => !pgIds.Contains(id) && !notCollected.ContainsKey(id) && !withSectionRows.Contains(id)
+                            && !(name == QueryTagRollupSection.QueryStore.Name && refusedQueryStore.ContainsKey(id))),
+                pairs => CardWatchReader.JudgePairsAsync(
+                    postgres, pairs,
+                    (_, collector) => collector == "query_store" || (collector == "query_stats" && planRoute.Hourly) || (collector == "procedure_stats" && procRoute.Hourly),
+                    windowStart, windowEnd, McpCommandDeadlines.ReadSeconds,
+                    onFailure: ex => logger?.LogWarning(ex, "The watched range of the query tag sections could not be read"), cancellationToken: cancellationToken));
             var named = scope.Select(s => (s.ServerId, names[s.ServerId])).ToList();
 
             /* #12363: a scope of PostgreSQL targets that returned no SQL Server row has no SQL Server section to show; a mixed fleet, or a
@@ -374,13 +394,9 @@ public sealed class DarlingMcpQueryTagRollupTools
             var sections = pgScope.Count == scope.Count && withRows.Count == 0
                 ? new List<object>()
                 : builds.Select(b => (object)QueryTagSectionWatch.Apply(b(notCollected), named, fleet, unwatched)).ToList();
-            if (pgScope.Count > 0)
+            if (pgBlock is not null)
             {
-                var (pgBlock, pgFacts) = await BuildPgSessionSectionAsync(
-                    postgres, fleet, pgScope, names, tags, tagFilter, limit, windowStart, windowEnd, cancellationToken);
-                anyWork |= pgFacts is { Count: > 0 };
-                anyData |= pgFacts is not null && HasMatch(pgFacts, tags, tagFilter);
-                sections.Add(pgBlock);
+                sections.Add(QueryTagSectionWatch.Apply(pgBlock, pgScope.Select(s => (s.ServerId, names[s.ServerId])).ToList(), fleet, unwatched));
             }
 
             if (!anyWork)
@@ -404,10 +420,21 @@ public sealed class DarlingMcpQueryTagRollupTools
                there to read. */
             var notice = await ReadWindowNoticeAsync(postgres, fleet ? null : scope[0].ServerName, windowStart, windowEnd, emptyAnswer: !anyData, logger, cancellationToken);
 
+            /* #12948: with no work found, the first section that was not watched to the window's end speaks for the answer. When no section that
+               this scope collects could answer, neither can the whole. */
+            var asked = sections.OfType<Dictionary<string, object?>>().Where(s => s["status"] as string != "not_collected").ToList();
+            var noneAnswered = asked.Count > 0 && asked.All(s => s["status"] as string == "unavailable");
+            var unwatchedSection = anyWork ? null
+                : asked.Where(s => s.ContainsKey("window_state")).OrderBy(s => s["status"] as string != "unavailable").FirstOrDefault();
+
             var payload = new Dictionary<string, object?>();
             if (!anyData)
             {
-                payload["status"] = "empty";
+                payload["status"] = noneAnswered ? "unavailable" : "empty";
+                if (unwatchedSection is not null)
+                {
+                    payload["window_state"] = unwatchedSection["window_state"];
+                }
             }
 
             payload["scope"] = fleet ? "fleet" : "server";
@@ -430,6 +457,11 @@ public sealed class DarlingMcpQueryTagRollupTools
                 var emptyMessage = !anyWork
                     ? "No resource use was collected in the window" + (fleet ? " on any server." : " on this server.")
                     : $"No collected work carries query tag '{tags.First(t => t.Id == tagFilter!.Value).Name}' in the window" + (fleet ? " on any server." : " on this server.");
+                if (unwatchedSection?["message"] is string watchSentence)
+                {
+                    emptyMessage += " " + watchSentence;
+                }
+
                 payload["message"] = notServed.Count > 0 ? emptyMessage + " Sections not served: " + NotServedText(notServed) : emptyMessage;
             }
             else if (notServed.Count > 0)
