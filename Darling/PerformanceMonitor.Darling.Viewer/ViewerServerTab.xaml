@@ -17,7 +17,6 @@
         timer refreshes only the active inner tab of the visible server tab.
     -->
     <UserControl.Resources>
-        <local:SeverityBrushConverter x:Key="PgSecuritySeverityBrush"/>
         <ResourceDictionary>
         <ResourceDictionary.MergedDictionaries>
             <!-- #8144: the Viewer's EmptyHint and the other shared text styles come from the shared dictionary, not a copy here. -->
@@ -26,6 +25,7 @@
         <BooleanToVisibilityConverter x:Key="BoolToVis"/>
         <ui:OneLineTextConverter x:Key="OneLine"/>
         <!-- #8223: a text cell narrower than its text ends in an ellipsis and shows the whole text in a tooltip. -->
+        <local:SeverityBrushConverter x:Key="PgSecuritySeverityBrush"/>
         <Style x:Key="TrimmedCell" TargetType="TextBlock" BasedOn="{StaticResource DataGridCellText}">
             <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
             <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
