@@ -34,6 +34,9 @@ public sealed class QueryTagUsageWindow : Window
     private readonly StackPanel _tables = new();
     private IReadOnlyList<Storage.QueryTagNode> _tags = [];
     private bool _loading;
+    private bool _loadAgain;
+    private bool _fillingTags;
+    private readonly Dictionary<int, DateTime?> _dataStarts = [];
 
     public QueryTagUsageWindow(ViewerDataService data, DarlingServer here, Func<Task<List<DarlingServer>>> fleet)
     {
@@ -76,14 +79,66 @@ public sealed class QueryTagUsageWindow : Window
         Loaded += async (_, _) => await LoadAsync();
     }
 
+    /// <summary>Loads the tables, and loads them again when the server, range or tag changed while a load ran, so the tables match the pickers.</summary>
     private async Task LoadAsync()
     {
-        if (_loading)
+        if (_fillingTags)
         {
             return;
         }
 
+        if (_loading)
+        {
+            _loadAgain = true;
+            return;
+        }
+
         _loading = true;
+        try
+        {
+            do
+            {
+                _loadAgain = false;
+                await LoadTablesAsync();
+            }
+            while (_loadAgain);
+        }
+        finally
+        {
+            _loading = false;
+        }
+
+        await ShowDataStartAsync();
+    }
+
+    /// <summary>The picker's note of where the stored data starts. Read after the tables, once per server, and a failed read only leaves the note out.</summary>
+    private async Task ShowDataStartAsync()
+    {
+        var picked = _scope.SelectedIndex;
+        try
+        {
+            var servers = picked == 1 ? await _fleet() : [_here];
+            foreach (var server in servers)
+            {
+                if (!_dataStarts.ContainsKey(server.ServerId))
+                {
+                    _dataStarts[server.ServerId] = await _data.GetServerDataStartAsync(server.ServerId, server.IsPostgres);
+                }
+            }
+
+            if (_scope.SelectedIndex == picked)
+            {
+                _range.DataStartUtc = servers.Select(s => _dataStarts[s.ServerId]).Min();
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _range.DataStartUtc = null;
+        }
+    }
+
+    private async Task LoadTablesAsync()
+    {
         try
         {
             var allServers = _scope.SelectedIndex == 1;
@@ -91,24 +146,16 @@ public sealed class QueryTagUsageWindow : Window
             var scope = servers.Select(s => (Id: s.ServerId, Name: s.DisplayName)).ToList();
             var (start, end, _) = ViewerTimeRangeWindow.Window(_range.Value, DateTime.UtcNow, _range.Zone);
             var rangeHours = _range.Value.Kind == TimeRangeKind.Relative ? _range.Value.Span.TotalHours : 0;
-            var starts = new List<DateTime>();
-            foreach (var server in servers)
-            {
-                if (await _data.GetServerDataStartAsync(server.ServerId, server.IsPostgres) is { } first)
-                {
-                    starts.Add(first);
-                }
-            }
-
-            _range.DataStartUtc = starts.Count == 0 ? null : starts.Min();
             var data = await _data.GetQueryTagRollupDataAsync(scope.Select(s => s.Id).ToList(), start, end);
 
             if (_tag.Items.Count <= 1)
             {
                 _tags = data.Tags;
                 var choices = QueryTagUsageView.Choices(_tags);
+                _fillingTags = true;
                 _tag.ItemsSource = choices;
                 _tag.SelectedItem = QueryTagUsageView.AllChoice;
+                _fillingTags = false;
             }
 
             /* #7374: every server is read first, in both scopes (a server whose registry row says PostgreSQL but that holds SQL Server rows keeps
@@ -139,10 +186,6 @@ public sealed class QueryTagUsageWindow : Window
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _message.Text = $"Could not read resource use by tag: {ex.Message}";
-        }
-        finally
-        {
-            _loading = false;
         }
     }
 
