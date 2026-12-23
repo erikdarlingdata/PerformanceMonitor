@@ -83,7 +83,7 @@ FROM (
                 WHERE server_id = $1
                 AND   collection_time >= $2
                 AND   collection_time <= $3
-                AND   query_text NOT LIKE 'WAITFOR%'
+                AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%')
                 AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
             ) AS spanned
         ) AS marked

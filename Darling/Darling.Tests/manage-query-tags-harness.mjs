@@ -93,6 +93,8 @@ let fleetDown = false;
 const ruleReads = [];
 let canEdit = true;
 let gate = null;
+/* #12912: when set, the tag list answers as the service does past its hand assignment limit. */
+let listCut = false;
 let responder = () => ({ status: 200, body: {} });
 const calls = [];
 const map = { current: true, rules_version: 3, built_version: 3 };
@@ -100,7 +102,7 @@ globalThis.fetch = async (url, init = {}) => {
   const method = init.method || "GET";
   const body = init.body ? JSON.parse(init.body) : null;
   if (url === "/api/session") return reply(200, { can_edit: canEdit });
-  if (url === "/api/read/list_query_tags") return reply(200, { status: "ok", tag_count: tagList.length, tags: tagList, map });
+  if (url === "/api/read/list_query_tags") return reply(200, { status: "ok", tag_count: tagList.length, tags: tagList, map, ...(listCut ? { truncated: true, assignments_returned: 2 } : {}) });
   if (url === "/api/fleet") return fleetDown ? reply(500, { error: "fleet down" }) : reply(200, { cards: fleetCards, tags: [] });
   if ((url === "/api/query-tag-rules" || url.startsWith("/api/query-tag-rules?")) && method === "GET") {
     ruleReads.push(url);
@@ -290,6 +292,11 @@ try {
       release();
       await first;
       return { calls: calls.length };
+    },
+    cutList: async () => {
+      listCut = true;
+      await mountPage();
+      return { text: paint() };
     },
     readonly: async () => {
       canEdit = false;

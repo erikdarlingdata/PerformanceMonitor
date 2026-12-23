@@ -2310,9 +2310,9 @@ async function classifyResponse(resp) {
     return result;
   }
 
-  /* The envelope is exactly {status, message[, hints]}: a top-level string status AND string message.
-     Data payloads never carry a top-level message, so this never misfires on real data. */
-  if (isEnvelope) {
+  /* An answer without data is {status, message[, hints]}: a top-level string status AND string message.
+     #12912: status "ok" is data, whatever else it carries. */
+  if (isEnvelope && body.status !== "ok") {
     if (body.status === "error" || body.status === "invalid") {
       return { kind: "error", message: plainText(body.message), status: resp.status };
     }
