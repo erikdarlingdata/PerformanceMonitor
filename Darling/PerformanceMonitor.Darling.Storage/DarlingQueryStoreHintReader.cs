@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -103,8 +104,7 @@ firsts AS (
 SELECT h.database_name, h.query_id, h.query_hint_id, h.query_hint_text, h.last_query_hint_failure_reason, h.query_hint_failure_count,
        h.source_desc, h.collection_time,
        f.first_seen
-FROM hints AS h
-JOIN newest AS n ON n.database_name = h.database_name AND n.newest_capture = h.collection_time
+FROM live AS h
 LEFT JOIN firsts AS f ON f.database_name = h.database_name AND f.query_id = h.query_id AND f.query_hint_id = h.query_hint_id
 ORDER BY CASE WHEN {FailingPredicate} THEN 0 ELSE 1 END, h.database_name, h.query_id, h.query_hint_id
 LIMIT {MaxHints}";
@@ -125,17 +125,33 @@ WHERE h.server_id = $1 AND h.collection_time = ANY($3::timestamp[]) AND h.query_
 AND   ($4::bigint IS NULL OR h.query_id = $4)
 GROUP BY h.database_name";
 
-    /// <summary>The window, hints, absence and newest-capture steps of <see cref="HintsSql"/>.</summary>
-    internal static string Ctes(DatabaseFilter databases) => $@"win AS (
-    SELECT database_name, collection_time, query_hint_id, query_id, query_hint_text, last_query_hint_failure_reason,
-           query_hint_failure_count, source_desc
+    /// <summary>
+    /// The newest-capture, hint-history and absence steps of <see cref="HintsSql"/>. #12859: only <c>live</c>, each database's newest
+    /// capture, reads the hint text. <c>hints</c> reads the identity columns of the whole window, which
+    /// <c>idx_query_store_hints_identity</c> holds.
+    /// </summary>
+    internal static string Ctes(DatabaseFilter databases) => $@"marks AS MATERIALIZED (
+    SELECT database_name, collection_time,
+           row_number() OVER (PARTITION BY database_name ORDER BY collection_time DESC) AS mr
+    FROM (SELECT DISTINCT database_name, collection_time FROM collect.query_store_hints
+          WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND query_hint_id IS NULL{databases.Clause("database_name", 4)}) AS s),
+newest AS MATERIALIZED (
+    SELECT database_name, collection_time AS newest_capture FROM marks WHERE mr = 1),
+live AS MATERIALIZED (
+    SELECT n.database_name, h.*
+    FROM newest AS n
+    CROSS JOIN LATERAL (
+        SELECT collection_time, query_hint_id, query_id, query_hint_text, last_query_hint_failure_reason, query_hint_failure_count, source_desc
+        FROM collect.query_store_hints
+        WHERE server_id = $1 AND database_name = n.database_name AND collection_time = n.newest_capture
+          AND query_hint_id IS NOT NULL AND ($5::bigint IS NULL OR query_id = $5)
+        OFFSET 0) AS h),
+hints AS MATERIALIZED (
+    SELECT database_name, query_id, query_hint_id, collection_time
     FROM collect.query_store_hints
-    WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3{databases.Clause("database_name", 4)}),
-hints AS (
-    SELECT * FROM win WHERE query_hint_id IS NOT NULL AND ($5::bigint IS NULL OR query_id = $5)),
-{AbsentCtes},
-newest AS (
-    SELECT database_name, MAX(collection_time) AS newest_capture FROM win WHERE query_hint_id IS NULL GROUP BY database_name)";
+    WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND query_hint_id IS NOT NULL
+      AND database_name = ANY(ARRAY(SELECT database_name FROM newest)) AND query_id = ANY(ARRAY(SELECT query_id FROM live))),
+{AbsentCtes}";
 
     /// <summary>
     /// #11471: defines <c>absent</c>, the newest marker each hint is not present at. <c>marks</c> ranks each database's marker times
@@ -144,11 +160,7 @@ newest AS (
     /// the last marker means no absence. A hint row at a time with no marker has no position. A NULL query_id hint has its own group
     /// and never joins to <c>firsts</c>.
     /// </summary>
-    private const string AbsentCtes = @"marks AS MATERIALIZED (
-    SELECT database_name, collection_time,
-           row_number() OVER (PARTITION BY database_name ORDER BY collection_time DESC) AS mr
-    FROM (SELECT DISTINCT database_name, collection_time FROM win WHERE query_hint_id IS NULL) AS s),
-presence AS (
+    private const string AbsentCtes = @"presence AS (
     SELECT x.database_name, x.query_id, x.query_hint_id, m.mr,
            row_number() OVER (PARTITION BY x.database_name, x.query_id, x.query_hint_id ORDER BY m.mr) AS i
     FROM (SELECT DISTINCT database_name, query_id, query_hint_id, collection_time FROM hints) AS x
@@ -206,38 +218,61 @@ ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DE
         var to = DateTime.SpecifyKind(end, DateTimeKind.Unspecified);
 
         var captures = new List<(string Database, DateTime Newest)>();
-        await using (var command = postgres.CreateCommand(CapturesSql(databases)))
+        var counts = new Dictionary<string, (int Total, int Failing)>(StringComparer.Ordinal);
+
+        /* #12859: the captures and their counts run beside the hints statement, which finds its own newest captures.
+           The first failure cancels the other read and is the error the caller gets. */
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var token = linked.Token;
+        Exception? firstError = null;
+        async Task RunAsync(Func<Task> read)
         {
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, from);
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, to);
-            command.Parameters.Add(databases.Parameter());
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-                captures.Add((reader.GetString(0), reader.GetDateTime(1)));
+            try
+            {
+                await read();
+            }
+            catch (Exception ex)
+            {
+                Interlocked.CompareExchange(ref firstError, ex, null);
+                await linked.CancelAsync();
+            }
+        }
+
+        async Task ReadCapturesAsync()
+        {
+            await using (var command = postgres.CreateCommand(CapturesSql(databases)))
+            {
+                command.CommandTimeout = commandTimeoutSeconds;
+                command.Parameters.AddWithValue(serverId);
+                command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, from);
+                command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, to);
+                command.Parameters.Add(databases.Parameter());
+                await using var reader = await command.ExecuteReaderAsync(token);
+                while (await reader.ReadAsync(token))
+                    captures.Add((reader.GetString(0), reader.GetDateTime(1)));
+            }
+
+            if (captures.Count == 0)
+                return;
+
+            await using var countCommand = postgres.CreateCommand(CountsSql);
+            countCommand.CommandTimeout = commandTimeoutSeconds;
+            countCommand.Parameters.AddWithValue(serverId);
+            countCommand.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, captures.Select(c => c.Database).ToArray());
+            countCommand.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Timestamp, captures.Select(c => DateTime.SpecifyKind(c.Newest, DateTimeKind.Unspecified)).ToArray());
+            countCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = queryId.HasValue ? queryId.Value : DBNull.Value });
+            await using var countReader = await countCommand.ExecuteReaderAsync(token);
+            while (await countReader.ReadAsync(token))
+                counts[countReader.GetString(0)] = (checked((int)countReader.GetInt64(1)), checked((int)countReader.GetInt64(2)));
         }
 
         var hints = new List<QueryStoreHintFact>();
-        var counts = new Dictionary<string, (int Total, int Failing)>(StringComparer.Ordinal);
-        if (captures.Count > 0)
+        async Task ReadHintsAsync()
         {
-            await using (var countCommand = postgres.CreateCommand(CountsSql))
-            {
-                countCommand.CommandTimeout = commandTimeoutSeconds;
-                countCommand.Parameters.AddWithValue(serverId);
-                countCommand.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, captures.Select(c => c.Database).ToArray());
-                countCommand.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Timestamp, captures.Select(c => DateTime.SpecifyKind(c.Newest, DateTimeKind.Unspecified)).ToArray());
-                countCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = queryId.HasValue ? queryId.Value : DBNull.Value });
-                await using var countReader = await countCommand.ExecuteReaderAsync(cancellationToken);
-                while (await countReader.ReadAsync(cancellationToken))
-                    counts[countReader.GetString(0)] = (checked((int)countReader.GetInt64(1)), checked((int)countReader.GetInt64(2)));
-            }
-
             /* #8909: the hints list runs in a short read-only transaction with nested loops off, as the forced plan list does. SET LOCAL ends
                with the transaction, which is disposed with this block, so the pooled connection goes back to its own settings. See NoNestLoopRead. */
-            await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-            await using var transaction = await NoNestLoopRead.BeginAsync(connection, commandTimeoutSeconds, cancellationToken);
+            await using var connection = await postgres.OpenConnectionAsync(token);
+            await using var transaction = await NoNestLoopRead.BeginAsync(connection, commandTimeoutSeconds, token);
             await using var command = new NpgsqlCommand(HintsSql(databases), connection, transaction);
             command.CommandTimeout = commandTimeoutSeconds;
             command.Parameters.AddWithValue(serverId);
@@ -245,8 +280,8 @@ ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DE
             command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, to);
             command.Parameters.Add(databases.Parameter());
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = queryId.HasValue ? queryId.Value : DBNull.Value });
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            await using var reader = await command.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token))
             {
                 var lastSeen = reader.GetDateTime(7);
                 hints.Add(new QueryStoreHintFact(
@@ -259,6 +294,10 @@ ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DE
                     lastSeen));
             }
         }
+
+        await Task.WhenAll(RunAsync(ReadCapturesAsync), RunAsync(ReadHintsAsync));
+        if (firstError is not null)
+            ExceptionDispatchInfo.Throw(firstError);
 
         var captureNodes = captures
             .Select(c => new QueryStoreHintCapture(c.Database, c.Newest, counts.TryGetValue(c.Database, out var n) ? n.Total : 0))
