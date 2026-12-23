@@ -42,7 +42,7 @@ import { PALETTE, safeColour, treeRows, subtreeIds, formToCreateBody, buildPatch
 export { treeRows, subtreeIds, formToCreateBody, buildPatch };
 
 /** The rule fields the server accepts. */
-export const RULE_FIELDS = ["application", "login", "host", "database", "object", "text", "text_tag"];
+export const RULE_FIELDS = ["application", "login", "host", "database", "object", "text", "text_tag", "comment"];
 
 /** The query string of a rule test: only the fields that hold a value. A text_tag rule sends no pattern and no tag. */
 export function testQuery(values, serverId, windowHours) {
@@ -555,6 +555,7 @@ function formNode() {
       form.tagSelect = null;
       fields.push(el("div", { class: "meta", text: "A text_tag rule reads the tag name from a /* tag:NAME */ comment in the query text." }));
     }
+    if (v.field === "comment") fields.push(el("div", { class: "meta", text: "PostgreSQL servers only. The pattern is key=value or key, read from the statement comment." }));
     fields.push(input("Priority (lower runs first)", "priority"), serverField("Server (blank for every server)", "server_id"));
     const enabled = el("input", { type: "checkbox", "data-field": "enabled", "aria-label": "Enabled" });
     enabled.checked = !!v.enabled;
