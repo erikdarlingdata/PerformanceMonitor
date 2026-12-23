@@ -174,6 +174,7 @@ public sealed class LiteQueryTagGridTests : IClassFixture<SharedDuckDbFixture>
     public async Task ByTagView_SaysTheRange_AndATagRowOpensAPickerChoice()
     {
         await SeedAsync();
+        await WatchedRuns.SeedAsync(_fixture.DuckDb, Server, "x", "query_store", 3);
         var data = await _service.GetQueryTagRollupDataAsync([Server], _now.AddHours(-2), _now);
 
         var view = QueryTagUsageView.Build(data, [(Server, "s")], allServers: false, tagFilter: null, rangeHours: 168);

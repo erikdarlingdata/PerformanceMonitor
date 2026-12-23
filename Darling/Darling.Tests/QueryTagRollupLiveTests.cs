@@ -912,7 +912,7 @@ public sealed class QueryTagRollupLiveTests
 
                 var shown = tables.Where(t => t.Section == name).ToList();
                 Assert.Equal(["empty", status, status], shown.Select(t => t.Status));
-                Assert.Equal(quiet, shown[0].Message);
+                Assert.Equal("None in this time range.", shown[0].Message);
                 Assert.StartsWith(starts, shown[1].Message, StringComparison.Ordinal);
                 Assert.StartsWith("srv-two: " + starts, shown[2].Message, StringComparison.Ordinal);
             }
