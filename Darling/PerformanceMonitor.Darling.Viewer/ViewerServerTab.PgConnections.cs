@@ -23,9 +23,9 @@ public partial class ViewerServerTab
 
     private PgSection[] PgConnectionSections(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>
     [
-        Section("connection trend", PgConnectionTrendNote, () => LoadPgConnectionTrendAsync(startUtc, endUtc, timer)),
+        Section("connection trend", PgConnectionTrendNote, 2, () => LoadPgConnectionTrendAsync(startUtc, endUtc, timer)),
         Section("connections", PgConnectionsNote, () => LoadPgConnectionGroupsAsync(startUtc, endUtc, timer), PgConnectionsGrid),
-        Section("session endings", PgSessionEndingsNote, () => LoadPgSessionEndingsAsync(startUtc, endUtc, timer), PgSessionEndingsGrid),
+        Section("session endings", PgSessionEndingsNote, 2, () => LoadPgSessionEndingsAsync(startUtc, endUtc, timer), PgSessionEndingsGrid),
     ];
 
     private async Task LoadPgConnectionTrendAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)

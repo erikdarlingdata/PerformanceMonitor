@@ -1859,7 +1859,7 @@ export const POSTGRES_TABS = [
           title: "Recommendations",
           subtitle: "advice only, nothing is run",
           viz: "table",
-          /* The advice is built from the newest snapshot, not a window aggregate, so the data-start note does not apply (#12374). */
+          /* The advice is built from the newest snapshot, not a window aggregate, so the data-start note draws only over an empty answer (#12374). */
           windowNote: false,
           rowsKey: "recommendations.items",
           columns: PG_VACUUM_ADVICE_COLUMNS,

@@ -1909,7 +1909,11 @@ public sealed class McpQueryTools
         if (oldest is null
             && (LocalDataService.QueryWindowRelationStoresEveryCycle(relation)
                 || LocalDataService.QueryWindowRelationCollector(relation) is not { } ranCollector
-                || !await dataService.HasCollectorRunAsync(serverId, ranCollector)))
+                || !await dataService.HasCollectorRunAsync(serverId, ranCollector))
+            /* #12940: the second source of the blocked-process relation counts too (a server with only DMV snapshots). */
+            && !(LocalDataService.QueryWindowRelationAlsoCoveredBy(relation) is { } also
+                && LocalDataService.QueryWindowRelationCollector(also) is { } alsoCollector
+                && await dataService.HasCollectorRunAsync(serverId, alsoCollector)))
         {
             return null;
         }
@@ -2315,6 +2319,14 @@ public sealed class McpQueryTools
                 ? WithWindowNotice(answer, emptyNotice, requestedStart, windowEnd)
                 : answer)
             : answer;
+    }
+
+    /// <summary>The same over a notice the caller has already read for its sentence, so the store is probed once (#12940).</summary>
+    internal static async Task<string> WithEmptyWindowNoticeAsync(
+        string answer, LocalDataService dataService, McpWindowNotice? notice, int serverId, DateTime requestedStart, DateTime windowEnd)
+    {
+        answer = await OfflineInsteadOfEmptyAsync(dataService, serverId, windowEnd, answer, requestedStart);
+        return notice is { } read ? WithWindowNotice(answer, read, requestedStart, windowEnd) : answer;
     }
 
     /// <summary>
