@@ -599,6 +599,61 @@ FROM (VALUES (1, 30, 'error', 'ERROR', '23505', 'appdb', 'app_rw', 'orders-api',
     (3, 240, 'error', 'ERROR', NULL, NULL, NULL, NULL, NULL, 'could not extend file: No space left on device'))
     AS e(n, back, family, sev, state, db, usr, app, pid, msg);
 
+-- Schema changes (#12809): every change kind, over two databases, one name over 70 characters. Ids 53000000 and up.
+INSERT INTO collect.pg_schema_capture_state (server_id, database_name, database_oid, server_major, baseline_at, last_complete_read_at)
+SELECT :pgid, d.db, d.oid, 16, :'anchor'::timestamp - interval '3 days', :'anchor'::timestamp - interval '5 minutes'
+FROM (VALUES ('appdb', 16384), ('analytics', 16385)) AS d(db, oid);
+
+INSERT INTO collect.pg_schema_changes (collection_id, collection_time, server_id, server_name, database_name, object_kind, object_oid,
+    schema_name, object_name, parent_name, change_kind, previous_name, detail)
+SELECT 53000000 + c.n, :'anchor'::timestamp - make_interval(mins => c.back), :pgid, :'pgname', c.db, c.kind, 16500 + c.n, c.sch, c.name,
+       c.parent, c.change, c.previous, c.detail
+FROM (VALUES
+    (1, 15, 'appdb', 'table', 'public', 'orders', NULL, 'altered', NULL, '{"columns_added":["discount_code"],"columns_removed":["legacy_flag"],"columns_changed":[{"name":"total","field":"type","from":"numeric(10,2)","to":"numeric(12,2)"}]}'),
+    (2, 35, 'appdb', 'index', 'public', 'orders_discount_code_idx', 'public.orders', 'created', NULL, NULL),
+    (3, 50, 'analytics', 'table', 'reporting', 'customer_order_line_adjustment_history_archive_partitioned_by_fiscal_month', NULL, 'partitions_changed', NULL, '{"partitions_added":2,"partitions_dropped":1,"partition_names":["history_2027_01","history_2027_02","history_2025_01"]}'),
+    (4, 80, 'analytics', 'table', 'public', 'events', NULL, 'size_jump', NULL, '{"bytes_before":1073741824,"bytes_after":5368709120}'),
+    (5, 100, 'appdb', 'table', 'public', 'customer_archive', NULL, 'renamed', 'public.customer_old', NULL),
+    (6, 130, 'appdb', 'function', 'public', 'order_total', NULL, 'altered', NULL, '{"body_changed":true,"properties_changed":[{"name":"security_definer","from":"false","to":"true"}]}'),
+    (7, 170, 'analytics', 'view', 'reporting', 'daily_revenue', NULL, 'dropped', NULL, NULL),
+    (8, 200, 'appdb', 'truncated_list', '', 'appdb', NULL, 'truncated_list', NULL, '{"not_listed":140}'))
+    AS c(n, back, db, kind, sch, name, parent, change, previous, detail);
+
+-- Security checks (#12816): each state, one check the login cannot see, and the two database checks in both databases. Ids 54000000 and up.
+INSERT INTO collect.pg_security_checks (collection_id, collection_time, server_id, server_name, database_name, check_name, scope, state,
+    item_count, items, reason)
+SELECT 54000000 + c.n, :'anchor'::timestamp - interval '10 minutes', :pgid, :'pgname', c.db, c.name, c.scope, c.state, c.found, c.items, c.reason
+FROM (VALUES
+    (1, 'appdb', 'hba_no_password', 'server', 'warning', 5::bigint, '[{"line":12,"type":"host","database":["all"],"user":["all"],"address":"10.0.0.0","method":"trust"},{"line":13,"type":"local","database":["all"],"user":["all"],"method":"trust"},{"line":14,"type":"host","database":["appdb"],"user":["app_rw"],"address":"10.1.0.0","method":"trust"}]', NULL),
+    (2, 'appdb', 'hba_clear_password', 'server', 'ok', 0, '[]', NULL),
+    (3, 'appdb', 'hba_md5', 'server', 'not_visible', NULL, NULL, 'Grant EXECUTE ON FUNCTION pg_catalog.pg_hba_file_rules() to the monitoring login in this database.'),
+    (4, 'appdb', 'hba_errors', 'server', 'not_applicable', NULL, NULL, 'pg_hba_file_rules needs PostgreSQL 10 or later.'),
+    (5, 'appdb', 'password_encryption', 'server', 'warning', 1, '[]', NULL),
+    (6, 'appdb', 'superuser_logins', 'server', 'review', 2, '[{"role":"deploy_admin"},{"role":"legacy_dba"}]', NULL),
+    (7, 'appdb', 'server_access_logins', 'server', 'review', 1, '[{"role":"etl_loader","granted":"pg_read_server_files"}]', NULL),
+    (8, 'appdb', 'unencrypted_sessions', 'database', 'warning', 1, '[{"user":"app_rw","application":"orders-api","client_address":"10.0.0.11","sessions":32}]', NULL),
+    (9, 'analytics', 'unencrypted_sessions', 'database', 'ok', 0, '[]', NULL),
+    (10, 'appdb', 'public_schema_create', 'database', 'ok', 0, '[]', NULL),
+    (11, 'analytics', 'public_schema_create', 'database', 'warning', 1, '[]', NULL))
+    AS c(n, db, name, scope, state, found, items, reason);
+
+-- Log events (#12817): error, fatal and log severities over six hours, from an IPv4 client, an IPv6 client and none. Ids 55000000 and up.
+INSERT INTO collect.pg_log_events (collection_id, collection_time, server_id, server_name, occurred_at, family, severity, sqlstate,
+    database_name, user_name, application_name, pid, message, raw_line_hash, client_address, relation_name, statement_fingerprint, bytes,
+    duration_ms, pages_removed)
+SELECT 55000000 + 1000 * e.n + k, t.at, :pgid, :'pgname', t.at, e.family, e.sev, e.state, e.db, e.usr, e.app, 7100 + e.n, e.msg,
+       'ui-smoke-log-' || e.n || '-' || k, e.client, e.relation, e.fingerprint, e.bytes, e.ms, e.pages
+FROM (VALUES
+    (1, 14, 25, 'error', 'ERROR', '57014', 'appdb', 'app_rw', 'orders-api', '10.0.0.11', 'canceling statement due to statement timeout', NULL, NULL, NULL::bigint, NULL::bigint, NULL::bigint),
+    (2, 9, 37, 'connection', 'FATAL', '28P01', 'analytics', 'reporter', NULL, '2001:db8:85a3::8a2e:370:7334', 'password authentication failed for user "reporter"', NULL, NULL, NULL, NULL, NULL),
+    (3, 6, 55, 'checkpoint', 'LOG', NULL, NULL, NULL, NULL, NULL, 'checkpoint complete: wrote 12873 buffers (2.5%)', NULL, NULL, NULL, 42000, NULL),
+    (4, 4, 80, 'lock_wait', 'LOG', NULL, 'appdb', 'app_rw', 'orders-api', '10.0.0.11', 'process 7104 still waiting for ShareLock on transaction 1001 after 1000.123 ms', 'public.orders', NULL, NULL, 1000, NULL),
+    (5, 5, 65, 'temp_file', 'LOG', NULL, 'analytics', 'etl', NULL, NULL, 'temporary file: path "base/pgsql_tmp/pgsql_tmp7105.0", size 268435456', NULL, 'ui-smoke-temp', 268435456, NULL, NULL),
+    (6, 3, 100, 'autovacuum', 'LOG', NULL, 'appdb', NULL, NULL, NULL, 'automatic vacuum of table "appdb.public.orders": index scans: 1', 'public.orders', NULL, NULL, 8500, 320))
+    AS e(n, times, step, family, sev, state, db, usr, app, client, msg, relation, fingerprint, bytes, ms, pages)
+CROSS JOIN LATERAL generate_series(0, e.times - 1) AS k
+CROSS JOIN LATERAL (SELECT :'anchor'::timestamp - make_interval(mins => 3 + e.n + k * e.step) AS at) AS t;
+
 -- A running store has planner statistics from autovacuum. Without them a read over rows loaded a moment ago can time out.
 ANALYZE collect.pg_connection_stats,
     collect.pg_server_config,
@@ -622,7 +677,9 @@ ANALYZE collect.pg_connection_stats,
     collect.pg_io_stats,
     collect.pg_blocking_edges,
     collect.pg_deadlocks,
-    collect.pg_log_events;
+    collect.pg_log_events,
+    collect.pg_schema_changes,
+    collect.pg_security_checks;
 
 -- Keep the three connect-state columns as seeded (#7590). The service retries each unreachable server on a backoff of 1 to 4 minutes and writes the failure
 -- onto the registry row every time: the first three servers would turn Offline in the middle of the run and ui-down-sql's error and retry time would move.
