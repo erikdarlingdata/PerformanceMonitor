@@ -28,9 +28,9 @@
    it reaches a row. */
 
 import { VIZ } from "../panels.js";
-import { routeHash, el, mount, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, noticeStripWithDetail, captionStrip, adminListOnlyNote, ADMIN_WRITES_OFF_NOTE, readTool, apiGet, apiGetFleet, apiWrite, onSessionExpired, isSessionExpired, localizeIsoText, storeHash } from "../util.js";
+import { routeHash, el, mount, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, noticeStripWithDetail, captionStrip, adminListOnlyNote, ADMIN_WRITES_OFF_NOTE, readTool, apiGet, apiGetFleet, apiWrite, onSessionExpired, isSessionExpired, localizeIsoText, storeHash, splitStoreHash, currentStore } from "../util.js";
 import { getSession } from "../views-api.js";
-import { watchDrafts } from "../unsaved-edits.js";
+import { watchDrafts, askBeforeLeaving, dropSettledAsk } from "../unsaved-edits.js";
 import { severityLabel } from "./analysis-findings.js";
 import { writeNote, startPractice, writeAccess, overLimit, limitLine, SIGN_IN_SENTENCE, FEEDBACK_MAX_LENGTH, NOTE_MAX_LENGTH, NOTE_MAX_DAYS, NOTE_DEFAULT_DAYS } from "../investigation-writes.js";
 import { dailyReportEditor, dailyReportPreviewOnly, clearDailyReportDraft, hasDailyReportEdits, SERVICE_HOST_ZONE } from "./admin-daily-report.js";
@@ -924,6 +924,7 @@ function editButtons() {
    buttons on screen now. */
 function setBusy(value) {
   busy = value;
+  if (value) dropSettledAsk(); /* a question left on screen would close the form that is saving */
   if (editForm && editForm.saveButton) {
     editForm.saveButton.disabled = value;
     editForm.cancelButton.disabled = value;
@@ -1145,7 +1146,8 @@ function formNode(f) {
   return el("div", { class: "card tag-form admin-edit-form", role: "group", "aria-label": heading.textContent, "data-edit-form": String(f.id) }, [heading, ...rows]);
 }
 
-/* Open the edit form for server `id` (#5240). One form at a time: opening another row discards the open one. The by-id
+/* Open the edit form for server `id` (#5240). One form at a time: opening another row discards the open
+   one, and asks first when it has edits (#12805). The by-id
    read answers every way it can, and each way is handled (review finding 9): data fills the form; a 404 means the
    server was removed meanwhile, so its sentence is shown and the list is read again; a 401 hands over to the shell; any
    other answer (403, 500, a network failure, a body that is not a server's settings) shows its sentence and opens no
@@ -1154,6 +1156,7 @@ async function openEdit(id) {
   /* A save is running: the Edit buttons are disabled, and this guard holds for any other caller. It comes before
      closeEdit() so that nothing discards the form that is saving. */
   if (busy) return;
+  if (askBeforeLeaving(() => openEdit(id))) return;
   closeEdit();
   const mine = opening;
   setNotice(null);
@@ -1191,7 +1194,7 @@ function showForm(f) {
 }
 
 /* The one way the form goes away: Cancel, a save that finished, an answer that closes it, another row's Edit and a tab
-   switch all come here (review finding 3). The typed password is cleared FIRST, while its box is still in the page, so no
+   switch all come here (review finding 3). Edit and a tab switch ask first when the form has edits (#12805); Cancel does not. The typed password is cleared FIRST, while its box is still in the page, so no
    detached node, closure or state object keeps it; then the state is dropped and the box emptied. Counting a close also
    drops a by-id read that is still in flight. */
 function closeEdit() {
@@ -1200,11 +1203,13 @@ function closeEdit() {
   if (editForm && editForm.externalIdInput) editForm.externalIdInput.value = "";
   editForm = null;
   if (layout) mount(layout.formBox, []);
+  dropSettledAsk();
 }
 
 /* A session that expired under ANY read of the page (the poll's list read, another tab's read) makes the shell take the page
    over, which leaves the open form detached but still held by this module. Closing it here, once, at module load, clears the
-   typed password first, so a secret never outlives the page it was typed on (#5240). The save's own expiry comes here too. */
+   typed password first, so a secret never outlives the page it was typed on (#5240). The save's own expiry comes here too.
+   This runs before the shell's own listener, which then finds no edits here and shows the sign-in message (#12805). */
 onSessionExpired(() => closeEdit());
 
 const STATUS_TESTING = "Testing the connection, then saving. This can take up to a minute.";
@@ -2338,6 +2343,12 @@ function showsServers(hash) {
   return findTab(hash.slice("#/admin".length).replace(/^\//, "")).id === "servers";
 }
 
+/* True when the full address `target` shows this store's Servers tab, which has two addresses and keeps its form between them. */
+function sameServersTab(target) {
+  const { store, hash } = splitStoreHash(target);
+  return showsServers(hash) && (store === null || store === currentStore());
+}
+
 /* #7951: the Alert Settings editors' unsaved text is dropped, so the next draw of the tab shows the saved values. */
 function clearSettingsDrafts() {
   clearDailyReportDraft();
@@ -2347,8 +2358,18 @@ function clearSettingsDrafts() {
 
 /* The tabs whose editors keep typed work in module drafts, which the page asks about before it is lost (#12805). */
 const DRAFT_TABS = ["settings", "schedules", "states"];
-const hasDrafts = () => hasSectionEdits() || hasDailyReportEdits() || hasDatabaseProtectionEdits() || hasScheduleEdits();
+/* True when the open edit form differs from what was read or has text in a password box (#12805). A number typed wrong counts:
+   buildEditBody leaves it out. A save that is running does not ask. */
+function hasFormEdits() {
+  const f = editForm;
+  if (!f || busy) return false;
+  if (f.passwordInput.value !== "" || f.externalIdInput.value !== "") return true;
+  const now = normalizeEdit(f.values, f.original.engine);
+  return Number.isNaN(now.port) || Number.isNaN(now.monthly_cost_usd) || buildEditBody(f.original, f.values, f.token, "", "") !== null;
+}
+const hasDrafts = () => hasFormEdits() || hasSectionEdits() || hasDailyReportEdits() || hasDatabaseProtectionEdits() || hasScheduleEdits();
 function discardDrafts() {
+  closeEdit();
   clearSettingsDrafts();
   resetSchedulesStatus();
 }
@@ -2356,8 +2377,9 @@ function discardDrafts() {
 /* The one hashchange listener (D6, review finding 6). Another Admin tab is seen by renderAdmin, but leaving the page for
    another one is seen by nothing else, because no render of this page follows it. A hash that no longer shows the Servers
    tab discards the open form, password first, and drops a by-id read still in flight. Discarding twice is harmless.
-   #7951: a hash that leaves Admin also drops the Alert Settings editors' unsaved text. The router's listener runs first, and puts
-   the address back when it asks about unsaved edits (#12805), so this one then sees Admin and drops nothing. */
+   A hash that leaves Admin also drops the Alert Settings editors' unsaved text (#7951). The router's listener runs first, and puts
+   the address back when it asks about unsaved edits (#12805), so this one then sees the tab
+   that asked and drops nothing. */
 function onHashChange() {
   const hash = routeHash();
   if (!showsServers(hash)) closeEdit();
@@ -2395,7 +2417,7 @@ export function renderAdmin(main, tabId, opts) {
   if (opts && opts.poll === true && sameTab && tab.id !== "servers" && shownBody.parentNode === main && typingInside(shownBody)) return;
   const generation = ++renderGeneration;
   if (!sameTab) {
-    /* Arriving at a tab other than the one on screen discards an open edit form (its password is cleared first), the
+    /* Arriving at a tab other than the one on screen, after any question about unsaved edits, discards an open edit form (its password is cleared first), the
        Servers tab's page state and the Alert Settings editors' unsaved text (#7951). The one thing kept is the answer of a
        save that landed while the Servers tab was off screen: arriving at that tab shows it, once. */
     closeEdit();
@@ -2424,6 +2446,7 @@ export function renderAdmin(main, tabId, opts) {
       if (session && session.managed_store === true && session.admin_writes_off === true) mount(writesOffBox, [captionStrip(ADMIN_WRITES_OFF_NOTE)]);
     }, () => {});
   }
-  if (DRAFT_TABS.includes(tab.id)) watchDrafts(main, hasDrafts, discardDrafts);
+  if (tab.id === "servers") watchDrafts(main, hasDrafts, discardDrafts, sameServersTab);
+  else if (DRAFT_TABS.includes(tab.id)) watchDrafts(main, hasDrafts, discardDrafts);
   startBuilder(tab.id, body, generation);
 }

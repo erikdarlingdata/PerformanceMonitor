@@ -736,8 +736,10 @@ try {
       await typeInto(pw, "SECRET-PW");
       const typed = pw.value;
       if (path === "cancel") await clickText(main, "Cancel");
-      else if (path === "another") await clickEdit(1);
-      else await mountPage("routes");
+      else if (path === "another") {
+        await clickEdit(1);
+        await clickText(main, "Leave without saving");
+      } else await mountPage("routes");
       await settle();
       const secret = (n) => n.value === "SECRET-PW" || n.textContent.includes("SECRET-PW") || Object.values(n.attrs).some((v) => String(v).includes("SECRET-PW"));
       const open = formSnapshot();

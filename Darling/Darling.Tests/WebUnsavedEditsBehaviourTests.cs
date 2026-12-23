@@ -203,4 +203,43 @@ public sealed class WebUnsavedEditsBehaviourTests
         Assert.Equal(0, run.GetProperty("reloadsBefore").GetInt32());
         Assert.Equal(1, run.GetProperty("reloads").GetInt32());
     }
+
+    [Fact]
+    public void ServersEditForm_AsksBeforeATabSwitchOrAnotherRowDropsEdits_AndClosesWhenTheSessionExpires()
+    {
+        const string Editor = "#/admin/servers";
+        var run = Run("servers", "servers");
+        JsonElement At(string step) => run.GetProperty(step);
+        AssertSeen(At("cleanRow"), false, Editor, "host2");
+        AssertSeen(At("cleanTab"), false, "#/admin/pending", null);
+        foreach (var edit in At("each").EnumerateObject())
+            Assert.True(edit.Value.GetBoolean() != edit.Name.EndsWith(" put back", StringComparison.Ordinal), edit.Name);
+
+        AssertSeen(At("otherAddress"), false, "#/admin", "typed");
+        AssertSeen(At("tab"), true, Editor, "typed");
+        AssertSeen(At("stayed"), false, Editor, "typed");
+        AssertSeen(At("row"), true, Editor, "typed");
+        AssertSeen(At("rowStayed"), false, Editor, "typed");
+        foreach (var step in new[] { "otherAddress", "stayed", "rowStayed" })
+            Assert.Equal("pw", At(step).GetProperty("secret").GetString());
+
+        AssertSeen(At("rowLeft"), false, Editor, "host2");
+        AssertSeen(At("cancelled"), false, Editor, null);
+        AssertSeen(At("tabLeft"), false, "#/admin/pending", null);
+        AssertSeen(At("beforeSave"), true, Editor, "host1");
+        AssertSeen(At("saving"), false, Editor, "host1");
+        Assert.Equal(1, At("saving").GetProperty("held").GetInt32());
+        Assert.False(At("saving").GetProperty("tabAsks").GetBoolean());
+        AssertSeen(At("refused"), false, Editor, "host1");
+        Assert.True(At("refused").GetProperty("tabAsks").GetBoolean());
+
+        AssertSeen(At("expired"), false, Editor, null);
+        Assert.False(At("expired").GetProperty("kept").GetBoolean());
+        Assert.True(At("expired").GetProperty("signIn").GetBoolean());
+        foreach (var step in new[] { "rowLeft", "tabLeft", "expired" })
+        {
+            Assert.Equal("", At(step).GetProperty("secret").GetString());
+            Assert.Equal("", At(step).GetProperty("external").GetString());
+        }
+    }
 }

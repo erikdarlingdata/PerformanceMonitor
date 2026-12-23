@@ -77,14 +77,20 @@ function watch(e) {
 
 /**
  * Watches a page that keeps its typed work in module drafts and redraws its body (#12805). `hasEdits()` says whether a draft holds
- * unsaved work and `discard()` drops every draft. A repeat call for the page already watched changes nothing.
+ * unsaved work and `discard()` drops every draft. `samePage(hash)`, when given, says whether another address shows this same page, so
+ * going there loses nothing. A repeat call for the page already watched changes nothing.
  */
-export function watchDrafts(main, hasEdits, discard) {
+export function watchDrafts(main, hasEdits, discard, samePage) {
   if (open && open.discard === discard && open.main === main && open.hash === location.hash) {
-    if (open.ask && !isDirty(open)) removeAsk(open);
+    dropSettledAsk();
     return;
   }
-  watch({ main, hasEdits, discard, hash: location.hash, historyLength: historyLength(), ask: null });
+  watch({ main, hasEdits, discard, samePage, hash: location.hash, historyLength: historyLength(), ask: null });
+}
+
+/** Takes the question away once the edits it asks about are gone. */
+export function dropSettledAsk() {
+  if (open && open.ask && !isDirty(open)) removeAsk(open);
 }
 
 /**
@@ -146,6 +152,11 @@ export function holdForUnsavedEdits() {
       close(e);
       if (isSessionExpired()) location.reload();
     }
+    return false;
+  }
+  if (target !== e.hash && e.samePage && e.samePage(target)) {
+    e.hash = target;
+    e.historyLength = history.length;
     return false;
   }
   if (target !== e.hash) {
