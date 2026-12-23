@@ -78,12 +78,13 @@ public static class DarlingPgLogSummaryReader
     }
 
     /* The distinct events are held once with short columns only; every group reads that. The message is read for the top error
-       groups alone, by the key of one event each. */
+       groups alone, by the key of one event each. The sort and group keys compare as COLLATE "C", which is much faster on a
+       store with a language locale; the top lists still order ties by the store's own collation. */
     public static readonly string SummarySql = $$"""
         WITH ev AS MATERIALIZED (
-            SELECT DISTINCT ON (e.raw_line_hash)
-                e.raw_line_hash, e.collection_time, e.occurred_at, e.family, e.sqlstate, e.database_name, e.user_name, e.application_name,
-                e.relation_name, e.statement_fingerprint, e.bytes, e.duration_ms, e.pages_removed,
+            SELECT DISTINCT ON (e.raw_line_hash COLLATE "C")
+                e.raw_line_hash, e.collection_time, e.occurred_at, e.family COLLATE "C" AS family, e.sqlstate COLLATE "C" AS sqlstate, e.database_name COLLATE "C" AS database_name, e.user_name COLLATE "C" AS user_name, e.application_name COLLATE "C" AS application_name,
+                e.relation_name COLLATE "C" AS relation_name, e.statement_fingerprint COLLATE "C" AS statement_fingerprint, e.bytes, e.duration_ms, e.pages_removed,
                 ({{DarlingPgLogEventReader.SeverityRankSql}}) >= 4 AS is_error,
                 (e.family = 'checkpoint' AND e.message LIKE '%point complete%') AS checkpoint_done
             FROM pg_log_events AS e
@@ -97,7 +98,7 @@ public static class DarlingPgLogSummaryReader
             AND   ($6::text IS NULL OR e.user_name = $6)
             AND   ($7::text IS NULL OR e.application_name = $7)
             AND   ($8::text IS NULL OR e.sqlstate = $8)
-            ORDER BY e.raw_line_hash, e.collection_time
+            ORDER BY e.raw_line_hash COLLATE "C", e.collection_time
         ),
         cube AS MATERIALIZED (
             SELECT GREATEST(CEIL(EXTRACT(EPOCH FROM (occurred_at - $2::timestamp)) / $9)::int - 1, 0) AS bucket,
@@ -112,7 +113,7 @@ public static class DarlingPgLogSummaryReader
             FROM cube
             WHERE is_error
             GROUP BY sqlstate
-            ORDER BY SUM(n) DESC, sqlstate
+            ORDER BY SUM(n) DESC, sqlstate COLLATE "default"
             LIMIT $10
         ),
         error_events AS MATERIALIZED (
@@ -139,27 +140,27 @@ public static class DarlingPgLogSummaryReader
         UNION ALL
         (SELECT 'application', application_name, NULL, 0, SUM(n)::bigint, COALESCE(SUM(n) FILTER (WHERE is_error), 0)::bigint,
                 NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int
-         FROM cube GROUP BY application_name ORDER BY SUM(n) DESC, application_name LIMIT $10)
+         FROM cube GROUP BY application_name ORDER BY SUM(n) DESC, application_name COLLATE "default" LIMIT $10)
         UNION ALL
         (SELECT 'user', user_name, NULL, 0, SUM(n)::bigint, COALESCE(SUM(n) FILTER (WHERE is_error), 0)::bigint,
                 NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int
-         FROM cube GROUP BY user_name ORDER BY SUM(n) DESC, user_name LIMIT $10)
+         FROM cube GROUP BY user_name ORDER BY SUM(n) DESC, user_name COLLATE "default" LIMIT $10)
         UNION ALL
         (SELECT 'database', database_name, NULL, 0, SUM(n)::bigint, COALESCE(SUM(n) FILTER (WHERE is_error), 0)::bigint,
                 NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int
-         FROM cube GROUP BY database_name ORDER BY SUM(n) DESC, database_name LIMIT $10)
+         FROM cube GROUP BY database_name ORDER BY SUM(n) DESC, database_name COLLATE "default" LIMIT $10)
         UNION ALL
         (SELECT 'signin', user_name, database_name, 0, SUM(n)::bigint, 0, MIN(first_at), MAX(last_at), 0, 0, 0, 0, (COUNT(*) OVER ())::int
          FROM cube WHERE sqlstate IN ('28P01', '28000') GROUP BY user_name, database_name
-         ORDER BY SUM(n) DESC, user_name, database_name LIMIT $10)
+         ORDER BY SUM(n) DESC, user_name COLLATE "default", database_name COLLATE "default" LIMIT $10)
         UNION ALL
         (SELECT 'lock', relation_name, NULL, 0, COUNT(*), 0, NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int
-         FROM ev WHERE family = 'lock_wait' GROUP BY relation_name ORDER BY COUNT(*) DESC, relation_name LIMIT $10)
+         FROM ev WHERE family = 'lock_wait' GROUP BY relation_name ORDER BY COUNT(*) DESC, relation_name COLLATE "default" LIMIT $10)
         UNION ALL
-        (SELECT 'temp', MIN(database_name), NULL, 0, COUNT(*), 0, NULL, MAX(occurred_at), 0, COALESCE(SUM(bytes), 0)::bigint, 0, 0,
+        (SELECT 'temp', MIN(database_name COLLATE "default"), NULL, 0, COUNT(*), 0, NULL, MAX(occurred_at), 0, COALESCE(SUM(bytes), 0)::bigint, 0, 0,
                 (COUNT(*) OVER ())::int
          FROM ev WHERE family = 'temp_file' GROUP BY statement_fingerprint
-         ORDER BY COALESCE(SUM(bytes), 0) DESC, COUNT(*) DESC, statement_fingerprint LIMIT $10)
+         ORDER BY COALESCE(SUM(bytes), 0) DESC, COUNT(*) DESC, statement_fingerprint COLLATE "default" LIMIT $10)
         UNION ALL
         SELECT 'checkpoint', NULL, NULL, 0, COUNT(*) FILTER (WHERE checkpoint_done), 0, NULL, NULL, 0, 0, 0, 0, 0 FROM ev
         UNION ALL
