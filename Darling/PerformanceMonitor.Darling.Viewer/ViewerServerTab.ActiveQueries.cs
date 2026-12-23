@@ -214,6 +214,7 @@ public partial class ViewerServerTab
             LatestSnapshotIndicator.Text = batchTime.HasValue
                 ? $"Latest snapshot: {ViewerTimeHelper.FormatForDisplay(batchTime.Value, "yyyy-MM-dd HH:mm:ss")}"
                 : "No snapshots stored";
+            await ShowSnapshotGridNoteAsync(rows.Count);
         }
         catch (Exception ex)
         {
