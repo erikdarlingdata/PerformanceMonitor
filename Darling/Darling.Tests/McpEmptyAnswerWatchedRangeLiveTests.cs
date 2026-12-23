@@ -135,24 +135,25 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
         await WindowFloorLiveHarness.RunAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG"), [collector], [name], Tables, async (connection, postgres, _) =>
         {
             var ct = TestContext.Current.CancellationToken;
-            var end = DateTime.UtcNow;
+            /* wait_stats has a 30-day purge schedule, so its rows are gone by the range's age. query_stats has none: only the missing rows show it. */
+            var end = collector == "wait_stats" ? DateTime.UtcNow.AddDays(-40) : DateTime.UtcNow;
             await WindowFloorLiveHarness.SeedServerAsync(connection, name, end.AddDays(-30), collector, null, 60, end, Tables, ct);
             await SeedRunsAsync(connection, name, collector, end.AddHours(-26), end, "SUCCESS", null, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collection_log SET rows_collected = 5 WHERE server_id = $1 AND collector_name = $2",
                 ServerIdHelper.GetDeterministicHashCode(name), collector);
 
-            var message = JsonDocument.Parse(await CallAsync(postgres, name, read, ct)).RootElement.GetProperty("message").GetString()!;
+            var message = JsonDocument.Parse(await CallAsync(postgres, name, read, ct, end.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture))).RootElement.GetProperty("message").GetString()!;
 
             Assert.DoesNotContain(falseClaim, message, StringComparison.Ordinal);
             Assert.Contains("are no longer stored", message, StringComparison.Ordinal);
         });
     }
 
-    private static Task<string> CallAsync(NpgsqlDataSource postgres, string name, string read, CancellationToken ct) => read switch
+    private static Task<string> CallAsync(NpgsqlDataSource postgres, string name, string read, CancellationToken ct, string? asOf = null) => read switch
     {
         "health_other_type" or "health_nothing_stored" => DarlingMcpHealthParserTools.GetMemoryNodeOOM(postgres, name, 24, 50),
         "wait_types" => DarlingMcpDataTools.GetWaitTypes(postgres, name, 24),
-        "wait_trend" => DarlingMcpDataTools.GetWaitTrend(postgres, "PAGEIOLATCH_SH", name, 24, cancellationToken: ct),
+        "wait_trend" => DarlingMcpDataTools.GetWaitTrend(postgres, "PAGEIOLATCH_SH", name, 24, asOf, cancellationToken: ct),
         "heatmap" => DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, name, 24),
         "heatmap_filtered" => DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, name, 24, database_name: Db),
         "regressions" => DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, name, 24, cancellationToken: ct),
