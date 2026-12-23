@@ -713,7 +713,7 @@ function floorSpanLead(source, desc) {
  * not the window. A read that measures its own floor in a nested block (the Query Store clutter read's `window`) names it in
  * `floorKey`, and the fields are read from there instead of from the top level. A panel over one arm of a read whose arms can be cut at
  * different points (#9382: the Query Store clutter read's plan churn and wait arms) names it in `armSpan` ({ key, subject }): the strip says
- * "<subject> covers <that arm's span>, not the whole time range." from the arm's own `key` in the floor block, and a panel whose arm is not
+ * "<subject> covers only <that arm's span> of the time range." from the arm's own `key` in the floor block, and a panel whose arm is not
  * cut (the key is null) draws no strip, whatever the other arm's note says. The note is text, never markup (R4).
  */
 export function windowFloorStrip(data, desc) {
