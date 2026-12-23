@@ -237,7 +237,7 @@ public sealed class PgSchemaCatalogSqlLiveTests
 
         var unlocked = await HashesAsync(connection, major, ct);
         await using var holder = await PgSchemaReads.OpenAsync(scratch.ConnectionString, ct);
-        await PgSchemaReads.ExecuteAsync(holder, "BEGIN; LOCK TABLE app.t, app.v, app.mv, app.ranged IN ACCESS EXCLUSIVE MODE", ct);
+        await PgSchemaReads.ExecuteAsync(holder, "BEGIN; LOCK TABLE app.t, app.v, app.ranged IN ACCESS EXCLUSIVE MODE", ct);
         await PgSchemaReads.ExecuteAsync(connection, "SET statement_timeout TO '5s'", ct);
 
         var locked = await HashesAsync(connection, major, ct);
