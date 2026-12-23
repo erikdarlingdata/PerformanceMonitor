@@ -116,6 +116,8 @@ public class ArchivableTableBareReadSweepTests
            deletes the pending rows whose hot row it just deleted (one existence check against the hot table), and the two table statements
            copy query_store_stats's column types from an empty read of it. */
         [("QueryStoreIntervalNewest.cs", "query_store_stats")] = 1,
+        /* The hot half of get_object_usage's newest collection_time; the archive half is the view's cached maximum (#12496). */
+        [("LocalDataService.ObjectUsageDaySums.cs", "query_store_stats")] = 1,
         [("Schema.cs", "query_store_stats")] = 2,
 
         /* #9994: a hot day file is built from the hot table's rows of a closed day, and its name carries a fingerprint of those rows (count, newest id,

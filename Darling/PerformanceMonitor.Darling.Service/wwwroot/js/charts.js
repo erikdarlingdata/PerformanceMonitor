@@ -19,7 +19,7 @@
 import { storeHash, el, mount, parseUtc, axisTime, emptyStrip, setQueryWaitFilter, waitIsLinked, xStartMs, chartDataStart, sizeAxisPer, ticksCarryUnit } from "./util.js";
 /* #7578: the rule lives in util.js, where the page code that words a heading reaches it without the chart module; charts.js keeps exporting it. */
 export { ticksCarryUnit };
-import { gapThresholdMs, splitAtGaps, bucketMsOf } from "./chart-gaps.js";
+import { gapThresholdMs, splitAtGaps, bucketMsOf, labelsPx, xTickIntervals, X_LABEL_GAP_PX } from "./chart-gaps.js";
 import { focusSnapshotAt } from "./snapshot-pick.js";
 
 /* Re-exported so every existing import of the gap rule from charts.js keeps working (it moved to chart-gaps.js, #6291). */
@@ -86,11 +86,6 @@ export function unitCaption(text, x, anchor, W, attrs, rightPx = UNIT_CAPTION_ED
   return cap;
 }
 
-/* x-axis label room (#5586). An axis label is 11px tabular text, about 6.6px per character; two neighbours want a gap
-   between them. The tick count is how many labels fit across the plot, so none overlap at 360 px and a wide panel gets
-   more ticks, not wider ones. */
-const X_LABEL_CHAR_PX = 6.6;
-const X_LABEL_GAP_PX = 32;
 /* A unit caption is 10px text (app.css .axis-unit), about 6px per character. Its width is estimated, as the tick labels' is. */
 const UNIT_CAPTION_CHAR_PX = 6;
 const UNIT_CAPTION_EDGE_PX = 2;
@@ -100,7 +95,6 @@ const MENU_BTN_RIGHT_PX = 4;
 const MENU_BTN_W_PX = 24;
 const MENU_BTN_GAP_PX = 4;
 const MENU_BTN_CLEAR_PX = MENU_BTN_RIGHT_PX + MENU_BTN_W_PX + MENU_BTN_GAP_PX;
-const X_MAX_INTERVALS = 10;
 
 /* The last width each chart was measured at, by chart key (#5586): a line chart's menuKey (zoomableLineChart sets one) or the
    widthKey a caller passes (the composed panels pass their panel id, and the scatter has no menuKey). Panels re-render on
@@ -120,25 +114,6 @@ function rememberPlotW(key, w) {
   plotWidths.delete(key);
   plotWidths.set(key, w);
   if (plotWidths.size > PLOT_WIDTH_KEYS) plotWidths.delete(plotWidths.keys().next().value);
-}
-
-/** The estimated width in px of the widest of these axis labels. */
-function labelsPx(labels) {
-  let chars = 0;
-  for (const l of labels) chars = Math.max(chars, String(l).length);
-  return chars * X_LABEL_CHAR_PX;
-}
-
-/**
- * How many evenly spaced intervals a time axis `plotW` px wide can carry (one more label than that): 0 when not even two
- * labels fit (the axis then keeps one), at most X_MAX_INTERVALS.
- */
-function xTickIntervals(plotW, labels) {
-  const px = labelsPx(labels);
-  if (plotW < 2 * px + 8) return 0;
-  /* The first and last labels are anchored inward (start and end), so the pair next to each edge needs half a label more than
-     a middle pair does: 1.5 labels and a gap per interval holds for every pair. */
-  return Math.max(1, Math.min(X_MAX_INTERVALS, Math.floor(plotW / (1.5 * px + X_LABEL_GAP_PX))));
 }
 
 /**

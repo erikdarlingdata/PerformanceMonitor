@@ -305,12 +305,14 @@ public sealed class AnalysisPassTokenThreadingTests
         var readerIsWaiting = new ManualResetEventSlim(false);
         using var cts = new CancellationTokenSource();
 
-        var writer = Task.Run(() =>
+        /* Both sides get their own thread. On the ThreadPool a starved run can start the reader after the writer's
+           hold has ended, which leaves it nothing to block on, and the test then blames the lock. */
+        var writer = Task.Factory.StartNew(() =>
         {
             using var write = initializer.AcquireWriteLock();
             writerHasIt.Set();
             releaseWriter.Wait(TimeSpan.FromSeconds(30));
-        });
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
         try
         {
@@ -320,15 +322,15 @@ public sealed class AnalysisPassTokenThreadingTests
 
             Thread? readerThread = null;
 
-            /* No token passed to Task.Run itself — only to AcquireReadLock below — so a thrown
+            /* No token passed to the task itself — only to AcquireReadLock below — so a thrown
                OperationCanceledException faults this task rather than putting it in the Canceled state,
                and awaiting it rethrows that same exception instead of a wrapping TaskCanceledException. */
-            var reader = Task.Run(() =>
+            var reader = Task.Factory.StartNew(() =>
             {
                 readerThread = Thread.CurrentThread;  // published by readerIsWaiting.Set()'s barrier below
                 readerIsWaiting.Set();
                 using var read = initializer.AcquireReadLock(cts.Token);
-            });
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
             Assert.True(readerIsWaiting.Wait(TimeSpan.FromSeconds(30)), "the reader never started waiting");
 
