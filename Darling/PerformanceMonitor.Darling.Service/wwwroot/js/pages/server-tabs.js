@@ -1719,6 +1719,21 @@ export const POSTGRES_TABS = [
         ctx.label + ", newest 50 across every family, statements never stored",
         "No log event in this window. If you expected one, Plan Capture Readiness above shows whether the server log can be read."
       ),
+      /* #12817 the same log counted: distinct events by family. */
+      tablePanelPlain(
+        "Log Events by Family",
+        "get_pg_log_summary",
+        { server, hours: Math.min(ctx.hours, 168) },
+        "families",
+        [
+          { key: "family", label: "Family" },
+          { key: "count", label: "Events", format: "int" },
+          { key: "first", label: "First", format: "time" },
+          { key: "last", label: "Last", format: "time" },
+        ],
+        ctx.hours > 168 ? "Newest 7 days of the range" : ctx.label,
+        "No log event in this window."
+      ),
       /* #12056: what the AWS control plane recorded about the instance (a failover, a restart, a parameter group change,
          maintenance, low storage), the events no database connection can see. Aurora and RDS only: a stock PostgreSQL target
          has no control plane and the read says so in its own words, as Instance CPU does on the Overview tab. */
