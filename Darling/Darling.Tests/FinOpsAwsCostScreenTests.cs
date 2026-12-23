@@ -10,7 +10,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json;
 using Xunit;
-using static Darling.Tests.RepoFiles;
+using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
