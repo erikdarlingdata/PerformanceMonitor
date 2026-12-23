@@ -310,6 +310,17 @@ public static class QueryStoreRegressionBaseline
         return (runLoose, runBlockRef, recentLoose, recentBlockRef);
     }
 
+    /// <summary>
+    /// #11358: where the read's edge-margin lookup starts: the lowest start the plan can choose for any arm, the lower of the two arm starts and
+    /// <see cref="ArmSpans.BaselineDay"/> (the Regular start moves down to it when the built first day serves the baseline).
+    /// The lookup's trust test is relative to its start, so a later start could trust a measured margin the plan's own start would not.
+    /// </summary>
+    public static DateTime EdgeMarginLookupStart(ArmSpans spans)
+    {
+        var start = spans.RegularStart < spans.FailureStart ? spans.RegularStart : spans.FailureStart;
+        return spans.BaselineDay is DateTime baselineDay && baselineDay < start ? baselineDay : start;
+    }
+
     /// <summary>#11220: binds the block parameters <see cref="BlockParameterReferences"/> numbers, after the twin's fixed ones: the baseline arm's loose days and
     /// block starts, then the recent arm's, each pair only where <see cref="TakesRunBlocks"/> or <see cref="TakesRecentBlocks"/> holds.</summary>
     public static void AddBlockParameters(NpgsqlCommand command, Plan plan)

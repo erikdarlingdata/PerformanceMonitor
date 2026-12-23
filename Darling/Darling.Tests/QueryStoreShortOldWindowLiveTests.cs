@@ -285,7 +285,8 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", null, ct);
     /// <summary>One query's one interval at <paramref name="at"/>, collected <paramref name="collectedAfterMinutes"/> later and written to
     /// raw and the table by the collector's own path.</summary>
     internal static async Task WriteAsync(
-        Rig rig, long queryId, DateTime at, CancellationToken ct, string outcome = "Regular", int collectedAfterMinutes = 10, long executions = 3)
+        Rig rig, long queryId, DateTime at, CancellationToken ct, string outcome = "Regular", int collectedAfterMinutes = 10, long executions = 3,
+        long avgCpuUs = 400, long? intervalId = null)
     {
         var runner = new DarlingCollectorRunner(rig.Postgres, new CollectorDeltaCalculator());
         var context = new CollectorContext { ServerId = ServerId, ServerName = ServerName, CollectionTime = DateTime.UtcNow, Deltas = new CollectorDeltaCalculator() };
@@ -309,11 +310,11 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", null, ct);
             QueryHash = "0x" + queryId.ToString("X8", CultureInfo.InvariantCulture),
             QueryPlanHash = "0x" + (queryId * 10).ToString("X8", CultureInfo.InvariantCulture),
             ExecutionCount = executions,
-            AvgCpuTimeUs = 400,
+            AvgCpuTimeUs = avgCpuUs,
             AvgDurationUs = 800,
             IsForcedPlan = false,
             ForceFailureCount = 0,
-            RuntimeStatsIntervalId = queryId * 100,
+            RuntimeStatsIntervalId = intervalId ?? queryId * 100,
             IntervalStartTimeUtc = at,
             IntervalEndTimeUtc = at.AddHours(1),
         };

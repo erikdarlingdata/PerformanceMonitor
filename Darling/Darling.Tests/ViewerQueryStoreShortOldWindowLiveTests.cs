@@ -17,7 +17,7 @@ using static Darling.Tests.QueryStoreShortOldWindowLiveTests;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12998: the Viewer's Query Store grid, its history window, its slicer and its comparison baseline keep their answer for a short window raw has
+/// #12998, #13005: the Viewer's Query Store grid, its regressions, its history window, its slicer and its comparison baseline keep their answer for a short window raw has
 /// dropped. A custom range's literal end is always before <c>applied_through</c> here, as on a server still being collected.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test works inside its own ScratchPostgres database. */
@@ -49,6 +49,52 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
         var after = await ReadAsync();
         Assert.True(after.FromTable);
         Assert.Equal(before.Rows, after.Rows);
+    }
+
+    /// <summary>#13005: the regressions grid over a fixed old range. The baseline starts 7 days before the range, so the read reaches further back than it.</summary>
+    [Theory]
+    [InlineData(6)]
+    [InlineData(18)]
+    public async Task Regressions_KeepACustomRange_AfterRawDropsIt(int hours)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+        await SetCoverageSinceAsync(rig, S.AddDays(-20), ct);
+        await WriteAsync(rig, 6, S.AddDays(-2), ct, executions: 1000);
+        await WriteAsync(rig, 6, S.AddHours(3), ct, executions: 1000, avgCpuUs: 4000, intervalId: 601);
+        async Task<ViewerQueryStoreRegressionsRead> ReadAsync() =>
+            await viewer.GetQueryStoreRegressionsWithScopeAsync(ServerId, S, S.AddHours(hours), literalEndUtc: S.AddHours(hours), cancellationToken: ct);
+
+        /* Query 2 is a second row: its one failed run has none in the baseline. */
+        var before = await ReadAsync();
+        Assert.Equal([2L, 6L], before.Rows.Select(r => r.QueryId).Order());
+        await DropDaySFromRawAsync(rig, ct);
+
+        var after = await ReadAsync();
+        Assert.Equal(JsonSerializer.Serialize(before.Rows), JsonSerializer.Serialize(after.Rows));
+        Assert.Equal("interval_table", after.Source);
+    }
+
+    /// <summary>#13005: the age is the range's own start's, so a recent range stays on raw though its baseline starts over 4 days back.</summary>
+    [Fact]
+    public async Task Regressions_ReadRaw_ForARecentCustomRange()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+        await SetCoverageSinceAsync(rig, S.AddDays(-20), ct);
+        var (start, end) = (S.AddDays(4).AddHours(12), S.AddDays(5).AddHours(6));
+        await WriteAsync(rig, 6, S.AddDays(1).AddHours(2), ct, executions: 1000);
+        await WriteAsync(rig, 6, start.AddHours(1), ct, executions: 1000, avgCpuUs: 4000, intervalId: 601);
+        await WriteAsync(rig, 9, S.AddDays(5).AddHours(20), ct);
+
+        var open = await viewer.GetQueryStoreRegressionsWithScopeAsync(ServerId, start, end, literalEndUtc: null, cancellationToken: ct);
+        Assert.Equal("interval_table", open.Source);
+
+        var custom = await viewer.GetQueryStoreRegressionsWithScopeAsync(ServerId, start, end, literalEndUtc: end, cancellationToken: ct);
+        Assert.NotEqual("interval_table", custom.Source);
+        Assert.Equal(6, Assert.Single(custom.Rows).QueryId);
     }
 
     /// <summary>A custom range raw still holds keeps its literal end, so it reads raw however long it is.</summary>

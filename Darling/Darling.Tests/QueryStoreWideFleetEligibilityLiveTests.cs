@@ -189,8 +189,14 @@ public sealed class QueryStoreWideFleetEligibilityLiveTests
         await using var _p = postgres;
         var end = await EndAsync(connection, ct);
 
-        /* A literal end before applied_through refuses at the step ahead of the floors read. */
-        var literalEnd = S.AddHours(13);
+        /* A recent range's literal end before applied_through refuses at the step ahead of the floors read. */
+        var (start, literalEnd) = (S.AddDays(4).AddHours(12), S.AddDays(5).AddHours(6));
+        await using (var applied = new NpgsqlCommand(
+            $"UPDATE collect.query_store_interval_wide_coverage SET applied_through = TIMESTAMP '{S.AddDays(5).AddHours(12):yyyy-MM-dd HH:mm:ss}'", connection))
+        {
+            await applied.ExecuteNonQueryAsync(ct);
+        }
+
         using var floorReads = new NpgsqlCommandCounter(scratch.DatabaseName, "raw_floor");
         using var controlReads = new NpgsqlCommandCounter(scratch.DatabaseName, "fleet_floor_count_control");
         await using (var control = postgres.CreateCommand("SELECT 1 AS fleet_floor_count_control"))
@@ -201,9 +207,14 @@ public sealed class QueryStoreWideFleetEligibilityLiveTests
         Assert.True(controlReads.Count == 1,
             $"The Npgsql activity listener counted {controlReads.Count} control commands on '{scratch.DatabaseName}' instead of 1, so its floors count would be meaningless.");
 
-        var got = await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(postgres, null, S, end, literalEnd, ct);
+        var got = await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(postgres, null, start, literalEnd, literalEnd, ct);
         Assert.False(got.Eligible);
         Assert.Equal(0, floorReads.Count);
+
+        /* #13005: raw has dropped day S, so an old range with a literal end reads the table, on one floor read for the fleet. */
+        var old = await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(postgres, null, S, end, S.AddHours(13), ct);
+        Assert.True(old.Eligible);
+        Assert.Equal(1, floorReads.Count);
     }
 
     [Fact]

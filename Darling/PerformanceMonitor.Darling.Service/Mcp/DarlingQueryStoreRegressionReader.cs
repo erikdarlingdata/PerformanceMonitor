@@ -312,16 +312,8 @@ internal static class DarlingQueryStoreRegressionReader
         DatabaseFilter databases, int limit, DateTime baselineStartUtc, DateTime? dataStartUtc, CancellationToken cancellationToken)
         => (await TryReadFromTableAsync(postgres, serverId, startUtc, endUtc, databases, limit, baselineStartUtc, dataStartUtc, cancellationToken))?.Rows;
 
-    /// <summary>
-    /// #11358: where the read's edge-margin lookup starts: the lowest start the plan can choose for any arm, the lower of the two arm starts and
-    /// <see cref="QueryStoreRegressionBaseline.ArmSpans.BaselineDay"/> (the Regular start moves down to it when the built first day serves the baseline).
-    /// The lookup's trust test is relative to its start, so a later start could trust a measured margin the plan's own start would not.
-    /// </summary>
-    internal static DateTime EdgeMarginLookupStart(QueryStoreRegressionBaseline.ArmSpans spans)
-    {
-        var start = spans.RegularStart < spans.FailureStart ? spans.RegularStart : spans.FailureStart;
-        return spans.BaselineDay is DateTime baselineDay && baselineDay < start ? baselineDay : start;
-    }
+    /// <summary>#11358: see <see cref="QueryStoreRegressionBaseline.EdgeMarginLookupStart"/>.</summary>
+    internal static DateTime EdgeMarginLookupStart(QueryStoreRegressionBaseline.ArmSpans spans) => QueryStoreRegressionBaseline.EdgeMarginLookupStart(spans);
 
     private static async Task<RegressionRead?> TryReadFromTableAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,

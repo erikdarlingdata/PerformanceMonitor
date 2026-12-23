@@ -42,7 +42,8 @@ public static class DarlingQueryTagRollupReader
     /// <summary>The read deadline (seconds) a caller that names none gets: the MCP surface's, kept so the tool's behaviour is unchanged by the move (#5988). The viewer passes its own.</summary>
     public const int DefaultReadSeconds = 75;
 
-    /// <summary>The Query Store interval table is read only for a window at least this long (the MCP top read's rule, #3953). The same field as that read's: <see cref="QueryStoreIntervalWide.TopMinWindow"/>.</summary>
+    /// <summary>The Query Store interval table is read only for a window at least this long, or for one that starts before raw's retention
+    /// (the MCP top read's rule, #3953, #13005). The same field as that read's: <see cref="QueryStoreIntervalWide.TopMinWindow"/>.</summary>
     public static readonly TimeSpan QueryStoreMinWindow = QueryStoreIntervalWide.TopMinWindow;
 
     /// <summary>The store schema version that has the interval table; pinned equal to the other readers' copies of it.</summary>
@@ -52,7 +53,7 @@ public static class DarlingQueryTagRollupReader
 
     /// <summary>Whether the Query Store interval table may be read for this window at all (the first half of the gate; the second is <see cref="QueryStoreIntervalWide.ResolveReadAsync"/>).</summary>
     public static bool QueryStoreMayReadTable(DateTime startUtc, DateTime endUtc) =>
-        StorageVersion.SchemaVersion >= QueryStoreTableMinSchemaVersion && endUtc - startUtc >= QueryStoreMinWindow;
+        StorageVersion.SchemaVersion >= QueryStoreTableMinSchemaVersion && QueryStoreIntervalWide.MayReadTable(startUtc, endUtc, QueryStoreMinWindow);
 
     /// <summary>What <see cref="ReadQueryStoreAsync"/> decided and read: allowed servers with the start the table
     /// provably holds, refused servers with why, their facts, and whether the interval table was missing.
@@ -110,16 +111,26 @@ public static class DarlingQueryTagRollupReader
 
         /* The gate decides per server, on the shared snapshot; the read is then ONE statement over every allowed server (#6794), each
            bound to its own ReadStart, so a server's rows are the rows a per-server statement would read. */
+        /* #13005: no literal end and no minimum window. Both only choose raw over the table, and no raw read stands behind this one: they
+           would refuse a window nothing else answers. The window's length was judged above. An interval is counted in the window that holds
+           its last collection, so one still open at a past window's end belongs to the next window. */
         foreach (var serverId in serverIds)
         {
             var plan = await QueryStoreIntervalWide.ResolveReadAsync(
-                connection, serverId, windowStart, windowEnd, windowEnd, QueryStoreMinWindow,
+                connection, serverId, windowStart, windowEnd, literalWindowEnd: null, minWindow: TimeSpan.Zero,
                 readSeconds, logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, storeWide: storeWide);
             if (!plan.UseTable)
             {
                 refused[serverId] = plan.DecisionFailed
                     ? "the interval table's coverage could not be decided just now"
-                    : "the interval table does not provably hold this window for the server yet (no coverage row, a pending batch, or the window ends before the composed range)";
+                    : "the interval table does not provably hold this window for the server yet (no coverage row, a pending batch, or history that starts after the window does)";
+                continue;
+            }
+
+            /* #13005: the table is proven only from after an old window's end, so there is nothing of the window to read for this server. */
+            if (plan.ReadStart >= windowEnd)
+            {
+                refused[serverId] = "the interval table's proven history for the server starts after the window ends";
                 continue;
             }
 

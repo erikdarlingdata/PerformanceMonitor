@@ -859,7 +859,7 @@ internal static class ComposePanelRunner
     }
 
     /// <summary>#4605: below this window the wide table's per-server gate round trips cost more than the read they save, so a composed
-    /// Query Store panel stays raw. Its own constant, not the grid's, because a composed panel may span the whole fleet. It starts
+    /// Query Store panel stays raw while raw holds its start (#13005). Its own constant, not the grid's, because a composed panel may span the whole fleet. It starts
     /// at the grid's measured 12h.</summary>
     internal static readonly TimeSpan ComposeQueryStoreWideMinWindow = QueryStoreIntervalWide.GridWideMinWindow;
 
@@ -884,7 +884,7 @@ internal static class ComposePanelRunner
         NpgsqlDataSource postgres, IReadOnlyList<string>? serverScope, DateTime start, DateTime end,
         DateTime? literalWindowEnd, System.Threading.CancellationToken cancellationToken, PanelPlan? groupMembersFor = null)
     {
-        if (end - start < ComposeQueryStoreWideMinWindow)
+        if (!QueryStoreIntervalWide.MayReadTable(start, end, ComposeQueryStoreWideMinWindow))
         {
             return default;
         }
@@ -952,6 +952,12 @@ internal static class ComposePanelRunner
                interval table, so it reads raw like any refused server. Decided from the two small probes below, never from the gate,
                whose own answer for such a server is always "refuse". */
             var covered = await ReadQueryStoreCoveredServersAsync(connection, cancellationToken);
+
+            /* #13005: a literal end before the applied point keeps a server on raw, whose snapshots as of that end are exact. That holds only
+               while raw reaches the window's start. Where it no longer does, the interval table is the only source. */
+            var rawReachesStart = literalWindowEnd is not null && QueryStoreIntervalWide.StartIsOlderThanRaw(start)
+                ? await ReadServersRawReachesAsync(connection, storeWide, wideServers.Select(s => s.Id).ToArray(), start, cancellationToken)
+                : null;
             var rawServers = new List<int>();
             var passed = 0;
             foreach (var (serverId, serverName) in wideServers)
@@ -962,7 +968,7 @@ internal static class ComposePanelRunner
                 }
 
                 var plan = await QueryStoreIntervalWide.ResolveReadAsync(
-                    connection, serverId, start, end, literalWindowEnd, ComposeQueryStoreWideMinWindow,
+                    connection, serverId, start, end, rawReachesStart is null || rawReachesStart.Contains(serverId) ? literalWindowEnd : null, ComposeQueryStoreWideMinWindow,
                     StorageCommandDeadlines.ComposedReadSeconds, ComposeReadNotes.CurrentLogger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, storeWide: storeWide);
                 if (!plan.UseTable)
                 {
@@ -972,6 +978,14 @@ internal static class ComposePanelRunner
                     }
 
                     /* A server whose decision faulted reads raw too: raw is the exact source, and a fault leans toward it, as it always did. */
+                    rawServers.Add(serverId);
+                    continue;
+                }
+
+                /* #13005: a server whose table is proven only from after an old window's end has no row to give. It goes to the raw half, so its
+                   start does not become the common start and empty the panel for every other server. */
+                if (plan.ReadStart >= end)
+                {
                     rawServers.Add(serverId);
                     continue;
                 }
@@ -1020,6 +1034,53 @@ internal static class ComposePanelRunner
     /// (server_id, collection_time), and it stops at the first row.</summary>
     internal const string QueryStoreServerHasRowsSql =
         "SELECT EXISTS (SELECT 1 FROM collect.query_store_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3)";
+
+    /// <summary>#13005: which of the servers $1 hold a raw Query Store row at or before the window's start $2. One index probe per server that
+    /// stops at its first row. Read only on a store with no chunk floor.</summary>
+    internal const string QueryStoreRawReachesStartSql = """
+        SELECT s.server_id
+        FROM unnest($1::integer[]) AS s(server_id)
+        CROSS JOIN LATERAL (
+            SELECT 1
+            FROM collect.query_store_stats AS q
+            WHERE q.server_id = s.server_id AND q.collection_time <= $2
+            LIMIT 1
+        ) AS held
+        """;
+
+    private const string HasTimescaleChunksSql = "SELECT to_regclass('timescaledb_information.chunks') IS NOT NULL";
+
+    /// <summary>#13005: the servers whose raw rows still reach <paramref name="start"/>. Raw's oldest chunk answers for every server, and is left in
+    /// <paramref name="storeWide"/> for the gate. Where raw is not a hypertable, each server's own rows do.</summary>
+    private static async Task<HashSet<int>> ReadServersRawReachesAsync(
+        NpgsqlConnection connection, QueryStoreIntervalWide.StoreWideInputsCache storeWide, int[] serverIds, DateTime start, System.Threading.CancellationToken cancellationToken)
+    {
+        await using (var chunks = new NpgsqlCommand(HasTimescaleChunksSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds })
+        {
+            if (await chunks.ExecuteScalarAsync(cancellationToken) is true)
+            {
+                await using var floor = new NpgsqlCommand(QueryStoreIntervalWide.RawChunkFloorSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds };
+                var rawFloor = await floor.ExecuteScalarAsync(cancellationToken) as DateTime?;
+                storeWide.Value = new QueryStoreIntervalWide.StoreWideInputs(rawFloor);
+                if (rawFloor is DateTime oldest)
+                {
+                    return oldest <= start ? [.. serverIds] : [];
+                }
+            }
+        }
+
+        var reached = new HashSet<int>();
+        await using var command = new NpgsqlCommand(QueryStoreRawReachesStartSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, Value = serverIds });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            reached.Add(reader.GetInt32(0));
+        }
+
+        return reached;
+    }
 
     private static async Task<HashSet<int>> ReadQueryStoreCoveredServersAsync(NpgsqlConnection connection, System.Threading.CancellationToken cancellationToken)
     {
