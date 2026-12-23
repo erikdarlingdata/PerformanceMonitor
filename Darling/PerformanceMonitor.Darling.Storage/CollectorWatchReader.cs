@@ -218,7 +218,8 @@ public static class CollectorWatchReader
         {
             /* A run that caught up on the start covers it from the run before, and with no run in the range it lies after the end (#12948). */
             var heldTo = range.LastOkUtc is null && range.NextOkUtc is { } next ? next : end;
-            range = range with { HeldFromUtc = await HeldFromAsync(postgres, id, name, collectorName, range.PriorOkUtc ?? start - gap, start, heldTo, range.RowsStored > 0, cancellationToken) };
+            var heldFrom = range.PriorOkUtc is { } prior && prior < start - gap ? prior : start - gap;
+            range = range with { HeldFromUtc = await HeldFromAsync(postgres, id, name, collectorName, heldFrom, start, heldTo, range.RowsStored > 0, cancellationToken) };
         }
 
         return range;

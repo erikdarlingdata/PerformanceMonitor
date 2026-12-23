@@ -156,8 +156,9 @@ FROM prior";
         {
             /* A run that caught up on the start covers it from the run before, and with no run in the range it lies after the end (#12948). */
             var heldTo = range.LastOkUtc is null && range.NextOkUtc is { } next ? next : end;
+            var heldFrom = range.PriorOkUtc is { } prior && prior < start - gap ? prior : start - gap;
             var held = QueryWindowRelationOfCollector(collectorName) is { } relation
-                ? await GetQueryWindowFloorAsync(relation, serverId, range.PriorOkUtc ?? start - gap, heldTo, includeAlsoCovered: false)
+                ? await GetQueryWindowFloorAsync(relation, serverId, heldFrom, heldTo, includeAlsoCovered: false)
                 : start;
             range = range with { HeldFromUtc = held is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null };
         }
