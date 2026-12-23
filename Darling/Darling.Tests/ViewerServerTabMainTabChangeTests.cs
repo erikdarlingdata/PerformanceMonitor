@@ -228,8 +228,9 @@ public sealed class ViewerServerTabMainTabChangeTests
 
     /// <summary>
     /// A store that holds every read: a loopback listener that accepts each connection and never answers, so a read parks at its first await
-    /// until <see cref="Release"/> closes what it accepted and stops listening, after which the read fails at once and every later connection
-    /// is refused at once.
+    /// until <see cref="Release"/>. From then on every connection, held or new, is closed as soon as it is accepted, so its read fails at once.
+    /// The listener keeps accepting until <see cref="Dispose"/>: the tab opens two connections at once, and one that arrived while the listener
+    /// stopped would be neither answered nor closed, and its read would wait out the connection timeout.
     /// </summary>
     private sealed class HeldStore : IDisposable
     {
@@ -237,6 +238,7 @@ public sealed class ViewerServerTabMainTabChangeTests
         private readonly List<Socket> _accepted = new();
         private readonly ManualResetEventSlim _connected = new();
         private readonly CancellationTokenSource _stopping = new();
+        private bool _released;
 
         public HeldStore()
         {
@@ -252,9 +254,9 @@ public sealed class ViewerServerTabMainTabChangeTests
 
         public void Release()
         {
-            _stopping.Cancel();
             lock (_accepted)
             {
+                _released = true;
                 foreach (var socket in _accepted)
                 {
                     socket.Close();
@@ -262,13 +264,13 @@ public sealed class ViewerServerTabMainTabChangeTests
 
                 _accepted.Clear();
             }
-
-            _listener.Stop();
         }
 
         public void Dispose()
         {
             Release();
+            _stopping.Cancel();
+            _listener.Stop();
             _connected.Dispose();
             _stopping.Dispose();
         }
@@ -282,8 +284,7 @@ public sealed class ViewerServerTabMainTabChangeTests
                     var socket = await _listener.AcceptSocketAsync(_stopping.Token);
                     lock (_accepted)
                     {
-                        /* The tab opens two connections at once, so one can be accepted while Release runs. It is closed here, or its read would hang. */
-                        if (_stopping.IsCancellationRequested)
+                        if (_released)
                         {
                             socket.Close();
                         }
