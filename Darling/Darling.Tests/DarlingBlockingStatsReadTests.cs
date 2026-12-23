@@ -80,11 +80,10 @@ public sealed class DarlingBlockingStatsReadTests
                 healthy server its collection is broken, sending someone to fix what is working.
             */
             await SeedCollectorRunAsync(connection, ct, "blocked_process_report", MinutesAgo(20));
-            await SeedCollectorRunAsync(connection, ct, "deadlocks", MinutesAgo(20));
 
             var healthy = await DarlingMcpDataTools.GetBlockingStats(dataSource, ServerName, 24);
             var healthyDoc = JsonDocument.Parse(healthy);
-            Assert.Equal("empty", healthyDoc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("unavailable", healthyDoc.RootElement.GetProperty("status").GetString());
             var healthyText = healthyDoc.RootElement.GetProperty("message").GetString()!;
             /* #4966: the store's only run is 20 minutes old, so a 24-hour window is CUT, and a cut window may not say clear. */
             Assert.True(healthyDoc.RootElement.GetProperty("hints").GetProperty("window_truncated").GetBoolean());

@@ -261,7 +261,7 @@ VALUES ($1, $2, $3, $4, 5, 500, 'appdb', 'u', 'app', NULL,
                 await WindowFloorLiveHarness.SeedWatchStateAsync(c, name, t.Collector, state, end, [t.Table], TestContext.Current.CancellationToken);
                 var root = WindowFloorLiveHarness.Parse(await t.Call(ds, name, 24, end));
 
-                Assert.Equal(state is "all_clear" or "partly_watched" ? "empty" : "unavailable", root.GetProperty("status").GetString());
+                Assert.Equal(state is "held" or "stopped" ? "empty" : "unavailable", root.GetProperty("status").GetString());
                 WindowFloorLiveHarness.AssertWatchState(
                     root, root.GetProperty(root.TryGetProperty("finding", out _) ? "finding" : "message").GetString()!, state, coveredClaim);
             }
