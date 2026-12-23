@@ -314,18 +314,19 @@ public partial class ViewerServerTab
     /// </summary>
     private async Task SetOwnNoDataTextAsync(TextBlock message, string collectorName, int rowCount, (DateTime StartUtc, DateTime EndUtc)? range)
     {
-        if (!_ownNoDataText.ContainsKey(message))
+        if (!_ownNoDataText.TryGetValue(message, out var ownText))
         {
-            _ownNoDataText[message] = message.Text;
+            ownText = message.Text;
+            _ownNoDataText[message] = ownText;
         }
 
         if (range is { } asked && rowCount == 0)
         {
-            message.Text = await EmptyRangeNoteAsync(collectorName, asked.StartUtc, asked.EndUtc) ?? _ownNoDataText[message];
+            message.Text = await EmptyRangeNoteAsync(collectorName, asked.StartUtc, asked.EndUtc) ?? ownText;
             return;
         }
 
         var (text, visibility) = await EngineGapStateAsync(collectorName, rowCount);
-        message.Text = visibility == Visibility.Visible ? text : _ownNoDataText[message];
+        message.Text = visibility == Visibility.Visible ? text : ownText;
     }
 }
