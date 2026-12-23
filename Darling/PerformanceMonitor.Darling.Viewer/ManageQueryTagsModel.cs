@@ -40,6 +40,7 @@ public sealed class ManageQueryTagsModel
     public const string ReadOnlyNote = "This is a read-only login: query tags can be viewed, not changed.";
     public const string CreatedBy = "viewer";
     public const string TextTagNote = "A text_tag rule reads the tag name from a /* tag:NAME */ comment in the query text.";
+    public const string CommentNote = "PostgreSQL servers only. The pattern is key=value or key, read from the statement comment.";
 
     private const string TextTagPattern = "/* tag:NAME */";
     private const int MaxSamples = 25;

@@ -77,7 +77,7 @@ public partial class ManageQueryTagsWindow : Window
         RuleServerBox.SelectedIndex = 0;
         RuleFilterBox.ItemsSource = _serverChoices;
         RuleFilterBox.SelectedIndex = 0;
-        FieldBox.ItemsSource = new List<string> { "application", "login", "host", "database", "object", "text", "text_tag" };
+        FieldBox.ItemsSource = new List<string> { "application", "login", "host", "database", "object", "text", "text_tag", "comment" };
         FieldBox.SelectedIndex = 0;
         if (_model.ReadOnly)
         {
@@ -380,7 +380,8 @@ public partial class ManageQueryTagsWindow : Window
         var field = FieldBox.SelectedItem as string;
         var editing = RuleGrid.SelectedItem is QueryTagRuleView;
         FieldNote.Text = editing ? $"Matches on {field} (a rule's field cannot change)."
-            : field == "text_tag" ? ManageQueryTagsModel.TextTagNote : string.Empty;
+            : field == "text_tag" ? ManageQueryTagsModel.TextTagNote
+            : field == "comment" ? ManageQueryTagsModel.CommentNote : string.Empty;
     }
 
     private QueryTagRuleForm? ReadForm()
