@@ -35,9 +35,6 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public partial class SettingsWindow : Window
 {
-    /// <summary>#6875: the Identity Capacity bars as loaded. The window shows only the switch, and a Save writes these back.</summary>
-    private int _identityCapacityWarningPercent = 70;
-    private int _identityCapacityCriticalPercent = 90;
     /* #7611 (V245): the Database Protection ages. Held from the loaded row as the fallback for a save; the three boxes beside the overdue alerts edit them. */
     private int _backupOverdueThresholdHours = 168;
     private int _logBackupOverdueThresholdMinutes = 60;
@@ -998,9 +995,8 @@ public partial class SettingsWindow : Window
         AlertLogBackupOverdueCheckBox.IsChecked = r.LogBackupOverdueEnabled;
         AlertCheckDbOverdueCheckBox.IsChecked = r.CheckDbOverdueEnabled;
         AlertIdentityCapacityCheckBox.IsChecked = r.IdentityCapacityEnabled;
-        /* #6875: the two bars have no box here (update_alert_settings and the threshold overrides set them), so a Save carries the loaded values back unchanged. */
-        _identityCapacityWarningPercent = r.IdentityCapacityWarningPercent;
-        _identityCapacityCriticalPercent = r.IdentityCapacityCriticalPercent;
+        AlertIdentityCapacityWarningBox.Text = r.IdentityCapacityWarningPercent.ToString(CultureInfo.InvariantCulture);
+        AlertIdentityCapacityCriticalBox.Text = r.IdentityCapacityCriticalPercent.ToString(CultureInfo.InvariantCulture);
         _backupOverdueThresholdHours = r.BackupOverdueThresholdHours;
         _logBackupOverdueThresholdMinutes = r.LogBackupOverdueThresholdMinutes;
         _checkDbOverdueThresholdHours = r.CheckDbOverdueThresholdHours;
@@ -1129,8 +1125,6 @@ public partial class SettingsWindow : Window
             LogBackupOverdueEnabled = AlertLogBackupOverdueCheckBox.IsChecked == true,
             CheckDbOverdueEnabled = AlertCheckDbOverdueCheckBox.IsChecked == true,
             IdentityCapacityEnabled = AlertIdentityCapacityCheckBox.IsChecked == true,
-            IdentityCapacityWarningPercent = _identityCapacityWarningPercent,
-            IdentityCapacityCriticalPercent = _identityCapacityCriticalPercent,
             BackupOverdueThresholdHours = _backupOverdueThresholdHours,
             LogBackupOverdueThresholdMinutes = _logBackupOverdueThresholdMinutes,
             CheckDbOverdueThresholdHours = _checkDbOverdueThresholdHours,
@@ -1382,6 +1376,18 @@ public partial class SettingsWindow : Window
             row.FileGrowthVolumePercent = growthPct;
         if (int.TryParse(AlertFileGrowthLookbackMinutesBox.Text, out var growthLookback) && growthLookback is >= 5 and <= 1440)
             row.FileGrowthLookbackMinutes = growthLookback;
+        /* #12805: the service clamps warning to 1..100 and critical to warning..100, so a value outside that is refused here. */
+        var warningOk = int.TryParse(AlertIdentityCapacityWarningBox.Text, out var identityWarning) && identityWarning is >= 1 and <= 100;
+        if (warningOk)
+            row.IdentityCapacityWarningPercent = identityWarning;
+        else
+            errors.Add("Identity column warning percent must be a whole number from 1 to 100.", AlertIdentityCapacityWarningBox);
+        if (int.TryParse(AlertIdentityCapacityCriticalBox.Text, out var identityCritical) && identityCritical <= 100
+            && identityCritical >= (warningOk ? identityWarning : 1))
+            row.IdentityCapacityCriticalPercent = identityCritical;
+        else
+            errors.Add("Identity column critical percent must be a whole number up to 100 and not below the warning percent.", AlertIdentityCapacityCriticalBox);
+
         if (int.TryParse(AlertLongRunningJobMultiplierBox.Text, out var jobMult) && jobMult is >= 2 and <= 20)
             row.LongRunningJobMultiplier = jobMult;
         /* #10165: the absolute limit. A refused box stops the save instead of resetting to 0, which would silently turn the limit off. */
@@ -1570,6 +1576,8 @@ public partial class SettingsWindow : Window
         AlertLongRunningJobMultiplierBox.Text = "3";
         AlertLongRunningJobMaxMinutesBox.Text = "0";
         AlertFailedJobLookbackBox.Text = "60";
+        AlertIdentityCapacityWarningBox.Text = "70";
+        AlertIdentityCapacityCriticalBox.Text = "90";
         AlertBackupOverdueHoursBox.Text = "168";
         AlertLogBackupOverdueMinutesBox.Text = "60";
         AlertCheckDbOverdueHoursBox.Text = "336";
@@ -1870,6 +1878,8 @@ public partial class SettingsWindow : Window
         AlertLongRunningJobMaxMinutesBox.IsEnabled = enabled;
         AlertFailedJobCheckBox.IsEnabled = enabled;
         AlertIdentityCapacityCheckBox.IsEnabled = enabled;
+        AlertIdentityCapacityWarningBox.IsEnabled = enabled;
+        AlertIdentityCapacityCriticalBox.IsEnabled = enabled;
         AlertFailedJobLookbackBox.IsEnabled = enabled;
         UpdateAlertPreviewText();
     }

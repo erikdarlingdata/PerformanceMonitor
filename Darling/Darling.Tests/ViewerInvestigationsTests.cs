@@ -245,6 +245,31 @@ public sealed class InvestigationsWindowStaTests
         });
     }
 
+    /// <summary>#12805: a click on a profile row picks its scope, and is refused while the editor holds unsaved text.</summary>
+    [Fact]
+    public void AProfileRow_PicksItsScope_AndUnsavedTextIsKept()
+    {
+        OnWindow(false, async window =>
+        {
+            var fleet = (InvestigationsWindow.ScopeChoice)window.ProfileScopeBox.SelectedItem;
+            var server = new InvestigationsWindow.ScopeChoice("Server: one", 1, null);
+            window.ProfileScopeBox.ItemsSource = new[] { fleet, server };
+            window.ProfileScopeBox.SelectedItem = fleet;
+            var item = new InvestigationsWindow.ProfileListItem(1, null, "Server: one", "text", DateTime.UtcNow, "erik");
+
+            window.ProfileTextBox.Text = "not saved";
+            window.PickProfile(item);
+            Assert.Same(fleet, window.ProfileScopeBox.SelectedItem);
+            Assert.Equal("not saved", window.ProfileTextBox.Text);
+            Assert.Equal("The profile text has changes: save it, or undo them, before you pick another profile.", window.StatusText.Text);
+
+            window.ProfileTextBox.Text = "";
+            window.PickProfile(item);
+            Assert.Same(server, window.ProfileScopeBox.SelectedItem);
+            await Task.CompletedTask;
+        });
+    }
+
     /// <summary>The combos show words, and the store gets the codes it always got.</summary>
     [Fact]
     public void ComboItems_ShowWords_AndCarryTheStoredCodes()

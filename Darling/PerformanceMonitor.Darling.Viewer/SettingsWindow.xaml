@@ -503,10 +503,15 @@
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <!-- #6875: off by default. Alerts when an identity column is at or past the warning bar (70 percent used) or the
-                                     critical bar (90 percent) of its type's capacity. The bars are set with update_alert_settings or a threshold override. -->
+                                     critical bar (90 percent) of its type's capacity. A threshold override replaces the bars for a server or database. -->
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <CheckBox x:Name="AlertIdentityCapacityCheckBox" Content="Identity column running out of values"
                                               VerticalAlignment="Center" Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBlock Text=": warning at" VerticalAlignment="Center" Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBox AutomationProperties.Name="Identity column warning percent" x:Name="AlertIdentityCapacityWarningBox" Width="45" Text="70" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBlock Text="%, critical at" VerticalAlignment="Center" Margin="2,0,0,0" Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBox AutomationProperties.Name="Identity column critical percent" x:Name="AlertIdentityCapacityCriticalBox" Width="45" Text="90" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBlock Text="%" VerticalAlignment="Center" Margin="2,0,0,0" Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <!-- #3368: Server Health Bands. Its own section, and NOT an alert section — these two tiers
                                      decide what colour a server's Overview card and the fleet roll-up read, not whether

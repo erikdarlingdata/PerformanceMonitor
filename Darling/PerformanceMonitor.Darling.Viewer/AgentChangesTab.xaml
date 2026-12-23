@@ -58,7 +58,7 @@
                 <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="150"/>
                 <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="80"/>
                 <DataGridTextColumn Header="Target" Binding="{Binding Target}" Width="1.3*"/>
-                <DataGridTextColumn Header="State" Binding="{Binding State}" Width="90"/>
+                <DataGridTextColumn Header="State" Binding="{Binding StateDisplay}" Width="130"/>
                 <DataGridTextColumn Header="Agent's reason" Binding="{Binding ReasonDisplay}" Width="*"/>
                 <DataGridTextColumn Header="Proposed" Binding="{Binding ProposedDisplay}" Width="160" SortMemberPath="ProposedAtUtc"/>
                 <DataGridTextColumn Header="Expires" Binding="{Binding ExpiresDisplay}" Width="160" SortMemberPath="ExpiresAtUtc"/>

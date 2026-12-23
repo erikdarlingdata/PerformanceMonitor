@@ -15,7 +15,9 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -294,11 +296,67 @@ public partial class InvestigationsWindow : Window
         try
         {
             _profiles = await _dataService.GetInvestigationProfilesAsync();
+            var choices = ProfileScopeBox.ItemsSource?.OfType<ScopeChoice>().ToList() ?? new List<ScopeChoice>();
+            ProfilesGrid.ItemsSource = _profiles.Select(p => ProfileListItem.From(p, choices)).ToList();
+            EmptyState.Show(ProfilesGrid, _profiles.Count == 0, "No profiles yet.");
             ShowProfileOfScope();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ShowStatus("Could not read the environment profiles: " + ex.Message);
+        }
+    }
+
+    /// <summary>One row of the profile list (#12805).</summary>
+    internal sealed record ProfileListItem(int? ServerId, int? TagId, string Scope, string FirstLine, DateTime SavedAtUtc, string By)
+    {
+        public string SavedDisplay => ViewerTimeHelper.FormatFleetWide(SavedAtUtc, "yyyy-MM-dd HH:mm");
+
+        public static ProfileListItem From(InvestigationProfileViewRow p, IReadOnlyList<ScopeChoice> choices)
+        {
+            var name = choices.FirstOrDefault(c => c.ServerId == p.ScopeServerId && c.TagId == p.ScopeTagId)?.Label
+                ?? (p.ScopeServerId is { } server ? string.Create(CultureInfo.InvariantCulture, $"Server: id {server}")
+                    : p.ScopeTagId is { } tag ? string.Create(CultureInfo.InvariantCulture, $"Tag: id {tag}") : "Fleet");
+            var lines = p.ProfileText.Trim().Split('\n');
+            return new ProfileListItem(p.ScopeServerId, p.ScopeTagId, name,
+                lines.Length > 1 ? lines[0].TrimEnd() + " ..." : lines[0], p.ModifiedAtUtc, p.ModifiedBy ?? "");
+        }
+    }
+
+    /// <summary>Why a click on a profile row cannot change the scope, or null: text changed and not saved would be lost.</summary>
+    internal static string? ProfileRowError(string shownText, string? savedText) =>
+        string.Equals(shownText.ReplaceLineEndings("\n"), (savedText ?? "").ReplaceLineEndings("\n"), StringComparison.Ordinal)
+            ? null
+            : "The profile text has changes: save it, or undo them, before you pick another profile.";
+
+    /// <summary>Picks the row's scope in the editor.</summary>
+    internal void PickProfile(ProfileListItem item)
+    {
+        var shown = ProfileScopeBox.SelectedItem as ScopeChoice;
+        var saved = shown is null ? null
+            : _profiles.FirstOrDefault(p => p.ScopeServerId == shown.ServerId && p.ScopeTagId == shown.TagId)?.ProfileText;
+        if (ProfileRowError(ProfileTextBox.Text, saved) is { } error)
+        {
+            ShowStatus(error);
+            return;
+        }
+
+        var choice = ProfileScopeBox.ItemsSource?.OfType<ScopeChoice>().FirstOrDefault(c => c.ServerId == item.ServerId && c.TagId == item.TagId);
+        if (choice is null)
+            ShowStatus("That profile's scope is not in the list, so it cannot be edited here.");
+        else
+            ProfileScopeBox.SelectedItem = choice;
+    }
+
+    private void ProfilesGrid_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        for (var at = e.OriginalSource as DependencyObject; at is Visual; at = VisualTreeHelper.GetParent(at))
+        {
+            if (at is DataGridRow { Item: ProfileListItem item })
+            {
+                PickProfile(item);
+                return;
+            }
         }
     }
 

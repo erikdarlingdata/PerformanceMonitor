@@ -51,7 +51,8 @@
                     <DataGridTextColumn Header="#" Binding="{Binding RouteId}" Width="44"/>
                     <DataGridTextColumn Header="Matches" Binding="{Binding MetricMatch}" Width="170"/>
                     <DataGridTextColumn Header="Kind" Binding="{Binding MatchKindDisplay}" Width="140"/>
-                    <DataGridTextColumn Header="Scope" Binding="{Binding ScopeDisplay}" Width="160"/>
+                    <DataGridTextColumn Header="Family" Binding="{Binding Family}" Width="110"/>
+                    <DataGridTextColumn Header="Applies to" Binding="{Binding ScopeDisplay}" Width="160"/>
                     <!-- #6928: the severity filter, Both / Critical only / Warning only. -->
                     <DataGridTextColumn Header="Severity" Binding="{Binding SeveritiesDisplay}" Width="100"/>
                     <DataGridTextColumn Header="Report notice" Binding="{Binding ReportNoticeDisplay}" Width="160"/>
