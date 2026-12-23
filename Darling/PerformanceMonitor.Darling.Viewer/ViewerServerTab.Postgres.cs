@@ -1904,6 +1904,8 @@ public partial class ViewerServerTab
     {
         var (startUtc, endUtc) = GetWindowUtc();
 
+        await LoadPgPatroniAsync(timer);
+
         var rows = await Timed(timer, "PostgreSQL slots read", _dataService.GetPgSlotsAsync(_server.ServerId, startUtc, endUtc));
 
         var current = rows.Where(r => r.IsCurrent).ToList();
@@ -1919,6 +1921,39 @@ public partial class ViewerServerTab
 
         await LoadPgReplicationStatsAsync(startUtc, endUtc, timer);
         await LoadPgSubscriptionsAsync(startUtc, endUtc, timer);
+    }
+
+    /// <summary>The Patroni cluster and its promotions (#12875). Neither grid shows for a server with no Patroni address.</summary>
+    private async Task LoadPgPatroniAsync(ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_patroni_cluster"))
+        {
+            PgPatroniPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        try
+        {
+            var read = await Timed(timer, "PostgreSQL Patroni read", _dataService.GetPgPatroniAsync(_server.ServerId));
+
+            /* The collector runs only for a server with an address, so no run and no snapshot means none is set. */
+            if (read.Snapshot is null && read.Run is null)
+            {
+                PgPatroniPanel.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            PgPatroniGrid.ItemsSource = PgDisplay.PatroniMembers(read.Snapshot?.Members ?? []);
+            PgPatroniPromotionsGrid.ItemsSource = PgDisplay.PatroniPromotions(read.History);
+            var note = PgDisplay.PatroniNote(read.Snapshot, read.Run, DateTime.UtcNow);
+            PgPatroniNote.Text = note;
+            PgPatroniNote.Visibility = note.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            PgPatroniPanel.Visibility = Visibility.Visible;
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            PgPatroniPanel.Visibility = Visibility.Collapsed;
+        }
     }
 
     /// <summary>

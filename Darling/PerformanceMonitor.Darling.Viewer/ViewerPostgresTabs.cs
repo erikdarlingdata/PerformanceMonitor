@@ -68,7 +68,7 @@ internal static class ViewerPostgresTabs
             "activity",
             "Activity",
             /* pg_function_stats (V399, #12757) is drawn on the Functions sub-tab, ordered by self time. */
-            new[] { "pg_blocking", "pg_lock_stats", "pg_connection_stats", "pg_statement_stats", "pg_database_stats", "pg_kernel_stats", "pg_plan_capture", "pg_deadlocks", "pg_log_events", "pg_instance_events", "pg_instance_metrics", "pg_instance_cluster", "pg_function_stats", "pg_patroni_cluster", "pg_patroni_history" },
+            new[] { "pg_blocking", "pg_lock_stats", "pg_connection_stats", "pg_statement_stats", "pg_database_stats", "pg_kernel_stats", "pg_plan_capture", "pg_deadlocks", "pg_log_events", "pg_instance_events", "pg_instance_metrics", "pg_instance_cluster", "pg_function_stats" },
             /* pg_instance_events and pg_instance_metrics (V367, #12056) are the control plane's own events and the CloudWatch signals of an
                Aurora or RDS instance, and pg_instance_cluster (#12056) is the cluster shape and pending maintenance the web Activity tab and
                get_pg_instance_events serve. All three are drawn under the log events on the Blocking sub-tab (LoadPgInstanceEventsAsync). They are what no database
@@ -142,7 +142,7 @@ internal static class ViewerPostgresTabs
             "Replication",
             /* pg_standby_stats (V375, #12099) is the standby's own side of replication. It is PLACED here and not drawn in the WPF Viewer: get_pg_standby_stats serves it. Both placement censuses carry the matching placed-not-drawn entry. */
             /* pg_subscription_stats (V372, #12101) is drawn below the standbys as the Logical subscriptions grid (LoadPgSubscriptionsAsync). get_pg_subscriptions and the web Replication tab serve it too. */
-            new[] { "pg_replication_slots", "pg_replication_stats", "pg_standby_stats", "pg_subscription_stats" },
+            new[] { "pg_replication_slots", "pg_replication_stats", "pg_standby_stats", "pg_subscription_stats", "pg_patroni_cluster", "pg_patroni_history" },
             /* Slots and connections are different facts and the tab carries both because either alone
                misleads: a slot with no standby attached is the classic way to fill a disk, and a standby
                streaming without a slot can be cut off the moment the primary recycles WAL it still needed. */

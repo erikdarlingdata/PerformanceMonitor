@@ -17,6 +17,12 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>Reads the two Patroni tables (#12875).</summary>
 public static class DarlingPgPatroniReader
 {
+    /// <summary>A snapshot older than this is stale. The cluster is read every minute.</summary>
+    public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(5);
+
+    /// <summary>The status and error text of the cluster collector's newest run.</summary>
+    public readonly record struct PgPatroniRun(string Status, string? Error);
+
     public readonly record struct PgPatroniMemberRow(
         string? Name, string? Role, string? State, long? Timeline, long? LagBytes, long? ReceiveLagBytes, long? ReplayLagBytes);
 
@@ -127,6 +133,26 @@ public static class DarlingPgPatroniReader
         }
 
         return rows;
+    }
+
+    /// <summary>The newest run of the cluster collector, or null when it never ran.</summary>
+    public static async Task<PgPatroniRun?> GetNewestRunAsync(
+        NpgsqlDataSource dataSource, int serverId, CancellationToken cancellationToken = default)
+    {
+        await using var command = dataSource.CreateCommand("""
+            SELECT status, error_message
+            FROM collection_log
+            WHERE server_id = $1 AND collector_name = 'pg_patroni_cluster'
+            ORDER BY collection_time DESC, log_id DESC
+            LIMIT 1
+            """);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        return await reader.ReadAsync(cancellationToken)
+            ? new PgPatroniRun(Text(reader, 0) ?? string.Empty, Text(reader, 1))
+            : null;
     }
 
     private static string? Text(NpgsqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);

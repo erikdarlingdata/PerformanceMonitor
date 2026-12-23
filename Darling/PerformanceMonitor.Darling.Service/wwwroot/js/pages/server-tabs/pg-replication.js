@@ -7,6 +7,60 @@
  */
 
 import { pgSeverityWord } from "./shared.js";
+import { fmtBytes, localTime } from "../../util.js";
+
+/* #12875: the Patroni cluster, both panels over one get_pg_patroni reply. */
+const patroniLeads = (r) => r.role === "leader" || r.role === "standby_leader" || r.role === "promoted";
+
+export const PG_PATRONI_MEMBER_COLUMNS = [
+  { key: "name", label: "Member" },
+  { key: "role", label: "Role" },
+  { key: "state", label: "State", cellClass: (r) => (r.state && r.state !== "running" && r.state !== "streaming" ? "sev-Warning" : null) },
+  { key: "lag_bytes", label: "Lag", align: "right", display: (r) => (patroniLeads(r) ? "\u2014" : r.lag_bytes == null ? "unknown" : fmtBytes(r.lag_bytes)) },
+  { key: "timeline", label: "Timeline" },
+];
+
+export const PG_PATRONI_PROMOTION_COLUMNS = [
+  { key: "event_time", label: "Time", format: "time" },
+  { key: "new_leader", label: "New leader" },
+  { key: "timeline", label: "Timeline ended" },
+];
+
+/* The one line over the cluster table, or null when there is nothing to say. */
+export function pgPatroniNote(data) {
+  if (!data) return null;
+  const lines = [];
+  if (data.paused === true) lines.push("Failover is paused.");
+  if (data.stale === true) lines.push("Last read " + localTime(data.collected_at) + ", more than 5 minutes ago.");
+  if (data.last_error) lines.push(data.last_error);
+  return lines.length ? lines.join(" ") : null;
+}
+
+export const PG_PATRONI_PANELS = [
+  {
+    title: "Patroni Cluster",
+    viz: "table",
+    rowsKey: "members",
+    columns: PG_PATRONI_MEMBER_COLUMNS,
+    /* Leader first. The read orders the members by name. */
+    orderRows: (rows) => [...rows.filter(patroniLeads), ...rows.filter((r) => !patroniLeads(r))],
+    noteFrom: pgPatroniNote,
+    noteQuiet: true,
+    hideWhenNotCollected: true,
+    emptyText: "No Patroni member is stored.",
+    span: 2,
+  },
+  {
+    title: "Promotions",
+    subtitle: "one row per switchover or failover",
+    viz: "table",
+    rowsKey: "promotions",
+    columns: PG_PATRONI_PROMOTION_COLUMNS,
+    hideWhenNotCollected: true,
+    emptyText: "No promotion is stored.",
+    span: 2,
+  },
+];
 
 /* worst_* beside latest on every lag measure. Lag is spiky, a sample catches one instant, and a grid showing
    only the latest value reports a replica that fell an hour behind and caught up as perfectly healthy. */

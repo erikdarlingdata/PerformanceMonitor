@@ -190,6 +190,19 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
     }
 
     [Fact]
+    public Task TheWebReadAnswersTheStoredCluster() => WithStoreAsync(async (postgres, connection) =>
+    {
+        await StoreSnapshotAsync(postgres);
+        await RunAsync(connection, "SUCCESS", null);
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext { RequestAborted = TestContext.Current.CancellationToken };
+        context.Request.QueryString = Microsoft.AspNetCore.Http.QueryString.Create("server_name", ServerName);
+
+        var json = await DarlingWebEndpoints.BuildReadDispatch()["get_pg_patroni"](context, postgres, null!);
+
+        Assert.Equal("pg1", JsonDocument.Parse(json).RootElement.GetProperty("leader").GetString());
+    });
+
+    [Fact]
     public Task AStoredSnapshotAnswersAndTurnsStale() => WithStoreAsync(async (postgres, connection) =>
     {
         await StoreSnapshotAsync(postgres);
