@@ -124,13 +124,21 @@ public static class ActualPlanExecutor
     }
 
     /// <summary>
+    /// The name the server gives the column of a plan result set. A query can return showplan XML of its own, such as
+    /// one that reads <c>sys.dm_exec_query_plan</c>, so the text alone does not say a result is a plan of this run.
+    /// </summary>
+    internal const string PlanColumnName = "Microsoft SQL Server 2005 XML Showplan";
+
+    /// <summary>
     /// Walks every result set of the SET-STATISTICS-XML batch, discarding data rows and capturing the single-column row
-    /// that begins with <c>&lt;ShowPlanXML</c>. The last plan result set wins. Pure over an
+    /// that begins with <c>&lt;ShowPlanXML</c> and is named <see cref="PlanColumnName"/>. The last plan result set wins.
+    /// Throws when no plan was captured and a one-row result was skipped only for its name. Pure over an
     /// <see cref="IActualPlanResultReader"/> so tests use a scripted reader.
     /// </summary>
     internal static async Task<string?> CapturePlanXmlAsync(IActualPlanResultReader reader, CancellationToken cancellationToken)
     {
         string? capturedPlanXml = null;
+        string? otherName = null;
 
         /* Iterate all result sets. SET STATISTICS XML ON causes SQL Server to append a plan XML result set
            after each statement's data result set. The plan result set has a single row with a single XML
@@ -140,7 +148,9 @@ public static class ActualPlanExecutor
             if (reader.FieldCount == 1 && await reader.ReadAsync(cancellationToken))
             {
                 var value = reader.GetStringValue(0);
-                if (value != null && value.TrimStart().StartsWith("<ShowPlanXML", StringComparison.Ordinal))
+                var isShowPlan = value != null && value.TrimStart().StartsWith("<ShowPlanXML", StringComparison.Ordinal);
+                var name = reader.GetName(0);
+                if (isShowPlan && name == PlanColumnName)
                 {
                     /* This is a plan XML result set — capture it */
                     capturedPlanXml = value;
@@ -148,7 +158,9 @@ public static class ActualPlanExecutor
                 else
                 {
                     /* Data result set — consume and discard remaining rows */
-                    while (await reader.ReadAsync(cancellationToken)) { }
+                    var rows = 1;
+                    while (await reader.ReadAsync(cancellationToken)) rows++;
+                    if (isShowPlan && rows == 1) otherName ??= name;
                 }
             }
             else
@@ -158,6 +170,15 @@ public static class ActualPlanExecutor
             }
         }
         while (await reader.NextResultAsync(cancellationToken));
+
+        if (capturedPlanXml == null && otherName != null)
+        {
+            /* A server that names the column of its plans differently would otherwise give "no plan" with no reason. */
+            var named = otherName.Length == 0 ? "has no name" : $"is named \"{otherName}\"";
+            throw new InvalidOperationException(
+                $"No plan captured. A result holding showplan XML was not taken for one: its column {named}, "
+                + $"and a plan's column is named \"{PlanColumnName}\".");
+        }
 
         return capturedPlanXml;
     }
@@ -173,6 +194,9 @@ public static class ActualPlanExecutor
         Task<bool> ReadAsync(CancellationToken cancellationToken);
 
         Task<bool> NextResultAsync(CancellationToken cancellationToken);
+
+        /// <summary>The ordinal's column name.</summary>
+        string GetName(int ordinal);
 
         /// <summary>The ordinal's value as a string (matches the original <c>GetValue(0)?.ToString()</c>).</summary>
         string? GetStringValue(int ordinal);
@@ -190,6 +214,8 @@ public static class ActualPlanExecutor
         public Task<bool> ReadAsync(CancellationToken cancellationToken) => _reader.ReadAsync(cancellationToken);
 
         public Task<bool> NextResultAsync(CancellationToken cancellationToken) => _reader.NextResultAsync(cancellationToken);
+
+        public string GetName(int ordinal) => _reader.GetName(ordinal);
 
         public string? GetStringValue(int ordinal) => _reader.GetValue(ordinal)?.ToString();
     }

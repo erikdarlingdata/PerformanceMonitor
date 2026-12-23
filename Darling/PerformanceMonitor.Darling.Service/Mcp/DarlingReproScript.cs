@@ -18,7 +18,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// <summary>
 /// The store-only repro script behind get_query_repro_script (#5233): the same pure <see cref="ReproScriptBuilder.BuildReproScript"/> call the Darling Viewer's
 /// "Copy Repro Script" makes (<c>ViewerServerTab.BuildReproScriptForRow</c>), fed from the stored query text and plan. Nothing connects to the
-/// monitored server. Like the Viewer it never passes <c>isAzureSqlDb</c>, so the script is the SQL Server form.
+/// monitored server. Like the Viewer it passes <c>isAzureSqlDb</c> from the stored engine edition, so an Azure SQL Database script has no <c>USE</c>.
 /// </summary>
 internal static class DarlingReproScript
 {
@@ -79,17 +79,17 @@ internal static class DarlingReproScript
 
     /// <summary>Builds the script for a kind from its stored fields; null when there is no query text. Only an
     /// Active Queries row carries an isolation level, as in the Viewer.</summary>
-    internal static string? Build(string kind, string? queryText, string? db, string? planXml, string? isolation)
+    internal static string? Build(string kind, string? queryText, string? db, string? planXml, string? isolation, bool isAzureSqlDb = false)
     {
         if (string.IsNullOrEmpty(queryText)) return null;
         return kind switch
         {
             KindQueryHash => ReproScriptBuilder.BuildReproScript(
-                queryText, db, planXml, null, "Top Queries (dm_exec_query_stats)", productName: ProductName),
+                queryText, db, planXml, null, "Top Queries (dm_exec_query_stats)", isAzureSqlDb, ProductName),
             KindQueryStore => ReproScriptBuilder.BuildReproScript(
-                queryText, db, planXml, null, "Query Store", productName: ProductName),
+                queryText, db, planXml, null, "Query Store", isAzureSqlDb, ProductName),
             KindActiveSnapshot => ReproScriptBuilder.BuildReproScript(
-                queryText, db, planXml, isolation, "Active Queries", productName: ProductName),
+                queryText, db, planXml, isolation, "Active Queries", isAzureSqlDb, ProductName),
             _ => null,
         };
     }

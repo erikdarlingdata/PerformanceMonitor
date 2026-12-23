@@ -434,7 +434,7 @@ public sealed class RdsLogSource
         if (held is not null && heldFileIndex > 0)
         {
             var drain = await DownloadPortionAsync(
-                client, role, region, instanceId, held.Value.File, held.Value.Marker, 0, cancellationToken);
+                client, role, region, instanceId, held.Value.File, held.Value.Marker, 0, newest, cancellationToken);
 
             var morePending = drain.AdditionalDataPending == true;
 
@@ -463,7 +463,7 @@ public sealed class RdsLogSource
         var requestedLines = hasMarkerForThisFile ? 0 : FirstReadLines;
 
         var response = await DownloadPortionAsync(
-            client, role, region, instanceId, newest, requestedMarker, requestedLines, cancellationToken);
+            client, role, region, instanceId, newest, requestedMarker, requestedLines, null, cancellationToken);
 
         /* The marker is RETURNED, not recorded. Recording it here would advance this source past text the
            caller has not looked at yet, and on a consume-once transport that is a permanent loss rather
@@ -482,10 +482,12 @@ public sealed class RdsLogSource
     /// <summary>
     /// One <c>DownloadDBLogFilePortion</c> call, or the answer another reader of this runner got for the same request
     /// (#9522). A reader at a different position sends a different request, so sharing never skips bytes.
+    /// <para>#12520: a drain's request also names <paramref name="newerFile"/>, so it takes only a portion fetched after a
+    /// listing showed that file, never an ordinary read's earlier answer.</para>
     /// </summary>
     private Task<DownloadDBLogFilePortionResponse> DownloadPortionAsync(
         IAmazonRDS client, AwsRoleKey? role, string region, string instanceId, string fileName, string? marker,
-        int numberOfLines, CancellationToken cancellationToken)
+        int numberOfLines, string? newerFile, CancellationToken cancellationToken)
     {
         Task<DownloadDBLogFilePortionResponse> Download() => client.DownloadDBLogFilePortionAsync(
             new DownloadDBLogFilePortionRequest
@@ -501,7 +503,8 @@ public sealed class RdsLogSource
             ? Download()
             : _lookups.PortionAsync(
                 role, region, instanceId, fileName,
-                (marker is null ? "first" : "marker " + marker) + "|" + numberOfLines.ToString(CultureInfo.InvariantCulture),
+                (marker is null ? "first" : "marker " + marker) + "|" + numberOfLines.ToString(CultureInfo.InvariantCulture)
+                    + (newerFile is null ? string.Empty : "|before " + newerFile),
                 Download, cancellationToken);
     }
 

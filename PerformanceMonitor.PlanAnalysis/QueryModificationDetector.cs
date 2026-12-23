@@ -33,6 +33,8 @@ public static partial class QueryModificationDetector
     private static readonly string[] s_modifyingPrefixes =
     {
         "INSERT", "UPDATE", "DELETE", "MERGE", "TRUNCATE", "DROP", "ALTER", "CREATE", "GRANT", "REVOKE", "DENY",
+        /* A Service Broker RECEIVE takes messages off the queue. */
+        "RECEIVE",
     };
 
     /// <summary>The keywords the text fallback scans for (display only — an uncertain result is modifying regardless).</summary>

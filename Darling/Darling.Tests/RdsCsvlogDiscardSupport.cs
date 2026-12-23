@@ -90,9 +90,10 @@ internal static class RdsCsvlogDiscardSupport
 
     /// <summary>One read of the csvlog ingestor named by <paramref name="reader"/> ("log events", "deadlocks" or "plans") over
     /// <paramref name="client"/>. Every write succeeds and stores nothing.</summary>
-    internal static Func<Task<RdsIngestOutcome>> IngestorFor(string reader, ScriptedRds client, NpgsqlDataSource store)
+    internal static Func<Task<RdsIngestOutcome>> IngestorFor(
+        string reader, ScriptedRds client, NpgsqlDataSource store, RdsLookupCache? lookups = null)
     {
-        var logs = new RdsLogSource(_ => client);
+        var logs = new RdsLogSource(_ => client, lookups: lookups);
 
         switch (reader)
         {
