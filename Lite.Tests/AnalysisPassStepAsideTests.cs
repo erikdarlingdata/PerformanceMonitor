@@ -24,6 +24,9 @@ public sealed class AnalysisPassStepAsideTests : IDisposable
 {
     private const int CalledServer = 4242;
 
+    /// <summary>Ends a test whose pass never starts. No test measures time against it.</summary>
+    private const int HangGuardMs = 120_000;
+
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "StepAside_" + Guid.NewGuid().ToString("N")[..8]);
     private readonly ManualResetEventSlim _entered = new();
     private readonly ManualResetEventSlim _release = new();
@@ -31,11 +34,14 @@ public sealed class AnalysisPassStepAsideTests : IDisposable
     private readonly ConcurrentQueue<string> _started = new();
     private readonly ManualClock _clock = new();
     private readonly Func<int, IReadOnlyList<string>?>? _provider = AnalysisService.SeparatelyMonitoredDatabasesProvider;
+    private readonly int _interval = App.AnalysisIntervalMinutes;
     private DuckDbInitializer? _duckDb;
 
     public AnalysisPassStepAsideTests()
     {
         Directory.CreateDirectory(_dir);
+        /* A fresh service counts its first pass from its start, so with the default interval the step would return at once. */
+        App.AnalysisIntervalMinutes = 0;
         AnalysisService.SeparatelyMonitoredDatabasesProvider = serverId =>
         {
             if (serverId == CalledServer)
@@ -52,12 +58,13 @@ public sealed class AnalysisPassStepAsideTests : IDisposable
     {
         _release.Set();
         AnalysisService.SeparatelyMonitoredDatabasesProvider = _provider;
+        App.AnalysisIntervalMinutes = _interval;
         _duckDb?.Dispose();
         try { Directory.Delete(_dir, recursive: true); }
         catch (IOException) { /* A temp folder left behind fails nothing. */ }
     }
 
-    [Theory]
+    [Theory(Timeout = HangGuardMs)]
     [InlineData("facts")]
     [InlineData("analyze")]
     [InlineData("compare")]
@@ -80,7 +87,7 @@ public sealed class AnalysisPassStepAsideTests : IDisposable
         Assert.Equal(2, _started.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = HangGuardMs)]
     public async Task ThePass_GoesOn_WhenACallIsCancelled()
     {
         var token = TestContext.Current.CancellationToken;
@@ -99,7 +106,7 @@ public sealed class AnalysisPassStepAsideTests : IDisposable
         Assert.Equal(2, _started.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = HangGuardMs)]
     public async Task ThePass_GoesOn_AtTheLimit_WhileACallStillRuns()
     {
         var token = TestContext.Current.CancellationToken;
@@ -119,7 +126,7 @@ public sealed class AnalysisPassStepAsideTests : IDisposable
         Assert.Equal(2, _started.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = HangGuardMs)]
     public async Task ThePass_Stops_DuringAWait()
     {
         var step = await OpenPassAsync();
@@ -133,7 +140,7 @@ public sealed class AnalysisPassStepAsideTests : IDisposable
         Assert.Empty(_started);
     }
 
-    [Fact]
+    [Fact(Timeout = HangGuardMs)]
     public async Task APassesWaits_EndAtItsTotal_AndThenItNoLongerWaits()
     {
         var token = TestContext.Current.CancellationToken;
