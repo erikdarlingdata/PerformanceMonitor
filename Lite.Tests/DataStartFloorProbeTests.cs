@@ -284,6 +284,8 @@ VALUES ({_nextId++}, {ServerId}, 'TestSrv', 'plan_correction', {Ts(collected)}, 
         Row(Start.AddDays(1));
         await RebuildViewsAsync();
 
+        /* The first probe also reads the archive's span, which later ones have cached. */
+        Assert.Equal(Start, await FloorAsync());
         var commands = 0;
         _service.CommandCreated = () => commands++;
         Assert.Equal(Start, await FloorAsync());
