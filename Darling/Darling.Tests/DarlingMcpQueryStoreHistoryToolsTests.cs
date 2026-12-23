@@ -236,7 +236,7 @@ public sealed class DarlingMcpQueryStoreHistoryToolsTests
     {
         var point = new DarlingMcpQueryStoreHistoryTools.HistoryPoint("2026-03-04T05:00:00.0000000", 7, 10, 100, 40);
         Assert.Equal(
-            "{\"collection_time\":\"2026-03-04T05:00:00.0000000\",\"plan_id\":7,\"execution_count\":10,\"avg_duration_ms\":100,\"avg_cpu_ms\":40}",
+            "{\"collection_time\":\"2026-03-04T05:00:00.0000000\",\"plan_id\":7,\"execution_count\":10,\"avg_duration_ms\":100,\"avg_cpu_ms\":40,\"avg_logical_reads\":null,\"avg_rows\":null}",
             System.Text.Json.JsonSerializer.Serialize(point));
     }
 

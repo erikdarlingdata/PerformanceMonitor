@@ -154,8 +154,8 @@ public sealed class QueryStoreHistoryBehaviourTests
         Assert.Equal(1, shared.GetArrayLength());
         Assert.Equal(new[] { "p7", "p9" }, shared[0].EnumerateArray().Select(e => e.GetString()));
         var tip = r.GetProperty("tooltip");
-        Assert.Equal("100 ms", tip.GetProperty("Plan 7").GetString());
-        Assert.Equal("10 ms", tip.GetProperty("Plan 9").GetString());
+        Assert.Equal("40 ms", tip.GetProperty("Plan 7").GetString());
+        Assert.Equal("5 ms", tip.GetProperty("Plan 9").GetString());
     }
 
     [Fact]
