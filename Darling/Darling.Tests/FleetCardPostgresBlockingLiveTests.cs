@@ -39,8 +39,9 @@ public sealed class FleetCardPostgresBlockingLiveTests
     private const int SqlServerId = -993_76165;
     private const int YoungServerId = -993_76166;
     private const int SlowCadenceServerId = -993_76167;
+    private const int StoppedServerId = -993_76168;
 
-    private static readonly int[] SentinelIds = [CriticalServerId, WarningServerId, QuietServerId, NoCaptureServerId, SqlServerId, YoungServerId, SlowCadenceServerId];
+    private static readonly int[] SentinelIds = [CriticalServerId, WarningServerId, QuietServerId, NoCaptureServerId, SqlServerId, YoungServerId, SlowCadenceServerId, StoppedServerId];
 
     [Fact]
     public async Task ThePostgresCard_ReadsItsBlockingFromTheCaptures_AndNameTheTargetWithNoCaptureAsNotMeasured()
@@ -70,6 +71,7 @@ public sealed class FleetCardPostgresBlockingLiveTests
                 (SqlServerId, "sqlblk", "sqlserver"),
                 (YoungServerId, "pgblk-young", "postgres"),
                 (SlowCadenceServerId, "pgblk-slow", "postgres"),
+                (StoppedServerId, "pgblk-stopped", "postgres"),
             })
             {
                 await InsertServerAsync(connection, id, name, kind, ct);
@@ -96,7 +98,13 @@ public sealed class FleetCardPostgresBlockingLiveTests
             /* Captures ran and none saw blocking: a measured 0, Healthy. A FAILED capture is not a capture. */
             for (var i = 0; i < 30; i++)
             {
-                await InsertCaptureAsync(connection, QuietServerId, "pgblk-quiet", now.AddMinutes(-2 - i), 0, ct: ct);
+                await InsertCaptureAsync(connection, QuietServerId, "pgblk-quiet", now.AddMinutes(-1 - (2 * i)), 0, ct: ct);
+            }
+
+            /* #12948: 14 quiet captures, then every run failed for the last 45 minutes. */
+            for (var i = 1; i < 60; i++)
+            {
+                await InsertCaptureAsync(connection, StoppedServerId, "pgblk-stopped", now.AddMinutes(-i), 0, status: i > 45 ? "SUCCESS" : "ERROR", ct: ct);
             }
 
             await InsertCaptureAsync(connection, QuietServerId, "pgblk-quiet", now.AddMinutes(-40), 5, status: "ERROR", ct: ct);
@@ -146,6 +154,12 @@ public sealed class FleetCardPostgresBlockingLiveTests
             Assert.Null(none.BlockingRatePerHour);
             Assert.Null(none.ToHealthMetrics().BlockingCount);
 
+            var stopped = cards[StoppedServerId];
+            Assert.Equal((false, 0, 14L), (stopped.BlockingMeasured, stopped.BlockingCount, stopped.BlockingCaptures));
+            Assert.Equal(HealthSeverity.Unknown, stopped.BlockingSeverity);
+            Assert.Null(stopped.BlockingRatePerHour);
+            Assert.Null(stopped.ToHealthMetrics().BlockingCount);
+
             var young = cards[YoungServerId];
             Assert.True(young.BlockingMeasured);
             Assert.Equal(2, young.BlockingCount);
@@ -169,6 +183,7 @@ public sealed class FleetCardPostgresBlockingLiveTests
             /* The fleet total adds the measured servers and leaves the unmeasured one out (#7654). */
             var rollup = DarlingFleetReader.BuildRollup(cards.Values.ToList(), now, now.AddHours(-1), now);
             Assert.Equal(45, rollup.TotalBlockingEvents);
+            Assert.Equal((6, 8), (rollup.BlockingServersMeasured, rollup.TotalServers));
             Assert.Equal(HealthSeverity.Critical, rollup.TotalBlockingSeverity);
             Assert.Contains("SQL Server blocked waits", rollup.TotalBlockingDetail, StringComparison.Ordinal);
             Assert.Contains("PostgreSQL blocking captures", rollup.TotalBlockingDetail, StringComparison.Ordinal);

@@ -923,6 +923,15 @@ export function rollup(d) {
   /* #12948: a total of 0 that no card measured is "n/a", with no severity colour. */
   const blockingUnwatched = d.total_blocking_measured === false;
   const deadlocksUnwatched = d.total_deadlocks_measured === false;
+  /* A total some servers did not measure says how many did. `note` keeps its own words after it. */
+  const reachNote = (kind, unmeasured, servers, note) => {
+    const reach = unmeasured
+      ? "No server has a measured " + kind + " count for this window."
+      : servers > 0 && servers < d.total_servers
+      ? fmtInt(servers) + " of " + fmtInt(d.total_servers) + " servers measured."
+      : null;
+    return [reach, note ? plainText(note) : null].filter(Boolean).join(" ") || null;
+  };
   const deadlockClass = deadlocksUnwatched ? "" : totalClass(d.total_deadlock_severity) || (deadlockSub && deadlockSub.partial ? "warning" : "");
 
   /* Two fixed groups (server-band counts | event counts) split by a divider; a non-zero blocking / deadlock
@@ -943,7 +952,7 @@ export function rollup(d) {
         "Blocking (recent)",
         blockingUnwatched ? "" : totalClass(d.total_blocking_severity),
         null,
-        blockingUnwatched ? "No server's blocking was watched in this window." : d.total_blocking_detail ? plainText(d.total_blocking_detail) : null,
+        reachNote("blocking", blockingUnwatched, d.blocking_servers_measured, blockingUnwatched ? null : d.total_blocking_detail),
       ),
       /* The API's own note rides along as the tile's title — the causes and the two windows, in the words the
          service already renders for get_fleet_overview, so the hover is DETAIL on a signal that is already
@@ -953,7 +962,7 @@ export function rollup(d) {
         "Deadlocks (recent)",
         deadlockClass,
         deadlockSub,
-        coverage ? plainText(coverage.note) : null,
+        reachNote("deadlock", deadlocksUnwatched, d.deadlock_servers_measured, coverage ? coverage.note : null),
       ),
     ]),
   ]);
@@ -1115,7 +1124,7 @@ export function metricBands(c, store) {
     : c.is_postgres === true
     ? fmtInt(c.blocking_count) + (c.blocking_count === 1 ? " capture" : " captures")
     : fmtInt(c.blocking_count);
-  const blockingChipDetail = blockingUnmeasured && c.is_postgres !== true
+  const blockingChipDetail = blockingUnmeasured && (c.is_postgres !== true || c.blocking_captures > 0)
     ? notWatched
     : blockingUnmeasured
     ? "no blocking capture ran" + (windowWords ? " " + windowWords : "")
