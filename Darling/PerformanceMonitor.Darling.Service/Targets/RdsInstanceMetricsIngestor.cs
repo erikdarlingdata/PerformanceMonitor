@@ -122,6 +122,8 @@ public sealed class RdsInstanceMetricsIngestor
             throw;
         }
 
+        var stored = await store.TimeAsync(() => GetNewestStoredAsync(serverId, cancellationToken));
+
         IReadOnlyList<RdsMetricPoint> points;
 
         try
@@ -131,12 +133,20 @@ public sealed class RdsInstanceMetricsIngestor
             var isCluster = parsed.Kind == RdsEndpointKind.ClusterWriter;
 
             /* The members are what the ownership check already received, so they cost no AWS call (#12119). */
-            IReadOnlyList<string> members = isCluster
-                ? (_verifier.ShapeOf(parsed, host, serverId, AwsRoleKey.ScopeOf(role))?.Members ?? []).Select(m => m.MemberId).ToList()
+            IReadOnlyList<RdsMemberShape> shapes = isCluster
+                ? _verifier.ShapeOf(parsed, host, serverId, AwsRoleKey.ScopeOf(role))?.Members ?? []
                 : [];
+            var members = shapes.Select(m => m.MemberId).ToList();
+            var readers = shapes.Where(m => m.Role == "reader").Select(m => m.MemberId).ToList();
+
+            /* The older of the two volume series, or null when either has nothing stored. */
+            var volumeStoredUntil = RdsCloudWatchReader.BackfilledMetrics
+                .Select(name => stored.TryGetValue((parsed.Identifier, name), out var at) ? at : (DateTime?)null)
+                .Aggregate((a, b) => a is null || b is null ? null : a < b ? a : b);
 
             points = await RdsCloudWatchReader.ReadNewestAsync(
-                cloudWatch, isCluster, parsed.Identifier, (UtcNow ?? (() => DateTime.UtcNow))(), cancellationToken, members);
+                cloudWatch, isCluster, parsed.Identifier, (UtcNow ?? (() => DateTime.UtcNow))(), cancellationToken, members, readers,
+                volumeStoredUntil);
         }
         catch (Exception ex) when (AwsRoleAssumeException.Find(ex) is { } assume)
         {
@@ -155,8 +165,6 @@ public sealed class RdsInstanceMetricsIngestor
             throw new RdsControlPlaneUnavailableException(
                 ex.Message, RdsControlPlaneUnavailableException.IsRefusal(ex), RdsCloudWatchReader.RequiredActions, ex);
         }
-
-        var stored = await store.TimeAsync(() => GetNewestStoredAsync(serverId, cancellationToken));
 
         /* #12274: the allocated size the endpoint check already received is stored as synthetic rows, so a percent free exists for RDS storage. No extra AWS call is made, and a check that was switched off
            or did not describe a stand-alone instance leaves the GB floor as the only bar. The row is stamped with the time AWS was asked, so a cached answer is written once. */

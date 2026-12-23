@@ -47,7 +47,13 @@ public sealed class RdsTargetLoginException : RdsEndpointMismatchException
 /// <c>ParameterApplyStatus</c> of its parameter groups. <c>pending-reboot</c> means a parameter change waits for a reboot.</param>
 /// <param name="AllocatedStorageGb">#12274: a stand-alone instance's allocated storage in GiB. Null for a cluster member.</param>
 /// <param name="MaxAllocatedStorageGb">#12274: the storage autoscaling ceiling in GiB when autoscaling is on, else null.</param>
-public sealed record RdsMemberShape(string MemberId, string Role, string? ParameterGroupStatus, int? AllocatedStorageGb = null, int? MaxAllocatedStorageGb = null);
+/// <param name="InstanceClass">The instance class. Null when AWS did not say or the describe call failed.</param>
+/// <param name="StorageType">The storage type, a cluster's repeated on each member. Null means unknown.</param>
+/// <param name="MinAcu">The Serverless v2 minimum capacity in ACUs, a cluster's repeated on each member.</param>
+/// <param name="MaxAcu">The Serverless v2 maximum capacity in ACUs, a cluster's repeated on each member.</param>
+public sealed record RdsMemberShape(
+    string MemberId, string Role, string? ParameterGroupStatus, int? AllocatedStorageGb = null, int? MaxAllocatedStorageGb = null,
+    string? InstanceClass = null, string? StorageType = null, double? MinAcu = null, double? MaxAcu = null);
 
 /// <summary>The members the ownership check's describe call reported, and the time AWS was asked (#12056).</summary>
 public sealed record RdsEndpointShape(DateTime ObservedUtc, IReadOnlyList<RdsMemberShape> Members);
@@ -221,6 +227,12 @@ public sealed class RdsEndpointVerifier
         var (reported, shape) = await DescribeAsync(client, parsed, now, cancellationToken);
         var matches = Matches(host, reported);
 
+        /* One more describe per verdict (hourly): a cluster's answer does not carry its members' instance classes. */
+        if (matches && shape is not null && parsed.Kind != RdsEndpointKind.Instance)
+        {
+            shape = await WithInstanceClassesAsync(client, parsed.Identifier, shape, cancellationToken);
+        }
+
         Store(_verdicts, key, (matches, now), entry => entry.Item2);
 
         if (matches && shape is not null)
@@ -387,7 +399,8 @@ public sealed class RdsEndpointVerifier
                     [new RdsMemberShape(
                         instance.DBInstanceIdentifier ?? parsed.Identifier, role, statuses.Count == 0 ? null : string.Join(",", statuses),
                         instance.AllocatedStorage > 0 ? instance.AllocatedStorage : null,
-                        instance.MaxAllocatedStorage > 0 ? instance.MaxAllocatedStorage : null)]));
+                        instance.MaxAllocatedStorage > 0 ? instance.MaxAllocatedStorage : null,
+                        NullIfEmpty(instance.DBInstanceClass), NullIfEmpty(instance.StorageType))]));
         }
 
         DescribeDBClustersResponse clusters;
@@ -412,14 +425,48 @@ public sealed class RdsEndpointVerifier
         var addresses = new List<string?> { cluster.Endpoint, cluster.ReaderEndpoint };
         addresses.AddRange(cluster.CustomEndpoints ?? []);
 
+        /* AWS leaves StorageType out for Aurora Standard. */
+        var storageType = NullIfEmpty(cluster.StorageType)
+            ?? (cluster.Engine?.StartsWith("aurora", StringComparison.OrdinalIgnoreCase) == true ? "aurora" : null);
+        var scaling = cluster.ServerlessV2ScalingConfiguration;
+
         var members = (cluster.DBClusterMembers ?? [])
             .Where(member => !string.IsNullOrEmpty(member.DBInstanceIdentifier))
             .Select(member => new RdsMemberShape(
                 member.DBInstanceIdentifier,
                 member.IsClusterWriter == true ? "writer" : "reader",
-                string.IsNullOrEmpty(member.DBClusterParameterGroupStatus) ? null : member.DBClusterParameterGroupStatus))
+                NullIfEmpty(member.DBClusterParameterGroupStatus),
+                StorageType: storageType, MinAcu: scaling?.MinCapacity, MaxAcu: scaling?.MaxCapacity))
             .ToList();
 
         return (addresses, new RdsEndpointShape(now, members));
+    }
+
+    private static string? NullIfEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
+
+    /// <summary>Adds each member's instance class. A refused or failed call leaves the classes NULL and fails nothing.</summary>
+    private static async Task<RdsEndpointShape> WithInstanceClassesAsync(
+        IAmazonRDS client, string clusterIdentifier, RdsEndpointShape shape, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var response = await client.DescribeDBInstancesAsync(
+                new DescribeDBInstancesRequest { Filters = [new Filter { Name = "db-cluster-id", Values = [clusterIdentifier] }] },
+                cancellationToken);
+
+            var classes = (response.DBInstances ?? [])
+                .Where(instance => !string.IsNullOrEmpty(instance.DBInstanceIdentifier))
+                .GroupBy(instance => instance.DBInstanceIdentifier, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => NullIfEmpty(group.First().DBInstanceClass), StringComparer.OrdinalIgnoreCase);
+
+            return shape with
+            {
+                Members = shape.Members.Select(member => member with { InstanceClass = classes.GetValueOrDefault(member.MemberId) }).ToList(),
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return shape;
+        }
     }
 }

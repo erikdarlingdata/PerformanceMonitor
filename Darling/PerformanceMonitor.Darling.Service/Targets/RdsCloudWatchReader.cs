@@ -41,6 +41,12 @@ public static class RdsCloudWatchReader
     /// </summary>
     public static readonly TimeSpan Window = TimeSpan.FromMinutes(30);
 
+    /// <summary>The billed volume I/O, one value per 5 minutes (never scaled). Every point is kept, so a gap fills.</summary>
+    public static readonly IReadOnlyList<string> BackfilledMetrics = new[] { "VolumeReadIOPs", "VolumeWriteIOPs" };
+
+    /// <summary>How far back a gap in <see cref="BackfilledMetrics"/> is filled.</summary>
+    public static readonly TimeSpan BackfillLimit = TimeSpan.FromHours(24);
+
     /// <summary>The period a datapoint covers, in seconds. Five minutes is the coarsest period any signal here is published at.</summary>
     internal const int PeriodSeconds = 300;
 
@@ -58,6 +64,9 @@ public static class RdsCloudWatchReader
         /// is asked of an instance identifier only and a cluster is asked <c>AuroraReplicaLagMaximum</c> by its cluster dimension instead.
         /// </summary>
         InstanceOnly,
+
+        /// <summary>Published per instance and asked only of a cluster's reader members.</summary>
+        Reader,
     }
 
     /// <param name="Name">The CloudWatch metric name, also what is stored.</param>
@@ -75,6 +84,8 @@ public static class RdsCloudWatchReader
         new Signal("ReplicaLag", "seconds", SignalScope.Instance),
         new Signal("VolumeReadIOPs", "count", SignalScope.Cluster),
         new Signal("VolumeWriteIOPs", "count", SignalScope.Cluster),
+        new Signal("DatabaseConnections", "count", SignalScope.Reader),
+        new Signal("CPUUtilization", "percent", SignalScope.Reader),
     };
 
     private static readonly IReadOnlyList<string> s_requiredActions = RdsControlPlaneUnavailableException.Actions(GetMetricDataAction);
@@ -91,10 +102,15 @@ public static class RdsCloudWatchReader
     /// also asked in the same call, and its points carry <see cref="RdsMetricPoint.MemberId"/>. A member named like the
     /// cluster is skipped: its points would share the writer-role series' source id.
     /// </param>
-    /// <returns>Each signal's newest datapoint in the window, in <see cref="Signals"/> order, then each member's.</returns>
+    /// <param name="readerInstanceIds">The members that are readers. Only they are asked for the <see cref="SignalScope.Reader"/> signals.</param>
+    /// <param name="volumeStoredUntilUtc">A cluster: the older of the newest stored times of <see cref="BackfilledMetrics"/>. Null, or older
+    /// than <see cref="BackfillLimit"/>, reads that far back.</param>
+    /// <returns>Each signal's newest datapoint in the window, in <see cref="Signals"/> order, then each member's. A
+    /// <see cref="BackfilledMetrics"/> signal returns every datapoint read, oldest first.</returns>
     public static async Task<IReadOnlyList<RdsMetricPoint>> ReadNewestAsync(
         IAmazonCloudWatch cloudWatch, bool isCluster, string identifier, DateTime nowUtc, CancellationToken cancellationToken,
-        IReadOnlyList<string>? memberInstanceIds = null)
+        IReadOnlyList<string>? memberInstanceIds = null, IReadOnlyList<string>? readerInstanceIds = null,
+        DateTime? volumeStoredUntilUtc = null)
     {
         ArgumentNullException.ThrowIfNull(cloudWatch);
         ArgumentException.ThrowIfNullOrEmpty(identifier);
@@ -103,6 +119,7 @@ public static class RdsCloudWatchReader
         {
             SignalScope.Cluster => isCluster,
             SignalScope.InstanceOnly => !isCluster,
+            SignalScope.Reader => false,
             _ => true,
         }).Select(s => (Signal: s, Member: (string?)null)).ToList();
 
@@ -116,7 +133,9 @@ public static class RdsCloudWatchReader
                 .Where(id => !string.IsNullOrEmpty(id) && !string.Equals(id, identifier, StringComparison.OrdinalIgnoreCase))
                 .Distinct(StringComparer.Ordinal))
             {
-                asked.AddRange(Signals.Where(s => s.Scope != SignalScope.Cluster).Select(s => (Signal: s, Member: (string?)member)));
+                var isReader = readerInstanceIds?.Contains(member, StringComparer.Ordinal) == true;
+                asked.AddRange(Signals.Where(s => s.Scope != SignalScope.Cluster && (s.Scope != SignalScope.Reader || isReader))
+                    .Select(s => (Signal: s, Member: (string?)member)));
             }
         }
 
@@ -146,6 +165,16 @@ public static class RdsCloudWatchReader
         }
 
         var newest = new Dictionary<int, (DateTime At, double Value)>();
+        var backfill = new Dictionary<int, SortedDictionary<DateTime, double>>();
+        var recent = nowUtc - Window;
+        var start = recent;
+
+        if (isCluster)
+        {
+            var limit = nowUtc - BackfillLimit;
+            var from = volumeStoredUntilUtc is { } until && until > limit ? until : limit;
+            start = from < recent ? from : recent;
+        }
 
         try
         {
@@ -158,7 +187,7 @@ public static class RdsCloudWatchReader
                 var response = await cloudWatch.GetMetricDataAsync(
                     new GetMetricDataRequest
                     {
-                        StartTime = nowUtc - Window,
+                        StartTime = start,
                         EndTime = nowUtc,
                         MetricDataQueries = queries,
                         ScanBy = ScanBy.TimestampDescending,
@@ -183,6 +212,23 @@ public static class RdsCloudWatchReader
                         var at = timestamps[p];
                         var value = values[p];
 
+                        if (BackfilledMetrics.Contains(asked[index].Signal.Name))
+                        {
+                            if (!backfill.TryGetValue(index, out var series))
+                            {
+                                backfill[index] = series = [];
+                            }
+
+                            series[at] = value;
+                            continue;
+                        }
+
+                        /* A widened window is for the backfilled metrics only: an older point of another signal is not its newest news. */
+                        if (start < recent && at < recent)
+                        {
+                            continue;
+                        }
+
                         /* The order a page comes in is not relied on, and a series split over pages keeps its newest point. */
                         if (!newest.TryGetValue(index, out var held) || at > held.At)
                         {
@@ -204,10 +250,13 @@ public static class RdsCloudWatchReader
         }
 
         return Enumerable.Range(0, asked.Count)
-            .Where(newest.ContainsKey)
-            .Select(i => new RdsMetricPoint(
-                asked[i].Signal.Name, asked[i].Signal.Unit, DateTime.SpecifyKind(newest[i].At, DateTimeKind.Utc), newest[i].Value, asked[i].Member))
+            .SelectMany(i => backfill.TryGetValue(i, out var series)
+                ? series.Select(p => Point(i, p.Key, p.Value))
+                : newest.TryGetValue(i, out var held) ? [Point(i, held.At, held.Value)] : [])
             .ToList();
+
+        RdsMetricPoint Point(int i, DateTime at, double value) => new(
+            asked[i].Signal.Name, asked[i].Signal.Unit, DateTime.SpecifyKind(at, DateTimeKind.Utc), value, asked[i].Member);
     }
 
     /// <summary>
