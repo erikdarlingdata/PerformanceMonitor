@@ -45,6 +45,15 @@ if (scenario === "periods") {
   out.failed = { notes: failed.notes, rows: failed.rows.length };
   out.none = { notes: none.notes, rows: none.rows.length };
   out.partly = { notes: partly.notes, rows: partly.rows.length };
+} else if (scenario === "cut") {
+  const lists = (truncated) => model.buildSection(def("queries"), good({ truncated, queries: [] }), good({ queries: [query("1", 2, 8)] })).rows;
+  out.whole = lists(false);
+  out.cut = lists(true);
+} else if (scenario === "databases") {
+  const inDb = (database_name, plan_hash) => ({ database_name, queryid: "7", plan_hash, query_text: "q" });
+  const mixed = model.sharedQueryIds([{ database_name: "a", queryid: "7" }], [{ database_name: "b", queryid: "7" }]);
+  const s = model.buildSection(def("plans"), good({ plans: [inDb("a", "h1")] }), good({ plans: [inDb("a", "h1"), inDb("b", "h2")] }), mixed);
+  out.plans = { rows: s.rows.length, notes: s.notes };
 } else if (scenario === "cap") {
   const before = [], after = [];
   for (let i = 1; i <= 25; i++) { before.push(query(String(i), 1, 1000)); after.push(query(String(i), 1, 1000 + i * (i % 2 ? 1 : -1))); }
@@ -59,7 +68,7 @@ if (scenario === "periods") {
   out.back = model.compareQueryRoute(model.compareHref(state));
   out.odd = model.compareQueryRoute("#/pg-compare?server=s&hours=99&with=never&end=nonsense");
   out.other = model.compareQueryRoute("#/pg-query?server=s");
-} else if (scenario === "page") {
+} else if (scenario === "page" || scenario === "sampled") {
   const asked = [];
   globalThis.fetch = async (path, init) => {
     const u = new URL(path, "http://x");
@@ -69,7 +78,12 @@ if (scenario === "periods") {
     const later = p.get("as_of") === "2026-03-10T12:00:00.000Z";
     let body = {};
     if (tool === "get_pg_top_queries") body = { queries: [query("1", later ? 4 : 2, later ? 40 : 10, "<b>bold</b>")] };
-    if (tool === "get_pg_wait_stats" && later) body = { status: "error", message: "wait read broke" };
+    if (tool === "get_pg_wait_stats" && scenario === "page" && later) body = { status: "error", message: "wait read broke" };
+    if (tool === "get_pg_wait_stats" && scenario === "sampled") body = { status: "not_collected", message: "not this engine" };
+    if (tool === "get_pg_wait_sampling") {
+      const row = (queryid, ms) => ({ event_type: "IO", wait_event: "DataFileRead", queryid, estimated_wait_ms: ms });
+      body = { waits: later ? [row("1", 30), row("2", 20)] : [row("1", 10)] };
+    }
     if (tool === "get_pg_server_config_changes") body = { changes: [{ changed_at: "2026-03-10T10:00:00Z", name: "work_mem", old_value: "4MB", new_value: "8MB" }] };
     return { ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => JSON.stringify(body) };
   };

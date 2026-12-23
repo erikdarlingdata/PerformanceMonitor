@@ -88,11 +88,11 @@ export function formatValue(v) {
   return String(Math.round(v * 1000) / 1000);
 }
 
-/** "from, to, percent". A value that was zero before has no percent and reads "new". */
-export function changeText(from, to) {
+/** "from, to, percent". A value that was zero before has no percent and reads "new", unless a mark column says so. */
+export function changeText(from, to, sayNew = true) {
   const head = formatValue(from) + ", " + formatValue(to);
   if (from == null || to == null) return head;
-  if (from === 0) return to === 0 ? head : head + ", new";
+  if (from === 0) return to === 0 || !sayNew ? head : head + ", new";
   const pct = ((to - from) / Math.abs(from)) * 100;
   return head + ", " + (pct >= 0 ? "+" : "") + pct.toFixed(1) + "%";
 }
@@ -103,8 +103,9 @@ const size = (p) => (p ? Math.abs((p.to ?? 0) - (p.from ?? 0)) : 0);
 /**
  * Matches the two periods' rows on `keyOf`. `spec.sums` are totals added per key, `spec.derive` makes figures from the
  * summed totals. A row whose figures are zero or unmeasured in both periods is left out. Biggest difference first.
+ * `cutList` says which period's list was cut at `spec.limit`: a row missing there is unknown, neither new nor gone.
  */
-export function matchRows(earlierRows, laterRows, spec) {
+export function matchRows(earlierRows, laterRows, spec, cutList = {}) {
   const gather = (rows) => {
     const map = new Map();
     for (const r of Array.isArray(rows) ? rows : []) {
@@ -123,14 +124,16 @@ export function matchRows(earlierRows, laterRows, spec) {
     const b = before.get(id);
     const a = after.get(id);
     const figures = spec.columns.map((c) => {
-      const read = (side) => {
-        if (!side) return 0;
+      const read = (side, wasCut) => {
+        if (!side) return wasCut ? null : 0;
         return c.of ? c.of(side.totals) : side.totals[c.id] ?? null;
       };
-      return { from: read(b), to: read(a) };
+      return { from: read(b, cutList.earlier), to: read(a, cutList.later) };
     });
     if (figures.every(emptyPair)) continue;
-    out.push({ label: (a || b).label, mark: !b ? "new" : !a ? "gone" : "", figures });
+    const below = "below top " + spec.limit;
+    const mark = !b ? (cutList.earlier ? below : "new") : !a ? (cutList.later ? below : "gone") : "";
+    out.push({ label: (a || b).label, mark, figures });
   }
   return out.sort((x, y) => size(y.figures[0]) - size(x.figures[0]));
 }
@@ -202,22 +205,35 @@ function pair(before, after, absentIsZero) {
     .map((label) => ({ label, from: gap(before, label), to: gap(after, label) }));
 }
 
-const queryLabel = (r) => (r.database_name ?? r.database ?? "") + ": " + cut(r.query_text || "queryid " + r.queryid, QUERY_TEXT_CAP);
+const queryText = (r) => cut(r.query_text || "queryid " + r.queryid, QUERY_TEXT_CAP);
+const queryLabel = (r) => (r.database_name ?? "") + ": " + queryText(r);
 
-function matched(earlier, later, rowsKey, spec) {
-  return matchRows(earlier.data[rowsKey], later.data[rowsKey], spec)
-    .map((r) => [r.label, r.mark, ...r.figures.map((f) => changeText(f.from, f.to))]);
+function matched(earlierRows, laterRows, earlier, later, spec) {
+  const cutList = { earlier: earlier.data.truncated === true, later: later.data.truncated === true };
+  return matchRows(earlierRows, laterRows, spec, cutList)
+    .map((r) => [r.label, r.mark, ...r.figures.map((f) => changeText(f.from, f.to, false))]);
+}
+
+/* The queryids the top query lists hold under more than one database. A captured plan carries no database, so these mix. */
+export function sharedQueryIds(...lists) {
+  const seen = new Map();
+  for (const r of lists.flatMap((l) => l || [])) {
+    const id = String(r.queryid);
+    if (!seen.has(id)) seen.set(id, new Set());
+    seen.get(id).add(r.database_name);
+  }
+  return new Set([...seen].filter(([, databases]) => databases.size > 1).map(([id]) => id));
 }
 
 /* Queries that ran under a plan shape in the later period which the earlier one did not hold. */
-export function planChanges(earlierPlans, laterPlans) {
+export function planChanges(earlierPlans, laterPlans, mixed = new Set()) {
   const byQuery = (rows) => {
     const map = new Map();
     for (const r of rows || []) {
       if (!r || r.plan_hash == null) continue;
       const id = String(r.queryid);
       let q = map.get(id);
-      if (!q) map.set(id, (q = { label: queryLabel(r), hashes: new Set(), ms: 0 }));
+      if (!q) map.set(id, (q = { label: queryText(r), hashes: new Set(), ms: 0 }));
       q.hashes.add(String(r.plan_hash));
       q.ms += num(r.total_duration_ms) || 0;
     }
@@ -227,7 +243,7 @@ export function planChanges(earlierPlans, laterPlans) {
   const changed = [];
   for (const [id, q] of byQuery(laterPlans)) {
     const b = before.get(id);
-    if (b && [...q.hashes].some((h) => !b.hashes.has(h))) {
+    if (!mixed.has(id) && b && [...q.hashes].some((h) => !b.hashes.has(h))) {
       changed.push({ ms: q.ms, row: [q.label, [...b.hashes].join(" "), [...q.hashes].join(" ")] });
     }
   }
@@ -246,24 +262,24 @@ export const SECTIONS = [
   {
     id: "queries", title: "Top queries", read: "get_pg_top_queries", limit: 100,
     headers: ["Query", "Mark", "Total ms", "Calls", "Ms per call"],
-    rows: (e, l) => matched(e, l, "queries", {
-      keyOf: (r) => [r.database_name, r.queryid], labelOf: queryLabel, sums: ["total_exec_time_ms", "calls"],
+    rows: (e, l) => matched(e.data.queries, l.data.queries, e, l, {
+      limit: 100, keyOf: (r) => [r.database_name, r.queryid], labelOf: queryLabel, sums: ["total_exec_time_ms", "calls"],
       columns: [...FIGURES("total_exec_time_ms", "calls"), { of: (t) => (t.calls > 0 ? t.total_exec_time_ms / t.calls : 0) }],
     }),
   },
   {
     id: "waits", title: "Waits", read: "get_pg_wait_stats", limit: 100,
     headers: ["Wait", "Mark", "Wait ms", "Waits"],
-    rows: (e, l) => matched(e, l, "waits", {
-      keyOf: (r) => [r.wait_type, r.wait_event], labelOf: (r) => r.wait_type + ": " + r.wait_event,
+    rows: (e, l) => matched(e.data.waits, l.data.waits, e, l, {
+      limit: 100, keyOf: (r) => [r.wait_type, r.wait_event], labelOf: (r) => r.wait_type + ": " + r.wait_event,
       sums: ["total_wait_time_ms", "waits"], columns: FIGURES("total_wait_time_ms", "waits"),
     }),
   },
   {
     id: "io", title: "I/O", read: "get_pg_io_stats", limit: 100,
     headers: ["Source", "Mark", "Reads", "Read ms", "Writes"],
-    rows: (e, l) => matched(e, l, "combinations", {
-      keyOf: (r) => [r.backend_type, r.object_type, r.context], labelOf: (r) => [r.backend_type, r.object_type, r.context].join(", "),
+    rows: (e, l) => matched(e.data.combinations, l.data.combinations, e, l, {
+      limit: 100, keyOf: (r) => [r.backend_type, r.object_type, r.context], labelOf: (r) => [r.backend_type, r.object_type, r.context].join(", "),
       sums: ["reads", "read_time_ms", "writes"], columns: FIGURES("reads", "read_time_ms", "writes"),
     }),
   },
@@ -280,20 +296,36 @@ export const SECTIONS = [
   {
     id: "plans", title: "Changed plans", read: "get_pg_plans", limit: 100,
     headers: ["Query", "Earlier plans", "Later plans"],
-    rows: (e, l) => planChanges(e.data.plans, l.data.plans),
+    rows: (e, l, mixed) => planChanges(e.data.plans, l.data.plans, mixed),
+    note: (e, l, mixed) => (mixed && mixed.size ? "Queries in more than one database are left out." : null),
   },
 ];
+
+/* The waits of a server without measured wait totals: the sampled read, one row per wait and query, added up per wait. */
+const sampledMs = (rows) => (rows || []).map((r) => ({ ...r, ms: num(r.estimated_wait_ms) ?? (num(r.session_seconds) ?? 0) * 1000 }));
+
+export const SAMPLED_WAITS = {
+  id: "waits", title: "Waits", read: "get_pg_wait_sampling", limit: 1000,
+  headers: ["Wait", "Mark", "Sampled wait ms (estimate)"],
+  rows: (e, l) => matched(sampledMs(e.data.waits), sampledMs(l.data.waits), e, l, {
+    limit: 1000, keyOf: (r) => [r.event_type, r.wait_event], labelOf: (r) => r.event_type + ": " + r.wait_event,
+    sums: ["ms"], columns: FIGURES("ms"),
+  }),
+  note: (e, l) => (e.data.truncated || l.data.truncated ? "Totals cover the top 1000 wait and query rows." : null),
+};
 
 export const CONFIG_SECTION = { id: "config", title: "Configuration changes", read: "get_pg_server_config_changes", headers: ["Changed at", "Setting", "Old", "New"] };
 
 /* One two-sided section as drawn and as printed. A side that answered no data or an error is named and nothing is compared. */
-export function buildSection(def, earlier, later) {
+export function buildSection(def, earlier, later, mixed) {
   const notes = [];
   for (const [name, side] of [["Earlier", earlier], ["Later", later]]) {
     if (!side.ok) notes.push(name + " period: " + side.why);
     else if (side.partial) notes.push(name + " period: partly collected.");
   }
-  const rows = earlier.ok && later.ok ? def.rows(earlier, later) : null;
+  const rows = earlier.ok && later.ok ? def.rows(earlier, later, mixed) : null;
+  const note = rows && def.note ? def.note(earlier, later, mixed) : null;
+  if (note) notes.push(note);
   return finish(def, notes, rows);
 }
 

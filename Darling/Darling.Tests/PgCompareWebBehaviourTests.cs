@@ -72,7 +72,7 @@ public sealed class PgCompareWebBehaviourTests
 
         Assert.Equal(3, rows.Length);
         Assert.Equal(new[] { "app: select 1", "", "100, 400, +300.0%", "10, 20, +100.0%", "10, 20, +100.0%" }, rows[0]);
-        Assert.Equal(new[] { "app: select 3", "new", "0, 8, new", "0, 2, new", "0, 4, new" }, rows[1]);
+        Assert.Equal(new[] { "app: select 3", "new", "0, 8", "0, 2", "0, 4" }, rows[1]);
         Assert.Equal(new[] { "app: select 2", "gone", "5, 0, -100.0%", "1, 0, -100.0%", "5, 0, -100.0%" }, rows[2]);
         Assert.Equal("0, 5, new", r.GetProperty("zeroThenSome").GetString());
     }
@@ -112,7 +112,36 @@ public sealed class PgCompareWebBehaviourTests
         var row = lines.Single(l => l.StartsWith("| app: select"));
         Assert.StartsWith("| app: select a \\| b from t\\\\ xxx", row);
         Assert.Contains("x... | new |", row);
+        Assert.DoesNotContain(", new", row);
         Assert.Equal(200 - "select a | b\nfrom t\\ ".Length, row.Count(c => c == 'x'));
+    }
+
+    [Fact]
+    public void ARowMissingFromACutList_IsNeitherNewNorGone()
+    {
+        var r = Run("cut");
+
+        Assert.Equal("new", Strings(r.GetProperty("whole")[0])[1]);
+        Assert.Equal(new[] { "app: select 1", "below top 100", "\u2014, 8", "\u2014, 2", "\u2014, 4" }, Strings(r.GetProperty("cut")[0]));
+    }
+
+    [Fact]
+    public void AQueryIdInTwoDatabases_IsNotReportedAsAChangedPlan()
+    {
+        var plans = Run("databases").GetProperty("plans");
+
+        Assert.Equal(0, plans.GetProperty("rows").GetInt32());
+        Assert.Contains("Queries in more than one database are left out.", Strings(plans.GetProperty("notes")));
+    }
+
+    [Fact]
+    public void AServerWithoutMeasuredWaits_ShowsTheSampledTotals()
+    {
+        var r = Run("sampled");
+        var waits = r.GetProperty("sections").EnumerateArray().Single(s => s.GetProperty("id").GetString() == "waits");
+
+        Assert.Equal(new[] { "IO: DataFileRead", "", "10, 50, +400.0%" }, Strings(waits.GetProperty("cells")));
+        Assert.Equal(16, r.GetProperty("asked").GetArrayLength());
     }
 
     [Fact]

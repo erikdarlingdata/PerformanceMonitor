@@ -11,7 +11,7 @@
 import { el, mount, loadingStrip, errorStrip, localTime, onPageLeave, readToolWithinKeptHistory, storeHash } from "../util.js";
 import { downloadText } from "../grid-tools.js";
 import {
-  WITH_OPTIONS, SECTIONS, CONFIG_SECTION, periods, sideOf, buildSection, buildConfigSection, periodText, reportMarkdown, compareHref, clampHours,
+  WITH_OPTIONS, SECTIONS, SAMPLED_WAITS, CONFIG_SECTION, sharedQueryIds, periods, sideOf, buildSection, buildConfigSection, periodText, reportMarkdown, compareHref, clampHours,
 } from "./pg-compare-model.js";
 
 let pageAbort = null;
@@ -95,7 +95,7 @@ export async function renderPgCompare(main, route) {
       controls(state),
       save,
     ]),
-    el("h2", { text: state.server }),
+    el("h2", { text: "Compare periods" }),
     el("div", { text: "Earlier: " + report.earlier }),
     el("div", { text: "Later: " + report.later }),
     el("p", { class: "muted", text: "Each value: earlier, later, change." }),
@@ -105,8 +105,18 @@ export async function renderPgCompare(main, route) {
   const ask = (read, window, hours, limit) => {
     const params = { server: state.server, hours, as_of: new Date(window.endMs).toISOString() };
     if (limit) params.limit = limit;
+    if (read === SAMPLED_WAITS.read) params.full_text = false;
     return readToolWithinKeptHistory(read, params, signal).catch((e) => ({ kind: "error", message: String((e && e.message) || e) }));
   };
+
+  const both = async (def) => [def, ...(await Promise.all([ask(def.read, p.earlier, state.hours, def.limit), ask(def.read, p.later, state.hours, def.limit)]))];
+  /* Measured wait totals exist on some engines only. The later period is asked first, so a server without them costs one read here. */
+  const waits = async (def) => {
+    const later = await ask(def.read, p.later, state.hours, def.limit);
+    if (sideOf(later).status === "not_collected") return both(SAMPLED_WAITS);
+    return [def, await ask(def.read, p.earlier, state.hours, def.limit), later];
+  };
+  let mixed = new Set();
 
   const drawn = [];
   const show = (section) => {
@@ -117,13 +127,12 @@ export async function renderPgCompare(main, route) {
 
   for (let i = 0; i < SECTIONS.length; i += AT_ONCE) {
     const batch = SECTIONS.slice(i, i + AT_ONCE);
-    const answers = await Promise.all(batch.map((def) =>
-      Promise.all([ask(def.read, p.earlier, state.hours, def.limit), ask(def.read, p.later, state.hours, def.limit)])));
+    const answers = await Promise.all(batch.map((def) => (def.id === "waits" ? waits(def) : both(def))));
     if (signal.aborted) return;
-    batch.forEach((def, j) => {
-      const [earlier, later] = answers[j];
+    answers.forEach(([def, earlier, later]) => {
       try {
-        show(buildSection(def, sideOf(earlier), sideOf(later)));
+        if (def.id === "queries") mixed = sharedQueryIds(sideOf(earlier).data?.queries, sideOf(later).data?.queries);
+        show(buildSection(def, sideOf(earlier), sideOf(later), mixed));
       } catch (e) {
         show({ id: def.id, title: def.title, headers: def.headers, notes: ["This section failed: " + ((e && e.message) || e)], rows: [] });
       }
