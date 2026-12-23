@@ -22,7 +22,7 @@ const NULLABLE = new Set(["analysis.uncorroborated_route"]);
 /* One draft per section being edited, in module scope so the 60 s repaint keeps it. */
 const drafts = new Map();
 
-export function clearSettingsDrafts() {
+export function clearSectionDrafts() {
   drafts.clear();
 }
 

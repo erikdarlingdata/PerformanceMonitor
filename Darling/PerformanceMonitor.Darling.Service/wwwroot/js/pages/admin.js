@@ -34,7 +34,7 @@ import { severityLabel } from "./analysis-findings.js";
 import { writeNote, startPractice, writeAccess, SIGN_IN_SENTENCE, NOTE_MAX_LENGTH, NOTE_MAX_DAYS, NOTE_DEFAULT_DAYS } from "../investigation-writes.js";
 import { dailyReportEditor, dailyReportPreviewOnly, clearDailyReportDraft } from "./admin-daily-report.js";
 import { databaseProtectionEditor, clearDatabaseProtectionDraft } from "./admin-database-protection.js";
-import { sectionNodes, clearSettingsDrafts } from "./admin-settings-edit.js";
+import { sectionNodes, clearSectionDrafts } from "./admin-settings-edit.js";
 import { buildAgentChanges, resetAgentChangesStatus } from "./admin-agent-changes.js";
 import { buildServerActions, resetServerActionsStatus, engineWord } from "./admin-server-actions.js";
 import { buildPeople, resetPeopleStatus } from "./admin-people.js";
@@ -2261,7 +2261,7 @@ function showsServers(hash) {
 function clearSettingsDrafts() {
   clearDailyReportDraft();
   clearDatabaseProtectionDraft();
-  clearSettingsDrafts();
+  clearSectionDrafts();
 }
 
 /* The one hashchange listener (D6, review finding 6). Another Admin tab is seen by renderAdmin, but leaving the page for
