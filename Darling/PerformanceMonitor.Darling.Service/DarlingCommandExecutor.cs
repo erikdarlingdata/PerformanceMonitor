@@ -365,6 +365,14 @@ WHERE status = 'in_progress'
                 return new CommandOutcome(true, "alert read health fetched",
                     JsonSerializer.Serialize(Mcp.DarlingMcpDataTools.AlertReadHealthBlock(reading), McpHelpers.JsonOptions));
 
+            case CommandKind.TestCustomAlertRule:
+            {
+                /* The web route's tool method, so the viewer's answer cannot differ from the web's (#12805). */
+                TestCustomAlertRuleArgs.TryParse(command.ArgsJson, out var testRuleId, out var testDefinition);
+                var tested = await Mcp.DarlingMcpCustomAlertTools.TestCustomAlertRule(_postgres, testRuleId, testDefinition);
+                return new CommandOutcome(true, "alert rule tested", tested);
+            }
+
             case CommandKind.FetchActiveQueries:
                 /* Worker-delegated like fetch_plan (needs the target's LIVE connection to read the running-request
                    DMVs). Takes NO args — the target_server_id on the command row is the whole request; the host
@@ -648,6 +656,12 @@ WHERE status = 'in_progress'
                 return command.TargetServerId is int
                     ? new CommandPlan(CommandKind.FetchAlertReadHealth, null, null, "alert read health fetched", null)
                     : Fail("fetch_alert_read_health requires target_server_id");
+
+            case "test_custom_alert_rule":
+                /* #12805: reads the store only; no target server. */
+                return TestCustomAlertRuleArgs.TryParse(command.ArgsJson, out _, out _)
+                    ? new CommandPlan(CommandKind.TestCustomAlertRule, null, null, "alert rule tested", null)
+                    : Fail("test_custom_alert_rule args_json was missing or malformed");
 
             default:
                 return Fail("unknown command_type");
@@ -1260,6 +1274,9 @@ public enum CommandKind
     /// <c>get_collection_health</c> gives them, in result_json. Read-only.</summary>
     FetchAlertReadHealth,
 
+    /// <summary><c>test_custom_alert_rule</c> (#12805): evaluate a saved or unsaved rule once, as the web's Test does, in result_json. Read-only.</summary>
+    TestCustomAlertRule,
+
     /// <summary><c>test_hypothetical_index</c>: plan one stored statement twice on a PostgreSQL target — with and
     /// without a candidate index the planner can see but nothing builds — and report whether it would be used
     /// (#2612). Nothing is executed, nothing is written, and the experiment is undone before the call returns.</summary>
@@ -1270,6 +1287,36 @@ public enum CommandKind
 
     /// <summary>Bad arguments or an unknown command_type — report failed without touching the store.</summary>
     Fail,
+}
+
+/// <summary>The arguments of <c>test_custom_alert_rule</c> (#12805): the body <c>/api/alerts/test</c> takes, <c>{rule_id}</c> or <c>{definition}</c>.</summary>
+internal static class TestCustomAlertRuleArgs
+{
+    internal static bool TryParse(string? json, out long? ruleId, out string? definitionJson)
+    {
+        ruleId = null;
+        definitionJson = null;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (System.Text.Json.Nodes.JsonNode.Parse(json) is not System.Text.Json.Nodes.JsonObject obj)
+            {
+                return false;
+            }
+
+            ruleId = obj["rule_id"] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<long>(out var id) ? id : null;
+            definitionJson = obj["definition"]?.ToJsonString();
+            return ruleId is not null || definitionJson is not null;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
 }
 
 /// <summary>The arguments of <c>set_server_action</c> (#6269): <c>{action, enabled}</c>. Both are required and <c>enabled</c> must be a JSON boolean.
