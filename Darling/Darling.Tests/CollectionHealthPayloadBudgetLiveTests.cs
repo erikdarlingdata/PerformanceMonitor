@@ -527,7 +527,7 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
             Assert.False(web.GetProperty("truncated").GetBoolean());
             Assert.Equal(sqlServerCollectors.Length, web.GetProperty("collectors").GetArrayLength());
 
-            var mcpLog = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionLog(postgres, ServerName, limit: 200, full_text: true)).RootElement;
+            var mcpLog = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionLog(postgres, ServerName, hours_back: 168, limit: 200, full_text: true)).RootElement;
             var webLog = await WebReadAsync(postgres, "get_collection_log", ct);
             Assert.True(mcpLog.GetProperty("runs_returned").GetInt32() < webLog.GetProperty("runs_returned").GetInt32());
             Assert.Equal(webLog.GetProperty("runs_total").GetInt32(), webLog.GetProperty("runs_returned").GetInt32() + Math.Max(0, webLog.GetProperty("runs_total").GetInt32() - 200));
@@ -543,7 +543,7 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
     private static async Task<JsonElement> WebReadAsync(NpgsqlDataSource postgres, string read, System.Threading.CancellationToken ct)
     {
         var context = new Microsoft.AspNetCore.Http.DefaultHttpContext { RequestAborted = ct };
-        context.Request.QueryString = new Microsoft.AspNetCore.Http.QueryString("?server=" + Uri.EscapeDataString(ServerName));
+        context.Request.QueryString = new Microsoft.AspNetCore.Http.QueryString("?server=" + Uri.EscapeDataString(ServerName) + "&hours=168");
         return JsonDocument.Parse(await DarlingWebEndpoints.BuildReadDispatch()[read](context, postgres, null!)).RootElement;
     }
 
