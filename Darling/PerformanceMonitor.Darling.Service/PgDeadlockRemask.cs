@@ -136,7 +136,8 @@ FROM
            OR (d.collection_time >= $1::timestamp
                AND (d.collection_time, d.server_id) > ($1::timestamp, $2::integer)))
     ORDER BY d.collection_time, d.server_id
-    FETCH FIRST $3 ROWS WITH TIES
+    /* #12831: a limit the planner knows is pushed into a compressed chunk's sort, which then fails on WITH TIES. */
+    FETCH FIRST (SELECT $3) ROWS WITH TIES
 ) AS p
 CROSS JOIN LATERAL (SELECT {PgDeadlockLogParser.RawGraphHashSql("p.deadlock_hash", "p.graph_text")} AS raw_hash) AS r
 ORDER BY p.collection_time, p.server_id";
