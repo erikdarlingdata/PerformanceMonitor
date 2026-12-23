@@ -1152,9 +1152,13 @@ internal static class PgDisplay
 
     internal sealed record ConnectionLine(string Label, double[] Times, double[] Values);
 
-    /// <summary>Connections by state, with the ceiling as a flat line when there is one.</summary>
+    /// <summary>The ceiling as a number in the chart's note, so it does not scale the axis. Empty when there is none.</summary>
+    internal static string UsableCeilingNote(long? usableCeiling) =>
+        usableCeiling is { } ceiling ? $"Usable ceiling: {Count(ceiling)} connections." : "";
+
+    /// <summary>Connections by state.</summary>
     internal static List<ConnectionLine> ConnectionStateLines(
-        IReadOnlyList<DarlingPgConnectionStatsReader.PgConnectionTrendPoint> points, long? usableCeiling)
+        IReadOnlyList<DarlingPgConnectionStatsReader.PgConnectionTrendPoint> points)
     {
         var lines = new List<ConnectionLine>();
         if (points.Count == 0)
@@ -1171,11 +1175,6 @@ internal static class PgDisplay
         lines.Add(Line("Idle in transaction", p => p.IdleInTransaction));
         lines.Add(Line("Hidden", p => p.Hidden));
         lines.Add(Line("Other", p => p.Other));
-        if (usableCeiling is { } ceiling)
-        {
-            lines.Add(Line("Usable ceiling", _ => ceiling));
-        }
-
         return lines;
     }
 
@@ -1213,7 +1212,7 @@ internal static class PgDisplay
             Connections = Count(g.Connections),
             NewConnections = Count(g.NewConnections),
             LongIdle = Count(g.LongIdleConnections),
-            MaxStateSeconds = g.MaxStateSeconds is { } seconds ? Count(seconds) : NotApplicableText,
+            MaxStateSeconds = g.MaxStateSeconds is { } seconds ? DurationText(seconds) : NotApplicableText,
             Peak = Count(g.PeakConnections),
             PeakTime = Timestamp(g.PeakTimeUtc),
             ConnectionsSort = g.Connections,

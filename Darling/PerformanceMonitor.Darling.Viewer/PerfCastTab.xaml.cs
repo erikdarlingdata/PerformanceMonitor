@@ -338,6 +338,12 @@ public partial class PerfCastTab : UserControl
         _inFlight?.Dispose();
         _inFlight = null;
         var gen = _loads.Claim(nameof(LoadProjectionAsync));
+        if (_planRiskPending)
+        {
+            _planRiskPending = false;
+            ShowPlanRisk(new ViewerPerfCastPlanRisk(ViewerPerfCastPlanRisk.Stopped, PlanRiskStoppedText, null));
+        }
+
         var query = CurrentQuery();
         if (_read == null || query == null)
         {
@@ -354,11 +360,16 @@ public partial class PerfCastTab : UserControl
         timer.Surface = $"PerfCast > {query.Server.DisplayName}";
         try
         {
-            var read = await ViewerServerTab.Timed(timer, "perfcast projection read", _read(query with { Timer = timer }, cts.Token));
+            var read = await ViewerServerTab.Timed(timer, "perfcast projection read", _read(query with { Timer = timer, PlanRiskLater = true }, cts.Token));
             if (_loads.Superseded(nameof(LoadProjectionAsync), gen))
             {
                 /* A newer pick took over while this read returned normally: a slow one still leaves its line, its reads still out marked
                    stopped by a newer pick (#11075). */
+                if (read.PendingPlanRisk is { } dropped)
+                {
+                    await ((Task)dropped).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+                }
+
                 timer.MarkSuperseded();
                 timer.FinishAndLog("PerfCast", SlowLoadSink);
                 return;
@@ -367,6 +378,15 @@ public partial class PerfCastTab : UserControl
             timer.Step("show projection", () => Show(read));
             LastRefreshedIndicator.Text = "Last refreshed " + ViewerTimeHelper.RefreshedStamp();
             StatusChanged?.Invoke($"perfcast: refreshed {ViewerTimeHelper.RefreshedStamp()}");
+            if (read.PendingPlanRisk is { } pending)
+            {
+                await ShowPendingPlanRiskAsync(pending, gen, cts.Token);
+                if (_loads.Superseded(nameof(LoadProjectionAsync), gen))
+                {
+                    timer.MarkSuperseded();
+                }
+            }
+
             timer.FinishAndLog("PerfCast", SlowLoadSink);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
@@ -388,6 +408,40 @@ public partial class PerfCastTab : UserControl
 
     /// <summary>Whether a read's answer is on screen: set by <see cref="Show"/>, false after Show(null) (no server, or a cleared view).</summary>
     private bool _answerShown;
+
+    /// <summary>True while the shown answer's plan risk read is still running.</summary>
+    private bool _planRiskPending;
+
+    internal const string PlanRiskLoadingText = "Reading the stored plans.";
+
+    internal const string PlanRiskStoppedText = "The plan risk read for this answer was stopped by a newer pick.";
+
+    /// <summary>
+    /// #12862: fills the plan risk area when its read lands, unless a newer load or another answer has taken over. A read that
+    /// throws shows its failure in the area and leaves the projection drawn.
+    /// </summary>
+    private async Task ShowPendingPlanRiskAsync(Task<ViewerPerfCastPlanRisk> pending, int gen, CancellationToken cancellationToken)
+    {
+        ViewerPerfCastPlanRisk planRisk;
+        try
+        {
+            planRisk = await pending;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            ViewerLogger.Warn(ViewerRefreshFailure.LogSource, $"PerfCast plan risk read failed: {ex.Message}");
+            planRisk = ViewerPerfCastPlanRisk.FailedFor(ex, ViewerCommandDeadlines.CurrentInteractiveReadSeconds);
+        }
+
+        if (_loads.Superseded(nameof(LoadProjectionAsync), gen) || !_planRiskPending) return;
+
+        _planRiskPending = false;
+        ShowPlanRisk(planRisk);
+    }
 
     /// <summary>#11087: the line over the answer while a picker change's read runs.</summary>
     internal const string PreviousAnswerRunningText = "Showing the previous read's answer while the read for these picks runs.";
@@ -417,6 +471,7 @@ public partial class PerfCastTab : UserControl
         _answerShown = read is not null;
         PreviousAnswerLine.Visibility = Visibility.Collapsed;
         _chartClock = read?.Clock;
+        _planRiskPending = projection is not null && read?.PendingPlanRisk is not null;
         if (read is null || projection is null)
         {
             StateLine.Text = "";
@@ -448,7 +503,9 @@ public partial class PerfCastTab : UserControl
             .Concat(SqlLimitsAssumptions(read.Limits))
             .ToList();
         LimitsDataGrid.ItemsSource = LimitRows(new[] { summary }).Concat(SqlLimitRows(read.Limits, projection.QueriesMultiplierApplied)).ToList();
-        ShowPlanRisk(read.PlanRisk);
+        ShowPlanRisk(_planRiskPending
+            ? new ViewerPerfCastPlanRisk(ViewerPerfCastPlanRisk.Loading, PlanRiskLoadingText, null)
+            : read.PlanRisk);
         ShowAppliedMultiplier(projection);
         ShowLevelStep(projection.LevelStep);
 

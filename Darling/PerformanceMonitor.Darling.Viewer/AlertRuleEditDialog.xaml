@@ -51,6 +51,9 @@
                     <TextBlock Grid.Column="4" Grid.Row="0" Text="Window (hours, 0.017 to 24)" TextWrapping="Wrap" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,4"/>
                     <TextBox Grid.Column="4" Grid.Row="1" x:Name="HoursBox" Text="0.25"/>
                 </Grid>
+                <TextBlock x:Name="GroupsNote" Visibility="Collapsed" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,0,0,8"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"
+                           Text="This rule has groups. If you change its settings, it checks one value for each server."/>
 
                 <TextBlock Text="Predicate" FontWeight="Bold" HorizontalAlignment="Left" Margin="0,0,0,4"/>
                 <Grid Margin="0,0,0,8">

@@ -5446,7 +5446,7 @@
                                         <DataGridTextColumn Header="Connections" Binding="{Binding Connections}" SortMemberPath="ConnectionsSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
                                         <DataGridTextColumn Header="New" Binding="{Binding NewConnections}" SortMemberPath="NewConnectionsSort" ElementStyle="{StaticResource NumericCell}" Width="80"/>
                                         <DataGridTextColumn Header="Idle 10 min+" Binding="{Binding LongIdle}" SortMemberPath="LongIdleSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
-                                        <DataGridTextColumn Header="Longest in State (s)" Binding="{Binding MaxStateSeconds}" SortMemberPath="MaxStateSecondsSort" ElementStyle="{StaticResource NumericCell}" Width="160"/>
+                                        <DataGridTextColumn Header="Longest in State" Binding="{Binding MaxStateSeconds}" SortMemberPath="MaxStateSecondsSort" ElementStyle="{StaticResource NumericCell}" Width="160"/>
                                         <DataGridTextColumn Header="Peak" Binding="{Binding Peak}" SortMemberPath="PeakSort" ElementStyle="{StaticResource NumericCell}" Width="80"/>
                                         <DataGridTextColumn Header="Peak Time" Binding="{Binding PeakTime}" SortMemberPath="PeakTimeUtc" Width="*"/>
                                     </DataGrid.Columns>
@@ -5769,8 +5769,14 @@
                 </DataGrid>
 
                 <TextBlock Grid.Row="22" Text="8. Operation progress" ToolTip="Index builds, ANALYZE, CLUSTER, base backups and COPY." FontWeight="SemiBold" Margin="0,10,0,2"/>
-                <TextBlock Grid.Row="23" x:Name="PgProgressNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
-                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <StackPanel Grid.Row="23">
+                    <TextBlock x:Name="PgProgressDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
+                               Padding="8,4" FontWeight="Bold"
+                               Foreground="{DynamicResource ForegroundBrush}"
+                               Background="#22FFAA00"/>
+                    <TextBlock x:Name="PgProgressNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                </StackPanel>
                 <DataGrid Grid.Row="24" x:Name="PgProgressGrid" Style="{StaticResource DarkGrid}"
                           MinHeight="90" MaxHeight="260"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True"
