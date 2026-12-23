@@ -308,6 +308,42 @@ public static class DarlingSecrets
     }
 
     /// <summary>
+    /// The PgBouncer console password (#12844): an <c>env:</c>/<c>file:</c> reference that darling.json declares for this
+    /// server (<see cref="MonitoredServer.PgBouncerEncryptedPasswordDeclaredByFile"/>), and nothing else. Throws
+    /// <see cref="InvalidOperationException"/> naming the setting and no path, variable or value.
+    /// </summary>
+    public static string ResolvePgBouncerPassword(MonitoredServer server)
+    {
+        if (server is null)
+        {
+            throw new ArgumentNullException(nameof(server));
+        }
+
+        var reference = server.PgBouncerEncryptedPassword;
+        var setting = $"servers['{server.DisplayName}'].pgBouncerEncryptedPassword";
+        if (string.IsNullOrWhiteSpace(reference) || !DarlingSecretSource.IsReference(reference))
+        {
+            throw new InvalidOperationException($"{setting}: only an env:NAME or file:path reference is accepted, never a stored password.");
+        }
+
+        if (!server.PgBouncerEncryptedPasswordDeclaredByFile)
+        {
+            throw new InvalidOperationException(
+                $"{setting}: darling.json does not declare this reference for this server with the same PgBouncer and connection settings.");
+        }
+
+        try
+        {
+            return DarlingSecretSource.Resolve(reference, setting);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* The source's own sentence can name the variable or path, so it is not passed on. */
+            throw new InvalidOperationException($"{setting}: the referenced secret could not be read.");
+        }
+    }
+
+    /// <summary>
     /// The one start-time warning when <c>config_notification</c> holds an SMTP <c>env:</c>/<c>file:</c> reference that darling.json
     /// does not declare for the same host, port, SSL setting and user (#11725). Such a reference is refused, so email stops after an
     /// upgrade. It names the two ways back and no reference, path or variable. Returns whether it warned.

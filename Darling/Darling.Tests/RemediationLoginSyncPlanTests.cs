@@ -321,4 +321,38 @@ public sealed class RemediationLoginSyncPlanTests
         Assert.All(plan.Skips, skip => Assert.Equal(StoreConfigProvider.LoginSyncSkipReason.SecretShapeRefused, skip.Reason));
         Assert.DoesNotContain(plan.Skips, skip => skip.Detail.Contains("hunter2", StringComparison.Ordinal));
     }
+
+    /* ---------------- the PgBouncer settings (#12844) ---------------- */
+
+    private static MonitoredServer PgBouncerEntry(string addresses)
+    {
+        var entry = Entry(1, "alpha-pg-01", engine: "postgresql");
+        entry.PgBouncer = addresses;
+        entry.PgBouncerUsername = "stats";
+        entry.PgBouncerEncryptedPassword = Reference;
+        return entry;
+    }
+
+    [Fact]
+    public void APgBouncerAddressChangedAlone_IsAChange_AndAnEqualRowIsNot()
+    {
+        var entry = PgBouncerEntry("pgb-2.example.test");
+        var held = Row(1, "alpha-pg-01", entry, "stats", Reference) with { Extra = ["pgb-1.example.test", null] };
+
+        var change = Assert.Single(StoreConfigProvider.PlanPgBouncerSync([entry], [held]).Changes);
+
+        Assert.Equal(["pgb-2.example.test", null], change.Extra);
+        Assert.Empty(StoreConfigProvider.PlanPgBouncerSync([entry], [held with { Extra = ["pgb-2.example.test", null] }]).Changes);
+    }
+
+    [Fact]
+    public void ARefusedPgBouncerEntry_IsNotWritten()
+    {
+        var entry = PgBouncerEntry("pgb-1.example.test:0");
+
+        var plan = StoreConfigProvider.PlanPgBouncerSync([entry], [Row(1, "alpha-pg-01", entry)]);
+
+        Assert.Empty(plan.Changes);
+        Assert.Equal(StoreConfigProvider.LoginSyncSkipReason.SettingsRefused, Assert.Single(plan.Skips).Reason);
+    }
 }

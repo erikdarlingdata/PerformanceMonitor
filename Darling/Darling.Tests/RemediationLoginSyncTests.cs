@@ -178,6 +178,61 @@ public sealed class RemediationLoginSyncTests
         return (reader.IsDBNull(0) ? null : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1));
     }
 
+    /// <summary>#12844: the seed writes the four PgBouncer settings, a restart with a changed address writes them again, a restart
+    /// without the keys leaves them, and the registry read gives them back with the declared mark.</summary>
+    [Fact]
+    public async Task PgBouncerSettings_AreSeeded_FollowTheFile_AndAreReadBack()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratchStore, owner, _) = await ServerAddViewerRoleLiveTests.OpenAsync(ct);
+        await using var scratchHolder = scratchStore;
+        await using var ownerHolder = owner;
+        var provider = new StoreConfigProvider(owner, new CapturingLogger());
+
+        static DarlingConfig File(string? addresses)
+        {
+            var entry = new Dictionary<string, object>
+            {
+                ["name"] = "alpha-pg-01",
+                ["host"] = "alpha-pg-01.example.test",
+                ["engine"] = "postgresql",
+                ["auth"] = "sql",
+                ["username"] = "monitor",
+                ["password"] = "not-used",
+            };
+            if (addresses is not null)
+            {
+                entry["pgBouncer"] = addresses;
+                entry["pgBouncerUsername"] = "stats";
+                entry["pgBouncerEncryptedPassword"] = "env:ALPHA_PGBOUNCER_12844";
+                entry["pgBouncerEncryptMode"] = "Optional";
+            }
+
+            return DarlingConfig.Parse(Json(entry));
+        }
+
+        async Task<string> RowAsync()
+        {
+            await using var command = owner.CreateCommand(
+                "SELECT concat_ws('|', pgbouncer_addresses, pgbouncer_username, pgbouncer_encrypted_password, pgbouncer_encrypt_mode) "
+                + "FROM config_monitored_servers WHERE name = 'alpha-pg-01'");
+            return (string)(await command.ExecuteScalarAsync(ct))!;
+        }
+
+        await provider.SeedIfEmptyAsync(File("pgb-1.example.test"), ct);
+        Assert.Equal("pgb-1.example.test|stats|env:ALPHA_PGBOUNCER_12844|Optional", await RowAsync());
+
+        var changed = File("pgb-2.example.test:6000");
+        await provider.SeedIfEmptyAsync(changed, ct);
+        await provider.SeedIfEmptyAsync(File(null), ct);
+        Assert.Equal("pgb-2.example.test:6000|stats|env:ALPHA_PGBOUNCER_12844|Optional", await RowAsync());
+
+        await using var connection = await owner.OpenConnectionAsync(ct);
+        var read = Assert.Single(await StoreConfigProvider.ReadMonitoredServersAsync(connection, changed, ct));
+        Assert.Equal("pgb-2.example.test:6000", read.PgBouncer);
+        Assert.True(read.PgBouncerEncryptedPasswordDeclaredByFile);
+    }
+
     /// <summary>The "Test an index" login (#6170) follows darling.json on a restart when BOTH keys are in the file: set, then replaced.
     /// It is never cleared and never half written, because an owner's UPDATE on the store row is a documented way to set it; a server
     /// that is not in the file is untouched; the log names the server and the secret's shape and never a login or a reference; and the
