@@ -824,7 +824,7 @@ public sealed class DarlingMcpSchemaToolsLiveTests
     }
 
     [Fact]
-    public async Task OnAPostgreSqlTarget_EveryToolAnswersNotCollected_WithoutSendingAnyoneToEnableTheCollector()
+    public async Task OnAPostgreSqlTarget_TheDefinitionReadsAnswerNotCollected_WithoutSendingAnyoneToEnableTheCollector()
     {
         await WithStoreAsync(async (s, ct) =>
         {
@@ -832,7 +832,6 @@ public sealed class DarlingMcpSchemaToolsLiveTests
             foreach (var json in new[]
             {
                 await Definition(s, ct, "dbo.Orders"),
-                await Changes(s, ct),
                 await Find(s, ct, prefix: "Ord"),
             })
             {

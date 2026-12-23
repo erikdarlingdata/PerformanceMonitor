@@ -229,6 +229,8 @@ public sealed class ServerPageTabsTests
             .Where(n => n.StartsWith("get_pg", StringComparison.Ordinal))
             .SelectMany(n => (CollectorForRead.TryGetValue(n, out var c) ? new[] { c } : Array.Empty<string?>())
                 .Concat(AlsoReadBy.TryGetValue(n, out var extra) ? extra : []))
+            /* #12809: get_schema_changes serves the PostgreSQL change log, and is not a get_pg_* read. */
+            .Append("pg_schema_changes")
             .Where(c => c is not null)
             .ToHashSet(StringComparer.Ordinal)!;
 
