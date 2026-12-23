@@ -39,20 +39,15 @@ public partial class ServerTab : UserControl
         SweepPressureNoDataMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    /// <summary>The one-row Alerting Reads grid. A column the web hides when empty is collapsed here.</summary>
-    internal void ShowAlertingReads(AlertReadFailureCounter.Reading reading, ServerClock? clock)
+    /// <summary>The one-row Alerting Reads grid, from this process's counter.</summary>
+    internal void ShowAlertingReads(AlertReadFailureCounter.Reading r, ServerClock? clock)
     {
-        var row = AlertingReadsRow.From(reading, clock);
-        foreach (var (column, value) in new (DataGridColumn, string?)[]
-        {
-            (AlertReadColumn, row.Read), (AlertRanForColumn, row.RanFor), (AlertNewestColumn, row.Newest),
-            (AlertFleetReadColumn, row.FleetRead), (AlertFleetRanForColumn, row.FleetRanFor), (AlertFleetNewestColumn, row.FleetNewest),
-            (AlertServiceReadColumn, row.ServiceRead), (AlertServiceRanForColumn, row.ServiceRanFor), (AlertServiceNewestColumn, row.ServiceNewest),
-        })
-        {
-            column.Visibility = string.IsNullOrEmpty(value) ? Visibility.Collapsed : Visibility.Visible;
-        }
-
-        AlertingReadsGrid.ItemsSource = new[] { row };
+        var figures = new AlertingReadsFigures(
+            r.ServerReadFailures, r.ServerAlertPasses, r.InstanceReadFailures, r.LastFailureRead, r.LastFailureElapsedMs, r.LastFailureAtUtc,
+            r.FleetReadFailures, r.FleetLastFailureRead, r.FleetLastFailureElapsedMs, r.FleetLastFailureAtUtc,
+            r.InstanceLastFailureRead, r.InstanceLastFailureElapsedMs, r.InstanceLastFailureAtUtc,
+            r.ServerRetriedReads, r.InstanceRetriedReads, r.CountingSinceUtc);
+        AlertingReadsRow.Show(AlertingReadsGrid, AlertingReadsRow.From(figures, utc => CollectionHealthTime.Format(utc, clock)),
+            TryFindResource("NumericCell") as Style);
     }
 }

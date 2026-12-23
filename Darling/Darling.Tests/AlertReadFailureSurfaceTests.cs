@@ -2359,7 +2359,7 @@ public sealed class AlertReadFailureSurfaceTests
         }
 
         /* Plus the two composed values, which are not on the record. */
-        Assert.Contains("finding = alertReadFinding", block, StringComparison.Ordinal);
+        Assert.Contains("finding = AlertReadFailureCounter.FormatFinding(alertReads)", block, StringComparison.Ordinal);
         Assert.Contains("note = AlertReadFailureCounter.WindowNote", block, StringComparison.Ordinal);
     }
 
@@ -2632,7 +2632,7 @@ public sealed class AlertReadFailureSurfaceTests
     private static string ExtractAlertReadBlock(string source)
     {
         var stripped = CSharpSourceWalker.StripCommentsAndStrings(source);
-        var at = stripped.IndexOf("alert_read_health = new", StringComparison.Ordinal);
+        var at = stripped.IndexOf("AlertReadHealthBlock(AlertReadFailureCounter.Reading", StringComparison.Ordinal);
         Assert.True(at > 0, "the tool no longer builds an alert_read_health block");
 
         var open = stripped.IndexOf('{', at);

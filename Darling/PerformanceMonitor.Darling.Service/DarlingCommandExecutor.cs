@@ -8,12 +8,14 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
@@ -358,6 +360,11 @@ WHERE status = 'in_progress'
                     command.TargetServerId!.Value, batchRequest, cancellationToken);
             }
 
+            case CommandKind.FetchAlertReadHealth:
+                var reading = AlertReadFailureCounter.Shared.ReadFor(command.TargetServerId!.Value.ToString(CultureInfo.InvariantCulture));
+                return new CommandOutcome(true, "alert read health fetched",
+                    JsonSerializer.Serialize(Mcp.DarlingMcpDataTools.AlertReadHealthBlock(reading), McpHelpers.JsonOptions));
+
             case CommandKind.FetchActiveQueries:
                 /* Worker-delegated like fetch_plan (needs the target's LIVE connection to read the running-request
                    DMVs). Takes NO args — the target_server_id on the command row is the whole request; the host
@@ -635,6 +642,12 @@ WHERE status = 'in_progress'
                 return command.TargetServerId is int
                     ? new CommandPlan(CommandKind.FetchActiveQueries, null, null, "active queries fetched", null)
                     : Fail("fetch_active_queries requires target_server_id");
+
+            case "fetch_alert_read_health":
+                /* #12805: answered from this process's memory, so no connection to the monitored server. */
+                return command.TargetServerId is int
+                    ? new CommandPlan(CommandKind.FetchAlertReadHealth, null, null, "alert read health fetched", null)
+                    : Fail("fetch_alert_read_health requires target_server_id");
 
             default:
                 return Fail("unknown command_type");
@@ -1242,6 +1255,10 @@ public enum CommandKind
     /// <summary><c>fetch_active_queries</c>: read the LIVE running-request DMV snapshot from a server on demand (via
     /// the host, running the shared Active Queries collector's query) and return the rows in result_json. Read-only.</summary>
     FetchActiveQueries,
+
+    /// <summary><c>fetch_alert_read_health</c> (#12805): this service's alert read counts for one server, as
+    /// <c>get_collection_health</c> gives them, in result_json. Read-only.</summary>
+    FetchAlertReadHealth,
 
     /// <summary><c>test_hypothetical_index</c>: plan one stored statement twice on a PostgreSQL target — with and
     /// without a candidate index the planner can see but nothing builds — and report whether it would be used

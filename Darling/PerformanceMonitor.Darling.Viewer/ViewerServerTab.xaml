@@ -4486,7 +4486,11 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
-                            </Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
                             <TextBlock Grid.Row="0" Text="Sweep Pressure (trailing 7 days)" FontWeight="SemiBold" Margin="0,4,0,4"
                                        Foreground="{DynamicResource ForegroundBrush}"/>
                             <DataGrid Grid.Row="1" x:Name="SweepPressureStatsGrid" Style="{StaticResource DarkGrid}" Margin="0,0,0,12">
@@ -4509,6 +4513,10 @@
                                     <DataGridTextColumn Header="% of run budget" Binding="{Binding PctOfRunBudget}" Width="120" SortMemberPath="PctBudget"/>
                                 </DataGrid.Columns>
                             </DataGrid>
+                            <TextBlock Grid.Row="5" Text="Alerting Reads" FontWeight="SemiBold" Margin="0,8,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
+                            <TextBlock Grid.Row="6" Text="Counted since the service started." Margin="0,0,0,4" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                            <TextBlock Grid.Row="7" x:Name="AlertingReadsMessage" Style="{StaticResource EmptyHint}" Visibility="Collapsed"/>
+                            <DataGrid Grid.Row="8" x:Name="AlertingReadsGrid" Style="{StaticResource DarkGrid}" Margin="0,0,0,8" Visibility="Collapsed" HorizontalScrollBarVisibility="Auto"/>
                         </Grid>
                     </TabItem>
                     <TabItem Header="Collection Log">
@@ -4772,6 +4780,10 @@
                             </DataGrid.Columns>
                         </DataGrid>
                     </Expander>
+                    <TextBlock Text="Alerting Reads" FontWeight="SemiBold" Margin="0,8,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
+                    <TextBlock Text="Counted since the service started." Margin="0,0,0,4" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                    <TextBlock x:Name="PgAlertingReadsMessage" Style="{StaticResource EmptyHint}" Visibility="Collapsed"/>
+                    <DataGrid x:Name="PgAlertingReadsGrid" Style="{StaticResource DarkGrid}" Margin="0,0,0,8" Visibility="Collapsed" HorizontalScrollBarVisibility="Auto"/>
                 </StackPanel>
                 <DataGrid Grid.Row="2" x:Name="PgCollectorHealthGrid" Style="{StaticResource DarkGrid}" MinHeight="110" MaxHeight="300"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
