@@ -1,0 +1,119 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
+
+namespace PerformanceMonitor.Darling.Viewer;
+
+/// <summary>#12948: what an empty screen may claim, from the runs of the collector behind it.</summary>
+public sealed partial class ViewerDataService
+{
+    private const string EmptyClaimTimeFormat = "yyyy-MM-dd HH:mm:ss";
+
+    /// <summary>
+    /// Stamps whether the Overview's window was watched to its end, from one read for every card. A failed read stamps "not
+    /// watched": it shows nothing about the window.
+    /// </summary>
+    public async Task<Action<ServerSummaryItem>> ReadCardsWatchedAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        IReadOnlySet<(int ServerId, string Collector)> watched = new HashSet<(int ServerId, string Collector)>();
+        try
+        {
+            watched = await CardWatchReader.ReadAsync(
+                _dataSource, serverIds, nowUtc - ServerHealthThresholds.DeadlockRateMinimumWindow, nowUtc,
+                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("Overview", $"watched window read failed, zero blocking and deadlock counts show as --: {ex.Message}");
+        }
+
+        return card =>
+        {
+            card.BlockingWatched = CardWatchReader.BlockingWatched(watched, card.ServerId);
+            card.DeadlocksWatched = CardWatchReader.DeadlocksWatched(watched, card.ServerId, card.IsPostgres);
+        };
+    }
+
+    /// <summary>The Job History sentence for a range not watched to its end, or null. At All Servers it names the first such server.</summary>
+    internal async Task<string?> JobHistoryEmptyClaimAsync(
+        int? pickedServerId, JobHistoryServers? servers, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        bool HasNoCollector(int id) => servers is not null
+            && (servers.AzureSqlDatabaseIds.Contains(id) || servers.EngineGapNotes?.ContainsKey(id) == true);
+
+        if (pickedServerId is int picked)
+        {
+            return HasNoCollector(picked) ? null : (await JudgeJobHistoryAsync(picked, startUtc, endUtc, cancellationToken)).Sentence;
+        }
+
+        foreach (var server in servers?.Choices ?? [])
+        {
+            if (!HasNoCollector(server.ServerId)
+                && (await JudgeJobHistoryAsync(server.ServerId, startUtc, endUtc, cancellationToken)).Sentence is { } sentence)
+            {
+                return $"{server.ServerName}: {sentence}";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The tab lists several servers, so its sentence takes the clock a fleet-wide row takes.</summary>
+    private Task<WatchVerdict> JudgeJobHistoryAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken) =>
+        CollectorWatchReader.JudgeAsync(
+            _dataSource, serverId, null, "job_history", startUtc, endUtc,
+            at => ViewerTimeHelper.FormatFleetWide(at, EmptyClaimTimeFormat),
+            onFailure: ex => ViewerLogger.Warn("Job History", $"watched range read failed: {ex.Message}"), cancellationToken: cancellationToken);
+
+    /// <summary>
+    /// The sentence for a range in which no run of <paramref name="collectorName"/> succeeded, or null. The relations behind these
+    /// screens can lose raw rows the run history still lists (#12963), so no other verdict is shown here.
+    /// </summary>
+    internal async Task<string?> NoGoodRunClaimAsync(
+        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var verdict = await CollectorWatchReader.JudgeAsync(
+            _dataSource, serverId, null, collectorName, startUtc, endUtc,
+            at => ViewerTimeHelper.FormatForDisplay(at, EmptyClaimTimeFormat),
+            onFailure: ex => ViewerLogger.Warn("Viewer", $"{collectorName} watched range read failed: {ex.Message}"), cancellationToken: cancellationToken);
+        return verdict.Kind is WatchKind.EveryRunFailed or WatchKind.NotWatched ? verdict.Sentence : null;
+    }
+
+    private const string TraceFlagRunFactsSql = """
+        SELECT COUNT(*) OVER (), collection_time, COALESCE(rows_collected, 0)::bigint
+        FROM collect.collection_log
+        WHERE server_id = $1
+        AND   collector_name = 'trace_flags'
+        AND   status = 'SUCCESS'
+        ORDER BY collection_time DESC
+        LIMIT 1
+        """;
+
+    /// <summary>The Trace Flags grid's sentence when no successful run shows that no flag is enabled, or null when one does.</summary>
+    internal async Task<string?> TraceFlagsEmptyClaimAsync(int serverId, CancellationToken cancellationToken = default)
+    {
+        await using var command = _dataSource.CreateCommand(TraceFlagRunFactsSql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var facts = await reader.ReadAsync(cancellationToken)
+            ? new CollectorRunFacts(reader.GetInt64(0), null, DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc), reader.GetInt64(2))
+            : CollectorRunFacts.None;
+        var (status, message) = facts.TraceFlagsEmpty();
+        return status == "empty" ? null : message;
+    }
+}

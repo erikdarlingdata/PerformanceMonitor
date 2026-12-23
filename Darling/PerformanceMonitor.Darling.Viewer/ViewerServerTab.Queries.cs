@@ -343,6 +343,18 @@ public partial class ViewerServerTab
     internal static HourlyServed? ProcStatsHourlyServedOnSlicerChange(ViewerRoutedRead<ViewerProcedureStatsRow> read, bool loadedSlicerReadsRollup) =>
         HourlyServedOf(read.Tier, read.HourlyFirstBucket, loadedSlicerReadsRollup);
 
+    private const string ProcedureStatsEmptyText = "No procedure executions in the selected time window.";
+
+    /// <summary>#12948: an empty grid says so when no run in the range succeeded.</summary>
+    private async Task SetProcedureStatsEmptyTextAsync(int rowCount, DateTime startUtc, DateTime endUtc)
+    {
+        if (rowCount == 0)
+        {
+            EmptyState.SetText(ProcedureStatsGrid,
+                await _dataService.NoGoodRunClaimAsync(_server.ServerId, "procedure_stats", startUtc, endUtc) ?? ProcedureStatsEmptyText);
+        }
+    }
+
     private async Task LoadTopProceduresAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         timer?.Surface = "Queries > Top Procedures by Duration";
@@ -357,6 +369,7 @@ public partial class ViewerServerTab
             await AwaitReadWatchingProbeAsync(dataReadTask, floorTask, "Procedure Stats");
             var read = dataReadTask.Result;
             var rows = read.Rows;
+            await SetProcedureStatsEmptyTextAsync(rows.Count, startUtc, endUtc);
             _procStatsFilterMgr!.UpdateData(rows);
             SetDefaultSortIfNone(ProcedureStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
             /* #4231 stage 3b: an hourly-routed page holds no object_type/sql_handle/plan_handle — the raw-floor
@@ -943,6 +956,7 @@ public partial class ViewerServerTab
             await AwaitReadWatchingProbeAsync(dataReadTask, floorTask, "Procedure Stats");
             var read = dataReadTask.Result;
             var rows = read.Rows;
+            await SetProcedureStatsEmptyTextAsync(rows.Count, e.StartUtc, e.EndUtc);
             _procStatsFilterMgr!.UpdateData(rows);
             /* #10111: the strip in view was read for the tab's window, so its source is the one that load recorded. */
             UpdateTruncationBanner(ProcStatsTruncationBanner, await DataStartOrNullAsync(floorTask, "Procedure Stats"), e.StartUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote),

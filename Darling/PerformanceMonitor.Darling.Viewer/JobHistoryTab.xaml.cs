@@ -265,8 +265,22 @@ public partial class JobHistoryTab : UserControl
 
             var choicesApplied = ApplyKnownChoicesAsync(choicesTask, choicesKey, gen, all);
 
+            string? watchSentence = null;
+            if (all.Count == 0)
+            {
+                if (_servers is null)
+                {
+                    /* The judge needs to know which servers there are, and which of them the collector runs on. */
+                    await choicesApplied;
+                }
+
+                watchSentence = await service.JobHistoryEmptyClaimAsync(serverId, _servers, sinceUtc, nowUtc, loadToken);
+                if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
+            }
+
+            _watchSentence = watchSentence;
             var displayCount = JobHistoryDataGrid.Items.Count;
-            NoJobsMessage.Text = EmptyNote(GetSelectedServerId(), _servers);
+            NoJobsMessage.Text = EmptyNote(GetSelectedServerId(), _servers, _watchSentence);
             NoJobsMessage.Visibility = displayCount == 0 ? Visibility.Visible : Visibility.Collapsed;
             RunTimeHeaderText.Text = TimeColumnTitle.For("Run Time", ViewerTimeHelper.CurrentDisplayMode, all.Any(r => r.MixedServers)); // D5: the column names its clock
             DataGridHeaderFit.Apply(JobHistoryDataGrid); // #6136: the longer title ("Run Time (server)") widens its column
@@ -479,7 +493,7 @@ public partial class JobHistoryTab : UserControl
         PopulateCategoryFilter(rows);
 
         /* #6391: the empty-grid sentence follows the picked server, and the engine list may have arrived after the grid bound. */
-        NoJobsMessage.Text = EmptyNote(GetSelectedServerId(), _servers);
+        NoJobsMessage.Text = EmptyNote(GetSelectedServerId(), _servers, _watchSentence);
     }
 
     /// <summary>The Azure SQL Database servers among the Server choices, as the last read found them (they have no SQL Agent, so they never have rows).</summary>
@@ -493,24 +507,28 @@ public partial class JobHistoryTab : UserControl
     /// engine's own sentence for a PostgreSQL target (#8564: the collector never runs against another engine), else the usual
     /// note. At All Servers the engine's sentence replaces the usual note only when every registered server is such a target.
     /// </summary>
-    internal static string EmptyNote(int? pickedServerId, ViewerDataService.JobHistoryServers? servers)
+    internal static string EmptyNote(int? pickedServerId, ViewerDataService.JobHistoryServers? servers, string? watchSentence = null)
     {
+        var usual = watchSentence ?? UsualEmptyNote;
         if (servers is null)
         {
-            return UsualEmptyNote;
+            return usual;
         }
 
         if (pickedServerId is int id)
         {
             return servers.AzureSqlDatabaseIds.Contains(id) ? AzureNoAgentLine
                 : servers.EngineGapNotes is { } picked && picked.TryGetValue(id, out var note) ? note
-                : UsualEmptyNote;
+                : usual;
         }
 
         return servers.EngineGapNotes is { Count: > 0 } all && all.Count == servers.Choices.Count
             ? all[servers.Choices[0].ServerId]
-            : UsualEmptyNote;
+            : usual;
     }
+
+    /// <summary>#12948: what the last empty read may claim, or null when its range was watched to its end.</summary>
+    private string? _watchSentence;
 
     private const string UsualEmptyNote = "No job runs recorded in the selected time range";
 
@@ -777,7 +795,7 @@ public partial class JobHistoryTab : UserControl
             CategoryFilterComboBox.SelectionChanged += Filter_SelectionChanged;
         }
 
-        NoJobsMessage.Text = EmptyNote(GetSelectedServerId(), _servers);
+        NoJobsMessage.Text = EmptyNote(GetSelectedServerId(), _servers, _watchSentence = null);
 
         if (IsLoaded)
         {

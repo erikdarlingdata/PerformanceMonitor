@@ -75,6 +75,12 @@ public sealed class FleetCardPostgresBlockingLiveTests
                 await InsertServerAsync(connection, id, name, kind, ct);
             }
 
+            /* The SQL Server target's blocking collector watched the hour and found nothing: a measured 0 (#12948). */
+            for (var i = 0; i <= 60; i += 5)
+            {
+                await InsertCaptureAsync(connection, SqlServerId, "sqlblk", now.AddMinutes(-i), 0, collector: "blocked_process_report", ct: ct);
+            }
+
             /* 25 captures in the past hour, every one with blocking: 25 an hour, past the Critical bar of 20. */
             for (var i = 0; i < 25; i++)
             {
