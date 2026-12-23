@@ -27,6 +27,9 @@ internal record PgConfigRecommendation(
     double? ThresholdLineage,
     string? ObjectName)
 {
+    /// <summary>The status as the Viewer grid shows it. <see cref="Status"/> is the reply's value.</summary>
+    public string StatusText => Status == "not_applicable" ? "not applicable" : Status;
+
     /* The Viewer grid's color, the web's statusToSev: not_applicable is neutral. */
     public PerformanceMonitor.Common.HealthSeverity Severity => Status switch
     {

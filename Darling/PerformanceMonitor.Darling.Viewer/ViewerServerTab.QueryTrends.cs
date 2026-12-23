@@ -227,6 +227,14 @@ public partial class ViewerServerTab
         System.Windows.Automation.AutomationProperties.SetHelpText(chart, fullText);
     }
 
+    /// <summary>An emptied trend chart, without the coverage tooltip its last series left on it.</summary>
+    private void RefreshEmptyTrendChart(ScottPlot.WPF.WpfPlot chart, string legendText, string yAxisLabel)
+    {
+        chart.ClearValue(System.Windows.FrameworkElement.ToolTipProperty);
+        chart.ClearValue(System.Windows.Automation.AutomationProperties.HelpTextProperty);
+        RefreshEmptyChart(chart, legendText, yAxisLabel);
+    }
+
     /// <summary>The width a chart is taken to have before it is laid out (half of 1366 less the tab's margins, the four trend charts sit two across), so a caption set on a tab that was never shown still wraps.</summary>
     private const double UnlaidChartWidth = 650;
 
@@ -246,7 +254,7 @@ public partial class ViewerServerTab
         ClearChart(QueryDurationTrendChart);
         ApplyTheme(QueryDurationTrendChart);
 
-        if (data.Count == 0) { RefreshEmptyChart(QueryDurationTrendChart, "Query Duration", "ms/sec"); return; }
+        if (data.Count == 0) { RefreshEmptyTrendChart(QueryDurationTrendChart, "Query Duration", "ms/sec"); return; }
         ShowTrendCoverage(QueryDurationTrendChart, series);
 
         var rangeStart = startUtc.ToOADate();
@@ -277,7 +285,7 @@ public partial class ViewerServerTab
         ClearChart(ProcDurationTrendChart);
         ApplyTheme(ProcDurationTrendChart);
 
-        if (data.Count == 0) { RefreshEmptyChart(ProcDurationTrendChart, "Procedure Duration", "ms/sec"); return; }
+        if (data.Count == 0) { RefreshEmptyTrendChart(ProcDurationTrendChart, "Procedure Duration", "ms/sec"); return; }
         ShowTrendCoverage(ProcDurationTrendChart, series);
 
         var rangeStart = startUtc.ToOADate();
@@ -308,7 +316,7 @@ public partial class ViewerServerTab
         ClearChart(QueryStoreDurationTrendChart);
         ApplyTheme(QueryStoreDurationTrendChart);
 
-        if (data.Count == 0) { RefreshEmptyChart(QueryStoreDurationTrendChart, "Query Store Duration", "ms/sec"); return; }
+        if (data.Count == 0) { RefreshEmptyTrendChart(QueryStoreDurationTrendChart, "Query Store Duration", "ms/sec"); return; }
         ShowTrendCoverage(QueryStoreDurationTrendChart, series);
 
         var rangeStart = startUtc.ToOADate();
@@ -341,7 +349,7 @@ public partial class ViewerServerTab
         ClearChart(ExecutionCountTrendChart);
         ApplyTheme(ExecutionCountTrendChart);
 
-        if (data.Count == 0) { RefreshEmptyChart(ExecutionCountTrendChart, "Executions", "exec/sec"); return; }
+        if (data.Count == 0) { RefreshEmptyTrendChart(ExecutionCountTrendChart, "Executions", "exec/sec"); return; }
         ShowTrendCoverage(ExecutionCountTrendChart, series);
 
         var rangeStart = startUtc.ToOADate();

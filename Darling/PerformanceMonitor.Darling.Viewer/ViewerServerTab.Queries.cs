@@ -915,11 +915,12 @@ public partial class ViewerServerTab
         }
 
         _procStatsSlicerData = data;
-        _procStatsSlicerMetric = "TotalCpu";
+        _procStatsSlicerMetric = "TotalElapsed";
+        foreach (var bucket in data) bucket.Value = bucket.TotalElapsed;
         if (data.Count == 0)
             ProcStatsSlicer.ShowEmpty("No procedure statistics in this window.");
         else
-            ProcStatsSlicer.LoadData(data, "Total CPU (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
+            ProcStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
     }
 
     private async void OnProcStatsSlicerChanged(object? sender, SlicerRangeEventArgs e)
@@ -955,14 +956,15 @@ public partial class ViewerServerTab
     {
         var data = (await read).Buckets;
         _queryStoreSlicerData = data;
-        _queryStoreSlicerMetric = "TotalCpu";
+        _queryStoreSlicerMetric = "TotalElapsed";
+        foreach (var bucket in data) bucket.Value = bucket.TotalElapsed;
         if (data.Count == 0)
         {
             QueryStoreSlicer.ShowEmpty(QueryStoreEmptyWindowText);
             await ShowQueryStoreEmptyReasonAsync(QueryStoreSlicer, _dataService, _server);
         }
         else
-            QueryStoreSlicer.LoadData(data, "Total CPU (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
+            QueryStoreSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
     }
 
     /// <summary>What the Query Store panel says over a window that holds no rows.</summary>

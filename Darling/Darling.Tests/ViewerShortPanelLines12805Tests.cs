@@ -21,7 +21,7 @@ using static PerformanceMonitor.Darling.Storage.DarlingStoreTableHealthReader;
 namespace PerformanceMonitor.Darling.Tests;
 
 /// <summary>#12805: the long panel lines are short, keep their warnings, and hold the whole text in a tooltip.</summary>
-[Collection("viewer-time-statics")]
+[Collection("application-theme")]
 public sealed class ViewerShortPanelLines12805Tests
 {
     [Fact]

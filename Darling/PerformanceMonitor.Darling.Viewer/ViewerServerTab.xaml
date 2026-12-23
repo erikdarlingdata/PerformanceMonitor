@@ -4900,7 +4900,7 @@
                         </DataGrid.Resources>
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Setting" Binding="{Binding Setting}" Width="240"/>
-                            <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="110">
+                            <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" Width="110">
                                 <DataGridTextColumn.ElementStyle>
                                     <Style TargetType="TextBlock">
                                         <Setter Property="Foreground" Value="{Binding Severity, Converter={StaticResource PgAuditSeverityBrush}}"/>

@@ -252,7 +252,8 @@ public partial class ServerTab : UserControl
             }
 
             _queryStoreSlicerData = data;
-            _queryStoreSlicerMetric = "TotalCpu";
+            _queryStoreSlicerMetric = "TotalElapsed";
+            foreach (var bucket in data) bucket.Value = bucket.TotalElapsed;
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
             {
@@ -266,7 +267,7 @@ public partial class ServerTab : UserControl
                         : PerformanceMonitor.Collectors.CollectorScheduleDefaults.All["query_store_health"].FrequencyMinutes);
             }
             else
-                QueryStoreSlicer.LoadData(data, "Total CPU (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
+                QueryStoreSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -362,12 +363,13 @@ public partial class ServerTab : UserControl
 
             var data = await Task.Run(() => _dataService.GetProcStatsSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
             _procStatsSlicerData = data;
-            _procStatsSlicerMetric = "TotalCpu";
+            _procStatsSlicerMetric = "TotalElapsed";
+            foreach (var bucket in data) bucket.Value = bucket.TotalElapsed;
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
                 ProcStatsSlicer.ShowEmpty(EmptyPanelText("procedure_stats", data.Count, "No procedure statistics in this window."));
             else
-                ProcStatsSlicer.LoadData(data, "Total CPU (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
+                ProcStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {

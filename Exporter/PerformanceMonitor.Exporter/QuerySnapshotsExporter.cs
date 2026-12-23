@@ -10,7 +10,7 @@ namespace PerformanceMonitor.Exporter;
 /// Exports <c>collect.query_snapshots</c>: a streaming read that never selects <c>live_query_plan</c>, drops the plan columns from the fact
 /// row and dedupes <c>query_plan</c> into <c>plan_shape</c> (origin and part suffix <c>qsnap</c>) and <c>plan_features</c>.
 /// <c>example_digest</c> is SHA-256(UTF8(plan with NULs removed)), Darling's <c>PayloadDimensions.Digest</c> after
-/// <c>PgCollectorRowWriter.StripEmbeddedNuls</c>, so it compares with <c>query_plan_dim.digest</c>. NULL for a NULL or empty plan. At most
+/// <c>PgCollectorRowWriter.StorableText</c>, so it compares with <c>query_plan_dim.digest</c>. NULL for a NULL or empty plan. At most
 /// one plan's text is held, and rows stream in byte-bounded chunks.
 /// </summary>
 public static class QuerySnapshotsExporter
@@ -22,7 +22,7 @@ public static class QuerySnapshotsExporter
     public const string Part = "qsnap";
 
     /// <summary>
-    /// Darling's content digest (`PayloadDimensions.Digest` + `PgCollectorRowWriter.StripEmbeddedNuls`): SHA-256 over the UTF-8
+    /// Darling's content digest (`PayloadDimensions.Digest` + `PgCollectorRowWriter.StorableText`): SHA-256 over the UTF-8
     /// bytes of the payload with embedded NULs stripped and no other normalization, so a query_snapshots plan's digest compares
     /// directly with a `query_plan_dim.digest` from the collector.
     /// </summary>

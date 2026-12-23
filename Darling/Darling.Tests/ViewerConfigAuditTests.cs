@@ -90,6 +90,7 @@ public sealed class ViewerConfigAuditGridTests
         Assert.Equal(("warning", "128 MB", HealthSeverity.Warning), (warning.Status, warning.CurrentValue, warning.Severity));
         var notApplicable = rows[PgTargetFactKeys.ConfigCheckpointTimeout];
         Assert.Equal(("not_applicable", "5 min", HealthSeverity.Unknown), (notApplicable.Status, notApplicable.CurrentValue, notApplicable.Severity));
+        Assert.Equal("not applicable", notApplicable.StatusText);
         return true;
     }));
 }

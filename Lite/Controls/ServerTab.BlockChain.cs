@@ -99,7 +99,7 @@ public partial class ServerTab : UserControl
             {
                 MessageBox.Show(
                     Window.GetWindow(this)!,
-                    $"No reconstructable blocking chain for SPID {spid} in the selected range.\n\n" +
+                    $"No reconstructable blocking chain for SPID {spid} in this window.\n\n" +
                     "The session may not have been blocked (or blocking) in any captured blocked-process " +
                     "report or DMV blocking snapshot in this window.",
                     "No Block Chain",

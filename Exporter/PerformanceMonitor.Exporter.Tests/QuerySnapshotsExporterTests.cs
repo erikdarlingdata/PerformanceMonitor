@@ -12,7 +12,7 @@ namespace PerformanceMonitor.Exporter.Tests;
 public class QuerySnapshotsExporterTests
 {
     /// <summary>
-    /// Darling's own digest recipe (PayloadDimensions.Digest + PgCollectorRowWriter.StripEmbeddedNuls),
+    /// Darling's own digest recipe (PayloadDimensions.Digest + PgCollectorRowWriter.StorableText),
     /// copied here as an independent oracle: SHA-256 of the UTF-8 bytes of the payload with embedded NULs
     /// stripped, and nothing else. If QuerySnapshotsExporter.DarlingDigest ever drifts from this, the
     /// coordinator's decision 2 (§7 digests) is broken and `query_snapshots` rows would no longer be
