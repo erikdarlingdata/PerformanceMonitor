@@ -556,15 +556,15 @@ public sealed class DarlingMcpPgTrendTools
                 if (dominant is null)
                 {
                     /* #12948: the idle claim holds only over a range that was watched to its end. */
-                    var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
+                    var idleNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
                         postgres, "get_pg_io_trend", resolved.ServerName, start, windowEnd, emptyAnswer: true, logger, cancellationToken);
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, await DarlingEngineCapability.NotCollectedStatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_io_stats", cancellationToken)
                         ?? await DarlingMcpPgIoTools.VersionGapStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken)
-                        ?? EmptyStatus(notice.AsHints(),
+                        ?? EmptyStatus(idleNotice.AsHints(),
                             "empty",
                             (askedBackend ?? askedContext) is null
-                                ? notice.QuietUnlessCut(
+                                ? idleNotice.QuietUnlessCut(
                                     factual: $"No backend type recorded any I/O or buffer activity on "
                                   + $"{resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, so there is "
                                   + "nothing to follow",
@@ -573,7 +573,7 @@ public sealed class DarlingMcpPgTrendTools
                                   + "one.",
                                     tail: " pg_stat_io also needs PostgreSQL 16 or later - on an older major "
                                   + "the collector never runs, which get_collection_health reports.")
-                                : notice.QuietUnlessCut(
+                                : idleNotice.QuietUnlessCut(
                                     factual: $"Nothing matching {(askedBackend is not null ? $"backend type '{askedBackend}'" : $"context '{askedContext}'")} "
                                   + $"recorded any I/O or buffer activity on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                                     coveredClaim: ".",
