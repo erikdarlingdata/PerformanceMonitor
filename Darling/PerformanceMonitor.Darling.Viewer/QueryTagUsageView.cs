@@ -226,7 +226,7 @@ public static class QueryTagUsageView
             }
 
             SetNote(pgBlock, PerformanceMonitor.Common.QueryTagUsageLabels.PgSamplesNote);
-            Add(tables, pgBlock, pg);
+            Add(tables, PerformanceMonitor.Common.QueryTagSectionWatch.Apply(pgBlock, pgScope, allServers, data.Unwatched), pg);
         }
 
         string? message = null;
@@ -403,7 +403,7 @@ public static class QueryTagUsageView
             {
                 tables.Add(new QueryTagUsageTable(section.Name, $"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(section.Name)} - all servers",
                     block["status"]?.ToString() ?? "ok", block.GetValueOrDefault("message") as string, Note(block), Columns(section),
-                    [new QueryTagUsageRow("total", "Total (all servers)", Cells(figures, section))]));
+                    [new QueryTagUsageRow("total", "Total (all servers)" + (block.GetValueOrDefault("fleet_total_note") is string measured ? $", {measured}" : ""), Cells(figures, section))]));
             }
 
             return;

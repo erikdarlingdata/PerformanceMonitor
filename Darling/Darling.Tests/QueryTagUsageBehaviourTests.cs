@@ -417,6 +417,8 @@ public sealed class QueryTagUsageBehaviourTests
         Assert.Contains(partly, text[2], StringComparison.Ordinal);
         Assert.Contains("None in", text[2], StringComparison.Ordinal);
         Assert.DoesNotContain("Fleet total", text[2], StringComparison.Ordinal);
+        Assert.Contains("(1 of 2 servers measured)", Run().GetProperty("unwatchedTotal").GetString(), StringComparison.Ordinal);
+        Assert.Contains(failed, Run().GetProperty("unwatchedPg").GetString(), StringComparison.Ordinal);
     }
 
     private sealed class RowComparer : System.Collections.Generic.IEqualityComparer<string[]>

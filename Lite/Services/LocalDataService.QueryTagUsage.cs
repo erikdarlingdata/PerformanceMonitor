@@ -52,7 +52,7 @@ public sealed record QueryTagRollupFact(int ServerId, int? TagId, double[] Value
 public sealed record QueryTagDeadlockFact(int ServerId, IReadOnlyDictionary<int, int> ProcessesByTag, int UntaggedProcesses, bool Unparsed = false);
 
 /// <summary>What the reader found in a window: the tag tree, each additive section's facts and the deadlock facts. <see cref="Unwatched"/> says why a
-/// server's empty blocking or deadlock section is no all-clear (#12948).</summary>
+/// server's empty section is no all-clear (#12948).</summary>
 public sealed record QueryTagRollupData(
     IReadOnlyList<QueryTagRow> Tags,
     IReadOnlyDictionary<string, List<QueryTagRollupFact>> Sections,
@@ -82,11 +82,20 @@ public partial class LocalDataService
         var data = await ReadQueryTagRollupDataAsync(serverIds, startUtc, endUtc);
         /* #12948: judged after the read has let its connection go, because each judgment opens its own. */
         var unwatched = await QueryTagSectionWatch.JudgeAsync(
-            serverIds,
-            name => data.Unavailable.ContainsKey(name) ? null
-                : (name == QueryTagRollupSection.Deadlocks.Name ? data.Deadlocks.Select(d => d.ServerId) : data.Sections[name].Select(f => f.ServerId)).ToHashSet(),
-            (id, collector) => JudgeWatchedRangeAsync(id, collector, startUtc, endUtc, formatTime),
-            atOnce: 1);
+            name => data.Tags.Count == 0 || data.Unavailable.ContainsKey(name) ? null
+                : name == QueryTagRollupSection.Deadlocks.Name ? serverIds.Except(data.Deadlocks.Select(d => d.ServerId))
+                : data.Sections.TryGetValue(name, out var facts) ? serverIds.Except(facts.Select(f => f.ServerId))
+                : null,
+            async pairs =>
+            {
+                var verdicts = new Dictionary<(int ServerId, string Collector), WatchVerdict>();
+                foreach (var pair in pairs)
+                {
+                    verdicts[pair] = await JudgeWatchedRangeAsync(pair.ServerId, pair.Collector, startUtc, endUtc, formatTime);
+                }
+
+                return verdicts;
+            });
         return data with { Unwatched = unwatched };
     }
 
