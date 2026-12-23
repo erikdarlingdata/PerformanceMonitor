@@ -574,7 +574,7 @@ public sealed partial class ViewerDataService
         try
         {
             var readings = await CollectorRunTimeReads.ReadAsync(
-                _dataSource, serverId, rows.Select(r => new CollectorRunTimeRow(r.CollectorName, r.LastRunTime, r.FrequencyMinutes)).ToList(),
+                _dataSource, serverId, rows.Select(r => new CollectorLastRunRow(r.CollectorName, r.LastRunTime, r.FrequencyMinutes)).ToList(),
                 DateTime.UtcNow, CollectorRunTimeReads.LastRunLookback, ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
                 async token => DarlingServerClocksReader.ClockFor(
                     await DarlingServerClocksReader.GetAsync(_dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, token), serverId).ToUtc,

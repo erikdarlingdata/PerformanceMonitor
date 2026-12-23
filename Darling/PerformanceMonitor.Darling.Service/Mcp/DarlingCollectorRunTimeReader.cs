@@ -76,5 +76,5 @@ internal static class DarlingCollectorRunTimeReader
     internal static string? SkippedDayNoteFor(CollectorHealth row, int intervalMinutes, DateTime nextRunUtc, DateTime nowUtc) =>
         CollectorRunTimeReads.SkippedDayNoteFor(ToRow(row), intervalMinutes, nextRunUtc, nowUtc);
 
-    private static CollectorRunTimeRow ToRow(CollectorHealth row) => new(row.CollectorName, row.LastRunTime, row.FrequencyMinutes);
+    private static CollectorLastRunRow ToRow(CollectorHealth row) => new(row.CollectorName, row.LastRunTime, row.FrequencyMinutes);
 }

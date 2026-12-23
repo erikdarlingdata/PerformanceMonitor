@@ -33,7 +33,7 @@ public sealed record CollectorRunTimeReading(string RunAt, DateTime? NextRunUtc,
 }
 
 /// <summary>The three values of a collection-health row the run-time reading needs. <see cref="LastRunTime"/> is naive UTC.</summary>
-public sealed record CollectorRunTimeRow(string CollectorName, DateTime? LastRunTime, int FrequencyMinutes);
+public sealed record CollectorLastRunRow(string CollectorName, DateTime? LastRunTime, int FrequencyMinutes);
 
 /// <summary>
 /// #4938, #12805: which collectors on one server have a run time and when each is next due, resolved as the service does
@@ -79,7 +79,7 @@ public static class CollectorRunTimeReads
     /// <paramref name="onRunTimesDenied"/> is called when the role may not read that table (42501).
     /// </summary>
     public static async Task<IReadOnlyDictionary<string, CollectorRunTimeReading>> ReadAsync(
-        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<CollectorRunTimeRow> rows, DateTime nowUtc,
+        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<CollectorLastRunRow> rows, DateTime nowUtc,
         TimeSpan lastRunLookback, int commandTimeoutSeconds,
         Func<CancellationToken, Task<Func<DateTime, DateTime>>> readLocalToUtc, Action onRunTimesDenied,
         CancellationToken cancellationToken = default)
@@ -169,7 +169,7 @@ public static class CollectorRunTimeReads
     /// or <see cref="CollectorRunTime.LocalIsUtc"/> while no clock is known.
     /// </summary>
     public static IReadOnlyDictionary<string, CollectorRunTimeReading> Compute(
-        int serverId, IReadOnlyList<ScheduleOverride> overrides, IEnumerable<CollectorRunTimeRow> rows,
+        int serverId, IReadOnlyList<ScheduleOverride> overrides, IEnumerable<CollectorLastRunRow> rows,
         Func<DateTime, DateTime> localToUtc, DateTime nowUtc, TimeSpan lastRunLookback)
     {
         var result = new Dictionary<string, CollectorRunTimeReading>(StringComparer.OrdinalIgnoreCase);
@@ -213,7 +213,7 @@ public static class CollectorRunTimeReads
     /// <para>Needs a last run (any status) older than the stale line and than one interval plus grace plus an hour (DST),
     /// and a next run ahead. Never a band input.</para>
     /// </summary>
-    public static string? SkippedDayNoteFor(CollectorRunTimeRow row, int intervalMinutes, DateTime nextRunUtc, DateTime nowUtc)
+    public static string? SkippedDayNoteFor(CollectorLastRunRow row, int intervalMinutes, DateTime nextRunUtc, DateTime nowUtc)
     {
         if (row.LastRunTime is not DateTime lastRun || nextRunUtc <= nowUtc)
         {
