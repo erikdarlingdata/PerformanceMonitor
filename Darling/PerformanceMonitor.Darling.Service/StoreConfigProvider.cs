@@ -1169,8 +1169,8 @@ FROM config_monitored_servers", connection) { CommandTimeout = ServiceCommandDea
             AddDrift(
                 drift,
                 "patroniUrls",
-                NoneIfBlank(PatroniUrlsSetting.Normalize(file.PatroniUrls)),
-                NoneIfBlank(PatroniUrlsSetting.Normalize(store.PatroniUrls)),
+                NoneIfBlank(Trimmed(PatroniUrlsSetting.Normalize(file.PatroniUrls))),
+                NoneIfBlank(Trimmed(PatroniUrlsSetting.Normalize(store.PatroniUrls))),
                 StringComparison.OrdinalIgnoreCase,
                 false);
         }
