@@ -1825,7 +1825,7 @@ export function pendingNoteRows(data) {
   const notes = data && Array.isArray(data.notes) ? data.notes : [];
   return notes.map((n) => ({
     note_id: n.note_id,
-    server_name: n.server_name || (Number.isInteger(n.server_id) ? "Server " + n.server_id : "Fleet"),
+    server_name: n.server_name || (Number.isInteger(n.server_id) ? "Server " + n.server_id : "All servers"),
     metric_name: n.metric_name || null,
     family: n.family || null,
     story: shortId(n.story_path_hash),

@@ -439,11 +439,11 @@ export const PROFILE_COLUMNS = [
   { key: "modified_by", label: "By" },
 ];
 
-/** The scope's words: Fleet, or the server's or tag's name (its id when the name is not known). */
+/** The scope's words: All servers, or the server's or tag's name (its id when the name is not known). */
 export function profileScopeText(p, servers, tags) {
   if (p.scope_server_id != null) return "Server: " + ((servers.find((s) => s.id === p.scope_server_id) || {}).name || "id " + p.scope_server_id);
   if (p.scope_tag_id != null) return "Tag: " + ((tags.find((t) => t.id === p.scope_tag_id) || {}).name || "id " + p.scope_tag_id);
-  return "Fleet";
+  return "All servers";
 }
 
 /** What a profile write answer says: { message, isError }. */
@@ -497,7 +497,7 @@ export async function buildProfiles(body, generation, ctx) {
 
 function profileForm(profiles, fleet, maxLength, ctx) {
   /* #7949: a profile's own scope is always a choice, so a profile whose server is not in the list can still be opened and removed. */
-  const choices = scopeChoices("Fleet", fleet.servers, fleet.tags,
+  const choices = scopeChoices("All servers", fleet.servers, fleet.tags,
     [profileScope].concat(profiles.map((p) => (p.scope_server_id != null ? "s" + p.scope_server_id : p.scope_tag_id != null ? "t" + p.scope_tag_id : ""))));
   const scope = el("select", { class: "tag-input", "data-field": "profile-scope" }, choices.map((o) => el("option", { value: o.value, text: o.label })));
   scope.value = profileScope;

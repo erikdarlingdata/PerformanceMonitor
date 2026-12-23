@@ -49,7 +49,7 @@ public sealed class AdminPendingNotesTests
         Assert.Equal("the 02:00 ETL blocks", rows[0].GetProperty("note_text").GetString());
         Assert.Equal("agent:agent-a", rows[0].GetProperty("author").GetString());
         Assert.Equal("2026-12-30T00:00:00Z", rows[0].GetProperty("expires_at_utc").GetString());
-        Assert.Equal("Fleet", rows[1].GetProperty("server_name").GetString());
+        Assert.Equal("All servers", rows[1].GetProperty("server_name").GetString());
         Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("request").ValueKind);
         Assert.Empty(Pure("pendingNoteRows", JsonNode.Parse("""{"notes_returned":0,"notes":[]}""")).EnumerateArray());
         Assert.Empty(Pure("pendingNoteRows", (object?)null).EnumerateArray());
