@@ -89,6 +89,22 @@ public sealed class QueryTagUsagePostgresSectionTests
         Assert.Null(QueryTagUsageWindow.TagToOpen(new QueryTagUsageRow("untagged", "untagged", [])));
     }
 
+    /// <summary>#12805: a parent tag's row holds its busy child's figure, as the web page shows it, not only its own.</summary>
+    [Fact]
+    public void AParentTagRow_HoldsItsChildsFigure()
+    {
+        var servers = new[] { Sql(1, "sql-one") };
+        QueryTagNode[] tags = [new(1, "A", null), new(2, "B", 1)];
+        var data = new QueryTagRollupData(
+            tags, new Dictionary<string, List<QueryTagRollupFact>> { [Pg] = [PgFact(1, 2, 30, 4)] }, [], false,
+            new Dictionary<string, string>(), new Dictionary<int, string>(), new Dictionary<string, string>(), new HashSet<int> { 1 });
+
+        var result = QueryTagUsageView.Build(data, Scope(servers), allServers: false, tagFilter: null);
+
+        var parent = result.Tables.Single(t => t.Section == Pg).Rows.Single(r => r.Label == "A");
+        Assert.Equal(["30", "4"], parent.Cells);
+    }
+
     [Fact]
     public void OnePostgresServer_ShowsOnlyThePostgresTable_AndAnEmptyWindowSaysWhy()
     {

@@ -119,7 +119,8 @@ public static class QueryTagUsageView
         {
             foreach (var row in tagRows.OfType<Dictionary<string, object?>>())
             {
-                rows.Add(new QueryTagUsageRow("tag", row["path"]?.ToString() ?? "", Cells((Dictionary<string, object>)row["own"]!, section)));
+                /* #12805: the tag with its children, as the web page shows it: the rows are ordered by it and a click opens that subtree. */
+                rows.Add(new QueryTagUsageRow("tag", row["path"]?.ToString() ?? "", Cells((Dictionary<string, object>)row["subtree"]!, section)));
             }
         }
 
@@ -141,5 +142,5 @@ public static class QueryTagUsageView
     private static List<string> Columns(QueryTagRollupSection section) => ["Tag", .. section.Measures.Select(m => PerformanceMonitor.Common.QueryTagUsageLabels.MeasureLabel(m.Name))];
 
     private static List<string> Cells(Dictionary<string, object> figures, QueryTagRollupSection section) =>
-        section.Measures.Select(m => Convert.ToDouble(figures[m.Name], CultureInfo.InvariantCulture).ToString("#,0.###", CultureInfo.InvariantCulture)).ToList();
+        section.Measures.Select(m => PerformanceMonitor.Common.QueryTagUsageLabels.Figure(Convert.ToDouble(figures[m.Name], CultureInfo.InvariantCulture))).ToList();
 }

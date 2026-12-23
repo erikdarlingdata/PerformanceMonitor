@@ -32,6 +32,9 @@ public sealed class QueryTagUsageWindow : Window
     private readonly ComboBox _tag = new() { Width = 220, Margin = new Thickness(0, 0, 8, 0) };
     private readonly TextBlock _message = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 4) };
     private readonly StackPanel _tables = new();
+
+    internal StackPanel TablesPanel => _tables;
+    internal string MessageText => _message.Text;
     private IReadOnlyList<Storage.QueryTagNode> _tags = [];
     private bool _loading;
     private bool _loadAgain;
@@ -137,7 +140,7 @@ public sealed class QueryTagUsageWindow : Window
         }
     }
 
-    private async Task LoadTablesAsync()
+    internal async Task LoadTablesAsync()
     {
         try
         {
@@ -186,6 +189,8 @@ public sealed class QueryTagUsageWindow : Window
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _message.Text = $"Could not read resource use by tag: {ex.Message}";
+            /* #12805: old figures never sit under an error. Loads run one at a time, so this never clears a newer load's tables. */
+            _tables.Children.Clear();
         }
     }
 
@@ -229,13 +234,13 @@ public sealed class QueryTagUsageWindow : Window
         };
     }
 
-    private void Render(QueryTagUsageResult result)
+    internal void Render(QueryTagUsageResult result)
     {
         _message.Text = result.Message ?? "Each table is its own source and is never added to another: the plan cache and Query Store count the same executions.";
         _tables.Children.Clear();
         foreach (var table in result.Tables)
         {
-            var title = new TextBlock { Text = table.Title + (table.Status == "ok" ? "" : $"  ({table.Status})"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 2) };
+            var title = new TextBlock { Text = table.Title, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 2) };
             title.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundBrush");
             _tables.Children.Add(title);
             if (table.Message is not null && table.Status != "ok")
@@ -243,6 +248,22 @@ public sealed class QueryTagUsageWindow : Window
                 var why = new TextBlock { Text = table.Message, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 2) };
                 why.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundMutedBrush");
                 _tables.Children.Add(why);
+            }
+
+            /* #12805: nothing tagged is one line, not an untagged row and a total that repeats it (the web page's untaggedOnly). */
+            var untaggedOnly = table.Status == "ok" && table.Rows is [{ Kind: "untagged" }, { Kind: "total" }];
+            if (untaggedOnly)
+            {
+                var line = new TextBlock { Text = PerformanceMonitor.Common.QueryTagUsageLabels.UntaggedLine(table.Columns, table.Rows[0].Cells), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 2) };
+                line.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundMutedBrush");
+                _tables.Children.Add(line);
+            }
+
+            /* #12805: an empty section, or one that is not served, is its heading and sentence, with no grid of zeros. */
+            if (untaggedOnly || table.Status is "empty" or "not_collected" or "unavailable")
+            {
+                AddNote(table.Note);
+                continue;
             }
 
             var grid = new DataGrid
@@ -261,12 +282,19 @@ public sealed class QueryTagUsageWindow : Window
 
             OpenTagsFrom(grid);
             _tables.Children.Add(grid);
-            if (table.Note is not null)
-            {
-                var note = new TextBlock { Text = table.Note, TextWrapping = TextWrapping.Wrap, FontSize = 11 };
-                note.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundMutedBrush");
-                _tables.Children.Add(note);
-            }
+            AddNote(table.Note);
         }
+    }
+
+    private void AddNote(string? text)
+    {
+        if (text is null)
+        {
+            return;
+        }
+
+        var note = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 11 };
+        note.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundMutedBrush");
+        _tables.Children.Add(note);
     }
 }
