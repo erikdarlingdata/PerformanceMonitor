@@ -1389,7 +1389,7 @@ const buildProfilesTab = (body, generation) => buildProfiles(body, generation, {
 });
 
 const SETTINGS_NOTE =
-  "Only the Database Protection overdue ages and the Daily Health Report can be changed here. " +
+  "Read only, except the Database Protection overdue ages and the Daily Health Report. When changes from the web are turned off, this page is read only. " +
   "Delivery credentials and data-collection flags are set in the desktop Settings window.";
 
 /** #7410: a store with no saved alert settings yet says so in one plain sentence; the tool's text (it talks of rows and the store)

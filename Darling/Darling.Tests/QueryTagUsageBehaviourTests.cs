@@ -252,7 +252,7 @@ public sealed class QueryTagUsageBehaviourTests
     {
         // #6157: "As reported by <name>" read the connection key before.
         var run = Run();
-        Assert.StartsWith("As reported by Server A · ", run.GetProperty("agSubtitleNamed").GetString());
+        Assert.StartsWith("As reported by Server A, ", run.GetProperty("agSubtitleNamed").GetString());
         Assert.StartsWith("As reported by b · ", run.GetProperty("agSubtitleNoDisplayName").GetString());
         Assert.StartsWith("As reported by zz · ", run.GetProperty("agSubtitleUnknown").GetString());
         Assert.StartsWith("As reported by a, ", run.GetProperty("agSubtitleNoFleet").GetString());

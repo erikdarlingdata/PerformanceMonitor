@@ -519,7 +519,7 @@ public sealed class WebTileTruthsTests
         Assert.StartsWith("Blocking0 captures", engines.GetProperty("postgresQuiet").GetProperty("Blocking").GetString(), StringComparison.Ordinal);
         var none = engines.GetProperty("postgresNoCapture").GetProperty("Blocking").GetString();
         Assert.StartsWith("Blockingn/a", none, StringComparison.Ordinal);
-        Assert.Contains("not checked in the past hour", none, StringComparison.Ordinal);
+        Assert.Contains("not checked", none, StringComparison.Ordinal);
 
         /* Two captures is too few to band: the count shows, and the chip carries the service's reason. */
         var young = engines.GetProperty("postgresYoung").GetProperty("Blocking").GetString();

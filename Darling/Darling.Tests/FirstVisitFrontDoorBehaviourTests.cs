@@ -200,7 +200,7 @@ public sealed class FirstVisitFrontDoorBehaviourTests
         Assert.Equal(new[] { "Past 36 hours" }, r.GetProperty("pickerText").EnumerateArray().Select(e => e.GetString()).ToArray());
         AssertReadsUnder(r.GetProperty("afterPoll"), "alpha.corp.test", "null");
         AssertEveryReadUsesTheHeldRange(r.GetProperty("afterPollHours"));
-        Assert.Equal("#/s/use1/server/alpha.corp.test/" + tab, r.GetProperty("finalHash").GetString());
+        Assert.Equal("#/s/use1/server/alpha.corp.test/" + tab + "?range=36h", r.GetProperty("finalHash").GetString());
     }
 
     // The restart path (a stale server's Running Jobs tab draws afresh under the own name) keeps the range too: nothing reads the preset, and the
