@@ -165,9 +165,10 @@ public partial class LocalDataService
 
             /* The newest finished run's collection_time bounds the raw rows of both reads, so a batch landing between them is outside both (#12648), with sums or without (#12758). */
             var through = await ReadObjectUsageCollectedThroughTimedAsync(serverId, windowStartUtc, phases, betweenBoundReads);
-            if (plan.UsesSums && !_duckDb.QueryStoreRuns.NoRunEndedSince(serverId, writes))
+            var atBound = _duckDb.QueryStoreRuns.Mark(serverId);
+            if (atBound.Count != writes.Count || (plan.UsesSums && atBound.RunsEnded != writes.RunsEnded))
             {
-                /* The bound takes that run's rows, and a day the plan summed may hold some of them (#12496). */
+                /* A write fails the check after the reads. The bound takes an ended run's rows, and a summed day may hold some of them (#12496). */
                 continue;
             }
 

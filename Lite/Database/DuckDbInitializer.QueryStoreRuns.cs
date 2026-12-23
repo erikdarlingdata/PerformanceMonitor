@@ -18,7 +18,10 @@ public partial class DuckDbInitializer
     internal QueryStoreRunsInFlight QueryStoreRuns { get; } = new();
 }
 
-/// <summary>The write counter of one server's Query Store rows (#12715): its <paramref name="Count"/>, whether a write was under way, and how many runs have ended.</summary>
+/// <summary>
+/// The write counter of one server's Query Store rows (#12715): its <paramref name="Count"/>, whether a write was under way, and how many runs
+/// have ended. A run writing at the mark moves no count when it ends, and from then on a reader's bound takes its rows (#12496).
+/// </summary>
 internal readonly record struct QueryStoreWriteMark(long Count, bool Writing, long RunsEnded);
 
 /// <summary>
@@ -111,12 +114,6 @@ internal sealed class QueryStoreRunsInFlight
 
     /// <summary>True when no write to <paramref name="serverId"/>'s Query Store rows was under way at <paramref name="before"/> or has begun or ended since.</summary>
     internal bool NoWriteSince(int serverId, QueryStoreWriteMark before) => !before.Writing && Mark(serverId).Count == before.Count;
-
-    /// <summary>
-    /// True when no run of <paramref name="serverId"/> has ended since <paramref name="before"/> (#12496). A run already writing at the mark moves no
-    /// write count, and once it ends a reader's bound takes its rows. One that ends after the bound was read was listed then, so the bound is below it.
-    /// </summary>
-    internal bool NoRunEndedSince(int serverId, QueryStoreWriteMark before) => Mark(serverId).RunsEnded == before.RunsEnded;
 
     private void CountWrite(int serverId) => _writes[serverId] = _writes.GetValueOrDefault(serverId) + 1;
 
