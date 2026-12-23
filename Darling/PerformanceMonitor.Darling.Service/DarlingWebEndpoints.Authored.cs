@@ -381,7 +381,7 @@ public static partial class DarlingWebEndpoints
     /// read-only seat (<see cref="Hosting.DarlingWebSeat.IsRequestAllowed"/>). The store runs on the viewer pool
     /// (<paramref name="postgres"/>), never the owner pool.
     /// </summary>
-    private static void MapCustomAlerts(WebApplication app, NpgsqlDataSource postgres, ILogger logger, ReadAdmission? readAdmission = null, ReadLatencyRecorder? readLatencyRecorder = null)
+    internal static void MapCustomAlerts(WebApplication app, NpgsqlDataSource postgres, ILogger logger, ReadAdmission? readAdmission = null, ReadLatencyRecorder? readLatencyRecorder = null)
     {
         var store = new CustomAlertRuleStore(postgres, McpCommandDeadlines.ReadSeconds);
 

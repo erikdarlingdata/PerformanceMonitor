@@ -9,8 +9,15 @@
 using System;
 using System.Globalization;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -62,6 +69,46 @@ public sealed class CustomAlertGroupedRuleTests
         await DarlingMcpCustomAlertTools.UpdateCustomAlertRule(dataSource, saved.Id, saved.Version, enabled: false);
         var paused = Assert.IsType<CustomAlertRuleResult.Ok>(await rules.GetAsync(saved.Id, ct)).Rule!;
         Assert.False(paused.Enabled);
+    }
+
+    [Fact]
+    public async Task TheWebPut_PausesASavedGroupedRule_AndRefusesAChangedGroupedDefinition()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connectionString = RequireLivePostgres();
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var dataSource = await MigrateAndOpenAsync(scratch.ConnectionString, ct);
+        var rules = new CustomAlertRuleStore(dataSource, StorageCommandDeadlines.McpReadSeconds);
+        var saved = Assert.IsType<CustomAlertRuleResult.Ok>(await rules.CreateAsync("grouped", null, Rule(Above, grouped: true), true, "test", ct)).Rule!;
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        await using var app = builder.Build();
+        app.Use(async (context, next) =>
+        {
+            context.Items[DarlingWebSeat.HttpContextItemKey] = DarlingWebSeat.SharedToken;
+            await next();
+        });
+        DarlingWebEndpoints.MapCustomAlerts(app, dataSource, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        await app.StartAsync(ct);
+        using var client = app.GetTestClient();
+
+        async Task<(HttpStatusCode Status, string Text)> PutAsync(string definition)
+        {
+            using var body = new StringContent(
+                "{\"name\":\"grouped\",\"enabled\":false,\"version\":" + saved.Version + ",\"definition\":" + definition + "}", Encoding.UTF8, "application/json");
+            using var response = await client.PutAsync(new Uri("/api/alerts/" + saved.Id, UriKind.Relative), body, ct);
+            return (response.StatusCode, await response.Content.ReadAsStringAsync(ct));
+        }
+
+        var changed = await PutAsync(Rule(Below, grouped: true));
+        Assert.Equal(HttpStatusCode.BadRequest, changed.Status);
+        Assert.Equal(CustomAlertRuleDefinition.OneValueRefusal, JsonDocument.Parse(changed.Text).RootElement.GetProperty("error").GetString());
+
+        var paused = await PutAsync(Rule(Above, grouped: true));
+        Assert.True(paused.Status == HttpStatusCode.OK, paused.Text);
+        Assert.False(Assert.IsType<CustomAlertRuleResult.Ok>(await rules.GetAsync(saved.Id, ct)).Rule!.Enabled);
     }
 
     [Theory]
