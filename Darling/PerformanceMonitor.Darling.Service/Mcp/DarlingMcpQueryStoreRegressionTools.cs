@@ -48,9 +48,11 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         [Description("Return each row's full query text instead of a 240-character preview. Default false.")] bool full_text = false,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0)
         => GetQueryStoreRegressions(
-            postgres, server_name, hours_back, DatabaseFilter.One(database_name), limit, full_text, as_of, logger, cancellationToken);
+            postgres, server_name, hours_back, DatabaseFilter.One(database_name), limit, full_text, as_of, logger, cancellationToken,
+            offset, McpResponseBudget.DefaultBytes);
 
     /// <summary>#11340: the truncation_note sentence for the intervals an as_of read counted from a snapshot collected after as_of. The field
     /// timer reads this text word for word, so the singular and the plural are fixed forms, not one with "(s)".</summary>
@@ -60,8 +62,10 @@ public sealed class DarlingMcpQueryStoreRegressionTools
 
     /// <summary>
     /// #5245: the get_query_store_regressions read over a list of databases. The echoed <c>database_name</c> (<see cref="DatabaseFilter.Describe"/>)
-    /// and the three filtered empty answers (<c>EmptyAsync</c>) are list-aware.
+    /// and the three filtered empty answers (<c>EmptyAsync</c>) are list-aware. A null <paramref name="responseByteBudget"/> returns every
+    /// row of the page (the web page); the MCP tool passes the response budget (#12930).
     /// </summary>
+#pragma warning disable CA1068 // The two trailing parameters are optional, so the existing callers stay as they are.
     internal static async Task<string> GetQueryStoreRegressions(
         NpgsqlDataSource postgres,
         string? server_name,
@@ -71,12 +75,16 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         bool full_text,
         string? as_of,
         ILogger? logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int offset = 0,
+        int? responseByteBudget = null)
+#pragma warning restore CA1068
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
-        var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit);
+        var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit)
+            ?? McpHelpers.ValidateOffset(offset, limit, "limit");
         if (validation != null) return validation;
 
         try
@@ -118,7 +126,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             }
 
             var read = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
-                postgres, resolved.ServerId, start, end, databaseFilter, limit + 1, baselineStart, dataStart, cancellationToken);
+                postgres, resolved.ServerId, start, end, databaseFilter, offset + limit + 1, baselineStart, dataStart, cancellationToken);
             var rows = read.Rows;
             var historySource = read.Source;
             /* #6750: where the table read reached below raw's floor, each arm started where its own table proved complete history, and
@@ -165,8 +173,12 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             var costBaselineStart = tableSpans is not null ? McpHelpers.FormatEffectiveStart(tableSpans.CostStart) : notice.EffectiveStart;
             var failureBaselineStart = tableSpans is not null ? McpHelpers.FormatEffectiveStart(tableSpans.FailureStart) : notice.EffectiveStart;
 
-            var truncated = rows.Count > limit;
-            var shown = rows.Take(limit).ToList();
+            if (offset > 0 && rows.Count <= offset)
+                return McpHelpers.Status("empty", $"No query regressions past offset {offset}: the window holds {rows.Count}.");
+
+            var fromOffset = rows.Skip(offset).ToList();
+            var truncated = fromOffset.Count > limit;
+            var shown = fromOffset.Take(limit).ToList();
 
             /* #10842: each shown row's compiled parameters, from the plan its group ran under last in the recent window. One store read for
                the page. A failed read costs the field, never the rows: the field is null and compiled_parameters_note says the read failed
@@ -217,7 +229,16 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             }, McpHelpers.JsonOptions);
 
             /* A failed probe costs the notice, never the rows (see DarlingMcpWindowNotice.ReadAsync). */
-            return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            var reply = notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            /* #12930: the MCP page is held to the response budget, the last rows left off. */
+            return responseByteBudget is int budget
+                ? McpResponseBudget.CapOffsetReply(reply, "regressions", "worst first", "regressions", "limit", offset, McpResponseBudget.AsOfArgument(windowEnd),
+                    (payload, kept, inScope) =>
+                    {
+                        payload["returned_count"] = kept;
+                        payload["truncated"] = truncated || kept < inScope;
+                    }, budget, "")
+                : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

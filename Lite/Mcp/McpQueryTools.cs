@@ -775,23 +775,26 @@ public sealed class McpQueryTools
         [Description("Maximum rows to return, worst first. Default 30, sized to keep a default call under the shared response budget. Read truncated to know whether the window held more.")] int limit = 30,
         [Description("Return each row's full query text instead of a 240-character preview. Default false.")] bool full_text = false,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
-        McpDataDetailSetting? dataDetail = null) =>
+        McpDataDetailSetting? dataDetail = null,
+        [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0) =>
         GetQueryStoreRegressionsAsync(
             dataService, serverManager, server_name, hours_back, database_name, limit, full_text, as_of,
-            dataDetail?.Mode ?? McpDataDetail.Full, fetch: null, McpQueryStoreLivePlans.Budget);
+            dataDetail?.Mode ?? McpDataDetail.Full, fetch: null, McpQueryStoreLivePlans.Budget,
+            offset: offset, responseByteBudget: McpResponseBudget.DefaultBytes);
 
     /// <summary>
     /// The body of <c>get_query_store_regressions</c>. <paramref name="fetch"/> is the live Query Store plan fetch (null: the one for the
     /// resolved server) and <paramref name="liveBudget"/> its one budget for the whole call (#10842). <paramref name="livePlanCache"/>
     /// (#11245) is the process-wide cache when the call fetches from its own server, and a private empty one when a caller passes its
     /// own <paramref name="fetch"/>, so a test's fetch never reads another test's values. <paramref name="livePlanHoldOff"/> (#12908)
-    /// follows the same rule.
+    /// follows the same rule. A null <paramref name="responseByteBudget"/> returns every row of the page (#12930).
     /// </summary>
     internal static async Task<string> GetQueryStoreRegressionsAsync(
         LocalDataService dataService, ServerManager serverManager, string? server_name, int hours_back, string? database_name, int limit,
         bool full_text, string? as_of, McpDataDetail dataDetail, LiveQueryStorePlanFetch? fetch, TimeSpan liveBudget,
         Func<Task<Dictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan>>>? readRecentPlans = null,
-        LivePlanValueCache? livePlanCache = null, Func<EarlyLivePlanFetch?>? startEarlyFetch = null, LivePlanHoldOff? livePlanHoldOff = null)
+        LivePlanValueCache? livePlanCache = null, Func<EarlyLivePlanFetch?>? startEarlyFetch = null, LivePlanHoldOff? livePlanHoldOff = null,
+        int offset = 0, int? responseByteBudget = null)
     {
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
@@ -802,7 +805,8 @@ public sealed class McpQueryTools
         EarlyLivePlanFetch? earlyFetch = null;
         try
         {
-            var validation = McpHelpers.ValidateWindow(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit);
+            var validation = McpHelpers.ValidateWindow(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit)
+                ?? McpHelpers.ValidateOffset(offset, limit, "limit");
             if (validation != null) return validation;
 
             /* #11245: the live fetch's first connection opens now, beside the store reads below, so its cold login (an empty pool on the
@@ -833,7 +837,7 @@ public sealed class McpQueryTools
             /* #9362: the read also answers the coverage facts the empty answer needs (for database_name when one is named), so an
                empty answer makes no second pass over the archive for them. */
             var (rows, readHasBaseline, readHasRecent) = await phases.TimeAsync("regressions read", () => dataService.GetQueryStoreRegressionsWithCoverageAsync(
-                resolved.ServerId, hours_back, limit + 1, databases, asOfUtc: windowEnd, excludedDatabases: droppedDatabases?.ToList(),
+                resolved.ServerId, hours_back, offset + limit + 1, databases, asOfUtc: windowEnd, excludedDatabases: droppedDatabases?.ToList(),
                 dataStartUtc: EffectiveWindowStart(floor, baselineStart)));
 
             /* #4966: where this server's query_store_stats start, checked against the EARLIER of the two windows this
@@ -854,8 +858,68 @@ public sealed class McpQueryTools
                 return McpHelpers.WithDatabasesLeftOut(
                     await EmptyRegressionsAsync(dataService, resolved.ServerId, resolved.DisplayName, hours_back, windowEnd, notice, databases, floor, baselineStart, !string.IsNullOrWhiteSpace(as_of), readHasBaseline, readHasRecent), leftOut)!;
 
-            var truncated = rows.Count > limit;
-            var shownRows = rows.Take(limit).ToList();
+            if (offset > 0 && rows.Count <= offset)
+                return McpHelpers.Status("empty", $"No query regressions past offset {offset}: the window holds {rows.Count}.");
+
+            var fromOffset = rows.Skip(offset).ToList();
+            var truncated = fromOffset.Count > limit;
+            var shownRows = fromOffset.Take(limit).ToList();
+
+            string Reply(IEnumerable<Dictionary<string, object?>> regressionRows, string? note) => JsonSerializer.Serialize(new
+            {
+                server = resolved.DisplayName,
+                hours_back,
+                /* The window floor, always present (false and null when the store covered the baseline). No
+                   effective_hours_back: this payload carries a page `truncated`, and the census holds that key apart
+                   for the window floor (McpPayloadContractCensusTests), so the reach is the instant. */
+                effective_start = notice.EffectiveStart,
+                window_truncated = notice.WindowTruncated,
+                truncation_note = notice.TruncationNote,
+                database_name,
+                /* A fixed lookback ending at the recent window's start, not "every capture ever collected
+                   before it" - the baseline no longer grows with retention (Lite's twin of Darling's #4195). */
+                baseline_start = baselineStart.ToString("o"),
+                baseline_end = windowStart.ToString("o"),
+                baseline_is = $"Query Store captures from baseline_start to the recent window's start ({LocalDataService.BaselineLookbackDays} days)",
+                gate = "Regular average CPU regressed by more than 25% and the rise in CPU per run times the recent runs added at least 1 s of CPU over the window (cost), or the recent Aborted (timeouts) or Exception (errors) rate per hour is at least twice the baseline's (or nonzero where the baseline had none) with at least 3 such runs",
+                /* #6128: every regression that passed the gate, whatever limit asked for; returned_count is this page. */
+                regression_count = Math.Max(rows[0].TotalCount, rows.Count),
+                returned_count = shownRows.Count,
+                truncated,
+                regressions = regressionRows,
+                /* #10842: why a row's compiled_parameters is null when the live fetch could not give it; null when nothing needs saying. */
+                compiled_parameters_note = note,
+                /* #6654: the dropped databases this read left out, in the words get_top_procedures_by_cpu uses. */
+                databases_left_out = DatabasesLeftOut.Named(leftOut),
+                databases_left_out_count = DatabasesLeftOut.Count(leftOut),
+                databases_left_out_note = DatabasesLeftOut.Note(leftOut),
+            }, McpHelpers.JsonOptions);
+
+            string Cap(string reply, int budget, Func<int, string?>? noteForKept) => McpResponseBudget.CapOffsetReply(
+                reply, "regressions", "worst first", "regressions", "limit", offset, McpResponseBudget.AsOfArgument(windowEnd),
+                (payload, kept, inScope) =>
+                {
+                    payload["returned_count"] = kept;
+                    payload["truncated"] = truncated || kept < inScope;
+                    if (noteForKept is not null)
+                        payload["compiled_parameters_note"] = noteForKept(kept);
+                }, budget, "");
+
+            /* #12930: a row the budget cuts must not cost a live fetch, so the plans are read for the rows that can fit. Each measured
+               row carries the smallest values a row can have, so the finished page never keeps more rows than this. */
+            var planRows = shownRows;
+            if (responseByteBudget is int probeBudget)
+            {
+                var smallest = Reply(shownRows.Select(r =>
+                {
+                    var row = RegressionRowJson(r, full_text);
+                    row["compiled_parameters"] = new Dictionary<string, string?>();
+                    row["compiled_parameters_plan_id"] = 0;
+                    return row;
+                }), note: null);
+                var fit = System.Text.Json.Nodes.JsonNode.Parse(Cap(smallest, probeBudget, noteForKept: null))!["regressions"]!.AsArray().Count;
+                planRows = shownRows.Take(fit).ToList();
+            }
 
             /* #10842: each shown row's compiled parameters, from the plan its group ran under last in the recent window. One store read for
                the page. A failed read costs the field, never the rows: the field is null, and compiled_parameters_note says the read failed
@@ -865,7 +929,7 @@ public sealed class McpQueryTools
             try
             {
                 recentPlans = await phases.TimeAsync("recent plans", () => readRecentPlans?.Invoke() ?? dataService.GetQueryStoreRecentPlansAsync(
-                    resolved.ServerId, shownRows.Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList(), hours_back, windowEnd));
+                    resolved.ServerId, planRows.Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList(), hours_back, windowEnd));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -892,35 +956,11 @@ public sealed class McpQueryTools
                 }
             }
 
-            return JsonSerializer.Serialize(new
-            {
-                server = resolved.DisplayName,
-                hours_back,
-                /* The window floor, always present (false and null when the store covered the baseline). No
-                   effective_hours_back: this payload carries a page `truncated`, and the census holds that key apart
-                   for the window floor (McpPayloadContractCensusTests), so the reach is the instant. */
-                effective_start = notice.EffectiveStart,
-                window_truncated = notice.WindowTruncated,
-                truncation_note = notice.TruncationNote,
-                database_name,
-                /* A fixed lookback ending at the recent window's start, not "every capture ever collected
-                   before it" - the baseline no longer grows with retention (Lite's twin of Darling's #4195). */
-                baseline_start = baselineStart.ToString("o"),
-                baseline_end = windowStart.ToString("o"),
-                baseline_is = $"Query Store captures from baseline_start to the recent window's start ({LocalDataService.BaselineLookbackDays} days)",
-                gate = "Regular average CPU regressed by more than 25% and the rise in CPU per run times the recent runs added at least 1 s of CPU over the window (cost), or the recent Aborted (timeouts) or Exception (errors) rate per hour is at least twice the baseline's (or nonzero where the baseline had none) with at least 3 such runs",
-                /* #6128: every regression that passed the gate, whatever limit asked for; returned_count is this page. */
-                regression_count = Math.Max(rows[0].TotalCount, rows.Count),
-                returned_count = Math.Min(rows.Count, limit),
-                truncated,
-                regressions = shownRows.Select(r => RegressionRowJson(r, full_text, recentPlans)),
-                /* #10842: why a row's compiled_parameters is null when the live fetch could not give it; null when nothing needs saying. */
-                compiled_parameters_note = compiledParametersNote,
-                /* #6654: the dropped databases this read left out, in the words get_top_procedures_by_cpu uses. */
-                databases_left_out = DatabasesLeftOut.Named(leftOut),
-                databases_left_out_count = DatabasesLeftOut.Count(leftOut),
-                databases_left_out_note = DatabasesLeftOut.Note(leftOut),
-            }, McpHelpers.JsonOptions);
+            var reply = Reply(shownRows.Select(r => RegressionRowJson(r, full_text, recentPlans)), compiledParametersNote);
+            /* #12930: the MCP page is held to the response budget, the last rows left off. */
+            return responseByteBudget is int budget
+                ? Cap(reply, budget, kept => McpQueryStoreLivePlans.NoteFor(compiledParametersNote, shownRows.Take(kept), recentPlans))
+                : reply;
         }
         catch (Exception ex)
         {
