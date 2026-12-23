@@ -285,7 +285,7 @@ export function sectionCard(section, block, onTag, range = "this time range", se
   const note = isUnwatchedBlock(block) ? null : statusLine(block);
   if (note) parts.push(note);
   /* #12363: an unavailable PostgreSQL section is its sentence alone, with no table of zeros and no per-server repeat of it. */
-  if (pg && block.status === "unavailable") return el("div", { class: "panel", "data-section": section.name }, parts);
+  if (pg && block.status === "unavailable" && !isUnwatchedBlock(block)) return el("div", { class: "panel", "data-section": section.name }, parts);
   if (isNotCollectedBlock(block) && !Array.isArray(block.servers)) return el("div", { class: "panel", "data-section": section.name }, parts);
   if (Array.isArray(block.servers)) {
     /* #7402: the sections run in the sidebar's order (favourites first, then the display name), through the one shared helper, not the connection key's order. */
@@ -313,6 +313,8 @@ export function sectionCard(section, block, onTag, range = "this time range", se
         el("div", { class: "fleet-total" }, [
           el("strong", { text: "Fleet total " }),
           el("span", { text: keys.map((k) => measureLabel(k) + " " + fmtFigure(block.fleet_total[k])).join(", ") }),
+          /* #12948: a server that was not watched adds a zero nobody measured. */
+          block.fleet_total_note ? el("span", { class: "muted", text: " (" + block.fleet_total_note + ")" }) : null,
         ])
       );
     }

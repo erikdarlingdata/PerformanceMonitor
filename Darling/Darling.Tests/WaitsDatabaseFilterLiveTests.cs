@@ -157,7 +157,8 @@ public sealed class WaitsDatabaseFilterLiveTests
             var farBack = JsonDocument.Parse(await DarlingMcpSessionTools.GetWaitingTasks(
                 postgres, ServerName, 1, 30, DatabaseFilter.All, seed.End.AddDays(-30).ToString("o"), null, ct)).RootElement;
             /* #7573: the unfiltered sentence now also says the monitor's own statements are left out. */
-            Assert.Equal("No waiting tasks captured in the specified time range. The monitor's own statements are left out. Pass include_monitor=true to include them.", farBack.GetProperty("message").GetString());
+            /* #12948: the range is before the server was added, which a sentence after this one says. */
+            Assert.StartsWith("No waiting tasks captured in the specified time range. The monitor's own statements are left out. Pass include_monitor=true to include them.", farBack.GetProperty("message").GetString());
 
             bodySucceeded = true;
         }

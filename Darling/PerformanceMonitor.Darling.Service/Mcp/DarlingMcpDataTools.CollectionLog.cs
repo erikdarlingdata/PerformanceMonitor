@@ -297,20 +297,24 @@ public sealed partial class DarlingMcpDataTools
                         $"No collector runs have EVER been recorded for {resolved.DisplayName}. This is not an empty window: collection has not run at all for this server. Check that the service is running and that the server is enabled for collection; get_collection_health will be equally empty until it does.");
                 }
 
-                var emptyNotice = await ReadNoticeAsync();
+                /* #12948: a window with no logged run of any collector was not watched, whatever the filters were. */
+                var windowHoldsRuns = filtered && await DarlingDataReader.CountCollectionLogAsync(
+                    postgres, resolved.ServerId, start, end, null, null, null, cancellationToken) > 0;
 
-                if (filtered)
+                if (windowHoldsRuns)
                 {
-                    return McpHelpers.WatchedStatus(McpHelpers.Status(
+                    var filteredNotice = await ReadNoticeAsync();
+                    return McpHelpers.Status(
                         "empty",
-                        $"No collector runs on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} matched {McpHelpers.DescribeCollectionLogFilters(collector_name, min_duration_ms, status)}. This says nothing about the window as a whole: the filters were applied, so unfiltered runs may well exist. Drop them to see what the window holds, and check collector_name against the names get_collection_health lists, since it is matched exactly.", emptyNotice.AsHints()));
+                        $"No collector runs on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} matched {McpHelpers.DescribeCollectionLogFilters(collector_name, min_duration_ms, status)}. This says nothing about the window as a whole: the filters were applied, so unfiltered runs may well exist. Drop them to see what the window holds, and check collector_name against the names get_collection_health lists, since it is matched exactly.", filteredNotice.AsHints());
                 }
 
+                var emptyNotice = DarlingMcpWindowNotice.Build(null, start, "collection_log", emptyAnswer: true) with { WindowState = "not_held" };
                 return McpHelpers.WatchedStatus(McpHelpers.Status(
                     "empty",
                     emptyNotice.QuietUnlessCut(
                         factual: $"No collector runs recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
-                        coveredClaim: ". This server HAS collected before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent runs."),
+                        coveredClaim: "."),
                     emptyNotice.AsHints()));
             }
 

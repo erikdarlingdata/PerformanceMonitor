@@ -27,13 +27,14 @@ public sealed partial class ViewerDataService
     /// Stamps whether the Overview's window was watched to its end, from one read for every card. A failed read stamps "not
     /// watched": it shows nothing about the window.
     /// </summary>
-    public async Task<Action<ServerSummaryItem>> ReadCardsWatchedAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
+    public async Task<Action<ServerSummaryItem>> ReadCardsWatchedAsync(
+        IReadOnlyList<int> serverIds, IReadOnlySet<int> postgresIds, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
         IReadOnlySet<(int ServerId, string Collector)> watched = new HashSet<(int ServerId, string Collector)>();
         try
         {
             watched = await CardWatchReader.ReadAsync(
-                _dataSource, serverIds, nowUtc - ServerHealthThresholds.DeadlockRateMinimumWindow, nowUtc,
+                _dataSource, serverIds, postgresIds, nowUtc - ServerHealthThresholds.DeadlockRateMinimumWindow, nowUtc,
                 ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -43,7 +44,7 @@ public sealed partial class ViewerDataService
 
         return card =>
         {
-            card.BlockingWatched = CardWatchReader.BlockingWatched(watched, card.ServerId);
+            card.BlockingWatched = CardWatchReader.BlockingWatched(watched, card.ServerId, card.IsPostgres);
             card.DeadlocksWatched = CardWatchReader.DeadlocksWatched(watched, card.ServerId, card.IsPostgres);
         };
     }

@@ -171,11 +171,13 @@ public partial class ViewerServerTab
                 var blocking = blockingTask.Result;
                 var deadlocks = deadlockTask.Result;
                 /* #12948: read before the draw, because an empty chart's flat zero line is a claim that the range was watched. */
+                var lockWaitsUnwatched = lockWaits.Count > 0 ? null
+                    : await Timed(timer, "Lock Wait trend watched range read", UnwatchedSentenceAsync("wait_stats", startUtc, endUtc));
                 var blockingUnwatched = blocking.Count > 0 ? null
                     : await Timed(timer, "Blocking trend watched range read", UnwatchedSentenceAsync("blocked_process_report", startUtc, endUtc, "dmv_blocking_snapshot"));
                 var deadlocksUnwatched = deadlocks.Count > 0 ? null
                     : await Timed(timer, "Deadlock trend watched range read", UnwatchedSentenceAsync("deadlocks", startUtc, endUtc));
-                ClientStep(timer, "Lock Wait trend chart draw", () => RenderLockWaitTrendChart(lockWaits));
+                ClientStep(timer, "Lock Wait trend chart draw", () => RenderLockWaitTrendChart(lockWaits, lockWaitsUnwatched));
                 ClientStep(timer, "Blocking trend chart draw", () =>
                 {
                     RenderBlockingTrendChart(blocking);
@@ -634,7 +636,7 @@ public partial class ViewerServerTab
         _ = OpenPlanTab(row.BlockingQueryPlanXml!, $"Blocking Plan - SPID {row.BlockingSpid}", row.BlockingSqlText);
     }
 
-    internal void RenderLockWaitTrendChart(List<LockWaitTrendPoint> data)
+    internal void RenderLockWaitTrendChart(List<LockWaitTrendPoint> data, string? unwatched = null)
     {
         ClearChart(LockWaitTrendChart);
         ApplyTheme(LockWaitTrendChart);
@@ -644,6 +646,12 @@ public partial class ViewerServerTab
         var rangeEnd = winEndUtc;
 
         _lockWaitTrendHover?.Clear();
+        ChartPanel.ShowUnwatched(LockWaitTrendChart, unwatched);
+        if (unwatched is not null)
+        {
+            return;
+        }
+
         if (data.Count == 0)
         {
             var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(LockWaitTrendChart.Plot.Add.Scatter(

@@ -65,6 +65,10 @@ public partial class ServerTab : UserControl
     {
         var collectorSentence = PlanCorrectionCollector.NoRowsMessage(target);
         EmptyState.SetText(AutomaticTuningGrid, collectorSentence);
-        EmptyState.SetText(PlanCorrectionGrid, PlanCorrectionCollector.Instance.AppliesTo(target) ? PlanCorrectionsQuietWindowText : collectorSentence);
+        EmptyState.SetText(PlanCorrectionGrid, PlanCorrectionsOwnText(target));
     }
+
+    /// <summary>The Plan Corrections grid's text for an empty window that was watched, or the version's sentence.</summary>
+    private static string PlanCorrectionsOwnText(CollectorTargetInfo target) =>
+        PlanCorrectionCollector.Instance.AppliesTo(target) ? PlanCorrectionsQuietWindowText : PlanCorrectionCollector.NoRowsMessage(target);
 }

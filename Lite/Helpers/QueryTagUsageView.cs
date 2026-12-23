@@ -93,7 +93,7 @@ public static class QueryTagUsageView
                 var columns = Columns(section);
                 tables.Add(new QueryTagUsageTable(section.Name, $"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(section.Name)} - all servers",
                     block["status"]?.ToString() ?? "ok", block.GetValueOrDefault("message") as string, Note(block), columns,
-                    [new QueryTagUsageRow("total", "Total (all servers)", Cells(figures, section))]));
+                    [new QueryTagUsageRow("total", "Total (all servers)" + (block.GetValueOrDefault("fleet_total_note") is string measured ? $", {measured}" : ""), Cells(figures, section))]));
             }
 
             return;

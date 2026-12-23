@@ -523,6 +523,7 @@ public sealed class WebTileTruthsTests
         var sqlUnwatched = engines.GetProperty("sqlNotWatched");
         Assert.Equal("Blockingn/anot watched in the past hour", sqlUnwatched.GetProperty("Blocking").GetString());
         Assert.Equal("Deadlocksn/anot watched in the past hour", sqlUnwatched.GetProperty("Deadlocks").GetString());
+        Assert.Equal("Blockingn/anot watched in the past hour", engines.GetProperty("postgresStopped").GetProperty("Blocking").GetString());
         var pgUnwatched = engines.GetProperty("postgresNotWatched");
         Assert.Contains("no blocking capture ran", pgUnwatched.GetProperty("Blocking").GetString(), StringComparison.Ordinal);
         Assert.Equal("Deadlocksn/anot watched in the past hour", pgUnwatched.GetProperty("Deadlocks").GetString());
@@ -558,7 +559,8 @@ public sealed class WebTileTruthsTests
         /* #12948: a total no card measured is n/a with no colour. A measured 0 stays 0. */
         string?[] Totals(string key) => tile.GetProperty("totals").GetProperty(key).EnumerateArray().Select(t => t.GetString()).ToArray();
         Assert.Equal(["0||", "0|warning|NOTE"], Totals("measured"));
-        Assert.Equal(["n/a||No server's blocking was watched in this window.", "n/a||NOTE"], Totals("unmeasured"));
+        Assert.Equal(["n/a||No server has a measured blocking count for this window.", "n/a||No server has a measured deadlock count for this window. NOTE"], Totals("unmeasured"));
+        Assert.Equal(["0||1 of 2 servers measured.", "0|warning|1 of 2 servers measured. NOTE"], Totals("partly"));
     }
 
     [Fact]

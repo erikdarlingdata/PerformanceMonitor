@@ -71,6 +71,33 @@ VALUES ($1, $2, $2, TRUE, $3, $3)", ServerId, ServerName, Naive(end.AddDays(-10)
         WatchedRangePlantedLog.CheckBetweenTwoRuns(
             await CollectorWatchReader.ReadAsync(store, ServerId, null, "deadlocks", end.AddHours(-7.7), end.AddHours(-7.1), ct));
 
+        /* One read for many pairs gives each pair the single judge's verdict, also for a server added inside the range, for runs that stored rows
+           the table does not hold, and for a server nobody knows. */
+        const int addedLate = ServerId + 1, unknown = ServerId + 2;
+        await ExecAsync(@"
+INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, created_date, modified_date)
+VALUES ($1, 'AddedLate', 'AddedLate', TRUE, $2, $2)", addedLate, Naive(end.AddHours(-3)));
+        await ExecAsync(@"
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT 900000 + row_number() OVER (), $1, 'AddedLate', r.collector, $2 - make_interval(mins => m), 10, 'SUCCESS', r.stored
+FROM (VALUES ('deadlocks', 0), ('query_stats', 5)) AS r (collector, stored), generate_series(0, 180, 5) AS m", addedLate, Naive(end));
+        var pairs = read.Keys.Select(k => (ServerId, k.Item1)).Distinct()
+            .Concat([(addedLate, "deadlocks"), (addedLate, "query_stats"), (addedLate, "procedure_stats"), (unknown, "deadlocks")]).ToList();
+        var states = new HashSet<string>();
+        foreach (var hours in new[] { 1, 4, 24 })
+        {
+            var many = await CardWatchReader.JudgePairsAsync(store, pairs, (_, _) => false, end.AddHours(-hours), end, 30, cancellationToken: ct);
+            foreach (var (server, collector) in pairs)
+            {
+                var single = await CollectorWatchReader.JudgeAsync(store, server, null, collector, end.AddHours(-hours), end, cancellationToken: ct);
+                var batched = many.GetValueOrDefault((server, collector)) ?? WatchVerdict.Unknown;
+                Assert.Equal((server, collector, hours, single.State, single.Sentence), (server, collector, hours, batched.State, batched.Sentence));
+                states.Add(batched.State);
+            }
+        }
+
+        Assert.Superset(new HashSet<string> { "all_clear", "partly_watched", "not_watched", "every_run_failed", "not_held", "unknown" }, states);
+
         async Task<string> AnswerAsync(Task<string> call, string state)
         {
             var reply = await call;

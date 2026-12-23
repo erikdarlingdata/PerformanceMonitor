@@ -71,7 +71,9 @@ public sealed class ViewerEmptyClaimsLiveTests
                 Assert.Null(await viewer.EmptyRangeClaimAsync(9304, collector, start, end, readRaw: false, ct));
             }
 
-            var cards = await viewer.ReadCardsWatchedAsync([Watched, Stopped, Failed], end, ct);
+            int[] cardIds = [Watched, Stopped, Failed];
+            var sqlCards = await viewer.ReadCardsWatchedAsync(cardIds, new HashSet<int>(), end, ct);
+            var postgresCards = await viewer.ReadCardsWatchedAsync(cardIds, cardIds.ToHashSet(), end, ct);
             foreach (var (id, job, procedures, zero, flagsRead) in new (int, string, string?, string, bool)[]
             {
                 (Watched, NoJobs, null, "0", true),
@@ -103,19 +105,16 @@ public sealed class ViewerEmptyClaimsLiveTests
 
                 foreach (var isPostgres in new[] { false, true })
                 {
-                    var card = new ServerSummaryItem { ServerId = id, IsPostgres = isPostgres, PgDeadlockIntervals = isPostgres ? 5 : 0 };
-                    cards(card);
+                    var card = new ServerSummaryItem { ServerId = id, IsPostgres = isPostgres, PgDeadlockIntervals = isPostgres ? 5 : 0, PgBlockingCapturesTotal = isPostgres ? 6 : 0 };
+                    (isPostgres ? postgresCards : sqlCards)(card);
                     Assert.Equal(zero, card.DeadlockDisplay);
-                    Assert.Equal(isPostgres ? "--" : zero, card.BlockingDisplay);
+                    Assert.Equal(isPostgres && zero == "0" ? "0 captures" : zero, card.BlockingDisplay);
                     /* The dot and the rate follow the value on both engines: no green dot beside a "--". */
                     card.BlockingWindow = card.DeadlockWindow = TimeSpan.FromHours(1);
                     var measured = zero == "0";
                     var band = measured ? HealthSeverity.Healthy : HealthSeverity.Unknown;
                     Assert.Equal((band, measured), (card.DeadlockSeverity, card.DeadlockRatePerHour.HasValue));
-                    if (!isPostgres)
-                    {
-                        Assert.Equal((band, measured), (card.BlockingSeverity, card.BlockingRatePerHour.HasValue));
-                    }
+                    Assert.Equal((band, measured), (card.BlockingSeverity, card.BlockingRatePerHour.HasValue));
 
                     card.DeadlockCount = 2;
                     Assert.Equal("2", card.DeadlockDisplay);
@@ -140,6 +139,7 @@ public sealed class ViewerEmptyClaimsLiveTests
                 var withRows = await viewer.CurrentWaitsUnwatchedAsync(id, hasDuration: true, hasBlocked: false, start, end, At);
                 Assert.Equal((null, waits.Blocked), withRows);
 
+                await using (var tag = new NpgsqlCommand("INSERT INTO config.query_tags (name) SELECT 'fixture' WHERE NOT EXISTS (SELECT 1 FROM config.query_tags)", connection)) await tag.ExecuteNonQueryAsync(ct);
                 var byTag = await viewer.GetQueryTagRollupDataAsync([id], hour, end, ct);
                 var deadlocks = QueryTagUsageView.Build(byTag, [(id, "s" + id)], allServers: false, tagFilter: null).Tables.Single(t => t.Section == "deadlocks");
                 Assert.StartsWith(starts ?? "No deadlock graphs in the window.", deadlocks.Message, StringComparison.Ordinal);
@@ -236,6 +236,10 @@ public sealed class ViewerEmptyClaimsLiveTests
             fleet.Cards.Where(c => c.ServerId is Stopped or Failed or 9306).ToList(), end, end.AddHours(-1), end);
         Assert.Equal((false, false, 0L, 0L), (unwatched.TotalBlockingMeasured, unwatched.TotalDeadlocksMeasured, unwatched.TotalBlockingEvents, unwatched.TotalDeadlocks));
 
+        var mixed = DarlingFleetReader.BuildRollup(
+            fleet.Cards.Where(c => c.ServerId is Watched or Stopped or Failed).ToList(), end, end.AddHours(-1), end);
+        Assert.Equal((1, 1, 3), (mixed.BlockingServersMeasured, mixed.DeadlockServersMeasured, mixed.TotalServers));
+
         foreach (var (id, measured) in new[] { (Watched, true), (Stopped, false), (Failed, false) })
         {
             var card = JsonSerializer.SerializeToElement(fleet.Cards.Single(c => c.ServerId == id), McpHelpers.JsonOptions);
@@ -286,8 +290,8 @@ public sealed class ViewerEmptyClaimsLiveTests
         await using var postgres = NpgsqlDataSource.Create(connectionString);
         async Task<int[]> WatchedOverAsync(TimeSpan range, params int[] ids)
         {
-            var watched = await CardWatchReader.ReadAsync(postgres, ids, end - range, end, 30, ct);
-            return ids.Where(id => CardWatchReader.BlockingWatched(watched, id)).ToArray();
+            var watched = await CardWatchReader.ReadAsync(postgres, ids, new HashSet<int>(), end - range, end, 30, ct);
+            return ids.Where(id => CardWatchReader.BlockingWatched(watched, id, isPostgres: false)).ToArray();
         }
 
         Assert.Equal(new[] { Added }, await WatchedOverAsync(TimeSpan.FromDays(7), Added, AddedNoRun));
@@ -308,7 +312,7 @@ public sealed class ViewerEmptyClaimsLiveTests
                 FROM unnest(ARRAY['job_history', 'procedure_stats', 'query_stats', 'query_store', 'trace_flags', 'waiting_tasks']) AS c, generate_series(0, 24) AS h
                 UNION ALL
                 SELECT c, $1 - make_interval(mins => m), m >= 30
-                FROM unnest(ARRAY['blocked_process_report', 'dmv_blocking_snapshot', 'deadlocks', 'pg_database_stats']) AS c, generate_series(0, 60, 5) AS m
+                FROM unnest(ARRAY['blocked_process_report', 'dmv_blocking_snapshot', 'deadlocks', 'pg_blocking', 'pg_database_stats']) AS c, generate_series(0, 60, 5) AS m
             )
             INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
             SELECT row_number() OVER (), s.server_id, 's' || s.server_id, runs.collector, runs.at, 10,
