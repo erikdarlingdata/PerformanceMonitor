@@ -22,11 +22,11 @@ public partial class ViewerServerTab
     /// <summary>How many sections read at once.</summary>
     internal const int PgSectionWidth = 4;
 
-    /// <summary><paramref name="Reads"/> is how many store reads the section has in flight at once.</summary>
+    /// <summary><paramref name="Reads"/> is how many store reads the section declares to have in flight at once.</summary>
     internal sealed record PgSection(Func<Task> Load, Action<Exception> Failed, int Reads = 1);
 
     /// <summary>Runs the sections in list order, at most <see cref="PgSectionWidth"/> at a time and with no more than
-    /// <see cref="ViewerReadFanOut.MaxConcurrentReads"/> reads between them, since a read past the pool's size waits for a connection (#12941).
+    /// <see cref="ViewerReadFanOut.MaxConcurrentReads"/> declared reads between them, since a read past the pool's size waits for a connection (#12941).
     /// A cancelled load throws and reports no section.</summary>
     internal static async Task RunPgSectionsAsync(IReadOnlyList<PgSection> sections)
     {

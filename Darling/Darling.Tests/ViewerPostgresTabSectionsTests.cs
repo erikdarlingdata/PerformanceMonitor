@@ -68,6 +68,32 @@ public sealed class ViewerPostgresTabSectionsTests
         await all;
     }
 
+    [Fact]
+    public void SectionsWithManyReads_NeverHoldMoreThanTheReadLimit_AndAllRun()
+    {
+        var limit = ViewerReadFanOut.MaxConcurrentReads;
+        var inFlight = 0;
+        var peak = 0;
+        var ran = 0;
+        var sections = new[] { 4, 3, 2, limit + 5, limit, 1, limit - 1, 4 }.Select(reads => new ViewerServerTab.PgSection(
+            async () =>
+            {
+                var counted = Math.Min(reads, limit);
+                peak = Math.Max(peak, inFlight += counted);
+                await Task.Yield();
+                inFlight -= counted;
+                ran++;
+            },
+            _ => { },
+            reads)).ToList();
+
+        /* One thread, so the counters need no lock. */
+        StaTestThread.Run(() => ViewerServerTab.RunPgSectionsAsync(sections));
+
+        Assert.Equal(sections.Count, ran);
+        Assert.Equal(limit, peak);
+    }
+
     /// <summary>The Storage tab against a store nothing is at: the bloat and index reads are held, so the other sections report their own failures
     /// while they wait, then the held rows draw, or draw nothing when the load was cancelled meanwhile.</summary>
     [Theory]
@@ -225,6 +251,8 @@ public sealed class ViewerPostgresTabSectionsTests
             {
                 await whileHeld(tab);
                 Assert.False(load.IsCompleted);
+                /* The held read is still waiting: it has not timed out and let the next section start. */
+                Assert.Null(tab.PartialFailureText);
             }
             finally
             {

@@ -786,6 +786,11 @@ public partial class ViewerServerTab
 
         readFanOut.Release();
         ViewerReadScope.Current.ThrowIfCancellationRequested();
+        /* The box changed during the reads: the load that change started draws the other grid. */
+        if (byStatement != (PgTopByStatementCheckBox.IsChecked == true))
+        {
+            return;
+        }
 
         ClientStep(timer, "PostgreSQL top queries grid build", () => PgTopQueriesGrid.ItemsSource = statementsTask.Result.Rows.Select(PgDisplay.Statement).ToList());
         PgStatementsNote.Text = PanelNote("pg_statement_stats", statementsTask.Result.Rows.Count,
