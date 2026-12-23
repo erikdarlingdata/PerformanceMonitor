@@ -13,8 +13,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12943: an empty PostgreSQL grid's healthy note holds only for a range the store holds. A guard: the helper is new, so
-/// these cannot fail on the base; <see cref="ViewerPostgresRangeNoteLiveTests"/> is the test that does.
+/// #12943: an empty PostgreSQL grid's healthy note holds only for a range the store holds.
 /// </summary>
 public sealed class ViewerPostgresRangeNoteTests
 {
@@ -25,14 +24,14 @@ public sealed class ViewerPostgresRangeNoteTests
     private static readonly DateTime Start = End.AddDays(-7);
 
     private static (string Short, string Full) Note((bool Failed, DateTime? Start) probe, DateTime start) =>
-        ViewerServerTab.PgRangeNote(probe, start, End, Short, Full);
+        ViewerServerTab.PgRangeNote(probe, start, Short, Full);
 
     [Fact]
     public void AHeldRange_KeepsTheSentences()
     {
         var probe = (Failed: false, Start: (DateTime?)Start);
 
-        Assert.Equal(PgRangeCoverage.Held, ViewerServerTab.PgCoverageOf(probe, Start, End));
+        Assert.Equal(PgRangeCoverage.Held, ViewerServerTab.PgCoverageOf(probe, Start));
         Assert.Equal((Short, Full), Note(probe, Start));
     }
 
@@ -42,7 +41,7 @@ public sealed class ViewerPostgresRangeNoteTests
         var probe = (Failed: false, Start: (DateTime?)Start.AddDays(3));
         var note = Note(probe, Start);
 
-        Assert.Equal(PgRangeCoverage.PartlyHeld, ViewerServerTab.PgCoverageOf(probe, Start, End));
+        Assert.Equal(PgRangeCoverage.PartlyHeld, ViewerServerTab.PgCoverageOf(probe, Start));
         Assert.NotEqual(Short, note.Short);
         Assert.EndsWith(Short, note.Short, StringComparison.Ordinal);
         Assert.EndsWith(Full, note.Full, StringComparison.Ordinal);
@@ -55,7 +54,7 @@ public sealed class ViewerPostgresRangeNoteTests
         var probe = (Failed: false, Start: (DateTime?)null);
         var note = Note(probe, Start);
 
-        Assert.Equal(PgRangeCoverage.NotHeld, ViewerServerTab.PgCoverageOf(probe, Start, End));
+        Assert.Equal(PgRangeCoverage.NotHeld, ViewerServerTab.PgCoverageOf(probe, Start));
         Assert.DoesNotContain(Short, note.Short, StringComparison.Ordinal);
         Assert.DoesNotContain(Full, note.Full, StringComparison.Ordinal);
     }
@@ -65,13 +64,22 @@ public sealed class ViewerPostgresRangeNoteTests
     {
         var failed = (Failed: true, Start: (DateTime?)null);
 
-        Assert.Equal(PgRangeCoverage.Unknown, ViewerServerTab.PgCoverageOf(failed, Start, End));
+        Assert.Equal(PgRangeCoverage.Unknown, ViewerServerTab.PgCoverageOf(failed, Start));
         Assert.DoesNotContain(Short, Note(failed, Start).Short, StringComparison.Ordinal);
         Assert.NotEqual(Note((false, null), Start), Note(failed, Start));
     }
 
-    /// <summary>A window within the truncation slack is not probed, so its null answer says nothing about the rows.</summary>
+    /// <summary>A short window's probe reads nothing, so an empty grid asks the store and a grid with rows does not.</summary>
+    [Theory]
+    [InlineData(0, 60, true)]
+    [InlineData(0, 90, true)]
+    [InlineData(1, 60, false)]
+    [InlineData(0, 91, false)]
+    public void OnlyAnEmptyGridOverAShortWindow_AsksTheStore(int rowCount, int minutes, bool asks) =>
+        Assert.Equal(asks, ViewerServerTab.PgAsksShortRange(rowCount, End.AddMinutes(-minutes), End));
+
+    /// <summary>The answer the short read gives is judged like any other: no start is not held.</summary>
     [Fact]
-    public void AWindowTooShortToProbe_KeepsTheSentences() =>
-        Assert.Equal((Short, Full), Note((false, null), End.AddMinutes(-60)));
+    public void AShortWindowTheStoreAnswersNothingFor_IsNotHeld() =>
+        Assert.Equal(PgRangeCoverage.NotHeld, ViewerServerTab.PgCoverageOf((false, null), End.AddMinutes(-60)));
 }

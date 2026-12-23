@@ -108,6 +108,37 @@ public sealed class DataWindowFloorScheduleLiveTests : IClassFixture<ScheduleFlo
 
     public DataWindowFloorScheduleLiveTests(ScheduleFloorStore store) => _store = store;
 
+    /// <summary>#12943: a dense collector floored at the baseline window keeps its runs 60 days and its rows 30. With runs logged and
+    /// no row, a range past the rows is not held, and a range inside the retention still is.</summary>
+    [Fact]
+    public async Task APurgedRangeWithRunsStillLogged_IsNotHeld_AndARecentOneIs_AgainstDevPostgres()
+    {
+        Assert.SkipWhen(_store.DataSource is null, "Set DARLING_TEST_PG to a Postgres connection string to run the live data-start probe tests.");
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        await using (var connection = await _store.DataSource!.OpenConnectionAsync(ct))
+        {
+            var logId = -1294310;
+            foreach (var daysAgo in new[] { 47, 5 })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) "
+                    + "VALUES ($1, $2, 'schedule-floor', 'pg_wait_sampling', $3, 12, 'SUCCESS', 0)",
+                    logId--, ScheduleFloorStore.OldServerId, DarlingMcpTestData.Naive(now.AddDays(-daysAgo)));
+            }
+        }
+
+        var source = DataWindowFloor.Source.ForCollectorTable("pg_wait_sampling");
+        Task<DateTime?> Probe(int fromDays, int toDays) => DataWindowFloor.GetForServerAsync(
+            _store.DataSource!, source, ScheduleFloorStore.OldServerId, now.AddDays(-fromDays), now.AddDays(-toDays), TimeoutSeconds, ct);
+
+        Assert.Null(await Probe(50, 45));
+
+        var recent = await Probe(6, 4);
+        Assert.NotNull(recent);
+        Assert.False(RawWindowFloor.IsTruncated(recent, now.AddDays(-6)));
+    }
+
     [Theory]
     [InlineData("waiting_tasks", 7)]
     [InlineData("query_snapshots", 7)]

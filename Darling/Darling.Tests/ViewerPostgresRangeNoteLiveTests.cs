@@ -26,7 +26,7 @@ namespace Darling.Tests;
 /// #12943: the Vacuum tab's own load, for a range the store holds nothing of, gives no all-clear under any of the three
 /// grids that have one.
 /// </summary>
-[Collection("live-postgres")]
+[Collection("viewer-time-statics")]
 public sealed class ViewerPostgresRangeNoteLiveTests
 {
     private const int ServerId = -1294301;

@@ -95,9 +95,6 @@ public sealed class DataWindowFloorTests
     /// sits in the select list, so it runs only for a server that counts.
     /// </summary>
     [Theory]
-    [InlineData("cpu_utilization_stats", "collection_time")]
-    [InlineData("file_io_stats", "collection_time")]
-    [InlineData("pg_wait_stats", "collection_time")]
     [InlineData("query_stats", "collection_time")]
     [InlineData("procedure_stats", "collection_time")]
     [InlineData("query_store_stats", "collection_time")]
@@ -118,6 +115,24 @@ public sealed class DataWindowFloorTests
            that holds nothing in the window. */
         Assert.True(sql.IndexOf(walk, StringComparison.Ordinal) < sql.IndexOf("FROM collect.servers AS s", StringComparison.Ordinal));
         Assert.True(sql.IndexOf(walk, StringComparison.Ordinal) < sql.IndexOf("WHERE (w.t IS NOT NULL", StringComparison.Ordinal));
+    }
+
+    /// <summary>A collector floored at the baseline window keeps its runs longer than its rows, so with no row at or before the
+    /// window's end the walk falls back to the later of the first collection and the purge cutoff, never the first collection alone (#12943).</summary>
+    [Theory]
+    [InlineData("cpu_utilization_stats", "cpu_utilization")]
+    [InlineData("file_io_stats", "file_io_stats")]
+    [InlineData("pg_wait_stats", "pg_wait_stats")]
+    [InlineData("pg_wait_sampling", "pg_wait_sampling")]
+    public void ABaselineFlooredSource_WithNoRow_FallsBackToThePurgeCutoff(string table, string collector)
+    {
+        var source = DataWindowFloor.Source.ForCollectorTable(table);
+        Assert.Null(source.RetentionDefaultDays);
+
+        var sql = DataWindowFloor.FloorSql([source], DataWindowFloor.Scope.Fleet);
+
+        Assert.Contains($"ORDER BY h.collection_time LIMIT 1), GREATEST($3 - make_interval(days => GREATEST(COALESCE(", sql, StringComparison.Ordinal);
+        Assert.Contains($"lower(o.collector_name) = '{collector}'", sql, StringComparison.Ordinal);
     }
 
     [Fact]

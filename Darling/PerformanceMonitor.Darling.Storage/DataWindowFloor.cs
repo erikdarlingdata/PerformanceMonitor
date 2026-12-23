@@ -57,8 +57,9 @@ public static class DataWindowFloor
         private Source(
             string relation, string timeColumn, bool endExclusive, string? collectorName = null, int? retentionDefaultDays = null,
             DateTime? lowerBoundUtc = null, string? logCollectorName = null, bool pairsCollectionTime = false, int? retentionFloorDays = null,
-            string? rowsRelation = null)
+            string? rowsRelation = null, int? baselineDefaultDays = null)
         {
+            BaselineDefaultDays = baselineDefaultDays;
             RetentionFloorDays = retentionFloorDays;
             RowsRelation = rowsRelation;
             Relation = relation;
@@ -81,6 +82,10 @@ public static class DataWindowFloor
 
         /// <summary>The fewest days the purge keeps, whatever the schedule says; set only by <see cref="ForSparseCollectorRuns"/>.</summary>
         public int? RetentionFloorDays { get; }
+
+        /// <summary>The schedule's default retention days of a dense collector floored at the baseline window, whose purge cutoff
+        /// bounds the fallback when the server holds no row at or before the window's end; null for every other source.</summary>
+        public int? BaselineDefaultDays { get; }
 
         /// <summary>The sparse table whose rows the runs stand for (#12880): its oldest row in the window can move the start earlier,
         /// since whole chunks outlive the purge edge. Set only by <see cref="ForSparseCollectorRuns"/>.</summary>
@@ -172,7 +177,13 @@ public static class DataWindowFloor
                 && CollectorScheduleDefaults.All.TryGetValue(schema.Name, out var schedule)
                     ? schedule.RetentionDays
                     : null;
-            source = new Source(schema.TargetTable, schema.PrefixTimeColumnName, endExclusive: false, schema.Name, retentionDefaultDays);
+            var baselineDefaultDays = retentionDefaultDays is null && DarlingRetentionHorizons.BaselineServingRawCollectors.Contains(schema.Name)
+                ? CollectorScheduleDefaults.All[schema.Name].RetentionDays
+                : (int?)null;
+            source = new Source(
+                schema.TargetTable, schema.PrefixTimeColumnName, endExclusive: false, schema.Name, retentionDefaultDays,
+                retentionFloorDays: baselineDefaultDays is null ? null : CollectorScheduleBounds.RetentionFloorDays(schema.Name),
+                baselineDefaultDays: baselineDefaultDays);
             return true;
         }
 
@@ -342,9 +353,10 @@ public static class DataWindowFloor
                    covers a rollup route on a TimescaleDB store, not these collectors, and not a store without
                    TimescaleDB). Unbounded below, so the walk starts at the table's oldest chunk. It sits in the select
                    list, so it runs only for a server that survives the WHERE below (one that counts). With no row at
-                   all, coverage falls back to the server's first collection. */
+                   all, coverage falls back to the server's first collection, and for a baseline-floored collector to
+                   the later of that and the purge cutoff: its rows before the cutoff are gone, though the runs stay logged. */
                 var walkLowerBound = lowerBound is null ? string.Empty : $" AND h.{time} >= {lowerBound}";
-                coverage = $"COALESCE((SELECT h.{time} FROM {schema}.{source.Relation} AS h WHERE h.server_id = s.server_id AND h.{time}{endBound}{walkLowerBound} ORDER BY h.{time} LIMIT 1), s.created_date)";
+                coverage = $"COALESCE((SELECT h.{time} FROM {schema}.{source.Relation} AS h WHERE h.server_id = s.server_id AND h.{time}{endBound}{walkLowerBound} ORDER BY h.{time} LIMIT 1), {(source.BaselineDefaultDays is int baselineDays ? $"GREATEST($3 - make_interval(days => {HorizonSql(source, baselineDays)}), s.created_date)" : "s.created_date")})";
             }
 
             var oldestRow = source.RowsRelation is null ? string.Empty : ", o.t";
@@ -535,6 +547,17 @@ public static class DataWindowFloor
             return null;
         }
 
+        return await ReadForServerAsync(postgres, source, serverId, startUtc, endUtc, commandTimeoutSeconds, cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="GetForServerAsync"/> for a window of any length, the short ones included: a caller with an empty grid asks
+    /// whether the store holds the window at all.
+    /// </summary>
+    public static async Task<DateTime?> ReadForServerAsync(
+        NpgsqlDataSource postgres, Source source, int serverId, DateTime startUtc, DateTime endUtc,
+        int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
         await using var command = postgres.CreateCommand(FloorSql([source], Scope.ServerId));
         command.CommandTimeout = commandTimeoutSeconds;
         AddWindow(command, startUtc, endUtc);
