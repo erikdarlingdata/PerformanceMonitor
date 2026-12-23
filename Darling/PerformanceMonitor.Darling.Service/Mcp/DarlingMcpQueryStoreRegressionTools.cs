@@ -52,7 +52,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0)
         => GetQueryStoreRegressions(
             postgres, server_name, hours_back, DatabaseFilter.One(database_name), limit, full_text, as_of, logger, cancellationToken,
-            offset, McpResponseBudget.DefaultBytes);
+            offset, null);
 
     /// <summary>#11340: the truncation_note sentence for the intervals an as_of read counted from a snapshot collected after as_of. The field
     /// timer reads this text word for word, so the singular and the plural are fixed forms, not one with "(s)".</summary>
