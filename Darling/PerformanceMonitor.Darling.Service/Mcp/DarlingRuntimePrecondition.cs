@@ -251,8 +251,8 @@ ORDER BY lower(database_name), database_name";
         string serverName,
         string collectorName,
         string what,
-        CancellationToken cancellationToken = default,
-        (DateTime StartUtc, DateTime EndUtc)? range = null)
+        (DateTime StartUtc, DateTime EndUtc)? range = null,
+        CancellationToken cancellationToken = default)
     {
         string? status;
         string? errorMessage;

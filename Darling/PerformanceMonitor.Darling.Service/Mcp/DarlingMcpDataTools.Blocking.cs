@@ -128,7 +128,7 @@ public sealed partial class DarlingMcpDataTools
                 var healthyEmpty = everCollected
                     ? null
                     : await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "waiting_tasks", "waiting-task samples", cancellationToken, (start, end));
+                        postgres, resolved.ServerId, resolved.DisplayName, "waiting_tasks", "waiting-task samples", (start, end), cancellationToken);
                 if (healthyEmpty != null)
                 {
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, end, McpHelpers.Status("empty", healthyEmpty, emptyNotice.AsHints()), cancellationToken, start);

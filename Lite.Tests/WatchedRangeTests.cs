@@ -77,7 +77,7 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
 
     [Fact]
     public void EveryCatalogCollector_HasAnInterval() =>
-        Assert.Empty(CollectorCatalog.All.Select(c => c.Name).Where(n => !CollectorScheduleDefaults.All.ContainsKey(n)));
+        Assert.All(CollectorCatalog.All, c => Assert.Contains(c.Name, CollectorScheduleDefaults.All.Keys));
 
     [Fact]
     public async Task TheDuckDbRead_JudgesThePlantedLog()

@@ -1022,7 +1022,7 @@ public sealed class DarlingMcpTrendTools
                     /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and no sample ever stored is a true
                        negative: empty, as get_query_store_top answers it. Lite's twin. */
                     var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", cancellationToken, (startUtc, now));
+                        postgres, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", (startUtc, now), cancellationToken);
                     if (healthyEmpty != null)
                     {
                         return EmptyStatus("empty", healthyEmpty, disclosure, databases);
@@ -1490,7 +1490,7 @@ public sealed class DarlingMcpTrendTools
             /* #6453: no row EVER stored is a true negative, not "unavailable", when the collector's newest run completed
                clean: it looked and the server had nothing to report, which collection health calls HEALTHY. */
             var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                postgres, serverId, serverName, collectorName, $"{what} samples", cancellationToken, (startUtc, windowEndUtc));
+                postgres, serverId, serverName, collectorName, $"{what} samples", (startUtc, windowEndUtc), cancellationToken);
             if (healthyEmpty != null)
             {
                 return EmptyStatus("empty", healthyEmpty, disclosure, databases);

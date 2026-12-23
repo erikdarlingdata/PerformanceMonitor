@@ -346,7 +346,7 @@ public sealed class DarlingMcpQueryHeatmapTools
             /* #6453: nothing ever stored, but the query_stats collector's newest run completed clean: the plan cache had
                nothing to read, which collection health calls HEALTHY, so this is a true negative and not "unavailable". */
             var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                postgres, serverId, serverName, "query_stats", "query stats", cancellationToken, (start, end));
+                postgres, serverId, serverName, "query_stats", "query stats", (start, end), cancellationToken);
             if (healthyEmpty != null)
             {
                 return McpHelpers.Status("empty", healthyEmpty);

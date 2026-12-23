@@ -173,7 +173,7 @@ internal static class DarlingMcpWindowNotice
     internal static async Task<McpWindowNotice> ReadAsync(
         Func<Task<DateTime?>> probe, DateTime requestedStart, DateTime windowEnd, string table, string? tail = null, bool emptyAnswer = false,
         bool listOnly = false, Func<DateTime, string?>? tailFor = null, RetentionBoundary? retentionRemoved = null, string tierWord = "raw", ILogger? logger = null,
-        TimeSpan? slack = null, CancellationToken cancellationToken = default, Func<Task<WatchVerdict>>? watched = null)
+        TimeSpan? slack = null, Func<Task<WatchVerdict>>? watched = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(probe);
         try
@@ -249,7 +249,7 @@ internal static class DarlingMcpWindowNotice
     /// </summary>
     internal static Task<McpWindowNotice> ReadEventAsync(
         Func<Task<DateTime?>> probe, DateTime? oldestEventShown, DateTime requestedStart, DateTime windowEnd, string table,
-        bool emptyAnswer = false, ILogger? logger = null, CancellationToken cancellationToken = default, Func<Task<WatchVerdict>>? watched = null)
+        bool emptyAnswer = false, ILogger? logger = null, Func<Task<WatchVerdict>>? watched = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(probe);
         return ReadAsync(

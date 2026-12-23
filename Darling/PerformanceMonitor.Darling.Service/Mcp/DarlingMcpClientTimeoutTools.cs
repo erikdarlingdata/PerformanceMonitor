@@ -88,7 +88,7 @@ public sealed class DarlingMcpClientTimeoutTools
                 if (window.Counts.Count == 0
                     && ClientTimeoutsRead.NewestRunIsFresh(window, windowEnd)
                     && await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, Collector, "client timeout counts", cancellationToken, (windowStart, windowEnd)) is { } healthyEmpty)
+                        postgres, resolved.ServerId, resolved.DisplayName, Collector, "client timeout counts", (windowStart, windowEnd), cancellationToken) is { } healthyEmpty)
                 {
                     var healthyNotice = await NoticeAsync(emptyAnswer: true);
                     return await DarlingMcpWindowNotice.FinishEmptyAsync(

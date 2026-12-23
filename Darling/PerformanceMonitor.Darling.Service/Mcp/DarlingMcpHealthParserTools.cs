@@ -1006,7 +1006,7 @@ public sealed class DarlingMcpHealthParserTools
            notes) is not taken for one above, because the ring buffer path also records SUCCESS for a dead session. Lite's twin. */
         if (healthyWhenNoNote
             && string.IsNullOrWhiteSpace(runNote)
-            && await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, "system_health events", cancellationToken, (c.WindowEnd.AddHours(-hoursBack), c.WindowEnd)) is { } healthyEmpty)
+            && await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, "system_health events", (c.WindowEnd.AddHours(-hoursBack), c.WindowEnd), cancellationToken) is { } healthyEmpty)
         {
             return await DarlingServerOfflineNote.EmptyAsync(postgres, c.ServerId, c.DisplayName, c.WindowEnd, WitnessStatus(
                 "empty",
