@@ -187,10 +187,9 @@ WHERE w.last_seen >= $2 AND w.last_seen < $3 AND w.last_seen < $1
     public const string PruneSql = "DELETE FROM collect.query_tag_sighting_stamps WHERE last_seen < $1";
 
     /// <summary>
-    /// Sightings last seen since <c>$1</c> for server <c>$2</c> (NULL = all), at most <c>$3</c>, last-seen the later of the two
-    /// stamps. #12706: the newest keys are named, then all their sightings read, so a cut lands in one key only. A stamp with no
-    /// sighting row names nothing, so a short page is re-read with <see cref="ReadSightingsOrphanFreeSql"/>. The stamp arm joins
-    /// nothing above its top-N sort, to avoid a sightings lookup per stamp in the window.
+    /// Sightings last seen (the later of the two stamps) since <c>$1</c> for server <c>$2</c> (NULL = all), at most <c>$3</c>.
+    /// #12706: a cut lands in one key only. A stamp with no sighting row names nothing, so a short page is re-read with
+    /// <see cref="ReadSightingsOrphanFreeSql"/>. #12832: keys sorted before the last join (<c>OFFSET 0</c>) let it stop at the limit.
     /// </summary>
     public const string ReadSightingsSql = """
 WITH c AS (
@@ -214,7 +213,7 @@ WITH c AS (
 )
 SELECT w.server_id, w.key_kind, w.key, w.database_name, w.object_name, w.application_name, w.login_name, w.host_name, w.text_sample,
        GREATEST(w.last_seen, p.last_seen), k.picked::bigint
-FROM k JOIN collect.query_tag_sightings AS w
+FROM (SELECT * FROM k ORDER BY key_seen DESC, server_id, key_kind, key OFFSET 0) AS k JOIN collect.query_tag_sightings AS w
   ON w.server_id = k.server_id AND w.key_kind = k.key_kind AND w.key = k.key
 LEFT JOIN LATERAL (
     SELECT s.last_seen FROM collect.query_tag_sighting_stamps AS s
@@ -224,7 +223,7 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) AS p ON true
 WHERE GREATEST(w.last_seen, p.last_seen) >= $1
-ORDER BY k.key_seen DESC, w.server_id, w.key_kind, w.key, GREATEST(w.last_seen, p.last_seen) DESC
+ORDER BY k.key_seen DESC, k.server_id, k.key_kind, k.key, GREATEST(w.last_seen, p.last_seen) DESC
 LIMIT $3
 """;
 
@@ -262,7 +261,7 @@ WITH c AS (
 )
 SELECT w.server_id, w.key_kind, w.key, w.database_name, w.object_name, w.application_name, w.login_name, w.host_name, w.text_sample,
        GREATEST(w.last_seen, p.last_seen), k.picked::bigint
-FROM k JOIN collect.query_tag_sightings AS w
+FROM (SELECT * FROM k ORDER BY key_seen DESC, server_id, key_kind, key OFFSET 0) AS k JOIN collect.query_tag_sightings AS w
   ON w.server_id = k.server_id AND w.key_kind = k.key_kind AND w.key = k.key
 LEFT JOIN LATERAL (
     SELECT s.last_seen FROM collect.query_tag_sighting_stamps AS s
@@ -272,7 +271,7 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) AS p ON true
 WHERE GREATEST(w.last_seen, p.last_seen) >= $1
-ORDER BY k.key_seen DESC, w.server_id, w.key_kind, w.key, GREATEST(w.last_seen, p.last_seen) DESC
+ORDER BY k.key_seen DESC, k.server_id, k.key_kind, k.key, GREATEST(w.last_seen, p.last_seen) DESC
 LIMIT $3
 """;
 }
