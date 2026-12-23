@@ -263,6 +263,7 @@ public sealed partial class DarlingMcpDataTools
             }
 
             if (rows.Count == 0)
+            {
                 /* #10959: an empty answer from a server whose clock runs ahead still says so: a read that did not move its floor would have
                    dropped the rows that clock puts later than their collection, so a caller reading "nothing" sees why that may be wrong. */
                 var emptyAnswer = await EmptyAnswerAsync();
@@ -271,6 +272,7 @@ public sealed partial class DarlingMcpDataTools
                 return WithClockAheadNote(await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, await DarlingRuntimePrecondition.WithQueryStoreNotWritingHintAsync(
                     /* #7010: the empty answer carries the window floor under hints (a null floor: the store holds no row in the window). */
                     WithWindowHints(emptyAnswer, DarlingMcpWindowNotice.Build(coverageFloor, requestedStart, "query_store_stats", emptyAnswer: true), ranFacts, requestedStart, "query_store_stats", heldInRollup ? null : watched, now), postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken: cancellationToken), cancellationToken, requestedStart), read.ClockAhead, resolved.DisplayName);
+            }
 
             var approximate = read.DailyDaysUsed > 0 && read.DailySpan is not null;
             double Average(double value) => roundAverages ? Math.Round(value, 2) : value;
