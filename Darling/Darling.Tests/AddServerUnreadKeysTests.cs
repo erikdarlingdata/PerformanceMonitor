@@ -31,10 +31,10 @@ public sealed class AddServerUnreadKeysTests
     private const string RealPassword = "Synth-Real-Pw-8e41";
     private const string MisplacedPassword = "Synth-Misplaced-Pw-2c97";
 
-    private static readonly Core.ServerProbe Reachable = (_, _) => Task.FromResult(
+    internal static readonly Core.ServerProbe Reachable = (_, _) => Task.FromResult(
         new ConnectionProbeResult(true, 16, 3, "Enterprise", false, false, false, true, null));
 
-    private sealed class AcceptingDefinitions : Core.IServerDefinitions
+    internal sealed class AcceptingDefinitions : Core.IServerDefinitions
     {
         public List<Core.ParsedServerEntry> Written { get; } = [];
 

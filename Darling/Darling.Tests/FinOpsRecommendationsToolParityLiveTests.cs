@@ -154,6 +154,25 @@ public sealed class FinOpsRecommendationsToolParityLiveTests
     }
 
     [Fact]
+    public async Task Tool_AnswersNotCollected_ForAPostgresServer()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Cs), "Set DARLING_TEST_PG to run the live get_finops_recommendations test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedAsync(Cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        using (var c = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await c.OpenAsync(ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1",
+                FinOpsRecommendationsGoldenLiveTests.ServerIdA);
+        }
+
+        using var doc = JsonDocument.Parse(await ToolAsync(postgres, FinOpsRecommendationsGoldenLiveTests.ServerNameA, ct));
+
+        Assert.Equal("not_collected", doc.RootElement.GetProperty("status").GetString());
+    }
+
+    [Fact]
     public async Task Tool_AnswersInvariantText_UnderAnotherCulture()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(Cs), "Set DARLING_TEST_PG to run the live get_finops_recommendations test.");
