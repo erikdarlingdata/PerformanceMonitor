@@ -440,6 +440,8 @@ public static class CollectorScheduleDefaults
         ["pg_index_gaps"] = new(1440, 30),
         /* #12757 time per function, a counter read like pg_statement_stats but per database and capped, so five minutes. */
         ["pg_function_stats"] = new(5, 30),
+        /* #12809 PostgreSQL schema changes. Hourly, and a year of history: a change log is small and the question is often about a change made long ago. */
+        ["pg_schema_changes"] = new(60, 365),
         /* #12101 logical replication subscribers. FIVE MINUTES and 90 days, the cadence of pg_replication_stats: a dead apply worker or a run of apply errors is worth minutes, not a day, and a few rows a run is nothing to store. */
         ["pg_subscription_stats"] = new(5, 90),
         /* #12133 the relations that hold the wraparound floor. HOURLY and 30 days: the oldest relation changes at the pace autovacuum freezes, not by the minute, and a few rows per database an hour is nothing to store. The server-level pg_wraparound_stats keeps its own finer cadence for the alert. */

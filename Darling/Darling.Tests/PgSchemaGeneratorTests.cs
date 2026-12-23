@@ -85,7 +85,8 @@ public sealed class PgSchemaGeneratorTests
         /* 100 since #12756: pg_progress (V398), a plain table, so the hypertable count is unchanged. */
         /* 101 since #12757: pg_function_stats (V399), a hypertable, so the hypertable count rises by one. */
         /* 102 since #12769: pg_connection_stats (V400), a hypertable, so the hypertable count rises by one. */
-        Assert.Equal(102, CollectorCatalog.All.Count);
+        /* 103 since #12809: pg_schema_changes (V402), a hypertable, so the hypertable count rises by one. */
+        Assert.Equal(103, CollectorCatalog.All.Count);
 
         /* Uniqueness is asserted AGAINST THE COUNT rather than against a second literal. The literals here
            had drifted to 45 while the real figure tracked the count, so the test that exists to catch a
@@ -746,6 +747,7 @@ public sealed class PgSchemaGeneratorTests
             (398, PgProgressCollector.Instance),
             (399, PgFunctionStatsCollector.Instance),
             (400, PgConnectionStatsCollector.Instance),
+            (402, PgSchemaChangesCollector.Instance),
         };
 
         /* Every PostgreSQL collector must appear above. One added without a rung listed here would
