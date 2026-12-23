@@ -254,6 +254,8 @@ VALUES ($1, $2, $3, $4, $2, 'rpc_completed', 'testdb', 'EXEC p', 5000000)",
     public async Task GetDeadlockTrend_EmptyCleanWindow_KeepsTheAllClear()
     {
         await _duckDb.InitializeFromTemplateAsync();
+        /* A run before the window, so the store holds all of it (#12940). */
+        await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddHours(-25), null);
         await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddHours(-3), null);
         await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddMinutes(-2), null);
 
