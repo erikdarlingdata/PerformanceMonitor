@@ -14,7 +14,7 @@ using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
-namespace PerformanceMonitor.Darling.Tests;
+namespace Darling.Tests;
 
 /// <summary>#12805: the Viewer's Manage Query Tags writes follow the same checks as the web page.</summary>
 public sealed class ManageQueryTagsModelTests
