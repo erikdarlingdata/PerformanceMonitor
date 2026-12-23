@@ -294,12 +294,32 @@ internal static class McpQueryStoreLivePlans
             return null;
 
         return
-            "compiled_parameters is null on " + rowsWithout.ToString(CultureInfo.InvariantCulture) + " row(s): Lite keeps no Query Store plan text, and the live fetch from the monitored instance " +
+            RowsWithoutPrefix + rowsWithout.ToString(CultureInfo.InvariantCulture) + " row(s): Lite keeps no Query Store plan text, and the live fetch from the monitored instance " +
             $"(one {BudgetWords(budget)} budget for the whole call) did not return those plans: " +
             string.Join("; ", unfetched.Take(5).Select(kv => $"{kv.Key}: {kv.Value}")) +
             (unfetched.Count > 5 ? "; and " + (unfetched.Count - 5).ToString(CultureInfo.InvariantCulture) + " more database(s)" : "") +
             ". compiled_parameters_plan_id still names the plan each row's values belong to.";
     }
+
+    /// <summary>
+    /// #12930: <paramref name="note"/> for a page cut to <paramref name="rows"/>. The count of the live fetch's note is the rows of the
+    /// page still without their plan; any other note is returned as it is.
+    /// </summary>
+    internal static string? NoteFor(
+        string? note, IEnumerable<QueryStoreRegressionRow> rows,
+        Dictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan>? recentPlans)
+    {
+        if (note is null || recentPlans is null || !note.StartsWith(RowsWithoutPrefix, StringComparison.Ordinal))
+            return note;
+
+        var without = rows.Count(r => recentPlans.TryGetValue((r.DatabaseName, r.QueryId), out var plan)
+            && string.IsNullOrEmpty(plan.PlanXml) && plan.CompiledValues is null);
+        return without == 0
+            ? null
+            : RowsWithoutPrefix + without.ToString(CultureInfo.InvariantCulture) + note[note.IndexOf(" row(s)", StringComparison.Ordinal)..];
+    }
+
+    private const string RowsWithoutPrefix = "compiled_parameters is null on ";
 
     /// <summary>The note for a call that did no live fetch because <c>mcp.dataDetail</c> is <c>metadataOnly</c>, which withholds the values.</summary>
     internal const string SkippedNote =

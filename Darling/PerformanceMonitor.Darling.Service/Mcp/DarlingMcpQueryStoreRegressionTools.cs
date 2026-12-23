@@ -37,6 +37,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
     /// </summary>
     private const int QueryTextPreviewLength = 240;
 
+#pragma warning disable CA1068 // offset trails the token so positional callers stay as they are.
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_query_store_regressions"), Description("Finds queries whose Query Store performance got WORSE: recent window (hours_back) vs a fixed 7-day baseline before it. get_query_store_top ranks EXPENSIVE, this ranks CHANGED. Gated: average CPU regressed over 25%. Timeouts or errors that rose also qualify (regression_reason). duration_regression_percent and severity are null, not 0%, when their baseline is 0. additional_duration_ms is the ranking key. empty: no regression, or nothing yet in the baseline window. unavailable: no baseline exists yet. not_collected: this server's engine cannot run Query Store. <<GUIDE>> Finds queries whose Query Store performance got WORSE, by comparing each (database, query_id) group's per-execution cost inside a recent window against its baseline - a FIXED 7-day lookback ending at that window's start (before this it was every capture EVER collected before the window, so its cost tracked how much history the store still retained rather than the window asked for, and the comparison period silently grew on a server with more retention). baseline_start and baseline_end name the period the baseline asks for. cost_baseline_start and failure_baseline_start say where the cost baseline and the timeouts and errors baseline really start, effective_start is the later of the two, and truncation_note says how far back each comparison reaches, so read them to know what was compared. A store that starts inside the baseline holds only part of it, and one that starts at or after baseline_end has a baseline with no hours, so timeouts and errors are flagged on recent runs alone, and cost only against an interval that ran before baseline_end and was collected after it. A regression against something older than the baseline lookback is not caught. Returns baseline vs recent duration and CPU with the regression percent for each (logical reads are not reported), and beside them the Aborted (timeouts, cancels) and Exception (errors) runs of the same query: for each group the run count, the CPU and duration per execution, and the count per hour, for the baseline and the recent window (the two differ in length, so compare the per-hour figures), the execution-count-weighted extra duration (the ranking key: a 5 ms regression executed a million times outranks a 5-second one executed twice), the plan counts on both sides, and a duration-driven severity band. get_query_store_top answers what is EXPENSIVE; the most expensive query is usually the one that always was. This answers what CHANGED. Rows are kept where Regular average CPU regressed by more than 25% and the query added at least 1 s of CPU over the recent window (its recent runs times the rise in its CPU per run), so a few runs of a cheap query are not listed while one run of a job that got much more expensive is (regression_reason cost), or where the Aborted rate per hour (timeouts) or the Exception rate per hour (errors) in the recent window is at least twice the baseline's, or nonzero where the baseline had none, with at least 3 such runs in the recent window - so a query whose timeouts rose is listed even if its Regular CPU fell, and one 30 s timeout among a thousand fast runs, which barely moves an average, is not hidden. regression_reason is cost, timeouts, errors or a comma-separated combination. Failure-only rows are listed after the cost rows and take at most a third of the limit (more only if cost rows leave room), so a flood of errors cannot push the cost rows out; their severity is HIGH when the rate is at least five times the baseline's (or the baseline had none) and MEDIUM otherwise, never CRITICAL. Cost compares Regular runs only: the daily totals hold no other kind, and blending Aborted runs in would hide them. The Aborted and Exception figures are read live from the per-interval table (or the raw tier), not from the daily totals. A regression percent whose BASELINE side is 0 has no denominator and is returned as null, with the reason under undefined_percents - never as 0, which would read as no change when the truth is the largest possible one; compare the two absolute figures instead. The ranking key is the absolute, execution-weighted duration delta, which exists whether or not a ratio does, so a null percent never sorts as 0. severity is banded from the duration percent (CRITICAL over 100%, HIGH over 50%, MEDIUM over 25%, else LOW) and is null when that percent is. A cost row that added under 1 minute of duration over the window (additional_duration_ms) AND under 1 second per run (recent_duration_ms minus baseline_duration_ms) reads LOW whatever its percent, and stays listed. Both sides are WEIGHTED per execution (the summed cost divided by the summed executions, so a busy interval counts for what it ran; an older build averaged the interval averages instead, which is not the true cost per execution), over Regular executions only, and the baseline's closed days come from the per-day totals the analysis engine keeps (collect.plan_regression_daily), with the days at its edges read live, so a call no longer re-reads a week of Query Store rows. Reads the per-interval tables when they hold the window, and the raw tier otherwise; history_source says which served. Past the raw tier's retention the cost baseline is read from query_store_interval_latest (kept 15 days, so a full baseline at hours_back 168) and the timeouts and errors baseline from query_store_interval_wide (kept 10 days, so a shorter one), and each per-hour rate divides by the hours from its own start. Each row carries compiled_parameters (parameter name to the plan's ParameterCompiledValue text exactly as SQL Server writes it, such as (42) or N'abc', never converted) and compiled_parameters_plan_id, taken from the plan that (database, query_id) group ran under last in the recent window (a tie goes to the higher plan_id), so the query can be run with those values. compiled_parameters is null when that plan has no parameter list, is not stored or is withheld, or gives one parameter two values, and compiled_parameters_plan_id still names the plan then. A null compiled_parameters_plan_id means no plan for the group was in reach of the window. It is also null on every row when the recent-plan read failed, and then compiled_parameters_note says the read failed. The plan lookup reads the raw snapshots (kept for the query_store retention, 30 days by default), then 10 days of query_store_interval_wide, so a row from further back than both can have a null compiled_parameters_plan_id even though Query Store had a plan. A local variable of a procedure is in the query text's list but not in the plan's ParameterList, so it has no entry and no value. mcp.dataDetail applies: maskLiterals replaces the values, metadataOnly withholds them, and the names stay.")]
     public static Task<string> GetQueryStoreRegressions(
@@ -48,9 +49,12 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         [Description("Return each row's full query text instead of a 240-character preview. Default false.")] bool full_text = false,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0)
+#pragma warning restore CA1068
         => GetQueryStoreRegressions(
-            postgres, server_name, hours_back, DatabaseFilter.One(database_name), limit, full_text, as_of, logger, cancellationToken);
+            postgres, server_name, hours_back, DatabaseFilter.One(database_name), limit, full_text, as_of, logger, cancellationToken,
+            offset, McpResponseBudget.DefaultBytes);
 
     /// <summary>#11340: the truncation_note sentence for the intervals an as_of read counted from a snapshot collected after as_of. The field
     /// timer reads this text word for word, so the singular and the plural are fixed forms, not one with "(s)".</summary>
@@ -60,8 +64,10 @@ public sealed class DarlingMcpQueryStoreRegressionTools
 
     /// <summary>
     /// #5245: the get_query_store_regressions read over a list of databases. The echoed <c>database_name</c> (<see cref="DatabaseFilter.Describe"/>)
-    /// and the three filtered empty answers (<c>EmptyAsync</c>) are list-aware.
+    /// and the three filtered empty answers (<c>EmptyAsync</c>) are list-aware. A null <paramref name="responseByteBudget"/> returns every
+    /// row of the page (the web page); the MCP tool passes the response budget (#12930).
     /// </summary>
+#pragma warning disable CA1068 // The two trailing parameters are optional, so the existing callers stay as they are.
     internal static async Task<string> GetQueryStoreRegressions(
         NpgsqlDataSource postgres,
         string? server_name,
@@ -71,12 +77,16 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         bool full_text,
         string? as_of,
         ILogger? logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int offset = 0,
+        int? responseByteBudget = null)
+#pragma warning restore CA1068
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
-        var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit);
+        var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit)
+            ?? McpHelpers.ValidateOffset(offset, limit, "limit");
         if (validation != null) return validation;
 
         try
@@ -118,7 +128,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             }
 
             var read = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
-                postgres, resolved.ServerId, start, end, databaseFilter, limit + 1, baselineStart, dataStart, cancellationToken);
+                postgres, resolved.ServerId, start, end, databaseFilter, offset + limit + 1, baselineStart, dataStart, cancellationToken);
             var rows = read.Rows;
             var historySource = read.Source;
             /* #6750: where the table read reached below raw's floor, each arm started where its own table proved complete history, and
@@ -165,8 +175,12 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             var costBaselineStart = tableSpans is not null ? McpHelpers.FormatEffectiveStart(tableSpans.CostStart) : notice.EffectiveStart;
             var failureBaselineStart = tableSpans is not null ? McpHelpers.FormatEffectiveStart(tableSpans.FailureStart) : notice.EffectiveStart;
 
-            var truncated = rows.Count > limit;
-            var shown = rows.Take(limit).ToList();
+            if (offset > 0 && rows.Count <= offset)
+                return McpHelpers.Status("empty", $"No query regressions past offset {offset}: the window holds {rows.Count}.");
+
+            var fromOffset = rows.Skip(offset).ToList();
+            var truncated = fromOffset.Count > limit;
+            var shown = fromOffset.Take(limit).ToList();
 
             /* #10842: each shown row's compiled parameters, from the plan its group ran under last in the recent window. One store read for
                the page. A failed read costs the field, never the rows: the field is null and compiled_parameters_note says the read failed
@@ -217,7 +231,16 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             }, McpHelpers.JsonOptions);
 
             /* A failed probe costs the notice, never the rows (see DarlingMcpWindowNotice.ReadAsync). */
-            return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            var reply = notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            /* #12930: the MCP page is held to the response budget, the last rows left off. */
+            return responseByteBudget is int budget
+                ? McpResponseBudget.CapOffsetReply(reply, "regressions", "worst first", "regressions", "limit", offset, McpResponseBudget.AsOfArgument(windowEnd),
+                    (payload, kept, inScope) =>
+                    {
+                        payload["returned_count"] = kept;
+                        payload["truncated"] = truncated || kept < inScope;
+                    }, budget, "")
+                : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
