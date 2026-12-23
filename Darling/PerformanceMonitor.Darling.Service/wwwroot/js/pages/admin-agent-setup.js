@@ -22,6 +22,7 @@
 
 import { VIZ } from "../panels.js";
 import { el, mount, errorStrip, emptyStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { overLimit, limitLine } from "../investigation-writes.js";
 
 export const AGENT_LEVEL_CHOICES = [
   { value: "", label: "Inherit" },
@@ -504,7 +505,8 @@ function profileForm(profiles, fleet, maxLength, ctx) {
     [profileScope].concat(profiles.map((p) => (p.scope_server_id != null ? "s" + p.scope_server_id : p.scope_tag_id != null ? "t" + p.scope_tag_id : ""))));
   const scope = el("select", { class: "tag-input", "data-field": "profile-scope" }, choices.map((o) => el("option", { value: o.value, text: o.label })));
   scope.value = profileScope;
-  const textBox = el("textarea", { class: "tag-input", rows: "8", maxlength: String(maxLength), "data-field": "profile-text" });
+  const textBox = el("textarea", { class: "tag-input", rows: "8", "data-field": "profile-text" });
+  const limit = limitLine(textBox, maxLength);
   const profileOf = (value) => {
     const ids = profileScopeIds(value);
     return profiles.find((x) => (x.scope_server_id ?? null) === ids.scope_server_id && (x.scope_tag_id ?? null) === ids.scope_tag_id);
@@ -516,6 +518,7 @@ function profileForm(profiles, fleet, maxLength, ctx) {
     const draft = profileDrafts.get(profileScope);
     if (draft && draft.conflict) Object.assign(draft, { conflict: false, version: versionOf(profileScope), theirs: savedOf(profileScope) });
     textBox.value = draft ? draft.text : savedOf(profileScope);
+    limit.sync();
     mount(theirsBox, draft && draft.theirs
       ? el("details", { open: "" }, [el("summary", { text: "The saved text" }), el("pre", { class: "code", "data-role": "profile-theirs-text", text: draft.theirs })])
       : []);
@@ -526,6 +529,7 @@ function profileForm(profiles, fleet, maxLength, ctx) {
     showScope();
   });
   textBox.addEventListener("input", () => {
+    limit.sync();
     const draft = profileDrafts.get(profileScope);
     if (draft) draft.text = textBox.value;
     else profileDrafts.set(profileScope, { text: textBox.value, version: versionOf(profileScope), conflict: false, theirs: "" });
@@ -534,6 +538,12 @@ function profileForm(profiles, fleet, maxLength, ctx) {
     class: "btn primary", type: "button", text: "Save profile", "data-action": "save-profile",
     onClick: async () => {
       if (profileBusy) return;
+      const over = overLimit("Profile", textBox.value, maxLength);
+      if (over) {
+        profileStatus = { message: "The profile was not saved. " + over, isError: true };
+        await ctx.repaint();
+        return;
+      }
       profileBusy = true;
       /* Disabled while the write runs, so a second press sends nothing; enabled again before the repaint. */
       save.disabled = true;
@@ -569,7 +579,7 @@ function profileForm(profiles, fleet, maxLength, ctx) {
   });
   return el("div", { class: "tag-form", "data-profile-form": "1" }, [
     el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Scope:" }), scope]),
-    el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Profile:" }), textBox]),
+    el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Profile:" }), textBox, limit.node]),
     save,
     theirsBox,
   ]);

@@ -297,6 +297,7 @@ public sealed class ViewerUnsavedEditsTests
     [InlineData("missed", 4000, "Step the agent missed")]
     [InlineData("comment", 4000, "Comment")]
     [InlineData("note", 2000, "Note")]
+    [InlineData("profile", 4000, "Profile")]
     public void TextOverTheLimit_IsNotCut_ShowsTheCount_AndIsRefused(string kind, int max, string label) => OnInvestigations(async window =>
     {
         var (box, count) = kind switch
@@ -304,6 +305,7 @@ public sealed class ViewerUnsavedEditsTests
             "reason" => (window.CloseReasonBox, window.CloseReasonLimitText),
             "missed" => (window.FeedbackMissedBox, window.FeedbackMissedLimitText),
             "comment" => (window.FeedbackCommentBox, window.FeedbackCommentLimitText),
+            "profile" => (window.ProfileTextBox, window.ProfileLimitText),
             _ => (window.NoteTextBox, window.NoteLimitText),
         };
 
@@ -325,6 +327,10 @@ public sealed class ViewerUnsavedEditsTests
         if (kind == "note")
         {
             await window.WriteNoteCommandAsync();
+        }
+        else if (kind == "profile")
+        {
+            await window.SaveProfileCommandAsync();
         }
         else
         {

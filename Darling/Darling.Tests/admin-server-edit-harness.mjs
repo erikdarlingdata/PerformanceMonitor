@@ -2032,6 +2032,25 @@ try {
       await press();
       return { otherScope, back, kept, theirs, versions: requests.filter((r) => r.method === "PUT").map((r) => r.body.expected_modified_at) };
     },
+    /* #12974: a pasted profile text over the limit, then one at the limit. */
+    profileOverLimit: async () => {
+      scopeSetup("disabled", (method, url) => {
+        if (url !== "/api/environment-profiles") return null;
+        return { status: 200, body: method === "GET" ? { can_edit: true, max_length: 4000, profiles: [] } : { status: "saved" } };
+      });
+      await mountPage("profiles");
+      const box = () => byAttr(main, "data-field", "profile-text")[0];
+      const count = () => byAttr(main, "data-over-limit").map(text).filter(Boolean);
+      const press = async () => { await fire(byAttr(main, "data-action", "save-profile")[0], "click"); await settle(30); };
+      await typeInto(box(), "x".repeat(4001));
+      const typed = count();
+      await press();
+      const refused = { cut: "maxlength" in box().attrs, length: box().value.length, count: count(), text: text(main), writes: requests.filter((r) => r.method === "PUT").length };
+      await typeInto(box(), "x".repeat(4000));
+      const atLimit = count();
+      await press();
+      return { typed, refused, atLimit, writes: requests.filter((r) => r.method === "PUT").length };
+    },
     /* #7949: what the scope pickers (routes, profiles and the People grant box all read it) are built from. */
     scopes: async (param) => {
       scopeSetup(param, () => null);

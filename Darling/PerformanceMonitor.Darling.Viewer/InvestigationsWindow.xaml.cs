@@ -69,6 +69,7 @@ public partial class InvestigationsWindow : Window
         ShowCountOverLimit(FeedbackMissedBox, FeedbackMissedLimitText, InvestigationFeedbackRules.MaxTextChars);
         ShowCountOverLimit(FeedbackCommentBox, FeedbackCommentLimitText, InvestigationFeedbackRules.MaxTextChars);
         ShowCountOverLimit(NoteTextBox, NoteLimitText, ViewerDataService.InvestigationNoteMaxLength);
+        ShowCountOverLimit(ProfileTextBox, ProfileLimitText, ViewerDataService.InvestigationProfileMaxLength);
         PracticePanel.Initialize(_dataService, login, readOnly);
         SetScopes(null);
 
@@ -181,7 +182,8 @@ public partial class InvestigationsWindow : Window
     /// <summary>Why Save Profile cannot run, or null when it can.</summary>
     internal static string? SaveProfileError(ScopeChoice? scope, string? profileText) =>
         scope is null ? "Choose the fleet, a server or a tag."
-        : ViewerDataService.ValidateInvestigationProfile(scope.ServerId, scope.TagId, profileText);
+        : OverLimit("Profile", profileText, ViewerDataService.InvestigationProfileMaxLength)
+            ?? ViewerDataService.ValidateInvestigationProfile(scope.ServerId, scope.TagId, profileText);
 
     private async Task LoadAllAsync()
     {
