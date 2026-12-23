@@ -400,6 +400,7 @@ internal static class DarlingTriageEndpoint
             },
             ["PgBouncer Clients Waiting"] = new[]
             {
+                S("PgBouncer", "get_pg_bouncer", ("limit", "20")),
                 S("Connections", "get_pg_connections", ("hours", "1"), ("limit", "25")),
                 S("Session states", "get_pg_session_states", ("hours", "1"), ("limit", "25")),
             },

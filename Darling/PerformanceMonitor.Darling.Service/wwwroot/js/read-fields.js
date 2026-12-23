@@ -561,6 +561,25 @@ export const READ_FIELDS = {
       ],
     },
   },
+  /* #12844: the pools of the PgBouncer in front of the server. */
+  get_pg_bouncer: {
+    table: {
+      rowsKey: "pools",
+      emptyText: "No PgBouncer pool is stored for this server.",
+      columns: [
+        { key: "database", label: "Database" },
+        { key: "user", label: "User" },
+        { key: "pool_mode", label: "Mode" },
+        { key: "clients_active", label: "Active", format: "int" },
+        { key: "clients_waiting", label: "Waiting", format: "int" },
+        { key: "max_wait_ms", label: "Longest", format: "ms" },
+        { key: "servers_active", label: "Servers", format: "int" },
+        { key: "servers_idle", label: "Idle", format: "int" },
+        { key: "pool_size", label: "Size", format: "int" },
+        { key: "backend", label: "Host" },
+      ],
+    },
+  },
   get_pg_patroni: {
     table: {
       rowsKey: "members",

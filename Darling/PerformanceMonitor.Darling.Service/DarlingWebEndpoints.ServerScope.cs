@@ -132,6 +132,7 @@ public static partial class DarlingWebEndpoints
         "/api/read/get_pg_top_functions",
         "/api/read/get_pg_security_checks",
         "/api/read/get_pg_patroni",
+        "/api/read/get_pg_bouncer",
         "/api/read/get_pg_index_candidates",
         "/api/read/get_pg_table_bloat",
         "/api/read/get_pg_session_states",

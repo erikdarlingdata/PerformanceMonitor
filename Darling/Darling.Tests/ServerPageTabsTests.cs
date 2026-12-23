@@ -73,6 +73,7 @@ public sealed class ServerPageTabsTests
         /* #12136: get_pg_write_stats lists the SLRU caches (pg_slru_stats) beside the checkpoint and WAL figures. */
         ["get_pg_write_stats"] = ["pg_slru_stats"],
         ["get_pg_patroni"] = ["pg_patroni_history"],
+        ["get_pg_bouncer"] = ["pg_pgbouncer_stats", "pg_pgbouncer_clients"],
     };
 
     /// <summary>
@@ -102,6 +103,7 @@ public sealed class ServerPageTabsTests
         ["get_pg_top_functions"] = "pg_function_stats",
         ["get_pg_security_checks"] = "pg_security_checks",
         ["get_pg_patroni"] = "pg_patroni_cluster",
+        ["get_pg_bouncer"] = "pg_pgbouncer_pools",
         ["get_pg_index_candidates"] = "pg_index_gaps",
         ["get_pg_subscriptions"] = "pg_subscription_stats",
         ["get_pg_disk_usage"] = "pg_disk_usage",
@@ -272,8 +274,7 @@ public sealed class ServerPageTabsTests
            successor, and the lower-it half below is what makes it expire: when the first get_pg_* read over
            the table lands, this number must come down with it. Do not let a second collector join under
            this comment. */
-        /* #12844: and the three PgBouncer collectors. Their panel is a later part. */
-        const int KnownUnreadable = 4;
+        const int KnownUnreadable = 1;
 
         Assert.True(
             unreadable.Length <= KnownUnreadable,
