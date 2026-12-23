@@ -19,7 +19,7 @@
  * All server text reaches the DOM through el()/textContent.
  */
 
-import { el, mount, clear, onPageLeave, readTool, readToolWithinKeptHistory, keptWindowStrip, loadingStrip, emptyStrip, noticeStrip, readErrorStrip, makeActivatable, fmtInt, fmtNum, retryOnceWhenBusy, busyRetryStrip, localTime, parseUtc } from "../util.js";
+import { el, mount, clear, onPageLeave, readTool, readToolWithinKeptHistory, keptWindowStrip, loadingStrip, emptyStrip, claimBlockedBy, claimStrip, dataClaimStrip, noticeStrip, readErrorStrip, makeActivatable, fmtInt, fmtNum, retryOnceWhenBusy, busyRetryStrip, localTime, parseUtc } from "../util.js";
 
 import { pageRangePicker, windowOfSpec } from "../page-range.js";
 import { plainText } from "../plain-text.js";
@@ -269,7 +269,7 @@ export function sectionCard(section, block, onTag, range = "this time range", se
   if (edges) parts.push(el("div", { class: "muted", text: edges }));
   else if (block.tier === "hourly" && block.window_end && parseUtc(block.window_end)) parts.push(el("div", { class: "muted", text: "Read from the hourly rollup up to " + localTime(block.window_end) + "." }));
   if (isEmptyBlock(block) && !Array.isArray(block.servers)) {
-    parts.push(emptyStrip(emptyText(block)));
+    parts.push(dataClaimStrip(block) || emptyStrip(emptyText(block)));
     return el("div", { class: "panel", "data-section": section.name }, parts);
   }
   const note = statusLine(block);
@@ -285,7 +285,7 @@ export function sectionCard(section, block, onTag, range = "this time range", se
       /* #6157: the heading is the display name of the server; the read names it by its connection key. */
       parts.push(el("h4", { text: displayNameFor(servers, s.server) }));
       if (isEmptyBlock(s)) {
-        parts.push(emptyStrip(emptyText(s)));
+        parts.push(dataClaimStrip(s) || emptyStrip(emptyText(s)));
         continue;
       }
       const sn = statusLine(s);
@@ -444,7 +444,10 @@ export function renderQueryTagUsage(main) {
     const kept = keptWindowStrip(res);
     const sections = Array.isArray(data.sections) ? data.sections : [];
     const range = rangeText(w.hours);
-    if (res.kind === "empty" && sections.length === 0) return mount(body, [kept, emptyStrip("None in " + range + ".")]);
+    if (res.kind === "empty" && sections.length === 0) {
+      const claim = claimBlockedBy(res);
+      return mount(body, [kept, claim ? claimStrip(claim) : emptyStrip("None in " + range + ".")]);
+    }
     const cards = sectionCards(sections, openTag, range, knownServers);
     mount(body, [
       kept,

@@ -61,6 +61,9 @@ import {
   applySourceSubtitle,
   clampText,
   plainEmptyStrip,
+  claimBlockedBy,
+  claimStrip,
+  dataClaimStrip,
   noteStrip,
   chartNote,
   disclosure,
@@ -124,7 +127,15 @@ export function emptyHeadline(desc, res) {
   /* Only a TRUE negative (status "empty") takes the panel's sentence. A "not_collected" (an Azure SQL Database has no system_health
      session), "unavailable" or "precondition" envelope is a different statement, and "No deadlocks" over it would be a false
      all-clear that also drops the server's own engine-gate line; those keep the read's message. */
-  return desc && desc.emptyWins && desc.emptyText && res.status === "empty" && !res.notHeld ? desc.emptyText : res.message;
+  if (!(desc && desc.emptyWins && desc.emptyText && res.status === "empty" && !res.notHeld)) return res.message;
+  /* #12948: the panel's sentence is a claim about the whole range, so a range that was not watched to its end shows the server's. */
+  return claimBlockedBy(res, desc) || desc.emptyText;
+}
+
+/** The strip a hand-built panel draws for an empty reply: emptyHeadline()'s sentence, or the server's window sentence (#12948). */
+export function emptyHeadlineStrip(desc, res) {
+  const said = emptyHeadline(desc, res);
+  return said && said !== res.message && said !== desc.emptyText ? claimStrip(said) : emptyStrip(said || desc.emptyText);
 }
 
 /**
@@ -149,12 +160,18 @@ export function panelEmptyStrip(desc, res) {
   /* #8577: a read pinned with `as_of` words its window in the message ("in the last 4 hours"), which says "ending now"; name the pinned one. */
   const pin = desc.asOfIgnored ? null : readPinWindow(desc.params, res.keptHours != null ? res.keptHours : desc.windowHours);
   if (pin && typeof res.message === "string") res = { ...res, message: pinnedWindowText(res.message, pin) };
+  /* #12948: a panel with its own sentence for a true negative shows the server's instead when the range was not watched to its end. */
+  const claim = res.status === "empty" && !res.notHeld && ((desc.emptyWins && desc.emptyText) || desc.emptyLine) ? claimBlockedBy(res, desc) : null;
+  if (claim) return claimStrip(claim);
   if (emptyHeadline(desc, res) !== res.message) return emptyStrip(emptyHeadline(desc, res));
   /* A panel with `emptyLine` says that plain sentence for a true negative and keeps the tool's own text behind "More detail" (#7410). */
   if (desc.emptyLine && res.status === "empty" && !res.notHeld) return plainEmptyStrip(res, desc.emptyLine === true ? desc.emptyText : desc.emptyLine);
   const extension = res.hints && res.hints.reason === "extension_missing" ? desc.extensionMissingLine : undefined;
   return plainEmptyStrip(res, shortEmptyLine(res, extension));
 }
+
+/** #12948: true for a strip that already says why the range is no all-clear, so the window note is not drawn a second time above it. */
+export const saysClaim = (node) => !!node && / watch-claim$/.test(String(node.className || ""));
 
 /**
  * #8577: the "Pinned: start → end" pill a read cell shows when its `as_of` puts its window in the past, the same pill and label a composed
@@ -388,7 +405,8 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
         }
       }
     }
-    mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)], desc, true);
+    const strip = panelEmptyStrip(desc, res);
+    mountLoaded(body, [kept, readPinStrip(desc, res), saysClaim(strip) ? null : windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), strip], desc, true);
     return;
   }
 
@@ -434,7 +452,7 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
     mountLoaded(body, [
       kept,
       readPinStrip(desc, res),
-      floor,
+      saysClaim(rendered) ? null : floor,
       typeof note === "string" && note.trim() ? noteStrip(desc, note, res.data) : null,
       ...moreNotes.map((n) => (typeof n === "string" && n.trim() ? noteStrip(desc.noteQuiet === true ? { noteQuiet: true } : null, n) : null)),
       rendered,
@@ -1667,7 +1685,7 @@ function vizStat(data, desc) {
      which the descriptor's sentence is more informative than the tiles, so that is exactly when it wins; one
      key with a value still renders the tiles, and a descriptor with no emptyText (every stored view, and
      every SQL Server tile on the server page) falls through unchanged. */
-  if (desc.emptyText && stats.every((s) => getPath(data, s.key) == null)) return emptyStrip(desc.emptyText);
+  if (desc.emptyText && stats.every((s) => getPath(data, s.key) == null)) return dataClaimStrip(data, desc) || emptyStrip(desc.emptyText);
   /* `hideWhenEmpty` drops a tile whose value is missing (and that has no sentence of its own to show instead): a panel
      of fifteen tiles, half of them dashes, said less than the seven that had a value. */
   const shown = stats.filter((s) => !s.pageCut && !(s.hideWhenEmpty && getPath(data, s.key) == null && !(s.nullKey && getPath(data, s.nullKey))) && !(s.hideWhenDisplayEmpty && typeof s.display === "function" && s.display(data) == null));
@@ -1784,7 +1802,7 @@ function vizLine(data, desc) {
      A descriptor's emptyText wins at exactly zero. The one-point case falls through to renderLineChart, which
      now draws that lone bucket as a marker (a single reading IS data) rather than the old "not enough data
      points" strip — so a series that reached one bucket reads consistently beside siblings that reached two. */
-  if (!points.length && desc.emptyText) return emptyStrip(desc.emptyText);
+  if (!points.length && desc.emptyText) return dataClaimStrip(data, desc) || emptyStrip(desc.emptyText);
   /* #7402: points came back and none holds a number for any series (an idle server just after a restart: its one point has no rate yet).
      Say what happened, in the read's own words when it has a message, instead of a chart with nothing on it. */
   const drawable = (v) => v != null && v !== "" && Number.isFinite(Number(v));
@@ -1792,6 +1810,8 @@ function vizLine(data, desc) {
   /* #7549: `allZeroText` is the one line drawn in place of a chart whose every measured value, in every series, is 0: a healthy server's counters are flat
      lines on a 0 to 1 axis, a full card each, that say less than a sentence. One value above 0, in any series, keeps the chart. */
   if (desc.allZeroText && !points.some((p) => seriesCfg.some((s) => drawable(p && p[s.key]) && Number(p[s.key]) > 0))) {
+    const claim = dataClaimStrip(data, desc);
+    if (claim) return claim;
     /* The line keeps the stats-reset fact the chart's marker would have carried: a window that crossed a reset differenced against a fresh baseline. */
     const crossedReset = desc.resetKey && points.some((p) => p && p[desc.resetKey] === true);
     return emptyStrip(crossedReset ? desc.allZeroText + " (statistics were reset in this window)" : desc.allZeroText);
