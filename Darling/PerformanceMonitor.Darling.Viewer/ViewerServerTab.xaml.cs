@@ -83,6 +83,7 @@ public partial class ViewerServerTab : UserControl
     internal const int PgIoInnerTabIndex = 23;
     internal const int PgReplicationInnerTabIndex = 24;
     internal const int PgStorageInnerTabIndex = 25;
+    internal const int PgTimelineInnerTabIndex = 26;
 
     private readonly ViewerDataService _dataService;
     private DarlingServer _server;
@@ -776,6 +777,9 @@ public partial class ViewerServerTab : UserControl
                     break;
                 case PgStorageInnerTabIndex:
                     await LoadPgStorageAsync(timer);
+                    break;
+                case PgTimelineInnerTabIndex:
+                    await LoadPgTimelineAsync();
                     break;
 
                 case OverviewInnerTabIndex:
