@@ -48,7 +48,7 @@ export const WAIT_COLUMNS = [
   { key: "pct_of_total", label: "% of total", format: "num1" },
   { key: "top_wait_type", label: "Top wait type" },
   { key: "top_wait_time_ms", label: "Top wait", format: "ms" },
-  { key: "est_cost_usd", label: "Est. cost share ($)", format: "num2" },
+  { key: "est_cost_usd", label: "Est. Cost ($)", format: "num2" },
 ];
 
 const QUERY_COLUMNS = [
@@ -60,7 +60,7 @@ const QUERY_COLUMNS = [
   { key: "avg_reads_per_exec", label: "Avg reads/exec", format: "int" },
   { key: "executions", label: "Executions", format: "int" },
   { key: "has_plan", label: "Has plan", format: "bool" },
-  { key: "est_cost_usd", label: "Est. cost share ($)", format: "num2" },
+  { key: "est_cost_usd", label: "Est. Cost ($)", format: "num2" },
 ];
 
 export const GRANT_COLUMNS = [

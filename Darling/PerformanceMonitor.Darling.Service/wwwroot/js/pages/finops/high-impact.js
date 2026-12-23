@@ -92,7 +92,7 @@ export const tab = {
         const data = res.data || {};
         mount(body, [
           captionStrip(noticeText(data)),
-          VIZ.table(withBandSev(data), { rowsKey: "rows", columns: [...COLUMNS, planColumn(server)], emptyText: "No queries were ranked for this server." }),
+          VIZ.table(withBandSev(data), { rowsKey: "rows", columns: [...COLUMNS, planColumn(server)], emptyText: "No high-impact queries found for this time range." }),
         ]);
       } catch (e) {
         if (mine === seq && e?.name !== "AbortError") mount(body, errorStrip("Could not render this tab: " + (e && e.message ? e.message : String(e))));
@@ -100,7 +100,7 @@ export const tab = {
     };
     const start = chosenHours.get(server) ?? HOURS;
     const win = finopsWindowControl({ hours: start, onChange: (hours) => load(hours) });
-    const root = el("div", {}, [win.node, body]);
+    const root = el("div", {}, [el("h3", { text: "High Impact Queries" }), win.node, body]);
     load(start);
     return root;
   },

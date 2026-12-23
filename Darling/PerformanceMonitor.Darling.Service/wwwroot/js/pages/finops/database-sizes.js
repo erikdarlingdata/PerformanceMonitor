@@ -37,11 +37,11 @@ function growthSort(row) {
 
 export const COLUMNS = [
   { key: "database_name", label: "Database", name: true },
-  { key: "file_name", label: "File", name: true },
-  { key: "file_type", label: "Type" },
-  { key: "total_size_mb", label: "Total", format: "mbfit" },
-  { key: "used_size_mb", label: "Used", format: "mbfit" },
-  { key: "free_space_mb", label: "Free", format: "mbfit" },
+  { key: "file_name", label: "File Name", name: true },
+  { key: "file_type", label: "File Type" },
+  { key: "total_size_mb", label: "Total Size", format: "mbfit" },
+  { key: "used_size_mb", label: "Used Size", format: "mbfit" },
+  { key: "free_space_mb", label: "Free Space", format: "mbfit" },
   { key: "used_pct", label: "Used %", format: "num1" },
   {
     key: "max_size_mb",
@@ -88,7 +88,7 @@ export const tab = {
         if (typeof data.note === "string" && data.note.trim()) notes.push(noticeStrip(data.note));
         mount(body, [
           ...notes,
-          VIZ.table({ files }, { rowsKey: "files", columns: COLUMNS, emptyText: "No database files were reported for this server." }),
+          VIZ.table({ files }, { rowsKey: "files", columns: COLUMNS, emptyText: "No database size data collected yet." }),
         ]);
       } catch (e) {
         if (e?.name !== "AbortError") mount(body, errorStrip(String(e)));

@@ -47,8 +47,17 @@ const PERFCAST_WORDS = {
 
 const perfcastWords = (label) => (label ? PERFCAST_WORDS[label] || String(label).replace(/_/g, " ") : "");
 const multiplierText = (m) => (Number.isInteger(m * 10) ? m.toFixed(1) : String(Number(m.toFixed(2)))) + "x";
-const amount = (value, unit) =>
-  value === null || value === undefined ? null : value.toLocaleString("en-US", { maximumFractionDigits: 1 }) + " " + (unit || "");
+const isNone = (v) => v === null || v === undefined;
+/* The Viewer's Amounts: one decimal, or as many more, up to four, as keep a use short of its limit from printing as the limit. */
+function amounts(use, limit, unit) {
+  for (let decimals = 1; ; decimals++) {
+    const text = (v) => (isNone(v) ? null : v.toLocaleString("en-US", { maximumFractionDigits: decimals }) + " " + (unit || ""));
+    const [useText, limitText] = [text(use), text(limit)];
+    if (useText === null || useText !== limitText || use === limit || decimals === 4) return [useText, limitText];
+  }
+}
+/* The use column of cores needed that cannot be set against their limit (the answer's use_note). */
+const USE_NOTES = { not_in_limit_unit: "not in the limit's unit", socket_size_unknown: "socket size not known" };
 const wholeText = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits: 0 });
 
 let perfcastGeneration = 0;
@@ -126,10 +135,11 @@ export function perfcastStateText(cpu) {
 /** The limits rows: the CPU limit, then the SQL Server and edition findings, or one row saying why there are none. */
 export function perfcastLimitRows(data) {
   const cpu = data.cpu;
+  const [cpuUse, cpuLimit] = amounts(cpu.today_use_percent, cpu.limit.value, cpu.limit.unit);
   const rows = [{
     subject: cpu.limit.resource,
-    use: amount(cpu.today_use_percent, cpu.limit.unit) || "not measured",
-    limit: amount(cpu.limit.value, cpu.limit.unit),
+    use: cpuUse || "not measured",
+    limit: cpuLimit,
     basis: cpu.limit.basis,
     state: cpu.state,
     state_text: perfcastWords(cpu.state),
@@ -145,14 +155,20 @@ export function perfcastLimitRows(data) {
   if (!findings.length) {
     rows.push(none("no findings", limits.findings_note || "No SQL Server or edition limit was found near: the store's facts for this server gave no limit to check against."));
   }
+  const applied = cpu.queries_multiplier_applied;
   for (const f of findings) {
+    const [useText, limitText] = amounts(f.used, f.limit.value, f.limit.unit);
+    let use = useText || USE_NOTES[f.use_note] || "not measured";
+    /* The queries multiplier scales worker threads and cores needed only. */
+    const scaled = f.kind === "worker_threads" || (f.kind === "edition_cores" && f.subject === "cores needed");
+    if (useText && scaled && applied > 1 && f.state !== "reached_at_today") use += ` at ${Number(applied.toFixed(2))}x queries`;
     rows.push({
       subject: f.subject ? f.limit.resource + ": " + f.subject : f.limit.resource,
-      use: amount(f.used, f.limit.unit) || "not measured",
-      limit: amount(f.limit.value, f.limit.unit) || "not known",
+      use,
+      limit: limitText || "not known",
       basis: f.limit.basis,
       state: f.state,
-      state_text: perfcastWords(f.state) + (f.untested ? ", untested" : ""),
+      state_text: (f.use_note === "not_checked" ? "unchecked" : perfcastWords(f.state)) + (f.untested ? ", untested" : ""),
       headroom: f.sentence,
     });
   }

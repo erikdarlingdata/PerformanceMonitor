@@ -84,7 +84,7 @@ public sealed class FinOpsDisplayDetailsBehaviourTests
     {
         var run = Result.Value;
         var headers = run.GetProperty("dbSizeHeaders").EnumerateArray().Select(e => e.GetString()).ToArray();
-        Assert.Contains("Free", headers);
+        Assert.Contains("Free Space", headers);
         Assert.DoesNotContain("Free MB", headers);
         var cells = run.GetProperty("maxSizeCells").EnumerateArray().Select(e => e.GetString()).ToArray();
         Assert.Contains("2.0 TB", cells);

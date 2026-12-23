@@ -175,7 +175,7 @@ export const tab = {
       mount(content, [
         renderPanel({
           title: "Locking & Contention",
-          subtitle: choice.db ? "daily collection, database " + choice.db : "daily collection",
+          subtitle: (choice.db ? "daily collection, database " + choice.db : "daily collection") + ". Cumulative since restart, cells shaded by wait time",
           read: "get_object_locking",
           params,
           notCollectedLine: ctx && ctx.postgres ? PG_NOT_COLLECTED : null,

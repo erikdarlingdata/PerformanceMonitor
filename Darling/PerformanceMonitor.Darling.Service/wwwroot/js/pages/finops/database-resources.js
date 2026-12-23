@@ -22,16 +22,16 @@ const chosenHours = new Map();
 
 const COLUMNS = [
   { key: "database_name", label: "Database", name: true },
-  { key: "cpu_time_ms", label: "CPU", format: "ms" },
+  { key: "cpu_time_ms", label: "CPU Time", format: "ms" },
   { key: "cpu_share_pct", label: "CPU %", format: "num2" },
-  { key: "logical_reads", label: "Logical reads", format: "int" },
-  { key: "physical_reads", label: "Physical reads", format: "int" },
-  { key: "logical_writes", label: "Logical writes", format: "int" },
+  { key: "logical_reads", label: "Logical Reads", format: "int" },
+  { key: "physical_reads", label: "Physical Reads", format: "int" },
+  { key: "logical_writes", label: "Logical Writes", format: "int" },
   { key: "execution_count", label: "Executions", format: "int" },
-  { key: "io_read_mb", label: "I/O read MB", format: "num2" },
-  { key: "io_write_mb", label: "I/O write MB", format: "num2" },
-  { key: "io_share_pct", label: "I/O %", format: "num2" },
-  { key: "io_stall_ms", label: "I/O stall", format: "ms" },
+  { key: "io_read_mb", label: "IO Read MB", format: "num2" },
+  { key: "io_write_mb", label: "IO Write MB", format: "num2" },
+  { key: "io_share_pct", label: "IO %", format: "num2" },
+  { key: "io_stall_ms", label: "IO Stall", format: "ms" },
 ];
 
 // The count, the window and the truncation all come from the answer.
@@ -61,7 +61,7 @@ export const tab = {
         const data = res.data || {};
         mount(body, [
           captionStrip(noticeText(data), data.truncated === true),
-          VIZ.table(data, { rowsKey: "rows", columns: COLUMNS, emptyText: "No database resource usage was recorded for this server." }),
+          VIZ.table(data, { rowsKey: "rows", columns: COLUMNS, emptyText: "No database resource data yet." }),
         ]);
       } catch (e) {
         if (mine === seq && e?.name !== "AbortError") mount(body, errorStrip("Could not render this tab: " + (e && e.message ? e.message : String(e))));
@@ -69,7 +69,7 @@ export const tab = {
     };
     const start = chosenHours.get(server) ?? HOURS;
     const win = finopsWindowControl({ hours: start, onChange: (hours) => load(hours) });
-    const root = el("div", {}, [win.node, body]);
+    const root = el("div", {}, [el("h3", { text: "Database Resource Usage" }), win.node, body]);
     load(start);
     return root;
   },

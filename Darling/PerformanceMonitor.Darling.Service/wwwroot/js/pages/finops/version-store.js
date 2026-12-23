@@ -19,18 +19,18 @@ const TREND_HOURS = 168;
 
 export const COLUMNS = [
   { key: "database_name", label: "Database", name: true },
-  { key: "is_adr_on", label: "ADR on", format: "bool" },
-  { key: "pvs_size_mb", label: "PVS off-row MB", format: "num2" },
-  { key: "pct_of_database", label: "% of database", format: "num2", nullKey: "pct_of_database_reason", wrap: true },
-  { key: "online_index_version_store_mb", label: "Online index store MB", format: "num2" },
-  { key: "database_data_size_mb", label: "Database data size", format: "mbfit" },
-  { key: "aborted_transaction_count", label: "Aborted transactions", format: "int" },
+  { key: "is_adr_on", label: "ADR", format: "bool" },
+  { key: "pvs_size_mb", label: "PVS Off-Row MB", format: "num2" },
+  { key: "pct_of_database", label: "% of DB", format: "num2", nullKey: "pct_of_database_reason", wrap: true },
+  { key: "online_index_version_store_mb", label: "Online Index MB", format: "num2" },
+  { key: "database_data_size_mb", label: "Data Files", format: "mbfit" },
+  { key: "aborted_transaction_count", label: "Aborted Txns", format: "int" },
   { key: "aborted_version_cleaner_start_time", label: "Aborted cleaner start", format: "time" },
   { key: "aborted_version_cleaner_end_time", label: "Aborted cleaner end", format: "time" },
   { key: "offrow_version_cleaner_start_time", label: "Off-row cleaner start", format: "time" },
   { key: "offrow_version_cleaner_end_time", label: "Off-row cleaner end", format: "time" },
-  { key: "oldest_active_transaction_id", label: "Oldest active transaction id", format: "int" },
-  { key: "oldest_aborted_transaction_id", label: "Oldest aborted transaction id", format: "int" },
+  { key: "oldest_active_transaction_id", label: "Oldest Active Txn", format: "int" },
+  { key: "oldest_aborted_transaction_id", label: "Oldest Aborted Txn", format: "int" },
   { key: "aborted_transaction_lag", label: "Aborted Lag", format: "int" },
   { key: "cleanup_state", label: "Cleanup" },
   { key: "skipped_low_water_mark", label: "Skipped: Secondary", format: "int" },
@@ -66,7 +66,7 @@ export const tab = {
   label: "Version Store (PVS)",
   build(server, ctx) {
     const body = el("div", {}, [loadingStrip()]);
-    const root = el("div", { class: "grid" }, [panel("Persistent version store", null, body)]);
+    const root = el("div", { class: "grid" }, [panel("Accelerated Database Recovery: Persistent Version Store", "PVS size counts off-row row versions only.", body)]);
     load(server, ctx, body);
     return root;
   },
@@ -92,7 +92,7 @@ async function load(server, ctx, body) {
     const table = VIZ.table(data, {
       rowsKey: "databases",
       columns: COLUMNS,
-      emptyText: "No PVS rows were returned for this server.",
+      emptyText: "No persistent version store data yet. Needs SQL Server 2019 or later.",
     });
     const { points, series } = pivotTrend(data.trend);
     const chart = points.length
