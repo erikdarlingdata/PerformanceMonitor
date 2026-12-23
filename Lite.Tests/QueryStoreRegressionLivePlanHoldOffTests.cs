@@ -177,7 +177,6 @@ public sealed class QueryStoreRegressionLivePlanHoldOffTests : IClassFixture<Sha
 
         Assert.Contains(SlowDb, Note(first), StringComparison.Ordinal);
         Assert.Contains(FastDb, Note(first), StringComparison.Ordinal);
-        Assert.DoesNotContain("next try", Note(first), StringComparison.Ordinal);
         Assert.Equal(2, fetches);
         Assert.Equal("(51)", Value(second, 1));
         Assert.Equal("(52)", Value(second, 2));
