@@ -174,8 +174,8 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
         Assert.Equal("empty", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
         var windows = root.GetProperty("hints").GetProperty("windows");
-        Assert.Equal(State(blocking), windows.GetProperty("blocking").GetProperty("window_state").GetString());
-        Assert.Equal(State(deadlocks), windows.GetProperty("deadlocks").GetProperty("window_state").GetString());
+        Assert.Equal(State(blocking), windows.GetProperty("blocking").GetProperty("state").GetString());
+        Assert.Equal(State(deadlocks), windows.GetProperty("deadlocks").GetProperty("state").GetString());
         if (blocking == Held && deadlocks == Held)
         {
             Assert.EndsWith("so there was no blocking or deadlock in this window.", message, StringComparison.Ordinal);
@@ -203,8 +203,8 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
         var root = Root(await McpHealthTools.GetBlockingStats(Service(), _serverManager, ServerName, 24, _end.ToString("yyyy-MM-ddTHH:mm:ssZ")));
 
         Assert.Equal(1, root.GetProperty("blocking_duration").GetArrayLength());
-        Assert.Equal("every_run_failed", root.GetProperty("windows").GetProperty("blocking").GetProperty("window_state").GetString());
-        Assert.Equal("all_clear", root.GetProperty("windows").GetProperty("deadlocks").GetProperty("window_state").GetString());
+        Assert.Equal("every_run_failed", root.GetProperty("windows").GetProperty("blocking").GetProperty("state").GetString());
+        Assert.Equal("all_clear", root.GetProperty("windows").GetProperty("deadlocks").GetProperty("state").GetString());
     }
 
     [Fact]

@@ -1664,10 +1664,10 @@ public sealed class McpHealthTools
     }
 
     /// <summary>The <c>windows</c> block of <c>get_blocking_stats</c>: the state of each series (#12948).</summary>
-    private static object BlockingStatsWindows((WatchVerdict Blocking, WatchVerdict Deadlocks) watched, DateTime windowEnd) => new
+    private static object BlockingStatsWindows((WatchVerdict Blocking, WatchVerdict Deadlocks) watched) => new
     {
-        blocking = default(McpQueryTools.McpWindowNotice).Judged(watched.Blocking, windowEnd).AsHints(),
-        deadlocks = default(McpQueryTools.McpWindowNotice).Judged(watched.Deadlocks, windowEnd).AsHints(),
+        blocking = new { state = watched.Blocking.State, note = watched.Blocking.Sentence },
+        deadlocks = new { state = watched.Deadlocks.State, note = watched.Deadlocks.Sentence },
     };
 
     [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). Incident counts say how OFTEN; this says how BAD. Ten one-second blocks and one ten-minute block are the same count and are not the same problem. The source key names the collector that answered, blocked-process-report or DMV snapshot; the DMV snapshot is used only when the blocked process reports have no rows for the chosen databases, so source can differ between filters." + McpHelpers.UtcStampsDescription)]
@@ -1750,7 +1750,7 @@ public sealed class McpHealthTools
                             window_truncated = emptyNotice.WindowTruncated,
                             window_state = emptyNotice.WindowState,
                             truncation_note = emptyNotice.TruncationNote,
-                            windows = BlockingStatsWindows(emptyWatched, windowEnd),
+                            windows = BlockingStatsWindows(emptyWatched),
                         }), windowEnd.AddHours(-hours))
                     : McpHelpers.Status(
                         "unavailable",
@@ -1773,7 +1773,7 @@ public sealed class McpHealthTools
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
                 /* #12948: an empty series beside a full one is a zero only where its own collector watched. */
-                windows = BlockingStatsWindows(watched, windowEnd),
+                windows = BlockingStatsWindows(watched),
                 /* #5244: the database the blocking series is limited to (the deadlock series never is); null for all.
                    After the three notice keys, as on Darling's twin. */
                 database_name = database,
