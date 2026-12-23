@@ -264,7 +264,7 @@ public sealed class DarlingMcpBlockingToolsSurfaceAndSqlTests
         const string Cut = "AND   collection_time <= $3";
         Assert.Equal(plain[..(plain.IndexOf(Cut, StringComparison.Ordinal) + Cut.Length)],
                      withGraph[..(withGraph.IndexOf(Cut, StringComparison.Ordinal) + Cut.Length)]);
-        Assert.EndsWith("ORDER BY deadlock_time DESC\nLIMIT $4", withGraph.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        Assert.EndsWith("ORDER BY deadlock_time DESC, collection_time DESC, deadlock_id DESC\nLIMIT $4", withGraph.Replace("\r\n", "\n"), StringComparison.Ordinal);
     }
 
     /// <summary>

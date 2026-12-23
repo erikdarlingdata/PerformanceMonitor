@@ -54,7 +54,7 @@ export function timelineStatusSentence(res, label) {
 
 /* #12898: on a marker row, status "empty" is a look that reported nothing, so the read's text moves to the hover. Strips and Restarts keep it:
    a trend answers "empty" when nothing was measured. An offline server's collected-through sentence stays on screen. */
-const foundNothing = (res) => !!res && res.kind === "empty" && res.status === "empty" && !(res.data && res.data.collected_through_note);
+const foundNothing = (res) => !!res && res.kind === "empty" && res.status === "empty" && !res.notHeld && !(res.data && res.data.collected_through_note);
 
 /* Blocking answers "empty" with its sentence in `finding` and no `message`, which the page's reader takes for data. */
 const withFindingAsMessage = (res) => {

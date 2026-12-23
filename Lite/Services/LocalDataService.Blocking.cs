@@ -153,7 +153,7 @@ FROM " + StoredEventCopies.Deadlocks(
                 ? "server_id = $1 AND collection_time <= $3" + graphClause
                 : "server_id = $1 AND deadlock_time > $2 AND deadlock_time <= $3" + graphClause,
             windowOnCollectionTime ? "$2" : null) + @" AS dl
-ORDER BY deadlock_time DESC
+ORDER BY deadlock_time DESC, collection_time DESC, deadlock_id DESC
 LIMIT $4";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
