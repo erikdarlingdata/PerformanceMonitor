@@ -25,7 +25,7 @@ namespace Darling.Tests;
 public sealed class FinOpsRecommendationsCharacterizationTests
 {
     private const string SecondaryDetail =
-        "This is an Availability Group secondary, and every replica must run the same SQL Server edition, so decide edition and licensing on the primary. " +
+        "This is an Availability Group secondary replica, and every replica must run the same SQL Server edition, so decide edition and licensing on the primary. " +
         "A failover-only secondary may be covered by Software Assurance rather than separately licensed.";
 
     private const string Modern2019Detail =
@@ -33,11 +33,11 @@ public sealed class FinOpsRecommendationsCharacterizationTests
         "Before downgrading, check whether any other Enterprise-only feature is in use, such as Always On availability groups with multiple secondaries.";
 
     private const string PreTdeDetail =
-        "No database uses TDE, and nothing else was checked. Resource Governor, online index operations, or more cores or memory than Standard Edition can use " +
+        "No database uses Transparent Data Encryption (TDE), and nothing else was checked. Resource Governor, online index operations, or more cores or memory than Standard Edition can use " +
         "can also need Enterprise on this version, so check your workload against Standard Edition before downgrading to save on licensing.";
 
     private const string AgCaveat =
-        " This is an Availability Group primary. Standard Edition allows only Basic Availability Groups: two replicas, one database per group, and no readable secondary or backups on the secondary (see https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/basic-availability-groups-always-on-availability-groups#limitations).";
+        " This is the primary replica of an Always On Availability Group. Standard Edition allows only Basic Availability Groups: two replicas, one database per group, and no readable secondary or backups on the secondary (see https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/basic-availability-groups-always-on-availability-groups#limitations).";
 
     private const string CoreMathDetail =
         "Based on about $5,000 per core per year between Enterprise and Standard list prices, and your licensing agreement changes the real figure. " +

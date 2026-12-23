@@ -405,16 +405,16 @@ public sealed class FleetSweepEngineTests
             new[] { Healthy(1, "server-a") },
             previousRun: PreviousRun(alertsEnabled: true),
             instruments: new FleetSweepInstrumentCounters(Now.AddMinutes(-30), 5, 0));
-        var restartNotes = Notes(restarted).Where(n => n.StartsWith("Service restarted since the previous sweep", StringComparison.Ordinal)).ToArray();
+        var restartNotes = Notes(restarted).Where(n => n.StartsWith("The service restarted since the previous sweep", StringComparison.Ordinal)).ToArray();
         Assert.Single(restartNotes);
-        Assert.StartsWith("Service restarted since the previous sweep: the pass-counter baseline reset", restartNotes[0], StringComparison.Ordinal);
+        Assert.StartsWith("The service restarted since the previous sweep, so alert checks cannot be compared", restartNotes[0], StringComparison.Ordinal);
         Assert.DoesNotContain("\u2014", restartNotes[0], StringComparison.Ordinal);
 
         var steady = ComposeSimple(
             new[] { Healthy(1, "server-a") },
             previousRun: PreviousRun(alertsEnabled: true),
             instruments: SteadyInstruments(passes: 600));
-        Assert.DoesNotContain(Notes(steady), n => n.StartsWith("Service restarted", StringComparison.Ordinal));
+        Assert.DoesNotContain(Notes(steady), n => n.StartsWith("The service restarted", StringComparison.Ordinal));
     }
 
     /* ─────────────────────── master-off: the sweep produces, and delivers nothing ─────────────────────── */

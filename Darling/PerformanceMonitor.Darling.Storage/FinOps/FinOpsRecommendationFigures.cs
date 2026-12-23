@@ -184,7 +184,7 @@ public static class FinOpsRecommendationFigures
            instance hosts an (advanced) AG: a downgrade would force the workload onto Basic AG limitations (#1085).
            Lite names the advanced-AG count; Darling has only the collected role, so it names the primary replica. */
         var agDowngradeCaveat = hasAdvancedAg
-            ? " This is an Availability Group primary. Standard Edition allows only Basic Availability Groups: two replicas, one database per group, and no readable secondary or backups on the secondary (see https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/basic-availability-groups-always-on-availability-groups#limitations)."
+            ? " This is the primary replica of an Always On Availability Group. Standard Edition allows only Basic Availability Groups: two replicas, one database per group, and no readable secondary or backups on the secondary (see https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/basic-availability-groups-always-on-availability-groups#limitations)."
             : "";
 
         if (isSecondary)
@@ -199,7 +199,7 @@ public static class FinOpsRecommendationFigures
                 Severity = "Low",
                 Confidence = "High",
                 Finding = "Enterprise Edition: Availability Group secondary replica",
-                Detail = "This is an Availability Group secondary, and every replica must run the same SQL Server edition, so decide edition and licensing on the primary. " +
+                Detail = "This is an Availability Group secondary replica, and every replica must run the same SQL Server edition, so decide edition and licensing on the primary. " +
                          "A failover-only secondary may be covered by Software Assurance rather than separately licensed."
             });
         }
@@ -229,7 +229,7 @@ public static class FinOpsRecommendationFigures
                 Finding = hasAdvancedAg
                     ? "Enterprise Edition: review Availability Group requirements before downgrading"
                     : "Enterprise Edition: no database uses TDE (only TDE was checked)",
-                Detail = "No database uses TDE, and nothing else was checked. Resource Governor, online index operations, or more cores or memory than Standard Edition can use " +
+                Detail = "No database uses Transparent Data Encryption (TDE), and nothing else was checked. Resource Governor, online index operations, or more cores or memory than Standard Edition can use " +
                          "can also need Enterprise on this version, so check your workload against Standard Edition before downgrading to save on licensing." +
                          agDowngradeCaveat,
                 EstMonthlySavings = monthlyCost > 0 ? monthlyCost * 0.40m : null

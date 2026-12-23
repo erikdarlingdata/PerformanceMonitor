@@ -179,7 +179,7 @@ SELECT @count;";
                         Severity = "Low",
                         Confidence = "High",
                         Finding = "Enterprise Edition: Availability Group secondary replica",
-                        Detail = "This is an Availability Group secondary, and every replica must run the same SQL Server edition, so decide edition and licensing on the primary. " +
+                        Detail = "This is an Availability Group secondary replica, and every replica must run the same SQL Server edition, so decide edition and licensing on the primary. " +
                                  "A failover-only secondary may be covered by Software Assurance rather than separately licensed."
                     });
                 }
@@ -256,7 +256,7 @@ END;", sqlConn);
                             Finding = advancedAgCount > 0
                                 ? "Enterprise Edition: review Availability Group requirements before downgrading"
                                 : "Enterprise Edition: no database uses TDE (only TDE was checked)",
-                            Detail = "No database uses TDE, and nothing else was checked. Resource Governor, online index operations, or more cores or memory than Standard Edition can use " +
+                            Detail = "No database uses Transparent Data Encryption (TDE), and nothing else was checked. Resource Governor, online index operations, or more cores or memory than Standard Edition can use " +
                                  "can also need Enterprise on this version, so check your workload against Standard Edition before downgrading to save on licensing." +
                                      agDowngradeCaveat,
                             EstMonthlySavings = monthlyCost > 0 ? monthlyCost * 0.40m : null

@@ -462,7 +462,7 @@ public static class FleetSweepEngine
             else
             {
                 alive = false;
-                notes.Add("No server reported a collection in this sweep. Collection has stopped.");
+                notes.Add("No server reported any collection in this sweep. Collection has stopped.");
             }
         }
 
