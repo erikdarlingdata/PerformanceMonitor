@@ -452,7 +452,6 @@ internal static class StoreHealthRows
     internal static string AutovacuumSettingsShortText(StoreAutovacuumSettings s)
     {
         var full = AutovacuumSettingsText(s);
-        if (s is not null) { return full; }
         var budgetEnd = full.IndexOf(s.AutovacuumOn ? "Autovacuum is on" : "Autovacuum is off", StringComparison.Ordinal);
         var text = (s.AutovacuumOn ? "" : "Autovacuum is off. ") + full[..budgetEnd].TrimEnd();
         return s.CancelsInWindow == 0 ? text : text + " " + full[full.IndexOf("The store log has", StringComparison.Ordinal)..];
