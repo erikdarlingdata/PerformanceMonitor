@@ -4,13 +4,14 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:ui="clr-namespace:PerformanceMonitor.Ui;assembly=PerformanceMonitor.Ui"
+             xmlns:local="clr-namespace:PerformanceMonitor.Darling.Viewer"
              mc:Ignorable="d"
              d:DesignHeight="700" d:DesignWidth="1000">
     <!-- Fleet Sweeps (#6390): the fleet sweep engine's record, read only, the same runs, watch items and
          timeline the web's Fleet Sweeps page shows (both read FleetSweepStore and build their rows with
          FleetSweepPresentation). Top: the sweeps swept inside the picked span, newest first (the web's
          Timeline). Middle: the selected sweep in full (the newest when none is selected, as on the web).
-         Bottom: the watch-item worklist. The wording is the web page's. -->
+         Then the watch-item worklist, and last the store host card. The wording is the web page's. -->
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -19,6 +20,8 @@
             <RowDefinition Height="2.2*" MinHeight="160"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*" MinHeight="120"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="1.5*" MinHeight="120"/>
         </Grid.RowDefinitions>
 
         <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="10,8" MinHeight="36">
@@ -208,5 +211,12 @@
                            Visibility="Collapsed"/>
             </Grid>
         </Grid>
+
+        <GridSplitter Grid.Row="6" Height="5" HorizontalAlignment="Stretch" VerticalAlignment="Center" Margin="10,2"/>
+
+        <ScrollViewer Grid.Row="7" Margin="10,0,10,10" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      PreviewMouseWheel="StoreHostScroll_PreviewMouseWheel">
+            <local:StoreHostPanel x:Name="StoreHost"/>
+        </ScrollViewer>
     </Grid>
 </UserControl>

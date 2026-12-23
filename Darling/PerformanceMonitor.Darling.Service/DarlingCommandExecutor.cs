@@ -129,12 +129,15 @@ WHERE status = 'in_progress'
 
     private readonly PerformanceMonitor.Common.McpDataDetail _dataDetail;
     private readonly Func<string>? _webBaseUrl;
+    private readonly PostgresConfig? _postgresConfig;
 
     /// <param name="dataDetail">#7109: the <c>mcp.dataDetail</c> level the proposal commands' statement text follows (full unless told).</param>
     /// <param name="webBaseUrl">#7109: the web dashboard's public base URL (empty for no links), read per proposal command.</param>
     public DarlingCommandExecutor(NpgsqlDataSource postgres, IDarlingCommandHost host, string serviceInstance, ILogger? logger = null,
-        PerformanceMonitor.Common.McpDataDetail dataDetail = PerformanceMonitor.Common.McpDataDetail.Full, Func<string>? webBaseUrl = null)
+        PerformanceMonitor.Common.McpDataDetail dataDetail = PerformanceMonitor.Common.McpDataDetail.Full, Func<string>? webBaseUrl = null,
+        PostgresConfig? postgresConfig = null)
     {
+        _postgresConfig = postgresConfig;
         _dataDetail = dataDetail;
         _webBaseUrl = webBaseUrl;
         _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
@@ -364,6 +367,11 @@ WHERE status = 'in_progress'
                 var reading = AlertReadFailureCounter.Shared.ReadFor(command.TargetServerId!.Value.ToString(CultureInfo.InvariantCulture));
                 return new CommandOutcome(true, "alert read health fetched",
                     JsonSerializer.Serialize(Mcp.DarlingMcpDataTools.AlertReadHealthBlock(reading), McpHelpers.JsonOptions));
+
+            case CommandKind.FetchStoreHost:
+                return new CommandOutcome(true, "store host fetched",
+                    await Mcp.DarlingMcpStoreHostTools.GetStoreHost(_postgres, _postgresConfig, StoreHostProfileCache.Shared,
+                        Mcp.StoreProcessOwnership.Shared, cancellationToken: cancellationToken));
 
             case CommandKind.FetchActiveQueries:
                 /* Worker-delegated like fetch_plan (needs the target's LIVE connection to read the running-request
@@ -648,6 +656,9 @@ WHERE status = 'in_progress'
                 return command.TargetServerId is int
                     ? new CommandPlan(CommandKind.FetchAlertReadHealth, null, null, "alert read health fetched", null)
                     : Fail("fetch_alert_read_health requires target_server_id");
+
+            case "fetch_store_host":
+                return new CommandPlan(CommandKind.FetchStoreHost, null, null, "store host fetched", null);
 
             default:
                 return Fail("unknown command_type");
@@ -1259,6 +1270,10 @@ public enum CommandKind
     /// <summary><c>fetch_alert_read_health</c> (#12805): this service's alert read counts for one server, as
     /// <c>get_collection_health</c> gives them, in result_json. Read-only.</summary>
     FetchAlertReadHealth,
+
+    /// <summary><c>fetch_store_host</c> (#12805): the monitoring store's host profile, as <c>get_store_host</c>
+    /// gives it, in result_json. Read-only; takes no server.</summary>
+    FetchStoreHost,
 
     /// <summary><c>test_hypothetical_index</c>: plan one stored statement twice on a PostgreSQL target — with and
     /// without a candidate index the planner can see but nothing builds — and report whether it would be used
