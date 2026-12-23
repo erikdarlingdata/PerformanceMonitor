@@ -322,12 +322,12 @@ public partial class LocalDataService
     /// Where this server's data starts for the window: NULL when no row (or, for coverage relations, no run either) is in
     /// (<paramref name="startUtc"/>, <paramref name="endUtc"/>]. <paramref name="startUtc"/> when something is at or
     /// before it, else the first row inside. Twin of Darling's <c>DarlingDataReader.GetQueryStoreWindowFloorAsync</c>.
-    /// <para>Reads the <c>v_</c> view (hot table plus parquet archive). Not an unbounded <c>MIN</c>: DuckDB has no
-    /// <c>(server_id, collection_time)</c> index, and callers only compare with the window's start.</para>
+    /// <para>Reads the hot table, then the parquet archive files (<see cref="ProbeSource"/>, #12935). Not an unbounded
+    /// <c>MIN</c>: DuckDB has no <c>(server_id, collection_time)</c> index, and callers only compare with the window's start.</para>
     /// <para>Some relations read coverage, not rows (#5449): they hold rows only when something happens, and a run in
     /// <c>v_collection_log</c> (same archive horizon) proves collection.</para>
-    /// <para>The first query is bounded on both sides so zone maps prune. Only if the window starts after its first row
-    /// is a <c>LIMIT 1</c> query run for an older row.</para>
+    /// <para>An older row is looked for first. With one, the window only has to hold a row or run; without one, the
+    /// <c>MIN</c> over the window is read.</para>
     /// <para>The Default Trace (#4989) stores server-local time, converted through <paramref name="serverClock"/>
     /// (#4766), or <see cref="ServerTimeHelper.ActiveServerClock"/> when null.</para>
     /// <para>Blocked Process Reports takes the earlier of two collectors (#4966). <c>includeAlsoCovered: false</c> is for
@@ -352,7 +352,7 @@ public partial class LocalDataService
 
         /* #7256: what the table's Parquet archive holds in time, taken BEFORE this read's own lock (a lookup that waits for a
            slot or another reader's lookup must not do it while holding the non-recursive read lock). Read once per archive
-           generation. Null (unknown, or a view that removes copies on a natural key) keeps the whole-view probe below. */
+           generation. Null (unknown, or a view that removes copies on a natural key) reads the view below. */
         var archiveTable = view.Substring(2);
         var spanGeneration = _duckDb.ArchiveViewGeneration;
         ArchiveSpan? archiveSpan = QueryWindowRelationTimeIsServerLocal(relation)
@@ -362,7 +362,7 @@ public partial class LocalDataService
             ? null
             : await GetArchiveSpanAsync("collection_log", "collection_time", cancellationToken);
 
-        /* #5371: a token (the Collection Health pass's) reaches the lock wait, the open and the two statements of the generic
+        /* #5371: a token (the Collection Health pass's) reaches the lock wait, the open and every statement of the generic
            path below; a caller that passes none keeps the original uninterruptible read. */
         using var connection = await OpenConnectionAsync(timer: null, cancellationToken);
 
@@ -375,12 +375,6 @@ public partial class LocalDataService
             logSpan = null;
         }
 
-        /* #7256: the first query asks for rows inside [start, end]. When the archive holds nothing at or after the start, only the
-           hot table can hold them, so it reads that alone and never opens an archive file (the view opens every one, however
-           narrow the window). The span is exact here: the generation was checked under this connection's read lock. */
-        var windowRelation = ArchiveHoldsNothingFrom(archiveSpan, startUtc) ? archiveTable : view;
-        var windowLogRelation = ArchiveHoldsNothingFrom(logSpan, startUtc) ? "collection_log" : "v_collection_log";
-
         /* #4989: a time column that holds the server's wall clock (the Default Trace) goes through the clock, the way the
            grid reads it. Every UTC relation keeps the single-query path below. */
         if (QueryWindowRelationTimeIsServerLocal(relation))
@@ -389,89 +383,125 @@ public partial class LocalDataService
                 connection, view, timeColumn, collector, serverId, startUtc, endUtc, serverClock ?? ServerTimeHelper.ActiveServerClock);
         }
 
+        var rows = ProbeSource.For(_duckDb, archiveTable, timeColumn, view, archiveSpan, "");
+        var runs = collector is null
+            ? (ProbeSource?)null
+            : ProbeSource.For(_duckDb, "collection_log", "collection_time", "v_collection_log", logSpan, $" AND collector_name = '{collector}'");
+
         /* #6180: the rows' own first time can be bounded below (rowsNotBeforeUtc). A page whose size cut left its oldest rows off
            reads the store without them: the collector's runs, and any row before the start, still prove coverage, and the first
            row counted inside the window is no older than the bound (the newest row the page serves), so the caller's own floor
            (the oldest row it serves, EarlierCoverageFloor) is what a left-out row can no longer pull earlier. */
         var rowsFloorInline = rowsNotBeforeUtc is null ? "" : $" AND {timeColumn} >= $4";
-        DateTime? firstInWindow;
-        using (var windowCommand = connection.CreateCommand())
+        object[] inWindow = [serverId, startUtc, endUtc];
+        object[] rowsInWindow = rowsNotBeforeUtc is DateTime rowsFloor ? [.. inWindow, rowsFloor] : inWindow;
+        const string runsInWindow = " AND collection_time > $2 AND collection_time <= $3";
+        var rowsWindowWhere = $" AND {timeColumn} > $2 AND {timeColumn} <= $3{rowsFloorInline}";
+
+        /* #12935: the older row comes first, hot tables before archives. When one exists the window only has to hold something,
+           and no minimum is read. */
+        object[] older = [serverId, startUtc];
+        var olderRows = $" AND {timeColumn} <= $2";
+        const string olderRuns = " AND collection_time <= $2";
+        if (await rows.HotHasAsync(connection, olderRows, older, cancellationToken)
+            || (runs is ProbeSource hotRuns && await hotRuns.HotHasAsync(connection, olderRuns, older, cancellationToken))
+            || (rows.ArchiveCanHoldAtOrBefore(startUtc) && await rows.ArchiveHasAsync(connection, olderRows, older, cancellationToken))
+            || (runs is ProbeSource oldRuns && oldRuns.ArchiveCanHoldAtOrBefore(startUtc)
+                && await oldRuns.ArchiveHasAsync(connection, olderRuns, older, cancellationToken)))
         {
-            /* Coverage relations take the earlier of the first row and the collector's first run in the window.
-               LEAST skips a NULL, so either one alone answers. */
-            windowCommand.CommandText = collector is null
-                ? $@"
-SELECT MIN({timeColumn})
-FROM {windowRelation}
-WHERE server_id = $1
-AND   {timeColumn} > $2
-AND   {timeColumn} <= $3{rowsFloorInline}"
-                : $@"
-SELECT LEAST(
-    (SELECT MIN({timeColumn}) FROM {windowRelation} WHERE server_id = $1 AND {timeColumn} > $2 AND {timeColumn} <= $3{rowsFloorInline}),
-    (SELECT MIN(collection_time) FROM {windowLogRelation} WHERE server_id = $1 AND collector_name = '{collector}' AND collection_time > $2 AND collection_time <= $3))";
-            windowCommand.Parameters.Add(new DuckDBParameter { Value = serverId });
-            windowCommand.Parameters.Add(new DuckDBParameter { Value = startUtc });
-            windowCommand.Parameters.Add(new DuckDBParameter { Value = endUtc });
-            if (rowsNotBeforeUtc is DateTime rowsFloor)
-            {
-                windowCommand.Parameters.Add(new DuckDBParameter { Value = rowsFloor });
-            }
-            firstInWindow = await windowCommand.ExecuteScalarAsync(cancellationToken) is DateTime first ? first : null;
+            /* A row exactly at the start is outside the window (start exclusive) and proves the window was served from its start. */
+            var holds = await rows.HotHasAsync(connection, rowsWindowWhere, rowsInWindow, cancellationToken)
+                || (runs is ProbeSource windowRuns && await windowRuns.HotHasAsync(connection, runsInWindow, inWindow, cancellationToken))
+                || (!ArchiveHoldsNothingFrom(rows.Span, startUtc) && await rows.ArchiveHasAsync(connection, rowsWindowWhere, rowsInWindow, cancellationToken))
+                || (runs is ProbeSource archivedRuns && !ArchiveHoldsNothingFrom(archivedRuns.Span, startUtc)
+                    && await archivedRuns.ArchiveHasAsync(connection, runsInWindow, inWindow, cancellationToken));
+            return holds ? startUtc : null;
         }
 
-        if (firstInWindow is not DateTime firstRow || firstRow <= startUtc)
-        {
-            return firstInWindow;
-        }
-
-        /* #7256: the older-row probe asks the hot table first and stops at its first row at or before the start, so a server whose
-           hot table holds one never reads the archive. The view, which opens every archive file, is read when the archive's cached
-           span reaches back to the window start or is unknown. That span covers every server in the archive, so the view is
-           skipped only when the whole archive holds nothing at or before the start. A server with no such row of its own still
-           reads the view when another server's archived rows are that old. The answer is the same either way: a row at or before
-           the start exists in the view exactly when it exists in the hot table or in the archive. A row exactly at the start is
-           outside the window (start exclusive) and proves the window was served from its start. */
-        if (archiveSpan is not null)
-        {
-            if (await HasRowAtOrBeforeAsync(connection, archiveTable, timeColumn, serverId, startUtc, cancellationToken))
-            {
-                return startUtc;
-            }
-        }
-
-        if (archiveSpan is null || (archiveSpan.Value.Oldest is DateTime archiveOldest && archiveOldest <= startUtc))
-        {
-            if (await HasRowAtOrBeforeAsync(connection, view, timeColumn, serverId, startUtc, cancellationToken))
-            {
-                return startUtc;
-            }
-        }
-
-        if (collector is null)
-        {
-            return firstRow;
-        }
-
-        /* No row at or before the start: a run of the collector at or before it still proves the window is covered. */
-        return await HasCollectorRunAtOrBeforeAsync(connection, collector, serverId, startUtc) ? startUtc : firstRow;
+        /* Nothing at or before the start: the first time in the window. Coverage relations take the earlier of the first row and
+           the collector's first run. */
+        var first = await rows.MinAsync(connection, startUtc, rowsWindowWhere, rowsInWindow, cancellationToken);
+        return runs is ProbeSource log
+            ? EarlierCoverageFloor(first, await log.MinAsync(connection, startUtc, runsInWindow, inWindow, cancellationToken))
+            : first;
     }
 
-    /// <summary>Whether <paramref name="relation"/> (a table or a <c>v_</c> view) holds a row of the server at or before <paramref name="startUtc"/>.
-    /// It stops at the first one.</summary>
-    private static async Task<bool> HasRowAtOrBeforeAsync(
-        LockedConnection connection, string relation, string timeColumn, int serverId, DateTime startUtc, CancellationToken cancellationToken)
+    /// <summary>
+    /// One relation the floor probe reads, in two parts: the hot table and the archive files (#12935). A known
+    /// <see cref="Span"/> means every file was readable when it was read at this archive generation, so the files are read
+    /// without <c>union_by_name</c> (which reads every footer before the first row). A read of them that fails (another
+    /// schema, a file gone bad) is run again over the view. An unknown span (a view that removes copies, an unreadable file,
+    /// a moved generation) reads the view only.
+    /// </summary>
+    private sealed record ProbeSource(string Hot, string TimeColumn, string View, ArchiveSpan? Span, string? Files, string Scope)
     {
-        using var olderCommand = connection.CreateCommand();
-        olderCommand.CommandText = $@"
-SELECT 1
-FROM {relation}
-WHERE server_id = $1
-AND   {timeColumn} <= $2
-LIMIT 1";
-        olderCommand.Parameters.Add(new DuckDBParameter { Value = serverId });
-        olderCommand.Parameters.Add(new DuckDBParameter { Value = startUtc });
-        return await olderCommand.ExecuteScalarAsync(cancellationToken) is not null;
+        public static ProbeSource For(DuckDbInitializer duckDb, string hot, string timeColumn, string view, ArchiveSpan? span, string scope)
+        {
+            var globs = span is null ? [] : duckDb.ArchiveParquetGlobs(hot);
+            var files = globs.Count == 0 ? null : $"read_parquet({DuckDbInitializer.ParquetSourceSql(globs)})";
+            /* A known span with no files to name (they left since) is unknown. */
+            if (files is null && span is ArchiveSpan s && s.Newest is not null)
+            {
+                span = null;
+            }
+
+            return new ProbeSource(hot, timeColumn, view, span, files, scope);
+        }
+
+        public bool ArchiveCanHoldAtOrBefore(DateTime startUtc) =>
+            Span is null || (Span.Value.Oldest is DateTime oldest && oldest <= startUtc);
+
+        public async Task<bool> HotHasAsync(LockedConnection connection, string where, object[] values, CancellationToken cancellationToken) =>
+            Span is not null && await ReadAsync(connection, Exists(Hot, where), values, cancellationToken) is not null;
+
+        public async Task<bool> ArchiveHasAsync(LockedConnection connection, string where, object[] values, CancellationToken cancellationToken) =>
+            await ReadArchiveAsync(connection, relation => Exists(relation, where), values, cancellationToken) is not null;
+
+        public async Task<DateTime?> MinAsync(
+            LockedConnection connection, DateTime startUtc, string where, object[] values, CancellationToken cancellationToken)
+        {
+            var hot = Span is null ? null : await ReadAsync(connection, Min(Hot, where), values, cancellationToken) as DateTime?;
+            var archived = ArchiveHoldsNothingFrom(Span, startUtc)
+                ? null
+                : await ReadArchiveAsync(connection, relation => Min(relation, where), values, cancellationToken) as DateTime?;
+            return EarlierCoverageFloor(hot, archived);
+        }
+
+        private string Exists(string relation, string where) => $"SELECT 1 FROM {relation} WHERE server_id = $1{Scope}{where} LIMIT 1";
+
+        private string Min(string relation, string where) => $"SELECT MIN({TimeColumn}) FROM {relation} WHERE server_id = $1{Scope}{where}";
+
+        private async Task<object?> ReadArchiveAsync(
+            LockedConnection connection, Func<string, string> sql, object[] values, CancellationToken cancellationToken)
+        {
+            if (Span is not null && Files is not null)
+            {
+                try
+                {
+                    return await ReadAsync(connection, sql(Files), values, cancellationToken);
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    AppLogger.Warn("DataStart", $"Could not read the {Hot} archive files ({ex.GetType().Name}: {ex.Message}); reading the archive view instead");
+                }
+            }
+
+            return await ReadAsync(connection, sql(View), values, cancellationToken);
+        }
+
+        /// <summary>The first column of the first row, or null for no row or a SQL NULL.</summary>
+        private static async Task<object?> ReadAsync(LockedConnection connection, string sql, object[] values, CancellationToken cancellationToken)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            foreach (var value in values)
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = value });
+            }
+
+            var result = await command.ExecuteScalarAsync(cancellationToken);
+            return result is DBNull ? null : result;
+        }
     }
 
     /// <summary>Whether the collector's runs in <c>v_collection_log</c> (<c>collection_time</c>, UTC) include one at or before
