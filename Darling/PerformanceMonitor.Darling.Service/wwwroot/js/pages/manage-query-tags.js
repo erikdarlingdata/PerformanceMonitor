@@ -71,6 +71,13 @@ export function ruleToCreateBody(values) {
   return body;
 }
 
+/** What to say about a priority the server would not take, or null. A blank one is refused: the server would keep or default it. */
+export function priorityRefusal(value) {
+  const text = String(value == null ? "" : value).trim();
+  const ok = /^[+-]?\d+$/.test(text) && Number(text) >= -2147483648 && Number(text) <= 2147483647;
+  return ok ? null : "Priority (lower runs first) must be a whole number from -2147483648 to 2147483647.";
+}
+
 /** The PATCH body for a rule: ONLY the fields that differ from the stored rule. A blank server is an explicit null. */
 export function ruleToPatch(original, values) {
   const patch = {};
@@ -590,6 +597,11 @@ function testNodes(r) {
 async function runTest() {
   if (!form || form.kind !== "rule" || form.testBusy) return;
   const f = form;
+  const refusal = priorityRefusal(f.values.priority);
+  if (refusal) {
+    f.testResult = { error: refusal };
+    return mount(f.resultBox, testNodes(f.testResult));
+  }
   f.testBusy = true;
   try {
     const res = await apiGet("/api/query-tag-rules/test?" + testQuery(f.values, f.values.server_id, ""));
@@ -606,7 +618,8 @@ async function submit() {
   const f = form;
   setBusy(true);
   try {
-    f.banner = null;
+    f.banner = f.kind === "rule" ? priorityRefusal(f.values.priority) : null;
+    if (f.banner) return mount(live.formBox, formNode());
     let res;
     if (f.kind === "tag") {
       if (f.mode === "create") res = await send("POST", "/api/query-tags", formToCreateBody(f.values));
