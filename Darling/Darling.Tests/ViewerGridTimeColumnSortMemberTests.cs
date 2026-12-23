@@ -263,6 +263,7 @@ public sealed class ViewerGridTimeColumnSortMemberTests
         [("ViewerServerTab.xaml", "QuerySnapshotsGrid", "ElapsedTimeFormatted")] = "a duration, sorted by its millisecond count",
         [("ViewerServerTab.xaml", "CurrentActiveQueriesGrid", "ElapsedTimeFormatted")] = "a duration, sorted by its millisecond count",
         [("WaitDrillDownWindow.xaml", "ResultsDataGrid", "ElapsedTimeFormatted")] = "a duration, sorted by its millisecond count",
+        [("ViewerServerTab.xaml", "CollectionHealthGrid", "SkippedDayNote")] = "a sentence about a skipped day under the header Run time, not a time",
         [("ViewerServerTab.xaml", "BlockedProcessReportGrid", "WaitTimeFormatted")] = "a wait duration, sorted by its millisecond count",
         [("ViewerServerTab.xaml", "PgCollectorHealthGrid", "RowsCollected")] = "a row count",
         [("ViewerServerTab.xaml", "PgBlockingChainsGrid", "SamplesAsRoot")] = "a sample count",

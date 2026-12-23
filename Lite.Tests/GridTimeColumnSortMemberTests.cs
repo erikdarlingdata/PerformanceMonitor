@@ -328,6 +328,8 @@ public sealed class GridTimeColumnSortMemberTests : IDisposable
         { ("Controls/ServerTab.xaml", "BlockedProcessReportGrid", "WaitTimeFormatted"), "a wait duration in ms, not a time; it sorts by WaitTimeMs" },
         { ("Controls/ServerTab.xaml", "DeadlockGrid", "WaitTimeFormatted"), "a wait duration in ms, not a time; it sorts by WaitTime" },
         { ("Windows/CollectorScheduleEditorWindow.xaml", "ScheduleGrid", "RunAt"), "a 24-hour HH:MM time of day (#4938), not an instant: it is zero-padded, so its text order is its time-of-day order, and it has no date to sort by" },
+        { ("Controls/ServerTab.xaml", "CollectionHealthGrid", "RunAt"), "a 24-hour HH:MM time of day (#4938), not an instant: its text order is its time-of-day order" },
+        { ("Controls/ServerTab.xaml", "CollectionHealthGrid", "SkippedDayNote"), "a sentence about a skipped day under the header Run time, not a time" },
     };
 
     private const string HowToFix =
@@ -343,7 +345,7 @@ public sealed class GridTimeColumnSortMemberTests : IDisposable
     private static readonly Regex ReadsAsATime = new(
         @"\b(time|datetime|date|day|when|seen|expires|expiry|created|creation|modified|collected|captured|observed|started|start|ended|"
         + @"cached|refreshed|refresh|since|timestamp|stamp|at|local|updated|connected|checked|logged|occurred|"
-        + @"last (run|success|successful|seen|access|refresh|update|connect))\b",
+        + @"next run|last (run|success|successful|seen|access|refresh|update|connect))\b",
         RegexOptions.Compiled);
 
     /// <summary>Every public instance property of every plain class in Lite and in the notification library its Mute Rules grid binds.</summary>
