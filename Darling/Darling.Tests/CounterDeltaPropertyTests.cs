@@ -17,6 +17,8 @@ namespace PerformanceMonitor.Darling.Tests;
 
 /// <summary>
 /// Property tests for the counter difference code: generated sample sequences run through the real calculator.
+/// Its past defects needed a certain order of passes (a gap, a restart, a failed write, a series that starts again), so these
+/// generate the order. The second test fails when an older series start restarts a series (#12625).
 /// </summary>
 public sealed class CounterDeltaPropertyTests
 {
