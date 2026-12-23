@@ -1040,7 +1040,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// lets go of the copy's advisory lock the way a backend that finally answers the cancel does, but only once the reopened session
     /// has tried the copy's lock and been refused (so the reopen's lock
     /// wait runs for certain, not only when it wins a race against the old backend's exit). The reopened session takes that lock,
-    /// right after the reopen a second session cannot take it, the marker's batch halves from 30 to 15 days, the failed pass is
+    /// right after the reopen a second session cannot take it, the marker's batch stays at 30 days since no batch was under way (#12938), the failed pass is
     /// counted once and logged with the cause "budget", the caller's connection object is open on a new session and the lock is free
     /// again when the step returns (its holds and unlocks balance).
     /// </summary>
@@ -1058,7 +1058,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.NotEqual(sessionBefore, copy.ProcessID);
             Assert.False(probe.SecondSessionGotTheLock, $"a second session took the copy's lock right after the reopen (null: the reopen never logged): {probe.Log.Joined}");
             Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
-            Assert.Equal(TimescaleSupport.QueryStoreDailyCopyBatchDays / 2, owing.BatchDays);
+            Assert.Equal(TimescaleSupport.QueryStoreDailyCopyBatchDays, owing.BatchDays);
             Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
             Assert.True(probe.HeldAt("could not run this pass: budget:"), $"the new session did not hold the copy's lock when the failed pass was recorded (null: never logged): {probe.Log.Joined}");
             Assert.Contains("could not run this pass: budget:", probe.Log.Joined, StringComparison.Ordinal);

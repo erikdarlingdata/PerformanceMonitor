@@ -43,6 +43,20 @@ public enum QueryStoreDailyCopyOutcome
     Refused = 5,
 }
 
+/// <summary>What the copy needs to grow a batch back (#12938): the time since the pass step's budget started, and that budget.
+/// <see cref="Grown"/> is set once this pass grew its batch.</summary>
+public sealed class QueryStoreDailyCopyGrowth(Func<TimeSpan> elapsed, TimeSpan budget)
+{
+    public TimeSpan Elapsed => elapsed();
+
+    public TimeSpan Budget => budget;
+
+    public bool Grown { get; set; }
+
+    /// <summary>Whether a batch expected to take <paramref name="expected"/> fits twice over in what is left of the budget.</summary>
+    internal bool Fits(TimeSpan expected) => expected * 2 <= Budget - Elapsed;
+}
+
 /// <summary>The corrected daily copy's marker (#10227), one <c>collect.collector_state</c> row. <paramref name="Floor"/>
 /// is F, <paramref name="Low"/> the lowest day copied. <paramref name="BatchDays"/> and <paramref name="Slices"/>
 /// (#10560) size the batch. <paramref name="SliceDay"/>, <paramref name="SliceNext"/> and
@@ -650,25 +664,30 @@ LIMIT $3";
 
         using var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(passToken);
         copyBudget.CancelAfter(budget);
-        return await RunQueryStoreDailyCopyStepAsync(connection, logger, utcNow, copyBudget, QueryStoreDailyCopyBatchCap, passToken);
+        return await RunQueryStoreDailyCopyStepAsync(connection, logger, utcNow, copyBudget, QueryStoreDailyCopyBatchCap, passToken, budget: budget);
     }
 
     /// <summary>
     /// The copy as a Periodic pass step on <paramref name="copyBudget"/>. A budget cancel counts a failed pass, shrinks the
-    /// batch (#10560) and answers <see cref="QueryStoreDailyCopyOutcome.Copying"/> so later steps run.
+    /// batch (#10560) and answers <see cref="QueryStoreDailyCopyOutcome.Copying"/> so later steps run. A batch grows back after a
+    /// quick commit (#12938), and a cut of a batch this pass grew counts no failed pass. <paramref name="budget"/> is what
+    /// <paramref name="copyBudget"/> was given, and <paramref name="elapsed"/> is a test seam.
     /// </summary>
     public static async Task<QueryStoreDailyCopyOutcome> RunQueryStoreDailyCopyStepAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationTokenSource copyBudget, TimeSpan batchCap,
-        CancellationToken passToken, Action<int>? afterBatch = null, Action<int>? beforeCommit = null)
+        CancellationToken passToken, Action<int>? afterBatch = null, Action<int>? beforeCommit = null, TimeSpan? budget = null,
+        Func<TimeSpan>? elapsed = null)
     {
         ArgumentNullException.ThrowIfNull(copyBudget);
         var clock = Stopwatch.StartNew();
+        elapsed ??= () => clock.Elapsed;
+        var growth = new QueryStoreDailyCopyGrowth(elapsed, budget ?? QueryStoreDailyCopyBudget);
         var underWay = new StrongBox<int>(0);
         try
         {
             return await CopyLegacyQueryStoreDailyAsync(
-                connection, logger, utcNow, copyBudget.Token, capSpent: () => clock.Elapsed >= batchCap, afterBatch: afterBatch, passToken: passToken,
-                beforeCommit: beforeCommit, batchUnderWay: underWay);
+                connection, logger, utcNow, copyBudget.Token, capSpent: () => elapsed() >= batchCap, afterBatch: afterBatch, passToken: passToken,
+                beforeCommit: beforeCommit, batchUnderWay: underWay, growth: growth);
         }
         catch (OperationCanceledException) when (copyBudget.IsCancellationRequested && !passToken.IsCancellationRequested)
         {
@@ -691,8 +710,17 @@ LIMIT $3";
             {
                 var (next, whole) = await StepDownQueryStoreDailyCopyBatchAsync(connection, logger, failedDays, passToken);
                 var what = failedDays > 0 ? "and the batch under way rolled back" : "with no batch under way, so no batch rolled back";
+                /* #12938: a batch this pass grew was a try at a larger size after committed batches, so its cut is no failed pass. */
+                var grownCut = failedDays > 0 && growth.Grown;
+                if (grownCut)
+                {
+                    logger?.LogInformation(
+                        "The Query Store corrected daily copy (#12938) rolled back a batch it had made larger in this pass; the next batch takes {Next}. No failed pass is counted.",
+                        next ?? "the same size");
+                }
+
                 await RecordQueryStoreDailyCopyPassAsync(
-                    connection, logger, QueryStoreDailyCopyOutcome.Refused,
+                    connection, logger, grownCut ? QueryStoreDailyCopyOutcome.Copying : QueryStoreDailyCopyOutcome.Refused,
                     string.Create(CultureInfo.InvariantCulture,
                         $"budget: the pass ran out of its budget after {clock.Elapsed.TotalSeconds:F1} s {what}; the next batch takes {next ?? "the same size"}"),
                     passToken, heal: whole);
@@ -892,7 +920,8 @@ LIMIT $3";
 
     /// <summary>
     /// The next smaller batch: halve to 1 day, then double the slices (#10560). A new slice count restarts the day at
-    /// slice 0, since slices of different counts differ. At the most slices the cursor stays (#10649).
+    /// slice 0, since slices of different counts differ. At the most slices the cursor stays (#10649). A cut with no batch
+    /// under way leaves the size as it is (#12938).
     /// Returns a null description when nothing could be written.
     /// </summary>
     private static async Task<(string? Next, bool Whole)> StepDownQueryStoreDailyCopyBatchAsync(
@@ -917,9 +946,9 @@ LIMIT $3";
                     return (null, whole);
                 }
 
-                /* #10560: no batch was under way (the heal's cut, a day list, a count or the server id read outran the budget). More
-                   slices cannot make any of those shorter, so at 1 day the marker stays as it is. */
-                if (failedDays == 0 && marker.BatchDays == 1)
+                /* #10560, #12938: no batch was under way (the heal's cut, a day list, a count or the server id read outran the budget, or
+                   the cut fell between batches). A smaller batch cannot make any of those shorter, so the marker stays as it is. */
+                if (failedDays == 0)
                 {
                     return (DescribeQueryStoreDailyCopyBatch(marker), marker.IsDone);
                 }
@@ -962,7 +991,7 @@ LIMIT $3";
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken,
         int maxBatches = QueryStoreDailyCopyBatchesPerPass, Func<bool>? capSpent = null, Action<int>? afterBatch = null,
         CancellationToken? passToken = null, TimeSpan? finishBudget = null, Action<int>? beforeCommit = null, StrongBox<int>? batchUnderWay = null,
-        bool longBatch = false, string? lockTimeout = null)
+        bool longBatch = false, string? lockTimeout = null, QueryStoreDailyCopyGrowth? growth = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         var pass = passToken ?? cancellationToken;
@@ -1056,7 +1085,7 @@ LIMIT $3";
             marker = underLock;
             priorLockTimeout = await ScalarAsync(connection, "SELECT current_setting('lock_timeout')", cancellationToken) as string ?? "0";
             await ScalarAsync(connection, "SELECT set_config('lock_timeout', $1, false)", cancellationToken, lockTimeout ?? QueryStoreDailyCopyLockTimeout);
-            var outcome = await CopyUnderLockAsync(connection, logger, utcNow, marker, maxBatches, capSpent, afterBatch, beforeCommit, batchUnderWay, finish, finishSpan, cancellationToken, pass, longBatch);
+            var outcome = await CopyUnderLockAsync(connection, logger, utcNow, marker, maxBatches, capSpent, afterBatch, beforeCommit, batchUnderWay, finish, finishSpan, cancellationToken, pass, longBatch, growth);
             await RecordFinishedPassAsync(connection, logger, outcome.Outcome, outcome.Cause, outcome.Progressed, finish, pass, heal: marker?.IsDone == true);
             return outcome.Outcome;
         }
@@ -1207,7 +1236,8 @@ LIMIT 1";
     private static async Task<(QueryStoreDailyCopyOutcome Outcome, string? Cause, bool Progressed)> CopyUnderLockAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, QueryStoreDailyCopyMarker? marker, int maxBatches,
         Func<bool>? capSpent, Action<int>? afterBatch, Action<int>? beforeCommit, StrongBox<int>? batchUnderWay, CancellationTokenSource finish,
-        TimeSpan finishSpan, CancellationToken cancellationToken, CancellationToken pass, bool longBatch = false)
+        TimeSpan finishSpan, CancellationToken cancellationToken, CancellationToken pass, bool longBatch = false,
+        QueryStoreDailyCopyGrowth? growth = null)
     {
         if (await ResolveMaterializationAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is not { } mat)
         {
@@ -1712,6 +1742,8 @@ LIMIT 1";
         var batches = 0;
         var commits = 0;
         var complete = false;
+        var daysMoved = 0;
+        var stoppedAtCap = false;
 
         /* #10580: the long-batch step has nothing to copy once the marker owes no long day (the check above found the copy no longer
            needs it): it runs no ordinary batch. */
@@ -1732,10 +1764,12 @@ LIMIT 1";
             /* The cap stops new batches only: the first batch of a pass always runs, so a pass always moves the copy on. */
             if (commits > 0 && capSpent?.Invoke() == true)
             {
+                stoppedAtCap = true;
                 break;
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            var batchStarted = growth?.Elapsed ?? TimeSpan.Zero;
             var firstCopy = !marker.IsDone;
             var upper = firstCopy ? marker.Low : healUpper;
 
@@ -2091,6 +2125,39 @@ LIMIT 1";
             if (!sliced || lastSlice)
             {
                 batches++;
+                daysMoved += days.Count;
+            }
+
+            /* #12938: a batch made smaller grows back. Slices go down only after a day's last slice, since slices of different counts
+               differ, and not while a long day is owed. Days double once the day is no longer sliced. Either way only when the larger
+               batch, judged by this one's time, fits well inside what is left of the budget: the time per day, or the slice, doubles. */
+            if (growth is not null && !longBatch && marker.LongDay is null && !isLongDay)
+            {
+                var took = growth.Elapsed - batchStarted;
+                var slices = marker.Slices;
+                var batchDays = marker.BatchDays;
+                if (sliced && lastSlice && growth.Fits(took * 2))
+                {
+                    slices /= 2;
+                }
+                else if (!sliced && batchDays < QueryStoreDailyCopyBatchDays)
+                {
+                    var larger = Math.Min(QueryStoreDailyCopyBatchDays, batchDays * 2);
+                    if (growth.Fits(took * larger / days.Count))
+                    {
+                        batchDays = larger;
+                    }
+                }
+
+                if ((slices != marker.Slices || batchDays != marker.BatchDays)
+                    && await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken) is { } stored)
+                {
+                    /* Under the copy's lock, and only the size changes in the stored marker: the low edge and the heal stamp stay. */
+                    await WriteQueryStoreDailyCopyStateAsync(
+                        connection, null, QueryStoreDailyCopyKey, (stored with { BatchDays = batchDays, Slices = slices }).Serialize(), cancellationToken);
+                    marker = marker with { BatchDays = batchDays, Slices = slices };
+                    growth.Grown = true;
+                }
             }
 
             /* #10580: in the long-batch step's pass the callback answers only for the long day's own commit: a slice cursor finished on
@@ -2116,6 +2183,28 @@ LIMIT 1";
            rest; the done shortcut does not fire while any is pending. */
         StartFinishBudget(finish, finishSpan);
         var progressed = commits > 0;
+
+        /* #12938: a pass that stops at its batches or its cap with days left says so. The day list walks every day already for each
+           batch, so reading it without a limit costs about one batch's list. A read that is cut leaves the line out. */
+        if (!longBatch && !complete && commits > 0 && (stoppedAtCap || batches >= maxBatches))
+        {
+            using var shortWait = AfterCutTimeout(pass);
+            await RunOnFinishBudgetAsync(
+                async () =>
+                {
+                    var left = (await CopyDaysAsync(
+                        connection, materialization, legacyFirst ?? marker.Floor, marker.IsDone ? healUpper : marker.Low, onlyMissing: marker.IsDone,
+                        int.MaxValue, shortWait.Token)).Count;
+                    if (left > 0)
+                    {
+                        logger?.LogInformation(
+                            "The Query Store corrected daily copy (#12938) moved {Moved} days this pass and stops at its limit with {Left} days left: the next pass takes {Next} per batch.",
+                            daysMoved, left, DescribeQueryStoreDailyCopyBatch(marker));
+                    }
+                },
+                shortWait, pass);
+        }
+
         var outside = written.Where(d => marker.AnalyzeFrom is not DateTime from || d < from || d >= marker.Floor).ToList();
         if (outside.Count > 0 && !await RunOnFinishBudgetAsync(() => AnalyzeQueryStoreDailyCopyChunksAsync(connection, mat, outside, finish.Token), finish, pass))
         {

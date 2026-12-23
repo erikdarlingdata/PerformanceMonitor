@@ -387,7 +387,7 @@ public sealed class LegacyQueryStoreHealSliceTests
             }
 
             Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
-            Assert.Equal(2, (await MarkerAsync(connection, ct))!.Slices);
+            Assert.Equal(1, (await MarkerAsync(connection, ct))!.Slices); // #12938: back down once the day is done
             Assert.Equal(
                 await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), D0.AddDays(16), ct),
                 await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(16), ct));

@@ -33,9 +33,9 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
 {
     /// <summary>
     /// The copy runs on its own budget inside the pass. Its budget runs out after one batch: the step returns (it does not throw into
-    /// the pass), the pass counts as a failed one and halves the batch to 15 days, the marker stays at batch 1's low edge, and the steps
+    /// the pass), the pass counts as a failed one and keeps the batch at 30 days, since no batch was under way (#12938), the marker stays at batch 1's low edge, and the steps
     /// after the copy run on the same connection in the same pass (the freeze reads NotReached and attaches nothing, the router still
-    /// reads the legacy daily alone). With the batch cap already spent a pass runs one 15-day batch and starts no second one, and the
+    /// reads the legacy daily alone). With the batch cap already spent a pass runs one 30-day batch and starts no second one, and the
     /// next pass with a whole budget resumes from the marker, finishes and clears the failure count.
     /// </summary>
     [Fact]
@@ -61,7 +61,7 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
             var mid = await MarkerAsync(connection, ct);
             Assert.Equal(D0.AddDays(-17), mid!.Low);
             Assert.False(mid.IsDone);
-            Assert.Equal(15, mid.BatchDays);
+            Assert.Equal(30, mid.BatchDays);
             Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
             Assert.Equal(147, (await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct)).Count);
 
@@ -70,15 +70,15 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
             Assert.Equal(1L, await JobCountAsync(connection, LegacyHourly, ct));
             Assert.Equal(LegacyDaily, await DeepRouteAsync(connection, ct));
 
-            /* The batch cap already spent: one 15-day batch (days -18 to -32) and no second. */
+            /* The batch cap already spent: one 30-day batch (days -18 to -47) and no second. */
             using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
                     connection, null, Reached, copyBudget, TimeSpan.Zero, ct));
             }
 
-            Assert.Equal(D0.AddDays(-32), (await MarkerAsync(connection, ct))!.Low);
-            Assert.Equal(15, (await MarkerAsync(connection, ct))!.BatchDays);
+            Assert.Equal(D0.AddDays(-47), (await MarkerAsync(connection, ct))!.Low);
+            Assert.Equal(30, (await MarkerAsync(connection, ct))!.BatchDays);
 
             /* The next pass resumes from the marker and finishes. */
             using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -96,7 +96,7 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// A batch that can never finish inside the copy's budget (a second session holds a lock on the corrected daily's materialization
     /// that the batch's DELETE waits on): every pass's budget cancels the batch, and each such pass counts as a failed pass with the
     /// cause "budget" and halves the marker's batch size (30, 15, 7, 3). The third logs the error. Once the lock is gone the next pass
-    /// copies 3-day batches and clears the count.
+    /// copies, grows the batch back (#12938), becomes whole and clears the count.
     /// </summary>
     [Fact]
     public Task ABatchThatOutrunsTheBudget_IsAFailedPass_HalvesTheBatch_AndRaisesTheErrorAfterThree()
@@ -133,15 +133,131 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
             await hold.RollbackAsync(ct);
             using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
                     connection, null, Reached, copyBudget, TimeSpan.FromHours(1), ct));
             }
 
-            var after = await MarkerAsync(connection, ct);
-            Assert.Equal(3, after!.BatchDays);
-            Assert.Equal(D0.AddDays(-17 - (12 * 3)), after.Low);
+            Assert.Equal(TimescaleSupport.QueryStoreDailyCopyBatchDays, (await MarkerAsync(connection, ct))!.BatchDays);
             Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
         });
+
+    /// <summary>#12938: a marker saved at 1 day grows back inside one pass, so a span of more than 40 missing days is whole after it.</summary>
+    [Fact]
+    public Task AOneDayBatch_GrowsBack_AndTheCopyIsWholeInOnePass()
+        => RunLiveAsync("copy grows back", async (connection, ct) =>
+        {
+            var missing = await SeedAtOneDayAsync(connection, slices: 1, ct);
+            Assert.True(missing > 40);
+
+            using var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                connection, null, Reached, copyBudget, TimeSpan.FromHours(1), ct));
+
+            var marker = await MarkerAsync(connection, ct);
+            Assert.True(marker!.IsDone);
+            Assert.Equal(TimescaleSupport.QueryStoreDailyCopyBatchDays, marker.BatchDays);
+        });
+
+    /// <summary>#12938: a batch that took 50 s of a 2 minute budget does not grow, and the pass that stops at its 12 batches says how
+    /// many days it moved and how many are left.</summary>
+    [Fact]
+    public Task ASlowBatch_DoesNotGrow_AndThePassSaysWhatIsLeft()
+        => RunLiveAsync("copy slow batch", async (connection, ct) =>
+        {
+            var missing = await SeedAtOneDayAsync(connection, slices: 1, ct);
+            var now = TimeSpan.Zero;
+            var log = new CapturingTestLogger();
+            using var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                connection, log, Reached, copyBudget, TimeSpan.FromHours(1), ct, beforeCommit: _ => now += TimeSpan.FromSeconds(50),
+                elapsed: () => now);
+
+            Assert.Equal(1, (await MarkerAsync(connection, ct))!.BatchDays);
+            Assert.Contains("moved 12 days", log.Joined, StringComparison.Ordinal);
+            Assert.Contains($"{missing - 12} days left", log.Joined, StringComparison.Ordinal);
+        });
+
+    /// <summary>#12938: a batch quick enough for a fresh budget does not grow late in a pass, where the larger one would not fit in
+    /// what is left, and no failed pass is counted.</summary>
+    [Fact]
+    public Task ABatchThatWouldNotFitWhatIsLeft_DoesNotGrow()
+        => RunLiveAsync("copy late in pass", async (connection, ct) =>
+        {
+            await SeedAtOneDayAsync(connection, slices: 1, ct);
+            var now = TimeSpan.FromSeconds(100);
+            using var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                connection, null, Reached, copyBudget, TimeSpan.FromHours(1), ct, beforeCommit: _ => now += TimeSpan.FromSeconds(10),
+                elapsed: () => now);
+
+            Assert.Equal(1, (await MarkerAsync(connection, ct))!.BatchDays);
+            Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+        });
+
+    /// <summary>#12938: a cut of a batch this pass made larger rolls back to the smaller size and counts no failed pass.</summary>
+    [Fact]
+    public Task ACutOfAGrownBatch_IsNotAFailedPass()
+        => RunLiveAsync("copy grown cut", async (connection, ct) =>
+        {
+            await SeedAtOneDayAsync(connection, slices: 1, ct);
+            var batches = 0;
+            using var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                connection, null, Reached, copyBudget, TimeSpan.FromHours(1), ct, beforeCommit: _ =>
+                {
+                    if (++batches == 2)
+                    {
+                        copyBudget.Cancel();
+                    }
+                });
+
+            Assert.Equal(1, (await MarkerAsync(connection, ct))!.BatchDays);
+            Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+        });
+
+    /// <summary>#12938: the slice count goes down only with a day's last slice, never while a day is part copied.</summary>
+    [Fact]
+    public Task Slices_GoDownAtTheEndOfADay_NotInsideOne()
+        => RunLiveAsync("copy slices grow back", async (connection, ct) =>
+        {
+            await SeedServersBelowFloorAsync(connection, ct);
+            await SetOneDayAsync(connection, slices: 4, ct);
+            var commits = 0;
+            QueryStoreDailyCopyMarker marker;
+            do
+            {
+                await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                    connection, null, Reached, ct, capSpent: () => true,
+                    growth: new QueryStoreDailyCopyGrowth(() => TimeSpan.Zero, TimeSpan.FromMinutes(2)));
+                marker = (await MarkerAsync(connection, ct))!;
+                Assert.True(++commits <= 8, "the slice count never went down");
+                Assert.True(marker.Slices == 4 || marker.SliceDay is null, "the slice count changed inside a day");
+            }
+            while (marker.Slices == 4);
+
+            Assert.True(commits > 1, "the day was never part copied");
+            Assert.Equal(2, marker.Slices);
+        });
+
+    /// <summary>A marker saved at 1 day with nothing copied below the floor: the number of days that are missing.</summary>
+    private static async Task<int> SeedAtOneDayAsync(NpgsqlConnection connection, int slices, CancellationToken ct)
+    {
+        await SeedDeeperLegacyAsync(connection, ct);
+        await SetOneDayAsync(connection, slices, ct);
+        return (await ReadDaysAsync(connection, "collect." + LegacyDaily + " AS f", D0.AddDays(-70), D0.AddDays(13), ct)).Count;
+    }
+
+    private static async Task SetOneDayAsync(NpgsqlConnection connection, int slices, CancellationToken ct)
+    {
+        Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 0));
+        await using var shape = new NpgsqlCommand(
+            "UPDATE collect.collector_state SET state_value = replace(state_value, 'batch=30', 'batch=1') || $2 WHERE server_id = 0 AND collector_name = $1 AND state_key = $3",
+            connection);
+        shape.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyOwner);
+        shape.Parameters.AddWithValue(slices > 1 ? $";slices={slices}" : string.Empty);
+        shape.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyKey);
+        Assert.Equal(1, await shape.ExecuteNonQueryAsync(ct));
+    }
 
     /// <summary>The copy's budget keeps a reserve for the steps after it: at most two minutes, never more than the pass has left after the
     /// reserve, and no copy at all under ten seconds.</summary>
@@ -688,6 +804,7 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
 
             var errorsSeen = false;
             var committedOnce = false;
+            var slicedSeen = false;
             var passes = 0;
             QueryStoreDailyCopyOutcome outcome;
             do
@@ -710,6 +827,7 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
                 }
 
                 var failures = await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct);
+                slicedSeen |= (await MarkerAsync(connection, ct))!.Slices > 1;
                 if (failures > failuresBefore)
                 {
                     Assert.False(committedOnce, "a pass ran out of the budget after the slices fit");
@@ -730,7 +848,7 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
             var marker = await MarkerAsync(connection, ct);
             Assert.True(marker!.IsDone);
             Assert.Equal(1, marker.BatchDays);
-            Assert.True(marker.Slices > 1, "the day was never sliced");
+            Assert.True(slicedSeen, "the day was never sliced");
             Assert.Null(marker.SliceDay);
             Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
             Assert.Equal(legacyBelow, await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), floor, ct));
