@@ -221,7 +221,7 @@ VALUES ($1, $2, $3, $4, $1, 'job-1', 'Nightly', true, 'Maintenance', 0, '(Job ou
     {
         await WithStoreAsync(async (connection, postgres, ct) =>
         {
-            const int servers = 6;
+            const int servers = 20;
             var at = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-10);
             var ids = Enumerable.Range(1, servers).Select(i => ServerIdHelper.GetDeterministicHashCode($"{ServerName}-{i}")).ToList();
             for (var i = 0; i < servers; i++)

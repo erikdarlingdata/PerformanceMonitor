@@ -433,7 +433,7 @@ public sealed class DarlingMcpPgStatementTools
                  + "total_exec_time_ms is the WHOLE window's execution time across every query shape, "
                  + "computed in the same statement as the rows; each row's pct_of_total_time divides by it, "
                  + "so the shares on a page do not sum to 100 unless the page is the whole window "
-                 + "(truncated = false). returned_exec_time_ms is what the rows returned add up to.",
+                 + "(offset 0 and truncated = false). returned_exec_time_ms is what the rows returned add up to.",
             /* #12244: set only when no statement of the window carries a WAL figure above zero, which leaves every row's wal_bytes null. */
             wal_note = page.WindowReportsWal
                 ? null
@@ -557,7 +557,7 @@ public sealed class DarlingMcpPgStatementTools
             without_fingerprint_exec_time_ms = page.NoFingerprintExecTimeMs,
             note = "One row per statement fingerprint, summed across the databases of this server. calls, total_exec_time_ms and rows_returned come from the "
                  + "stored per-interval deltas, as in the default read. Block and WAL figures are not in this grouping. total_exec_time_ms at the top is the WHOLE "
-                 + "window's execution time, so shares do not sum to 100 unless truncated is false and without_fingerprint_exec_time_ms is 0. The fastest and "
+                 + "window's execution time, so shares do not sum to 100 unless offset is 0, truncated is false and without_fingerprint_exec_time_ms is 0. The fastest and "
                  + $"slowest database means cover databases with at least {PgFingerprintSignal.MinCalls} calls and are null with fewer than two of them.",
             evictions = BuildEvictions(evictionInfo),
             queries = result,
