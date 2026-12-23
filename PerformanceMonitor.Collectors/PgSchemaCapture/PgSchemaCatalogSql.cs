@@ -55,10 +55,12 @@ public static class PgSchemaCatalogSql
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Not a kind of a server object."),
     }));
 
-    /* SET LOCAL inside an explicit transaction leaves nothing behind on a pooled connection. jit (11+) costs more than it saves here. */
+    /* SET LOCAL in an explicit transaction leaves nothing on a pooled connection. pg_get_indexdef and its siblings lock the table,
+       so lock_timeout fails the read (and the pass diffs nothing) instead of waiting out a DDL lock. jit (11+) costs more than it saves. */
     private static string Batch(int majorVersion, string with, string select) => $"""
         BEGIN READ ONLY;
         SET LOCAL search_path TO pg_catalog;
+        SET LOCAL lock_timeout TO '2s';
         SET LOCAL quote_all_identifiers TO off;
         SET LOCAL standard_conforming_strings TO on;
         SET LOCAL TimeZone TO 'UTC';
