@@ -2074,7 +2074,7 @@
                             <Expander Grid.Row="5" Header="Query Store overhead (per server)" Margin="8,0,8,8" IsExpanded="True">
                                 <StackPanel>
                                     <!-- The Grid gives the empty sentence a place: EmptyState draws nothing beside a grid in a StackPanel. -->
-                                    <Grid MinHeight="80">
+                                    <Grid MinHeight="100">
                                     <DataGrid x:Name="QueryStoreOverheadGrid" ui:EmptyState.Text="No Query Store waits in this window." Style="{StaticResource DarkGrid}"
                                               MaxHeight="160" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
                                         <DataGrid.Columns>
