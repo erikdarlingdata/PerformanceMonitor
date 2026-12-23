@@ -72,6 +72,18 @@ public partial class AddMultipleServersDialog : Window
     /// differs, since a collided row must not simply be retried.</summary>
     public int CollidedCount { get; private set; }
 
+    /// <summary>Number of lines the last Add could not read (#12969).</summary>
+    public int UnreadCount { get; private set; }
+
+    /// <summary>The Add's read of the registered servers, the store's unless a test sets it.</summary>
+    internal Func<Task<List<MonitoredServerRow>>> ReadServers { get; set; }
+
+    /// <summary>The Add's write of one server, the store's unless a test sets it.</summary>
+    internal Func<MonitoredServerRow, Task<MonitoredServerAddResult>> AddServer { get; set; }
+
+    private bool _adding;
+    private bool _closeAfterAdd;
+
     /// <param name="serverStore">Accepted for ctor parity with the single Add dialog; bulk sets no per-server
     /// favorites, so it is not retained.</param>
     public AddMultipleServersDialog(ViewerDataService? dataService, ViewerServerStore serverStore, ViewerProfileStore profileStore)
@@ -83,6 +95,15 @@ public partial class AddMultipleServersDialog : Window
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         LocationChanged += (_, _) => WindowWorkArea.Clamp(this);
         _dataService = dataService;
+        ReadServers = () => _dataService!.GetMonitoredServersAsync();
+        AddServer = row => _dataService!.AddMonitoredServerAsync(row);
+        /* A close during an Add waits for the server being written, so the caller's count includes it (#12969). */
+        Closing += (_, e) =>
+        {
+            if (!_adding) return;
+            _closeAfterAdd = true;
+            e.Cancel = true;
+        };
         _profileStore = profileStore;
         PreviewGrid.ItemsSource = _rows;
         PopulateProfilePicker();
@@ -352,6 +373,7 @@ public partial class AddMultipleServersDialog : Window
 
         try
         {
+            _adding = true;
             AddButton.IsEnabled = false;
             TestAllButton.IsEnabled = false;
             // Freeze the paste box during the async add too (same rationale as the Test-All freeze): a
@@ -362,14 +384,15 @@ public partial class AddMultipleServersDialog : Window
             // Seed the gate from the authoritative store (secret-free), REAL (host, db, ro). Each candidate's
             // key derives FROM THE BUILT row (one composition feeds the gate AND the stored server_id);
             // candidates are always read-write. First occurrence in the paste wins.
-            var existing = await _dataService.GetMonitoredServersAsync();
+            var existing = await ReadServers();
             var seen = SeedGate(existing);
+            _existingKeys = SeedGate(existing);
 
             var toAdd = new List<(BulkServerParseLine Line, MonitoredServerRow Row)>();
             int skipped = 0;
             int failed = 0;
             int collided = 0;
-            string? firstError = null;
+            var notAdded = new Dictionary<int, string>();
 
             foreach (var line in result.Servers)
             {
@@ -377,8 +400,7 @@ public partial class AddMultipleServersDialog : Window
                 if (row is null)
                 {
                     failed++;
-                    firstError ??= buildError;
-                    MarkRow(line.LineNumber, "Failed: " + buildError);
+                    notAdded[line.LineNumber] = "Failed: " + buildError;
                     continue;
                 }
                 if (!seen.Add(GateKey(row)))
@@ -389,78 +411,81 @@ public partial class AddMultipleServersDialog : Window
                 toAdd.Add((line, row));
             }
 
-            if (toAdd.Count == 0)
-            {
-                AddedCount = 0;
-                SkippedCount = skipped;
-                FailedCount = failed;
-                CollidedCount = 0;
-                StatusText.Text = firstError != null
-                    ? $"No servers added: {firstError}."
-                    : $"No new servers to add ({CountText.Plural(skipped, "duplicate")} skipped).";
-                return;
-            }
-
-            int added = 0;
+            string? readOnly = null;
             foreach (var (line, row) in toAdd)
             {
+                if (_closeAfterAdd) break;
+                if (readOnly is not null)
+                {
+                    failed++;
+                    notAdded[line.LineNumber] = readOnly;
+                    continue;
+                }
+
                 try
                 {
                     // Per-row write into a FREE server_id only (#4789). The id is a 32-bit hash of the identity, so a different server
                     // can hold the one this row derived, an earlier row of this batch included. What the insert finds at the id decides
                     // the row: the same server is skipped, a different one is refused and named. No rollback, a partial batch is fine.
-                    var addResult = await _dataService.AddMonitoredServerAsync(row);
+                    var addResult = await AddServer(row);
                     switch (addResult.Outcome)
                     {
                         case MonitoredServerAddOutcome.Added:
-                            added++;
+                            AddedCount++;
+                            _existingKeys.Add(GateKey(row));
                             break;
                         case MonitoredServerAddOutcome.Duplicate:
                             skipped++;
                             break;
                         case MonitoredServerAddOutcome.Collides:
                             collided++;
-                            MarkRow(line.LineNumber, DescribeCollision(addResult.Occupant));
+                            notAdded[line.LineNumber] = DescribeCollision(addResult.Occupant);
                             break;
                         default:
                             failed++;
-                            MarkRow(line.LineNumber, "Failed: not saved, nothing was written. Try again.");
+                            notAdded[line.LineNumber] = "Failed: not saved, nothing was written. Try again.";
                             break;
                     }
                 }
                 catch (ViewerReadOnlyException ex)
                 {
-                    // The whole seat is read-only — stop; nothing further will write.
-                    StatusText.Text = ex.Message;
-                    break;
+                    // The whole seat is read-only: nothing further will write, so the rest is marked and not tried.
+                    failed++;
+                    readOnly = "Not added: " + ex.Message;
+                    notAdded[line.LineNumber] = readOnly;
                 }
                 catch (MonitoredServerFieldRefusedException ex)
                 {
                     // #9787: a name, host, database or login holding a control character. The sentence names the field and not the
                     // value; this row fails and the batch goes on.
                     failed++;
-                    MarkRow(line.LineNumber, "Not added: " + ex.Message);
+                    notAdded[line.LineNumber] = "Not added: " + ex.Message;
                 }
                 catch (Exception ex)
                 {
                     failed++;
-                    MarkRow(line.LineNumber, "Failed: " + ex.Message);
+                    notAdded[line.LineNumber] = "Failed: " + ex.Message;
                 }
             }
 
-            AddedCount = added;
-            SkippedCount = skipped;
+            // Added and skipped lines leave the box, so they sum over every Add. The rest is counted again by the next Add.
+            SkippedCount += skipped;
             FailedCount = failed;
             CollidedCount = collided;
+            UnreadCount = result.Errors.Count;
 
-            if (added > 0)
+            if (notAdded.Count + result.Errors.Count > 0)
             {
-                DialogResult = true;
-                Close();
-                return;
+                KeepNotAdded(result, notAdded);
             }
-
-            StatusText.Text = $"No servers added ({CountText.Plural(skipped, "duplicate")}, {collided} collided, {failed} failed).";
+            else if (AddedCount > 0)
+            {
+                _closeAfterAdd = true;
+            }
+            else
+            {
+                StatusText.Text = $"No new servers to add ({CountText.Plural(skipped, "duplicate")} skipped).";
+            }
         }
         catch (Exception ex)
         {
@@ -469,11 +494,46 @@ public partial class AddMultipleServersDialog : Window
         }
         finally
         {
+            _adding = false;
             bool writable = _dataService is { IsReadOnly: false };
             PasteBox.IsEnabled = true;
             AddButton.IsEnabled = writable;
             TestAllButton.IsEnabled = writable;
         }
+
+        if (_closeAfterAdd) Close();
+    }
+
+    /// <summary>Leaves in the box only the lines that were not added (#12969), each marked with its reason. A line that could not be
+    /// read gets its reason from the preview.</summary>
+    private void KeepNotAdded(BulkServerParseResult result, Dictionary<int, string> notAdded)
+    {
+        var left = result.Servers.Where(s => notAdded.ContainsKey(s.LineNumber))
+            .Select(s => (s.LineNumber, s.RawText, Reason: notAdded[s.LineNumber]))
+            .Concat(result.Errors.Select(e => (e.LineNumber, e.RawText, Reason: "")))
+            .OrderBy(l => l.LineNumber)
+            .ToList();
+        /* The sealed values are kept by line number, and these lines get new numbers. */
+        _sealCaches.Clear();
+        PasteBox.Text = string.Join(Environment.NewLine, left.Select(l => l.RawText));
+        RefreshPreview();
+        for (var i = 0; i < left.Count; i++)
+        {
+            if (left[i].Reason.Length > 0) MarkRow(i + 1, left[i].Reason);
+        }
+
+        StatusText.Text = CountsText() + ". The lines left in the box were not added.";
+    }
+
+    /// <summary>What this window has done, for its status line and the main window's.</summary>
+    internal string CountsText()
+    {
+        var text = AddedCount > 0 ? $"Added {CountText.Plural(AddedCount, "server")}" : "No servers added";
+        if (SkippedCount > 0) text += $", skipped {CountText.Plural(SkippedCount, "duplicate")}";
+        if (CollidedCount > 0) text += $", {CollidedCount} collided (id matches another server)";
+        if (FailedCount > 0) text += $", {FailedCount} failed";
+        if (UnreadCount > 0) text += $", {CountText.Plural(UnreadCount, "line")} could not be read";
+        return text;
     }
 
     /// <summary>The row mark for an Add refused because its <c>server_id</c> is held by a different server (#4789).</summary>

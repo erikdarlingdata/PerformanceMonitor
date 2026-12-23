@@ -131,7 +131,12 @@ public partial class ViewerServerTab
         var dataReadTask = Timed(timer, "heatmap read", QueriesReadsOverride?.Heatmap?.Invoke(metric, startUtc, endUtc) ?? _dataService.GetQueryHeatmapAsync(_server.ServerId, metric, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Query Heatmap");
         var result = dataReadTask.Result;
+        /* The hourly cell table holds no hour raw lacks, so the raw rows judged here are the ones the chart can draw. */
+        var unwatched = result.TimeBuckets.Length == 0
+            ? await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_stats", startUtc, endUtc, readRaw: true)
+            : null;
         UpdateQueryHeatmapChart(result);
+        ChartPanel.ShowUnwatched(QueryHeatmapChart, unwatched);
         await ShowEventDataStartAsync(QueryHeatmapTruncationBanner, dataStartTask, "Query Heatmap", startUtc, result.TimeBuckets.Select(t => (DateTime?)t));
     }
 

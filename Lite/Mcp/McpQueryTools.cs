@@ -111,22 +111,28 @@ public sealed class McpQueryTools
             if (moreThanTop) rows = rows.GetRange(0, top);
 
             /* #7005: every empty answer below also says whether the store holds the window (the notice rides it by WithEmptyWindowNoticeAsync). */
-            async Task<string> EmptyAnswerAsync()
+            string FilteredMiss(McpWindowNotice? notice)
             {
                 if (tagScope.Active)
                 {
-                    return McpHelpers.Status("empty", $"No query-stats group on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagScope.Requested}'. The tag filter was applied in SQL before the top-{top} ranking.");
+                    return McpHelpers.Status("empty", MissUnlessNothingCollected(
+                        notice,
+                        $"No query-stats group on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagScope.Requested}'",
+                        $". The tag filter was applied in SQL before the top-{top} ranking."));
                 }
 
                 /* A filtered miss is not a collection miss — same words as Darling's twin. */
-                if (minMaxDop > 0)
-                {
-                    return McpHelpers.Status(
-                        "empty",
-                        $"No query-stats group on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} has a cached plan with lifetime max_dop >= {minMaxDop}. The filter was applied in SQL over the whole window, so this is the window's answer rather than a page artefact: drop parallel_only / min_dop to see the unfiltered ranking, or confirm current parallelism when Query Store is on: find the statement in get_query_store_top (filter by database_name, match on query_hash) and pass that row's database_name and plan_id to analyze_query_store_plan (Lite keeps no plans, so analyze_query_plan cannot answer).",
-                        new { filter_applied = filterApplied });
-                }
+                return McpHelpers.Status(
+                    "empty",
+                    MissUnlessNothingCollected(
+                        notice,
+                        $"No query-stats group on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} has a cached plan with lifetime max_dop >= {minMaxDop}",
+                        $". The filter was applied in SQL over the whole window, so this is the window's answer rather than a page artefact: drop parallel_only / min_dop to see the unfiltered ranking, or confirm current parallelism when Query Store is on: find the statement in get_query_store_top (filter by database_name, match on query_hash) and pass that row's database_name and plan_id to analyze_query_store_plan (Lite keeps no plans, so analyze_query_plan cannot answer)."),
+                    new { filter_applied = filterApplied });
+            }
 
+            async Task<string> EmptyAnswerAsync()
+            {
                 /* #6127 (Darling's twin): a window that stored snapshots but none with a measured delta is not a collection miss. */
                 var (snapshots, newestMeasured) = await dataService.GetQueryStatsSnapshotProbeAsync(
                     resolved.ServerId, hours_back, asOfUtc: windowEnd, databaseNames: string.IsNullOrEmpty(database_name) ? null : new[] { database_name });
@@ -152,8 +158,15 @@ public sealed class McpQueryTools
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_stats")
                     ?? EmptyCollectorRan(
                         await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "query_stats", hours_back, asOfUtc: windowEnd),
-                        "query_stats", hours_back, "executed statements", database_name)
+                        "query_stats", hours_back, "executed statements", database_name,
+                        watched: await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "query_stats", windowEnd.AddHours(-hours_back), windowEnd))
                     ?? McpHelpers.Status("unavailable", "No query stats available for the specified time range.");
+            }
+
+            if (rows.Count == 0 && (tagScope.Active || minMaxDop > 0))
+            {
+                var missNotice = await EmptyWindowNoticeAsync(dataService, QueryWindowRelation.QueryStats, resolved.ServerId, requestedStart, nowUtc, "query_stats");
+                return await WithEmptyWindowNoticeAsync(FilteredMiss(missNotice), dataService, missNotice, resolved.ServerId, requestedStart, nowUtc);
             }
 
             if (rows.Count == 0)
@@ -282,10 +295,11 @@ public sealed class McpQueryTools
     /// <c>successful_runs_in_window</c> beside the sentence; null when it has no successful run in the window. Twin of
     /// <c>DarlingMcpDataTools.EmptyCollectorRan</c>; the words are shared in <see cref="CollectorRunFacts.RanFoundNothing"/>.</summary>
     internal static string? EmptyCollectorRan(
-        CollectorRunFacts facts, string collectorName, int hoursBack, string found, string? databaseName, string? storedRowsExplanation = null)
+        CollectorRunFacts facts, string collectorName, int hoursBack, string found, string? databaseName, string? storedRowsExplanation = null,
+        WatchVerdict? watched = null)
     {
         var message = facts.RanFoundNothing(collectorName, hoursBack, found,
-            string.IsNullOrEmpty(databaseName) ? null : McpDatabaseSelection.Scope(new[] { databaseName }), storedRowsExplanation: storedRowsExplanation);
+            string.IsNullOrEmpty(databaseName) ? null : McpDatabaseSelection.Scope(new[] { databaseName }), storedRowsExplanation: storedRowsExplanation, watched: watched);
         /* #9341: when the runs stored rows, the count beside the run count says what the sentence rests on. */
         return message is null ? null : McpHelpers.Status("empty", message, new { successful_runs_in_window = facts.SuccessfulRunsInWindow, rows_collected_in_window = facts.RowsCollectedInWindow });
     }
@@ -293,9 +307,9 @@ public sealed class McpQueryTools
     /// <summary>#5633 item 3: the empty-page envelope of get_top_procedures_by_cpu, from the collector's own run history. Two cycles only while
     /// the collector is new; <c>empty</c> once it has run and found no procedure in the window. Words in <see cref="CollectorRunFacts"/>,
     /// shared with Darling's twin.</summary>
-    internal static string EmptyProcedureStatsStatus(CollectorRunFacts facts, int hoursBack, int databasesLeftOut = 0)
+    internal static string EmptyProcedureStatsStatus(CollectorRunFacts facts, int hoursBack, int databasesLeftOut = 0, WatchVerdict? watched = null)
     {
-        var (status, message) = facts.ProcedureStatsEmpty(hoursBack, databasesLeftOut);
+        var (status, message) = facts.ProcedureStatsEmpty(hoursBack, databasesLeftOut, watched);
         return McpHelpers.Status(status, message);
     }
 
@@ -370,7 +384,12 @@ public sealed class McpQueryTools
             var leftOut = DatabasesLeftOut.Distinct(droppedDatabases);
             if (rows.Count == 0 && tagScope.Active)
             {
-                return await OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.WithDatabasesLeftOut(McpHelpers.Status("empty", $"No procedure on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagScope.Requested}'. The tag filter was applied in SQL before the top-{top} ranking."), leftOut)!, requestedStart);
+                var missNotice = await EmptyWindowNoticeAsync(dataService, QueryWindowRelation.ProcedureStats, resolved.ServerId, requestedStart, nowUtc, "procedure_stats");
+                return await WithEmptyWindowNoticeAsync(McpHelpers.WithDatabasesLeftOut(McpHelpers.Status("empty", MissUnlessNothingCollected(
+                        missNotice,
+                        $"No procedure on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagScope.Requested}'",
+                        $". The tag filter was applied in SQL before the top-{top} ranking.")), leftOut)!,
+                    dataService, missNotice, resolved.ServerId, requestedStart, nowUtc);
             }
 
             if (rows.Count == 0)
@@ -382,7 +401,8 @@ public sealed class McpQueryTools
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "procedure_stats")
                     ?? EmptyProcedureStatsStatus(
                         await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "procedure_stats", hours_back, asOfUtc: windowEnd),
-                        hours_back, leftOut?.Count ?? 0);
+                        hours_back, leftOut?.Count ?? 0,
+                        await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "procedure_stats", windowEnd.AddHours(-hours_back), windowEnd));
                 emptyPage = await WithOfflineLeadAsync(dataService, resolved.ServerId, windowEnd, emptyPage);
                 return await WithEmptyWindowNoticeAsync(McpHelpers.WithDatabasesLeftOut(emptyPage, leftOut)!,
                     dataService, QueryWindowRelation.ProcedureStats, resolved.ServerId, requestedStart, nowUtc, "procedure_stats");
@@ -612,11 +632,6 @@ public sealed class McpQueryTools
                Store is not READ_WRITE there, the answer says so and names get_query_store_health. The ladder is unchanged. */
             async Task<string> EmptyAnswerAsync()
             {
-                if (tagScope.Active)
-                {
-                    return McpHelpers.Status("empty", $"No Query Store query on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagScope.Requested}'. The tag filter was applied in SQL before the top-{top} ranking.");
-                }
-
                 /* A filter that matched nothing is an answer, not a missing collection. Most queries never abort,
                    so an Aborted or Exception filter is empty far more often than not, and falling through to the
                    chain below ended at "Query Store may not be enabled" -- false, whenever the same read without
@@ -657,8 +672,21 @@ public sealed class McpQueryTools
                     /* #6226 (Darling's twin): the collector ran in the window and stored nothing, so nothing executed: empty, not a gap. */
                     ?? EmptyCollectorRan(
                         await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "query_store", hours_back, asOfUtc: windowEnd),
-                        "query_store", hours_back, "Query Store intervals", database_name, McpHelpers.QueryStoreNoIntervalInWindow)
+                        "query_store", hours_back, "Query Store intervals", database_name, McpHelpers.QueryStoreNoIntervalInWindow,
+                        await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "query_store", windowEnd.AddHours(-hours_back), windowEnd))
                     ?? McpHelpers.Status("unavailable", "No Query Store data available. Query Store may not be enabled on target databases.");
+            }
+
+            if (rows.Count == 0 && tagScope.Active)
+            {
+                var missNotice = await EmptyWindowNoticeAsync(dataService, QueryWindowRelation.QueryStoreStats, resolved.ServerId, requestedStart, nowUtc, "query_store_stats");
+                var miss = McpHelpers.Status("empty", MissUnlessNothingCollected(
+                    missNotice,
+                    $"No Query Store query on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagScope.Requested}'",
+                    $". The tag filter was applied in SQL before the top-{top} ranking."));
+                return WithClockAheadNote(await WithEmptyWindowNoticeAsync(
+                    await McpRuntimePrecondition.WithQueryStoreNotWritingHintAsync(miss, dataService, resolved.ServerId, resolved.DisplayName, database_name),
+                    dataService, missNotice, resolved.ServerId, requestedStart, nowUtc), resolved.DisplayName, clockAhead);
             }
 
             /* #10959: an empty answer from a server whose clock runs ahead still says so: a read that did not move its floor would have dropped the
@@ -1176,7 +1204,7 @@ public sealed class McpQueryTools
                     is { } firstInterval ? McpHelpers.Status("unavailable", firstInterval + (replay ? $" That is this server's state now, not as of {windowEnd:yyyy-MM-dd HH:mm}Z, the end of the requested window, which holds no Query Store sample." : "") + " There is nothing to compare yet, so this is not a report of zero regressions.") : null)
                 /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and a window with no rows is a true
                    negative: empty, as get_query_store_top answers it. Darling's twin. */
-                ?? (!replay && await McpRuntimePrecondition.HealthyEmptyMessageAsync(dataService, serverId, serverName, "query_store", "Query Store intervals")
+                ?? (!replay && await McpRuntimePrecondition.HealthyEmptyMessageAsync(dataService, serverId, serverName, "query_store", "Query Store intervals", (baselineStart, windowEnd))
                     is { } healthyEmpty ? McpHelpers.Status("empty", healthyEmpty) : null)
                 ?? McpHelpers.Status(
                     "unavailable",
@@ -1236,8 +1264,7 @@ public sealed class McpQueryTools
 
         return McpHelpers.Status(
             "empty",
-            McpHelpers.QuietUnlessCut(
-                notice.WindowTruncated, notice.EffectiveStart,
+            notice.QuietUnlessCut(
                 factual: $"No query on {serverName} regressed {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. Both a baseline and this window were collected and no query's Regular average CPU is more than 25% worse than its baseline with at least 1 s of added CPU, and none of their timeouts or errors rose",
                 coveredClaim: ": this is the all-clear for this read."),
             notice.AsHints());
@@ -1463,7 +1490,7 @@ public sealed class McpQueryTools
                nothing to read, which collection health calls HEALTHY, so this is a true negative and not "unavailable".
                Darling's twin does the same. */
             var healthyEmpty = await McpRuntimePrecondition.HealthyEmptyMessageAsync(
-                dataService, serverId, serverName, "query_stats", "query stats");
+                dataService, serverId, serverName, "query_stats", "query stats", (windowEnd.AddHours(-hours_back), windowEnd));
             if (healthyEmpty != null)
             {
                 return McpHelpers.Status("empty", healthyEmpty);
@@ -1532,7 +1559,7 @@ public sealed class McpQueryTools
                 resolved.ServerId, hours_back, asOfUtc: windowEnd, bucketMinutes, database == null ? null : new[] { database });
 
             /* #7005: the empty answer says whether the store holds the window, as the other two trends do. */
-            async Task<string> EmptyAnswerAsync()
+            async Task<string> EmptyAnswerAsync(McpWindowNotice? notice)
             {
                 /* Same two states again, same words as Darling's twin. The probe reads v_query_stats
                    because THIS trend does; Darling's probes the base table because ITS trend does. Each
@@ -1557,7 +1584,7 @@ public sealed class McpQueryTools
                 var healthyEmpty = everSampled
                     ? null
                     : await McpRuntimePrecondition.HealthyEmptyMessageAsync(
-                        dataService, resolved.ServerId, resolved.DisplayName, "query_stats", "query samples");
+                        dataService, resolved.ServerId, resolved.DisplayName, "query_stats", "query samples", (startUtc, windowEnd));
                 if (healthyEmpty != null)
                 {
                     return EmptyStatus("empty", healthyEmpty, startUtc, windowEnd, grain, database);
@@ -1567,8 +1594,8 @@ public sealed class McpQueryTools
                 return everSampled
                     ? EmptyStatus(
                         "empty",
-                        await QuietWindowMessageAsync(
-                            dataService, QueryWindowRelation.QueryStats, resolved.ServerId, startUtc, windowEnd, "query_stats",
+                        QuietWindowMessage(
+                            notice,
                             $"No query samples recorded for {ScopedServer(resolved.DisplayName, database)} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             ". This server HAS collected query stats before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples."),
                         startUtc, windowEnd, grain, database)
@@ -1579,7 +1606,10 @@ public sealed class McpQueryTools
             }
 
             if (points.Count == 0)
-                return await WithEmptyWindowNoticeAsync(await EmptyAnswerAsync(), dataService, QueryWindowRelation.QueryStats, resolved.ServerId, startUtc, windowEnd, "query_stats");
+            {
+                var notice = await EmptyWindowNoticeAsync(dataService, QueryWindowRelation.QueryStats, resolved.ServerId, startUtc, windowEnd, "query_stats");
+                return await WithEmptyWindowNoticeAsync(await EmptyAnswerAsync(notice), dataService, notice, resolved.ServerId, startUtc, windowEnd);
+            }
 
             /* The two siblings below serialize through the SAME helper, so the three Performance-Trends
                reads cannot advertise three different field sets for one shape. */
@@ -1645,15 +1675,16 @@ public sealed class McpQueryTools
                     return McpHelpers.WithDatabase(precondition, database)!;
                 }
 
+                var notice = await EmptyWindowNoticeAsync(dataService, QueryWindowRelation.ProcedureStats, resolved.ServerId, startUtc, windowEnd, "procedure_stats");
                 return await WithEmptyWindowNoticeAsync(await EmptyTrendAsync(
                     dataService.HasAnyProcedureStatAsync(resolved.ServerId), resolved.DisplayName, database, hours_back,
                     startUtc, windowEnd, grain,
                     "stored-procedure",
                     "Check that collection is running and that the server is enabled. A server that genuinely runs no stored procedures also lands here, and that is a real answer rather than a fault.",
-                    dataService, QueryWindowRelation.ProcedureStats, resolved.ServerId, "procedure_stats",
+                    notice,
                     healthyEmptyProbe: () => McpRuntimePrecondition.HealthyEmptyMessageAsync(
-                        dataService, resolved.ServerId, resolved.DisplayName, "procedure_stats", "stored-procedure samples")),
-                    dataService, QueryWindowRelation.ProcedureStats, resolved.ServerId, startUtc, windowEnd, "procedure_stats");
+                        dataService, resolved.ServerId, resolved.DisplayName, "procedure_stats", "stored-procedure samples", (startUtc, windowEnd))),
+                    dataService, notice, resolved.ServerId, startUtc, windowEnd);
             }
 
             var trendReply = SerializeTrend(resolved.DisplayName, hours_back, startUtc, windowEnd, points, grain,
@@ -1716,18 +1747,19 @@ public sealed class McpQueryTools
                     return McpHelpers.WithDatabase(precondition, database)!;
                 }
 
+                var notice = await EmptyWindowNoticeAsync(dataService, QueryWindowRelation.QueryStoreStats, resolved.ServerId, startUtc, windowEnd, "query_store_stats");
                 return await WithEmptyWindowNoticeAsync(await EmptyTrendAsync(
                     dataService.HasAnyQueryStoreStatAsync(resolved.ServerId), resolved.DisplayName, database, hours_back,
                     startUtc, windowEnd, PerInterval,
                     "Query Store",
                     "Query Store may be OFF on this server's databases, that, not an absence of slow queries, is the usual cause. Check QUERY_STORE = ON per database, then that collection is running for this server.",
-                    dataService, QueryWindowRelation.QueryStoreStats, resolved.ServerId, "query_store_stats",
+                    notice,
                     () => McpRuntimePrecondition.QueryStoreFirstIntervalMessageAsync(dataService, resolved.ServerId, resolved.DisplayName, database),
                     /* #10212: query_store can finish a run with nothing to store, so a succeeded newest run and no row ever stored is a true
                        negative: empty, as get_query_store_top answers it. Darling's twin. */
                     healthyEmptyProbe: () => McpRuntimePrecondition.HealthyEmptyMessageAsync(
-                        dataService, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals")),
-                    dataService, QueryWindowRelation.QueryStoreStats, resolved.ServerId, startUtc, windowEnd, "query_store_stats");
+                        dataService, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", (startUtc, windowEnd))),
+                    dataService, notice, resolved.ServerId, startUtc, windowEnd);
             }
 
             var trendReply = SerializeTrend(resolved.DisplayName, hours_back, startUtc, windowEnd, points, PerInterval,
@@ -1929,13 +1961,33 @@ public sealed class McpQueryTools
             return WindowNotice(kept, requestedStart, table, "This window ends before the first row this server's store kept, so the data may have aged out.");
         }
 
-        /* Rows sit before the window's start and none inside it: the store holds the window and nothing happened in it (a quiet window, not a cut one). */
-        if (floor is null && oldest <= requestedStart)
+        /* #12947: older rows alone do not show that the window was collected. The probe already counts the logged runs of a mapped collector,
+           so its null floor means no row and no run. It reads rows only for the two Queries relations, so the log is asked for them here.
+           A relation with no named collector stores a row per run and keeps the covered answer. */
+        if (floor is null
+            && oldest <= requestedStart
+            && LocalDataService.QueryWindowRelationCollector(relation) is null
+            && (LoggedCollectorOf(relation) is not { } logged
+                || (await dataService.GetCollectorRunFactsAsync(serverId, logged, asOfUtc: windowEnd, window: (requestedStart, windowEnd))).SuccessfulRunsInWindow > 0))
         {
-            return WindowNotice(requestedStart, requestedStart, table, emptyAnswer: true);
+            floor = requestedStart;
         }
 
-        return WindowNotice(floor, requestedStart, table, emptyAnswer: true);
+        var notice = WindowNotice(floor, requestedStart, table, emptyAnswer: true);
+        /* #12948: the collector's good runs decide how much of the range was watched. Either source of a two-source relation can show it. */
+        if (LoggedCollectorOf(relation) is not { } watcher)
+        {
+            return notice;
+        }
+
+        var verdict = await dataService.JudgeWatchedRangeAsync(serverId, watcher, requestedStart, windowEnd);
+        if (LocalDataService.QueryWindowRelationAlsoCoveredBy(relation) is { } second
+            && LocalDataService.QueryWindowRelationCollector(second) is { } secondWatcher)
+        {
+            verdict = WatchVerdict.Either(verdict, await dataService.JudgeWatchedRangeAsync(serverId, secondWatcher, requestedStart, windowEnd));
+        }
+
+        return notice.Judged(verdict, windowEnd);
     }
 
     /// <summary>The collector a window relation's runs are logged under: the probe's map, plus the two Queries relations that store a row every cycle (the probe reads their rows only, but the log still names the collector).</summary>
@@ -1947,7 +1999,8 @@ public sealed class McpQueryTools
     /// #7442 (Darling's twin is <c>DarlingMcpDataTools.WithWindowHints</c>): the notice of an <c>empty</c> answer that counts
     /// successful collector runs (<c>hints.successful_runs_in_window</c>, from <see cref="EmptyCollectorRan"/>), or null.
     /// A run that stored nothing leaves no row, so coverage is measured from the earliest run (within
-    /// <see cref="TruncationSlack"/> of the start is covered). It decides before the row probe.
+    /// <see cref="TruncationSlack"/> of the start is covered). It decides before the row probe. The watched-range rule then judges
+    /// the rest of the range (#12948).
     /// </summary>
     private static async Task<McpWindowNotice?> RanEmptyWindowNoticeAsync(
         string answer, LocalDataService dataService, QueryWindowRelation relation, int serverId, DateTime requestedStart, DateTime windowEnd, string table)
@@ -1964,6 +2017,7 @@ public sealed class McpQueryTools
         var facts = await dataService.GetCollectorRunFactsAsync(serverId, collector, asOfUtc: windowEnd, window: (requestedStart, windowEnd));
         return facts is { SuccessfulRunsInWindow: > 0, FirstSuccessInWindowUtc: { } firstRun }
             ? WindowNotice(firstRun, requestedStart, table)
+                .Judged(await dataService.JudgeWatchedRangeAsync(serverId, collector, requestedStart, windowEnd), windowEnd)
             : null;
     }
 
@@ -1991,6 +2045,12 @@ public sealed class McpQueryTools
         if (node.ContainsKey("window_truncated"))
         {
             node["window_truncated"] = notice.WindowTruncated;
+            if (notice.WindowState is { } watched)
+            {
+                node["effective_end"] = notice.EffectiveEnd;
+                node["window_state"] = watched;
+            }
+
             if (node.ContainsKey("effective_start"))
             {
                 node["effective_start"] = notice.EffectiveStart ?? McpHelpers.FormatEffectiveStart(requestedStart);
@@ -2013,6 +2073,12 @@ public sealed class McpQueryTools
         hints["effective_start"] = notice.EffectiveStart;
         hints["window_truncated"] = notice.WindowTruncated;
         hints["truncation_note"] = notice.TruncationNote;
+        if (notice.WindowState is { } state)
+        {
+            hints["effective_end"] = notice.EffectiveEnd;
+            hints["window_state"] = state;
+        }
+
         node["hints"] = hints;
         return node.ToJsonString(McpHelpers.JsonOptions);
     }
@@ -2143,11 +2209,37 @@ public sealed class McpQueryTools
         if (snapshotCollector is not null && windowStart is { } start)
         {
             var gaps = await dataService.GetCollectionGapsAsync(serverId, snapshotCollector, start, windowEnd);
-            var noted = CollectionGapNote.Apply(answer, snapshotCollector, gaps);
+            /* #12948: a run that is missing leaves no failed row to count, so the watched-range rule speaks after the counted gaps. */
+            var noted = WithWatchSentence(
+                CollectionGapNote.Apply(answer, snapshotCollector, gaps),
+                await dataService.JudgeWatchedRangeAsync(serverId, snapshotCollector, start, windowEnd), windowEnd);
             return ReferenceEquals(noted, answer) ? (answer, status) : (noted, ReadStatus(noted));
         }
 
         return (answer, status);
+    }
+
+    /// <summary>
+    /// #12948: <paramref name="answer"/> with the sentence of a <paramref name="verdict"/> that is not an all-clear at the end of its
+    /// <c>message</c>, and that verdict's window keys in <c>hints</c>. An all-clear returns the answer as it was.
+    /// </summary>
+    private static string WithWatchSentence(string answer, WatchVerdict verdict, DateTime windowEnd)
+    {
+        if (verdict.IsAllClear || System.Text.Json.Nodes.JsonNode.Parse(answer) is not System.Text.Json.Nodes.JsonObject node)
+        {
+            return answer;
+        }
+
+        var notice = default(McpWindowNotice).Judged(verdict, windowEnd);
+        node["message"] = $"{node["message"]?.GetValue<string>().TrimEnd()} {verdict.Sentence}".TrimStart();
+        var hints = node["hints"] as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
+        hints["effective_start"] = notice.EffectiveStart;
+        hints["effective_end"] = notice.EffectiveEnd;
+        hints["window_truncated"] = notice.WindowTruncated;
+        hints["window_state"] = notice.WindowState;
+        hints["truncation_note"] = notice.TruncationNote;
+        node["hints"] = hints;
+        return node.ToJsonString(McpHelpers.JsonOptions);
     }
 
     /// <summary>The offline answer for the server as of <paramref name="windowEnd"/>, or null when it is not offline (or the read failed).</summary>
@@ -2282,15 +2374,20 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// #7167: the message of a quiet-window <c>empty</c> answer, built from the probe that writes the window notice: a window the store
-    /// does not reach back to says nothing was read (<see cref="McpHelpers.QuietUnlessCut"/>). A failed or absent probe keeps the covered claim.
+    /// #7167: the message of a quiet-window <c>empty</c> answer, built from the notice the answer carries (<see cref="EmptyWindowNoticeAsync"/>):
+    /// a window the store does not reach back to says nothing was read (<see cref="McpHelpers.QuietUnlessCut"/>). No notice keeps the covered claim.
     /// </summary>
-    internal static async Task<string> QuietWindowMessageAsync(
-        LocalDataService dataService, QueryWindowRelation relation, int serverId, DateTime requestedStart, DateTime windowEnd, string table,
-        string factual, string coveredClaim) =>
-        await EmptyWindowNoticeAsync(dataService, relation, serverId, requestedStart, windowEnd, table) is { } notice
-            ? McpHelpers.QuietUnlessCut(notice.WindowTruncated, notice.EffectiveStart, factual, coveredClaim)
+    internal static string QuietWindowMessage(McpWindowNotice? notice, string factual, string coveredClaim) =>
+        notice is { } read
+            ? read.QuietUnlessCut(factual, coveredClaim)
             : factual + coveredClaim;
+
+    /// <summary>
+    /// #12947: <see cref="QuietWindowMessage"/> for a sentence that holds over a partly collected window (a filtered miss), so only a window
+    /// in which nothing was collected replaces <paramref name="claim"/>.
+    /// </summary>
+    internal static string MissUnlessNothingCollected(McpWindowNotice? notice, string factual, string claim) =>
+        notice is { WindowTruncated: true, EffectiveStart: null } ? QuietWindowMessage(notice, factual, claim) : factual + claim;
 
     /// <summary>#10959: <paramref name="answer"/> with <c>clock_ahead_note</c> when the read measured a clock running ahead of the store's.</summary>
     private static string WithClockAheadNote(string answer, string serverName, TimeSpan? clockAhead)
@@ -2333,9 +2430,11 @@ public sealed class McpQueryTools
     /// #7005: the one call for a windowed read whose floor is not one collector table's. An empty or unavailable answer gets the
     /// #5015 notice over <paramref name="floorProbe"/>, or the aged-out answer when the window ends before
     /// <paramref name="oldestKeptProbe"/>'s row (within the slack). A data answer gets the three keys from the same probe.
+    /// <paramref name="watched"/> judges an <c>empty</c> answer that claims a quiet window (#12948). Null for a read with no collector.
     /// </summary>
     internal static async Task<string> WithProbedWindowNoticeAsync(
-        string answer, Func<Task<DateTime?>> floorProbe, Func<Task<DateTime?>> oldestKeptProbe, DateTime requestedStart, DateTime windowEnd, string table)
+        string answer, Func<Task<DateTime?>> floorProbe, Func<Task<DateTime?>> oldestKeptProbe, DateTime requestedStart, DateTime windowEnd, string table,
+        Func<Task<WatchVerdict>>? watched = null)
     {
         if (!McpHelpers.IsEmptyOrUnavailableStatus(answer))
         {
@@ -2346,6 +2445,13 @@ public sealed class McpQueryTools
         var notice = floor is null && await oldestKeptProbe() is DateTime kept && kept + TruncationSlack >= windowEnd
             ? WindowNotice(kept, requestedStart, table, "This window ends before the first row this server's store kept, so the data may have aged out.")
             : WindowNotice(floor, requestedStart, table, emptyAnswer: true);
+        if (watched is not null && ReadStatus(answer).IsEmpty)
+        {
+            var verdict = await watched();
+            notice = notice.Judged(verdict, windowEnd);
+            answer = WithWatchSentence(answer, verdict, windowEnd);
+        }
+
         return WithWindowNotice(answer, notice, requestedStart, windowEnd);
     }
 
@@ -2359,7 +2465,42 @@ public sealed class McpQueryTools
         /// #4966: the same three keys for an <c>empty</c> status, under <c>hints</c> (the shape <c>get_query_store_top</c>'s module miss
         /// uses). An empty answer over a window the store does not reach back to is not a true negative. <c>not_collected</c> does not carry them.
         /// </summary>
-        internal object AsHints() => new { effective_start = EffectiveStart, window_truncated = WindowTruncated, truncation_note = TruncationNote };
+        internal object AsHints() => WindowState is null
+            ? new { effective_start = EffectiveStart, window_truncated = WindowTruncated, truncation_note = TruncationNote }
+            : new { effective_start = EffectiveStart, effective_end = EffectiveEnd, window_truncated = WindowTruncated, window_state = WindowState, truncation_note = TruncationNote };
+
+        /// <summary>What the watched-range rule said (<see cref="WatchVerdict.State"/>, #12948), or null when it was not asked.</summary>
+        internal string? WindowState { get; init; }
+
+        /// <summary>Where the watched part ends when that is before the range's end, else null.</summary>
+        internal string? EffectiveEnd { get; init; }
+
+        /// <summary>The watched-range sentence, or null when the note came from the row floor alone.</summary>
+        internal string? WatchSentence { get; init; }
+
+        /// <summary><see cref="McpHelpers.QuietUnlessCut"/> over this notice.</summary>
+        internal string QuietUnlessCut(string factual, string coveredClaim, string tail = "") =>
+            McpHelpers.QuietUnlessCut(WindowTruncated, EffectiveStart, factual, coveredClaim, tail, WatchSentence);
+
+        /// <summary>
+        /// This empty answer's notice after the watched-range rule (#12948). An all-clear keeps the row floor's own answer. Anything else
+        /// takes the rule's sentence, and its start and end when part of the range was watched.
+        /// </summary>
+        internal McpWindowNotice Judged(WatchVerdict verdict, DateTime windowEnd)
+        {
+            if (verdict.IsAllClear)
+            {
+                return this with { WindowState = !WindowTruncated ? verdict.State : EffectiveStart is null ? "not_held" : "partly_watched" };
+            }
+
+            var partly = verdict.Kind == WatchKind.PartlyWatched;
+            return new McpWindowNotice(partly ? McpHelpers.FormatEffectiveStart(verdict.FromUtc!.Value) : null, true, verdict.Sentence)
+            {
+                WindowState = verdict.State,
+                WatchSentence = verdict.Sentence,
+                EffectiveEnd = partly && verdict.ToUtc < windowEnd ? McpHelpers.FormatEffectiveStart(verdict.ToUtc!.Value) : null,
+            };
+        }
     }
 
     /// <summary>
@@ -2519,7 +2660,7 @@ public sealed class McpQueryTools
     /// </summary>
     private static async Task<string> EmptyTrendAsync(
         Task<bool> probe, string serverName, string? database, int hours_back, DateTime startUtc, DateTime windowEndUtc, TrendGrain grain,
-        string what, string checkThis, LocalDataService dataService, QueryWindowRelation relation, int serverId, string table,
+        string what, string checkThis, McpWindowNotice? notice,
         Func<Task<string?>>? neverSampledOverride = null, Func<Task<string?>>? healthyEmptyProbe = null)
     {
         var everSampled = await probe;
@@ -2543,8 +2684,8 @@ public sealed class McpQueryTools
         return everSampled
             ? EmptyStatus(
                 "empty",
-                await QuietWindowMessageAsync(
-                    dataService, relation, serverId, startUtc, windowEndUtc, table,
+                QuietWindowMessage(
+                    notice,
                     $"No {what} samples were recorded for {ScopedServer(serverName, database)} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                     ". This server HAS been sampled before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples."),
                 startUtc, windowEndUtc, grain, database)
@@ -2652,10 +2793,12 @@ public sealed class McpQueryTools
             if (points.Count == 0)
             {
                 /* #7005: the empty answer says whether the store holds the window. */
+                var notice = await EmptyWindowNoticeAsync(dataService, QueryWindowRelation.QueryStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "query_stats");
                 return await WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "query_stats")
-                        ?? McpHelpers.Status("empty", $"No history found for query_hash '{query_hash}' in database '{database_name}' {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}."),
-                    dataService, QueryWindowRelation.QueryStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "query_stats");
+                        ?? McpHelpers.Status("empty", MissUnlessNothingCollected(
+                            notice, $"No history found for query_hash '{query_hash}' in database '{database_name}' {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}", ".")),
+                    dataService, notice, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd);
             }
 
             var result = points.Select(p =>

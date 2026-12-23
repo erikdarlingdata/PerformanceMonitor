@@ -1169,7 +1169,7 @@ public sealed class DarlingMcpTools
             {
                 return await DarlingMcpWindowNotice.FinishEmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.Status(
                     "empty",
-                    "No findings in the requested time range. Run analyze_server to generate new findings."
+                    "No findings in the requested time range. This does not show that analysis ran in this range. Run analyze_server to generate new findings."
                     + (secondaryReplicaNote is null ? "" : " " + secondaryReplicaNote),
                     notice.AsHints()), notice, cancellationToken, noticeStart);
             }

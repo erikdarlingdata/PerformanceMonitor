@@ -622,20 +622,18 @@ AND   c.range_end::timestamp <= $3";
         return value is DBNull ? null : value;
     }
 
-    /// <summary>The legacy daily's days in [<paramref name="fromUtc"/>, <paramref name="toUtc"/>) that the materialization
-    /// <paramref name="materialization"/> lacks (<paramref name="onlyMissing"/>), or every one of them, newest first, at most
-    /// <paramref name="limit"/>, each with the count of all of them. A skip scan over the bucket index on both sides.</summary>
+    /// <summary>The legacy daily's days in [<c>$1</c>, <c>$2</c>) that the materialization <paramref name="materialization"/> lacks
+    /// (<paramref name="onlyMissing"/>), or every one of them, newest first, at most <c>$3</c>, each with the count of all of them.
+    /// A series of days with one <c>LIMIT 1</c> probe a day on each side: the limit keeps the planner from joining the days to the
+    /// whole corrected daily (#12962), and the range pair, not an equality, keeps a missing day from scanning an uncompressed chunk (#5521).</summary>
     internal static string QueryStoreDailyCopyDaysSql(string materialization, bool onlyMissing) => $@"
-WITH RECURSIVE d(day) AS (
-    SELECT (SELECT max(bucket) FROM collect.{QueryStoreStatsDailyView} WHERE bucket >= $1 AND bucket < $2)
-    UNION ALL
-    SELECT (SELECT max(bucket) FROM collect.{QueryStoreStatsDailyView} WHERE bucket >= $1 AND bucket < d.day)
-    FROM d WHERE d.day IS NOT NULL
-)
-SELECT d.day, (count(*) OVER ())::integer FROM d
-WHERE d.day IS NOT NULL
-{(onlyMissing ? $"AND NOT EXISTS (SELECT 1 FROM {materialization} AS m WHERE m.bucket = d.day)" : string.Empty)}
-ORDER BY d.day DESC
+SELECT g.day, (count(*) OVER ())::integer
+FROM generate_series(date_trunc('day', $1::timestamp), $2::timestamp, interval '1 day') AS g(day)
+CROSS JOIN LATERAL (SELECT 1 AS hit FROM collect.{QueryStoreStatsDailyView} AS l WHERE l.bucket >= g.day AND l.bucket <= g.day LIMIT 1) AS l
+{(onlyMissing ? $"LEFT JOIN LATERAL (SELECT 1 AS hit FROM {materialization} AS m WHERE m.bucket >= g.day AND m.bucket <= g.day LIMIT 1) AS m ON true" : string.Empty)}
+WHERE g.day >= $1::timestamp AND g.day < $2::timestamp
+{(onlyMissing ? "AND m.hit IS NULL" : string.Empty)}
+ORDER BY g.day DESC
 LIMIT $3";
 
     /// <summary>The least budget the copy runs on. A pass with less left for it skips the copy, counting neither a failure nor progress.</summary>
@@ -1952,12 +1950,13 @@ LIMIT 1";
                        that day, and the insert below puts those keys back from it. A row whose key the legacy daily lacks (a key the
                        source captured and a legacy refresh missed) has nothing to be put back from, so it stays: a day with legacy keys
                        A and B and corrected keys A, B and C ends with A, B and C. The key is the corrected daily's group-by columns,
-                       compared as row text so a NULL module name matches and the join still hashes. The first copy's day D keeps the
+                       compared as row text so a NULL module name matches and the join still hashes. The legacy side names the day
+                       too, so that hash reads one day and not the whole legacy daily (#12962). The first copy's day D keeps the
                        whole-day delete, and so does every other heal batch: its days hold no row, so there is nothing to keep. */
                     var keepsCorrectedOnly = !firstCopy && days.Count == 1;
                     var deleteSql = keepsCorrectedOnly
                         ? $"DELETE FROM {materialization} AS m WHERE m.bucket = ANY($1){ofSlice} AND EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} AS l "
-                            + "WHERE l.bucket = m.bucket AND ROW(l.server_id, l.server_name, l.database_name, l.module_name, l.query_hash)::text "
+                            + "WHERE l.bucket = ANY($1) AND l.bucket = m.bucket AND ROW(l.server_id, l.server_name, l.database_name, l.module_name, l.query_hash)::text "
                             + "= ROW(m.server_id, m.server_name, m.database_name, m.module_name, m.query_hash)::text)"
                         : $"DELETE FROM {materialization} WHERE bucket = ANY($1){ofSlice}";
                     using (var delete = new NpgsqlCommand(deleteSql, connection, tx) { CommandTimeout = SetupTimeoutSeconds })

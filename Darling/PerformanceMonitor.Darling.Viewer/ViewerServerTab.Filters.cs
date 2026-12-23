@@ -68,10 +68,10 @@ public partial class ViewerServerTab : UserControl
         _deadlockFilterMgr = new DataGridFilterManager<DeadlockProcessDetail>(DeadlockGrid);
         /* Empty-state wording (F15): a grid that comes back with no rows says what is missing, in the words the System Events
            sub-tabs use, instead of showing a bare header row. Grids without wording here say EmptyState.DefaultGridText. */
-        EmptyState.SetText(QuerySnapshotsGrid, "No active queries in this window.");
-        EmptyState.SetText(ProcedureStatsGrid, "No procedure executions in this window.");
-        EmptyState.SetText(BlockedProcessReportGrid, "No blocked process reports in this window.");
-        EmptyState.SetText(DeadlockGrid, PerformanceMonitor.Common.DeadlockGridEmptyText.NoDeadlocks);
+        EmptyState.SetText(QuerySnapshotsGrid, NoActiveQueriesText);
+        EmptyState.SetText(ProcedureStatsGrid, ProcedureStatsEmptyText);
+        EmptyState.SetText(BlockedProcessReportGrid, NoBlockedProcessReportsText);
+        EmptyState.SetText(DeadlockGrid, NoDeadlocksText);
         /* The two plan-correction grids are worded by the server's registered version. */
         ApplyPlanCorrectionEmptyTexts(PlanCorrectionTarget());
         EmptyState.SetText(QueryStoreRegressionsGrid, QueryStoreRegressionsEmptyText);
@@ -169,6 +169,12 @@ public partial class ViewerServerTab : UserControl
         await Timed(timer, "Query Store health engine gap read", ShowEngineGapAsync(QueryStoreHealthNoDataMessage, "query_store_health", queryStoreHealthTask.Result.Count));
         await Timed(timer, "Trace Flags engine gap read", ShowEngineGapAsync(TraceFlagsNoDataMessage, "trace_flags", traceFlagsTask.Result.Count, keepsOwnEmptyText: true));
         await Timed(timer, "Configuration Audit engine gap read", ShowEngineGapAsync(ConfigAuditNoDataMessage, "server_config", configAuditTask.Result.Count, keepsOwnEmptyText: true));
+        /* #12948: "none enabled" needs a successful run that found none. An engine gap's note goes first. */
+        if (traceFlagsTask.Result.Count == 0 && TraceFlagsNoDataMessage.Text == EmptyState.ShownText(_ownNoDataText[TraceFlagsNoDataMessage])
+            && await Timed(timer, "Trace Flags run read", _dataService.TraceFlagsEmptyClaimAsync(_server.ServerId)) is { } unread)
+        {
+            EmptyState.SetMessage(TraceFlagsNoDataMessage, unread);
+        }
     }
 
     /// <summary>The Configuration Audit grid, with its one sentence when the audit has no row.</summary>

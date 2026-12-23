@@ -481,7 +481,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                     is { } firstInterval ? McpHelpers.Status("unavailable", firstInterval + (replay ? $" That is this server's state now, not as of {end:yyyy-MM-dd HH:mm}Z, the end of the requested window, which holds no Query Store sample." : "") + " There is nothing to compare yet, so this is not a report of zero regressions.") : null)
                 /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and a window with no rows is a true
                    negative: empty, as get_query_store_top answers it. Lite's twin. */
-                ?? (!replay && await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(postgres, serverId, serverName, "query_store", "Query Store intervals", cancellationToken)
+                ?? (!replay && await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(postgres, serverId, serverName, "query_store", "Query Store intervals", (baselineStart, end), cancellationToken)
                     is { } healthyEmpty ? McpHelpers.Status("empty", healthyEmpty) : null)
                 ?? McpHelpers.Status(
                     "unavailable",
@@ -551,10 +551,15 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             }
         }
 
+        /* #12948: "no query regressed" is a claim about the recent window, so that is the range asked for. The answers above keep the data's own start. */
+        if (!notice.IsUnavailable)
+        {
+            notice = notice.Judged(await CollectorWatchReader.JudgeAsync(postgres, serverId, null, "query_store", start, end, cancellationToken: cancellationToken), end);
+        }
+
         return McpHelpers.Status(
             "empty",
-            McpHelpers.QuietUnlessCut(
-                notice.WindowTruncated, notice.EffectiveStart,
+            notice.QuietUnlessCut(
                 factual: $"No query on {serverName} regressed {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. Both a baseline and this window were collected and no query's Regular average CPU is more than 25% worse than its baseline with at least 1 s of added CPU, and none of their timeouts or errors rose",
                 coveredClaim: ": this is the all-clear for this read."),
             notice.AsHints());

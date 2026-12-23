@@ -36,6 +36,18 @@ export function slackBotPayload(entries) {
   return out;
 }
 
+/** #12974: why the boxes cannot be sent, or null: a token typed beside a ticked Remove, or a token without its prefix. The sentence names
+    the box and never repeats what was typed. */
+export function slackBotRefusal(entries) {
+  for (const f of SLACK_BOT_FIELDS) {
+    const typed = String((entries && entries[f.key]) || "").trim();
+    if (typed === "") continue;
+    if (entries[f.clearKey] === true) return f.label + ": Type a token or tick Remove, not both.";
+    if (typed !== "-" && !typed.startsWith(f.prefix)) return "The " + f.label + " must start with " + f.prefix + ".";
+  }
+  return null;
+}
+
 /** What a write answer says, in the page's own words: { message, isError }. A token is said as set or not set, never as a value, whatever
     the answer carried. An expired session says nothing here. */
 export function slackBotOutcome(res) {
@@ -99,8 +111,11 @@ function form(options) {
       busy = true;
       let out;
       try {
+        const refusal = slackBotRefusal(read());
         const payload = slackBotPayload(read());
-        out = Object.keys(payload).length === 0
+        out = refusal
+          ? { message: refusal, isError: true }
+          : Object.keys(payload).length === 0
           ? { message: "Type a token, or mark one Remove.", isError: true }
           : slackBotOutcome(await apiWrite("PUT", "/api/slack-bot-tokens", payload));
       } catch (err) {

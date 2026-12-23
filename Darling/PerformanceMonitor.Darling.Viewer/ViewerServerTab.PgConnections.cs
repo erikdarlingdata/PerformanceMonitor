@@ -40,7 +40,7 @@ public partial class ViewerServerTab
         var points = trend.Points;
         var rates = PgDisplay.ConnectionRateLines(points);
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgConnectionTrendNote, points.Count == 0
-            ? PanelNote("pg_connection_stats", 0, "No connections were captured in this window.")
+            ? await WatchedPanelNoteAsync("pg_connection_stats", 0, "No connections were captured in this window.", startUtc, endUtc, timer)
             : string.Join(" ", new[]
             {
                 PgDisplay.UsableCeilingNote(PgDisplay.UsableCeiling(trend.Ceiling, endUtc)),
@@ -84,7 +84,7 @@ public partial class ViewerServerTab
 
         ClientStep(timer, "PostgreSQL connections grid build", () => PgConnectionsGrid.ItemsSource = PgDisplay.ConnectionRows(groups));
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgConnectionsNote, groups.Count == 0
-            ? PanelNote("pg_connection_stats", 0, "No connections were captured in this window.")
+            ? await WatchedPanelNoteAsync("pg_connection_stats", 0, "No connections were captured in this window.", startUtc, endUtc, timer)
             : totals?.StateIsRedacted == true ? PgDisplay.ConnectionRedactedNote : "");
     }
 
@@ -104,7 +104,7 @@ public partial class ViewerServerTab
 
         ClientStep(timer, "PostgreSQL session endings grid build", () => PgSessionEndingsGrid.ItemsSource = rows);
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgSessionEndingsNote, rows.Count == 0
-            ? PanelNote("pg_database_stats", 0, "No databases to list.")
+            ? await WatchedPanelNoteAsync("pg_database_stats", 0, "No databases to list.", startUtc, endUtc, timer)
             : "PostgreSQL 14 and later count these.");
         UpdateTruncationBanner(PgSessionEndingsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Session Endings"), startUtc);
     }

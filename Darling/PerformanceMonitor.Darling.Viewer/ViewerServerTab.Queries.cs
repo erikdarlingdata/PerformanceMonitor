@@ -343,6 +343,18 @@ public partial class ViewerServerTab
     internal static HourlyServed? ProcStatsHourlyServedOnSlicerChange(ViewerRoutedRead<ViewerProcedureStatsRow> read, bool loadedSlicerReadsRollup) =>
         HourlyServedOf(read.Tier, read.HourlyFirstBucket, loadedSlicerReadsRollup);
 
+    private const string ProcedureStatsEmptyText = "No procedure executions in this window.";
+
+    /// <summary>#12948: an empty grid says so when no run in the range succeeded.</summary>
+    private async Task SetProcedureStatsEmptyTextAsync(ViewerRoutedRead<ViewerProcedureStatsRow> read, DateTime startUtc, DateTime endUtc)
+    {
+        if (read.Rows.Count == 0)
+        {
+            EmptyState.SetText(ProcedureStatsGrid,
+                await EmptyRoutedRangeNoteAsync("procedure_stats", startUtc, endUtc, readRaw: read.Tier == "raw") ?? ProcedureStatsEmptyText);
+        }
+    }
+
     private async Task LoadTopProceduresAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         timer?.Surface = "Queries > Top Procedures by Duration";
@@ -357,6 +369,7 @@ public partial class ViewerServerTab
             await AwaitReadWatchingProbeAsync(dataReadTask, floorTask, "Procedure Stats");
             var read = dataReadTask.Result;
             var rows = read.Rows;
+            await SetProcedureStatsEmptyTextAsync(read, startUtc, endUtc);
             _procStatsFilterMgr!.UpdateData(rows);
             SetDefaultSortIfNone(ProcedureStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
             /* #4231 stage 3b: an hourly-routed page holds no object_type/sql_handle/plan_handle — the raw-floor
@@ -364,7 +377,6 @@ public partial class ViewerServerTab
             var served = ProcStatsHourlyServedOnLoad(read, startUtc, endUtc, out _procStatsSlicerReadsRollup);
             UpdateTruncationBanner(ProcStatsTruncationBanner, await DataStartOrNullAsync(floorTask, "Procedure Stats"), startUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote), served);
             await UpdateProcStatsLeftOutBannerAsync(read, startUtc, endUtc, timer);
-            await ShowGridNoteAsync(ProcedureStatsGrid, "procedure_stats", rows.Count, "No procedure executions in this window.");
             await LoadProcStatsSlicerAsync(startUtc, endUtc, slicerTask,
                 () => Timed(timer, "slicer read (retry)", _dataService.GetProcStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)));
         }
@@ -671,8 +683,13 @@ public partial class ViewerServerTab
 
         await AwaitReadWatchingProbeAsync(floorReadTask, floorTask, "Query Store Regressions");
         var read = floorReadTask.Result;
+        if (read.Rows.Count == 0)
+        {
+            EmptyState.SetText(QueryStoreRegressionsGrid,
+                await EmptyRoutedRangeNoteAsync("query_store", startUtc, endUtc, readRaw: read.Source == "raw") ?? QueryStoreRegressionsEmptyText);
+        }
+
         ShowQueryStoreRegressionsRows(read);
-        await ShowGridNoteAsync(QueryStoreRegressionsGrid, "query_store", read.Rows.Count, QueryStoreRegressionsEmptyText);
         /* #6750: when the interval tables served below raw's floor, the banner names where the cost baseline started, not raw's floor.
            The read has awaited the probe already, so swapping the task here loses nothing. */
         floorTask = ServedStartOr(read, floorTask);
@@ -806,6 +823,17 @@ public partial class ViewerServerTab
         var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.PlanCorrections?.Invoke(startUtc, endUtc) ?? _dataService.GetPlanCorrectionsAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Plan Corrections");
         var rows = dataReadTask.Result;
+        if (rows.Count == 0)
+        {
+            ApplyPlanCorrectionEmptyTexts(PlanCorrectionTarget());
+            /* Where the version has no automatic tuning, the grid already says so. */
+            if (_planCorrectionOwnText == PlanCorrectionsQuietWindowText
+                && await Timed(timer, "watched range read", EmptyRangeNoteAsync("plan_correction", startUtc, endUtc)) is { } note)
+            {
+                PerformanceMonitor.Ui.EmptyState.SetText(PlanCorrectionGrid, note);
+            }
+        }
+
         _planCorrectionFilterMgr!.UpdateData(rows);
         /* #4966: the read keeps the newest 200 rows, and the collector re-captures every open recommendation on each cycle, so a
            few recommendations fill the page within hours and a wide range is answered from its newest hours. A full page names its
@@ -813,11 +841,6 @@ public partial class ViewerServerTab
            earliest row shown. The rows window on collection_time, the column they show, so there is no earlier event time to name. */
         await ShowEventDataStartAsync(PlanCorrectionsTruncationBanner, dataStartTask, "Plan Corrections", startUtc, rows.Select(r => (DateTime?)r.CollectionTime), ViewerDataService.PlanCorrectionsRowCap);
         SetDefaultSortIfNone(PlanCorrectionGrid, "Score", ListSortDirection.Descending);
-        /* Where the version has no automatic tuning, the grid already says so. */
-        if (_planCorrectionOwnText == PlanCorrectionsQuietWindowText)
-        {
-            await ShowGridNoteAsync(PlanCorrectionGrid, "plan_correction", rows.Count, _planCorrectionOwnText);
-        }
     }
 
     // ── Slicers (Lite's ServerTab.Slicers.cs; the slicer sends UTC bounds, the viewer reads take naive UTC) ──
@@ -944,6 +967,7 @@ public partial class ViewerServerTab
             await AwaitReadWatchingProbeAsync(dataReadTask, floorTask, "Procedure Stats");
             var read = dataReadTask.Result;
             var rows = read.Rows;
+            await SetProcedureStatsEmptyTextAsync(read, e.StartUtc, e.EndUtc);
             _procStatsFilterMgr!.UpdateData(rows);
             /* #10111: the strip in view was read for the tab's window, so its source is the one that load recorded. */
             UpdateTruncationBanner(ProcStatsTruncationBanner, await DataStartOrNullAsync(floorTask, "Procedure Stats"), e.StartUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote),

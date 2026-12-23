@@ -188,7 +188,7 @@ public sealed class McpMissMessageParityPinTests
            "system_health session is started" sentence EngineCapabilityMissTests pins on both SKUs. */
         ". Events ARE being captured, so this is the healthy answer for this read rather than missing data.",
         ", so nothing happened in this window: widen hours_back to reach the most recent events.",
-        "), so for this category the absence is a measurement: the engine has not recorded one. Not a blind spot, and a wider window would not change it.",
+        ", so for this category the absence is a measurement: the engine did not record one in this window. Not a blind spot.",
         "No system_health events of ANY type have EVER been captured for ",
         ", so this is NOT an all-clear: there is nothing here to be clear about. This read is served from the collected system_health ring buffer: check that collection is running for this server and that its system_health session is started before concluding nothing happened.",
 

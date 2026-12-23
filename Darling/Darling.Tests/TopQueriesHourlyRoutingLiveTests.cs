@@ -254,6 +254,7 @@ public sealed class TopQueriesHourlyRoutingLiveTests
                 Assert.NotEqual(System.Text.Json.JsonValueKind.Null, dopDoc.RootElement.GetProperty("filter_applied").ValueKind);
             }
 
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_stats", WindowStart.AddHours(-1), windowEnd, ct);
             /* An empty forced-raw page says what part of the window it covered. */
             using var emptyDoc = System.Text.Json.JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(
                 hourlyDataSource, ServerName, hours_back: hoursBack, top: 10, min_dop: 5, as_of: asOf));

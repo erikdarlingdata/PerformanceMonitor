@@ -930,7 +930,7 @@ public sealed class McpAnalysisTools
             {
                 return McpHelpers.Status(
                     "empty",
-                    "No findings in the requested time range. Run analyze_server to generate new findings."
+                    "No findings in the requested time range. This does not show that analysis ran in this range. Run analyze_server to generate new findings."
                     + (secondaryReplicaNote is null ? "" : " " + secondaryReplicaNote));
             }
 

@@ -241,11 +241,11 @@ public sealed class InvestigationsWindowStaTests
             Assert.Null(fleet.TagId);
             window.ProfileTextBox.Text = new string('p', 4001);
             await window.SaveProfileCommandAsync();
-            Assert.Equal("A profile must be 4,000 characters or fewer.", window.StatusText.Text);
+            Assert.Equal("Profile has 4001 characters and the limit is 4000.", window.StatusText.Text);
         });
     }
 
-    /// <summary>#12805: a click on a profile row picks its scope, and is refused while the editor holds unsaved text.</summary>
+    /// <summary>#12805: a click on a profile row picks its scope, and asks first while the editor holds unsaved text.</summary>
     [Fact]
     public void AProfileRow_PicksItsScope_AndUnsavedTextIsKept()
     {
@@ -257,13 +257,21 @@ public sealed class InvestigationsWindowStaTests
             window.ProfileScopeBox.SelectedItem = fleet;
             var item = new InvestigationsWindow.ProfileListItem(1, null, "Server: one", "text", DateTime.UtcNow, "erik");
 
+            var answer = System.Windows.MessageBoxResult.Cancel;
+            var asked = 0;
+            window.AskUnsavedProfile = () =>
+            {
+                asked++;
+                return answer;
+            };
+
             window.ProfileTextBox.Text = "not saved";
             window.PickProfile(item);
             Assert.Same(fleet, window.ProfileScopeBox.SelectedItem);
             Assert.Equal("not saved", window.ProfileTextBox.Text);
-            Assert.Equal("The profile text has changes: save it, or undo them, before you pick another profile.", window.StatusText.Text);
+            Assert.Equal(1, asked);
 
-            window.ProfileTextBox.Text = "";
+            answer = System.Windows.MessageBoxResult.No;
             window.PickProfile(item);
             Assert.Same(server, window.ProfileScopeBox.SelectedItem);
             await Task.CompletedTask;
@@ -307,7 +315,7 @@ public sealed class InvestigationsWindowStaTests
                 Array.Empty<PerformanceMonitor.Common.InvestigationFeedbackRow>()));
             Assert.Null(InvestigationsWindow.FeedbackError(item, "wrong", "false_positive", "", ""));
             Assert.StartsWith("The feedback was not recorded. verdict:", InvestigationsWindow.FeedbackError(item, "", null, null, null), StringComparison.Ordinal);
-            Assert.Contains("comment: 4001 characters", InvestigationsWindow.FeedbackError(item, "wrong", null, null, new string('c', 4001)), StringComparison.Ordinal);
+            Assert.Equal("Comment has 4001 characters and the limit is 4000.", InvestigationsWindow.FeedbackError(item, "wrong", null, null, new string('c', 4001)));
             Assert.Equal("none", item.FeedbackSummary);
 
             /* The tab says what its counts are taken over, and the rule that settles a request's verdict (#5913). */

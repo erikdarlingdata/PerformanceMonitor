@@ -208,8 +208,7 @@ public sealed class DarlingMcpPgXminTools
                     hints = emptyNotice.AsHints(),
                     captures_in_window = keptCaptures,
                     cleared_holders = clearedHolders,
-                    finding = McpHelpers.QuietUnlessCut(
-                        emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                    finding = emptyNotice.QuietUnlessCut(
                         factual: clearedHolders.Count > 0
                             ? "Nothing is holding back the xmin horizon now: the collector's newest capture found no holder, and "
                                 + "the sources in cleared_holders held it earlier in the window and have cleared since"

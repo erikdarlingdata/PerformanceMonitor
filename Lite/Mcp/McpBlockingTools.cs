@@ -785,14 +785,15 @@ public sealed class McpBlockingTools
                     return precondition;
                 }
 
+                var emptyNotice = await McpQueryTools.EmptyWindowNoticeAsync(dataService, QueryWindowRelation.WaitStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "wait_stats");
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(await dataService.HasAnyWaitStatAsync(resolved.ServerId)
                     ? McpHelpers.Status(
                         "empty",
-                        await McpQueryTools.QuietWindowMessageAsync(dataService, QueryWindowRelation.WaitStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "wait_stats", $"No lock waits recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}", ". This server has collected wait stats before, so this window was quiet: widen hours_back to find the most recent samples."))
+                        McpQueryTools.QuietWindowMessage(emptyNotice, $"No lock waits recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}", ". This server has collected wait stats before, so this window was quiet: widen hours_back to find the most recent samples."))
                     : McpHelpers.Status(
                         "unavailable",
                         $"No wait stats have EVER been recorded for {resolved.DisplayName}, so this is NOT a report of a server without lock contention: nothing has been stored for it at all. Delta wait stats need a SECOND collection cycle before the first row exists, so on a newly added server this clears itself; otherwise check that collection is running and that the server is enabled."),
-                    dataService, QueryWindowRelation.WaitStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "wait_stats");
+                    dataService, emptyNotice, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd);
             }
 
             /* The family as the series, the members as a legend listing EVERY type that waited, so no member is
@@ -860,7 +861,7 @@ public sealed class McpBlockingTools
             return McpHelpers.Status(
                 "empty",
                 McpHelpers.QuietUnlessCut(
-                    window?.WindowTruncated == true, window?.EffectiveStart,
+                    window?.WindowTruncated == true, window?.EffectiveStart, note: window?.WatchSentence,
                     factual: $"No {subject} was recorded for {serverName}{ForChosenDatabase(database)} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. {CountText.Plural(captureCount, "collector run")} DID execute over this window",
                     coveredClaim: (loss is null ? ", so this is a genuine all-clear rather than missing data" : ", but " + RingBufferLossAnswer.LostEventsClaim)
                         + ": see hints.captures for which collectors ran and when.",

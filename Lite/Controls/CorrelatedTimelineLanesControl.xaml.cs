@@ -462,10 +462,11 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     private async Task ShowBlockingLaneDataStartAsync(
         DateTime startUtc, DateTime endUtc, IReadOnlyList<TrendPoint> blockingBars, IReadOnlyList<TrendPoint> deadlockBars)
     {
+        var zone = _displayZone();
         await LiteBlockingLaneDataStart.ShowAsync(
             BlockingLaneDataStartBanner,
             relation => Task.Run(() => _dataService!.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc)),
-            startUtc, endUtc, blockingBars, deadlockBars, _displayZone(),
+            startUtc, endUtc, blockingBars, deadlockBars, zone,
             blockingReadTookXe: () => Task.Run(() => _dataService!.HasBlockedProcessReportsInWindowAsync(_serverId, startUtc, endUtc)),
             xeOnlyBlockingFloorOf: () => Task.Run(() => _dataService!.GetQueryWindowFloorAsync(QueryWindowRelation.BlockedProcessReports, _serverId, startUtc, endUtc, includeAlsoCovered: false)),
             earliestReportOf: () => Task.Run(() => _dataService!.GetEarliestBlockedProcessReportInWindowAsync(_serverId, startUtc, endUtc)),
@@ -474,7 +475,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
                 var (on, first, zero) = await _dataService!.GetBlockedProcessThresholdOnAsync(_serverId, startUtc, endUtc);
                 return new LiteBlockingLaneDataStart.BlockedProcessThreshold(on, first, zero);
             }),
-            onStartChosen: start => DataStartFound?.Invoke(start));
+            onStartChosen: start => DataStartFound?.Invoke(start),
+            judge: () => Task.Run(() => LiteBlockingLaneDataStart.JudgeAsync(_dataService!, _serverId, startUtc, endUtc, zone)));
     }
 
     internal void UpdateBlockingLane(List<(double Time, double Value)> blockingData,

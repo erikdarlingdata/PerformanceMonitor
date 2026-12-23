@@ -94,6 +94,7 @@ public sealed class McpFilterSemanticsLivePostgresTests
             Assert.Contains("max_dop >= 2", parallel.GetProperty("filter_applied").GetString(), StringComparison.Ordinal);
             Assert.True(parallel.GetProperty("queries")[0].GetProperty("is_parallel").GetBoolean());
 
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_stats", DateTime.UtcNow.AddHours(-3), DateTime.UtcNow, ct);
             /* min_dop above the seeded DOP: an empty FILTERED page is the window's answer, not a collection miss. */
             var tooHigh = JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(postgres, ServerName, 1, 2, min_dop: 16)).RootElement;
             Assert.Equal("empty", tooHigh.GetProperty("status").GetString());

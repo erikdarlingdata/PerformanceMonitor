@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -32,7 +31,7 @@ public sealed class ViewerPgNotCollectedLiveTests
         new(ServerId, ServerName, ServerName, true, null, engineKind: MonitoredEngineKind.Postgres, postgresMajorVersion: 17);
 
     [Fact]
-    public async Task VacuumPanels_SayNotCollectedWithNoRun_AndNothingHappenedAfterOne()
+    public async Task PanelsOverARangeWithNoRun_SayNothingWasWatched()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string.");
@@ -48,33 +47,10 @@ public sealed class ViewerPgNotCollectedLiveTests
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, MonitoredEngineKind.Postgres);
 
-            var before = LoadVacuum(scratch.ConnectionString);
-            Assert.Equal(ViewerServerTab.NotCollectedInWindowText, before.Sessions);
-            Assert.Equal(before.Sessions, before.Xmin);
-
-            foreach (var collector in new[] { "pg_session_states", "pg_xmin_horizon" })
-            {
-                await DarlingMcpTestData.ExecAsync(connection, ct,
-                    "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms) "
-                    + "VALUES ($1, $2, $3, $4, $5, 100, 'SUCCESS', NULL, 0, 80, 20)",
-                    CollectionIdGenerator.Next(), ServerId, ServerName, collector, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-10)));
-            }
-
-            var after = LoadVacuum(scratch.ConnectionString);
-            Assert.StartsWith("No session held a transaction open", after.Sessions, StringComparison.Ordinal);
-            Assert.StartsWith("Nothing held the xmin horizon back", after.Xmin, StringComparison.Ordinal);
-
-            /* Each collector is asked about its own time: the first ran after it, the second did not. A failed run is no run. */
-            await DarlingMcpTestData.ExecAsync(connection, ct,
-                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms) "
-                + "VALUES ($1, $2, $3, 'pg_deadlocks', $4, 100, 'ERROR', 'x', 0, 80, 20)",
-                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-10)));
-            var now = DateTime.UtcNow;
-            var none = await new ViewerDataService(scratch.ConnectionString).GetPostgresCollectorsWithNoRunAsync(
-                ServerId,
-                [("pg_session_states", now.AddDays(-2)), ("pg_xmin_horizon", now.AddMinutes(-5)), ("pg_deadlocks", now.AddDays(-2))],
-                now, ct);
-            Assert.Equal(["pg_deadlocks", "pg_xmin_horizon"], none.Order(StringComparer.Ordinal));
+            var shown = LoadNotes(scratch.ConnectionString);
+            Assert.Contains("nothing was watched", shown.Sessions, StringComparison.Ordinal);
+            Assert.Contains("nothing was watched", shown.Xmin, StringComparison.Ordinal);
+            Assert.Contains("nothing was watched", shown.Connections, StringComparison.Ordinal);
             bodySucceeded = true;
         }
         finally
@@ -96,9 +72,9 @@ public sealed class ViewerPgNotCollectedLiveTests
         });
     }
 
-    private static (string Sessions, string Xmin) LoadVacuum(string connectionString)
+    private static (string Sessions, string Xmin, string Connections) LoadNotes(string connectionString)
     {
-        var shown = (Sessions: string.Empty, Xmin: string.Empty);
+        var shown = (Sessions: string.Empty, Xmin: string.Empty, Connections: string.Empty);
         StaTestThread.Run(async () =>
         {
             using var theme = Theme();
@@ -109,7 +85,8 @@ public sealed class ViewerPgNotCollectedLiveTests
             try
             {
                 await tab.LoadInnerTabAsync(ViewerServerTab.PgVacuumInnerTabIndex, new ViewerLoadTimer(0));
-                shown = (tab.PgSessionStatesNote.Text, tab.PgXminNote.Text);
+                await tab.LoadInnerTabAsync(ViewerServerTab.PgActivityInnerTabIndex, new ViewerLoadTimer(0));
+                shown = (tab.PgSessionStatesNote.Text, tab.PgXminNote.Text, tab.PgConnectionsNote.Text);
             }
             finally
             {

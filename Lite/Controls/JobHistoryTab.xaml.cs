@@ -296,7 +296,10 @@ public partial class JobHistoryTab : UserControl
             JobHistoryWindowTruncatedBanner,
             () => System.Threading.Tasks.Task.Run(() => service.GetJobHistoryDataStartAsync(serverId, startUtc, endUtc)),
             startUtc, endUtc, read, zone, zoneWord: serverId is null ? MultiServerTime.MixedZoneWord(mode) : null,
-            superseded: () => _loads.Superseded(nameof(LoadJobsAsync), gen));
+            superseded: () => _loads.Superseded(nameof(LoadJobsAsync), gen),
+            /* #12948: one server's collector can be judged. All Servers has no one sentence for the fleet and keeps the start alone. */
+            judge: serverId is not { } one ? null : () => System.Threading.Tasks.Task.Run(() =>
+                ServerTab.JudgeRelationAsync(service, one, QueryWindowRelation.JobHistory, startUtc, endUtc, zone)));
     }
 
     /// <summary>
@@ -349,9 +352,11 @@ public partial class JobHistoryTab : UserControl
     /// <param name="zone">The zone the time is worded in, to the second.</param>
     /// <param name="zoneWord">"UTC" or "local" ending the All Servers text, null for a single server.</param>
     /// <param name="superseded">True when a newer load started, checked after the probe and before the banner is written.</param>
+    /// <param name="judge">How much of the window was watched (#12948), or null for no claim.</param>
     internal static System.Threading.Tasks.Task ShowJobHistoryDataStartAsync(
         TextBlock banner, Func<System.Threading.Tasks.Task<DateTime?>> probe, DateTime startUtc, DateTime endUtc,
-        IReadOnlyCollection<JobHistoryRow> read, TimeZoneInfo zone, string? zoneWord, Func<bool>? superseded = null)
+        IReadOnlyCollection<JobHistoryRow> read, TimeZoneInfo zone, string? zoneWord, Func<bool>? superseded = null,
+        Func<System.Threading.Tasks.Task<WatchVerdict?>>? judge = null)
     {
         var runTimes = read.Where(r => r.RunDateTimeUtc.HasValue).Select(r => r.RunDateTimeUtc!.Value).ToList();
 
@@ -372,9 +377,10 @@ public partial class JobHistoryTab : UserControl
             async () =>
             {
                 var floor = await ServerTab.ProbeWindowFloorOrNullAsync(probe, "Job History", startUtc, endUtc);
+                var watched = judge is null ? null : await judge();
                 if (superseded?.Invoke() == true) return;
 
-                ServerTab.ApplyWindowFloorToBanner(banner, ServerTab.EarlierOfFloorAndRowShown(floor, ServerTab.EarliestRowShown(runTimes, t => t)), startUtc, zone);
+                ServerTab.ApplyWindowFloorToBanner(banner, ServerTab.EarlierOfFloorAndRowShown(floor, ServerTab.EarliestRowShown(runTimes, t => t)), startUtc, zone, watched, endUtc);
                 Word();
             });
     }

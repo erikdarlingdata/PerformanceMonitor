@@ -220,11 +220,18 @@ public sealed class CollectorRunEmptyReasonTests
     [InlineData(0L, "unavailable")]
     public void PgIoStats_EmptyWindow_IsEmptyOnlyWithTwoRunsInIt(long runsInWindow, string expected)
     {
-        var (status, finding) = DarlingMcpPgIoTools.EmptyWindowAnswer(new CollectorRunFacts(runsInWindow, runsInWindow, runsInWindow == 0 ? null : Last, 0), 24);
+        var (status, finding) = DarlingMcpPgIoTools.EmptyWindowAnswer(new CollectorRunFacts(runsInWindow, runsInWindow, runsInWindow == 0 ? null : Last, 0), 24, new McpWindowNotice(null, false, null));
 
         Assert.Equal(expected, status);
         Assert.DoesNotContain("has not run yet", finding, StringComparison.Ordinal);
     }
+
+    /// <summary>#12948: a watched-range read that failed proves nothing about the rows, so it is not the "rows are gone" answer.</summary>
+    [Theory]
+    [InlineData("not_held", true)]
+    [InlineData("unknown", false)]
+    public void AWindowWithNoStart_HoldsNothing_OnlyWhenTheRangeCouldBeJudged(string state, bool expected) =>
+        Assert.Equal(expected, DarlingMcpWindowNotice.HoldsNothing(new McpWindowNotice(null, true, "note") { WindowState = state }));
 
     /// <summary>#7459: the optimization idle_databases section says unavailable, not empty, when the query stats do not cover 7 days.</summary>
     [Theory]

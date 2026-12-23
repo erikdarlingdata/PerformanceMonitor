@@ -46,6 +46,10 @@ public sealed class ManageQueryTagsWindowTests : IClassFixture<SharedDuckDbFixtu
             Assert.Equal(new[] { "All servers" }, window.RuleServerBox.Items.Cast<QueryTagServerChoice>().Select(c => c.Name));
 
             window.RuleGrid.SelectedIndex = 0;
+            Click(window, "_Add rule");
+            Assert.StartsWith("That server was removed.", window.StatusText.Text);
+            Assert.Equal((2, false), (window.RuleGrid.Items.Count, window.ChangedAny));
+
             window.PriorityBox.Text = "50";
             Click(window, "_Save edit");
             Assert.True(await PumpUntilAsync(() => window.WorkArea.IsEnabled && window.ChangedAny), "the save did not finish");

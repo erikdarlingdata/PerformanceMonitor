@@ -61,10 +61,10 @@ public partial class ViewerServerTab : UserControl
         });
 
         /* Where the collector behind a grid cannot run (Azure SQL Database) or has never run for this server, its empty state says
-           so in place of the "no changes in this window" text. */
-        await Timed(timer, "Server Config Changes engine gap read", SetChangesNoDataTextAsync(ServerConfigChangesNoDataMessage, "server_config", serverChanges.Count));
-        await Timed(timer, "Database Config Changes engine gap read", SetChangesNoDataTextAsync(DatabaseConfigChangesNoDataMessage, "database_config", databaseChanges.Count));
-        await Timed(timer, "Trace Flag Changes engine gap read", SetChangesNoDataTextAsync(TraceFlagChangesNoDataMessage, "trace_flags", traceFlagChanges.Count));
+           so in place of the "no changes in this window" text, and so does a range that was not watched to its end (#12948). */
+        await Timed(timer, "Server Config Changes engine gap read", SetOwnNoDataTextAsync(ServerConfigChangesNoDataMessage, "server_config", serverChanges.Count, (startUtc, endUtc)));
+        await Timed(timer, "Database Config Changes engine gap read", SetOwnNoDataTextAsync(DatabaseConfigChangesNoDataMessage, "database_config", databaseChanges.Count, (startUtc, endUtc)));
+        await Timed(timer, "Trace Flag Changes engine gap read", SetOwnNoDataTextAsync(TraceFlagChangesNoDataMessage, "trace_flags", traceFlagChanges.Count, (startUtc, endUtc)));
 
         /* Empty state keyed on the unfiltered change count (a real "no drift in this window" signal), matching
            the Dashboard's data.Count == 0 check — independent of any active column filter. */

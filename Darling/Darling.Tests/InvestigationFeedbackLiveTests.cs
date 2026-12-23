@@ -433,6 +433,10 @@ public sealed class InvestigationFeedbackLiveTests
             var shown = Assert.Single(listed["feedback"]!.AsArray())!;
             Assert.Equal("partly", (string)shown["verdict"]!);
             Assert.Equal("second", (string)shown["comment"]!);
+            Assert.True((bool)shown["mine"]!, "this caller's own answer is the one a second record replaces (#12974)");
+            await ScalarAsync(owner, "UPDATE config.investigation_feedback SET author = 'someone-else' RETURNING author", ct);
+            var others = await Send("GET", "/api/investigation-feedback", null, null);
+            Assert.False((bool)others.Body!["requests"]![0]!["feedback"]![0]!["mine"]!, "another person's answer is not this caller's");
             var family = Assert.Single(list.Body["families"]!.AsArray())!;
             Assert.Equal("blocking", (string)family["family"]!);
             Assert.Equal(1, (int)family["with_feedback"]!);

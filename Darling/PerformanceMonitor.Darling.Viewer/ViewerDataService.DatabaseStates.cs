@@ -62,6 +62,16 @@ public sealed partial class ViewerDataService
         await ExecuteWriteAsync(command, cancellationToken);
     }
 
+    /// <summary>The editor's save (#12970): sets the expected state only while the stored one is still <paramref name="readState"/>
+    /// (empty for none). False means it changed since it was read, and nothing was written.</summary>
+    public async Task<bool> TrySetDatabaseStateExpectedAsync(
+        int serverId, string databaseName, string expectedState, string readState, CancellationToken cancellationToken = default)
+    {
+        await using var command = DatabaseStateExpectedStore.CreateSetIfUnchangedCommand(
+            _dataSource, serverId, databaseName, expectedState, readState.Length == 0 ? null : readState, ViewerCommandDeadlines.CurrentInteractiveReadSeconds);
+        return await ExecuteWriteAsync(command, cancellationToken) > 0;
+    }
+
     /// <summary>Re-baselines a database: sets its expected state to its current state and clears the override flag.</summary>
     public async Task ResetDatabaseStateExpectedToCurrentAsync(int serverId, string databaseName, CancellationToken cancellationToken = default)
     {

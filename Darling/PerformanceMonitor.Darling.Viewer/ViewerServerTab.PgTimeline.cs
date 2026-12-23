@@ -29,10 +29,10 @@ public partial class ViewerServerTab
         var data = _dataService;
         var errorRank = PgLogEntry.RankOf("ERROR");
 
-        /* The sentence for a read that came back empty: the collector's gap, else that it did not run, else the row's own quiet line. */
-        PgTimelineModel.Read<T> Answer<T>(IReadOnlyList<T> rows, string collector, string? quiet = null, bool truncated = false)
+        /* The sentence for a read that came back empty: the collector's gap, else the judge's sentence, else the row's own quiet line. */
+        async Task<PgTimelineModel.Read<T>> Answer<T>(IReadOnlyList<T> rows, string collector, string? quiet = null, bool truncated = false)
         {
-            var status = rows.Count > 0 ? null : PanelNote(collector, 0, quiet ?? PgTimelineModel.NoneReported);
+            var status = rows.Count > 0 ? null : await WatchedPanelNoteAsync(collector, 0, quiet ?? PgTimelineModel.NoneReported, startUtc, endUtc, timer: null);
             return new(rows, string.IsNullOrEmpty(status) ? null : status, truncated);
         }
 
@@ -44,29 +44,29 @@ public partial class ViewerServerTab
         {
             var page = await data.GetPgTimelineLogEventsAsync(serverId, startUtc, endUtc, family, rank, limit + 1);
             var (rows, truncated) = Cap(page.Rows, limit);
-            return Answer(rows, "pg_log_events", quiet, truncated);
+            return await Answer(rows, "pg_log_events", quiet, truncated);
         }
 
         await PgTimelineContent.LoadTimelineAsync(new PgTimelineView.Source(
             async () =>
             {
                 var (arm, rows) = await data.GetPgTimelineWaitLoadAsync(serverId, startUtc, endUtc);
-                return Answer(rows, arm == DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative ? "pg_wait_stats" : "pg_wait_sampling",
+                return await Answer(rows, arm == DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative ? "pg_wait_stats" : "pg_wait_sampling",
                     PgTimelineModel.Quiet("wait load"));
             },
-            async () => Answer(await data.GetPgCpuUtilizationAsync(serverId, startUtc, endUtc), "pg_cpu_utilization", PgTimelineModel.Quiet("instance CPU")),
-            async () => Answer(await data.GetPgTimelineServerTrendAsync(serverId, startUtc, endUtc), "pg_database_stats", PgTimelineModel.Quiet("server transactions")),
-            async () => Answer(await data.GetPgTimelineCheckpointTrendAsync(serverId, startUtc, endUtc), "pg_write_stats", PgTimelineModel.Quiet("checkpoints")),
-            async () => Answer(await data.GetPgBlockingChainsAsync(serverId, startUtc, endUtc, PgTimelineBlockingLimit), "pg_blocking"),
-            async () => Answer(await data.GetPgDeadlocksAsync(serverId, startUtc, endUtc, PgTimelineDeadlockLimit), "pg_deadlocks"),
-            async () => Answer(await data.GetPgServerConfigChangesAsync(serverId, startUtc, endUtc, ViewerDataService.PgConfigChangesRowCap), "pg_server_config"),
+            async () => await Answer(await data.GetPgCpuUtilizationAsync(serverId, startUtc, endUtc), "pg_cpu_utilization", PgTimelineModel.Quiet("instance CPU")),
+            async () => await Answer(await data.GetPgTimelineServerTrendAsync(serverId, startUtc, endUtc), "pg_database_stats", PgTimelineModel.Quiet("server transactions")),
+            async () => await Answer(await data.GetPgTimelineCheckpointTrendAsync(serverId, startUtc, endUtc), "pg_write_stats", PgTimelineModel.Quiet("checkpoints")),
+            async () => await Answer(await data.GetPgBlockingChainsAsync(serverId, startUtc, endUtc, PgTimelineBlockingLimit), "pg_blocking"),
+            async () => await Answer(await data.GetPgDeadlocksAsync(serverId, startUtc, endUtc, PgTimelineDeadlockLimit), "pg_deadlocks"),
+            async () => await Answer(await data.GetPgServerConfigChangesAsync(serverId, startUtc, endUtc, ViewerDataService.PgConfigChangesRowCap), "pg_server_config"),
             () => LogsAsync(null, errorRank, PgTimelineModel.LogsLimit, PgTimelineModel.NoneReported),
             () => LogsAsync(PgLogFamilies.Autovacuum, 0, PgTimelineModel.VacuumLimit, PgTimelineModel.NoneLogged),
             async () =>
             {
                 var page = await data.GetPgInstanceEventsAsync(serverId, startUtc, endUtc, PgTimelineModel.EventsLimit + 1);
                 var (rows, truncated) = Cap(page.Rows, PgTimelineModel.EventsLimit);
-                return Answer(rows, "pg_instance_events", truncated: truncated);
+                return await Answer(rows, "pg_instance_events", truncated: truncated);
             },
             async () =>
             {

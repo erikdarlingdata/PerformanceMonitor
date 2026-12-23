@@ -32,6 +32,33 @@ public partial class LocalDataService
     /// the caller has none. Required (#3967): it tells a server whose history has aged out of the archive from one that never collected.</param>
     public async Task<ServerSummaryItem?> GetServerSummaryAsync(int serverId, string displayName, DateTime? registeredAtUtc)
     {
+        var summary = await ReadServerSummaryAsync(serverId, displayName, registeredAtUtc);
+        if (summary is null)
+        {
+            return null;
+        }
+
+        /* #12948: a count of 0 is an all-clear only when a collector watched the hour. Asked after the read above has closed its
+           connection. A judge read that fails logs one line and counts as not watched. */
+        var end = DateTime.UtcNow;
+        var start = end.AddHours(-1);
+        if (summary.BlockingCount == 0)
+        {
+            summary.BlockingWatched = (await JudgeWatchedRangeAsync(serverId, "blocked_process_report", start, end)).IsAllClear
+                || (await JudgeWatchedRangeAsync(serverId, "dmv_blocking_snapshot", start, end)).IsAllClear;
+        }
+
+        if (summary.DeadlockCount == 0)
+        {
+            summary.DeadlocksWatched = (await JudgeWatchedRangeAsync(serverId, "deadlocks", start, end)).IsAllClear;
+        }
+
+        return summary;
+    }
+
+    /// <summary>The stored figures of <see cref="GetServerSummaryAsync"/>, before it asks whether the hour was watched.</summary>
+    private async Task<ServerSummaryItem?> ReadServerSummaryAsync(int serverId, string displayName, DateTime? registeredAtUtc)
+    {
         /* #10946: the 1-hour blocking and deadlock counts read a table's hot rows alone when its Parquet archive holds nothing in
            that hour, and the archive view otherwise. Archival moves only rows older than its cutoff (7 days,
            ArchiveService.HotDataDays) out of the hot table, so the last hour is hot at every normal pass. It is not at every
@@ -640,6 +667,12 @@ public class ServerSummaryItem
     public double? MemoryMb { get; set; }
     public int BlockingCount { get; set; }
     public int DeadlockCount { get; set; }
+
+    /// <summary>#12948: false when no collector watched the counted hour, so a count of 0 says nothing.</summary>
+    public bool BlockingWatched { get; set; } = true;
+    public bool DeadlocksWatched { get; set; } = true;
+    internal bool BlockingIsMeasured => BlockingCount > 0 || BlockingWatched;
+    internal bool DeadlocksAreMeasured => DeadlockCount > 0 || DeadlocksWatched;
     public DateTime? LastCollectionTime { get; set; }
 
     /// <summary>
@@ -682,8 +715,8 @@ public class ServerSummaryItem
     /* #8304: an offline card has no hour counts to show. Its stored counts are from before the server went dark, and a green
        "0" under a red Offline reads as a healthy server, so Blocking and Deadlocks read "--" in the card's unknown grey, as
        CPU does for a reading it cannot show. The counts themselves stay on the item: the alert engine reads them. */
-    public string BlockingDisplay => ShowsNoLiveFigures ? "--" : BlockingCount > 0 ? BlockingCount.ToString() : "0";
-    public string DeadlockDisplay => ShowsNoLiveFigures ? "--" : DeadlockCount > 0 ? DeadlockCount.ToString() : "0";
+    public string BlockingDisplay => ShowsNoLiveFigures || !BlockingIsMeasured ? "--" : BlockingCount > 0 ? BlockingCount.ToString() : "0";
+    public string DeadlockDisplay => ShowsNoLiveFigures || !DeadlocksAreMeasured ? "--" : DeadlockCount > 0 ? DeadlockCount.ToString() : "0";
 
     /// <summary>
     /// How old the newest collection_log row for this server is, banded by the shared <see cref="ServerHealthClassifier.ClassifyFreshness"/>
@@ -885,8 +918,8 @@ public class ServerSummaryItem
     public SolidColorBrush CpuBrush => ShowsNoLiveFigures ? MakeBrush("#888888") : MakeBrush(CpuIsCritical ? "#E57373" : CpuIsElevated ? "#FFB74D" : ShownCpuPercentForAlert is null ? "#888888" : "#81C784");
     /* #8304: on a dark server the Blocking and Deadlocks rows read "--", so their dots take the same unknown grey as a CPU row
        with no shown figure; the gates below are read only for a reachable server, by the brush and the reason alike. */
-    public SolidColorBrush BlockingBrush => ShowsNoLiveFigures ? MakeBrush("#888888") : MakeBrush(BlockingIsElevated ? "#FFB74D" : "#81C784");
-    public SolidColorBrush DeadlockBrush => ShowsNoLiveFigures ? MakeBrush("#888888") : MakeBrush(DeadlocksAreElevated ? "#E57373" : "#81C784");
+    public SolidColorBrush BlockingBrush => ShowsNoLiveFigures || !BlockingIsMeasured ? MakeBrush("#888888") : MakeBrush(BlockingIsElevated ? "#FFB74D" : "#81C784");
+    public SolidColorBrush DeadlockBrush => ShowsNoLiveFigures || !DeadlocksAreMeasured ? MakeBrush("#888888") : MakeBrush(DeadlocksAreElevated ? "#E57373" : "#81C784");
     /// <summary>Severity sort rank, 0 = worst: offline, critical (red border), warning (amber border), else healthy.</summary>
     public int SeverityRank =>
         CardStatus == ServerCardStatus.Offline ? 0 :
@@ -1030,7 +1063,9 @@ public class ServerSummaryItem
                 var reason = StatusReason;
                 lines.Add(reason.Length > 0
                     ? "Needs attention: " + reason
-                    : "Every metric on this card is inside its threshold");
+                    : BlockingIsMeasured && DeadlocksAreMeasured
+                        ? "Every metric on this card is inside its threshold"
+                        : "Every metric with a reading on this card is inside its threshold");
             }
 
             lines.Add(CardTooltipAction);

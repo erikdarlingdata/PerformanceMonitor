@@ -129,7 +129,8 @@ internal static class McpRuntimePrecondition
         int serverId,
         string serverName,
         string collectorName,
-        string what)
+        string what,
+        (DateTime StartUtc, DateTime EndUtc)? range = null)
     {
         string? status;
         string? errorMessage;
@@ -145,7 +146,15 @@ internal static class McpRuntimePrecondition
             return null;
         }
 
-        return CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc);
+        var message = CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc);
+        if (message is null || range is not { } asked)
+        {
+            return message;
+        }
+
+        /* #12948: one clean run says nothing for the part of the range nobody watched. */
+        var watched = await dataService.JudgeWatchedRangeAsync(serverId, collectorName, asked.StartUtc, asked.EndUtc);
+        return CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc, watched);
     }
 
     /// <summary>

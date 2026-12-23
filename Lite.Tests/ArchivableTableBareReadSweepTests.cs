@@ -149,6 +149,10 @@ public class ArchivableTableBareReadSweepTests
            that is due anyway, and the run it makes is then a live row. */
         [("RemoteCollectorService.RunTime.cs", "collection_log")] = 1,
 
+        /* #12953: the object usage day groups read the hot table live beside the kept rows of the archive files, and an empty arm of it gives
+           the listed files the table's columns. The archive arm is the kept rows and the listed files. */
+        [("DuckDbInitializer.ArchiveDayRows.cs", "query_store_stats")] = 2,
+
         /* #11244: the hot half of the last system_health capture. The hot table answers first, and the archive view is read when the hot
            table holds nothing, when the archive's span says it may hold a newer row, or when that span is unknown. */
         [("LocalDataService.SystemEvents.cs", "system_health_events")] = 1,

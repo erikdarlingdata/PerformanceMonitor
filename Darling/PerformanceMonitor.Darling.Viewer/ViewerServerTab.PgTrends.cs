@@ -133,11 +133,6 @@ public partial class ViewerServerTab
 
         var db = dbTask.Result;
         var d = db.Points;
-        PerformanceMonitor.Ui.EmptyState.SetMessage(PgDatabaseTrendNote, d.Count == 0
-            ? PanelNote("pg_database_stats", 0,
-                "No differenced intervals for the busiest database in this window. A trend needs at least two snapshots, so a short window is legitimately empty here.")
-            : $"Database Trend: {db.Subject}, {(d.Any(p => p.TempBytes > 0) ? "the biggest temp-file spiller in this window" : "the busiest by block access in this window (nothing spilled)")}, {BucketSentence(db.BucketMinutes)}. "
-              + "Hit % is per interval, and Worst Hit % is the worst interval in a bucket.");
         RenderPgTrendPanels(PgDatabaseTrendHost, new[]
         {
             new PgTrendPanel("PgDb_Percent", "Percent", "%", d.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
@@ -159,11 +154,6 @@ public partial class ViewerServerTab
 
         var q = qTask.Result;
         var qp = q.Points;
-        PerformanceMonitor.Ui.EmptyState.SetMessage(PgQueryDurationTrendNote, qp.Count == 0
-            ? PanelNote("pg_statement_stats", 0,
-                "No statement recorded execution time in this window, so there is nothing to follow.")
-            : $"Query Duration Trend: query id {q.Subject}, the statement with the most execution time in this window, {BucketSentence(q.BucketMinutes)}. "
-              + "A step that persists is a plan or index change.");
         RenderPgTrendPanels(PgQueryDurationTrendHost, new[]
         {
             new PgTrendPanel("PgQuery_Duration", "Avg ms/exec", "ms", qp.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
@@ -174,6 +164,18 @@ public partial class ViewerServerTab
                 new PgTrendLine("Calls/sec", Times(qp, p => p.CollectionTimeUtc), Values(qp, p => p.CallsPerSecond)),
             }),
         }, startUtc, endUtc);
+
+        /* #12948: the notes come after the charts, so the read behind an empty one holds no chart up. */
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgDatabaseTrendNote, d.Count == 0
+            ? await WatchedPanelNoteAsync("pg_database_stats", 0,
+                "No differenced intervals for the busiest database in this window. A trend needs at least two snapshots, so a short window is legitimately empty here.", startUtc, endUtc, timer)
+            : $"Database Trend: {db.Subject}, {(d.Any(p => p.TempBytes > 0) ? "the biggest temp-file spiller in this window" : "the busiest by block access in this window (nothing spilled)")}, {BucketSentence(db.BucketMinutes)}. "
+              + "Hit % is per interval, and Worst Hit % is the worst interval in a bucket.");
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgQueryDurationTrendNote, qp.Count == 0
+            ? await WatchedPanelNoteAsync("pg_statement_stats", 0,
+                "No statement recorded execution time in this window, so there is nothing to follow.", startUtc, endUtc, timer)
+            : $"Query Duration Trend: query id {q.Subject}, the statement with the most execution time in this window, {BucketSentence(q.BucketMinutes)}. "
+              + "A step that persists is a plan or index change.");
     }
 
     /// <summary>The Waits tab's Wait Trend: the window's dominant wait event over time, from the arm this server's wait history
@@ -191,9 +193,9 @@ public partial class ViewerServerTab
 
         ShowNote(PgWaitTrendNote, p.Count == 0
             ? engineCounters
-                ? PanelNoteParts(collector, 0,
+                ? await WatchedPanelNotePartsAsync(collector, 0,
                     "There is no wait time to chart in this window.",
-                    "No wait time for a wait event in this window on the engine's cumulative counters. A point needs a collection with a measured interval, so a window holding only an event's first collection is legitimately empty here even while the event is being counted.")
+                    "No wait time for a wait event in this window on the engine's cumulative counters. A point needs a collection with a measured interval, so a window holding only an event's first collection is legitimately empty here even while the event is being counted.", startUtc, endUtc, timer)
                 : PanelNoteParts(collector, 0,
                     "There are no wait samples to chart in this window.",
                     "No samples for a wait event in this window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here even while the event is being sampled.")
@@ -218,12 +220,6 @@ public partial class ViewerServerTab
             : await Timed(timer, "PostgreSQL I/O trend read", _dataService.GetPgIoTrendAsync(_server.ServerId, startUtc, endUtc));
         var p = trend.Points;
 
-        PerformanceMonitor.Ui.EmptyState.SetMessage(PgIoTrendNote, p.Count == 0
-            ? PanelNote("pg_io_stats", 0,
-                "No I/O samples for the busiest backend and context in this window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here.")
-            : $"I/O Trend: {trend.Subject}, the busiest backend and context in this window, per second, {BucketSentence(trend.BucketMinutes)}. "
-              + "Avg read ms is blank unless track_io_timing is on."
-              + (trend.WriteCountersTracked ? "" : " This server has no write counters (Amazon Aurora does not write data files), so writes are not plotted."));
         RenderPgTrendPanels(PgIoTrendHost, new[]
         {
             new PgTrendPanel("PgIo_Ops", "Operations/sec", "ops/s", p.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
@@ -238,5 +234,13 @@ public partial class ViewerServerTab
             new PgTrendPanel("PgIo_Bytes", "Read Bytes/sec", "bytes/s", p.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
                 new PgTrendLine("Read Bytes/sec", Times(p, x => x.CollectionTimeUtc), Values(p, x => trend.BytesShown ? x.ReadBytesPerSecond : null))).ToList()),
         }, startUtc, endUtc);
+
+        /* #12948: the note comes after the charts, so the read behind an empty one holds no chart up. */
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgIoTrendNote, p.Count == 0
+            ? await WatchedPanelNoteAsync("pg_io_stats", 0,
+                "No I/O samples for the busiest backend and context in this window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here.", startUtc, endUtc, timer)
+            : $"I/O Trend: {trend.Subject}, the busiest backend and context in this window, per second, {BucketSentence(trend.BucketMinutes)}. "
+              + "Avg read ms is blank unless track_io_timing is on."
+              + (trend.WriteCountersTracked ? "" : " This server has no write counters (Amazon Aurora does not write data files), so writes are not plotted."));
     }
 }

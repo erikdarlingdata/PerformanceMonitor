@@ -90,6 +90,23 @@ public partial class ViewerServerTab
                 grid.ItemsSource = null;
             }
 
+            /* #12943: the failure is written on one note, so a load's other notes must not keep the earlier range's sentence. */
+            TextBlock[] others = note == PgSessionStatesNote
+                ? [PgXminNote, PgAutovacuumNote, PgWraparoundNote, PgWraparoundTablesNote, PgPlanCaptureNote]
+                : note == PgTableBloatNote ? [PgIndexUsageNote] : [];
+            foreach (var other in others)
+            {
+                ShowNote(other, new PanelNoteText(string.Empty, null));
+            }
+
+            TextBlock[] banners = note == PgSessionStatesNote
+                ? [PgSessionStatesDataStartBanner, PgXminDataStartBanner, PgAutovacuumDataStartBanner]
+                : note == PgTableBloatNote ? [PgTableBloatDataStartBanner, PgIndexUsageDataStartBanner] : [];
+            foreach (var banner in banners)
+            {
+                banner.Visibility = Visibility.Collapsed;
+            }
+
             var text = ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL {name}", null, 0, failure, hasRange: true);
             /* The Overview note is shared by two sections, so a second failure is added to the first. */
             var earlier = note == PgOverviewNote && note.Text != ViewerPostgresTabs.NoteFor("overview") ? note.Text + " " : "";

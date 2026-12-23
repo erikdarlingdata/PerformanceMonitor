@@ -1,0 +1,275 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using NpgsqlTypes;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+
+namespace PerformanceMonitor.Darling.Storage;
+
+/// <summary>
+/// How much of a range one collector watched, from <c>collection_log</c> (#12948). The MCP tools, the web endpoints and the Viewer
+/// call <see cref="JudgeAsync"/>, each on its own data source. The rule and the sentences are in <see cref="WatchedRange"/>.
+/// Lite's twin is <c>LocalDataService.JudgeWatchedRangeAsync</c>.
+/// </summary>
+public static class CollectorWatchReader
+{
+    /// <summary>$1 server_id, $2 collector, $3 start, $4 end, $5 gap in minutes. A hole is cut to the part inside the range.</summary>
+    public const string WatchSql = $$"""
+        WITH ok AS (
+            SELECT collection_time AS t, status AS s, rows_collected AS n, {{CollectorWatchRules.GoodRunPredicateSql}} AS ok,
+                   collection_time > $3 AND collection_time <= $4 AS i
+            FROM collect.collection_log
+            WHERE server_id = $1
+            AND   collector_name = $2
+            AND   collection_time > $3 - make_interval(mins => $5)
+            AND   collection_time <= $4 + make_interval(mins => $5)
+        ), r AS (
+            SELECT ok.*, MAX(t) FILTER (WHERE ok) OVER (ORDER BY t ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS p
+            FROM ok
+        ), g AS (
+            SELECT r.*, GREATEST(p, $3) AS c
+            FROM r
+        )
+        SELECT COUNT(*) FILTER (WHERE ok AND i),
+               COUNT(*) FILTER (WHERE NOT ok AND i),
+               COUNT(*) FILTER (WHERE s = 'SESSION_MISSING' AND i),
+               MIN(t) FILTER (WHERE ok AND t <= $4),
+               MAX(t) FILTER (WHERE ok AND t <= $4),
+               MIN(t) FILTER (WHERE ok AND t > $4),
+               CAST(SUM(n) FILTER (WHERE ok AND i) AS bigint),
+               COUNT(*) FILTER (WHERE ok AND i AND p IS NOT NULL AND t - c > make_interval(mins => $5)),
+               (ARRAY_AGG(c ORDER BY t - c DESC, t) FILTER (WHERE ok AND i AND p IS NOT NULL))[1],
+               (ARRAY_AGG(t ORDER BY t - c DESC, t) FILTER (WHERE ok AND i AND p IS NOT NULL))[1],
+               CAST(EXTRACT(EPOCH FROM PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY t - p) FILTER (WHERE ok AND p IS NOT NULL)) / 60 AS double precision),
+               (ARRAY_AGG(s ORDER BY t DESC) FILTER (WHERE NOT ok AND i))[1],
+               MAX(t) FILTER (WHERE NOT ok AND i)
+        FROM g
+        """;
+
+    private const string ServerSql = """
+        SELECT server_id, server_name, created_date
+        FROM collect.servers
+        WHERE ($1::integer IS NOT NULL AND server_id = $1)
+        OR    ($1::integer IS NULL AND server_name = $2)
+        """;
+
+    private const string ScheduleSql = """
+        SELECT server_id, frequency_minutes
+        FROM config.config_collector_schedules
+        WHERE LOWER(collector_name) = LOWER($2)
+        AND   (server_id = $1 OR server_id IS NULL)
+        """;
+
+    private const string RunTimeSql = """
+        SELECT server_id, run_at_minute
+        FROM config.config_collector_run_times
+        WHERE LOWER(collector_name) = LOWER($2)
+        AND   (server_id = $1 OR server_id IS NULL)
+        """;
+
+    private sealed record Layer(int? ServerId, string CollectorName, int? FrequencyMinutes, int? RunAtMinute) : IScheduleFrequencyOverride;
+
+    /// <summary>
+    /// The verdict for one collector, or a failed read's <see cref="WatchVerdict.Unknown"/>: this never throws except on the
+    /// caller's cancel. For two collectors combine two calls with <see cref="WatchVerdict.Either"/> or <see cref="WatchVerdict.Both"/>.
+    /// </summary>
+    /// <param name="serverId">The server, or null to find it by <paramref name="serverName"/>.</param>
+    /// <param name="formatTime">Writes a UTC instant in the screen's display time zone. Null: UTC, as the MCP texts do.</param>
+    /// <param name="overRows">True for a banner above rows, which must not say nothing was found.</param>
+    /// <param name="onFailure">Told of a failed read, for the caller's log.</param>
+    public static async Task<WatchVerdict> JudgeAsync(
+        NpgsqlDataSource postgres, int? serverId, string? serverName, string collectorName, DateTime startUtc, DateTime endUtc,
+        Func<DateTime, string>? formatTime = null, bool overRows = false, Action<Exception>? onFailure = null,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var range = await ReadAsync(postgres, serverId, serverName, collectorName, startUtc, endUtc, cancellationToken);
+            return range?.Judge(formatTime, overRows) ?? WatchVerdict.Unknown;
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        {
+            onFailure?.Invoke(ex);
+            return WatchVerdict.Unknown;
+        }
+    }
+
+    /// <summary>The facts behind <see cref="JudgeAsync"/>. Null for a server or a collector nobody knows.</summary>
+    public static async Task<WatchedRange?> ReadAsync(
+        NpgsqlDataSource postgres, int? serverId, string? serverName, string collectorName, DateTime startUtc, DateTime endUtc,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentException.ThrowIfNullOrEmpty(collectorName);
+
+        var now = DateTime.UtcNow;
+        var start = DateTime.SpecifyKind(startUtc, DateTimeKind.Utc);
+        var end = WatchedRange.ClipEnd(DateTime.SpecifyKind(endUtc, DateTimeKind.Utc), now);
+
+        int id;
+        string name;
+        DateTime? added;
+        await using (var command = Command(postgres, ServerSql))
+        {
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)serverId ?? DBNull.Value });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)serverName ?? DBNull.Value });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return null;
+            }
+
+            (id, name, added) = (reader.GetInt32(0), reader.GetString(1), Utc(reader, 2));
+        }
+
+        if (CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes(
+                collectorName, id, await ReadLayersAsync(postgres, id, collectorName, cancellationToken)) is not int interval)
+        {
+            return null;
+        }
+
+        var gap = WatchedRange.Gap(start, end, interval);
+        var range = new WatchedRange(
+            collectorName, start, end, interval, CollectorWatchRules.CatchesUp(collectorName),
+            LogFromUtc: now.AddDays(-DarlingRetentionHorizons.CollectionLogRetentionDays), ServerAddedUtc: added);
+
+        await using (var command = Command(postgres, WatchSql))
+        {
+            AddServerAndCollector(command, id, collectorName);
+            AddTimestamp(command, start);
+            AddTimestamp(command, end);
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (int)gap.TotalMinutes });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            await reader.ReadAsync(cancellationToken);
+            range = range with
+            {
+                OkRuns = reader.GetInt64(0),
+                OtherRuns = reader.GetInt64(1),
+                LostRuns = reader.GetInt64(2),
+                FirstOkUtc = Utc(reader, 3),
+                LastOkUtc = Utc(reader, 4),
+                NextOkUtc = Utc(reader, 5),
+                RowsStored = reader.IsDBNull(6) ? null : reader.GetInt64(6),
+                HoleCount = reader.GetInt64(7),
+                HoleFromUtc = Utc(reader, 8),
+                HoleToUtc = Utc(reader, 9),
+                TypicalMinutes = reader.IsDBNull(10) ? null : reader.GetDouble(10),
+                LastOtherStatus = reader.IsDBNull(11) ? null : reader.GetString(11),
+                LastOtherUtc = Utc(reader, 12),
+            };
+        }
+
+        /* Runs that stored nothing have no rows to lose, so the floor is asked only when it can change the verdict. */
+        if (range is not { RowsStored: 0 } && range.LastOkUtc is not null)
+        {
+            range = range with { HeldFromUtc = await HeldFromAsync(postgres, id, name, collectorName, start, end, gap, range.RowsStored > 0, cancellationToken) };
+        }
+
+        return range;
+    }
+
+    /// <summary>Where the collector's rows start, asked from one gap before the range so a daily collector's last rows count. A table
+    /// the floor cannot probe answers the start: nothing shows its rows are gone. A table with no purge schedule has only its oldest row
+    /// for an edge, so when <paramref name="runsStoredRows"/> and no row is left in the range, the rows are gone (null).</summary>
+    private static async Task<DateTime?> HeldFromAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, DateTime start, DateTime end, TimeSpan gap, bool runsStoredRows,
+        CancellationToken cancellationToken)
+    {
+        if (CollectorCatalog.Find(collectorName) is not { } schema
+            || !DataWindowFloor.Source.TryForCollectorTable(schema.TargetTable, out var source))
+        {
+            return start;
+        }
+
+        if (runsStoredRows && source.RetentionDefaultDays is null)
+        {
+            await using var command = Command(postgres,
+                $"SELECT EXISTS (SELECT 1 FROM {PgSchemaGenerator.CollectSchema}.{source.Relation} AS f WHERE f.server_id = $1 AND f.{source.TimeColumn} >= $2 AND f.{source.TimeColumn} <= $3)");
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            AddTimestamp(command, start - gap);
+            AddTimestamp(command, end);
+            if (await command.ExecuteScalarAsync(cancellationToken) is false)
+            {
+                return null;
+            }
+        }
+
+        var held = await DataWindowFloor.GetAsync(
+            postgres, [source], [serverName], start - gap, end, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+        return held is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null;
+    }
+
+    private static async Task<List<Layer>> ReadLayersAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken)
+    {
+        var frequencies = await ReadPairsAsync(postgres, ScheduleSql, serverId, collectorName, cancellationToken);
+        List<(int? ServerId, int? Value)> runTimes;
+        try
+        {
+            runTimes = await ReadPairsAsync(postgres, RunTimeSql, serverId, collectorName, cancellationToken);
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InsufficientPrivilege)
+        {
+            /* A store the service has not migrated yet has no run times. */
+            runTimes = [];
+        }
+
+        var layers = new List<Layer>();
+        foreach (var scope in new int?[] { null, serverId })
+        {
+            layers.Add(new Layer(
+                scope, collectorName,
+                frequencies.Find(f => f.ServerId == scope).Value,
+                runTimes.Find(r => r.ServerId == scope).Value));
+        }
+
+        return layers;
+    }
+
+    private static async Task<List<(int? ServerId, int? Value)>> ReadPairsAsync(
+        NpgsqlDataSource postgres, string sql, int serverId, string collectorName, CancellationToken cancellationToken)
+    {
+        var rows = new List<(int?, int?)>();
+        await using var command = Command(postgres, sql);
+        AddServerAndCollector(command, serverId, collectorName);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add((
+                reader.IsDBNull(0) ? null : Convert.ToInt32(reader.GetValue(0), System.Globalization.CultureInfo.InvariantCulture),
+                reader.IsDBNull(1) ? null : Convert.ToInt32(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture)));
+        }
+
+        return rows;
+    }
+
+    private static NpgsqlCommand Command(NpgsqlDataSource postgres, string sql)
+    {
+        var command = postgres.CreateCommand(sql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        return command;
+    }
+
+    private static void AddServerAndCollector(NpgsqlCommand command, int serverId, string collectorName)
+    {
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = collectorName });
+    }
+
+    private static void AddTimestamp(NpgsqlCommand command, DateTime utc) =>
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(utc, DateTimeKind.Unspecified) });
+
+    private static DateTime? Utc(NpgsqlDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : DateTime.SpecifyKind(reader.GetDateTime(ordinal), DateTimeKind.Utc);
+}

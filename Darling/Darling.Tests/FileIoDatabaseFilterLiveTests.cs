@@ -303,7 +303,7 @@ public sealed class FileIoDatabaseFilterLiveTests
             var quiet = JsonDocument.Parse(await DarlingMcpTrendTools.GetFileIoTrend(
                 postgres, ServerName, 1, end.AddDays(-30).ToString("o"), null, DatabaseFilter.All, TrendBudget.Chart, ct)).RootElement;
             Assert.Equal("empty", quiet.GetProperty("status").GetString());
-            Assert.Contains("not a report that nothing happened", quiet.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Contains("so nothing was watched.", quiet.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.DoesNotContain("genuinely quiet", quiet.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.Equal(JsonValueKind.Null, quiet.GetProperty("database_name").ValueKind);
 

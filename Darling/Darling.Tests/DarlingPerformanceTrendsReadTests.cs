@@ -88,8 +88,13 @@ public sealed class DarlingPerformanceTrendsReadTests
             /* ── sampled, but outside the window: a quiet window, and widening IS the move ── */
             await SeedProcedureAsync(connection, ct, HoursAgo(48), executions: 10, elapsedUs: 5_000_000);
             await SeedQueryAsync(connection, ct, HoursAgo(48), executions: 10, elapsedUs: 5_000_000);
-            await RecordRunAsync(connection, ct, "procedure_stats");
-            await RecordRunAsync(connection, ct, "query_stats");
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-3)));
+            /* #12948: both collectors ran over the whole hour. */
+            for (var minutes = 1; minutes <= 71; minutes += 10)
+            {
+                await RecordRunAsync(connection, ct, "procedure_stats", minutes);
+                await RecordRunAsync(connection, ct, "query_stats", minutes);
+            }
 
             var quietProcs = JsonDocument.Parse(
                 await DarlingMcpTrendTools.GetProcedureDurationTrend(postgres, ServerName, 1)).RootElement;
@@ -331,12 +336,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     /// server in a window when it holds a row there or the collection log records a run there: a sparse table's quiet window has the runs and no rows.
     /// #7167: it is five minutes, not thirty: a run on the 30-minute offline threshold ages past it before the read, and the empty answer turns unavailable.
     /// </summary>
-    private static Task RecordRunAsync(NpgsqlConnection connection, CancellationToken ct, string table) =>
+    private static Task RecordRunAsync(NpgsqlConnection connection, CancellationToken ct, string table, int minutesAgo = 5) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 VALUES ($1,$2,$3,$4,$5,100,'SUCCESS',0)",
             CollectionIdGenerator.Next(), ServerId, ServerName, CollectorCatalog.All.First(c => c.TargetTable == table).Name,
-            DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)));
+            DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-minutesAgo)));
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {

@@ -254,7 +254,7 @@ public partial class ServerTab : UserControl
     /// (<see cref="LocalDataService.GetQueriesTabWindowUtc"/>) through <see cref="RefreshWindowTruncatedBannerAsync"/>. Each
     /// surface calls it after its rows are bound, from the one method its read runs through.
     /// </summary>
-    private System.Threading.Tasks.Task RefreshStoredWindowBannerAsync(QueryWindowRelation relation, TextBlock banner, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshStoredWindowBannerAsync(QueryWindowRelation relation, TextBlock banner, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         return RefreshWindowTruncatedBannerAsync(relation, banner, startUtc, endUtc);

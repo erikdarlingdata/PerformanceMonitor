@@ -1281,6 +1281,17 @@ public partial class FinOpsTab : UserControl
         }
     }
 
+    internal const string HighImpactNoneFound = "No high-impact queries found for this time range.";
+
+    /// <summary>The empty High Impact grid's text: the watched-range sentence when query_stats did not watch the whole range (#12948).</summary>
+    internal static async System.Threading.Tasks.Task<string> HighImpactEmptyTextAsync(LocalDataService dataService, int serverId, int hoursBack, TimeZoneInfo zone)
+    {
+        var end = DateTime.UtcNow;
+        var verdict = await Task.Run(() => dataService.JudgeWatchedRangeAsync(serverId, "query_stats", end.AddHours(-hoursBack), end,
+            t => ServerTimeHelper.FormatInstant(t, zone, "yyyy-MM-dd HH:mm")));
+        return verdict.Sentence ?? HighImpactNoneFound;
+    }
+
     private async System.Threading.Tasks.Task LoadHighImpactQueriesAsync(int serverId, System.Threading.CancellationToken cancellationToken = default)
     {
         if (_dataService == null) return;
@@ -1290,7 +1301,11 @@ public partial class FinOpsTab : UserControl
         {
             var hoursBack = LiteTimeRange.HoursBackOf(HighImpactTimeRangePicker, 24);
             var data = await Task.Run(() => _dataService.GetHighImpactQueriesAsync(serverId, hoursBack, cancellationToken));
+            var emptyText = data.Count == 0
+                ? await HighImpactEmptyTextAsync(_dataService, serverId, hoursBack, await SelectedServerDayZoneAsync(serverId))
+                : HighImpactNoneFound;
             if (_loads.Superseded(nameof(LoadHighImpactQueriesAsync), gen)) return;
+            HighImpactNoDataMessage.Text = emptyText;
             _highImpactFilterMgr!.UpdateData(data);
             HighImpactNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             HighImpactCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "high-impact query", "high-impact queries") : "";

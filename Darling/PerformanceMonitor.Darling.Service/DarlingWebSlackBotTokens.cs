@@ -24,7 +24,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// #7656: the web Admin page's write of the Slack bot token and app-level token (<c>PUT /api/slack-bot-tokens</c>). Each is sealed for its
 /// own slot with no proxy (<see cref="NotificationRouteWriter.SealNewSettingsValue"/>, as the Viewer and the channels tool seal) and written
 /// through the store's <c>set_notification_channels</c>, which stores only sealed text or empty. A field left out, null or blank keeps the
-/// saved token, <c>-</c> removes it. The answer says set or not set and never carries a value. A refused value is named by field, never echoed.
+/// saved token, <c>-</c> removes it, and a token without its Slack prefix is refused (#12974). The answer says set or not set and never carries a value. A refused value is named by field, never echoed.
 /// </summary>
 internal static class DarlingWebSlackBotTokens
 {
@@ -69,6 +69,11 @@ internal static class DarlingWebSlackBotTokens
             if (text.Length == 0)
             {
                 continue;
+            }
+
+            if (text != NotificationRouteWriter.ClearMarker && NotificationRouteWriter.SlackTokenRefusal(slot, text, label) is { } prefixRefusal)
+            {
+                return ([], [], prefixRefusal);
             }
 
             try

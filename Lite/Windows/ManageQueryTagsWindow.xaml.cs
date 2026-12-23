@@ -395,6 +395,12 @@ public partial class ManageQueryTagsWindow : Window
     {
         if (ReadForm() is { } form)
         {
+            if (_serverChoices.All(c => c.Id != form.ServerId))
+            {
+                StatusText.Text = "That server was removed. Pick another server for the new rule.";
+                return;
+            }
+
             await WriteAsync("adding the rule", "Add rule", () => Task.Run(() => _model.AddRuleAsync(form)));
         }
     }

@@ -1287,11 +1287,12 @@ internal static class McpHelpers
     /// #4966: builds the message of an empty answer, replacing only the claim clause. The <paramref name="factual"/> first sentence,
     /// without its closing period, is kept. A covered window reads <paramref name="factual"/> + <paramref name="coveredClaim"/>. A cut
     /// window (<paramref name="windowTruncated"/>) reads <paramref name="factual"/> + ". " + <see cref="CutWindowClaim"/> for
-    /// <paramref name="effectiveStart"/>. <paramref name="tail"/> follows the claim on both branches.
+    /// <paramref name="effectiveStart"/>. <paramref name="tail"/> follows the claim on both branches. <paramref name="note"/> is the
+    /// watched-range sentence (#12948), which takes the cut claim's place because it names both ends.
     /// </summary>
     public static string QuietUnlessCut(
-        bool windowTruncated, string? effectiveStart, string factual, string coveredClaim, string tail = "") =>
+        bool windowTruncated, string? effectiveStart, string factual, string coveredClaim, string tail = "", string? note = null) =>
         windowTruncated
-            ? factual + ". " + CutWindowClaim(effectiveStart) + tail
+            ? factual + ". " + (note ?? CutWindowClaim(effectiveStart)) + tail
             : factual + coveredClaim + tail;
 }
