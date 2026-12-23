@@ -189,7 +189,8 @@ export function fanout(read, params, specs, intro = null) {
            SPEC rather than per fetch, because a fanout's specs slice one response into panels that are not
            all pages of a population - the aggregate one beside a capped row list is exactly the pairing
            where only one of them needs saying so. */
-        const note = spec.noteKey ? getPath(res.data, spec.noteKey) : null;
+        /* #12836: `noteFrom` composes the note from the answer, as renderPanel's does. */
+        const note = typeof spec.noteFrom === "function" ? spec.noteFrom(res.data) : spec.noteKey ? getPath(res.data, spec.noteKey) : null;
         /* A fanout line chart names its chart-menu "at This Time" item with spec.atTimeItem, as linePanel() does with
            opts.atTimeItem; Active Queries when it names none. */
         /* #7593: `dropWhenNote` names the series and columns the note says are not shown, so the legend and the grid agree with the sentence above them. */

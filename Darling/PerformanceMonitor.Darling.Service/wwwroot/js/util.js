@@ -743,7 +743,7 @@ function floorSpanLead(source, desc) {
  * `window_truncated: true` and a `truncation_note` naming where the data starts (in the browser's zone by the time a
  * read reaches here: readTool composes it with windowNoteText). Null for any other response,
  * which is every window the table covered, a quiet start included. `desc` is the panel's descriptor: a grid or a stat
- * tile draws the note, a chart does not (its time axis already spans the asked range and shows the empty span), and a grid that names
+ * tile draws the note, a chart does not (its time axis already spans the asked range and shows the empty span) unless it sets `dataStartNote` (#12836), and a grid that names
  * `truncation_note` as its own note (the Queries tab's grids, #4231) draws it there, not twice. A stat is safe to draw: a tile over a
  * snapshot read that takes no `hours` never gets the fields from the server. A panel over the NEWEST snapshot of a read that also
  * serves a window (the `grants` half of the memory reads, Automatic Tuning) sets `windowNote: false`, because its rows are a moment,
@@ -768,7 +768,7 @@ export function windowFloorStrip(data, desc) {
     if (typeof note !== "string" || !note.trim()) return null;
     /* #8929: a note written for an MCP caller says "covers effective_hours_back"; this page says the span the reply states. */
     const span = effectiveSpanText(source.effective_hours_back);
-    if (!chart) {
+    if (!chart || desc.dataStartNote === true) {
       if (span) return noticeStrip(note.replace(/\beffective_hours_back, not hours_back\b/g, "only " + span + " of the time range").replace(/\beffective_hours_back\b/g, span));
       /* #9116: a read that sends no `effective_hours_back` (the heat map's reply carries `effective_start` and `window_end`) names where its data starts in
          the same form, from those two instants, when the panel's descriptor says what to call itself (`floorSpan`). */

@@ -304,7 +304,11 @@ public static class PgTableTuning
         QueryStoreTopDailyServerDayIndexName,
         QueryStoreTextLookupIndexName,
         QueryStoreFailingRowIndexName,
+        WaitStatsQdsIndexName,
     };
+
+    /// <summary>#12859: <c>(server_id, collection_time)</c> over the <c>QDS_</c> rows of <c>collect.wait_stats</c>.</summary>
+    public const string WaitStatsQdsIndexName = "idx_wait_stats_qds";
 
     /// <summary>True for an index whose build shares the start's build time budget.</summary>
     internal static bool SharesStartBuildBudget(string indexName) => s_startBuildBudget.Contains(indexName);
@@ -1106,6 +1110,9 @@ public static class PgTableTuning
            WHY THE START PATH: as for QueryStoreTextLookupIndexName. The hourly pass never builds it, and it shares the start's build
            time budget (s_startBuildBudget, #9795). */
         "CREATE INDEX IF NOT EXISTS " + QueryStoreFailingRowIndexName + " ON collect.query_store_stats (server_id, collection_time) WHERE execution_type_desc IN ('Aborted', 'Exception')",
+        /* #12859: get_query_store_clutter's wait read (DarlingQueryStoreClutterReader.QdsWaitsSql) writes this predicate word for word.
+           A compressed chunk gets an empty index and is read through its columnar scan. */
+        "CREATE INDEX IF NOT EXISTS " + WaitStatsQdsIndexName + " ON collect.wait_stats (server_id, collection_time) WHERE wait_type LIKE 'QDS\\_%'",
     };
 
     /// <summary>
