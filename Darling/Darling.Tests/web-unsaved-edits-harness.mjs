@@ -185,7 +185,8 @@ const scenarios = {
     await flush();
     out.link = seen();
     await press("Stay");
-    /* The held link's entry now carries the editor's address, so the first Back stays on the editor. */
+    /* Cancel and the link each left an entry that carries the editor's address, so two Backs stay on the editor. */
+    history.back();
     history.back();
     await flush();
     out.firstBack = seen();
