@@ -11,6 +11,7 @@ using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis.Recommendations;
 using PerformanceMonitorLite.Controls;
@@ -302,6 +303,30 @@ VALUES ($1, $2, $3, $4, $2, 'wait_info', '<event name=""wait_info""/>')",
         }
     }
 
+    /// <summary>A reload with no stored card is "All clear" only when the hours the last pass covered were watched.</summary>
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    [InlineData(Failed)]
+    public async Task RecommendationsReload_WithNoCard_SaysWhatWasWatched(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 4, "wait_stats");
+
+        var note = await RecommendationsTab.UnwatchedNoteAsync(Service(), _serverId, ServerClock.Utc);
+        var vm = LiteRecommendationsViewModel.FromGenerated([], ServerClock.Utc, note, replicaNote: null);
+
+        if (shape == Held)
+        {
+            Assert.Equal(LiteRecommendationsState.Empty, vm.State);
+        }
+        else
+        {
+            Assert.Equal(LiteRecommendationsState.WindowEmpty, vm.State);
+            AssertSentence(shape, vm.WindowEmptyMessage);
+        }
+    }
+
     [Theory]
     [InlineData(1.0, LiteRecommendationsState.Empty)]
     [InlineData(0.4, LiteRecommendationsState.WindowEmpty)]
@@ -309,7 +334,7 @@ VALUES ($1, $2, $3, $4, $2, 'wait_info', '<event name=""wait_info""/>')",
     {
         var coverage = new WindowCoverage { NominalMs = 14_400_000, ObservedMs = 14_400_000 * observed, SampleCount = 10 };
 
-        var vm = LiteRecommendationsViewModel.FromGenerated([], null, coverage, replicaNote: null);
+        var vm = LiteRecommendationsViewModel.FromGenerated([], null, WindowCoverage.NotAllClearNote(coverage, null), replicaNote: null);
 
         Assert.Equal(state, vm.State);
         Assert.Equal(state == LiteRecommendationsState.WindowEmpty, vm.WindowEmptyMessage.StartsWith("PARTIAL COVERAGE: ", StringComparison.Ordinal));

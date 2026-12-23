@@ -61,8 +61,8 @@ public sealed record AnalysisStateMarker(bool InsufficientData, string? Message,
 {
     /// <summary>
     /// True when the marker records a WINDOW-EMPTY pass (#3524, #3551): the pass cleared the 24h gate (<see cref="InsufficientData"/> false)
-    /// but collected zero facts, so a collector is dead or a target unreachable. Encoded as false-with-a-message, a shape only the worker's
-    /// window-empty arm writes. The Recommendations tab then shows the "collection appears broken" notice instead of the all-clear.
+    /// but collected zero facts, so a collector is dead or a target unreachable, or found nothing over a window it saw only part of or
+    /// could not fully read (#12948). Encoded as false-with-a-message. The Recommendations tab then shows the message instead of the all-clear.
     /// </summary>
     public bool WindowEmpty => !InsufficientData && !string.IsNullOrEmpty(Message);
 

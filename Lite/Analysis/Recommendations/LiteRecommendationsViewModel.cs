@@ -325,21 +325,18 @@ public sealed class LiteRecommendationsViewModel
     }
 
     /// <summary>
-    /// The view-model of a pass that just ran (#12948). A pass that saw only part of its window is not "All clear": with no card
-    /// it shows the coverage in place of the all-clear, and with cards the coverage joins the note above them.
+    /// The view-model of a pass that just ran (#12948). <paramref name="notAllClear"/> says why its empty result is not "All clear"
+    /// (<see cref="WindowCoverage.NotAllClearNote"/>): with no card it takes the all-clear's place, and with cards it joins the note above them.
     /// </summary>
     public static LiteRecommendationsViewModel FromGenerated(
-        IReadOnlyList<LiteRecommendationItem> items, ServerClock? serverClock, WindowCoverage? coverage, string? replicaNote)
+        IReadOnlyList<LiteRecommendationItem> items, ServerClock? serverClock, string? notAllClear, string? replicaNote)
     {
-        var partial = coverage is { IsPartial: true }
-            ? $"PARTIAL COVERAGE: {coverage.Describe()}. The unobserved stretch could have held anything, and nothing here speaks for it."
-            : null;
-        if (partial is not null && items.Count == 0)
+        if (notAllClear is not null && items.Count == 0)
         {
-            return WindowEmpty(string.IsNullOrWhiteSpace(replicaNote) ? partial : partial + " " + replicaNote);
+            return WindowEmpty(string.IsNullOrWhiteSpace(replicaNote) ? notAllClear : notAllClear + " " + replicaNote);
         }
 
-        return FromItems(items, serverClock).WithReplicaNote(string.Join(" ", new[] { partial, replicaNote }.Where(n => !string.IsNullOrWhiteSpace(n))));
+        return FromItems(items, serverClock).WithReplicaNote(string.Join(" ", new[] { notAllClear, replicaNote }.Where(n => !string.IsNullOrWhiteSpace(n))));
     }
 
     /// <summary>
