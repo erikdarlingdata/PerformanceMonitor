@@ -33,19 +33,50 @@ public partial class ServerTab : UserControl
         : !hasRecent ? "No Query Store data in the selected time range."
         : "No query regressed against the 7 days before.";
 
+    /// <summary>What the rows alone do not say: the row cap, a baseline shorter than 7 days, and the dropped databases left out. Empty when none applies.</summary>
+    internal static string RegressionsNote(int shown, int total, string? baselineStartLocal, IReadOnlyList<string>? leftOut)
+    {
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        var parts = new List<string>();
+        if (total > shown)
+        {
+            parts.Add(string.Create(culture, $"Showing the top {shown:N0} of {total:N0}, ranked by total added duration."));
+        }
+
+        if (baselineStartLocal is not null)
+        {
+            parts.Add($"The baseline starts at {baselineStartLocal}: older data is not stored.");
+        }
+
+        if (leftOut is { Count: > 0 })
+        {
+            parts.Add($"Dropped databases left out: {string.Join(", ", leftOut)}.");
+        }
+
+        return string.Join(" ", parts);
+    }
+
     internal async Task LoadQueryStoreRegressionsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var databases = SelectedDatabaseFilter;
         try
         {
+            /* As get_query_store_regressions: dropped databases leave the ranking (#6654), and the rates divide from the data start (#6750). */
+            var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+            var baselineStart = startUtc.AddDays(-LocalDataService.BaselineLookbackDays);
+            var leftOutRead = Task.Run(() => _dataService.GetDatabasesLeftOutOfRankingAsync(_serverId, databases, baselineStart, endUtc));
+            var floorRead = Task.Run(() => _dataService.GetQueryWindowFloorAsync(QueryWindowRelation.QueryStoreStats, _serverId, baselineStart, endUtc));
+            await Task.WhenAll(leftOutRead, floorRead);
+            var leftOut = leftOutRead.Result;
+            var dataStart = Mcp.McpQueryTools.EffectiveWindowStart(floorRead.Result, baselineStart);
             var (rows, hasBaseline, hasRecent) = await Task.Run(() => QueryStoreReads.RunAsync(() => _dataService.GetQueryStoreRegressionsWithCoverageAsync(
-                _serverId, hoursBack, RegressionsRowCap, databases, fromDate: fromDate, toDate: toDate)));
+                _serverId, hoursBack, RegressionsRowCap, databases, excludedDatabases: leftOut, dataStartUtc: dataStart, fromDate: fromDate, toDate: toDate)));
             EmptyState.SetText(QueryStoreRegressionsGrid, RegressionsEmptyText(hasBaseline, hasRecent));
             _regressionFilterMgr!.UpdateData(rows);
-            var total = rows.Count > 0 ? rows[0].TotalCount : 0;
-            QueryStoreRegressionsCapNote.Visibility = total > rows.Count ? Visibility.Visible : Visibility.Collapsed;
-            QueryStoreRegressionsCapNote.Text = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"Showing the top {rows.Count:N0} of {total:N0}, ranked by total added duration.");
+            var shortBaseline = dataStart < startUtc && dataStart - baselineStart > QueryStoreRegressionRules.WindowFloorSlack;
+            QueryStoreRegressionsCapNote.Text = RegressionsNote(
+                rows.Count, rows.Count > 0 ? rows[0].TotalCount : 0, shortBaseline ? ServerTimeHelper.FormatServerTime(dataStart) : null, leftOut);
+            QueryStoreRegressionsCapNote.Visibility = QueryStoreRegressionsCapNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)
         {
