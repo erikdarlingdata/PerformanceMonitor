@@ -309,6 +309,12 @@ public static partial class DarlingCliCommands
                 output.WriteLine(note);
             }
 
+            /* #12844: tried whether or not the server answered, so the lines say which of the two is down. */
+            foreach (var line in await CheckPgBouncerAsync(server, cancellationToken))
+            {
+                output.WriteLine(line);
+            }
+
             if (!probe.Success)
             {
                 allReachable = false;
