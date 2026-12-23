@@ -467,7 +467,7 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
         var audit = DarlingPgLoggingAudit.Audit(rows);
         var pending = FacetOf(audit, "log_lock_waits");
         Assert.True(pending.PendingRestart);
-        Assert.Contains("pending_restart is TRUE", pending.RestartNote, StringComparison.Ordinal);
+        Assert.Contains("pending_restart is true", pending.RestartNote, StringComparison.Ordinal);
         Assert.Contains("running one", pending.RestartNote, StringComparison.Ordinal);
         Assert.Contains("does not carry the file's value", pending.RestartNote, StringComparison.Ordinal);
 
@@ -553,7 +553,7 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
 
         var forcedStatic = FacetOf(audit, "log_checkpoints");
         Assert.Equal("restart", forcedStatic.ChangeNeeds);
-        Assert.Contains("RESTART", forcedStatic.Remedy, StringComparison.Ordinal);
+        Assert.Contains("Then restart", forcedStatic.Remedy, StringComparison.Ordinal);
 
         var plain = FacetOf(audit, "log_lock_waits");
         Assert.Equal("reload", plain.ChangeNeeds);
