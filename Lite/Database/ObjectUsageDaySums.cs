@@ -310,20 +310,9 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
         return new ObjectUsageDayPlan(summed, ranges);
     }
 
-    /// <summary>
-    /// Builds the days with no equal fingerprint in the catalog, in slices that each hold the read lock (#12495). Recent
-    /// <see cref="AskedDays"/> days first: asked servers (<see cref="NoteAsked"/>, latest asked first, newest day first), then other
-    /// servers newest first. Older days follow, asked servers first (#12771). A pass stays within <paramref name="maxDays"/> and
-    /// <paramref name="budget"/> (#12496). No new day or grown rebuild goes past <see cref="BuildTargetBytes"/> of
-    /// <paramref name="resetPoint"/> (#12536, #12575). Only a needed day (one of the newest days a read of an asked server takes from
-    /// sums) fills it: the server's other days stop at <see cref="SpareShare"/>, and servers nobody asked about at <see cref="UnaskedShare"/>.
-    /// A held needed day that fits without spare days removes some, down to <see cref="RoomShare"/>, and rewrites the kept rows (#12496).
-    /// Returns the days built. <paramref name="moreDueNow"/> runs when the budget ended the pass with days due, no day cap held one
-    /// back, the size target held back none for an asked server and no writer waits, so the next pass runs at once (#12565).
-    /// <paramref name="moreDueAfterMeasure"/> runs when the day cap left days, the size target held back none for an asked server and
-    /// the pass built one, so the next pass can run once <see cref="SumsAreInFileAsync"/> is true (#12772).
-    /// <paramref name="afterStep"/> is a test seam called with the step name after each hold.
-    /// </summary>
+    /// <summary>Builds the days with no equal fingerprint in the catalog and returns how many it built (#12495, #12771).
+    /// <paramref name="moreDueNow"/> runs when the next pass can run at once (#12565), <paramref name="moreDueAfterMeasure"/> when it can
+    /// run once <see cref="SumsAreInFileAsync"/> is true (#12772). <paramref name="afterStep"/> is a test seam called after each hold.</summary>
     internal static async Task<int> BuildAsync(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken,
         Action<string>? afterStep = null, TimeSpan? budget = null, TimeProvider? time = null, HotStoreResetLimit? resetPoint = null,
@@ -360,13 +349,15 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// <summary>The share of the build target that servers nobody asked about may fill, so a server asked about later has room (#12771).</summary>
     internal const double UnaskedShare = 0.5;
 
-    /// <summary>The share of the build target an asked server's days may fill when no read needs them, so the next day finds room (#12496).</summary>
+    /// <summary>The share of the build target an asked server's days may fill when no read needs them. Only a needed day (one of the newest a
+    /// read takes from sums) fills the rest. Making room comes down to this share and no further, so removals stay rare (#12496, #12815).</summary>
     internal const double SpareShare = 0.85;
 
-    /// <summary>The share of the build target that making room comes down to. The room between <see cref="SpareShare"/> and the target takes the next days, so removals stay rare (#12496).</summary>
-    internal const double RoomShare = 0.70;
+    /* The rows of collector_state that keep the asked servers over a restart (#12815). */
+    private const string AskedCollector = "object_usage_day_sums";
+    private const string AskedKey = "asked";
 
-    /// <summary>When each server of a store was last asked about. In memory only (#12771).</summary>
+    /// <summary>When each server of a store was last asked about. A pass stores it and loads it back (#12771, #12815).</summary>
     private static readonly ConditionalWeakTable<DuckDbInitializer, ConcurrentDictionary<int, DateTime>> s_asked = new();
 
     /// <summary>Notes that a read asked about <paramref name="serverId"/>, so the next passes build its days first (#12771).</summary>
@@ -493,6 +484,13 @@ AND   c.day < CAST($3 AS DATE)";
 
         /// <summary>True after a removal until a measure holds the rewritten rows, so the old blocks cause no second removal (#12496).</summary>
         internal bool RewritePending;
+
+        /// <summary>True from a removal until a rewrite of every table finishes, which runs before any other removal (#12815).</summary>
+        internal bool RewriteOwed;
+        internal bool RewriteWarned;
+
+        /// <summary>The asked servers as collector_state holds them. Null until a pass has loaded them (#12815).</summary>
+        internal Dictionary<int, DateTime>? Stored;
     }
 
     private static readonly ConditionalWeakTable<DuckDbInitializer, BoundState> s_bound = new();
@@ -609,6 +607,8 @@ AND   c.day < CAST($3 AS DATE)";
         var recentFrom = DateTime.SpecifyKind(today.AddDays(-RecentDays), DateTimeKind.Unspecified);
         var marks = s_marks.GetOrCreateValue(duckDb);
         var generation = duckDb.ArchiveViewGeneration;
+        var boundState = s_bound.GetOrCreateValue(duckDb);
+        SyncAsked(holds, duckDb, boundState, logger, nowUtc);
 
         var serverIds = holds.Run<List<int>?>("server list", connection =>
             Scalar(connection, TablesPresentSql) == AllTables.Length
@@ -617,6 +617,12 @@ AND   c.day < CAST($3 AS DATE)";
         if (serverIds is null)
         {
             return 0;
+        }
+
+        /* A removal commits before its rewrite, so a rewrite that did not finish runs again before this pass can remove anything (#12815). */
+        if (boundState.RewriteOwed)
+        {
+            RewriteSums(holds, boundState, logger, nowUtc);
         }
 
         /* A server's old days are fingerprinted from the floor unless its watermark, day range and archive generation match its last pass. */
@@ -645,7 +651,6 @@ AND   c.day < CAST($3 AS DATE)";
         var newCap = int.MaxValue;
         Exception? measureFailure = null;
         var sized = true;
-        var boundState = s_bound.GetOrCreateValue(duckDb);
         if (bounded)
         {
             try
@@ -758,10 +763,12 @@ AND   c.day < CAST($3 AS DATE)";
                 askedHeldBack |= isAsked && !capped;
                 neededHeldBack |= needed && !capped;
                 anyCapped |= capped;
-                if (isNew && needed && !capped && measureFailure is null)
+                /* A grown day needs room for its growth, a new day for all its rows (#12815). No room is made before the asked servers are loaded. */
+                if (needed && !capped && measureFailure is null)
                 {
-                    heldNeededRows.Add(dayRows);
-                    makeRoom |= !boundState.RewritePending && Fits(dayRows);
+                    var neededRows = isNew ? dayRows : dayRows - catalogedRows;
+                    heldNeededRows.Add(neededRows);
+                    makeRoom |= boundState.Stored is not null && !boundState.RewritePending && !boundState.RewriteOwed && Fits(neededRows);
                 }
 
                 continue;
@@ -862,7 +869,7 @@ AND   c.day < CAST($3 AS DATE)";
                 .ThenBy(c => c.Key.Day)
                 .ThenBy(c => c.Key.ServerId))
             {
-                if (projected <= target * RoomShare)
+                if (projected <= target * SpareShare)
                 {
                     break;
                 }
@@ -880,26 +887,18 @@ AND   c.day < CAST($3 AS DATE)";
                     holds.Run("make room", connection => InTransactionDo(connection, () => RemoveDays(connection, server.Key, days)));
                     removed += days.Count;
                     boundState.RewritePending = true;
+                    boundState.RewriteOwed = true;
                     marks.TryRemove(server.Key, out _);
-                }
-
-                if (removed > 0)
-                {
-                    /* The texts no day names go first, so the rewrite does not keep them. */
-                    holds.Run("room prune", connection =>
-                    {
-                        Prune(connection, nowUtc);
-                        return 0;
-                    });
-                    foreach (var table in AllTables)
-                    {
-                        holds.Run("rewrite", connection => InTransactionDo(connection, () => RewriteTable(connection, table)));
-                    }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 logger?.LogWarning(ex, "Could not remove object usage sums to make room");
+            }
+
+            if (boundState.RewriteOwed)
+            {
+                RewriteSums(holds, boundState, logger, nowUtc);
             }
 
             if (removed > 0)
@@ -1134,6 +1133,109 @@ INSERT INTO object_usage_day_catalog
 SELECT $1, CAST($2 AS DATE), count(*), max(collection_id), sum(execution_count), min(collection_time), max(collection_time), $4
 " + DayRows + @"
 HAVING count(*) > 0", serverId, dayStart, dayEnd, usable);
+
+    /// <summary>Loads the stored asked servers once, the later time winning, then stores each server whose row is missing or over a day old and
+    /// drops the rows past <see cref="AskedDays"/> (#12815). A failed load or write is tried again at the next pass.</summary>
+    private static void SyncAsked(PassHolds holds, DuckDbInitializer duckDb, BoundState state, ILogger? logger, DateTime nowUtc)
+    {
+        var live = s_asked.GetOrCreateValue(duckDb);
+        try
+        {
+            if (state.Stored is null)
+            {
+                var loaded = holds.Run("asked load", connection => ReadAsked(connection, nowUtc));
+                foreach (var (serverId, at) in loaded)
+                {
+                    live.AddOrUpdate(serverId, at, (_, known) => known > at ? known : at);
+                }
+
+                state.Stored = loaded;
+            }
+
+            var stored = state.Stored;
+            var kept = TimeSpan.FromDays(AskedDays);
+            var write = live
+                .Where(a => nowUtc - a.Value <= kept
+                    && (!stored.TryGetValue(a.Key, out var was) || (a.Value > was && nowUtc - was >= TimeSpan.FromDays(1))))
+                .ToList();
+            var expired = stored.Where(s => nowUtc - s.Value > kept).Select(s => s.Key).ToList();
+            if (write.Count == 0 && expired.Count == 0)
+            {
+                return;
+            }
+
+            holds.Run("asked save", connection => InTransactionDo(connection, () =>
+            {
+                Execute(connection, "DELETE FROM collector_state WHERE collector_name = $1 AND state_key = $2 AND updated_at < $3",
+                    AskedCollector, AskedKey, DateTime.SpecifyKind(nowUtc - kept, DateTimeKind.Unspecified));
+                foreach (var (serverId, at) in write)
+                {
+                    Execute(connection, @"
+INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = excluded.state_value, updated_at = excluded.updated_at",
+                        serverId, AskedCollector, AskedKey, at.ToString("o", CultureInfo.InvariantCulture), DateTime.SpecifyKind(at, DateTimeKind.Unspecified));
+                }
+            }));
+            expired.ForEach(serverId => stored.Remove(serverId));
+            write.ForEach(a => stored[a.Key] = a.Value);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(ex, "Could not load or store which servers' object usage was read; the next pass tries again");
+        }
+    }
+
+    /// <summary>The stored asked servers. An unparsable or future value is left out. The caller holds the read lock.</summary>
+    private static Dictionary<int, DateTime> ReadAsked(DuckDBConnection connection, DateTime nowUtc)
+    {
+        var asked = new Dictionary<int, DateTime>();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT server_id, state_value FROM collector_state WHERE collector_name = $1 AND state_key = $2";
+        command.Parameters.Add(new DuckDBParameter { Value = AskedCollector });
+        command.Parameters.Add(new DuckDBParameter { Value = AskedKey });
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            if (DateTime.TryParseExact(reader.GetString(1), "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at) && at <= nowUtc)
+            {
+                asked[Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture)] = at;
+            }
+        }
+
+        return asked;
+    }
+
+    /// <summary>Writes every sums table's kept rows again, the unnamed texts gone first, so a CHECKPOINT frees the removed days' blocks.
+    /// Warns once while it keeps failing (#12815).</summary>
+    private static void RewriteSums(PassHolds holds, BoundState state, ILogger? logger, DateTime nowUtc)
+    {
+        try
+        {
+            holds.Run("room prune", connection =>
+            {
+                Prune(connection, nowUtc);
+                return 0;
+            });
+            foreach (var table in AllTables)
+            {
+                holds.Run("rewrite", connection => InTransactionDo(connection, () => RewriteTable(connection, table)));
+            }
+
+            state.RewritePending = true;
+            state.RewriteOwed = false;
+            state.RewriteWarned = false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (!state.RewriteWarned)
+            {
+                logger?.LogWarning(ex, "Could not rewrite the object usage sums to free the removed days' space; no more days are removed until it can");
+            }
+
+            state.RewriteWarned = true;
+        }
+    }
 
     /// <summary>The servers a read asked about in the last <see cref="AskedDays"/> days, each with when.</summary>
     private static Dictionary<int, DateTime> AskedServers(DuckDbInitializer duckDb, DateTime nowUtc) =>
