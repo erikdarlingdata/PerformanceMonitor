@@ -516,6 +516,10 @@ public sealed class WebDataStartNoteLiveTests
         var shown = Assert.IsType<JsonObject>(JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, keptName, 168, across, StandInRows, null, ct)));
         Assert.True(shown["window_truncated"]?.GetValue<bool>(), read + " gives a note over the kept row");
         Assert.True(ParseUtc(shown["effective_start"]) <= kept.AddSeconds(1), read + " names no start after a row it shows");
+
+        /* A quiet window after that row and before the edge: the row proves the stretch is still stored. */
+        var quiet = WebDataStartNote.FormatWindowEnd(edge.AddHours(-10));
+        Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, read, keptName, 5, quiet, empty, null, ct));
     }
 
     /// <summary>#12880: these tables keep rows for longer than the log keeps runs, so the log's edge must not be named as where
