@@ -1,0 +1,471 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Common.QueryTags;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Ui;
+
+namespace PerformanceMonitor.Darling.Viewer;
+
+/// <summary>A tag-tree row the window binds to.</summary>
+public sealed class QueryTagNodeView(QueryTagTreeItem item)
+{
+    public QueryTagTreeItem Item { get; } = item;
+    public string Name => Item.Tag.Name;
+    public System.Windows.Media.Brush Swatch => TagColorBrushes.Fill(Item.Tag.Colour);
+    public List<QueryTagNodeView> Children { get; } = item.Children.Select(c => new QueryTagNodeView(c)).ToList();
+}
+
+/// <summary>A server choice: Id null is every server.</summary>
+public sealed record QueryTagServerChoice(int? Id, string Name);
+
+public sealed record QueryTagAssignmentView(QueryTagAssignmentRow Row, string Server)
+{
+    public string Kind => Row.Kind;
+    public string CreatedBy => Row.CreatedBy;
+    public string Key => ManageQueryTagsModel.KeyText(Row);
+}
+
+public sealed record QueryTagRuleView(QueryTagRuleRow Row, string TagName, string Server)
+{
+    public int Priority => Row.Priority;
+    public string Field => QueryTagRuleStore.FieldName(Row.Field);
+    public string Pattern => Row.Pattern;
+    public string EnabledText => Row.Enabled ? "yes" : "no";
+}
+
+/// <summary>
+/// The Manage Query Tags window (#12805): the query-tag tree, the selected tag's hand assignments and the rule list with its
+/// form and Test button. All logic is in <see cref="ManageQueryTagsModel"/>; this file is the controls.
+/// </summary>
+public partial class ManageQueryTagsWindow : Window
+{
+    private readonly ManageQueryTagsModel _model;
+    private IReadOnlyList<QueryTagRow> _tags = new List<QueryTagRow>();
+    private IReadOnlyList<QueryTagRuleRow> _rules = new List<QueryTagRuleRow>();
+    private IReadOnlyList<QueryTagAssignmentRow> _assignments = new List<QueryTagAssignmentRow>();
+    private readonly List<QueryTagServerChoice> _serverChoices = new() { new QueryTagServerChoice(null, "Every server") };
+    private QueryTagTreeItem? _selected;
+
+    /// <summary>True once anything changed.</summary>
+    public bool ChangedAny { get; private set; }
+
+    public ManageQueryTagsWindow(ViewerDataService dataService, IReadOnlyList<(int Id, string Name)> servers)
+    {
+        InitializeComponent();
+        _model = dataService.CreateQueryTagsModel();
+
+        _serverChoices.AddRange(servers.Select(s => new QueryTagServerChoice(s.Id, s.Name)));
+        AssignServerBox.ItemsSource = _serverChoices;
+        AssignServerBox.SelectedIndex = 0;
+        RuleServerBox.ItemsSource = _serverChoices;
+        RuleServerBox.SelectedIndex = 0;
+        RuleFilterBox.ItemsSource = _serverChoices;
+        RuleFilterBox.SelectedIndex = 0;
+        FieldBox.ItemsSource = new List<string> { "application", "login", "host", "database", "object", "text", "text_tag" };
+        FieldBox.SelectedIndex = 0;
+        if (_model.ReadOnly)
+        {
+            TagButtons.IsEnabled = false;
+            AssignForm.IsEnabled = false;
+            RuleForm.IsEnabled = false;
+            StatusText.Text = ManageQueryTagsModel.ReadOnlyNote;
+        }
+
+        Loaded += async (_, _) => await ReloadAsync();
+    }
+
+    private string ServerName(int? id) => id is null ? "every server" : _serverChoices.FirstOrDefault(c => c.Id == id)?.Name ?? $"server {id}";
+
+    private async Task ReloadAsync()
+    {
+        try
+        {
+            var snapshot = await _model.ReadSnapshotAsync();
+            _tags = snapshot.Tags;
+            _assignments = snapshot.Assignments;
+            var selectedId = _selected?.Tag.Id;
+            var tree = ManageQueryTagsModel.BuildTree(_tags);
+            _selected = selectedId is int id ? Flatten(tree).FirstOrDefault(i => i.Tag.Id == id) : null;
+            TagTree.ItemsSource = tree.Select(r => new QueryTagNodeView(r)).ToList();
+            NoQueryTagsMessage.Visibility = tree.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            MapText.Text = ManageQueryTagsModel.MapLine(snapshot.State);
+            RuleTagBox.ItemsSource = _tags.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            ShowAssignments();
+        }
+        catch (Exception ex)
+        {
+            ViewerLogger.Error("QueryTags", "Failed to load query tags", ex);
+            NoQueryTagsMessage.Visibility = Visibility.Collapsed;
+            StatusText.Text = $"The query tags could not be read: {ex.Message}";
+            return;
+        }
+
+        try
+        {
+            _rules = await _model.ReadRulesAsync();
+            ShowRules();
+        }
+        catch (Exception ex)
+        {
+            ViewerLogger.Error("QueryTags", "Failed to load query tag rules", ex);
+            RuleGrid.ItemsSource = null;
+            EmptyState.SetText(RuleGrid, $"The rules could not be read: {ex.Message}");
+        }
+    }
+
+    private static IEnumerable<QueryTagTreeItem> Flatten(IEnumerable<QueryTagTreeItem> items) =>
+        items.SelectMany(i => new[] { i }.Concat(Flatten(i.Children)));
+
+    private void ShowAssignments()
+    {
+        if (_selected is null)
+        {
+            AssignHeader.Text = "Select a tag";
+            AssignGrid.ItemsSource = null;
+            EmptyState.SetText(AssignGrid, "Select a tag to see and change its hand assignments.");
+            return;
+        }
+
+        AssignHeader.Text = $"Hand assignments for '{_selected.Tag.Name}'";
+        var rows = _assignments.Where(a => a.TagId == _selected.Tag.Id)
+            .Select(r => new QueryTagAssignmentView(r, ServerName(r.ServerId))).ToList();
+        AssignGrid.ItemsSource = rows;
+        EmptyState.SetText(AssignGrid, rows.Count == 0 ? "No hand assignments." : string.Empty);
+    }
+
+    private void ShowRules()
+    {
+        var server = (RuleFilterBox.SelectedItem as QueryTagServerChoice)?.Id;
+        var rows = _rules.Where(r => server is null || r.ServerId is null || r.ServerId == server)
+            .Select(r => new QueryTagRuleView(
+                r,
+                r.TagId is int t ? _tags.FirstOrDefault(x => x.Id == t)?.Name ?? $"#{t}" : r.Field == QueryTagRuleField.TextTag ? "tag named in the comment" : "(no tag)",
+                ServerName(r.ServerId)))
+            .ToList();
+        RuleGrid.ItemsSource = rows;
+        EmptyState.SetText(RuleGrid, rows.Count > 0 ? string.Empty : server is null ? "No rules are defined." : $"No rules apply to {ServerName(server)}.");
+    }
+
+    private void RuleFilterBox_SelectionChanged(object sender, SelectionChangedEventArgs e) => ShowRules();
+
+    private void TagTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
+    {
+        _selected = (e.NewValue as QueryTagNodeView)?.Item;
+        ShowAssignments();
+    }
+
+    private async Task<bool> WriteAsync(Func<Task<QueryTagOutcome>> write)
+    {
+        WorkArea.IsEnabled = false;
+        try
+        {
+            var outcome = await write();
+            StatusText.Text = outcome.Message;
+            if (!outcome.Ok)
+            {
+                MessageBox.Show(this, outcome.Message, "Manage Query Tags", MessageBoxButton.OK, MessageBoxImage.Information);
+                return false;
+            }
+
+            ChangedAny = true;
+            await ReloadAsync();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ViewerLogger.Error("QueryTags", "Query tag change failed", ex);
+            MessageBox.Show(this, $"Could not complete the change: {ex.Message}", "Manage Query Tags", MessageBoxButton.OK, MessageBoxImage.Error);
+            return false;
+        }
+        finally
+        {
+            WorkArea.IsEnabled = true;
+        }
+    }
+
+    private string? PromptName(string title, string prompt, string initial = "")
+    {
+        var dialog = new TagNameDialog(title, prompt, initial) { Owner = this };
+        return dialog.ShowDialog() == true ? dialog.TagName : null;
+    }
+
+    private async void NewRoot_Click(object sender, RoutedEventArgs e)
+    {
+        var name = PromptName("New Query Tag", "Tag name:");
+        if (name is not null)
+        {
+            await WriteAsync(() => _model.CreateTagAsync(name, null));
+        }
+    }
+
+    private async void NewChild_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selected is null)
+        {
+            return;
+        }
+
+        /* The depth rule is the shared one; the store refuses a fifth level with the shared message, which the write shows. */
+        var parent = _selected.Tag.Id;
+        var name = PromptName("New Child Tag", $"New tag under ‘{_selected.Tag.Name}’:");
+        if (name is not null)
+        {
+            await WriteAsync(() => _model.CreateTagAsync(name, parent));
+        }
+    }
+
+    private async void Rename_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selected is null)
+        {
+            return;
+        }
+
+        var id = _selected.Tag.Id;
+        var name = PromptName("Rename Tag", "New name:", _selected.Tag.Name);
+        if (name is not null && name != _selected.Tag.Name)
+        {
+            await WriteAsync(() => _model.RenameTagAsync(id, name));
+        }
+    }
+
+    private async void Colour_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selected is null)
+        {
+            return;
+        }
+
+        var id = _selected.Tag.Id;
+        var dialog = new TagColorDialog(_selected.Tag.Colour) { Owner = this };
+        if (dialog.ShowDialog() == true)
+        {
+            var colour = dialog.SelectedColour;
+            await WriteAsync(() => _model.RecolourTagAsync(id, colour));
+        }
+    }
+
+    private async void Move_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selected is null)
+        {
+            return;
+        }
+
+        var id = _selected.Tag.Id;
+        var choices = new List<QueryTagRow?> { null };
+        choices.AddRange(_tags.Where(t => t.Id != id).OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase));
+        var list = new ListBox { ItemsSource = choices.Select(c => c?.Name ?? "(top level)").ToList(), SelectedIndex = 0, Margin = new Thickness(0, 0, 0, 8) };
+        var ok = new Button { Content = "Move", IsDefault = true, Width = 80, HorizontalAlignment = HorizontalAlignment.Right };
+        var panel = new StackPanel { Margin = new Thickness(12) };
+        panel.Children.Add(new TextBlock { Text = $"Move ‘{_selected.Tag.Name}’ under:", Margin = new Thickness(0, 0, 0, 6) });
+        panel.Children.Add(list);
+        panel.Children.Add(ok);
+        var dialog = new Window
+        {
+            Title = "Move Tag", Content = panel, Width = 320, Height = 380, Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
+        };
+        ok.Click += (_, _) => dialog.DialogResult = true;
+        if (dialog.ShowDialog() == true && list.SelectedIndex >= 0)
+        {
+            var parent = choices[list.SelectedIndex]?.Id;
+            await WriteAsync(() => _model.MoveTagAsync(id, parent));
+        }
+    }
+
+    private async void Delete_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selected is null)
+        {
+            return;
+        }
+
+        var id = _selected.Tag.Id;
+        if (MessageBox.Show(this, $"Delete tag \"{_selected.Tag.Name}\" and every tag under it?\n\nIts hand assignments and rules go with it. This cannot be undone.",
+                "Delete Query Tag", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
+        {
+            return;
+        }
+
+        QueryTagDeleteImpact? impact = null;
+        await WriteAsync(async () =>
+        {
+            var (outcome, needed) = await _model.DeleteTagAsync(id, false);
+            impact = needed;
+            return needed is null ? outcome : new QueryTagOutcome(true, outcome.Message);
+        });
+        if (impact is not null
+            && MessageBox.Show(this, ManageQueryTagsModel.DescribeImpact(impact) + "\n\nDelete anyway?", "Delete Query Tag",
+                MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK)
+        {
+            await WriteAsync(async () => (await _model.DeleteTagAsync(id, true)).Outcome);
+        }
+    }
+
+    private async void AddHash_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selected is null)
+        {
+            return;
+        }
+
+        var tag = _selected.Tag.Id;
+        var server = (AssignServerBox.SelectedItem as QueryTagServerChoice)?.Id;
+        if (await WriteAsync(() => _model.AssignAsync(tag, "hash", HashBox.Text, null, null, null, server, QueryIdBox.Text)))
+        {
+            HashBox.Clear();
+            QueryIdBox.Clear();
+        }
+    }
+
+    private async void AddObject_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selected is null)
+        {
+            return;
+        }
+
+        var tag = _selected.Tag.Id;
+        var server = (AssignServerBox.SelectedItem as QueryTagServerChoice)?.Id;
+        await WriteAsync(() => _model.AssignAsync(tag, "object", null, ObjDbBox.Text, ObjSchemaBox.Text, ObjNameBox.Text, server, QueryIdBox.Text));
+    }
+
+    private async void RemoveAssignment_Click(object sender, RoutedEventArgs e)
+    {
+        if (AssignGrid.SelectedItem is QueryTagAssignmentView view)
+        {
+            await WriteAsync(() => _model.UnassignAsync(view.Row));
+        }
+    }
+
+    private void FieldBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var textTag = FieldBox.SelectedItem as string == "text_tag";
+        PatternBox.IsEnabled = !textTag;
+        RuleTagBox.IsEnabled = !textTag;
+        ShowFieldNote();
+    }
+
+    private void ShowFieldNote()
+    {
+        var field = FieldBox.SelectedItem as string;
+        var editing = RuleGrid.SelectedItem is QueryTagRuleView;
+        FieldNote.Text = editing ? $"Matches on {field} (a rule's field cannot change)."
+            : field == "text_tag" ? ManageQueryTagsModel.TextTagNote : string.Empty;
+    }
+
+    private QueryTagRuleForm? ReadForm()
+    {
+        if (!QueryTagRuleStore.TryParseField(FieldBox.SelectedItem as string, out var field)
+            || !int.TryParse(PriorityBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var priority))
+        {
+            MessageBox.Show(this, "Pick a field and give the priority as a whole number.", "Manage Query Tags", MessageBoxButton.OK, MessageBoxImage.Information);
+            return null;
+        }
+
+        return new QueryTagRuleForm(field, PatternBox.Text, (RuleTagBox.SelectedItem as QueryTagRow)?.Id, priority,
+            EnabledBox.IsChecked == true, (RuleServerBox.SelectedItem as QueryTagServerChoice)?.Id);
+    }
+
+    private void RuleGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        FieldBox.IsEnabled = RuleGrid.SelectedItem is null;
+        if (RuleGrid.SelectedItem is not QueryTagRuleView view)
+        {
+            ShowFieldNote();
+            return;
+        }
+
+        var r = view.Row;
+        FieldBox.SelectedItem = view.Field;
+        PatternBox.Text = r.Field == QueryTagRuleField.TextTag ? string.Empty : r.Pattern;
+        RuleTagBox.SelectedItem = _tags.FirstOrDefault(t => t.Id == r.TagId);
+        PriorityBox.Text = r.Priority.ToString(CultureInfo.InvariantCulture);
+        EnabledBox.IsChecked = r.Enabled;
+        RuleServerBox.SelectedItem = _serverChoices.FirstOrDefault(c => c.Id == r.ServerId);
+        ShowFieldNote();
+    }
+
+    private void NewRule_Click(object sender, RoutedEventArgs e)
+    {
+        RuleGrid.SelectedItem = null;
+        FieldBox.SelectedIndex = 0;
+        PatternBox.Clear();
+        RuleTagBox.SelectedItem = null;
+        PriorityBox.Text = "100";
+        EnabledBox.IsChecked = true;
+        RuleServerBox.SelectedIndex = 0;
+        TestOutput.Clear();
+    }
+
+    private async void AddRule_Click(object sender, RoutedEventArgs e)
+    {
+        if (ReadForm() is { } form)
+        {
+            await WriteAsync(() => _model.AddRuleAsync(form));
+        }
+    }
+
+    private async void SaveRule_Click(object sender, RoutedEventArgs e)
+    {
+        if (RuleGrid.SelectedItem is QueryTagRuleView view && ReadForm() is { } form)
+        {
+            await WriteAsync(() => _model.UpdateRuleAsync(view.Row, form));
+        }
+    }
+
+    private async void ToggleRule_Click(object sender, RoutedEventArgs e)
+    {
+        if (RuleGrid.SelectedItem is QueryTagRuleView view)
+        {
+            await WriteAsync(() => _model.SetRuleEnabledAsync(view.Row.Id, !view.Row.Enabled));
+        }
+    }
+
+    private async void DeleteRule_Click(object sender, RoutedEventArgs e)
+    {
+        if (RuleGrid.SelectedItem is QueryTagRuleView view
+            && MessageBox.Show(this, $"Delete rule {view.Row.Id}?\n\nQueries it tagged lose that tag at the next collector pass. This cannot be undone.",
+                "Delete Rule", MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK)
+        {
+            await WriteAsync(() => _model.DeleteRuleAsync(view.Row.Id));
+        }
+    }
+
+    private async void TestRule_Click(object sender, RoutedEventArgs e)
+    {
+        if (ReadForm() is not { } form)
+        {
+            return;
+        }
+
+        long? editing = (RuleGrid.SelectedItem as QueryTagRuleView)?.Row.Id;
+        TestOutput.Text = "Testing...";
+        try
+        {
+            TestOutput.Text = await _model.TestRuleAsync(form, editing);
+        }
+        catch (Exception ex)
+        {
+            ViewerLogger.Error("QueryTags", "Test rule failed", ex);
+            TestOutput.Text = $"The test could not run: {ex.Message}";
+        }
+    }
+
+    private void Close_Click(object sender, RoutedEventArgs e) => Close();
+}
