@@ -214,7 +214,7 @@ internal static class StoreHealthRows
     {
         "table" => "Table",
         "partitioned" => r.LeafCount > 0 ? "Partitioned table, " + CountText.Plural(r.LeafCount, "partition") : "Partitioned table",
-        "hypertable" => r.ChunkCount > 0 ? "hypertable, " + CountText.Plural(r.ChunkCount, "chunk") : "Hypertable",
+        "hypertable" => r.ChunkCount > 0 ? "Hypertable, " + CountText.Plural(r.ChunkCount, "chunk") : "Hypertable",
         "continuous_aggregate" => "Continuous aggregate",
         "materialized_view" => "Materialized view",
         _ => r.Kind.Replace('_', ' '),

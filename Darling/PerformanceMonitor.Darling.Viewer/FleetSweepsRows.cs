@@ -221,7 +221,7 @@ internal static class FleetSweepsRows
         var lv = Obj(detail["instrument_liveness"]);
         var lines = new List<string>
         {
-            Bool(detail, "instruments_alive", true) ? "Verdict: alive" : "Verdict: DEAD",
+            Bool(detail, "instruments_alive", true) ? "Yes, alerts and collection were running" : "No, something stopped",
             "Service started: " + Local(Str(lv, "service_started_at")),
         };
         if (Bool(lv, "baseline_reset", false)) lines.Add("Service restart: The service restarted, so this sweep cannot tell whether alerts kept running");

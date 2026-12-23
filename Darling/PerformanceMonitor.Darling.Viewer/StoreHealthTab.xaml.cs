@@ -683,7 +683,7 @@ public partial class StoreHealthTab : UserControl
 
         var coverageRows = StoreHealthRows.CoverageRows(read.Coverage);
         DataGridSort.ReplaceItems(CoverageDataGrid, coverageRows);
-        var complete = coverageRows.Count > 0 && !coverageRows.Any(r => r.IsFlagged);
+        var complete = coverageRows.Count > 0 && read.Coverage.All(r => r.LeavesMissingIndex == 0 && r.LeavesInvalidIndex == 0 && r.ParentIndexValid);
         var showGrid = coverageRows.Count > 0 && !complete;
         CoverageDataGrid.Visibility = showGrid ? Visibility.Visible : Visibility.Collapsed;
         PerformanceMonitor.Ui.EmptyState.SetMessage(CoverageMessage, read.CoverageLeftOutNote is not null
