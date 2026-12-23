@@ -142,6 +142,15 @@ public sealed class WebMemoryPressureChartBehaviourTests
     }
 
     [Fact]
+    public void AnAnswerThatReadNothing_IsNotShownAsNoPressure_OnEitherPanel()
+    {
+        var empties = Run("unavailable").GetProperty("empties").EnumerateArray().Select(e => e.GetString()!).ToArray();
+
+        Assert.Equal(2, empties.Length);
+        Assert.All(empties, e => Assert.StartsWith("Nothing was collected in this window", e, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void TheGrid_ShowsANodeColumn_OnlyWhenTheRowsInViewHoldMoreThanOneNode()
     {
         // #7691: one event is stored once per memory node, so on a multi-node server the twin rows need the node to tell them apart.

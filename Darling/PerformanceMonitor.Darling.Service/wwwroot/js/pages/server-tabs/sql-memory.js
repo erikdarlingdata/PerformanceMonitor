@@ -8,6 +8,7 @@
 
 import { el, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, mount, loadingStrip, readErrorStrip, emptyStrip, noticeStrip, captionStrip, chartNote, parseUtc, fmtPlain, windowFromHours, plainEmptyStrip } from "../../util.js";
 import { getPanelSignal, VIZ } from "../../panels.js";
+import { emptyCaveat } from "../../plain-text.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS, CATEGORICAL_COLORS } from "../../charts.js";
 import { multiPicker, mergeSeriesRows } from "../../multi-picker.js";
 import { poolName } from "../memory-grant-charts.js";
@@ -326,7 +327,8 @@ export function memoryPressurePanels(server, ctx) {
     const empty = "No memory pressure events in this window.";
     const emptyDetail = () => plainEmptyStrip({ message: empty + " This is the healthy state. " + PRESSURE_COVERAGE_CAVEAT }, empty);
     if (res.kind === "empty") {
-      mount(chart.body, [keptWindowStrip(res), emptyDetail()]);
+      /* #12805: only an answer that read the window may say there were no events; any other keeps its own sentence. */
+      mount(chart.body, [keptWindowStrip(res), res.status === "empty" && !emptyCaveat(res) ? emptyDetail() : plainEmptyStrip(res)]);
       return mount(grid.body, [keptWindowStrip(res), windowFloorStrip(res.data, { viz: "table" }), plainEmptyStrip(res)]);
     }
     renderInto(chart.body, () => {
