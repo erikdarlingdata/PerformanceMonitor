@@ -227,7 +227,7 @@ await settle();
 const samples = [
   "#/fleet", "#/server/" + SERVER, "#/finops/" + SERVER, "#/ag", "#/sweeps", "#/store-health", "#/alerts", "#/investigations", "#/investigations?request=1",
   "#/proposals", "#/proposals?proposal=1", "#/alert-rules", "#/alert-rule/1", "#/alert-rule/new", "#/alert-rule/new/cpu", "#/admin",
-  "#/triage?server=" + SERVER + "&metric=cpu&at=2026-01-01T00:00:00Z", "#/pg-query?server=" + SERVER + "&queryid=-8126435036642491494", "#/views", "#/view/1", "#/view/1/edit", "#/view/new", "#/notebook/1",
+  "#/triage?server=" + SERVER + "&metric=cpu&at=2026-01-01T00:00:00Z", "#/pg-query?server=" + SERVER + "&queryid=-8126435036642491494", "#/pg-compare?server=" + SERVER + "&end=2026-01-01T00:00:00Z", "#/views", "#/view/1", "#/view/1/edit", "#/view/new", "#/notebook/1",
   "#/notebook/1/edit", "#/notebook/new", "#/notebook/new/blank", "#/mute-rules", "#/mute-rules?server_name=" + SERVER + "&metric_name=cpu",
   "#/known-patterns", "#/manage-tags", "#/manage-query-tags", "#/query-tag-usage", "#/job-history", "#/mcp-tokens",
   ...serverTabs.SERVER_TABS.map((t) => "#/server/" + SERVER + "/" + t.id),
