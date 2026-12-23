@@ -67,7 +67,6 @@
             <TabItem x:Name="CollectionTab" Header="Collection">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="0,12,8,0">
-                        
                         <!-- Collection Control -->
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
@@ -157,7 +156,6 @@
             <TabItem x:Name="AlertRulesTab" Header="Alert rules">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="0,12,8,0">
-                        
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
                                 <WrapPanel Orientation="Horizontal">
@@ -583,7 +581,6 @@
             <TabItem x:Name="MonitorHealthTab" Header="Monitor health">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="0,12,8,0">
-                        
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
                                 <TextBlock Text="Monitor Health" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
@@ -643,7 +640,6 @@
             <TabItem x:Name="DeliveryTab" Header="Delivery">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="0,12,8,0">
-                        
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
                                 <TextBlock Text="Delivery" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
@@ -1081,7 +1077,6 @@
             <TabItem x:Name="AnalysisReportsTab" Header="Analysis">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="0,12,8,0">
-                        
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
                                 <!-- Automated Analysis -->

@@ -585,7 +585,7 @@ export function validateEdit(original, values, password, externalId) {
     }
   }
   if (next.auth === "SQL" && !next.username) return "Username is required for SQL Server authentication.";
-  if (next.auth === "ServicePrincipal" && !next.username) return "The Application (client) ID is required for service-principal authentication.";
+  if (next.auth === "ServicePrincipal" && !next.username) return "Client (Application) ID is required for service principal authentication.";
   if (!password && passwordRequired(original, values)) {
     if (was.auth !== next.auth) {
       return next.auth === "ServicePrincipal"
