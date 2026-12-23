@@ -683,7 +683,7 @@ WHERE status = 'in_progress'
 
             case PersonalTokenCommands.RevokeType:
                 /* #12805: requested_by is the administrator who is recorded as the revoker. */
-                return PersonalTokenCommands.TryParseRevoke(command.ArgsJson, out _)
+                return PersonalTokenCommands.TryParseRevoke(command.ArgsJson, out _) && UndoPlanChangeArgs.LoginIsValid(command.RequestedBy)
                     ? new CommandPlan(CommandKind.RevokePersonalToken, null, null, "personal token revoked", null)
                     : Fail("revoke_personal_token needs args_json {token_id} and requested_by");
 

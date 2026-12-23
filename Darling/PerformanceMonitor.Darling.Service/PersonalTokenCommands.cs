@@ -91,7 +91,7 @@ public sealed class PersonalTokenCommands
             ["tokens"] = new JsonArray(page.Rows.Select(row => (JsonNode)DarlingPersonalTokenAdmin.RowJson(row, now, withSubject: true)).ToArray()),
             ["truncated"] = page.Truncated,
         };
-        return new CommandOutcome(true, "listed", list.ToJsonString());
+        return new CommandOutcome(true, "listed", new JsonObject { ["sealed"] = PersonalTokenListSeal.Seal(list.ToJsonString(), key) }.ToJsonString());
     }
 
     public async Task<CommandOutcome> RevokeAsync(string tokenId, string requestedBy, ILogger? logger, CancellationToken ct)
@@ -111,7 +111,7 @@ public sealed class PersonalTokenCommands
         var revoked = await DarlingPersonalTokenAdmin.RevokeAsync(owner, _ownerSource, _snapshot, tokenId, requiredOwnerKey: null, callerOwnerKey: null,
             ownerRevokedBy: actor, adminRevokedBy: "admin:" + requestedBy, actor, logSubject: requestedBy, TimeProvider.System,
             logger ?? NullLogger.Instance, ct, ct);
-        return revoked || !revoked ? new CommandOutcome(true, "revoked", null) : Refused("not_found");
+        return revoked ? new CommandOutcome(true, "revoked", null) : Refused("not_found");
     }
 
     private static CommandOutcome Refused(string code) => new(false, code, new JsonObject { ["error"] = code }.ToJsonString());
