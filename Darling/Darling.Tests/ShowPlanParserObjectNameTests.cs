@@ -145,9 +145,9 @@ public sealed class ShowPlanParserObjectNameTests
             "<OptimizerStatsUsage>" +
             "<StatisticsInfo Database=\"[odd]]db]\" Schema=\"[odd.sch]\" Table=\"" + OddTable + "\" Statistics=\"[st]]1]\" />" +
             "</OptimizerStatsUsage>" +
-            "<Warnings UnmatchedIndexes=\"true\"><UnmatchedIndexes>" +
-            "<Parameterization Schema=\"[odd.sch]\" Table=\"" + OddTable + "\" />" +
-            "</UnmatchedIndexes></Warnings>" +
+            "<UnmatchedIndexes><Parameterization>" +
+            "<Object Schema=\"[odd.sch]\" Table=\"" + OddTable + "\" />" +
+            "</Parameterization></UnmatchedIndexes><Warnings UnmatchedIndexes=\"true\" />" +
             "<IndexedViewInfo><Object Schema=\"[dbo]\" Table=\"[v]]1]\" /></IndexedViewInfo>";
         var functionCall =
             "<Predicate><ScalarOperator ScalarString=\"f()\">" +
@@ -249,7 +249,7 @@ public sealed class ShowPlanParserObjectNameTests
     [Fact]
     public void TheEagerSpoolScript_ForATempTable_NamesTheTableWithoutItsPaddingAndSuffix()
     {
-        var padded = "#tmp" + new string('_', 100) + "0000000000A86";
+        var padded = "#tmp" + new string('_', 112) + "000000000A86";
         var spool = EagerSpool("[dbo]", "[" + padded + "]", ["k"], ["k"]);
 
         var node = Parse(spool).RootNode!.Children.Single();
