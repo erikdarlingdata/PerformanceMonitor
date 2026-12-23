@@ -63,6 +63,36 @@ public sealed class McpReplyBudget12829LiveTests
     });
 
     [Fact]
+    public async Task AnEventWiderThanTheBudget_IsCutInTheReply_AndTheEventsAfterItAreStillReached() => await RunAsync(async (store, source, ct) =>
+    {
+        var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        var wide = new string('c', 40_000);
+        foreach (var (minutes, context) in new[] { (30, "newest"), (20, wide), (10, "oldest") })
+        {
+            await DarlingMcpTestData.ExecAsync(store, ct,
+                @"INSERT INTO pg_log_events (collection_id, collection_time, server_id, server_name, occurred_at, family, severity, pid, message, context, raw_line_hash)
+                  VALUES ($1, $2, $3, $4, $2, 'error', 'ERROR', 1, 'failed', $5, $6)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddMinutes(-60 + minutes)), ServerId, ServerName, context, "wide" + minutes);
+        }
+
+        var asOf = WebDataStartNote.FormatWindowEnd(end);
+        var json = await DarlingMcpPgLogEventTools.GetPgLogEvents(source, ServerName, 2, as_of: asOf, cancellationToken: ct);
+        using var doc = JsonDocument.Parse(json);
+        var contexts = doc.RootElement.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("context").GetString()!).ToList();
+
+        Assert.True(Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes, "over the budget");
+        Assert.Equal(3, contexts.Count);
+        Assert.Equal("newest", contexts[0]);
+        Assert.InRange(contexts[1].Length, 1, wide.Length - 1);
+        Assert.Equal("oldest", contexts[2]);
+        Assert.True(doc.RootElement.GetProperty("budget_truncated").GetBoolean());
+        Assert.NotEmpty(doc.RootElement.GetProperty("budget_note").GetString()!);
+
+        using var web = JsonDocument.Parse(await WebAsync(source, "get_pg_log_events", $"hours_back=2&as_of={asOf}"));
+        Assert.Contains(web.RootElement.GetProperty("events").EnumerateArray(), e => e.GetProperty("context").GetString() == wide);
+    });
+
+    [Fact]
     public async Task AnIndexUsageAnswerOverTheBudget_KeepsTheHighestRankedRows_AndTheWebReadKeepsEveryRow() => await RunAsync(async (store, source, ct) =>
     {
         var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
@@ -126,6 +156,8 @@ FROM generate_series(0, 287) AS g, generate_series(1, $5) AS p",
         Assert.Equal(10, oneDoc.RootElement.GetProperty("bucket_minutes").GetInt32());
         Assert.True(Encoding.UTF8.GetByteCount(one) <= McpResponseBudget.DefaultBytes, "over the budget");
         Assert.True(oneDoc.RootElement.GetProperty("budget_truncated").GetBoolean());
+        var newest = oneDoc.RootElement.GetProperty("entries").EnumerateArray().Last().GetProperty("collection_time").GetDateTime();
+        Assert.InRange(newest, end.AddMinutes(-10), end);
 
         var web = await WebCountAsync(source, "get_memory_grants", $"hours_back=24&as_of={asOf}&chart=true&bucket_minutes=10", "entries");
         Assert.True(web >= 3 * 144, $"the web chart keeps every point, got {web}");

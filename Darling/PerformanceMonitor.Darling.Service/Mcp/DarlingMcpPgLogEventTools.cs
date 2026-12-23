@@ -152,15 +152,20 @@ public sealed class DarlingMcpPgLogEventTools
                 var notice = notices[kept];
                 var shown = rows.Take(kept).ToList();
                 var cutCount = 0;
-                string Msg(string message)
+                string? Cut(string? text)
                 {
-                    if (width is not { } w) return message;
-                    var preview = McpResponseBudget.Preview(message, w);
+                    if (width is not { } w || text is null) return text;
+                    var preview = McpResponseBudget.Preview(text, w);
                     if (preview.Truncated) cutCount++;
-                    return preview.Text!;
+                    return preview.Text;
                 }
 
-                var pageMessages = shown.Select(r => Msg(r.Message)).ToList();
+                string Msg(string message) => Cut(message)!;
+
+                /* #12829: the collector keeps up to 64K characters of SQL in one detail or context, more than a whole reply. */
+                string? Field(string? text) => responseByteBudget is null ? text : Cut(text);
+
+                var pageTexts = shown.Select(r => (Message: Msg(r.Message), Detail: Field(r.Detail), Context: Field(r.Context))).ToList();
                 var slowestRows = slowSummary?.Slowest.Select(x => new { occurred_at = x.OccurredAtUtc, database_name = x.DatabaseName, user_name = x.UserName, pid = x.Pid, duration_ms = x.DurationMs, message = Msg(x.Message) }).ToList();
                 var statementRows = slowSummary?.ByStatement.Select(x => new { database_name = x.DatabaseName, user_name = x.UserName, executions = x.Executions, max_ms = x.MaxMs, total_ms = x.TotalMs, sample = Msg(x.SampleMessage) }).ToList();
 
@@ -208,9 +213,9 @@ public sealed class DarlingMcpPgLogEventTools
                     user_name = r.UserName,
                     application_name = r.ApplicationName,
                     pid = r.Pid,
-                    message = pageMessages[i],
-                    detail = r.Detail,
-                    context = r.Context,
+                    message = pageTexts[i].Message,
+                    detail = pageTexts[i].Detail,
+                    context = pageTexts[i].Context,
                     /* Neither stored identity is returned (#3996's review, #4004): raw_line_hash and statement_fingerprint
                        hash text a reader can mostly rebuild, so a surface that returned them would hand out the thing a
                        guess is tested against. Both are keyed with the store's own secret now, and they still stay
@@ -254,9 +259,13 @@ public sealed class DarlingMcpPgLogEventTools
                 if (widthCut || rowCut)
                 {
                     payload["budget_truncated"] = true;
+                    /* as_of is inclusive, so a page of one instant would only return itself again. */
+                    var readOn = shown[^1].OccurredAtUtc < rows[0].OccurredAtUtc
+                        ? "Pass as_of at oldest_returned_at to read on from there, or lower limit, narrow hours_back, or filter by family or min_severity."
+                        : "Every event here has the same time, so as_of cannot read past them. Filter by family or min_severity to see the others.";
                     var budgetNote = rowCut
                         ? McpResponseBudget.PageCutNote(rows.Count, kept, "newest first", "events",
-                            "Pass as_of at oldest_returned_at to read on from there, or lower limit, narrow hours_back, or filter by family or min_severity.")
+                            readOn)
                         : string.Empty;
                     if (widthCut)
                     {
@@ -264,8 +273,8 @@ public sealed class DarlingMcpPgLogEventTools
                         payload["message_cut_to_chars"] = cutTo;
                         budgetNote = (budgetNote.Length > 0 ? budgetNote + " " : string.Empty)
                             + FormattableString.Invariant(
-                                $"TRUNCATED: {cutCount:#,0} statement messages were longer than {cutTo:#,0} characters and were cut to that width so the reply fits the {McpResponseBudget.DefaultBytes:#,0}-byte response budget. ")
-                            + "The statement is stored whole (up to 4,000 characters, every literal masked), only this reply shortens it. Lower limit to see the full text of fewer events.";
+                                $"TRUNCATED: {cutCount:#,0} message, detail or context texts were longer than {cutTo:#,0} characters and were cut to that width so the reply fits the {McpResponseBudget.DefaultBytes:#,0}-byte response budget. ")
+                            + "The store keeps them whole (a slow statement up to 4,000 characters, every literal masked), only this reply shortens them. A lower limit leaves more room for the text of fewer events.";
                     }
 
                     payload["budget_note"] = budgetNote;
@@ -287,8 +296,14 @@ public sealed class DarlingMcpPgLogEventTools
                     if (Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes) break;
                 }
             }
+            else if (responseByteBudget is int whole && Encoding.UTF8.GetByteCount(json) > whole)
+            {
+                /* #12829: a page without a slow statement cuts only its longest texts, so one wide event cannot fill the reply by itself. */
+                width = SlowStatementMessageWidths[0];
+                json = Build(width, rows.Count);
+            }
 
-            /* #12829: the narrower widths come first; whole rows are left off the end only when they are not enough. */
+            /* #12829: the cut texts come first; whole rows are left off the end only when they are not enough. */
             return responseByteBudget is int budget && Encoding.UTF8.GetByteCount(json) > budget
                 ? McpResponseBudget.FitPrefix(rows.Count, kept => Build(width, kept), budget).Json
                 : json;
