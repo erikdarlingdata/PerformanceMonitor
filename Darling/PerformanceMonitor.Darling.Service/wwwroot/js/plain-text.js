@@ -579,7 +579,7 @@ export function longEmptyLine(res, emptyText, noteShown) {
   const first = firstSentence(message);
   if (res.status === "unavailable") {
     /* Some `unavailable` answers did read something (one snapshot of a counter, or a purged day), so their own sentence stands. */
-    return /ran successfully|have been purged/.test(message) ? first : "No data was collected for this range. Check Collection Health.";
+    return /ran successfully|have been purged/.test(message) ? first : "No data was collected for this range. Check the Collectors panel.";
   }
   if (res.status === "empty") {
     /* #12933: nothing was read for this window, so the panel's own sentence would be a false all-clear. */

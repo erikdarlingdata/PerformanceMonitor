@@ -103,7 +103,7 @@ export function databaseProtectionEditor(data, repaint) {
   });
 
   return el("div", { class: "tag-form", "data-database-protection-form": "1" }, [
-    el("div", { class: "mute-label", text: "Database Protection overdue ages. A server or a database can override each one in Threshold Overrides." }),
+    el("div", { class: "mute-label", text: "When a backup or CHECKDB counts as overdue. A server or a database can override each one in Threshold Overrides." }),
     ...rows,
     el("div", { class: "tag-field" }, [save]),
     result,

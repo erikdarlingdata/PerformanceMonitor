@@ -130,7 +130,7 @@ export function sourceNotesText(data) {
     if (!s || s.state === "used") continue;
     const words = SOURCE_STATE_TEXT[s.state] || "answered " + String(s.state);
     /* #12934: each reason is put into words by itself, so an engine sentence in one cannot replace the whole note. The general line adds nothing to the words above. */
-    const reason = !text(s.reason) ? null : NO_SAMPLES_REASON.test(s.reason) ? "Nothing was collected for it in this window. Check Collection Health." : plainText(s.reason);
+    const reason = !text(s.reason) ? null : NO_SAMPLES_REASON.test(s.reason) ? "Nothing was collected for it in this window. Check the Collectors panel." : plainText(s.reason);
     lines.push(sourceLabel(s.name) + " " + words + "." + (reason && reason !== NOT_COLLECTED_LINE ? " " + reason : ""));
   }
   for (const w of (data && Array.isArray(data.warnings) ? data.warnings : [])) {

@@ -441,7 +441,7 @@ public sealed class PgIndexBloatGridReachTests
            carrying the wrong newline matches nothing and reads as clean. */
         var tabs = RepoFile.ReadRepoFileLf(WebTabs);
 
-        var ranking = tabs.IndexOf("\"Index Bloat (answered ranking)\"", StringComparison.Ordinal);
+        var ranking = tabs.IndexOf("\"Index Bloat (only indexes with a figure)\"", StringComparison.Ordinal);
 
         Assert.True(ranking > 0, "the web dashboard has no answered-ranking panel");
 

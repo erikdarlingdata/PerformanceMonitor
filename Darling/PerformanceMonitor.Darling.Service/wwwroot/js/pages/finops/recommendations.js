@@ -25,7 +25,7 @@ const COLUMNS = [
      squeezing the Detail text into a one-word-wide column that made a row about 280 px tall. */
   { key: "finding", label: "Finding", wrap: true, cellClass: () => "rec-text" },
   { key: "detail", label: "Detail", wrap: true, cellClass: () => "rec-text rec-detail" },
-  { key: "est_savings_usd_month", label: "Est. Savings ($/mo)", format: "int", wrapHead: true },
+  { key: "est_savings_usd_month", label: "Est. Savings ($/mo)", format: "int", wrapHead: true, cellClass: () => "rec-savings" },
 ];
 
 function noticeText(n) {

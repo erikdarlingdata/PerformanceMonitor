@@ -224,7 +224,7 @@ try {
   /* The same fill through the line viz, as the Blocking tab's panels draw it: the points the chart is handed are judged, so the fill must take the
      reply's own bucket (5 minutes here, not the points' 1 minute step), the window the panel's hours give (one hour ending now, with the clock
      pinned), and the panel's series. A reply whose source is the DMV snapshot is handed to the chart as it came: a bucket that sample has no row
-     for is time nobody observed, not a count of 0. A reply naming no source (the Deadlock trend) fills. */
+     for is time nobody observed, not a count of 0. A reply naming no source (the Deadlock Trend) fills. */
   const realNow = Date.now;
   Date.now = () => Date.parse("2026-11-05T10:05:00Z");
   const fiveApart = [{ time: "2026-11-05T10:00:00.000Z", count: 4 }, { time: "2026-11-05T10:05:00.000Z", count: 1 }];

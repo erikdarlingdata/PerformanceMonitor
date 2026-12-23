@@ -155,7 +155,7 @@ export function buildTimeline(reads, window) {
     strip("cpu", "CPU", "%", reads.cpu, "instance CPU", [
       { label: "CPU", color: "#2eaef1", points: toTimed(rowsOf(reads.cpu, "samples"), "sample_time", (r) => r.cpu_percent) },
     ], { max: 100 }),
-    strip("tps", "Transactions per second", "tx/s", reads.server, "server transactions", [
+    strip("tps", "Transactions per second", "tx/sec", reads.server, "server transactions", [
       { label: "Transactions", color: "#81c784", points: toTimed(serverRows, "collection_time", (r) => r.transactions_per_second) },
     ]),
     strip("temp", "Temp spill", "per second", reads.server, "temp-file spill", [

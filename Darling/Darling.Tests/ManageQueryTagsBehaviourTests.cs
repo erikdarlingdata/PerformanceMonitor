@@ -68,7 +68,7 @@ public sealed class ManageQueryTagsBehaviourTests
         Assert.Equal(new[] { "Reports (2 hand, 1 rules)", "Batch<b> (0 hand, 0 rules)" }, Strings(r.GetProperty("tree")));
         Assert.Equal(new[] { "hash 0xAB12 — all serversRemove", "object db<i>.dbo.proc1 — srv-gRemove" }, Strings(r.GetProperty("assignments")));
         Assert.Equal(new[] { "5", "6" }, Strings(r.GetProperty("rules")));
-        Assert.Contains("The tag map is current.", r.GetProperty("text").GetString());
+        Assert.Contains("Query tags are up to date.", r.GetProperty("text").GetString());
     }
 
     /// <summary>#12912: a cut hand assignment list is said on the page.</summary>

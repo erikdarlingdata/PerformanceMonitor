@@ -218,7 +218,8 @@ export function renderHeatmapBody(data, opts) {
     for (let s = 1; s <= HEATMAP_SHADES; s++) swatches.push(el("span", { class: "qh-cell qh-swatch qh-band-" + s, "aria-hidden": "true" }));
     const legend = el("div", { class: "qh-legend muted" }, [
       el("span", { class: "qh-cell qh-swatch qh-empty", "aria-hidden": "true" }),
-      el("span", { text: " none   1 " }),
+      el("span", { text: " none " }),
+      el("span", { text: " 1 " }),
       ...swatches,
       el("span", { text: " " + grid.max.toLocaleString("en-US") + " queries (log scale). Each column is " + grid.binMinutes + " minutes; " + metric.top + " are at the top." }),
     ]);

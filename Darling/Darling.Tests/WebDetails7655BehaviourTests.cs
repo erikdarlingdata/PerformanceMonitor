@@ -91,7 +91,7 @@ public sealed class WebDetails7655BehaviourTests
         var labels = Strings(axis, "labels");
         Assert.Contains("3,000", labels);
         Assert.DoesNotContain(labels, l => l.Length > 3 && !l.Contains(','));
-        Assert.Equal(new[] { "ms/s" }, Strings(axis, "caption"));
+        Assert.Equal(new[] { "ms/sec" }, Strings(axis, "caption"));
     }
 
     /// <summary>
@@ -111,7 +111,7 @@ public sealed class WebDetails7655BehaviourTests
         Assert.Equal(labels.Length, labels.Distinct().Count());
         var decimals = labels.Select(l => l.Contains('.') ? l.Length - l.IndexOf('.') - 1 : 0).Distinct().ToArray();
         Assert.True(decimals.Length == 1 && decimals[0] >= 1, "the ticks read " + string.Join(", ", labels) + ": one axis, one precision, taken from its step");
-        Assert.Equal(new[] { "ms/s" }, Strings(axis, "caption"));
+        Assert.Equal(new[] { "ms/sec" }, Strings(axis, "caption"));
     }
 
     /// <summary>

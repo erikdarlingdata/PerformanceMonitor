@@ -184,7 +184,7 @@ export async function drawQueryTrend(slot, server, ctx, query, signal) {
       xKey: "collection_time",
       series: [
         { key: "avg_cpu_ms", label: "Avg CPU", color: SERIES_COLORS[0] },
-        { key: "avg_elapsed_ms", label: "Avg Elapsed", color: SERIES_COLORS[1] },
+        { key: "avg_elapsed_ms", label: "Avg Duration", color: SERIES_COLORS[1] },
       ],
       /* #7586: the unit the grid prints (ms, s, min), taken from the largest tick so one axis has one unit, and carried by every tick, not a caption. */
       formatValue: fmtMs,
@@ -194,11 +194,11 @@ export async function drawQueryTrend(slot, server, ctx, query, signal) {
          A narrowed read spans the hours it answered for. */
       ...windowFromHours(trend.keptHours || ctx.hours),
     }, "query-trend|" + query.query_hash, chartZoomScope(ctx.hours)),
-    VIZ.table(trend.data, {
+    el("div", { class: "below-chart" }, [VIZ.table(trend.data, {
       rowsKey: "trend",
       columns: QUERY_TREND_COLUMNS,
       emptyText: "No collection recorded this query in the part of the window that is stored.",
-    }),
+    })]),
   ]);
 }
 
@@ -348,7 +348,7 @@ const QUERY_TREND_COLUMNS = [
   { key: "cpu_ms", label: "CPU", format: "ms" },
   { key: "elapsed_ms", label: "Elapsed", format: "ms" },
   { key: "avg_cpu_ms", label: "Avg CPU", format: "ms" },
-  { key: "avg_elapsed_ms", label: "Avg Elapsed", format: "ms" },
+  { key: "avg_elapsed_ms", label: "Avg Duration", format: "ms" },
   { key: "spills", label: "Spilled Pages", format: "int" },
   { key: "min_dop", label: "Min DOP", format: "int" },
   { key: "max_dop", label: "Max DOP", format: "int" },

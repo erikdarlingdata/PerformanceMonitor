@@ -17,7 +17,7 @@ using static Darling.Tests.RepoFile;
 namespace Darling.Tests;
 
 /// <summary>
-/// #7548: on a healthy PostgreSQL server the Deadlocks, Deadlock Graphs, Column Statistics and Index Bloat (answered ranking) panels say one line a
+/// #7548: on a healthy PostgreSQL server the Deadlocks, Deadlock Graphs, Column Statistics and Index Bloat (only indexes with a figure) panels say one line a
 /// person can act on, and the text the MCP tool sends sits behind "More detail". These run the shipped <c>server-tabs.js</c> under Node
 /// (<c>web-pg-panel-text-harness.mjs</c>) against replies that carry the tool's real text; skipped when Node is not installed.
 /// </summary>

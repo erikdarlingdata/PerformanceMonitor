@@ -106,7 +106,7 @@ public sealed class WebPgTrendChartsBehaviourTests
             new[] { "Database Trend", "Database Transactions per Second", "Database Temp Bytes", "Database Temp Files and Deadlocks" },
             Strings(r.GetProperty("titles")));
         Assert.Equal(new[] { "Cache Hit %", "Worst Hit %", "Rollback %" }, Labels(r.GetProperty("percent")));
-        Assert.Equal(new[] { "Xact/sec" }, Labels(r.GetProperty("xact")));
+        Assert.Equal(new[] { "Transactions/sec" }, Labels(r.GetProperty("xact")));
         Assert.Equal(new[] { "Temp Bytes" }, Labels(r.GetProperty("bytes")));
         Assert.Equal(new[] { "Temp Files", "Deadlocks" }, Labels(r.GetProperty("counts")));
         Assert.Equal(0, r.GetProperty("tables").GetInt32());
@@ -135,7 +135,7 @@ public sealed class WebPgTrendChartsBehaviourTests
     {
         var r = Run("query");
 
-        Assert.Equal(new[] { "Mean ms/exec", "Peak ms/exec" }, Labels(r.GetProperty("duration")));
+        Assert.Equal(new[] { "Avg ms/exec", "Peak ms/exec" }, Labels(r.GetProperty("duration")));
         Assert.Equal(new[] { "Calls/sec" }, Labels(r.GetProperty("calls")));
         var mean = r.GetProperty("mean").EnumerateArray().ToArray();
         Assert.Equal(JsonValueKind.Null, mean[1].ValueKind);

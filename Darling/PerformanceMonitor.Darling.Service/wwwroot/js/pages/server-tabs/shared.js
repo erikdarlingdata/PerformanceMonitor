@@ -1345,7 +1345,7 @@ export function seriesTrendPanel(server, ctx, kind) {
       const heading = ticksCarryUnit([tick(1)]) && chart.title.endsWith(unitSuffix) ? chart.title.slice(0, -unitSuffix.length) : chart.title;
       return drawn.length
         ? [
-            el("h4", { text: heading }),
+            spec.charts.length > 1 ? el("h4", { text: heading }) : null,
             zoomableLineChart({
               atTime: { server },
               points: mergeSeriesRows(drawn, "time", "v"),
@@ -1358,15 +1358,17 @@ export function seriesTrendPanel(server, ctx, kind) {
               ...windowFromHours(res.keptHours || ctx.hours),
             }, "series-trend|" + server + "|" + kind + "|" + chart.unit, chartZoomScope(ctx.hours)),
           ]
-        : [el("h4", { text: chart.title }), emptyStrip(chart.empty)];
+        : [spec.charts.length > 1 ? el("h4", { text: chart.title }) : null, emptyStrip(chart.empty)];
     };
     mount(body, [
       keptWindowStrip(res),
       discontinuityStrip(res.data, { delta: spec.levels !== true }),
       ...spec.charts.flatMap(draw),
-      el("div", { class: "mp-metric-note", text: spec.noteShort || spec.note }),
-      spec.noteShort ? disclosure("More detail", spec.note) : null,
-      chartNote(res.data, spec.noteKind),
+      el("div", { class: "trend-notes" }, [
+        el("div", { class: "mp-metric-note", text: spec.noteShort || spec.note }),
+        spec.noteShort ? disclosure("More detail", spec.note) : null,
+        chartNote(res.data, spec.noteKind),
+      ]),
     ]);
   })();
   return panel;

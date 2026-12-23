@@ -61,11 +61,11 @@ export function pgIoTrendSpecs(ctx) {
     {
       ...common,
       title: "I/O Trend",
-      subtitle: "busiest backend and context, per second. No Writes/sec on Amazon Aurora",
+      subtitle: "busiest backend and context, per second",
       /* #7428: names the backend and context the read followed. */
       subtitleFrom: (data) => {
         const subject = trendSubject(data && data.backend_type && data.context ? data.backend_type + " in the " + data.context + " context" : null, data && data.subject_source);
-        return subject ? subject + ", per second. No Writes/sec on Amazon Aurora" : null;
+        return subject ? subject + ", per second" + (data.write_counters_tracked === false ? ". No Writes/sec on Amazon Aurora" : "") : null;
       },
       series: [
         { key: "reads_per_second", label: "Reads/sec" },

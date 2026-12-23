@@ -327,7 +327,7 @@ function routeForm(options) {
     });
     box.value = (entries.hooks && entries.hooks[d.key]) || "";
     hookBoxes[d.key] = box;
-    const parts = [el("span", { class: "mute-label", text: d.label + (isSaved ? " (saved):" : " (none):") }), box];
+    const parts = [el("span", { class: "mute-label", text: d.label + (isSaved ? " (saved):" : ":") }), box];
     if (isSaved) {
       const remove = el("input", { type: "checkbox", "data-field": d.key + "Remove" });
       remove.checked = !!(entries.removes && entries.removes[d.key]);

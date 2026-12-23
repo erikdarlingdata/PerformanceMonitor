@@ -347,7 +347,7 @@ export const SERVER_TABS = [
       "Blocked-process reports are shown as their captured XML. A Blocking row's Block chain button shows its lead-blocker tree, " +
       "as the desktop viewer does. A deadlock graph can be drawn from its row.",
     build: (server, ctx) => [
-      linePanel("Blocked process report trend", "get_blocking_trend", { server, hours: ctx.hours }, "trend", "time", BLOCKING_REPORT_SERIES, {
+      linePanel("Blocked Process Report Trend", "get_blocking_trend", { server, hours: ctx.hours }, "trend", "time", BLOCKING_REPORT_SERIES, {
         format: "int",
         unit: "reports",
         atTimeItem: "blocking",
@@ -356,7 +356,7 @@ export const SERVER_TABS = [
         bySource: BLOCKING_BY_SOURCE,
         emptyText: "No blocked process reports in this window: an empty trend here means none were captured, not that nothing was collected.",
       }),
-      linePanel("Deadlock trend", "get_deadlock_trend", { server, hours: ctx.hours }, "trend", "time", COUNT_SERIES, {
+      linePanel("Deadlock Trend", "get_deadlock_trend", { server, hours: ctx.hours }, "trend", "time", COUNT_SERIES, {
         format: "int",
         atTimeItem: "deadlocks",
         zeroFill: true,
@@ -446,7 +446,7 @@ export const SERVER_TABS = [
       linePanel("Lock Waits", "get_lock_wait_trend", { server, hours: ctx.hours }, "trend", "collection_time", LOCK_WAIT_SERIES, {
         /* #7655: milliseconds of lock wait per second of wall time. The caption names the unit; the ticks are the chart's own whole-number
            axis, grouped in thousands (3,000) and carrying the decimals a small step needs (#6158), as the Memory Clerks axis does. */
-        unit: "ms/s",
+        unit: "ms/sec",
         atTimeItem: "blocking",
         emptyText:
           "No lock waits in this window.",
@@ -1529,7 +1529,7 @@ export const POSTGRES_TABS = [
         "facets",
         PG_PLAN_CAPTURE_READINESS_COLUMNS,
         "newest reading, in the order to fix",
-        "No readiness state collected. The collector has not run for this server yet, or the window is shorter than its hourly run."
+        "No readiness check has run for this server in this range."
       ),
       /* #3607: the rest of the logging surface, directly under plan-capture readiness because it is the
          other half of the same onboarding question - is this target telling us everything it could. Judged
@@ -1580,7 +1580,7 @@ export const POSTGRES_TABS = [
           viz: "table",
           rowsKey: "databases",
           columns: PG_SESSION_ENDING_COLUMNS,
-          noteBelowFrom: pgSessionEndingNote,
+          noteFrom: pgSessionEndingNote,
           emptyText: "No databases to list.",
         },
       ]),
@@ -2232,7 +2232,7 @@ export const POSTGRES_TABS = [
          Not fanout(): that is several panels over ONE fetch, and these two differ in a PARAMETER, so there
          is no shared response to slice. */
       tablePanel(
-        "Index Bloat (answered ranking)",
+        "Index Bloat (only indexes with a figure)",
         "get_pg_index_bloat",
         { server, hours: ctx.hours, limit: 25, answered_only: true },
         "indexes",

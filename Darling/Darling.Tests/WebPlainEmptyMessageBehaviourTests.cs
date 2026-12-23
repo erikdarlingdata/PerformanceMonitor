@@ -86,7 +86,7 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         var quiet = m.GetProperty("quiet").GetString()!;
         const string First = "No deadlock was recorded for example-sql-01 in the last 4 hours.";
 
-        AssertShort(r, "longUnavailable", "No data was collected for this range. Check Collection Health.", never);
+        AssertShort(r, "longUnavailable", "No data was collected for this range. Check the Collectors panel.", never);
         AssertShort(r, "longEmpty", "No deadlocks in this window.", quiet);
         AssertShort(r, "longEmptyNoText", First, quiet);
         AssertShort(r, "longNotCollected", First, quiet);
@@ -241,7 +241,7 @@ public sealed class WebPlainEmptyMessageBehaviourTests
 
         // A reply that is not a true negative is not an "empty" answer, so the panel's sentence is not used: the line says nothing was collected (#12805).
         var no = r.GetProperty("emptyLineUnavailable");
-        Assert.StartsWith("No data was collected for this range. Check Collection Health.", no.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.StartsWith("No data was collected for this range. Check the Collectors panel.", no.GetProperty("text").GetString(), StringComparison.Ordinal);
         Assert.Equal(r.GetProperty("message").GetString(), no.GetProperty("detailBody").GetString());
     }
 
@@ -300,7 +300,7 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         foreach (var name in new[] { "waitTrendUnavailable", "durationTrendUnavailable" })
         {
             var body = Bodies(r, name)[0];
-            Assert.StartsWith("No data was collected for this range. Check Collection Health.", body, StringComparison.Ordinal);
+            Assert.StartsWith("No data was collected for this range. Check the Collectors panel.", body, StringComparison.Ordinal);
             Assert.Contains(message, body, StringComparison.Ordinal);
         }
     }

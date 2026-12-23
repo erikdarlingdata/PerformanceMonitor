@@ -28,7 +28,7 @@
    it reaches a row. */
 
 import { VIZ } from "../panels.js";
-import { routeHash, el, mount, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, captionStrip, adminListOnlyNote, ADMIN_WRITES_OFF_NOTE, readTool, apiGet, apiGetFleet, apiWrite, onSessionExpired, localizeIsoText, storeHash } from "../util.js";
+import { routeHash, el, mount, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, noticeStripWithDetail, captionStrip, adminListOnlyNote, ADMIN_WRITES_OFF_NOTE, readTool, apiGet, apiGetFleet, apiWrite, onSessionExpired, localizeIsoText, storeHash } from "../util.js";
 import { getSession } from "../views-api.js";
 import { severityLabel } from "./analysis-findings.js";
 import { writeNote, startPractice, writeAccess, SIGN_IN_SENTENCE, NOTE_MAX_LENGTH, NOTE_MAX_DAYS, NOTE_DEFAULT_DAYS } from "../investigation-writes.js";
@@ -1337,7 +1337,8 @@ async function submitEdit() {
   if (out.reread || (late && out.kind === "unchanged")) await reloadServers();
 }
 
-const ROUTES_NOTE = "Send alert families to their own channels. Webhook URLs and keys are not shown. Test destinations in the desktop Settings window.";
+const ROUTES_NOTE = "Send alert families to their own channels. Test destinations in the desktop Settings window.";
+const ROUTES_NOTE_DETAIL = "Webhook URLs and keys are not shown.";
 
 /* #5998: the signing status of the generic webhook, in sentences. GET /api/webhook-signing answers presence and dates only (never a
    key): whether a key is set, whether a rotation is in its window and when it ends, and when the last rotation began. The store
@@ -1387,7 +1388,7 @@ async function buildRoutes(body, generation) {
     /* #7656: the Slack bot's tokens, for the same seat that edits routes. */
     ...(access.routes ? slackBotTokenNodes(options) : []),
     el("h3", { class: "section-title", text: "Routes" }),
-    captionStrip(ROUTES_NOTE),
+    noticeStripWithDetail(ROUTES_NOTE, ROUTES_NOTE_DETAIL, true),
     ...signingNodes,
     ...nobodyCanApproveNodes(approvers),
     VIZ.table({ routes: rows }, {
@@ -1481,7 +1482,7 @@ async function buildSettings(body, generation) {
     /* #7041: the Daily Health Report is the one setting group the web edits; a signed-in admin gets the form under its rows. */
     /* #7611: the three Database Protection overdue ages are editable under the alert thresholds, the same way. */
     if (s.title === "Alert Thresholds" && canEditSettings && ["backup_overdue", "log_backup_overdue", "checkdb_overdue"].some((g) => res.data[g])) {
-      nodes.push(databaseProtectionEditor(res.data, () => (shownTab === "settings" && shownBody ? startBuilder("settings", shownBody, ++renderGeneration) : undefined)));
+      nodes.push(el("h3", { class: "section-title", text: "Database Protection" }), databaseProtectionEditor(res.data, () => (shownTab === "settings" && shownBody ? startBuilder("settings", shownBody, ++renderGeneration) : undefined)));
     }
     /* #7700: Preview only reads, so with writes off the Preview button is still drawn (no Save, no inputs). */
     if (s.title === "Daily Health Report" && writesOff) nodes.push(dailyReportPreviewOnly());

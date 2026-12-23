@@ -85,7 +85,7 @@ export function pgQueryDurationTrendSpecs(ctx) {
         return subject ? subject : null;
       },
       series: [
-        { key: "mean_exec_ms", label: "Mean ms/exec" },
+        { key: "mean_exec_ms", label: "Avg ms/exec" },
         /* #3960: a point is a bucket of intervals, so its costliest single interval rides beside the pooled mean. */
         { key: "peak_mean_exec_ms", label: "Peak ms/exec", color: PEAK_COLOR },
       ],
@@ -244,7 +244,7 @@ export const PG_SESSION_ENDING_COLUMNS = [
   { key: "sessions_killed", label: "Killed", format: "int" },
 ];
 
-/* #12898: why the grid above is all dashes. tup_returned is filled on every version once two counter samples are in the window, so
+/* #12898: why the grid is all dashes. tup_returned is filled on every version once two counter samples are in the window, so
    it tells a missing sample apart from a server with no session counters. */
 export function pgSessionEndingNote(data) {
   const rows = data && Array.isArray(data.databases) ? data.databases : [];
@@ -284,7 +284,7 @@ export function pgDatabaseTrendSpecs(ctx) {
       unit: "%",
       emptyText: empty,
     },
-    { ...common, hideWhenNoRows: true, title: "Database Transactions per Second", series: [{ key: "transactions_per_second", label: "Xact/sec" }], format: "num2", unit: "xact/s", emptyText: empty },
+    { ...common, hideWhenNoRows: true, title: "Database Transactions per Second", series: [{ key: "transactions_per_second", label: "Transactions/sec" }], format: "num2", unit: "tx/sec", emptyText: empty },
     { ...common, hideWhenNoRows: true, title: "Database Temp Bytes", series: [{ key: "temp_bytes", label: "Temp Bytes" }], format: "bytes", emptyText: empty, allZeroText: "No temp bytes were written in this window." },
     {
       ...common,
@@ -669,13 +669,13 @@ export const PG_LOGGING_AUDIT_COLUMNS = [
   },
   /* #7539: reload or restart is one word, so it takes the width of that word and wraps the rest ("reload; applies to connections opened after it")
      instead of holding the widest column; the width goes to the three text columns. */
-  { key: "change_needs", label: "Change needs", small: true, cellClass: () => "change-cell" },
+  { key: "change_needs", label: "Change needs", small: true, wrapHead: true, cellClass: () => "change-cell" },
   /* #7539: Recommended and Unlocks show their first sentence and open the whole text on a click, as Cost and remedy does, and all three run the text
      through plainText: the service words these for an MCP client ("through get_pg_top_queries"), and a web reader has no tool to call. */
   detailColumn("recommended", "Recommended", (text) => firstSentence(plainText(text), 70) || null,
     "The first sentence of what to set. Click for the full text.", { wrap: true, detailMax: 70, cellClass: () => "flow-cell flow-narrow" }),
   detailColumn("unlocks", "Unlocks", (text) => firstSentence(plainText(text), 70) || null,
-    "The first sentence of what this setting makes visible. Click for the full text.", { wrap: true, detailMax: 70, cellClass: () => "flow-cell flow-narrow" }),
+    "The first sentence of what this setting makes visible. Click for the full text.", { wrap: true, detailMax: 70, cellClass: () => "flow-cell flow-mid" }),
   {
     key: "remedy",
     label: "Cost and remedy",

@@ -71,7 +71,7 @@ public sealed class WebBlockingSourceBehaviourTests
             .ToArray();
 
     [Theory]
-    [InlineData("xe", "Source: blocked-process-report", "Blocked process report trend")]
+    [InlineData("xe", "Source: blocked-process-report", "Blocked Process Report Trend")]
     [InlineData("dmv", "Source: DMV snapshot", "Blocking snapshot trend")]
     public void BlockingEventsAndSeverity_NameTheCollectorThatAnswered(string scenario, string expected, string trendTitle)
     {
@@ -137,8 +137,8 @@ public sealed class WebBlockingSourceBehaviourTests
         var r = Run("deadlockEmpty");
         const string One = "No deadlocks in this window.";
 
-        /* The chart is titled Deadlock trend. */
-        Assert.Equal(new[] { One }, Assert.Single(Empties(r, "blocking", "Deadlock trend")));
+        /* The chart is titled Deadlock Trend. */
+        Assert.Equal(new[] { One }, Assert.Single(Empties(r, "blocking", "Deadlock Trend")));
         Assert.Equal(new[] { One }, Assert.Single(Empties(r, "blocking", "Deadlocks")));
         /* Severity charts wait times, and a stored deadlock can carry none, so "no deadlocks" would be false there (#12805). */
         Assert.Equal(new[] { "No deadlock wait times in this window." }, Assert.Single(Empties(r, "blocking", "Deadlock Severity")));
@@ -164,13 +164,13 @@ public sealed class WebBlockingSourceBehaviourTests
 
         Assert.DoesNotContain("\"Blocking Events\"", tabs);
         Assert.DoesNotContain("\"Blocking Events\"", templates);
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(tabs, "linePanel\\(\"Blocked process report trend\", \"get_blocking_trend\""));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(tabs, "linePanel\\(\"Blocked Process Report Trend\", \"get_blocking_trend\""));
         Assert.Contains("const BLOCKING_REPORT_SERIES = [{ key: \"count\", label: \"Reports\" }];", tabs);
         Assert.DoesNotContain("No blocking events in this window — an empty trend", tabs);
         /* The starter dashboard panel has no collector tag to follow, so it words itself for both sources. */
         Assert.Contains("title: \"Blocking trend (reports or snapshot rows)\"", templates);
         Assert.Contains("label: \"Reports or snapshot rows\"", templates);
-        Assert.DoesNotContain("title: \"Blocked process report trend\"", templates);
+        Assert.DoesNotContain("title: \"Blocked Process Report Trend\"", templates);
         /* The axis caption says it too: the Blocking tab chart and the starter dashboard panel carry unit "reports". */
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(tabs, "unit: \"reports\","));
         Assert.Contains("unit: \"reports or snapshot rows\",", templates);
@@ -183,7 +183,7 @@ public sealed class WebBlockingSourceBehaviourTests
     {
         var r = Run("deadlockNotCollected");
         const string One = "No deadlocks in this window.";
-        var trend = Assert.Single(Empties(r, "blocking", "Deadlock trend"));
+        var trend = Assert.Single(Empties(r, "blocking", "Deadlock Trend"));
         var table = Assert.Single(Empties(r, "blocking", "Deadlocks"));
         var severity = Assert.Single(Empties(r, "blocking", "Deadlock Severity"));
         Assert.All(new[] { trend, table, severity }, e => { Assert.Single(e); Assert.NotEqual(One, e[0]); Assert.False(string.IsNullOrWhiteSpace(e[0])); });
@@ -193,7 +193,7 @@ public sealed class WebBlockingSourceBehaviourTests
     /// <summary>#5644 W16 review: when get_blocking_trend falls back to the DMV snapshot its points are snapshot rows, not blocked process
     /// reports, so the title, legend and axis caption follow the answer's collector tag.</summary>
     [Theory]
-    [InlineData("xe", "Blocked process report trend", "Reports", "reports")]
+    [InlineData("xe", "Blocked Process Report Trend", "Reports", "reports")]
     [InlineData("dmv", "Blocking snapshot trend", "Snapshot rows", "snapshot rows")]
     public void TheBlockingTrendChart_WordsItselfByTheCollectorThatAnswered(string scenario, string title, string label, string unit)
     {
