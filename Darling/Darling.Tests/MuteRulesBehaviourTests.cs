@@ -135,9 +135,10 @@ public sealed class MuteRulesBehaviourTests
         Assert.False(rule.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 8, MetricName = "High CPU" }, now));
         Assert.False(rule.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "Blocking" }, now));
 
-        var narrowed = await CreateFrom(r.GetProperty("engineDetail"), 7);
-        Assert.True(narrowed.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "High CPU", DatabaseName = "Sales", WaitType = "LCK_M_X" }, now));
-        Assert.False(narrowed.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "High CPU", DatabaseName = "Other", WaitType = "LCK_M_X" }, now));
+        /* High CPU carries no database or wait type, so the narrowed body is sent for a metric that carries both (#12952). */
+        var narrowed = await CreateFrom(JsonDocument.Parse(r.GetProperty("engineDetail").GetRawText().Replace("High CPU", "Long-Running Query")).RootElement, 7);
+        Assert.True(narrowed.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "Long-Running Query", DatabaseName = "Sales", WaitType = "LCK_M_X" }, now));
+        Assert.False(narrowed.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "Long-Running Query", DatabaseName = "Other", WaitType = "LCK_M_X" }, now));
     }
 
     [Fact]
