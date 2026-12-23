@@ -122,7 +122,7 @@ const out = {};
 
 /* The right axis' numbers and unit take the second line's colour through `style`, which the stylesheet's axis fill does not override. */
 {
-  const host = charts.renderLineChart({ xKey: "t", points: rows([1, 2, 3, 4]), series: [{ key: "a", label: "A", color: "#f00" }], series2: { key: "b", label: "B", color: "#00f", unit: "MB" } });
+  const host = charts.renderLineChart({ xKey: "t", points: rows([1, 2, 3, 4]), series: [{ key: "a", label: "A", color: "#f00" }], series2: { key: "a", label: "B", color: "#00f", unit: "MB" } });
   const second = find(host, (n) => n.tag === "text" && n.attrs.style === "fill:#00f");
   out.rightColoured = { numbers: second.filter((n) => !cls(n).includes("axis-unit")).length, captions: second.filter((n) => cls(n).includes("axis-unit")).map((n) => n.textContent) };
 }

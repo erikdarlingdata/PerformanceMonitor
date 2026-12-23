@@ -508,7 +508,7 @@ public sealed class WebOverviewStripsBehaviourTests
         Assert.Contains("The deadlock trend read timed out.", deadlocksFailed.GetProperty("header").GetString());
         var both = r.GetProperty("bothAnswered");
         Assert.Equal(3, both.GetProperty("bars").GetInt32());
-        Assert.Equal("Blocking (per min)", both.GetProperty("header").GetString());
+        Assert.Equal("Blocking (per min)Blocked-process reportsDeadlocks", both.GetProperty("header").GetString());
         // The right-anchored baseline note shares the header's baseline: beside a named failure it is not drawn, so the two cannot overlap at narrow widths.
         var failedNoted = r.GetProperty("failedWithBaselineNote");
         Assert.Equal("No baseline yet: not enough history.", failedNoted.GetProperty("note").GetString());

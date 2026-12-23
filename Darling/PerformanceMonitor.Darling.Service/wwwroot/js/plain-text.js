@@ -550,7 +550,7 @@ const LONG_EMPTY = 110;
 
 /** The first sentence: up to the first stop that a new sentence follows, so a dot inside a server name or a version is not an end. */
 function firstSentence(text) {
-  const match = /^[\s\S]*?[.!?](?=\s+[A-Z("]|\s*$)/.exec(text);
+  const match = /^[\s\S]*?[.!?](?=\s+[A-Z0-9("]|\s*$)/.exec(text);
   return match ? match[0] : text;
 }
 

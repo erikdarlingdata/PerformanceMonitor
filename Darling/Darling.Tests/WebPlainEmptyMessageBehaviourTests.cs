@@ -239,10 +239,10 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Equal(1, yes.GetProperty("hasDetails").GetInt32());
         Assert.Equal(r.GetProperty("message").GetString(), yes.GetProperty("detailBody").GetString());
 
-        // A reply that is not a true negative (the server is offline, say) is not an "empty" answer, so the tool's text is what shows.
+        // A reply that is not a true negative is not an "empty" answer, so the panel's sentence is not used: the line says nothing was collected (#12805).
         var no = r.GetProperty("emptyLineUnavailable");
-        Assert.Contains("collector is running against example-pg-01", no.GetProperty("text").GetString(), StringComparison.Ordinal);
-        Assert.Equal(0, no.GetProperty("hasDetails").GetInt32());
+        Assert.StartsWith("No data was collected for this range. Check Collection Health.", no.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.Equal(r.GetProperty("message").GetString(), no.GetProperty("detailBody").GetString());
     }
 
     [Fact]
