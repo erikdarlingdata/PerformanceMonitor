@@ -305,7 +305,7 @@ export function pgDatabaseTrendSpecs(ctx) {
 export const PG_DEADLOCK_GRAPH_COLUMNS = [
   { key: "occurred_at", label: "When", format: "time" },
   { key: "victim_pid", label: "Victim PID", format: "id" },
-  { key: "graph", label: "Graph" },
+  { key: "graph", label: "Graph", hint: "The whole wait graph, including every participant's statement." },
 ];
 
 export const PG_DEADLOCK_COLUMNS = [
@@ -480,7 +480,7 @@ export function pgCapacityRows(data) {
   if (disk.volumes.length) disk.volumes.forEach((v) => add("Disk", "bytes", v.name, v));
   else add("Disk", "bytes", null, disk);
   if (disk.volumes_left_out) rows.push(leftOut("Disk", disk.volumes_left_out, "volume"));
-  for (const [word, w] of [["Transaction IDs", data.transaction_ids], ["MultiXacts", data.multixacts]]) {
+  for (const [word, w] of [["XIDs", data.transaction_ids], ["MultiXacts", data.multixacts]]) {
     add(word, "ids", w.oldest_database, {
       ...w, used: w.oldest_age, growth_per_day: w.burn_per_day,
       limit: w.oldest_age == null || w.ids_remaining == null ? null : w.oldest_age + w.ids_remaining,
@@ -528,15 +528,18 @@ function capacityAmount(key) {
   };
 }
 
+/* The forecast's dates are calendar days with no time, so each prints as that day in the page's date format in every time zone. */
+const localDays = (text) => (text == null ? null : String(text).replace(/\b(\d{4})-(\d\d)-(\d\d)\b/g, (m, y, mo, d) => new Date(+y, mo - 1, +d).toLocaleDateString()));
+
 export const PG_CAPACITY_COLUMNS = [
   { key: "resource", label: "Resource" },
   { key: "name", label: "Name" },
-  { key: "runs_out", label: "Runs Out" },
+  { key: "runs_out", label: "Runs Out", display: (row) => localDays(row.runs_out) },
   { key: "days_left", label: "Days Left", format: "num1" },
   { key: "used", label: "Used", display: capacityAmount("used"), sortValue: (row) => row.used },
   { key: "limit", label: "Limit", display: capacityAmount("limit"), sortValue: (row) => row.limit },
   { key: "growth_per_day", label: "Growth per Day", display: capacityAmount("growth_per_day"), sortValue: (row) => row.growth_per_day },
-  { key: "says", label: "What It Says", wrap: true },
+  { key: "says", label: "What It Says", wrap: true, display: (row) => localDays(row.says) },
 ];
 
 const bytesCell = (key) => ({ display: (row) => (row[key] == null ? "\u2014" : fmtBytes(row[key])), sortValue: (row) => row[key] });
@@ -780,8 +783,11 @@ export const PG_TOP_FINGERPRINT_COLUMNS = [
 /* #12757: the Top Functions grid (get_pg_top_functions). One row per function and overload, so the name carries its arguments. */
 const pgFunctionName = (row) => (row.schema ? row.schema + "." : "") + row.function + "(" + (row.identity_arguments || "") + ")";
 
+/* The name with a break offered after each dot, bracket and comma, so a long one does not break inside a word. */
+const pgFunctionCell = (row) => el("span", {}, pgFunctionName(row).split(/(?<=[.(,])/).flatMap((part, i) => (i ? [el("wbr"), part] : [part])));
+
 export const PG_TOP_FUNCTION_COLUMNS = [
-  { key: "function", label: "Function", mono: true, wrap: true, render: pgFunctionName, sortValue: pgFunctionName, copyValue: pgFunctionName },
+  { key: "function", label: "Function", mono: true, wrap: true, cellClass: () => "fn-cell", render: pgFunctionCell, sortValue: pgFunctionName, copyValue: pgFunctionName },
   { key: "database", label: "Database" },
   { key: "language", label: "Language" },
   { key: "calls", label: "Calls", format: "int" },

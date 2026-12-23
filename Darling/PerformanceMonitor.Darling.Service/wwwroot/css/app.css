@@ -722,6 +722,8 @@ table.data td.pre { white-space: pre-wrap; }
 table.data td.mono { font-family: var(--mono); font-size: 0.78rem; }
 /* A long identifier has no space to wrap at, so it breaks anywhere rather than run into the next column. */
 table.data td.wrap.mono { overflow-wrap: anywhere; }
+/* A function name offers its own breaks (wbr), so the column is never narrower than its longest word. */
+table.data td.wrap.mono.fn-cell { overflow-wrap: break-word; }
 table.data td.sev-Warning { color: var(--warn); }
 table.data td.sev-Critical { color: var(--err); }
 table.data td.sev-Healthy { color: var(--ok); }
@@ -1655,6 +1657,7 @@ pre.code {
 .finops-panel { min-width: 0; }
 /* FinOps > Recommendations: the Finding and Detail prose cells keep a readable width; the grid's .table-wrap scrolls sideways, as Job History's message column does. */
 table.data td.rec-text { min-width: 16rem; }
+table.data td.rec-text.rec-detail { min-width: 26rem; }
 
 /* Locking & Contention index detail pane (#5311): opens above the table on a row click. */
 .locking-detail:empty { display: none; }

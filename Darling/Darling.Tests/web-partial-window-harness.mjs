@@ -65,7 +65,7 @@ out.ownNote = text(windowFloorStrip(active, { viz: "table", noteKey: "truncation
 /* #9116: the heat map's cut-window note says where its data starts, in the page's words; a descriptor without `floorSpan` draws the note alone. */
 const heatNote = "The window reaches further back than this server's raw query_stats retains (or this server has been monitored for less time than that), so the older part of it was not read.";
 const heatCut = { window_truncated: true, effective_start: "2026-11-12T00:00:00.0000000", window_end: "2026-11-16T00:00:00.0000000Z", truncation_note: heatNote };
-const heatDesc = { viz: "table", floorSpan: { subject: "The heat map", endKey: "window_end" } };
+const heatDesc = { viz: "table", floorSpan: { subject: "The heatmap", endKey: "window_end" } };
 out.heatmapFloor = text(windowFloorStrip(heatCut, heatDesc));
 out.heatmapFloorShortSpan = text(windowFloorStrip({ ...heatCut, effective_start: "2026-11-15T18:00:00.0000000" }, heatDesc));
 out.heatmapNoSubject = text(windowFloorStrip(heatCut, { viz: "table" }));
