@@ -557,7 +557,8 @@ public class BaselineSupplyTests
            is 1,050 s. */
         /* #12769: pg_connection_stats takes the hypertable count to 76, and the compression band is that count over three a
            minute, so it is 26 minutes. The light band keeps no position for the query_stats io hourly, so it has 10 positions, the heaviest starts at
-           :13, its window keeps its 20 minutes and the watch line is 1,000 s. The baseline pair is not moved. */
+           :13, its window keeps its 20 minutes and the watch line is 1,000 s. The baseline pair is not moved.
+           #12844: the three PgBouncer tables make the band 27 minutes, so the window is 19 and the line 950 s. */
         Assert.Equal(13, TimescaleSupport.HourlyRefreshPhaseOrder.Count);
         Assert.Equal(2, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.PerfmonIntervalBaselineView));
         Assert.Equal(4, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.WaitStatsCadenceBaselineView));
