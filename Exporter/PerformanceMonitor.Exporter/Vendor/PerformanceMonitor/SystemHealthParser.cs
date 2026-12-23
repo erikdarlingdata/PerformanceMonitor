@@ -258,7 +258,7 @@ namespace PerformanceMonitor.Exporter.Vendor.PerformanceMonitor
                 OldestPendingTaskWaitingTime = ParseLong((string?)qp.Attribute("oldestPendingTaskWaitingTime")),
                 HasUnresolvableDeadlockOccurred = ParseBool((string?)qp.Attribute("hasUnresolvableDeadlockOccurred")),
                 HasDeadlockedSchedulersOccurred = ParseBool((string?)qp.Attribute("hasDeadlockedSchedulersOccurred")),
-                // sp_HealthParser: .exist('.../blockingTasks/blocked-process-report') — a definite bit, never null.
+                // A definite bit, never null. IsRealBlocking says which reports count.
                 DidBlockingOccur = qp.Descendants("blocked-process-report").Any(IsRealBlocking),
             };
         }
