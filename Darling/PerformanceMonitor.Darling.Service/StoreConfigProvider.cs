@@ -1938,6 +1938,14 @@ ON CONFLICT (id) DO NOTHING", connection) { CommandTimeout = ServiceCommandDeadl
 
         foreach (var server in config.Servers)
         {
+            /* #12824: a file entry whose PostgreSQL host holds a comma is not added. It is a warning, not a Validate problem, so
+               the other servers are still collected. */
+            if (server.IsPostgres && PostgresHostSetting.Refusal(server.Host) is { } commaHost)
+            {
+                _logger?.LogWarning("Server '{Server}' in darling.json was not added: {Problem}", server.DisplayName, commaHost);
+                continue;
+            }
+
             /* Add also records this entry's own address, so two file entries with one address seed one row, as the
                INSERT's ON CONFLICT (server_id) did when both derived the same id. */
             if (!heldAddresses.Add(server.StorageName))
