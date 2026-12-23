@@ -25,17 +25,39 @@ public partial class DuckDbInitializer
     /// concurrent <see cref="ResetDatabaseAsync"/> and attach the reopened sentinel to the OLD handle. A caller that
     /// holds the write lock must call <see cref="CreateArchiveViewsCoreAsync"/>, because <see cref="s_dbLock"/> is
     /// <see cref="LockRecursionPolicy.NoRecursion"/>.</para>
+    /// <para>Rebuilds run one after the other (#12954): the loser of a conflict between two would replace a good view with a
+    /// table-only one.</para>
     /// </summary>
     public async Task CreateArchiveViewsAsync()
     {
-        using var readLock = AcquireReadLock();
-        await CreateArchiveViewsCoreAsync();
+        /* A write-lock holder already excludes every other rebuild. Waiting here would deadlock with a rebuild that waits for the read lock. */
+        if (s_dbLock.IsWriteLockHeld)
+        {
+            await CreateArchiveViewsCoreAsync();
+            return;
+        }
+
+        await s_archiveViewGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            /* Taken after the wait, which can resume on another thread: the lock belongs to the thread that enters it. */
+            using var readLock = AcquireReadLock();
+            await CreateArchiveViewsCoreAsync();
+        }
+        finally
+        {
+            s_archiveViewGate.Release();
+        }
     }
 
     /* Test seam (#4720): invoked at the start of every archive-view rebuild, before the connection opens.
        A test records IsWriteLockHeldForTests in it to see whether the rebuild holds the write lock, or throws
        from it to stand in for a rebuild that fails. */
     internal Action? OnArchiveViewRebuildForTests { get; set; }
+
+    /* Test seam (#12954): invoked with the rebuild's connection before each table's view is built, so a test can hold a rebuild between
+       two views. */
+    internal Action<DuckDBConnection, string>? BeforeArchiveViewForTests { get; set; }
 
     /// <summary>
     /// The lock-free body of <see cref="CreateArchiveViewsAsync"/> (#4262), for a caller that already holds the write
@@ -112,6 +134,8 @@ public partial class DuckDbInitializer
 
         foreach (var table in ArchivableTables)
         {
+            BeforeArchiveViewForTests?.Invoke(connection, table);
+
             var hasParquetFiles = false;
             /* The hot rows of the table: its vh_ view when a text column is diverted (#9241), else the table itself. */
             var hot = LiteTextDimensions.HotSource(table);
