@@ -17,6 +17,7 @@ using Xunit;
 namespace PerformanceMonitor.Darling.Tests;
 
 /// <summary>#12875: the rows of the Viewer's Patroni grids.</summary>
+[Collection("viewer-time-statics")]
 public sealed class ViewerPostgresPatroniTests
 {
     [Fact]

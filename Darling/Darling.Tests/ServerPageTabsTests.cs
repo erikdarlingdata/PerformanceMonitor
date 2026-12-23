@@ -72,6 +72,7 @@ public sealed class ServerPageTabsTests
         ["get_pg_wait_sampling"] = ["pg_wait_insights"],
         /* #12136: get_pg_write_stats lists the SLRU caches (pg_slru_stats) beside the checkpoint and WAL figures. */
         ["get_pg_write_stats"] = ["pg_slru_stats"],
+        ["get_pg_patroni"] = ["pg_patroni_history"],
     };
 
     /// <summary>
