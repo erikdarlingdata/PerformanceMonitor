@@ -21,6 +21,7 @@ namespace Darling.Tests;
 
 /// <summary>#12845: a rule checks one value. A grouped metric is refused when written, and a saved one checks the group its
 /// operator puts first.</summary>
+// #1776 own-store: every live test mints its own ScratchPostgres database, so it cannot race the shared one.
 public sealed class CustomAlertGroupedRuleTests
 {
     private static string Rule(string predicate, bool grouped, string? labelBy = null) =>
