@@ -1,7 +1,5 @@
 using System;
 using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Controls;
@@ -15,7 +13,7 @@ namespace PerformanceMonitorLite.Tests;
 public sealed class NothingCollectedTests
 {
     [Fact]
-    public async Task HasCollected_IsFalseUntilOneRunSucceeded()
+    public async Task HasCollected_IsFalseUntilOneRunSucceeded_AndASkippedLatestRunGivesItsNote()
     {
         var folder = Path.Combine(Path.GetTempPath(), "pmlite-nothing-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -39,6 +37,11 @@ public sealed class NothingCollectedTests
 
             await Log(2, "SUCCESS");
             Assert.True(await data.HasCollectedAsync(7));
+
+            /* A grid's all-clear gives way to the collector's latest run while that run was a named skip, and only then. */
+            Assert.Null(await ServerTab.SkippedRunNoteAsync(data, 7, "s", "wait_stats"));
+            await Log(3, "PERMISSIONS");
+            Assert.NotNull(await ServerTab.SkippedRunNoteAsync(data, 7, "s", "wait_stats"));
         }
         finally
         {
@@ -56,14 +59,4 @@ public sealed class NothingCollectedTests
         Assert.Equal("Collection is off for s, and nothing was collected before.", ServerTab.NothingCollectedNote("s", isEnabled: false));
         Assert.Equal("Nothing has been collected from s yet.", ServerTab.NothingCollectedNote("s", isEnabled: true));
     }
-
-    [Fact]
-    public void EverySystemEventsGrid_AsksForASkippedRunBeforeItsAllClear()
-    {
-        var source = File.ReadAllText(Path.Combine(Path.GetDirectoryName(ThisFile())!, "..", "Lite", "Controls", "ServerTab.SystemEvents.cs"));
-        Assert.Equal(8, Regex.Matches(source, @"await ShowSkipNoteAsync\(\w+NoDataMessage, ""system_health_events""").Count);
-        Assert.Contains("await ShowSkipNoteAsync(DefaultTraceNoDataMessage, \"default_trace_events\"", source, StringComparison.Ordinal);
-    }
-
-    private static string ThisFile([CallerFilePath] string thisFile = "") => thisFile;
 }

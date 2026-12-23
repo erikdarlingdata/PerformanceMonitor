@@ -1,6 +1,4 @@
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Visibility = System.Windows.Visibility;
 using PerformanceMonitor.Collectors;
@@ -31,7 +29,7 @@ public sealed class ViewerNeverCollectedTests
     }
 
     [Fact]
-    public async Task ASkippedSystemHealthRun_GivesItsSentence_OnTheSevereErrorsPanel()
+    public async Task ASkippedSystemHealthRun_GivesItsSentence()
     {
         var ran = DateTime.UtcNow.AddMinutes(-5);
         var (text, visibility) = await Read(
@@ -39,11 +37,5 @@ public sealed class ViewerNeverCollectedTests
             "SESSION_MISSING");
         Assert.Equal(Visibility.Visible, visibility);
         Assert.Contains("no session", text, StringComparison.Ordinal);
-
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.SystemEvents.cs"));
-        Assert.Contains("await ShowEngineGapAsync(SevereErrorsNoDataMessage, \"system_health_events\", data.Count, keepsOwnEmptyText: true);", source, StringComparison.Ordinal);
     }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
 }

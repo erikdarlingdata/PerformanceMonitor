@@ -94,6 +94,15 @@ public sealed class ServerTabChartCardsTests
             Draw(true);
             Expect(found, "nothing collected", block.Text, ServerTab.NothingCollectedNote("chart-cards-test", isEnabled: true));
 
+            var skip = typeof(ServerTab).GetMethod("SetSkipNote", Instance)!;
+            skip.Invoke(tab, new object?[] { block, null });
+            Expect(found, "nothing collected, after the sub-tab's own refresh", block.Text, ServerTab.NothingCollectedNote("chart-cards-test", isEnabled: true));
+
+            skip.Invoke(tab, new object?[] { block, "skipped" });
+            Draw(true);
+            Expect(found, "skipped run", block.Text, "skipped");
+            skip.Invoke(tab, new object?[] { block, null });
+
             Draw(false);
             Expect(found, "collected", block.Text, own);
 

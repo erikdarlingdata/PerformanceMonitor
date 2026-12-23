@@ -243,18 +243,12 @@ public partial class ServerTab : UserControl
         if (EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, awsRdsKind: AwsRdsKind.None) is not null)
             return;
 
-        if (message.Tag is not string ownText)
-            message.Tag = ownText = message.Text;
-
         string? skip = null;
         if (rowCount == 0)
         {
             try
             {
-                var (status, errorMessage, observedUtc) =
-                    await System.Threading.Tasks.Task.Run(() => _dataService.GetLatestCollectorOutcomeAsync(_serverId, collectorName));
-                if (CollectorRuntimePrecondition.IsNamedSkip(status))
-                    skip = CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(_server.DisplayName, collectorName, status, errorMessage, observedUtc);
+                skip = await System.Threading.Tasks.Task.Run(() => SkippedRunNoteAsync(_dataService, _serverId, _server.DisplayName, collectorName));
             }
             catch (Exception ex) when (!ReadScope.IsCancelled)
             {
@@ -262,12 +256,35 @@ public partial class ServerTab : UserControl
             }
         }
 
-        message.Text = skip ?? ownText;
-        _nothingCollectedShown.Remove(message);
+        SetSkipNote(message, skip);
+    }
+
+    /// <summary>The sentence for a collector whose latest run was a named skip, or null when it was not.</summary>
+    internal static async System.Threading.Tasks.Task<string?> SkippedRunNoteAsync(LocalDataService data, int serverId, string serverName, string collectorName)
+    {
+        var (status, errorMessage, observedUtc) = await data.GetLatestCollectorOutcomeAsync(serverId, collectorName);
+        return CollectorRuntimePrecondition.IsNamedSkip(status)
+            ? CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(serverName, collectorName, status, errorMessage, observedUtc)
+            : null;
+    }
+
+    /* The sub-tab's own Refresh button runs only its loader, so the nothing-collected note is put back here too. */
+    private void SetSkipNote(TextBlock message, string? skip)
+    {
+        if (message.Tag is not string ownText)
+            message.Tag = ownText = message.Text;
+
+        message.Text = skip ?? NothingNote ?? ownText;
+
         if (skip is null)
             _engineGapShown.Remove(message);
         else
             _engineGapShown.Add(message);
+
+        if (skip is null && NothingNote is not null)
+            _nothingCollectedShown.Add(message);
+        else
+            _nothingCollectedShown.Remove(message);
     }
 
     /// <summary>The per-sub-tab Refresh button reloads the active System Events sub-tab over the toolbar's
