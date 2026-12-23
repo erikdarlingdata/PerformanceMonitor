@@ -100,7 +100,7 @@ public static class PgServerLogCsvParser
     /// <summary>
     /// <see cref="Parse(string, CsvBodyEdges, out int, out int)"/> with the discards split by cause (#12603): a record that fails the
     /// shape check, and the head of a read that starts inside a record. The unverified branch counts every unusable segment as a shape
-    /// reject. The carry-bound, truncation-notice and rotation counts are the carry's, not the parser's.
+    /// reject. The carry-bound, truncation-notice and rotation counts are the carry's, and it adds a head fragment for a held cut end.
     /// </summary>
     public static List<PgLogEntry> ParseCounted(string body, CsvBodyEdges edges, out CsvDiscardCounts discards, out int consumedLength)
     {

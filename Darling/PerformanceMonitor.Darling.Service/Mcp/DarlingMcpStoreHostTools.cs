@@ -70,8 +70,8 @@ public sealed class DarlingMcpStoreHostTools
         + "null otherwise. "
         + "any_stale is true when one or more settings verdict is stale_after_hardware_change, so a caller can "
         + "act on the summary without walking the whole table. gathered_at (UTC) is when this snapshot was "
-        + "taken; the store/settings facts are cached for up to 5 minutes and shared across callers, so a burst "
-        + "of calls costs one live read. store.size_bytes is the hourly sweep's recorded figure, not a live read: "
+        + "taken; the store/settings facts are cached for up to 5 minutes per login role, so a burst "
+        + "of calls costs one live read per role. store.size_bytes is the hourly sweep's recorded figure, not a live read: "
         + "size_as_of is when the sweep recorded it and size_age_seconds how old it is as of this response. "
         + "size_estimated is true when that figure is the hourly catalog estimate (page counts the last vacuum or "
         + "analyze recorded, so it lags the files and reads a little low) and false for the exact size the sweep "
@@ -156,9 +156,10 @@ public sealed class DarlingMcpStoreHostTools
             cts.CancelAfter(TimeSpan.FromSeconds(ServiceCommandDeadlines.McpStoreHostProfileSeconds));
 
             /* Round-1 review, Medium 2: the store/settings facts are cached for up to 5 minutes and shared
-               across callers, so a burst of calls costs one live read. The connection opens INSIDE the
+               across callers of one login role, so a burst of calls costs one live read per role. The connection opens INSIDE the
                gather delegate — a cache hit never calls this delegate at all, so a hit opens no connection. */
             var (profile, gatheredAtUtc) = await cache.GetOrGatherAsync(
+                postgres,
                 async token =>
                 {
                     await using var connection = await postgres.OpenConnectionAsync(token);

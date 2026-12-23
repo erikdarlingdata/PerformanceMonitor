@@ -27,6 +27,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 internal static class DarlingPlanRiskRead
 {
+    /// <summary>A failed read's name for its sentence: the type, with the SQLSTATE of a PostgreSQL error (#12831). Never the server's
+    /// message, which can hold data.</summary>
+    internal static string FailureName(Exception failure) =>
+        failure is PostgresException postgresError ? $"{failure.GetType().Name} {postgresError.SqlState}" : failure.GetType().Name;
+
     /// <summary>The largest plan the read parses, in UTF-8 bytes of its text less its leading BOMs (<see cref="WithoutLeadingBom"/>): 4 times the capture cap's figure (2 MB). The capture cap is
     /// measured in the collector's own unit, so this is a bound on the text the parser reads, not a multiple of the cap in its unit. A
     /// larger plan counts in plans_too_large, so one huge plan cannot spend the deadline.</summary>
