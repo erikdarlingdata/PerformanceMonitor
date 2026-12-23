@@ -326,6 +326,20 @@ public partial class MainWindow
         }
     }
 
+    /* #12805: a read-only login can open it: the window says so and changes nothing. */
+    private void ManageQueryTags_Click(object sender, RoutedEventArgs e) => OpenQueryTagsWindow();
+
+    internal void OpenQueryTagsWindow()
+    {
+        if (_dataService is null)
+        {
+            return;
+        }
+
+        var servers = _fleet.All.Select(s => (s.ServerId, s.DisplayName)).ToList();
+        new ManageQueryTagsWindow(_dataService, servers) { Owner = this }.ShowDialog();
+    }
+
     private void ManageTags_Click(object sender, RoutedEventArgs e)
     {
         if (_dataService is null)

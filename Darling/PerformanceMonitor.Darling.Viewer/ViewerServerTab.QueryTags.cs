@@ -26,6 +26,9 @@ public partial class ViewerServerTab
     private bool _queryTagChoicesFilling;
 
     /// <summary>The filter the Queries grids read with: every row when no tag is chosen.</summary>
+    private void ManageQueryTags_Click(object sender, System.Windows.RoutedEventArgs e) =>
+        (System.Windows.Window.GetWindow(this) as MainWindow)?.OpenQueryTagsWindow();
+
     private Task<QueryTagFilter> CurrentQueryTagFilterAsync() => _dataService.ResolveQueryTagFilterAsync(_queryTagChoice);
 
     private async void QueryTagFilterCombo_DropDownOpened(object? sender, EventArgs e)

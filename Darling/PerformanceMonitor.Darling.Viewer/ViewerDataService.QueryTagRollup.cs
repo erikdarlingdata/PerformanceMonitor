@@ -34,6 +34,10 @@ public sealed record QueryTagRollupData(
 
 public sealed partial class ViewerDataService
 {
+    /// <summary>The Manage Query Tags window's store calls (#12805), on this login.</summary>
+    public ManageQueryTagsModel CreateQueryTagsModel() =>
+        new(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, IsReadOnly);
+
     /// <summary>
     /// Reads every section's facts for <paramref name="serverIds"/> over the window. Plan cache and procedures read the hourly io
     /// rollup when it reaches the window start and retention has left raw (<see cref="IoHourlyCoversWindow"/>), else raw.

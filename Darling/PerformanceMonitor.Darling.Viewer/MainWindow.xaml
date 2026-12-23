@@ -400,6 +400,17 @@
                                 <TextBlock Text="Manage Tags" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
+                        <Button x:Name="ManageQueryTagsSidebarButton" Click="ManageQueryTags_Click"
+                                Style="{StaticResource DarkButton}"
+                                Padding="8,5"
+                                Margin="0,8,0,0"
+                                ToolTip="Tag queries by hand or by rule">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE8EC;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                           VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="Manage Query Tags" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
                         <CheckBox x:Name="AdvancedWebAccessCheckBox" Click="AdvancedWebAccess_Click" Visibility="Collapsed"
                                   AutomationProperties.Name="Enable advanced web access"
                                   Style="{StaticResource DarkToggle}" Padding="8,5" Margin="0,8,0,0"
@@ -767,6 +778,7 @@
                                             <MenuItem.Icon><TextBlock Text="&#x1F5D1;"/></MenuItem.Icon>
                                         </MenuItem>
                                         <Separator/>
+                                        <MenuItem Header="Manage _Query Tags..." Click="ManageQueryTags_Click"/>
                                         <MenuItem Header="_Manage Tags..." Click="ManageTags_Click">
                                             <MenuItem.Icon><TextBlock Text="&#x1F3F7;"/></MenuItem.Icon>
                                         </MenuItem>

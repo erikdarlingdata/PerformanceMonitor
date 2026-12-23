@@ -515,12 +515,14 @@
                     </StackPanel>
                 </ToolBar>
                 <ToolBar x:Name="ServerToolbarFilters" Style="{StaticResource ServerToolbarStyle}">
-                    <!-- #5988: the query tag filter for the Queries grids (read only; tags are edited on the web page and over MCP). -->
+                    <!-- #5988: the query tag filter for the Queries grids. #12805: Manage opens the Manage Query Tags window. -->
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="Query tag:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
                         <ComboBox x:Name="QueryTagFilterCombo" Width="170" Margin="0,0,8,0" Padding="4,2" FontSize="11"
                                   DropDownOpened="QueryTagFilterCombo_DropDownOpened" SelectionChanged="QueryTagFilterCombo_SelectionChanged"
                                   ToolTip="Show only the Queries grids' rows with this tag (a parent shows its children), or only untagged rows. Applied before each grid's top-N cut."/>
+                        <Button Content="Manage..." Click="ManageQueryTags_Click" Margin="0,0,8,0" Padding="6,2" FontSize="11"
+                                ToolTip="Manage Query Tags"/>
                     </StackPanel>
                     <!-- #1319: per-server global database filter (display-only) -->
                     <Button Style="{DynamicResource {x:Type Button}}" x:Name="DatabaseFilterButton" Content="Databases: All" Click="DatabaseFilterButton_Click"
