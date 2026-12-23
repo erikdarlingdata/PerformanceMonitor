@@ -253,7 +253,7 @@ public sealed class McpUncoveredWindowToolTests : IClassFixture<SharedDuckDbFixt
         command.CommandText = $@"
 INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 SELECT {_nextId} + row_number() OVER (), {_serverId}, '{ServerName}', '{collector}', g.t, 12, 'SUCCESS', {rows}
-FROM generate_series(TIMESTAMP '{last:yyyy-MM-dd HH:mm:ss}', TIMESTAMP '{first:yyyy-MM-dd HH:mm:ss}', INTERVAL -10 MINUTE) AS g(t)";
+FROM generate_series(TIMESTAMP '{last:yyyy-MM-dd HH:mm:ss}', TIMESTAMP '{first:yyyy-MM-dd HH:mm:ss}', INTERVAL (-10) MINUTE) AS g(t)";
         await command.ExecuteNonQueryAsync();
         _nextId += 10_000;
     }
