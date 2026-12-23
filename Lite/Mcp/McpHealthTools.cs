@@ -1593,18 +1593,17 @@ public sealed class McpHealthTools
 
                 if (everCollected)
                 {
-                    /* #12940: the all-clear only for a window the store holds. No floor means no row and no logged run in the window. */
+                    /* #12940: the all-clear only for a window the store holds. #12959: a window before the first kept row names where the data starts. */
                     var windowStart = windowEnd.AddHours(-hours);
-                    var notice = McpQueryTools.WindowNotice(
-                        await dataService.GetQueryWindowFloorAsync(QueryWindowRelation.WaitingTasks, resolved.ServerId, windowStart, windowEnd),
-                        windowStart, "waiting_tasks", emptyAnswer: true);
-                    return await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status(
+                    var notice = await McpQueryTools.EmptyWindowNoticeAsync(
+                        dataService, QueryWindowRelation.WaitingTasks, resolved.ServerId, windowStart, windowEnd, "waiting_tasks");
+                    return await McpQueryTools.WithEmptyWindowNoticeAsync(McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            notice.WindowTruncated, notice.EffectiveStart,
+                        McpQueryTools.QuietWindowMessage(
+                            notice,
                             factual: $"Nothing was waiting on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
-                            coveredClaim: ". The collector HAS sampled this server, so this is a genuine all-clear for the window rather than missing data."),
-                        notice.AsHints()), windowStart);
+                            coveredClaim: ". The collector HAS sampled this server, so this is a genuine all-clear for the window rather than missing data.")),
+                        dataService, notice, resolved.ServerId, windowStart, windowEnd);
                 }
 
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(McpHelpers.Status(
