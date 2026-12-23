@@ -29,7 +29,7 @@
                 <TextBlock DockPanel.Dock="Top" Text="Query tags" FontWeight="Bold" Margin="0,0,0,6"
                            Foreground="{DynamicResource ForegroundBrush}"/>
                 <WrapPanel x:Name="TagButtons" DockPanel.Dock="Bottom" Margin="0,8,0,0">
-                    <Button Content="_New root tag" MinWidth="78" Padding="10,3" Margin="0,0,6,6" Click="NewRoot_Click"/>
+                    <Button Content="_New Tag" MinWidth="78" Padding="10,3" Margin="0,0,6,6" Click="NewRoot_Click"/>
                     <Button Content="New C_hild" MinWidth="78" Padding="10,3" Margin="0,0,6,6" Click="NewChild_Click"/>
                     <Button Content="_Rename" MinWidth="72" Padding="10,3" Margin="0,0,6,6" Click="Rename_Click"/>
                     <Button Content="_Colour…" MinWidth="72" Padding="10,3" Margin="0,0,6,6" Click="Colour_Click"/>
@@ -137,7 +137,7 @@
                             <TextBlock x:Name="FieldNote" Grid.Row="3" Grid.Column="2" Grid.ColumnSpan="2" TextWrapping="Wrap" Margin="0,0,0,6"
                                        Foreground="{DynamicResource ForegroundMutedBrush}"/>
                             <WrapPanel Grid.Row="4" Grid.ColumnSpan="4">
-                                <Button Content="Ne_w rule" Margin="0,0,6,0" Padding="8,2" Click="NewRule_Click"/>
+                                <Button Content="Ne_w Rule" Margin="0,0,6,0" Padding="8,2" Click="NewRule_Click"/>
                                 <Button Content="_Add rule" Margin="0,0,6,0" Padding="8,2" Click="AddRule_Click"/>
                                 <Button Content="_Save edit" Margin="0,0,6,0" Padding="8,2" Click="SaveRule_Click"/>
                                 <Button Content="_Test" Margin="0,0,6,0" Padding="8,2" Click="TestRule_Click"/>
