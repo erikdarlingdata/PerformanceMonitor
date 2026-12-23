@@ -134,10 +134,19 @@ public partial class ViewerServerTab
     /// <summary>What a panel with no rows says when its collector had no successful run in the window (#12805).</summary>
     internal const string NotCollectedInWindowText = "Not collected in this window. Check Collection Health.";
 
-    /// <summary>The PostgreSQL collectors with a successful run in the window, read with each tab load. Null until read or when the read fails, which makes no claim.</summary>
-    private System.Collections.Generic.HashSet<string>? _pgRanInWindow;
+    /// <summary>The PostgreSQL collectors with no successful run in the window or in their last two intervals, read with each tab load. Null until read
+    /// or when the read fails, which makes no claim.</summary>
+    private System.Collections.Generic.HashSet<string>? _pgDidNotRun;
 
-    private bool PgDidNotRun(string collectorName) => _pgRanInWindow is { } ran && !ran.Contains(collectorName);
+    /// <summary>Collectors whose own empty text already says why nothing was collected (a missing extension or grant, a slow schedule), so it stays.</summary>
+    private static readonly System.Collections.Generic.HashSet<string> s_emptyTextSaysWhy = new(StringComparer.Ordinal)
+    {
+        "pg_host_stats", "pg_cpu_utilization", "pg_extension_availability", "pg_buffer_usage", "pg_lock_stats", "pg_wait_sampling", "pg_kernel_stats",
+        "pg_predicate_stats", "pg_plan_capture", "pg_cron_job_runs", "pg_instance_metrics", "pg_instance_cluster", "pg_sequence_capacity", "pg_disk_usage",
+        "pg_wraparound_stats", "pg_wraparound_tables", "pg_autovacuum_workers",
+    };
+
+    private bool PgDidNotRun(string collectorName) => _pgDidNotRun?.Contains(collectorName) == true && !s_emptyTextSaysWhy.Contains(collectorName);
 
     /// <summary>
     /// #7410: <see cref="PanelNote"/> for a panel whose empty state has a long explanation. <paramref name="shortText"/> is the plain sentence
@@ -267,13 +276,18 @@ public partial class ViewerServerTab
         try
         {
             var (windowStartUtc, windowEndUtc) = GetWindowUtc();
-            var names = ViewerPostgresTabs.PostgresCollectors().Select(c => c.Name).ToList();
-            var facts = await Timed(timer, "PostgreSQL collector runs read", _dataService.GetPostgresCollectorLogFactsAsync(_server.ServerId, windowStartUtc, windowEndUtc, names));
-            _pgRanInWindow = facts.Where(f => f.LastSuccessAt is not null).Select(f => f.CollectorName).ToHashSet(StringComparer.Ordinal);
+            var overrides = await _scheduleOverrides.GetAsync();
+            /* A daily collector has no run in most one-hour windows, so its last two intervals count too. One with no interval makes no claim. */
+            var since = ViewerPostgresTabs.PostgresCollectors()
+                .Select(c => (c.Name, Interval: ViewerTimeRangeWindow.SampleIntervalFor(c.Name, _server.ServerId, overrides)))
+                .Where(c => c.Interval is not null)
+                .Select(c => (c.Name, SinceUtc: windowEndUtc - 2 * c.Interval!.Value is var recent && recent < windowStartUtc ? recent : windowStartUtc))
+                .ToList();
+            _pgDidNotRun = await Timed(timer, "PostgreSQL collector runs read", _dataService.GetPostgresCollectorsWithNoRunAsync(_server.ServerId, since, windowEndUtc));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _pgRanInWindow = null;
+            _pgDidNotRun = null;
         }
 
         try

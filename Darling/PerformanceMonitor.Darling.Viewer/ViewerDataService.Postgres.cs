@@ -107,6 +107,55 @@ public sealed partial class ViewerDataService
         return facts;
     }
 
+    /// <summary>The collectors of $2 with no successful run after their own time in $3, up to $4 (#12805). One index probe per collector: a scan of a week of
+    /// runs on every tab load would cost more than the tab. $5 is the oldest of $3, so the planner leaves out older chunks.</summary>
+    internal const string PostgresCollectorsWithNoRunSql = """
+        SELECT n.collector_name
+        FROM unnest($2::text[], $3::timestamp[]) AS n(collector_name, since_time)
+        LEFT JOIN LATERAL
+        (
+            SELECT l.collection_time
+            FROM v_collection_log AS l
+            WHERE l.server_id = $1
+            AND   l.collector_name = n.collector_name
+            AND   l.collection_time > n.since_time
+            AND   l.collection_time > $5
+            AND   l.collection_time <= $4
+            AND   l.status = 'SUCCESS'
+            ORDER BY l.collection_time DESC
+            LIMIT 1
+        ) AS r ON TRUE
+        WHERE r.collection_time IS NULL
+        """;
+
+    public async Task<HashSet<string>> GetPostgresCollectorsWithNoRunAsync(
+        int serverId, IReadOnlyList<(string Name, DateTime SinceUtc)> collectors, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var none = new HashSet<string>(StringComparer.Ordinal);
+        if (collectors.Count == 0)
+        {
+            return none;
+        }
+
+        static DateTime Naive(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
+
+        await using var command = _dataSource.CreateCommand(PostgresCollectorsWithNoRunSql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = collectors.Select(c => c.Name).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = collectors.Select(c => Naive(c.SinceUtc)).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = Naive(endUtc) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = Naive(collectors.Min(c => c.SinceUtc)) });
+
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            none.Add(reader.GetString(0));
+        }
+
+        return none;
+    }
+
     /// <summary>One row of the Overview tab's grid: a PostgreSQL collector and what it did for this server.</summary>
     public sealed class PostgresCollectorHealthRow
     {

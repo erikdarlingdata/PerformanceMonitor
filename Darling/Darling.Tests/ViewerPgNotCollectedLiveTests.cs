@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -62,6 +63,18 @@ public sealed class ViewerPgNotCollectedLiveTests
             var after = LoadVacuum(scratch.ConnectionString);
             Assert.StartsWith("No session held a transaction open", after.Sessions, StringComparison.Ordinal);
             Assert.StartsWith("Nothing held the xmin horizon back", after.Xmin, StringComparison.Ordinal);
+
+            /* Each collector is asked about its own time: the first ran after it, the second did not. A failed run is no run. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms) "
+                + "VALUES ($1, $2, $3, 'pg_deadlocks', $4, 100, 'ERROR', 'x', 0, 80, 20)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-10)));
+            var now = DateTime.UtcNow;
+            var none = await new ViewerDataService(scratch.ConnectionString).GetPostgresCollectorsWithNoRunAsync(
+                ServerId,
+                [("pg_session_states", now.AddDays(-2)), ("pg_xmin_horizon", now.AddMinutes(-5)), ("pg_deadlocks", now.AddDays(-2))],
+                now, ct);
+            Assert.Equal(["pg_deadlocks", "pg_xmin_horizon"], none.Order(StringComparer.Ordinal));
             bodySucceeded = true;
         }
         finally
