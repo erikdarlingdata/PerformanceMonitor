@@ -194,8 +194,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
             Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
         });
 
-    /// <summary>#12938: a cut of a batch this pass made larger (1, 2, 4, then 8 days) goes back to the size the pass began with, which is known
-    /// to fit, and counts no failed pass.</summary>
+    /// <summary>#12938: a cut of a batch this pass made larger (1, 2, 4, then 8 days) goes back to the size the pass began with
+    /// and counts no failed pass.</summary>
     [Fact]
     public Task ACutOfAGrownBatch_IsNotAFailedPass()
         => RunLiveAsync("copy grown cut", async (connection, ct) =>
@@ -216,6 +216,32 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
             Assert.Equal(1, marker.BatchDays);
             Assert.Null(marker.LongDay);
             Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+        });
+
+    /// <summary>#12938: the last days cut after the pass made its size larger are halved from the size the pass began with.</summary>
+    [Fact]
+    public Task ACutShortLastBatch_IsHalvedFromTheStartingSize()
+        => RunLiveAsync("copy short last cut", async (connection, ct) =>
+        {
+            var missing = await SeedAtOneDayAsync(connection, slices: 1, ct);
+
+            /* Two batches of start and 30 days, then a third that holds no more days than start. */
+            var start = (missing - TimescaleSupport.QueryStoreDailyCopyBatchDays + 1) / 2;
+            Assert.InRange(start, TimescaleSupport.QueryStoreDailyCopyBatchDays / 2, TimescaleSupport.QueryStoreDailyCopyBatchDays - 1);
+            await SetBatchAsync(connection, "batch=1", $"batch={start}", ct);
+            var batches = 0;
+            using var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                connection, null, Reached, copyBudget, TimeSpan.FromHours(1), ct, beforeCommit: _ =>
+                {
+                    if (++batches == 3)
+                    {
+                        copyBudget.Cancel();
+                    }
+                });
+
+            Assert.Equal(start / 2, (await MarkerAsync(connection, ct))!.BatchDays);
+            Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
         });
 
     /// <summary>#12938: the slice count goes down after a day that one pass copied whole, and stays while a day is part copied or was begun
@@ -273,16 +299,22 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
         return (await ReadDaysAsync(connection, "collect." + LegacyDaily + " AS f", D0.AddDays(-70), D0.AddDays(13), ct)).Count;
     }
 
+    private static async Task SetBatchAsync(NpgsqlConnection connection, string from, string to, CancellationToken ct)
+    {
+        await using var shape = new NpgsqlCommand(
+            "UPDATE collect.collector_state SET state_value = replace(state_value, $2, $3) WHERE server_id = 0 AND collector_name = $1 AND state_key = $4",
+            connection);
+        shape.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyOwner);
+        shape.Parameters.AddWithValue(from);
+        shape.Parameters.AddWithValue(to);
+        shape.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyKey);
+        Assert.Equal(1, await shape.ExecuteNonQueryAsync(ct));
+    }
+
     private static async Task SetOneDayAsync(NpgsqlConnection connection, int slices, CancellationToken ct)
     {
         Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 0));
-        await using var shape = new NpgsqlCommand(
-            "UPDATE collect.collector_state SET state_value = replace(state_value, 'batch=30', 'batch=1') || $2 WHERE server_id = 0 AND collector_name = $1 AND state_key = $3",
-            connection);
-        shape.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyOwner);
-        shape.Parameters.AddWithValue(slices > 1 ? $";slices={slices}" : string.Empty);
-        shape.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyKey);
-        Assert.Equal(1, await shape.ExecuteNonQueryAsync(ct));
+        await SetBatchAsync(connection, "batch=30", slices > 1 ? $"batch=1;slices={slices}" : "batch=1", ct);
     }
 
     /// <summary>The copy's budget keeps a reserve for the steps after it: at most two minutes, never more than the pass has left after the

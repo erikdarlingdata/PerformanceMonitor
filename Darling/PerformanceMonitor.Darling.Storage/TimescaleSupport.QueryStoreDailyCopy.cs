@@ -956,11 +956,13 @@ LIMIT $3";
                     return (DescribeQueryStoreDailyCopyBatch(marker), marker.IsDone, false);
                 }
 
+                /* #12938: a short last batch is halved from the size the pass began with when this pass had made the size larger. */
                 var start = growth.StartIfLarger(failedDays, marker);
+                var tried = Math.Min(marker.BatchDays, growth.Start?.BatchDays ?? marker.BatchDays);
                 var smaller = start is { } began
                     ? marker with { BatchDays = began.BatchDays, Slices = began.Slices, SliceNext = 0 }
                     : marker.BatchDays > 1 && failedDays != 1
-                    ? marker with { BatchDays = Math.Max(1, marker.BatchDays / 2) }
+                    ? marker with { BatchDays = Math.Max(1, tried / 2) }
                     : marker.Slices >= QueryStoreDailyCopyMaxSlices
                         ? marker with { BatchDays = 1 }
                         : marker with { BatchDays = 1, Slices = Math.Min(QueryStoreDailyCopyMaxSlices, marker.Slices * 2), SliceNext = 0 };
@@ -2143,10 +2145,10 @@ LIMIT 1";
                 daysLeft -= days.Count;
             }
 
-            /* #12938: a batch made smaller grows back, unless a long day is owed. Slices go down after a day this pass copied whole, judged
-               by its longest slice, since the servers' rows are uneven. Days double once the day is no longer sliced. Either way the
-               larger batch has to fit twice over in what is left of the budget. */
-            if (growth is not null && !longBatch && marker.LongDay is null && !isLongDay)
+            /* #12938: a batch made smaller grows back, unless a long day is owed. A boundary day's rewrite does not count. Slices go down
+               after a day this pass copied whole, judged by its longest slice, since the servers' rows are uneven. Days double once the day
+               is no longer sliced. The larger batch has to fit twice over in what is left of the budget. */
+            if (growth is not null && !longBatch && !rewriteDay && marker.LongDay is null && !isLongDay)
             {
                 var took = growth.Elapsed - batchStarted;
                 var slices = marker.Slices;
@@ -2210,7 +2212,8 @@ LIMIT 1";
 
         /* #12938: a pass that stops at its batches or its cap with days left says so. The count is the last day list's, less what was
            copied since. A pass that only went on with a day from an earlier pass read no list. */
-        if (!longBatch && !complete && commits > 0 && (stoppedAtCap || batches >= maxBatches) && daysLeft != 0)
+        if (!longBatch && !complete && commits > 0 && (stoppedAtCap || batches >= maxBatches)
+            && (daysLeft > 0 || marker.SliceDay is not null))
         {
             logger?.LogInformation(
                 "The Query Store corrected daily copy (#12938) moved {Moved} days{Part} this pass and stops at its limit with {Left} days left: the next pass takes {Next} per batch.",
