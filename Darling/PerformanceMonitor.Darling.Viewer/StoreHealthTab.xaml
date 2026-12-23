@@ -17,7 +17,7 @@
          the two grids at their minimum heights plus the coverage grid at its MaxHeight, with room for the summary lines to wrap. -->
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" x:Name="StoreHealthPageScroll"
                   PreviewMouseWheel="StoreHealthPageScroll_PreviewMouseWheel">
-        <Grid MinHeight="780" Height="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}">
+        <Grid MinHeight="800" Height="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
