@@ -69,7 +69,7 @@ public sealed class NotificationRouteStoreTests : IDisposable
     [Fact]
     public async Task ARecipientListTheSendRefuses_IsRefusedWhenARouteIsAdded()
     {
-        var refused = await Assert.ThrowsAsync<ArgumentException>(() => _store.CreateAsync(Route("High CPU", smtp: "a@x.test; b@x.test")));
+        var refused = await Assert.ThrowsAsync<ArgumentException>(() => _store.InsertAsync(Route("High CPU", smtp: "a@x.test; b@x.test")));
 
         Assert.Contains("comma", refused.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0L, await ScalarLongAsync("SELECT COUNT(*) FROM notification_routes"));
@@ -78,13 +78,13 @@ public sealed class NotificationRouteStoreTests : IDisposable
     [Fact]
     public async Task ARouteHoldingABadList_CanStillBeTurnedOff_ButNotSavedOn()
     {
-        await _store.CreateAsync(Route("High CPU", smtp: "a@x.test"));
+        await _store.InsertAsync(Route("High CPU", smtp: "a@x.test"));
         await ScalarLongAsync("UPDATE notification_routes SET smtp_recipients = 'a@x.test; b@x.test'");
-        var stored = Assert.Single(await _store.GetAllAsync());
+        var stored = Assert.Single(await _store.ListAsync());
 
         await Assert.ThrowsAsync<ArgumentException>(() => _store.UpdateAsync(stored));
         Assert.True(await _store.UpdateAsync(stored with { Enabled = false }));
-        Assert.False(Assert.Single(await _store.GetAllAsync()).Enabled);
+        Assert.False(Assert.Single(await _store.ListAsync()).Enabled);
     }
 
     // ---- schema v69 ---------------------------------------------------------------------------
