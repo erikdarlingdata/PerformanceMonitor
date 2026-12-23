@@ -1210,7 +1210,7 @@ export function metricBands(c, store) {
     /* #7616 / #7654: a PostgreSQL target's Blocking is how many of its per-minute blocking captures saw any blocking, so the value names that unit.
        A measured 0 prints "0 captures". "n/a" is only for a target with no capture in the window, and the detail says so in words. */
     chip("Blocking", blockingValue, sevOf(c.blocking_severity), known(blockingChipDetail)),
-    chip("Deadlocks", deadlocksUnmeasured ? "n/a" : fmtInt(c.deadlock_count), sevOf(c.deadlock_severity), known(deadlocksUnmeasured ? notWatched : deadlockDetail)),
+    chip("Deadlocks", deadlocksUnmeasured ? "n/a" : fmtInt(c.deadlock_count), sevOf(c.deadlock_severity), known(deadlocksUnmeasured ? notMeasured : deadlockDetail)),
     chip("Collectors", collectorsValue, collectorsSeverity, collectorsDetail, true),
     /* #6875: a chip only when a column is at the warning bar or past it. It is not a band: nothing above reads it, and a server without one shows no extra chip. */
     ...identityCapacityChip(c, store),

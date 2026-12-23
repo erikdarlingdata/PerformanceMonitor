@@ -88,6 +88,7 @@ public sealed class ProcedureDurationTrendOneProcedureLiveTests
             Assert.False(wholeDatabase.GetProperty("trend").EnumerateArray().Last().TryGetProperty("avg_cpu_ms", out _));
 
             /* A name nothing ran under in the window is an empty answer that still says which procedure it was asked about, never a 0 line. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, serverName, "procedure_stats", now.AddHours(-25), DateTime.UtcNow, ct);
             var missing = JsonDocument.Parse(await Read(DatabaseFilter.One(A), "dbo.usp_NoSuch")).RootElement;
             Assert.Equal("empty", missing.GetProperty("status").GetString());
             Assert.Equal("dbo.usp_NoSuch", missing.GetProperty("procedure_name").GetString());

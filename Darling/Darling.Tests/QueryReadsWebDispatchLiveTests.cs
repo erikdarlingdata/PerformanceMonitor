@@ -104,6 +104,11 @@ public sealed class QueryReadsWebDispatchLiveTests
             await DurationTrendDatabaseFilterLiveTests.PlantQueryAsync(connection, ct, serverId, serverName, now.AddHours(-30), A, "SELECT A", 3_000L);
             await DurationTrendDatabaseFilterLiveTests.PlantProcedureAsync(connection, ct, serverId, serverName, now.AddHours(-30), A, 3_000L);
 
+            foreach (var collector in new[] { "query_stats", "procedure_stats" })
+            {
+                await WindowFloorLiveHarness.SeedWatchedAsync(connection, serverName, collector, now.AddHours(-25), DateTime.UtcNow, ct);
+            }
+
             foreach (var read in new[] { "get_query_duration_trend", "get_procedure_duration_trend" })
             {
                 var one = JsonDocument.Parse(await WebReadAsync(postgres, serverName, read, "2", "NoSuchDb")).RootElement;
