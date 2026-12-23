@@ -233,7 +233,7 @@ try {
       responder = () => ({ status: 200, body: { status: "updated" } });
       await mountPage();
       const tries = [];
-      for (const open of ["Edit rule 6", "New rule"]) {
+      for (const open of ["Edit rule 6", "New Rule"]) {
         for (const typed of ["", "1.5"]) {
           await fire(all(main, (n) => n.tag === "button" && (n.attrs["aria-label"] === open || n.textContent === open))[0], "click");
           await typeInto(main, "priority", typed);

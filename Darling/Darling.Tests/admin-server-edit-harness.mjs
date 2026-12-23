@@ -1303,13 +1303,13 @@ try {
         writes: requests.filter((r) => r.method === "PUT").length, status: byAttr(main, "data-fb-status").map(text) };
     },
     /* #12974: the Write a note form. "removed" and "unreadable": server 5 is picked, the poll redraws with a list that lacks it or cannot be
-       read, then Write note, then Fleet is picked and Write note again. "slow": the poll redraws while the write is out and the new button is
+       read, then Write note, then All servers is picked and Write note again. "slow": the poll redraws while the write is out and the new button is
        pressed. "notNumber": the days box holds text the browser gives as blank, the poll redraws, then Write note. "long": a note over the limit. */
     noteWrite: async (kind) => {
       state.canEdit = true;
       state.servers = [server(1, "Alpha"), server(5, "Echo")];
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-notes/pending") return { status: 200, body: { notes_returned: 0, truncated: false, notes: [] } };
+        if (method === "GET" && url === "/api/investigation-notes/pending?all=true") return { status: 200, body: { notes_returned: 0, truncated: false, notes: [] } };
         if (method === "PUT" && url === "/api/investigation-notes") return { status: 200, body: { status: "approved", note_id: 9 } };
         return { status: 404, body: { error: "no such request " + url } };
       };

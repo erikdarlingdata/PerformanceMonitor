@@ -459,7 +459,7 @@ public sealed class AdminPendingNotesTests
         Assert.Equal("Server 5, not in the list", Assert.Single(refused.GetProperty("choice").EnumerateArray()).GetString());
         Assert.Equal("5", refused.GetProperty("picked").GetString());
         Assert.Empty(refused.GetProperty("writes").EnumerateArray());
-        Assert.Equal("The note was not written. About: server 5 is not in the list of servers now, so pick a server or Fleet.", refused.GetProperty("status").GetString());
+        Assert.Equal("The note was not written. About: server 5 is not in the list of servers now, so pick a server or All servers.", refused.GetProperty("status").GetString());
         Assert.Equal("the import runs at night", refused.GetProperty("text").GetString());
         Assert.False(Assert.Single(page.GetProperty("writes").EnumerateArray()).TryGetProperty("server_id", out _));
     }
