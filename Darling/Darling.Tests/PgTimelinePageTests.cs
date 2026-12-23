@@ -80,7 +80,7 @@ public sealed class PgTimelinePageTests
         /* #12904: the runs come from the log events, oldest first, and a cut page says so. */
         Assert.Equal(new[] { "app.public.orders", "Autovacuum run", "app.public.items (analyze)" }, Strings(r.GetProperty("autovacuum")));
         Assert.Equal("newest 100 shown", r.GetProperty("autovacuumCapNote").GetString());
-        Assert.Contains("logged", r.GetProperty("autovacuumNone").GetString(), StringComparison.Ordinal);
+        Assert.Contains("logged", r.GetProperty("autovacuumNone").GetString(), System.StringComparison.Ordinal);
         Assert.Equal(1, r.GetProperty("logs").GetProperty("n").GetInt32());
 
         /* An answered true negative says none; a failed read and an unavailable collector each say their own thing, never an empty row. */
