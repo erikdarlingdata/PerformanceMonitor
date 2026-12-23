@@ -85,6 +85,19 @@ public sealed class McpCollectorRunTimes
         return Compute(storageServerId, settings, rows, clock, nowUtc);
     }
 
+    /// <summary>#12805: puts each collector's reading on its Collection Health row. A row with no reading is left blank.</summary>
+    internal static void Apply(
+        IEnumerable<CollectorHealthRow> rows, IReadOnlyDictionary<string, CollectorRunTimeReading> readings)
+    {
+        foreach (var row in rows)
+        {
+            readings.TryGetValue(row.CollectorName, out var reading);
+            row.RunAt = reading?.RunAt;
+            row.NextRunUtc = reading?.NextRunUtc;
+            row.SkippedDayNote = reading?.SkippedDayNote;
+        }
+    }
+
     /// <summary>
     /// Pure: the readings for the collectors in <paramref name="settings"/>. <paramref name="rows"/> are the health rows. A setting
     /// with no row has never run in the window and carries no note. A null <paramref name="clock"/> reads the run time as UTC.

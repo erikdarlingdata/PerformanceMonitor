@@ -1604,6 +1604,19 @@ public class CollectorHealthRow
         ? CollectionHealthTime.Format(LastErrorTime.Value, Clock)
         : "";
 
+    /// <summary>#12805: the run time as <c>HH:MM</c> on the monitored server's clock, or null when the collector has none.</summary>
+    public string? RunAt { get; set; }
+
+    /// <summary>#12805: the next due time (UTC) of a collector with a run time, or null when it has none or is disabled.</summary>
+    public DateTime? NextRunUtc { get; set; }
+
+    public string NextRunFormatted => NextRunUtc.HasValue
+        ? CollectionHealthTime.Format(NextRunUtc.Value, Clock)
+        : "";
+
+    /// <summary>#12805: set only when a day was skipped.</summary>
+    public string? SkippedDayNote { get; set; }
+
     /// <summary>
     /// The informational note plus its "all N runs" or "N of M runs" qualifier (#1837) and, when a persistently empty
     /// enumeration lands on a target the store has seen user databases on, #1852's "target has user databases", or blank.

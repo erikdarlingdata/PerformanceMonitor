@@ -1756,7 +1756,8 @@ public partial class MainWindow : Window
         var serverTab = new ServerTab(server, _databaseInitializer, _serverManager.CredentialResolver, utcOffset, status.HasMsdbAccess, status.SqlEngineEdition, awsRdsKind: CollectorEngineCapability.AwsRdsKindOf(status.IsAwsRds, status.IsAwsRdsWebOrExpress),
             isLongQueryTraceEnabled: () => _scheduleManager.GetScheduleForServer(server.Id, "long_query_completions")?.Enabled ?? false,
             queryStoreHealthSchedule: () => _scheduleManager.GetScheduleForServer(server.Id, "query_store_health"),
-            sqlMajorVersion: status.SqlMajorVersion);
+            sqlMajorVersion: status.SqlMajorVersion,
+            collectorRunTimes: new Mcp.McpCollectorRunTimes(_scheduleManager, _serverManager));
         var tabHeader = CreateTabHeader(server);
         var tabItem = new TabItem
         {

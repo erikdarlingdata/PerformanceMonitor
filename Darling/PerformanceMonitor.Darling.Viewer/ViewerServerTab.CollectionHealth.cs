@@ -99,6 +99,7 @@ public partial class ViewerServerTab
         AskAlertReadsOnce();
         /* #12805: the columns the grid shows beside its first rows, read once those are drawn. A failed read leaves them blank. */
         await Timed(timer, "collector cost read", _dataService.ApplyCollectorCostAsync(_server.ServerId, healthTask.Result));
+        await Timed(timer, "collector run time read", _dataService.ApplyCollectorRunTimesAsync(_server.ServerId, healthTask.Result));
         _collectionHealthFilterMgr!.UpdateData(healthTask.Result);
         CollapseEmptyCollectorColumns(healthTask.Result);
         /* #8549: the two reads that follow the join are store reads too, so they are named rather than counted as client work. */
@@ -106,9 +107,12 @@ public partial class ViewerServerTab
         await Timed(timer, "sweep pressure read", ShowSweepPressureAsync());
     }
 
-    /// <summary>#12805: Recovered and Read source are hidden while no row fills them, as the web's <c>hideWhenEmpty</c> columns are.</summary>
+    /// <summary>#12805: Run at, Next run, Run time, Recovered and Read source are hidden while no row fills them, as the web's <c>hideWhenEmpty</c> columns are.</summary>
     private void CollapseEmptyCollectorColumns(IReadOnlyCollection<CollectorHealthRow> rows)
     {
+        CollectorRunAtColumn.Visibility = rows.Any(r => r.RunAt is not null) ? Visibility.Visible : Visibility.Collapsed;
+        CollectorNextRunColumn.Visibility = rows.Any(r => r.NextRunUtc is not null) ? Visibility.Visible : Visibility.Collapsed;
+        CollectorRunTimeNoteColumn.Visibility = rows.Any(r => r.SkippedDayNote is not null) ? Visibility.Visible : Visibility.Collapsed;
         CollectorRecoveredColumn.Visibility = rows.Any(r => !string.IsNullOrEmpty(r.RecoveredNote)) ? Visibility.Visible : Visibility.Collapsed;
         CollectorReadSourceColumn.Visibility = rows.Any(r => !string.IsNullOrEmpty(r.ReadSource)) ? Visibility.Visible : Visibility.Collapsed;
     }
