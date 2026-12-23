@@ -41,7 +41,7 @@ public sealed class PgLogSummaryRowsTests
         applications: List(new Reader.Named("api", 9, 0)),
         users: List(new Reader.Named("app_user", 8, 3)),
         databases: List(new Reader.Named("shop", 6, 2)),
-        signIns: List(new Reader.SignIn("bob", "shop", 4, s_at, s_at)),
+        signIns: List(new Reader.SignIn("bob", "shop", null, 4, s_at, s_at)),
         locks: List(new Reader.LockWait("orders", 5)),
         temps: List(new Reader.TempFile("shop", 2, 2048, s_at))));
 
@@ -99,7 +99,7 @@ public sealed class PgLogSummaryRowsTests
             applications: List(new Reader.Named(null, 1, 0)),
             users: List(new Reader.Named(null, 1, 0)),
             databases: List(new Reader.Named(null, 1, 0)),
-            signIns: List(new Reader.SignIn(null, null, 1, s_at, s_at)),
+            signIns: List(new Reader.SignIn(null, null, null, 1, s_at, s_at)),
             locks: List(new Reader.LockWait(null, 1)),
             temps: List(new Reader.TempFile(null, 1, 1, s_at))));
 
