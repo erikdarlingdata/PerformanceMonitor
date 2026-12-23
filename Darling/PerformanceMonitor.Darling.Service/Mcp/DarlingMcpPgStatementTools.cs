@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Common;
@@ -862,7 +863,7 @@ public sealed class DarlingMcpPgStatementTools
                     confidence = Finite(f.Confidence),
                     category = f.Category,
                     story_path = f.StoryPath,
-                    story_text = f.StoryText,
+                    story_text = FactAdvice.ReadableStoryText(f.StoryText),
                     root_fact_key = f.RootFactKey,
                     leaf_fact_key = f.LeafFactKey,
                 }),
