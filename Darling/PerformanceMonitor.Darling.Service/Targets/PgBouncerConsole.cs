@@ -181,7 +181,9 @@ internal static partial class PgBouncerConsole
         if (options.TlsMode != PgBouncerTlsMode.VerifyFull)
         {
             /* Optional and Require encrypt without judging the certificate, as a PostgreSQL target's Prefer and Require do. */
+#pragma warning disable CA5359
             tls.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
+#pragma warning restore CA5359
         }
         else if (!string.IsNullOrWhiteSpace(options.RootCertificate))
         {
