@@ -23,6 +23,7 @@ namespace PerformanceMonitorLite.Tests;
 /// #12805: Lite's Collector Schedules window has the Viewer's Find box, "Disabled only", "Reset to Defaults" and "Apply Default to
 /// All Servers". The filter narrows the grid's view only, so a hidden row keeps its edit.
 /// </summary>
+[Collection("application-theme")]
 public sealed class CollectorScheduleEditorFindTests : IDisposable
 {
     private readonly string _configDir = Path.Combine(Path.GetTempPath(), "lite-schedule-find-" + Guid.NewGuid().ToString("N"));
@@ -60,6 +61,8 @@ public sealed class CollectorScheduleEditorFindTests : IDisposable
                 window.DisabledOnlyCheckBox.IsChecked = true;
                 Assert.All(Shown(), s => Assert.False(s.Enabled));
 
+                window.DisabledOnlyCheckBox.IsChecked = false;
+
                 var answer = MessageBoxResult.No;
                 window.AskYesNo = (_, _, _) => answer;
                 Press(window.ResetDefaultsButton);
@@ -70,7 +73,7 @@ public sealed class CollectorScheduleEditorFindTests : IDisposable
                 answer = MessageBoxResult.Yes;
                 Press(window.ResetDefaultsButton);
                 Assert.Equal(1, Editing().First(s => s.Name == "wait_stats").FrequencyMinutes);
-                Assert.InRange(Shown().Count, 0, total - 1);   /* the new list is filtered too */
+                Assert.InRange(Shown().Count, 1, total - 1);   /* the new list is filtered again, by its own rows */
 
                 Press(window.ApplyDefaultToAllButton);
                 Assert.False(manager.HasServerOverride("other"));
