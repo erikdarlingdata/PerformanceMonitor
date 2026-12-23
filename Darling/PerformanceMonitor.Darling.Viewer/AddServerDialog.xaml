@@ -112,6 +112,12 @@
                          ToolTip="Optional. The ARM id of an Azure Database for PostgreSQL flexible server, such as /subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}. The host must be {name}.postgres.database.azure.com. Blank means none."/>
             </StackPanel>
             <TextBlock x:Name="AzureResourceIdNote" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"/>
+
+            <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
+                <TextBlock Text="Patroni addresses:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
+                <TextBox x:Name="PatroniUrlsBox" Width="360"
+                         ToolTip="Optional. Patroni REST addresses such as https://pg1:8008, separated by commas. Blank means none."/>
+            </StackPanel>
         </StackPanel>
 
         <!-- Authentication. The credential source is either inline per-server auth or a shared credential

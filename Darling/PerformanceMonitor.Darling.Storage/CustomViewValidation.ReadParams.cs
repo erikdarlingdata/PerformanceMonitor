@@ -104,6 +104,7 @@ public static partial class CustomViewValidation
             ["get_pg_cron_jobs"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("failed_only", false), new("limit", false), new("as_of", false) },
             ["get_pg_index_gaps"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("database_name", false), new("kind", false), new("limit", false), new("as_of", false) },
             ["get_pg_top_functions"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("database_name", false), new("order", false), new("limit", false), new("as_of", false) },
+            ["get_pg_patroni"] = new ReadPanelParam[] { new("server", false), new("limit", false) },
             ["get_pg_security_checks"] = new ReadPanelParam[] { new("server", false) },
             ["get_pg_index_candidates"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("database_name", false), new("limit", false), new("as_of", false) },
             ["get_pg_subscriptions"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("subscription_name", false), new("limit", false), new("as_of", false) },

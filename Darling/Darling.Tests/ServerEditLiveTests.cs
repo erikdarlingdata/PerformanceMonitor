@@ -119,10 +119,12 @@ public sealed partial class ServerEditLiveTests : IDisposable
         await ExecAsync(owner, DarlingManagedRoles.BuildEditMonitoredServerSeventeenWrapperSql("config"), ct);
         await ExecAsync(owner, DarlingManagedRoles.BuildEditMonitoredServerLegacyWrapperSql("config"), ct);
         await ExecAsync(owner, DarlingManagedRoles.BuildSetAzureResourceIdFunctionSql("config"), ct);
+        await ExecAsync(owner, DarlingManagedRoles.BuildSetPatroniUrlsFunctionSql("config"), ct);
         await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.edit_monitored_server({DarlingManagedRoles.EditMonitoredServerSignature}) TO {role}", ct);
         await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.edit_monitored_server({DarlingManagedRoles.EditMonitoredServerSeventeenSignature}) TO {role}", ct);
         await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.edit_monitored_server({DarlingManagedRoles.EditMonitoredServerLegacySignature}) TO {role}", ct);
         await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.set_monitored_server_azure_resource_id({DarlingManagedRoles.SetAzureResourceIdSignature}) TO {role}", ct);
+        await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.set_monitored_server_patroni_urls({DarlingManagedRoles.SetPatroniUrlsSignature}) TO {role}", ct);
         await ExecAsync(owner, "INSERT INTO config_service (id) VALUES (1) ON CONFLICT DO NOTHING", ct);
         /* Npgsql blanks an error's DETAIL unless asked: the login a person opens with psql gets it, so the rig's login does too (#12315). */
         var mcp = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(ownerString) { Username = role, Password = RolePassword, IncludeErrorDetail = true }.ConnectionString);
@@ -139,6 +141,47 @@ public sealed partial class ServerEditLiveTests : IDisposable
                 await ExecAsync(rig.Owner, $"DROP OWNED BY {role}; DROP ROLE IF EXISTS {role};", CancellationToken.None);
             }
         });
+
+    [Fact]
+    public async Task AsTheMcpRole_PatroniAddresses_AreAddedKeptRemoved_AndARefusedWriteChangesNothing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await OpenAsync(ct);
+        var ok = false;
+        try
+        {
+            var added = Parse(await Edit.AddServersAsync(rig.Mcp,
+                "[{\"host\":\"patroni-node.example.test\",\"engine\":\"postgres\",\"auth\":\"SQL\",\"username\":\"pgmon\",\"password\":\"pw\",\"patroni_urls\":\" https://pg1:8008,https://pg2:8008 \"}]",
+                Reachable, ct, ring: TestKeyRings.Healthy, policy: DarlingMcpAddServersPolicy.Default));
+            Assert.True(added["added"]!.GetValue<int>() == 1, added.ToJsonString());
+            await ExecAsync(rig.Owner, "UPDATE config_monitored_servers SET pgbouncer_addresses = 'pgb.example.test:6432', pgbouncer_username = 'bouncer'", ct);
+
+            const string Read = "SELECT concat_ws('|', name, coalesce(patroni_urls, 'none'), monthly_cost_usd::int, pgbouncer_addresses, pgbouncer_username) FROM config_monitored_servers";
+            const string Kept = "|pgb.example.test:6432|bouncer";
+            async Task<string> EditAsync(string changes) =>
+                Parse(await Edit.EditServerByNameAsync(rig.Mcp, "patroni-node.example.test", changes, Reachable, TestKeyRings.Healthy, null, ct))["status"]!.GetValue<string>();
+
+            Assert.Equal("updated", await EditAsync("{\"monthly_cost_usd\":5}"));
+            Assert.Equal("patroni-node.example.test|https://pg1:8008, https://pg2:8008|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
+
+            Assert.Equal("updated", await EditAsync("{\"patroni_urls\":\"https://pg3:8008\"}"));
+            Assert.Equal("patroni-node.example.test|https://pg3:8008|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
+
+            Assert.Equal("updated", await EditAsync("{\"patroni_urls\":null}"));
+            Assert.Equal("patroni-node.example.test|none|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
+
+            /* The app's rules match the store's, so the store's refusal is stood in by a function that answers it. */
+            await ExecAsync(rig.Owner, "CREATE OR REPLACE FUNCTION config.set_monitored_server_patroni_urls(p_server_id integer, p_patroni_urls text) "
+                + "RETURNS text LANGUAGE sql SECURITY DEFINER AS $$ SELECT 'invalid_value'::text $$", ct);
+            Assert.Equal("invalid", await EditAsync("{\"monthly_cost_usd\":9,\"patroni_urls\":\"https://pg4:8008\"}"));
+            Assert.Equal("patroni-node.example.test|none|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
+            ok = true;
+        }
+        finally
+        {
+            await DropRoleAsync(rig, ok);
+        }
+    }
 
     private static async Task ExecAsync(NpgsqlDataSource source, string sql, CancellationToken ct)
     {

@@ -58,6 +58,21 @@ public sealed class WebDetails7655BehaviourTests
         }
     }
 
+    /// <summary>#12875: the Patroni tables list the leader first, show its lag as a dash and a replica's unreported lag as unknown.</summary>
+    [Fact]
+    public void ThePatroniTablesListTheLeaderFirstAndSayUnknownLag()
+    {
+        var r = Run("patroni");
+        var members = r.GetProperty("members").EnumerateArray()
+            .Select(row => row.EnumerateArray().Select(c => c.GetString()!).ToArray()).ToArray();
+
+        Assert.Equal(["c", "a", "b"], members.Select(m => m[0]));
+        Assert.Equal(["\u2014", "unknown", "12.0 MB"], members.Select(m => m[3]));
+        Assert.Equal(["\u2014", "\u2014", "2"], r.GetProperty("promotions")[0].EnumerateArray().Select(c => c.GetString()!));
+        Assert.Equal("Failover is paused. address 1: HTTP 503.", r.GetProperty("note").GetString());
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("quiet").ValueKind);
+    }
+
     private static string[] Strings(JsonElement e, string name) => e.GetProperty(name).EnumerateArray().Select(x => x.GetString()!).ToArray();
 
     /// <summary>

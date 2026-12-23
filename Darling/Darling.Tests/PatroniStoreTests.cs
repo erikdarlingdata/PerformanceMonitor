@@ -190,6 +190,19 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
     }
 
     [Fact]
+    public Task TheWebReadAnswersTheStoredCluster() => WithStoreAsync(async (postgres, connection) =>
+    {
+        await StoreSnapshotAsync(postgres);
+        await RunAsync(connection, "SUCCESS", null);
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext { RequestAborted = TestContext.Current.CancellationToken };
+        context.Request.QueryString = Microsoft.AspNetCore.Http.QueryString.Create("server_name", ServerName);
+
+        var json = await PerformanceMonitor.Darling.Service.DarlingWebEndpoints.BuildReadDispatch()["get_pg_patroni"](context, postgres, null!);
+
+        Assert.Equal("pg1", JsonDocument.Parse(json).RootElement.GetProperty("leader").GetString());
+    });
+
+    [Fact]
     public Task AStoredSnapshotAnswersAndTurnsStale() => WithStoreAsync(async (postgres, connection) =>
     {
         await StoreSnapshotAsync(postgres);
@@ -216,11 +229,22 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
     });
 
     [Theory]
-    [InlineData(null, null, "not_collected", "Set patroni_urls")]
+    [InlineData(null, null, "not_collected", "set patroni_urls")]
+    [InlineData(null, null, "unavailable", "are set and nothing is collected yet", "https://pg1:8008")]
     [InlineData("PERMISSIONS", "address 1 is not a Patroni address. The default port is 8008.", "precondition", "is not a Patroni address")]
     [InlineData("ERROR", "Patroni did not answer. address 1: refused.", "unavailable", "address 1: refused")]
-    public Task WithNoSnapshotTheAnswerSaysWhy(string? run, string? error, string status, string text) => WithStoreAsync(async (postgres, connection) =>
+    public Task WithNoSnapshotTheAnswerSaysWhy(string? run, string? error, string status, string text, string? urls = null) => WithStoreAsync(async (postgres, connection) =>
     {
+        /* A run row implies the address the collector read. */
+        if (urls is not null || run is not null)
+        {
+            await using var set = postgres.CreateCommand(
+                "INSERT INTO config_monitored_servers (server_id, name, host, patroni_urls) VALUES ($1, 'patroni', 'patroni.example.test', $2)");
+            set.Parameters.AddWithValue(ServerId);
+            set.Parameters.AddWithValue(urls ?? "https://pg1:8008");
+            await set.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        }
+
         if (run is not null)
         {
             await RunAsync(connection, run, error);

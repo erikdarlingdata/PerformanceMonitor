@@ -2876,6 +2876,41 @@ public sealed partial class DarlingWorker
             cancellationToken,
             (PostgresAlertEvaluator.ReplicationLagBreachSamples, PostgresAlertEvaluator.ReplicationLagClearSamples));
 
+        /* #12875: only a server with Patroni addresses is read, once per sweep, and both families judge that one answer. */
+        if (!string.IsNullOrWhiteSpace(runtime.Target.PatroniUrls))
+        {
+            Task<PostgresPatroniRead>? patroni = null;
+            Task<PostgresPatroniRead> ReadPatroniAsync() => patroni ??= adapter.GetPatroniAsync(
+                runtime.ServerId,
+                CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+                    StoreConfigProvider.ResolveSchedule("pg_patroni_cluster", runtime.ServerId, _scheduleOverrides).FrequencyMinutes),
+                cancellationToken);
+
+            await EvaluatePgStandingFamilyAsync(
+                runtime, snapshot, PostgresAlertEvaluator.PatroniNoLeaderMetric, PostgresAlertEvaluator.PatroniNoLeaderClearedTitle,
+                "PostgreSQL cluster no leader alert read",
+                scope => $"{snapshot.ServerName}: cluster {scope} has a leader again",
+                async () =>
+                {
+                    var read = await ReadPatroniAsync();
+                    return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluatePatroniNoLeader(read));
+                },
+                cancellationToken,
+                (PostgresAlertEvaluator.PatroniNoLeaderBreachSamples, PostgresAlertEvaluator.PatroniClearSamples));
+
+            await EvaluatePgStandingFamilyAsync(
+                runtime, snapshot, PostgresAlertEvaluator.PatroniMemberDownMetric, PostgresAlertEvaluator.PatroniMemberDownClearedTitle,
+                "PostgreSQL cluster member down alert read",
+                member => $"{snapshot.ServerName}: {member} is running again or is no longer listed",
+                async () =>
+                {
+                    var read = await ReadPatroniAsync();
+                    return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluatePatroniMemberDown(read));
+                },
+                cancellationToken,
+                (PostgresAlertEvaluator.PatroniMemberDownBreachSamples, PostgresAlertEvaluator.PatroniClearSamples));
+        }
+
         /* #12274: the Low Disk switch turns the PostgreSQL storage alert off with the SQL Server one, and a standing alert stays where it stands, as High CPU does. The bars are the shared
            Low Disk knobs as resolved for this server, so a per-server override of the SQL Server alert holds here too. */
         var alertSettings = new DarlingAlertSettings(config, _logger);

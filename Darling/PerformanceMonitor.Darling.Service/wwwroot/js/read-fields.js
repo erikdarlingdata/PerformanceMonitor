@@ -561,6 +561,19 @@ export const READ_FIELDS = {
       ],
     },
   },
+  get_pg_patroni: {
+    table: {
+      rowsKey: "members",
+      emptyText: "No Patroni member is stored for this server.",
+      columns: [
+        { key: "name", label: "Member" },
+        { key: "role", label: "Role" },
+        { key: "state", label: "State" },
+        { key: "lag_bytes", label: "Lag", format: "bytes" },
+        { key: "timeline", label: "Timeline" },
+      ],
+    },
+  },
   get_pg_replication_stats: {
     table: {
       rowsKey: "replicas",

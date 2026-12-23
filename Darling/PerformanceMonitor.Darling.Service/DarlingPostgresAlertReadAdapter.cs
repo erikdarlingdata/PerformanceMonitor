@@ -1048,6 +1048,104 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         return new PostgresReplicationLagRead(PostgresReadStatus.Ok, newest, standbys);
     }
 
+    /// <summary>
+    /// #12875: the newest snapshot of server <c>$1</c> within the floor <c>$2</c>, and the members of the same scope seen since then and
+    /// absent from it. <c>taken</c> is true when a lower enabled server id has a snapshot of the same cluster at or after <c>$3</c>.
+    /// </summary>
+    internal const string PatroniSql = """
+        WITH recent AS (
+            SELECT collection_time, row_kind, scope, system_identifier, paused, member_name, role, state
+            FROM pg_patroni_cluster
+            WHERE server_id = $1
+            AND   collection_time >= $2
+        ),
+        newest AS (
+            SELECT * FROM recent WHERE collection_time = (SELECT MAX(collection_time) FROM recent)
+        ),
+        head AS (
+            SELECT collection_time, scope, system_identifier, paused FROM newest WHERE row_kind = 'cluster' LIMIT 1
+        ),
+        member AS (
+            SELECT member_name, role, state, FALSE AS gone FROM newest WHERE row_kind = 'member' AND member_name IS NOT NULL
+            UNION ALL
+            SELECT DISTINCT r.member_name, NULL, NULL, TRUE
+            FROM recent AS r
+            JOIN head AS h ON r.scope IS NOT DISTINCT FROM h.scope
+            WHERE r.row_kind = 'member'
+            AND   r.member_name IS NOT NULL
+            AND   NOT EXISTS (SELECT 1 FROM newest AS n WHERE n.row_kind = 'member' AND n.member_name = r.member_name)
+        )
+        SELECT
+            h.collection_time,
+            h.scope,
+            h.paused,
+            EXISTS (
+                SELECT 1
+                FROM servers AS s
+                JOIN LATERAL (
+                    SELECT p.scope, p.system_identifier
+                    FROM pg_patroni_cluster AS p
+                    WHERE p.server_id = s.server_id
+                    AND   p.row_kind = 'cluster'
+                    AND   p.collection_time >= $3
+                    ORDER BY p.collection_time DESC
+                    LIMIT 1
+                ) AS o ON TRUE
+                WHERE s.server_id < $1
+                AND   s.is_enabled
+                AND   o.system_identifier = h.system_identifier
+                AND   o.scope IS NOT DISTINCT FROM h.scope
+            ) AS taken,
+            m.member_name,
+            m.role,
+            m.state,
+            m.gone
+        FROM head AS h
+        LEFT JOIN member AS m ON TRUE
+        ORDER BY m.member_name
+        LIMIT 500
+        """;
+
+    /// <summary>#12875: the Patroni snapshot the two cluster alerts judge, in one round trip.</summary>
+    public async Task<PostgresPatroniRead> GetPatroniAsync(int serverId, int collectorMinutes, CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        var freshFor = TimeSpan.FromMinutes(Math.Max(
+            (double)DarlingWorker.PgLongRunningSampleMaxCycles * Math.Max(1, collectorMinutes), DarlingWorker.PgLongRunningSampleFloorMinutes));
+        await using var command = _postgres.CreateCommand(PatroniSql);
+        command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(now - TimeSpan.FromHours(24), DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(now - freshFor, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        DateTime? newest = null;
+        var scope = "(no scope)";
+        var paused = false;
+        var taken = false;
+        var members = new List<PostgresPatroniMember>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            newest = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
+            scope = reader.IsDBNull(1) ? scope : reader.GetString(1);
+            paused = !reader.IsDBNull(2) && reader.GetBoolean(2);
+            taken = reader.GetBoolean(3);
+            if (!reader.IsDBNull(4))
+            {
+                members.Add(new PostgresPatroniMember(
+                    reader.GetString(4),
+                    reader.IsDBNull(5) ? null : reader.GetString(5),
+                    reader.IsDBNull(6) ? null : reader.GetString(6),
+                    reader.GetBoolean(7)));
+            }
+        }
+
+        var status = newest is null || taken || DarlingWorker.IsPgLongRunningSampleStale(newest, now, collectorMinutes)
+            ? PostgresReadStatus.NoSample
+            : PostgresReadStatus.Ok;
+        return new PostgresPatroniRead(status, newest, scope, paused, members);
+    }
+
     /// <summary>#12274: the newest <c>pg_host_stats</c> row inside the freshness floor ($2, naive UTC) that carries a disk figure, and when it was collected. <c>$1</c> is the server id.</summary>
     internal const string StorageHostSql = """
         SELECT collection_time, data_dir_mount, data_dir_total_bytes, data_dir_free_bytes, disks
