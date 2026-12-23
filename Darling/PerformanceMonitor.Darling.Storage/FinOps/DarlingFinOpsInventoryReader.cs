@@ -154,7 +154,8 @@ latest_size AS MATERIALIZED (
         FROM v_database_size_stats d
         WHERE d.server_id = s.server_id
         ORDER BY d.collection_time DESC
-        FETCH FIRST 1 ROW WITH TIES
+        /* #12831: a limit the planner knows is pushed into a compressed chunk's sort, which then fails on WITH TIES. */
+        FETCH FIRST (SELECT 1) ROWS WITH TIES
     ) AS newest
 ),
 storage_totals AS (

@@ -115,6 +115,42 @@ public sealed class FinOpsInventorySizeHistoryPlanLiveTests
         Assert.Equal(Servers, seen);
     }
 
+    /* The size table's compression order needs no sort of rows, so this holds the answer over compressed chunks (#12831). */
+    [Fact]
+    public async Task TheFleetRead_OverCompressedSizeChunks_CountsEveryRowOfTheNewestSnapshot()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live compressed size snapshot test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.SkipWhen(!await TimescaleSupport.TryEnableAsync(connection, null, ct), "The compressed size snapshot test needs TimescaleDB.");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+
+        await ExecAsync(connection, "INSERT INTO servers (server_id, server_name) VALUES (1, 'size-compressed-1')", ct);
+        var now = new DateTime(2026, 6, 20, 12, 0, 0, DateTimeKind.Unspecified);
+        await ExecAsync(connection,
+            @"INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, total_size_mb, used_size_mb)
+              SELECT (d * 10) + v.k, $1 - make_interval(days => d), 1, 'size-compressed-1', v.name, v.total, v.used
+              FROM generate_series(0, 3) AS d,
+                   (VALUES (1, 'sales', 100, 50), (2, 'hr', 200, 100), (3, 'archive', 300, NULL), (4, 'master', 400, 400)) AS v(k, name, total, used)",
+            ct, now);
+        await ExecAsync(connection, TimescaleSupport.EnableCompressionSql("database_size_stats"), ct);
+        await ExecAsync(connection, "SELECT compress_chunk(k, if_not_compressed => true) FROM show_chunks('database_size_stats') AS k", ct);
+
+        await using var statement = new NpgsqlCommand(DarlingFinOpsInventoryReader.ServerMetricsSql, connection);
+        AddParameters(statement, now);
+        await using var reader = await statement.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct));
+        Assert.Equal(1000m, Convert.ToDecimal(reader.GetValue(17), CultureInfo.InvariantCulture));
+        Assert.Equal(150m, Convert.ToDecimal(reader.GetValue(18), CultureInfo.InvariantCulture));
+    }
+
     private static void AddParameters(NpgsqlCommand command, DateTime now)
     {
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now.AddHours(-24), NpgsqlDbType = NpgsqlDbType.Timestamp });

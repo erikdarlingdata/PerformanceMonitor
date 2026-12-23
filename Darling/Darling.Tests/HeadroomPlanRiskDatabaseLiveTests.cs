@@ -443,6 +443,48 @@ CROSS JOIN generate_series(1, $5) AS i",
         }
     }
 
+    [Fact]
+    public async Task ThePlanRead_OverMoreTiedSamplesThanItsWalk_InACompressedChunkThatNeedsASort_ReadsEveryTie()
+    {
+        await WithCompressedStoreAsync(async (postgres, ct) =>
+        {
+            /* Twelve samples at one time, over a walk of five: the largest grant is kept only when every tie is read. */
+            var at = new DateTime(2026, 11, 27, 6, 0, 0, DateTimeKind.Unspecified);
+            await using (var seed = postgres.CreateCommand(
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, plan_handle, statement_start_offset, statement_end_offset, delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds, query_plan_xml, max_grant_kb)
+SELECT 900000 + i, $3, $1, $2, 'App', '0xAB1', 'S', 'P', 0, 400, 1000, 1000, 1, 0, 60, NULL, 1000 + i FROM generate_series(1, 12) AS i"))
+            {
+                seed.Parameters.AddWithValue(BoxId);
+                seed.Parameters.AddWithValue(BoxServer);
+                seed.Parameters.AddWithValue(at);
+                await seed.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var compress = postgres.CreateCommand(
+                "SELECT compress_chunk(k, if_not_compressed => true) FROM show_chunks('collect.query_stats', newer_than => $1::timestamp, older_than => $2::timestamp) AS k"))
+            {
+                compress.Parameters.AddWithValue(at.Date.AddDays(-1));
+                compress.Parameters.AddWithValue(at.Date.AddDays(1).AddHours(12));
+                await compress.ExecuteNonQueryAsync(ct);
+            }
+
+            var asOf = at.AddHours(1);
+            await using var command = postgres.CreateCommand(DarlingHeadroomReader.PlanRiskPlanReadSql);
+            command.Parameters.AddWithValue(BoxId);
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, new[] { "0xAB1" });
+            command.Parameters.AddWithValue(asOf);
+            command.Parameters.AddWithValue(2_000_000L);
+            command.Parameters.AddWithValue(asOf.AddDays(-21));
+            command.Parameters.AddWithValue(DarlingHeadroomReader.PlanRiskRecentRows);
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bytea, Array.Empty<byte[]>());
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, new string?[] { "App" });
+            command.Parameters.AddWithValue(5);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct));
+            Assert.Equal(1012L, reader.GetInt64(reader.GetOrdinal("largest_grant_kb")));
+        });
+    }
+
     /// <summary>0xD08's samples in its newest chunk, more than <see cref="DarlingHeadroomReader.PlanRiskRecentRows"/>.</summary>
     private const int NewestChunkRows = DarlingHeadroomReader.PlanRiskRecentRows + 50;
 

@@ -51,6 +51,46 @@ public sealed class PgDeadlockRemaskAlertPagingLiveTests
 
     private static readonly PgLogHashKey s_key = new(Enumerable.Range(1, PgLogHashKey.KeyLength).Select(i => (byte)i).ToArray());
 
+    [Fact]
+    public async Task TheReportPage_OverCompressedChunksThatNeedASort_ReturnsEveryRowTiedWithItsLast()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live report paging test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.SkipWhen(!await TimescaleSupport.TryEnableAsync(connection, null, ct), "The compressed report page test needs TimescaleDB.");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+
+        /* Two servers at one time sort across segments. A second day's chunk is what makes TimescaleDB push the limit down. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO pg_deadlocks (collection_id, collection_time, server_id, server_name, deadlock_hash)
+              SELECT (n * 1000) + (s * 100) + k, TIMESTAMP '2026-06-01 12:00:00' + make_interval(days => n), s, 'report-page', 'hash-' || n || s || k
+              FROM generate_series(0, 2, 2) AS n, generate_series(1, 2) AS s, generate_series(1, 4) AS k");
+        await DarlingMcpTestData.ExecAsync(connection, ct, TimescaleSupport.EnableCompressionSql("pg_deadlocks"));
+        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT compress_chunk(k, if_not_compressed => true) FROM show_chunks('pg_deadlocks') AS k");
+
+        await using var page = new NpgsqlCommand(PgDeadlockRemask.ReportPageSql, connection);
+        page.Parameters.Add(Param(null, NpgsqlDbType.Timestamp));
+        page.Parameters.Add(Param(null, NpgsqlDbType.Integer));
+        page.Parameters.Add(Param(2L, NpgsqlDbType.Bigint));
+        var servers = new List<int>();
+        await using (var reader = await page.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                servers.Add(reader.GetInt32(1));
+            }
+        }
+
+        Assert.Equal(new[] { 1, 1, 1, 1 }, servers);
+    }
+
     /// <summary>The deadlock walk: each statement is a range of the index bounded by the page, a page with nothing to
     /// read ends on the next server, and the walk reaches and rewrites every raw alert once, ties included.</summary>
     [Fact]
