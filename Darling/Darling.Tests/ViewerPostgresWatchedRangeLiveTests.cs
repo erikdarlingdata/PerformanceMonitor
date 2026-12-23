@@ -62,17 +62,18 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window. Aurora readers", true),
     ];
 
-    /// <summary>Runs from the range's start to <paramref name="runsForPercent"/> of it. A null sentence keeps the healthy one.</summary>
+    /// <summary>Runs from the range's start to <paramref name="runsForPercent"/> of it. A null sentence keeps the healthy one.
+    /// The purged case ended before every retention: its runs stored rows and none is left. The half-watched week leaves a gap longer than any schedule here allows.</summary>
     [Theory]
-    [InlineData(24, 100, "SUCCESS", 0, null)]
-    [InlineData(1, 100, "SUCCESS", 0, null)]
-    [InlineData(24, 50, "SUCCESS", 0, "was watched, and nothing was found in it.")]
-    [InlineData(24, 100, "ERROR", 0, "no run succeeded")]
-    [InlineData(1, 100, "ERROR", 0, "no run succeeded")]
-    [InlineData(24, 100, "SUCCESS", 5, "its rows are no longer stored.")]
-    public async Task AnEmptyPanel_SaysWhatItsCollectorWatched(int hours, int runsForPercent, string status, int rowsCollected, string? sentence)
+    [InlineData(24, 100, "SUCCESS", 0, 0, null)]
+    [InlineData(1, 100, "SUCCESS", 0, 0, null)]
+    [InlineData(168, 50, "SUCCESS", 0, 0, "was watched, and nothing was found in it.")]
+    [InlineData(24, 100, "ERROR", 0, 0, "no run succeeded")]
+    [InlineData(1, 100, "ERROR", 0, 0, "no run succeeded")]
+    [InlineData(24, 100, "SUCCESS", 5, 100, "its rows are no longer stored.")]
+    public async Task AnEmptyPanel_SaysWhatItsCollectorWatched(int hours, int runsForPercent, string status, int rowsCollected, int endedDaysAgo, string? sentence)
     {
-        var now = DateTime.UtcNow;
+        var now = DateTime.UtcNow.AddDays(-endedDaysAgo);
         var end = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMinute));
         var start = end.AddHours(-hours);
         var lastRun = start.AddMinutes(hours * 60 * runsForPercent / 100.0);
