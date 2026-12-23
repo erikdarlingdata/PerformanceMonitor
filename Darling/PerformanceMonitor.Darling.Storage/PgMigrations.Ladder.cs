@@ -1434,5 +1434,7 @@ END $$;";
         new Migration(PgLogClientAddressColumn.Version, "pg-log-client-address", PgLogClientAddressColumn.MigrationSql),
         /* V406 (#12844): config.config_monitored_servers gains four nullable PgBouncer columns with no default and no backfill, a catalog change only. */
         new Migration(PgBouncerSettingColumns.Version, "pgbouncer-settings", PgBouncerSettingColumns.MigrationSql),
+        /* V407 (#12875): collect.pg_patroni_cluster and collect.pg_patroni_history, two new tables, so a rollback reads nothing differently. */
+        new Migration(PgPatroniTables.Version, "pg-patroni", PgPatroniTables.MigrationSql),
     };
 }

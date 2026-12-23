@@ -2027,6 +2027,8 @@ LIMIT 1";
            the same RdsControlPlaneUnavailableException arm as a refused DescribeEvents, stored under this collector's own name. */
         ["pg_instance_metrics"] = (r, s, ct) => r.IngestPgInstanceMetricsAsync(s, ct),
         ["pg_instance_cluster"] = (r, s, ct) => r.IngestPgInstanceClusterAsync(s, ct),
+        ["pg_patroni_cluster"] = (r, s, ct) => r.IngestPgPatroniClusterAsync(s, ct),
+        ["pg_patroni_history"] = (r, s, ct) => r.IngestPgPatroniHistoryAsync(s, ct),
     };
 
     private DispatchEntry CaptureReadThatStartsAStoppedSession(

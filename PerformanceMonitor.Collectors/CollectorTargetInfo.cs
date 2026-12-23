@@ -125,6 +125,12 @@ public sealed class CollectorTargetInfo
     public string? AzureResourceId { get; init; }
 
     /// <summary>
+    /// The Patroni REST addresses of a self-hosted PostgreSQL server (#12875), or null. The Patroni collectors apply only when
+    /// this is set.
+    /// </summary>
+    public string? PatroniUrls { get; init; }
+
+    /// <summary>
     /// True when the target is in recovery, a read replica (<c>pg_is_in_recovery()</c>). Not a routing hint: on Aurora every reader
     /// has its own <c>pg_stat_statements</c> contents and wait profile, so it is a distinct monitoring identity. Some surfaces are
     /// writer-only and gate off this.

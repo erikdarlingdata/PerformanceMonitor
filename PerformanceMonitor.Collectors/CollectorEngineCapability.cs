@@ -139,6 +139,8 @@ public static class CollectorEngineCapability
             ["pg_wait_insights"] = "AWS Performance Insights' load by statement and wait event (db.load.avg by db.sql_tokenized and db.wait_event)",
             ["pg_instance_events"] = "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance",
             ["pg_instance_cluster"] = "the cluster members, their parameter group status and the pending maintenance actions AWS reports for an Aurora or RDS instance",
+            ["pg_patroni_cluster"] = "the cluster and member state Patroni's REST API reports for a self-hosted server",
+            ["pg_patroni_history"] = "the timeline history Patroni's REST API reports for a self-hosted server",
             ["pg_instance_metrics"] = "the CloudWatch free-storage, serverless-capacity, replica-lag and billed-I/O signals AWS reports for an Aurora or RDS instance",
             ["pg_statement_stats"] = "the aurora_stat_statements() per-statement history",
             ["pg_wait_sampling"] = "the pg_wait_sampling extension's sampled wait profile",
@@ -299,8 +301,11 @@ public static class CollectorEngineCapability
                                        Azure kind and stays unset on every other kind. */
                                     foreach (var azureResourceId in isAzurePostgres ? new string?[] { null, "set" } : new string?[] { null })
                                     {
+                                        /* #12875: an operator sets the Patroni addresses, so they vary on the self-hosted kind only. */
+                                        foreach (var patroniUrls in isAurora || isAzurePostgres || isAwsRds ? new string?[] { null } : new string?[] { null, "set" })
                                         yield return new CollectorTargetInfo
                                         {
+                                            PatroniUrls = patroniUrls,
                                             Engine = CollectorTargetEngine.PostgreSql,
                                             IsAurora = isAurora,
                                             IsAzurePostgres = isAzurePostgres,

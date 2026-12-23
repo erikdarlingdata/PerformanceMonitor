@@ -946,6 +946,40 @@ LIMIT 1";
             RdsIngestNote(outcome, RdsClusterNotReachedNote, RdsClusterEmptyNote));
     }
 
+    private PatroniIngestor? _patroni;
+
+    internal PatroniIngestor PublishedPatroniIngestor()
+        => LazyInitializer.EnsureInitialized(ref _patroni, () => new PatroniIngestor(_postgres, logger: _logger));
+
+    /// <summary>#12875: hands this runner a Patroni ingestor over a fake HTTP handler.</summary>
+    internal void UsePatroniIngestorForTests(PatroniIngestor ingestor) => Volatile.Write(ref _patroni, ingestor);
+
+    public Task<CollectorRunResult> IngestPgPatroniClusterAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        RunPatroniAsync(server, PublishedPatroniIngestor().IngestClusterAsync, cancellationToken);
+
+    public Task<CollectorRunResult> IngestPgPatroniHistoryAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        RunPatroniAsync(server, PublishedPatroniIngestor().IngestHistoryAsync, cancellationToken);
+
+    private static async Task<CollectorRunResult> RunPatroniAsync(
+        ServerRuntime server,
+        Func<int, string, PatroniOptions, string?, CancellationToken, Task<PatroniIngestOutcome>> ingest,
+        CancellationToken cancellationToken)
+    {
+        var addresses = PatroniUrls.Parse(server.Target.PatroniUrls)
+            ?? throw new PatroniSetupException("The Patroni addresses are not 1 to 5 http or https addresses with no path or user name.");
+
+        var started = Stopwatch.GetTimestamp();
+
+        /* MachineIdentity is the system identifier, a colon and the port. */
+        var outcome = await ingest(
+            server.ServerId, server.StorageName,
+            new PatroniOptions(addresses, server.Config.TrustServerCertificate),
+            server.MachineIdentity?.Split(':')[0], cancellationToken);
+
+        return new CollectorRunResult(
+            outcome.Rows, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, 0, CollectorContext.NoMeasurements, outcome.Note);
+    }
+
     /// <summary>AWS answered and reported no instance for this target.</summary>
     internal const string RdsClusterEmptyNote = "AWS reported no cluster member or pending maintenance action this cycle";
 
