@@ -85,6 +85,7 @@ public partial class AlertRuleEditDialog : Window
             FillAggregateAndUnit(null, null);
         }
 
+        GroupsNote.Visibility = AlertRuleEditorModel.HasGroups(existing?.DefinitionJson) ? Visibility.Visible : Visibility.Collapsed;
         _loading = false;
         RefreshOpFields();
     }
@@ -139,7 +140,7 @@ public partial class AlertRuleEditDialog : Window
         var choices = AlertRuleEditorModel.AggregateChoicesFor(measure);
         AggregateCombo.ItemsSource = choices;
         AggregateCombo.IsEnabled = aggregates.Count > 0;
-        AggregateCombo.SelectedItem = aggregates.Count == 0 ? choices[0] : aggregates.Contains(aggregate ?? "") ? aggregate : AlertRuleEditorModel.DefaultAggregateFor(measure);
+        AggregateCombo.SelectedItem = AlertRuleEditorModel.ShownAggregate(measure, aggregate) ?? choices[0];
         FillUnits(measure, unit);
     }
 
@@ -154,7 +155,7 @@ public partial class AlertRuleEditDialog : Window
         var real = AlertRuleEditorModel.IsChoice(units[0]);
         UnitCombo.ItemsSource = units;
         UnitCombo.IsEnabled = real;
-        UnitCombo.SelectedItem = !real ? units[0] : unit is not null && units.Contains(unit) ? unit : units.Contains(measure.DefaultUnit) ? measure.DefaultUnit : units[0];
+        UnitCombo.SelectedItem = AlertRuleEditorModel.ShownUnit(measure, ChosenAggregate, unit) ?? units[0];
     }
 
     private void MeasureCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)

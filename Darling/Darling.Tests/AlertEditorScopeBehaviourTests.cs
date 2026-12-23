@@ -58,6 +58,23 @@ public sealed class AlertEditorScopeBehaviourTests
     private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()!).ToArray();
 
     [Fact]
+    public void AGroupedRule_SavesItsStoredDefinition_UntilASettingChanges()
+    {
+        var shape = Run();
+        Assert.True(JsonElement.DeepEquals(shape.GetProperty("groupedStored"), shape.GetProperty("groupedUnchanged")));
+
+        var changed = shape.GetProperty("groupedChanged");
+        Assert.False(changed.GetProperty("metric").TryGetProperty("groupBy", out _));
+        Assert.Equal(2000, changed.GetProperty("predicate").GetProperty("warnThreshold").GetInt32());
+
+        // The preview tests the unchanged rule by its id, because a sent definition with a groupBy is refused.
+        var preview = shape.GetProperty("groupedPreviewUnchanged");
+        Assert.Equal(12, preview.GetProperty("rule_id").GetInt32());
+        Assert.False(preview.TryGetProperty("definition", out _));
+        Assert.True(shape.GetProperty("groupedPreviewChanged").TryGetProperty("definition", out _));
+    }
+
+    [Fact]
     public void AServersListWithNoMode_LoadsAsServers_AndSavesThatMode()
     {
         var shape = Run().GetProperty("serversOnly");
