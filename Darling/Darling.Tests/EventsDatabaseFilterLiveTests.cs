@@ -206,7 +206,7 @@ public sealed class EventsDatabaseFilterLiveTests
             var none = JsonDocument.Parse(await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(postgres, ServerName, 24, 100, DatabaseFilter.Of(["NoSuchDb", "NorThisOne"]), null, null, ct)).RootElement;
             Assert.Equal("empty", none.GetProperty("status").GetString());
             var message = none.GetProperty("message").GetString()!;
-            Assert.Equal("No significant default trace events found in the requested time range for the chosen databases.", message);
+            Assert.StartsWith("No significant default trace events found in the requested time range for the chosen databases.", message, StringComparison.Ordinal);
             Assert.DoesNotContain("NoSuchDb", message, StringComparison.Ordinal);
 
             var webTrace = await WebReadProbe.ReadAsync(postgres, ServerName, "get_default_trace_events", "24", DbA, DbB);

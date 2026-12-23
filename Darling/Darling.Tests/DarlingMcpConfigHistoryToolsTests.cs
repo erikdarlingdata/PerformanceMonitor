@@ -883,8 +883,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean(), tool);
             Assert.Equal(System.Text.Json.JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
-            Assert.Contains("no collection of " + TableOf(tool), hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
-            Assert.Equal(["server", "snapshot_count", "effective_start", "window_truncated", "truncation_note"], hints.EnumerateObject().Select(p => p.Name));
+            Assert.Contains("did not run in this range, so nothing was watched.", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+            Assert.Equal(["server", "snapshot_count", "effective_start", "effective_end", "window_truncated", "window_state", "truncation_note"], hints.EnumerateObject().Select(p => p.Name));
         });
     }
 

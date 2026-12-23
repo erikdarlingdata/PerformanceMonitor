@@ -123,8 +123,14 @@ public sealed class DarlingMcpLongQueryTools
                 }
 
                 /* #4966: the window keys ride on an empty answer under hints; not_collected and the precondition stay bare. */
+                /* The probe's own floor, because the watched-range rule can clear the notice's start while the store holds rows (#12948). */
+                (bool Read, DateTime? Floor) probed = default;
                 var emptyNotice = await DarlingMcpWindowNotice.ReadEventAsync(
-                    () => DarlingMcpWindowNotice.Probe(postgres, "long_query_completions", resolved.ServerName, windowStart, now, cancellationToken),
+                    async () =>
+                    {
+                        probed = (true, await DarlingMcpWindowNotice.Probe(postgres, "long_query_completions", resolved.ServerName, windowStart, now, cancellationToken));
+                        return probed.Floor;
+                    },
                     null, windowStart, now, "long_query_completions", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
                     watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "long_query_completions", resolved.ServerName, windowStart, now, logger, cancellationToken));
                 /* #7684 item 1: the schedule's own resolution (a server's row, else the fleet's, else the shipped default OFF); a failed read of
@@ -137,7 +143,7 @@ public sealed class DarlingMcpLongQueryTools
                    as get_schema_changes answers it: not_collected, with the enable step when the schedule has the collector off and without it when
                    the schedule has it on (just enabled, before its first pass). The chosen query tag rides on the answer. A failed probe gives no
                    verdict, so the empty answer stands. */
-                if (!emptyNotice.IsUnavailable && emptyNotice.EffectiveStart is null
+                if (probed is (true, null)
                     && !await DarlingDataReader.CollectorEverRanAsync(postgres, resolved.ServerId, LongQueryCompletionsCollector.Instance.Name, cancellationToken))
                 {
                     return McpHelpers.StatusForDatabase("not_collected",
@@ -151,7 +157,7 @@ public sealed class DarlingMcpLongQueryTools
                    filtered answer leaves the sentence off. */
                 /* #7684 item 1: and only when the schedule says it is off (read above). */
                 var collectorMayBeOff = !collectorEnabled
-                    && ((databaseFilter.IsAll && !tagFilter.Active) || (!emptyNotice.IsUnavailable && emptyNotice.EffectiveStart is null));
+                    && ((databaseFilter.IsAll && !tagFilter.Active) || probed is (true, null));
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase("empty",
                     emptyNotice.QuietUnlessCut(
                         factual: "No long-running query completions found in the specified time range" + DarlingMcpBlockingTools.ForChosenDatabases(databaseFilter)

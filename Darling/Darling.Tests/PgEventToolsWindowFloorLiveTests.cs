@@ -256,7 +256,7 @@ VALUES ($1,$2,$3,$4,$5,'error','ERROR',$6,$7)",
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean(), tool.Name);
             Assert.Equal(JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
-            Assert.Contains("no collection of " + tool.Table, hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+            Assert.Contains("after this range, so nothing was watched.", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
             Assert.False(root.TryGetProperty("window_truncated", out _), tool.Name);
         });
     }
