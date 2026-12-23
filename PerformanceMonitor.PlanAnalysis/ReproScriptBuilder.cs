@@ -593,38 +593,21 @@ public static partial class ReproScriptBuilder
     }
 
     /// <summary>
-    /// Finds @variables in query text that aren't in the extracted parameter list.
+    /// Finds the @variables the query text reads that aren't in the extracted parameter list.
     /// These are likely local variables without sniffed values.
     /// </summary>
     private static List<string> FindUnresolvedVariables(string queryText, List<QueryParameter> parameters)
     {
         var unresolved = new List<string>();
         var extractedNames = new HashSet<string>(parameters.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
-
-        /* The @variable references in the query's code: a name inside a literal or a comment is not one. */
         var seenVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var varName in VariableReferenceScanner.Scan(queryText))
+        /* ScanReads leaves out literals, comments, @@ functions and names that only get a value, such as a
+           called procedure's own parameter names. */
+        foreach (var varName in VariableReferenceScanner.ScanReads(queryText))
         {
-            /* Skip if already seen or if it's in the extracted parameters */
-            if (seenVars.Contains(varName) || extractedNames.Contains(varName))
-            {
-                continue;
-            }
-
-            /* Skip common system variables */
-            if (varName.Equals("@@ROWCOUNT", StringComparison.OrdinalIgnoreCase) ||
-                varName.Equals("@@ERROR", StringComparison.OrdinalIgnoreCase) ||
-                varName.Equals("@@IDENTITY", StringComparison.OrdinalIgnoreCase) ||
-                varName.Equals("@@TRANCOUNT", StringComparison.OrdinalIgnoreCase) ||
-                varName.Equals("@@FETCH_STATUS", StringComparison.OrdinalIgnoreCase) ||
-                varName.StartsWith("@@", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            seenVars.Add(varName);
-            unresolved.Add(varName);
+            if (!extractedNames.Contains(varName) && seenVars.Add(varName))
+                unresolved.Add(varName);
         }
 
         return unresolved;
