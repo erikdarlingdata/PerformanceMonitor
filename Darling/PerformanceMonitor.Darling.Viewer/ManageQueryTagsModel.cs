@@ -13,6 +13,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Common.QueryTags;
 using PerformanceMonitor.Common.Tags;
@@ -80,7 +81,7 @@ public sealed class ManageQueryTagsModel
             : string.Create(CultureInfo.InvariantCulture, $"The tag map is behind (rules_version {state.RulesVersion}, built_version {state.BuiltVersion}): it catches up on the collector's next pass.");
 
     public static string KeyText(QueryTagAssignmentRow a) =>
-        a.Kind == QueryTagKeyParser.KindHash ? a.QueryHash ?? string.Empty : $"{a.DatabaseName}.{a.SchemaName}.{a.ObjectName}";
+        a.Kind == "hash" ? a.QueryHash ?? string.Empty : $"{a.DatabaseName}.{a.SchemaName}.{a.ObjectName}";
 
     private async Task<QueryTagOutcome> RunAsync(Func<Task<QueryTagOutcome>> write)
     {

@@ -326,7 +326,7 @@ public partial class ManageQueryTagsWindow : Window
 
         var tag = _selected.Tag.Id;
         var server = (AssignServerBox.SelectedItem as QueryTagServerChoice)?.Id;
-        if (await WriteAsync(() => _model.AssignAsync(tag, QueryTagKeyParser.KindHash, HashBox.Text, null, null, null, server, QueryIdBox.Text)))
+        if (await WriteAsync(() => _model.AssignAsync(tag, "hash", HashBox.Text, null, null, null, server, QueryIdBox.Text)))
         {
             HashBox.Clear();
             QueryIdBox.Clear();
@@ -342,7 +342,7 @@ public partial class ManageQueryTagsWindow : Window
 
         var tag = _selected.Tag.Id;
         var server = (AssignServerBox.SelectedItem as QueryTagServerChoice)?.Id;
-        await WriteAsync(() => _model.AssignAsync(tag, QueryTagKeyParser.KindObject, null, ObjDbBox.Text, ObjSchemaBox.Text, ObjNameBox.Text, server, QueryIdBox.Text));
+        await WriteAsync(() => _model.AssignAsync(tag, "object", null, ObjDbBox.Text, ObjSchemaBox.Text, ObjNameBox.Text, server, QueryIdBox.Text));
     }
 
     private async void RemoveAssignment_Click(object sender, RoutedEventArgs e)
