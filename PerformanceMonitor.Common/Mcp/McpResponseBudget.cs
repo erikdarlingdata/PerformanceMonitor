@@ -367,12 +367,12 @@ public static class McpResponseBudget
     /// <summary>
     /// #12927: a paged reply held to the budget, cut from the end. A reply that fits is returned unchanged. A cut one adds
     /// <c>budget_truncated</c> and <c>budget_note</c>, which names the offset, the <paramref name="pageArgument"/> and the
-    /// <paramref name="window"/> that return the rows left off. <paramref name="onKept"/> gets the payload, the rows kept and
-    /// the rows the page held.
+    /// <paramref name="window"/> that return the rows left off, then <paramref name="caution"/>. <paramref name="onKept"/> gets
+    /// the payload, the rows kept and the rows the page held.
     /// </summary>
     public static string CapOffsetReply(
         string reply, string arrayKey, string order, string noun, string pageArgument, int offset, string window,
-        Action<System.Text.Json.Nodes.JsonObject, int, int> onKept, int budgetBytes = DefaultBytes)
+        Action<System.Text.Json.Nodes.JsonObject, int, int> onKept, int budgetBytes = DefaultBytes, string caution = "")
     {
         if (System.Text.Encoding.UTF8.GetByteCount(reply) <= budgetBytes)
         {
@@ -382,7 +382,7 @@ public static class McpResponseBudget
         var inScope = (System.Text.Json.Nodes.JsonNode.Parse(reply)?[arrayKey] as System.Text.Json.Nodes.JsonArray)?.Count ?? 0;
         return CapArrayInReply(reply, arrayKey, order, noun,
             kept => string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"To read the ones left out, call again with offset {offset + kept}, {pageArgument} {inScope - kept}, {window} and the same other arguments."),
+                $"To read the ones left out, call again with offset {offset + kept}, {pageArgument} {inScope - kept}, {window} and the same other arguments.{caution}"),
             "budget_truncated", "budget_note", budgetBytes,
             (payload, count) => onKept(payload, count, inScope));
     }

@@ -128,7 +128,7 @@ public sealed class DarlingMcpJobTools
     private static readonly string[] HistoryStatuses = ["Failed", "Succeeded", "Retry", "Canceled"];
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_job_history"), Description("Gets retained SQL Agent job runs ending at as_of, newest first, for a server or fleet. Filters apply before limit. Times UTC. Empty: none matched; not_collected: this engine has no Agent. window_truncated: floor, not limit; effective_start: reach; truncated: limit cut. Agent: agent_running, agent_status_desc, next_run, captured_at (empty: hints); fleet: agents_total/_running (servers with a snapshot), agents_not_running (stopped or unknown).")]
+    [McpServerTool(Name = "get_job_history"), Description("Gets retained SQL Agent job runs ending at as_of, newest first, for a server or fleet. Filters apply before limit. Times UTC. Empty: none matched; not_collected: this engine has no Agent. window_truncated: floor, not limit; effective_start: reach; truncated: more left. Agent: agent_running, agent_status_desc, next_run, captured_at (empty: hints); fleet: agents_total/_running (servers with a snapshot), agents_not_running (stopped or unknown).")]
     public static Task<string> GetJobHistory(
         NpgsqlDataSource postgres,
         [Description("Server name or display name. Omit for every server.")] string? server_name = null,
@@ -285,14 +285,15 @@ public sealed class DarlingMcpJobTools
             await AddAgentStateAsync(postgres, envelope, scope, answerNames, windowEnd, cancellationToken);
             envelope["runs"] = runs;
             var reply = JsonSerializer.Serialize(envelope, McpHelpers.JsonOptions);
-            /* #12927: the MCP page is held to the response budget, oldest runs left off. */
+            /* #12927: the MCP page is held to the response budget, oldest runs left off. A run is stored after it ends, so a run from
+               before as_of can still arrive between two calls and move the pages. */
             return responseByteBudget is int budget
                 ? McpResponseBudget.CapOffsetReply(reply, "runs", "newest first", "job runs", "limit", offset, McpResponseBudget.AsOfArgument(windowEnd),
                     (payload, kept, inScope) =>
                     {
                         payload["shown"] = kept;
                         payload["truncated"] = truncated || kept < inScope;
-                    }, budget)
+                    }, budget, " A run stored between the calls moves the pages, so a run can come back twice.")
                 : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

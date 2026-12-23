@@ -154,16 +154,38 @@ VALUES ($1, $2, $3, $4, $4, gen_random_uuid())",
             var first = await CallAsync(method, later);
             Assert.Equal(share, first.GetProperty("queries")[0].GetProperty("pct_of_total_time").GetDouble());
             Assert.False(first.TryGetProperty("budget_truncated", out _));
+
+            /* An exact range is named by its two ends, and the page's own share follows the rows kept. */
+            var range = Args("query_id");
+            range["window_start"] = at.AddHours(-1).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+            range["window_end"] = at.AddMinutes(1).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+            var cut = await CallAsync(method, range);
+            var kept = cut.GetProperty("queries").GetArrayLength();
+            Assert.Equal(kept, cut.GetProperty("queries_returned").GetInt32());
+            Assert.Equal(
+                Math.Round(100.0 * cut.GetProperty("returned_exec_time_ms").GetInt64() / cut.GetProperty("total_exec_time_ms").GetInt64(), 1),
+                cut.GetProperty("returned_pct_of_total").GetDouble());
+            var ends = Regex.Match(cut.GetProperty("budget_note").GetString()!, @"offset (\d+), limit (\d+), window_start (\S+Z), window_end (\S+Z)");
+            Assert.True(ends.Success);
+            range["offset"] = int.Parse(ends.Groups[1].Value, CultureInfo.InvariantCulture);
+            range["limit"] = int.Parse(ends.Groups[2].Value, CultureInfo.InvariantCulture);
+            range["window_start"] = ends.Groups[3].Value;
+            range["window_end"] = ends.Groups[4].Value;
+            var next = await CallAsync(method, range);
+            Assert.Equal(byId[kept], next.GetProperty("queries")[0].GetProperty("queryid").GetString());
+
+            range["offset"] = statements;
+            Assert.Equal("empty", (await CallAsync(method, range)).GetProperty("status").GetString());
         });
     }
 
-    private static Task RunAsync(NpgsqlConnection c, CancellationToken ct, long id, DateTime runUtc) =>
+    private static Task RunAsync(NpgsqlConnection c, CancellationToken ct, long id, DateTime runUtc, int? serverId = null, string serverName = ServerName) =>
         DarlingMcpTestData.ExecAsync(c, ct, @"
 INSERT INTO job_history (job_history_id, collection_time, server_id, server_name, instance_id, job_id, job_name, job_enabled,
                          category_name, step_id, step_name, run_status, run_status_desc, run_datetime, run_duration_seconds,
                          retries_attempted, message)
 VALUES ($1, $2, $3, $4, $1, 'job-1', 'Nightly', true, 'Maintenance', 0, '(Job outcome)', 1, 'The job succeeded.', $2, 30, 0, $5)",
-            id, DarlingMcpTestData.Naive(runUtc), ServerId, ServerName, new string('m', 450));
+            id, DarlingMcpTestData.Naive(runUtc), serverId ?? ServerId, serverName, new string('m', 450));
 
     [Fact]
     public async Task JobHistory_APageOverTheBudget_IsReadWholeThroughItsNotes_WhenRunsLandInBetween()
@@ -188,6 +210,32 @@ VALUES ($1, $2, $3, $4, $1, 'job-1', 'Nightly', true, 'Maintenance', 0, '(Job ou
             });
 
             Assert.Equal(Enumerable.Range(0, runs).Select(i => McpHelpers.FormatEffectiveStart(DarlingMcpTestData.Naive(newest.AddSeconds(-i * 30)))), seen);
+
+            args["offset"] = runs;
+            Assert.Equal("empty", (await CallAsync(method, args)).GetProperty("status").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task JobHistory_RunsThatTieAcrossServers_KeepOneOrderOnEveryPage()
+    {
+        await WithStoreAsync(async (connection, postgres, ct) =>
+        {
+            const int servers = 6;
+            var at = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-10);
+            var ids = Enumerable.Range(1, servers).Select(i => ServerIdHelper.GetDeterministicHashCode($"{ServerName}-{i}")).ToList();
+            for (var i = 0; i < servers; i++)
+            {
+                await DarlingMcpTestData.RegisterServerAsync(connection, ids[i], $"{ServerName}-{i + 1}", ct);
+                await RunAsync(connection, ct, 1000, at, ids[i], $"{ServerName}-{i + 1}");
+            }
+
+            var filter = new JobHistoryFilter(UntilUtc: DarlingMcpTestData.Naive(at.AddMinutes(1)));
+            for (var limit = 1; limit <= servers; limit++)
+            {
+                var page = await DarlingJobHistoryReader.GetAsync(postgres, DarlingMcpTestData.Naive(at.AddHours(-1)), null, limit, 30, filter, ct);
+                Assert.Equal(ids.Order().Take(limit), page.Select(r => r.ServerId));
+            }
         });
     }
 

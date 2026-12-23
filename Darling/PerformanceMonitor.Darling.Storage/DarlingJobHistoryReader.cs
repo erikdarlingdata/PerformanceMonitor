@@ -43,8 +43,8 @@ public sealed record DarlingJobHistoryRow(
 /// <summary>
 /// Optional filters on the job-history read, applied inside the per-server top-N so the row limit counts only matching rows (#5703).
 /// Job name and category match exactly, ignoring case. <paramref name="UntilUtc"/> (naive UTC) is an optional end instant: the SQL bounds
-/// the newest runs by it (widened by an hour, like the start) and the job stats exactly, and <see cref="DarlingJobHistoryReader.GetAsync"/>
-/// then cuts the runs exactly in C#.
+/// the runs and the job stats by it with the stored server offset, and <see cref="DarlingJobHistoryReader.GetAsync"/> then cuts the runs
+/// exactly in C#.
 /// </summary>
 public sealed record JobHistoryFilter(string? JobName = null, int? RunStatus = null, string? Category = null, DateTime? UntilUtc = null, int? MinDurationSeconds = null, bool ShareCapPerServer = false)
 {
@@ -67,11 +67,11 @@ public sealed record JobHistoryFilter(string? JobName = null, int? RunStatus = n
             row_number() OVER (PARTITION BY t.server_id ORDER BY t.run_datetime_local DESC, t.instance_id DESC) AS server_rank
         FROM {source} AS t
     ) AS ranked
-    ORDER BY ranked.server_rank > CEIL({limitParam}::numeric / (SELECT count(DISTINCT server_id) FROM {source})), ranked.approx_run_utc DESC, ranked.instance_id DESC
+    ORDER BY ranked.server_rank > CEIL({limitParam}::numeric / (SELECT count(DISTINCT server_id) FROM {source})), ranked.approx_run_utc DESC, ranked.instance_id DESC, ranked.server_id
     LIMIT {limitParam}"
         : $@"    SELECT *
     FROM {source}
-    ORDER BY approx_run_utc DESC, instance_id DESC
+    ORDER BY approx_run_utc DESC, instance_id DESC, server_id
     LIMIT {limitParam}";
 
     /// <summary>The <c>AND</c> clauses for the set filters, numbering their parameters from <paramref name="firstParam"/>.</summary>
@@ -232,24 +232,16 @@ public static class DarlingJobHistoryReader
             pairProbes: UsesPairProbes(sinceUtc));
         var clocks = await DarlingServerClocksReader.GetAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
 
-        /* #12927: the SQL bounds the end an hour wide, so runs after it take places under the SQL cap. A full SQL page that the
-           exact cut leaves short is read again with a larger cap, so a paged read at a fixed end does not lose its oldest runs. */
-        for (var sqlLimit = limit; ; sqlLimit *= 2)
-        {
-            var rows = new List<DarlingJobHistoryRow>();
-            await using var command = CreateReadCommand(dataSource, sql, sinceUtc, serverId, sqlLimit, commandTimeoutSeconds, filter);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                rows.Add(ReadRow(reader, clocks));
-            }
+        var rows = new List<DarlingJobHistoryRow>();
 
-            var kept = ApplyWindow(rows, sinceUtc, limit, filter?.UntilUtc);
-            if (kept.Count >= limit || rows.Count < sqlLimit || filter?.UntilUtc is null || sqlLimit > int.MaxValue / 2)
-            {
-                return kept;
-            }
+        await using var command = CreateReadCommand(dataSource, sql, sinceUtc, serverId, limit, commandTimeoutSeconds, filter);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(ReadRow(reader, clocks));
         }
+
+        return ApplyWindow(rows, sinceUtc, limit, filter?.UntilUtc);
     }
 
     private static NpgsqlCommand CreateReadCommand(
@@ -455,7 +447,9 @@ ORDER BY jh.category_name";
         kept.Sort(static (a, b) =>
         {
             var byTime = Nullable.Compare(b.RunDateTimeUtc, a.RunDateTimeUtc);
-            return byTime != 0 ? byTime : b.InstanceId.CompareTo(a.InstanceId);
+            if (byTime != 0) return byTime;
+            var byInstance = b.InstanceId.CompareTo(a.InstanceId);
+            return byInstance != 0 ? byInstance : a.ServerId.CompareTo(b.ServerId);
         });
 
         if (limit >= 0 && kept.Count > limit)
@@ -719,7 +713,7 @@ FROM base
 LEFT JOIN job_stats
     ON  job_stats.server_id = base.server_id
     AND job_stats.job_id = base.job_id
-ORDER BY base.approx_run_utc DESC, base.instance_id DESC";
+ORDER BY base.approx_run_utc DESC, base.instance_id DESC, base.server_id";
     }
 
     /// <summary>
