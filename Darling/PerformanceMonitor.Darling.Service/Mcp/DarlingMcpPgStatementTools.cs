@@ -181,6 +181,10 @@ public sealed class DarlingMcpPgStatementTools
                        reporting it when somebody acts on the advice. */
                     ?? await DarlingRuntimePrecondition.StatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_statement_stats", cancellationToken)
+                    /* #12963: rows were stored in the window and purged. Asked before the two answers below, which read the runs as an idle
+                       window or a setup fault. */
+                    ?? await DarlingMcpWindowNotice.NotHeldStatusAsync(
+                        postgres, "get_pg_top_queries", resolved, "pg_statement_stats", windowStart, now, "statement", "no statement can be ranked", logger, cancellationToken)
                     /* #6226: the collector ran in the window (and has had a baseline: its first run stores nothing by design) and
                        stored no statement, so nothing executed: empty, not a gap. Only inside the raw tier's retention. */
                     ?? (hoursBack <= TimescaleSupport.RawRetentionSpan.TotalHours

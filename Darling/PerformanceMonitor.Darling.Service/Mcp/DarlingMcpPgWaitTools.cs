@@ -66,8 +66,12 @@ public sealed class DarlingMcpPgWaitTools
                    below is reached in exactly two states — an Aurora target with no rows in the window, or
                    a row whose engine_kind is NULL — and it names those rather than repeating the two the
                    capability answer has already ruled out. */
+                var emptyStart = now.AddHours(-hours_back);
                 return await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_wait_stats", cancellationToken)
+                    /* #12963: rows were stored in the window and purged, which is no setup fault. */
+                    ?? await DarlingMcpWindowNotice.NotHeldStatusAsync(
+                        postgres, "get_pg_wait_stats", resolved, "pg_wait_stats", emptyStart, now, "wait", "no wait can be ranked", logger, cancellationToken)
                     ?? await DarlingServerOfflineNote.UnavailableAsync(
                         postgres, resolved.ServerId, resolved.DisplayName,
                         "No PostgreSQL wait data for this server and window. If the server is offline, nothing "

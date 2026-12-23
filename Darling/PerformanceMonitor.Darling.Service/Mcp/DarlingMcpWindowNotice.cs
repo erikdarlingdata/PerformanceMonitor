@@ -348,6 +348,40 @@ internal static class DarlingMcpWindowNotice
         + $"{CountText.Plural(captures, "successful capture")} in it{(sawAny == null ? "" : ", and " + sawAny)}.";
 
     /// <summary>
+    /// #12963: the "not held" finding of an empty answer when the collector stored rows in the window and the store keeps none of
+    /// it, else null. <paramref name="readNotice"/> is asked only when the log shows such runs, so a server that never had rows
+    /// keeps the caller's own answer. A run logged without a row count may have stored some.
+    /// </summary>
+    internal static async Task<(string Finding, McpWindowNotice Notice)?> NotHeldAsync(
+        NpgsqlDataSource postgres, int serverId, string collector, DateTime start, DateTime end,
+        Func<Task<McpWindowNotice>> readNotice, string rowsName, string unknown, CancellationToken cancellationToken)
+    {
+        var facts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, serverId, collector, start, end, cancellationToken);
+        if (facts.SuccessfulRunsInWindow is not > 0 || facts.RowsCollectedInWindow == 0)
+        {
+            return null;
+        }
+
+        var notice = await readNotice();
+        return HoldsNothing(notice) ? (NotHeldFinding(rowsName, unknown, facts.SuccessfulRunsInWindow.Value), notice) : null;
+    }
+
+    /// <summary>#12963: <see cref="NotHeldAsync"/> as a tool's whole <c>empty</c> answer with the window keys under <c>hints</c>, or null.</summary>
+    internal static async Task<string?> NotHeldStatusAsync(
+        NpgsqlDataSource postgres, string tool, (int ServerId, string ServerName, string DisplayName) resolved, string collector, DateTime start, DateTime end,
+        string rowsName, string unknown, ILogger? logger, CancellationToken cancellationToken)
+    {
+        var notHeld = await NotHeldAsync(
+            postgres, resolved.ServerId, collector, start, end,
+            () => ReadForToolAsync(postgres, tool, resolved.ServerName, start, end, emptyAnswer: true, logger, cancellationToken),
+            rowsName, unknown, cancellationToken);
+        return notHeld is { } found
+            ? await DarlingServerOfflineNote.EmptyAsync(
+                postgres, resolved.ServerId, resolved.DisplayName, end, McpHelpers.Status("empty", found.Finding, found.Notice.AsHints()), cancellationToken, start)
+            : null;
+    }
+
+    /// <summary>
     /// #8074: <see cref="ReadForToolAsync"/> for a tool whose source depends on the target: it probes <paramref name="collectorTable"/>
     /// instead of the read's listed source (the wait trend's engine counters).
     /// </summary>

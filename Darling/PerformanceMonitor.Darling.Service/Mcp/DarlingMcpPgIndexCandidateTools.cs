@@ -12,6 +12,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol.Server;
@@ -57,7 +58,7 @@ public sealed class DarlingMcpPgIndexCandidateTools
     [McpServerTool(Name = "get_pg_index_candidates"), Description(
         "Ranked index suggestions for a PostgreSQL target from stored data: sampled pg_qualstats predicates and foreign keys with no index, each with the indexes it overlaps, the table's write rate and a CREATE INDEX line. <<GUIDE>> " +
         "Reads the store, never a monitored server, and runs nothing: create_statement is a suggestion and verification.status is always not_run (no candidate has been checked against the planner). " +
-        "sources[] lists each source with its state: used (supplied rows), empty (read clean, found none), not_collected (the engine has no such data), precondition (a setup step is missing, the reason says which), unavailable (no rows and no clean run, or the read failed). " +
+        "sources[] lists each source with its state: used (supplied rows), empty (read clean, found none), not_collected (the engine has no such data), precondition (a setup step is missing, the reason says which), unavailable (no rows and no clean run, the rows of the window are purged, or the read failed). " +
         "A source in any state but used or empty cannot rule anything out. Top status: ok (candidates listed), empty (every source that can run read clean and found none), not_collected, precondition, unavailable. " +
         "qualstats gives single columns only (the extension stores no AND-groups), for = and range operators. queries_served counts SAMPLED executions of each queryid, not calls: pg_qualstats records a fraction (sample_rate), and the counts are not scaled up. filtered_pct is rows discarded over rows evaluated, null when none were evaluated. " +
         "overlap.kind compares the columns with the stored btree indexes of the table (valid, not partial, not an expression): same, covered_by (the candidate is a leading prefix of overlap.index), covers (overlap.index is a leading prefix of the candidate), none, or unknown (the table has no stored index row: the usage collector skips an index under 64 kB). A same or covered_by candidate ranks last. " +
@@ -90,9 +91,24 @@ public sealed class DarlingMcpPgIndexCandidateTools
         try
         {
             /* One composition for this tool and the Viewer's panel (#12277). Only the miss states are the service's own: its envelope helpers decide which of not_collected, precondition, empty and unavailable a source with no rows is. */
+            (string Finding, McpWindowNotice Notice)? notHeld = null;
             var composed = await PgIndexCandidateComposition.ComposeAsync(
                 postgres, resolved.ServerId, start, windowEnd, database_name, maxPredicates,
-                (source, collector, s, e, ct) => MissAsync(postgres, resolved, source, collector, s, e, ct),
+                async (source, collector, s, e, ct) =>
+                {
+                    var miss = await MissAsync(postgres, resolved, source, collector, s, e, ct);
+                    /* #12963: a clean run whose rows were purged since proves nothing about the window. */
+                    if (miss.State != "empty" || await DarlingMcpWindowNotice.NotHeldAsync(
+                        postgres, resolved.ServerId, collector, s, e,
+                        () => DarlingMcpWindowNotice.ReadForCollectorTableAsync(postgres, collector, resolved.ServerName, s, e, emptyAnswer: true, null, ct),
+                        collector, "this source rules nothing out", ct) is not { } found)
+                    {
+                        return miss;
+                    }
+
+                    notHeld = found;
+                    return miss with { State = "unavailable", Reason = found.Finding };
+                },
                 cancellationToken);
             var sources = composed.Sources;
             var warnings = composed.Warnings;
@@ -107,10 +123,14 @@ public sealed class DarlingMcpPgIndexCandidateTools
                 "Only the newest row of each predicate and the newest foreign key capture in the window are read, so a short history changes nothing but the age of what is shown.",
                 emptyAnswer: ranked.Count == 0, cancellationToken: cancellationToken);
 
+            /* #12963: no candidate, and a source's rows of the window are gone: `empty` with the window keys under hints, as get_pg_blocking
+               answers. The message keeps the words for "not an all-clear". */
+            var message = PgIndexCandidateComposition.StatusMessage(status, sources, hours_back, windowEnd);
+            var windowGone = ranked.Count == 0 ? notHeld : null;
             var json = JsonSerializer.Serialize(new
             {
-                status,
-                message = PgIndexCandidateComposition.StatusMessage(status, sources, hours_back, windowEnd),
+                status = windowGone is null ? status : "empty",
+                message = windowGone is { } gone ? message + " " + gone.Finding : message,
                 server = resolved.DisplayName,
                 as_of = Format(windowEnd),
                 hours_back,
@@ -163,7 +183,15 @@ public sealed class DarlingMcpPgIndexCandidateTools
                        "A candidate lists the columns of one index to build, not a promise that the planner would use it. Check the write cost before adding an index to a table that takes many writes.",
             }, McpHelpers.JsonOptions);
 
-            return DarlingMcpWindowNotice.Finish(json, notice);
+            json = DarlingMcpWindowNotice.Finish(json, notice);
+            if (windowGone is null)
+            {
+                return json;
+            }
+
+            var node = JsonNode.Parse(json)!.AsObject();
+            node["hints"] = JsonSerializer.SerializeToNode(windowGone.Value.Notice.AsHints(), McpHelpers.JsonOptions);
+            return node.ToJsonString(McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
