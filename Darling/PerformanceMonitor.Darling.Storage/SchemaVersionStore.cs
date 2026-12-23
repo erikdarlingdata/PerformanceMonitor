@@ -559,6 +559,13 @@ ON CONFLICT (server_id, database_name) DO UPDATE SET
 
     private static void Param(NpgsqlCommand cmd, NpgsqlDbType type, object? value)
     {
+        /* Names and definitions read from a monitored server can hold a NUL or a lone surrogate (#12893). */
+        value = value switch
+        {
+            string text => PgCollectorRowWriter.StorableText(text),
+            string[] texts => Array.ConvertAll(texts, PgCollectorRowWriter.StorableText),
+            _ => value,
+        };
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = type, Value = value ?? DBNull.Value });
     }
 }

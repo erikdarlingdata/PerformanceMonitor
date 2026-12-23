@@ -108,7 +108,7 @@ internal static class ProcedureStatsPlanReuse
 
     /// <summary>The store's digest of a plan: what the writer will compute from the same text.</summary>
     internal static string DigestOf(string planXml) =>
-        Convert.ToHexString(PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(planXml)));
+        Convert.ToHexString(PayloadDimensions.Digest(PgCollectorRowWriter.StorableText(planXml)));
 
     /// <summary>
     /// The shape of a plan (#5158): each <c>Stmt*</c> element's name and <c>QueryPlanHash</c> (dash if none) in document order,
@@ -120,7 +120,7 @@ internal static class ProcedureStatsPlanReuse
     {
         ArgumentNullException.ThrowIfNull(planXml);
 
-        var text = PgCollectorRowWriter.StripEmbeddedNuls(planXml);
+        var text = PgCollectorRowWriter.StorableText(planXml);
         try
         {
             var statements = new StringBuilder();
