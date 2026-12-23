@@ -654,6 +654,16 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTime), ServerId, ServerName,
             Db, queryHash, 60, deltaExec, 0L, deltaElapsed, 0L, 0L, "SELECT * FROM dbo.Widgets");
 
+    /// <summary>#12948: clean runs of the collector from <paramref name="from"/> to <paramref name="to"/>, on a server added before them, so the range between was watched.</summary>
+    private static async Task SeedWatchedAsync(NpgsqlConnection connection, CancellationToken ct, DateTime from, DateTime to)
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(from.AddHours(-15)));
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT row_number() OVER (), $1, $2, 'query_stats', t, 12, 'SUCCESS', 0 FROM generate_series($3::timestamp, $4::timestamp, interval '15 minutes') AS t",
+            ServerId, ServerName, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to));
+    }
+
     /// <summary>One <c>query_stats</c> collector run, for the read that asks the collector's newest outcome (#10212).</summary>
     private static async Task SeedRunAsync(NpgsqlConnection connection, CancellationToken ct, string status, DateTime collectionTime, string? error) =>
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
@@ -870,6 +880,7 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, 'query_stats', $3, 12, $4, 5, $5 FR
         {
             await SeedAsync(connection, ct, baseNow.AddHours(-3), "0xIDLE1", deltaExec: 0, deltaElapsed: 999_000);
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), "0xIDLE2", deltaExec: 0, deltaElapsed: 999_000);
+            await SeedWatchedAsync(connection, ct, baseNow.AddHours(-3), baseNow);
 
             var cut = Root(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24));
             Assert.Equal("empty", cut.GetProperty("status").GetString());
@@ -877,13 +888,13 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, 'query_stats', $3, 12, $4, 5, $5 FR
             Assert.NotEqual(JsonValueKind.Null, cut.GetProperty("hints").GetProperty("effective_start").ValueKind);
             var cutText = cut.GetProperty("message").GetString()!;
             Assert.StartsWith($"Query stats WERE collected for {ServerName} in the last 24 hours, but no capture recorded an execution", cutText, StringComparison.Ordinal);
-            Assert.EndsWith(". " + McpHelpers.CutWindowNothingMessage + " Delta-based collection also needs a SECOND cycle before the first non-zero row exists.", cutText, StringComparison.Ordinal);
+            Assert.EndsWith(" was watched, and nothing was found in it. Delta-based collection also needs a SECOND cycle before the first non-zero row exists.", cutText, StringComparison.Ordinal);
             Assert.DoesNotContain("up and idle", cutText, StringComparison.Ordinal);
 
             var filtered = Root(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24, database_name: Db));
             Assert.True(filtered.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
             Assert.Contains("a database_name filter matching nothing collected", filtered.GetProperty("message").GetString()!, StringComparison.Ordinal);
-            Assert.DoesNotContain("Nothing in the part of the window", filtered.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            Assert.Contains(" was watched, and nothing was found in it.", filtered.GetProperty("message").GetString()!, StringComparison.Ordinal);
         });
     }
 

@@ -264,7 +264,11 @@ public sealed partial class DarlingMcpDataTools
                 /* #5984: a tag that matched nothing is an answer, not a collection miss. */
                 if (tagFilter.Active)
                 {
-                    return McpHelpers.Status(
+                    return await UnwatchedMissAsync(
+                        postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, "query_stats", "query_stats", requestedStart, now, rolledUp: hourly,
+                        $"No query-stats group on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'",
+                        $"The tag filter was applied in SQL before the top-{top} ranking.", cancellationToken)
+                    ?? McpHelpers.Status(
                         "empty",
                         $"No query-stats group on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'. The tag filter was applied in SQL before the top-{top} ranking.");
                 }
@@ -274,7 +278,11 @@ public sealed partial class DarlingMcpDataTools
                    "no query stats available" for that would send the caller to collection health. */
                 if (minMaxDop > 0)
                 {
-                    return McpHelpers.Status(
+                    return await UnwatchedMissAsync(
+                        postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, "query_stats", "query_stats", requestedStart, now, rolledUp: hourly,
+                        $"No query-stats group on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} has a cached plan with lifetime max_dop >= {minMaxDop}",
+                        "The filter was applied in SQL: drop parallel_only / min_dop to see the unfiltered ranking.", cancellationToken, filterApplied)
+                    ?? McpHelpers.Status(
                         "empty",
                         windowTruncated
                             ? $"No query-stats group on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} has a cached plan with lifetime max_dop >= {minMaxDop}. The filter was applied in SQL over the part of the window raw query_stats still holds (from {McpHelpers.FormatEffectiveStart(effectiveStart)}; the older part was not read), so this is that part's answer rather than a page artefact: drop parallel_only / min_dop to see the unfiltered ranking, or confirm current parallelism with analyze_query_plan."
@@ -664,17 +672,28 @@ public sealed partial class DarlingMcpDataTools
             string? precisionNote = null;
 
             /* #5984: a tag that matched nothing is an answer, not a collection miss. */
-            if (rows.Count == 0 && tagFilter.Active)
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.WithDatabasesLeftOut(McpHelpers.Status(
-                    "empty",
-                    $"No procedure on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'. The tag filter was applied in SQL before the top-{top} ranking."), leftOut)!, cancellationToken, requestedStart);
-
             if (rows.Count == 0)
             {
                 /* #7010: an empty page carries the window floor under hints. The data answer's floor is computed below; this is the same one. */
                 var emptyFloor = routed.Tier == RetentionTier.Hourly
                     ? routed.HourlyFirstBucket
                     : await DarlingDataReader.GetProcedureStatsWindowFloorAsync(postgres, resolved.ServerId, requestedStart, now, cancellationToken);
+
+                /* #5984: a tag that matched nothing is an answer, not a collection miss. */
+                if (tagFilter.Active)
+                {
+                    var miss = await UnwatchedMissAsync(
+                        postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, "procedure_stats", "procedure_stats", requestedStart, now,
+                        rolledUp: routed.Tier == RetentionTier.Hourly,
+                        $"No procedure on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'",
+                        $"The tag filter was applied in SQL before the top-{top} ranking.", cancellationToken)
+                    ?? McpHelpers.Status(
+                        "empty",
+                        $"No procedure on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'. The tag filter was applied in SQL before the top-{top} ranking.");
+                    return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.WithDatabasesLeftOut(
+                        WithWindowHints(miss, DarlingMcpWindowNotice.Build(emptyFloor, requestedStart, "procedure_stats", emptyAnswer: true)), leftOut)!, cancellationToken, requestedStart);
+                }
+
                 var emptyPage = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)

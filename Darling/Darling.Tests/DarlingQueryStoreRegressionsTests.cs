@@ -237,6 +237,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
                 rather than by deleting rows between assertions.
             */
             await SeedAsync(connection, ct, baseNow.AddHours(-40), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
+            await SeedWatchedAsync(connection, ct, baseNow.AddHours(-25), baseNow);
 
             var noRecent = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 2));
             Assert.Equal("empty", noRecent.GetProperty("status").GetString());
@@ -515,6 +516,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             Assert.False(never.TryGetProperty("hints", out _));
 
             await SeedAsync(connection, ct, baseNow.AddHours(-40), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
+            await SeedWatchedAsync(connection, ct, baseNow.AddHours(-25), baseNow);
 
             /* Nothing in the last two hours: the recent side is missing. The baseline still starts 40 hours back, inside it. */
             var noRecent = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 2));
@@ -568,6 +570,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             var baseNow = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
             await SeedAsync(connection, ct, baseNow.AddHours(-40), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
+            await SeedWatchedAsync(connection, ct, baseNow.AddHours(-25), baseNow);
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1);
 
             var miss = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 24, "NoSuchDb"));
@@ -708,6 +711,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             await SeedAsync(connection, ct, baseNow.AddDays(-9), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 3);
             await SeedAsync(connection, ct, baseNow.AddDays(-3), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1);
+            await SeedWatchedAsync(connection, ct, baseNow.AddHours(-25), baseNow);
 
             var clear = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 24));
             Assert.Equal("empty", clear.GetProperty("status").GetString());
@@ -735,6 +739,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             await SeedAsync(connection, ct, baseNow.AddDays(-9), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 3);
             await SeedAsync(connection, ct, baseNow.AddDays(-3), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1);
+            await SeedWatchedAsync(connection, ct, baseNow.AddHours(-25), baseNow.AddMinutes(-5));
             await SeedRunAsync(connection, ct, "SUCCESS", baseNow.AddMinutes(-2), null);
             await SeedRunAsync(connection, ct, "PERMISSIONS", baseNow.AddMinutes(-1), "VIEW DATABASE STATE permission was denied.");
 
@@ -758,6 +763,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             await SeedAsync(connection, ct, asOf.AddDays(-9), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 3);
             await SeedAsync(connection, ct, asOf.AddDays(-3), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
             await SeedAsync(connection, ct, asOf.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1);
+            await SeedWatchedAsync(connection, ct, asOf.AddHours(-25), asOf);
             await SeedRunAsync(connection, ct, "SUCCESS", baseNow.AddMinutes(-2), null);
             await SeedRunAsync(connection, ct, "PERMISSIONS", baseNow.AddMinutes(-1), "VIEW DATABASE STATE permission was denied.");
             var asOfText = asOf.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
@@ -798,6 +804,16 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTime), ServerId, ServerName,
             database, queryId, 9L, executionType, executions, avgDurationUs, avgCpuUs, 100L, intervalId,
             "SELECT * FROM dbo.Widgets", DarlingMcpTestData.Naive(collectionTime));
+
+    /// <summary>#12948: clean runs of the collector from <paramref name="from"/> to <paramref name="to"/>, on a server added before them, so the range between was watched.</summary>
+    private static async Task SeedWatchedAsync(NpgsqlConnection connection, CancellationToken ct, DateTime from, DateTime to)
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(from.AddHours(-15)));
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT row_number() OVER (), $1, $2, 'query_store', t, 12, 'SUCCESS', 0 FROM generate_series($3::timestamp, $4::timestamp, interval '15 minutes') AS t",
+            ServerId, ServerName, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to));
+    }
 
     /// <summary>One <c>query_store</c> collector run, for the read that asks the collector's newest outcome (#10212).</summary>
     private static async Task SeedRunAsync(NpgsqlConnection connection, CancellationToken ct, string status, DateTime collectionTime, string? error) =>

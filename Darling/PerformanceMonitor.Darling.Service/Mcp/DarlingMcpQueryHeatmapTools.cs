@@ -172,7 +172,8 @@ public sealed class DarlingMcpQueryHeatmapTools
                     ? DarlingMcpWindowNotice.Probe(postgres, "query_stats", resolved.ServerName, start, end, cancellationToken)
                     /* #8570: the rollup reaches further back than raw, so the floor is the earliest of the sources the read used. */
                     : DarlingMcpWindowNotice.Probe(postgres, DarlingQueryHeatmapReader.NoticeSources(coverage, plan, start), resolved.ServerName, start, end, cancellationToken),
-                start, end, "query_stats", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken);
+                start, end, "query_stats", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken,
+                watched: emptyAnswer ? DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, start, end, logger, cancellationToken, "query_stats") : null);
             var notice = await ReadNoticeAsync(emptyAnswer: false);
 
             var labels = DarlingQueryHeatmapReader.BucketLabels[parsedMetric];
@@ -366,6 +367,8 @@ public sealed class DarlingMcpQueryHeatmapTools
                 notice.AsHints()), cancellationToken);
         }
 
+        /* #12948: a filtered answer keeps its own sentence, and the part of the range nobody watched is said after it. */
+        var unwatched = notice.WatchSentence is { } sentence ? " " + sentence : "";
         return McpHelpers.Status(
             "empty",
             McpHelpers.QuietUnlessCut(
@@ -373,10 +376,11 @@ public sealed class DarlingMcpQueryHeatmapTools
                    not the window, and the covered sentence is the one that says so. */
                 notice.WindowTruncated && databaseFilter.IsAll, notice.EffectiveStart,
                 factual: $"Query stats WERE collected for {serverName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, but no capture recorded an execution: every row carried a zero execution delta, so nothing lands on the grid",
-                coveredClaim: databaseFilter.Names.Count > 1
+                coveredClaim: (databaseFilter.Names.Count > 1
                     ? ". A server that is up and idle looks exactly like this, and so does a filter on the chosen databases matching nothing collected."
-                    : ". A server that is up and idle looks exactly like this, and so does a database_name filter matching nothing collected.",
-                tail: " Delta-based collection also needs a SECOND cycle before the first non-zero row exists."),
+                    : ". A server that is up and idle looks exactly like this, and so does a database_name filter matching nothing collected.") + unwatched,
+                tail: " Delta-based collection also needs a SECOND cycle before the first non-zero row exists.",
+                note: notice.WatchSentence),
             notice.AsHints());
     }
 }

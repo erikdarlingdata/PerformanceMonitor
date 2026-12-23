@@ -155,6 +155,12 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                 /* #11924: one slack for the 24 and 168 hour reads, live and as_of. */
                 slack: QueryStoreRegressionRules.WindowFloorSlack);
 
+            /* #12948: "no query regressed" is a claim about the recent window, so that is the range asked for, whichever source gave the floor. */
+            if (rows.Count == 0 && !notice.IsUnavailable)
+            {
+                notice = notice.Judged(await DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, start, end, logger, cancellationToken, "query_store")(), end);
+            }
+
             /* #11340: an as_of read takes the interval table for intervals collected at or before the end and raw for the rest. An interval
                collected after the end whose as-of snapshot raw no longer holds stands on its table row, so the note counts it. */
             if (read.AsOfAfterEnd > 0)

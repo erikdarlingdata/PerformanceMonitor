@@ -69,7 +69,8 @@ public sealed class DarlingMcpClientTimeoutTools
                true negative. The unmet-engine answer above stays bare, so a collector that never ran here is not read as a quiet window. */
             Task<McpWindowNotice> NoticeAsync(bool emptyAnswer) => DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, "attention_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
-                windowStart, windowEnd, "attention_events", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken);
+                windowStart, windowEnd, "attention_events", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken,
+                watched: emptyAnswer ? DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, windowStart, windowEnd, logger, cancellationToken, Collector) : null);
 
             if (kind == ClientTimeoutsKind.NotObserved)
             {
