@@ -135,9 +135,10 @@ public static class PgAwsCostFigures
                 window, coverage), null);
         }
 
-        var rate = (IoShareOfBill * (double)monthly / millions).ToString("#,##0.00##", CultureInfo.InvariantCulture);
+        var rate = (IoShareOfBill * (double)monthly / millions);
+        var price = rate.ToString(rate < 0.1 ? "0.00##" : "#,##0.00", CultureInfo.InvariantCulture);
         return (Check(IoCheck, Finding, null, window, coverage), Row("Low",
-            $"Billed I/O is about {n} million requests per 30 days (from {Math.Floor(window).ToString("0", CultureInfo.InvariantCulture)} days). I/O-Optimized usually costs less if you pay over ${rate} per million.",
+            $"Billed I/O is about {n} million requests per 30 days (from {Math.Floor(window).ToString("0", CultureInfo.InvariantCulture)} days). I/O-Optimized usually costs less if you pay over ${price} per million.",
             "If the I/O rate on your AWS bill is higher, switch to I/O-Optimized."));
     }
 

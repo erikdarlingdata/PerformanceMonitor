@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -66,17 +65,8 @@ public sealed class PgAwsCostToolsLiveTests
             await DarlingMcpTestData.ExecAsync(connection, ct, Members, DarlingMcpTestData.Naive(now.AddDays(-daysAgo)), ServerId, ServerName, "w");
         }
 
-        for (var run = 0; run < 2; run++)
-        {
-            var read = Stopwatch.StartNew();
-            await PerformanceMonitor.Darling.Storage.FinOps.DarlingPgAwsCostReader.ReadAsync(postgres, ServerId, aurora: true, 1000m, DateTime.UtcNow, null, 30, ct);
-            Console.WriteLine($"PGAWS read ms {read.ElapsedMilliseconds}");
-        }
-
-        var watch = Stopwatch.StartNew();
         using (var doc = JsonDocument.Parse(await DarlingMcpFinOpsRecommendationsTools.GetFinOpsRecommendations(postgres, ServerName, cancellationToken: ct)))
         {
-            Console.WriteLine($"PGAWS tool ms {watch.ElapsedMilliseconds}");
             var rows = doc.RootElement.GetProperty("recommendations").EnumerateArray().ToList();
             Assert.Equal(["Medium", "Medium", "Medium", "Medium", "Low"], rows.Select(r => r.GetProperty("severity").GetString()));
             Assert.All(rows, r => Assert.Equal(JsonValueKind.Null, r.GetProperty("est_savings_usd_month").ValueKind));
