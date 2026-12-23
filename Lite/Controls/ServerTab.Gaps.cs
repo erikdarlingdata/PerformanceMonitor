@@ -75,7 +75,7 @@ public partial class ServerTab : UserControl
             _regressionFilterMgr!.UpdateData(rows);
             var shortBaseline = dataStart < startUtc && dataStart - baselineStart > QueryStoreRegressionRules.WindowFloorSlack;
             QueryStoreRegressionsCapNote.Text = RegressionsNote(
-                rows.Count, rows.Count > 0 ? (int)rows[0].TotalCount : 0, shortBaseline ? ServerTimeHelper.FormatServerTime(dataStart) : null, leftOut);
+                rows.Count, rows.Count > 0 ? rows[0].TotalCount : 0, shortBaseline ? ServerTimeHelper.FormatServerTime(dataStart) : null, leftOut);
             QueryStoreRegressionsCapNote.Visibility = QueryStoreRegressionsCapNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)
