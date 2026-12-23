@@ -42,7 +42,7 @@ public partial class ManageMuteRulesWindow : Window
     {
         if (PendingRestoreNotice.Refuse("config_mute_rules", this)) return;
         var dialog = new MuteRuleDialog { Owner = this };
-        dialog.Save = () => PendingRestoreNotice.MuteSaveRefusalAsync(() => _muteRuleService.AddRuleAsync(dialog.Rule));
+        dialog.Save = () => PendingRestoreNotice.MuteAddRefusalAsync(_muteRuleService, dialog.Rule);
         if (dialog.ShowDialog() == true) _rules.Add(dialog.Rule);
     }
 

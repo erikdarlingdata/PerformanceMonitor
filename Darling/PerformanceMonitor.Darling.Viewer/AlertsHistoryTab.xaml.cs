@@ -757,7 +757,11 @@ public partial class AlertsHistoryTab : UserControl
 
         try
         {
-            await _dataService.InsertMuteRuleAsync(rule);
+            if (await _dataService.InsertMuteRuleUnlessDuplicateAsync(rule) is not null)
+            {
+                ShowActionFailure(null);
+                return MuteRuleDuplicates.Notice;
+            }
             ShowActionFailure(null);
             /* The "Log alert dismiss and mute actions" opt-in covers mute creation too. */
             if (LogDismissals)

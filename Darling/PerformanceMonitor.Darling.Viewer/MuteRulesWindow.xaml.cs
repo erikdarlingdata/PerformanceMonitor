@@ -76,10 +76,7 @@ public partial class MuteRulesWindow : Window
     {
         var dialog = new MuteRuleEditDialog((MuteRule?)null, await _dataService.SupportsMuteRecurrenceAsync()) { Owner = this };
         dialog.Save = async () =>
-        {
-            await _dataService.InsertMuteRuleAsync(dialog.Rule);
-            return null;
-        };
+            await _dataService.InsertMuteRuleUnlessDuplicateAsync(dialog.Rule) is null ? null : MuteRuleDuplicates.Notice;
         if (dialog.ShowDialog() == true)
         {
             await LoadRulesAsync();

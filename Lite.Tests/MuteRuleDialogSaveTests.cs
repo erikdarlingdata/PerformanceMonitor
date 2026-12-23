@@ -73,6 +73,18 @@ public sealed class MuteRuleDialogSaveTests
     }
 
     [Fact]
+    public async Task ANewRuleThatRepeatsOneInForce_IsRefusedWithTheNotice_AndNotAdded()
+    {
+        var service = new MuteRuleService(new Store(), new AppLoggerAdapter<MuteRuleService>());
+        static MuteRule Rule(string id) => new() { Id = id, Enabled = true, CreatedAtUtc = DateTime.UtcNow, ServerName = "sql01" };
+
+        Assert.Null(await PendingRestoreNotice.MuteAddRefusalAsync(service, Rule("r1")));
+        Assert.Equal(MuteRuleDuplicates.Notice, await PendingRestoreNotice.MuteAddRefusalAsync(service, Rule("r2")));
+
+        Assert.Single(service.GetRules());
+    }
+
+    [Fact]
     public async Task ARestoreThatStartedWhileTheDialogIsOpen_RefusesTheSave_BeforeTheWrite()
     {
         var archive = Directory.CreateTempSubdirectory("lite-12961-");

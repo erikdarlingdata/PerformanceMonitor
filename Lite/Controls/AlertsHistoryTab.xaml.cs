@@ -774,7 +774,7 @@ public partial class AlertsHistoryTab : UserControl
         if (MuteRuleService is not { } service) return failed;
         try
         {
-            var refusal = await PendingRestoreNotice.MuteSaveRefusalAsync(() => service.AddRuleAsync(rule));
+            var refusal = await PendingRestoreNotice.MuteAddRefusalAsync(service, rule);
             if (refusal is null) ClearFailure(fromAction: true);
             return refusal;
         }
