@@ -184,7 +184,7 @@ internal sealed class BundleAliaser
     internal void AddName(AliasKind kind, string? raw)
     {
         /* #12817: "[local]" names no machine, and aliasing the word "local" would rewrite ordinary text. */
-        if (string.IsNullOrWhiteSpace(raw) || raw == PgLogClientAddress.Local)
+        if (string.IsNullOrWhiteSpace(raw) || raw == PerformanceMonitor.Collectors.PgLogClientAddress.Local)
         {
             return;
         }
