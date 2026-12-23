@@ -11,8 +11,7 @@ namespace Darling.Tests;
 /// not installed.</summary>
 public sealed class PerfCastWebRowsBehaviourTests
 {
-    [Fact]
-    public void TheLimitRowsSayWhatTheViewerSays_AndTheHoursPageOn()
+    private static JsonElement Run()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "perfcast-rows-harness.mjs"));
@@ -25,7 +24,7 @@ public sealed class PerfCastWebRowsBehaviourTests
         catch (Win32Exception)
         {
             Assert.Skip("Node is not installed, so the shipped page scripts cannot be run.");
-            return;
+            return default;
         }
 
         using (proc)
@@ -40,22 +39,28 @@ public sealed class PerfCastWebRowsBehaviourTests
 
             Assert.True(proc.ExitCode == 0, "the PerfCast rows harness failed: " + error.Result);
             using var doc = JsonDocument.Parse(output);
-            var root = doc.RootElement;
-            var rows = root.GetProperty("rows").EnumerateArray().Select(r => string.Join(" | ", r.EnumerateArray().Select(c => c.GetString()))).ToArray();
-            Assert.Equal(
-                new[]
-                {
-                    "9,999.98 MB | 10,000 MB | not reached",
-                    "12 logical CPUs at 2x queries | 16 logical CPUs | not reached, untested",
-                    "not in the limit's unit | 8 cores | no data",
-                    "socket size not known | 8 logical CPUs | no data",
-                    "5 MB | 10 MB | not checked",
-                    "not measured | not known | no data",
-                    "20 logical CPUs | 16 logical CPUs | reached today, a current problem",
-                },
-                rows);
-            Assert.Equal(new[] { 0, 1, 2 }, root.GetProperty("hours").EnumerateArray().Select(h => h.GetInt32()).ToArray());
-            Assert.False(root.GetProperty("cut").GetBoolean());
+            return doc.RootElement.Clone();
         }
+    }
+
+    [Fact]
+    public void TheLimitRowsSayWhatTheViewerSays_AndTheHoursPageOn()
+    {
+        var root = Run();
+        var rows = root.GetProperty("rows").EnumerateArray().Select(r => string.Join(" | ", r.EnumerateArray().Select(c => c.GetString()))).ToArray();
+        Assert.Equal(
+            new[]
+            {
+                "9,999.98 MB | 10,000 MB | not reached",
+                "12 logical CPUs at 2x queries | 16 logical CPUs | not reached, untested",
+                "not in the limit's unit | 8 cores | no data",
+                "socket size not known | 8 logical CPUs | no data",
+                "5 MB | 10 MB | not checked",
+                "not measured | not known | no data",
+                "20 logical CPUs | 16 logical CPUs | reached today, a current problem",
+            },
+            rows);
+        Assert.Equal(new[] { 0, 1, 2 }, root.GetProperty("hours").EnumerateArray().Select(h => h.GetInt32()).ToArray());
+        Assert.False(root.GetProperty("cut").GetBoolean());
     }
 }
