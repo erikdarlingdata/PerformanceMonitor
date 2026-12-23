@@ -1911,9 +1911,9 @@ try {
         return null;
       });
       await mountPage("profiles");
-      const text = () => field("profile-text").value;
+      const text = () => byAttr(main, "data-field", "profile-text")[0].value;
       const press = async () => { await fire(byAttr(main, "data-action", "save-profile")[0], "click"); await settle(30); };
-      await typeInto(field("profile-text"), "mine");
+      await typeInto(byAttr(main, "data-field", "profile-text")[0], "mine");
       field("profile-scope").value = "s7";
       await fire(field("profile-scope"), "change");
       const otherScope = text();
