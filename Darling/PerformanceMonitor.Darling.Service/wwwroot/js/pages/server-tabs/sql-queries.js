@@ -522,7 +522,7 @@ export function qsWaitsWithDelta(rows) {
   return rows.filter((w) => !w || Number(w.wait_ms_total) > 0 || Number(w.waiting_tasks_total) > 0 || w.wait_ms_total == null);
 }
 
-export const QS_OVERHEAD_DRILL_COLUMNS = [
+export const QS_OVERHEAD_WAIT_COLUMNS = [
   { key: "wait_type", label: "Wait Type" },
   { key: "wait_ms_per_hour", label: "Wait ms/hour", format: "num1" },
   { key: "wait_ms_total", label: "Wait ms (window)", format: "int" },
