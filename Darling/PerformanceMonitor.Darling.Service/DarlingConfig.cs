@@ -3009,7 +3009,7 @@ public sealed class MonitoredServer
     /// <summary>
     /// The PgBouncer consoles in front of this PostgreSQL server (#12844): up to 5 <c>host</c>, <c>host:port</c> or
     /// <c>[ipv6]:port</c> entries, separated by commas. The port is 6432 when left out.
-    /// <para>The four <c>pgBouncer</c> keys apply on every start. The file never clears the stored settings.</para>
+    /// <para>The four <c>pgBouncer</c> keys apply on every start, and an entry with none of them clears the stored settings.</para>
     /// </summary>
     [JsonPropertyName("pgBouncer")]
     public string? PgBouncer { get; set; }

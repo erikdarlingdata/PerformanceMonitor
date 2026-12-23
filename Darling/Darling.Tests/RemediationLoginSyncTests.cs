@@ -178,8 +178,8 @@ public sealed class RemediationLoginSyncTests
         return (reader.IsDBNull(0) ? null : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1));
     }
 
-    /// <summary>#12844: the seed writes the four PgBouncer settings, a restart with a changed address writes them again, a restart
-    /// without the keys leaves them, and the registry read gives them back with the declared mark.</summary>
+    /// <summary>#12844: the seed writes the four PgBouncer settings, a restart with a changed address writes them again, the
+    /// registry read gives them back with the declared mark, and a restart without the keys clears them.</summary>
     [Fact]
     public async Task PgBouncerSettings_AreSeeded_FollowTheFile_AndAreReadBack()
     {
@@ -224,13 +224,15 @@ public sealed class RemediationLoginSyncTests
 
         var changed = File("pgb-2.example.test:6000");
         await provider.SeedIfEmptyAsync(changed, ct);
-        await provider.SeedIfEmptyAsync(File(null), ct);
         Assert.Equal("pgb-2.example.test:6000|stats|env:ALPHA_PGBOUNCER_12844|Optional", await RowAsync());
 
         await using var connection = await owner.OpenConnectionAsync(ct);
         var read = Assert.Single(await StoreConfigProvider.ReadMonitoredServersAsync(connection, changed, ct));
         Assert.Equal("pgb-2.example.test:6000", read.PgBouncer);
         Assert.True(read.PgBouncerEncryptedPasswordDeclaredByFile);
+
+        await provider.SeedIfEmptyAsync(File(null), ct);
+        Assert.Equal("", await RowAsync());
     }
 
     /// <summary>The "Test an index" login (#6170) follows darling.json on a restart when BOTH keys are in the file: set, then replaced.

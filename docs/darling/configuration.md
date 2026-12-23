@@ -102,7 +102,7 @@ The list can be empty. A new install starts with `"servers": []`, and you add th
 | `pgBouncerEncryptedPassword` | *(none)* | The password of that login, as an `env:NAME` or `file:/path` reference. A stored password is refused |
 | `pgBouncerEncryptMode` | *(none)* | `Optional`, `Mandatory` or `Strict`. Left out, the connection follows the entry's TLS rule. `Optional` allows a PgBouncer without TLS |
 
-**PgBouncer.** Set the first three keys together. They apply on every start, so edit `darling.json` to change them. Taking them all out leaves the stored settings as they are. The web page, the Viewer and the MCP tools do not set them. For example:
+**PgBouncer.** Set the first three keys together. They apply on every start, so edit `darling.json` to change them. To stop reading PgBouncer, take all four out, keep the server's entry, and restart the service. The web page, the Viewer and the MCP tools do not set them. For example:
 
 ```json
 "pgBouncer": "pgb-1.internal:6432, pgb-2.internal",

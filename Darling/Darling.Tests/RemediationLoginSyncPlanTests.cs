@@ -346,6 +346,21 @@ public sealed class RemediationLoginSyncPlanTests
     }
 
     [Fact]
+    public void AnEntryWithoutPgBouncerKeys_ClearsOnlyARowThatHoldsThem()
+    {
+        var entry = Entry(1, "alpha-pg-01", engine: "postgresql");
+        var empty = Row(1, "alpha-pg-01", entry) with { Extra = [null, null] };
+
+        var change = Assert.Single(StoreConfigProvider.PlanPgBouncerSync([entry], [empty with { Extra = ["pgb-1.example.test", null] }]).Changes);
+
+        Assert.Equal("cleared", change.Action);
+        Assert.Null(change.Username);
+        Assert.Null(change.Secret);
+        Assert.Equal([null, null], change.Extra);
+        Assert.Empty(StoreConfigProvider.PlanPgBouncerSync([entry], [empty]).Changes);
+    }
+
+    [Fact]
     public void ARefusedPgBouncerEntry_IsNotWritten()
     {
         var entry = PgBouncerEntry("pgb-1.example.test:0");
