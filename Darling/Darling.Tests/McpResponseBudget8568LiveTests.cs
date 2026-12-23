@@ -693,6 +693,71 @@ VALUES ($1, $2, $3, $4, 91.5, 80, TRUE, 'email', NULL, FALSE, FALSE, $5, NULL)",
         });
     }
 
+    /// <summary>
+    /// #12909: the procedures page is held to the response budget, heaviest first. Following the note's offset, top and as_of reads exactly
+    /// the rows left off. The web route names no budget and keeps every row.
+    /// </summary>
+    [Fact]
+    public async Task TopProceduresByCpu_HundredLongNames_FitsTheBudget_AndTheNoteReadsTheRowsLeftOff()
+    {
+        await WithStoreAsync(async (connection, postgres, ct) =>
+        {
+            const int procedures = 100;
+            var at = DarlingMcpTestData.Naive(DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-10));
+            for (var i = 0; i < procedures; i++)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name,
+                                           sql_handle, plan_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+              VALUES ($1,$2,$3,$4,'Sales','dbo',$5,$6,$7,$8,$8,10,60)",
+                    CollectionIdGenerator.Next(), at, ServerId, ServerName, ProcedureName(i), $"0xSQLH{i:D40}", $"0xPLANH{i:D40}",
+                    (procedures - i) * 1_000_000L);
+            }
+
+            var expected = Enumerable.Range(0, procedures).Select(i => "dbo." + ProcedureName(i)).ToList();
+            var page = AssertWithinBudget("get_top_procedures_by_cpu top=100", await DarlingMcpDataTools.GetTopProceduresByCpu(postgres, ServerName, top: procedures, cancellationToken: ct));
+            var seen = page.GetProperty("procedures").EnumerateArray().Select(r => r.GetProperty("full_name").GetString()!).ToList();
+            Assert.InRange(seen.Count, 1, procedures - 1);
+            Assert.Equal(expected.Take(seen.Count), seen);
+            Assert.True(page.GetProperty("truncated").GetBoolean());
+
+            for (var calls = 0; calls < 20 && page.TryGetProperty("budget_truncated", out var budgetCut) && budgetCut.GetBoolean(); calls++)
+            {
+                var next = System.Text.RegularExpressions.Regex.Match(page.GetProperty("budget_note").GetString()!, @"offset (\d+), top (\d+), as_of (\S+Z)");
+                Assert.True(next.Success, page.GetProperty("budget_note").GetString());
+                var supplied = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["postgres"] = postgres,
+                    ["server_name"] = ServerName,
+                    ["offset"] = int.Parse(next.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture),
+                    ["top"] = int.Parse(next.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture),
+                    ["as_of"] = next.Groups[3].Value,
+                    ["cancellationToken"] = ct,
+                };
+                var method = typeof(DarlingMcpDataTools).GetMethod(nameof(DarlingMcpDataTools.GetTopProceduresByCpu))!;
+                var args = method.GetParameters()
+                    .Select(p => supplied.TryGetValue(p.Name!, out var value) ? value : p.HasDefaultValue ? p.DefaultValue : null)
+                    .ToArray();
+                page = AssertWithinBudget("get_top_procedures_by_cpu next", await McpReadToolBudgetLiveTests.InvokeAsync(method, args));
+                seen.AddRange(page.GetProperty("procedures").EnumerateArray().Select(r => r.GetProperty("full_name").GetString()!));
+            }
+
+            Assert.Equal(expected, seen);
+
+            /* A page that fits carries no budget keys. */
+            var small = AssertWithinBudget("get_top_procedures_by_cpu top=3", await DarlingMcpDataTools.GetTopProceduresByCpu(postgres, ServerName, top: 3, cancellationToken: ct));
+            Assert.False(small.TryGetProperty("budget_truncated", out _));
+            Assert.False(small.TryGetProperty("budget_note", out _));
+
+            using var web = System.Text.Json.JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresRanked(
+                postgres, ServerName, 24, procedures, database_name: null, as_of: null, detail: "summary", order_by: null, ct));
+            Assert.Equal(procedures, web.RootElement.GetProperty("procedures").GetArrayLength());
+            Assert.False(web.RootElement.TryGetProperty("budget_truncated", out _));
+        });
+    }
+
+    private static string ProcedureName(int i) => $"usp_{i:D3}_" + new string('n', 110);
+
     /// <summary>#8901: records one watch of <paramref name="count"/> plan changes, one a minute from <paramref name="first"/>, and closes it so the next change opens a new watch.</summary>
     private static async Task<Guid> RecordPlanChangeWatchAsync(
         NpgsqlConnection connection, NpgsqlDataSource postgres, DateTime first, int count, string tag, CancellationToken ct)
