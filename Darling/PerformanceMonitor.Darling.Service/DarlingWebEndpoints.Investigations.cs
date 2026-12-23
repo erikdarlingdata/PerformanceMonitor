@@ -929,10 +929,6 @@ public static partial class DarlingWebEndpoints
             return MuteRuleToolResult(result, "/api/mute-rules/{id}/enabled", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
         });
 
-        /* Delete — 200 with the verb's {status:"deleted", rule_id} envelope rather than the views surface's
-           204, deliberately: the envelope is the ONE shape both surfaces answer with, and it names the id the
-           caller should stop citing. 404 unknown id. Permanent — prefer the enabled route for anything
-           reversible. application/json required (the same CSRF discipline as the bodyless views DELETE). */
         /* #12805: the Viewer's Purge Expired, the MCP tool's core. A literal path on a verb no {id} route uses. */
         app.MapPost("/api/mute-rules/purge-expired", async (HttpContext context) =>
         {
@@ -946,6 +942,10 @@ public static partial class DarlingWebEndpoints
             return MuteRuleToolResult(result, "/api/mute-rules/purge-expired", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
         });
 
+        /* Delete — 200 with the verb's {status:"deleted", rule_id} envelope rather than the views surface's
+           204, deliberately: the envelope is the ONE shape both surfaces answer with, and it names the id the
+           caller should stop citing. 404 unknown id. Permanent — prefer the enabled route for anything
+           reversible. application/json required (the same CSRF discipline as the bodyless views DELETE). */
         app.MapDelete("/api/mute-rules/{id}", async (HttpContext context, string id) =>
         {
             if (!IsJsonContentType(context.Request.ContentType))

@@ -99,6 +99,8 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
 
   const allowed = (res.data.allowed_states || []).filter((s) => s !== "CLEAR").map((s) => (s === "IGNORE" ? IGNORE : s));
   const shown = res.data.databases.map((d) => ({ ...d, shownState: d.expected_state || d.current_state }));
+  const canEdit = res.data.can_edit === true;
+  if (!canEdit && res.data.edit_note) head.push(captionStrip(res.data.edit_note));
   const options = [...new Set([...allowed, IGNORE, ...shown.flatMap((d) => [d.shownState, d.current_state])])].filter(Boolean);
 
   const write = async (payload, saved) => {
@@ -122,9 +124,9 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
     return el("tr", {}, [
       el("td", { text: d.database_name }),
       el("td", { text: d.current_state || "--" }),
-      el("td", {}, [box]),
+      canEdit ? el("td", {}, [box]) : el("td", { text: d.shownState || "--" }),
       el("td", { text: stateSource(d.expected_state, d.is_user_override) }),
-      el("td", {}, [reset]),
+      canEdit ? el("td", {}, [reset]) : null,
     ]);
   });
 
@@ -138,7 +140,8 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
     repaint();
   }, true);
 
-  mount(body, [...head, table(["Database", "Last Known State", "Expected State", "Source", ""], rows), el("div", { class: "tag-field" }, [save])]);
+  const headers = ["Database", "Last Known State", "Expected State", "Source", ...(canEdit ? [""] : [])];
+  mount(body, [...head, table(headers, rows), canEdit ? el("div", { class: "tag-field" }, [save]) : null]);
 }
 
 /* ── Collector Schedules ── */
@@ -156,6 +159,18 @@ export function scheduleChange(collector, draft) {
     }
   }
   return { change };
+}
+
+/* One question for every collector the save keeps for fewer days than now. A cleared cell keeps the built-in default. */
+function keepsHistory(changes, collectors) {
+  const lowered = [];
+  for (const change of changes) {
+    const now = collectors.find((c) => c.collector === change.collector);
+    if (!now || change.retention_days === undefined) continue;
+    const days = change.retention_days === null ? now.default_retention_days : change.retention_days;
+    if (days < now.retention_days) lowered.push(days + " days of " + change.collector);
+  }
+  return lowered.length === 0 || window.confirm("Keep " + lowered.join(", ") + "? Older data is deleted at the next daily purge.");
 }
 
 export async function buildCollectorSchedules(body, isCurrent, repaint) {
@@ -188,6 +203,8 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
     return;
   }
 
+  const canEdit = res.data.can_edit === true;
+  if (!canEdit && res.data.edit_note) head.push(captionStrip(res.data.edit_note));
   const rows = res.data.collectors.map((c) => {
     const edits = () => schedules.draft.get(c.collector) || {};
     const edit = (field, value) => {
@@ -214,7 +231,8 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
     return {
       collector: c.collector,
       enabled: c.enabled,
-      node: el("tr", { "data-collector": c.collector }, [
+      node: el("tr", { "data-collector": c.collector }, !canEdit ? [c.collector, c.enabled ? "Yes" : "No", c.frequency_minutes, c.run_at, c.retention_days, c.databases, c.source]
+        .map((v) => el("td", { text: String(v) })) : [
         el("td", { text: c.collector }),
         el("td", {}, [enabled]),
         el("td", {}, [text("frequency_minutes", "Every (min)", "5")]),
@@ -251,6 +269,7 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
     const refused = built.find((b) => b.error);
     if (refused) schedules.message = { message: refused.error, isError: true };
     else if (built.length === 0) schedules.message = { message: "Nothing to save.", isError: false };
+    else if (!keepsHistory(built.map((b) => b.change), res.data.collectors)) return;
     else {
       const out = await post("PUT", "/api/collector-schedules", { ...scopeBody, changes: built.map((b) => b.change) }, "Saved. The service applies it on its next reload.");
       if (!out.isError) schedules.draft.clear();
@@ -276,6 +295,6 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
     ...head,
     table(["Collector", "Enabled", "Every (min)", "Run at", "Keep (days)", "Databases", "Value from"], rows.map((r) => r.node)),
     none,
-    el("div", { class: "tag-field" }, [save, reset, applyAll]),
+    canEdit ? el("div", { class: "tag-field" }, [save, reset, applyAll]) : null,
   ]);
 }
