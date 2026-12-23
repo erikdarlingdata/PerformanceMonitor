@@ -55,18 +55,18 @@ public sealed class ScratchPostgresSchedulerStopLiveTests
         await HoldAnswersAsync(holder, ct);
         await using var connection = await OpenAsync(scratch, ct);
 
-        var backends = new List<int>();
+        var connections = new List<NpgsqlConnection>();
         var stopped = await ScratchPostgres.StopSchedulerAsync(connection, ct, send: async (fresh, token) =>
         {
-            backends.Add(fresh.ProcessID);
-            return backends.Count == 1
+            connections.Add(fresh);
+            return connections.Count == 1
                 ? await SendWithNoAnswerAsync(fresh, token)
                 : await ScratchPostgres.SendSchedulerStopAsync(fresh, token);
         });
 
         Assert.True(stopped);
-        Assert.True(backends.Count >= 2, "The stop was not sent again.");
-        Assert.NotEqual(backends[0], backends[1]);
+        Assert.True(connections.Count >= 2, "The stop was not sent again.");
+        Assert.NotSame(connections[0], connections[1]);
         await using var left = new NpgsqlCommand(
             "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND backend_type LIKE 'TimescaleDB Background Worker Scheduler%'", connection);
         Assert.Equal(0L, await left.ExecuteScalarAsync(ct));

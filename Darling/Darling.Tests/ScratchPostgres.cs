@@ -626,8 +626,8 @@ internal sealed class ScratchPostgres : IAsyncDisposable
                 await RevokeRoleGrantsAsync(connection);
                 if (template.TimescaleEnabled)
                 {
-                    /* The answer is not checked: a cluster whose launcher is off answers false and has no scheduler, and a
-                       scheduler left behind any other way is named by the refused clone (55006). */
+                    /* The answer is not checked: a cluster whose launcher is off answers false and has no scheduler. One left behind
+                       after a false answer (the launcher's queue was full) is named by the refused clone (55006). */
                     await StopSchedulerAsync(connection, CancellationToken.None);
                 }
             }
@@ -749,13 +749,9 @@ internal sealed class ScratchPostgres : IAsyncDisposable
     private static readonly TimeSpan SchedulerStopSendTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// Stops the TimescaleDB scheduler of <paramref name="connection"/>'s database and returns once none is left (#12984).
-    /// <para>The launcher can miss the wake-up of a stop that arrives while it is starting a scheduler, for any database. It then
-    /// sleeps with the stop unread until something else wakes it. So each stop has a short timeout, and a stop with no answer is
-    /// sent again on a new connection, which wakes the launcher. After <paramref name="limit"/> (120 seconds by default)
-    /// this throws and names the database and its sessions.</para>
-    /// <para>An answer of false (no launcher took the stop) is returned as it is, and an error that is not a timeout is thrown
-    /// as it is. <paramref name="send"/> replaces the stop statement in a test.</para>
+    /// Stops the TimescaleDB scheduler of <paramref name="connection"/>'s database and returns true once none is left, or false when no
+    /// launcher took the stop (#12984). The launcher can miss the wake-up of a stop that arrives while it starts a scheduler, so a stop
+    /// with no answer is sent again on a new connection until <paramref name="limit"/>. <paramref name="send"/> is a test seam.
     /// </summary>
     internal static async Task<bool> StopSchedulerAsync(
         NpgsqlConnection connection, CancellationToken cancellationToken, TimeSpan? limit = null,
