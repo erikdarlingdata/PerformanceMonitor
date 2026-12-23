@@ -3390,17 +3390,17 @@
                                             <DataGridTextColumn Header="Failed alert reads (service)" Binding="{Binding ServiceFailures}" Width="Auto" ElementStyle="{StaticResource NumericCell}"/>
                                             <DataGridTextColumn Header="Which read" Binding="{Binding Read}" Width="Auto" x:Name="AlertReadColumn"/>
                                             <DataGridTextColumn Header="Ran for" Binding="{Binding RanFor}" Width="Auto" x:Name="AlertRanForColumn" ElementStyle="{StaticResource NumericCell}"/>
-                                            <DataGridTextColumn Header="Newest" Binding="{Binding Newest}" Width="Auto" x:Name="AlertNewestColumn"/>
+                                            <DataGridTextColumn Header="Newest" Binding="{Binding Newest}" Width="Auto" SortMemberPath="NewestUtc" x:Name="AlertNewestColumn"/>
                                             <DataGridTextColumn Header="Failed alert reads (no server)" Binding="{Binding FleetFailures}" Width="Auto" ElementStyle="{StaticResource NumericCell}"/>
                                             <DataGridTextColumn Header="Which read (no server)" Binding="{Binding FleetRead}" Width="Auto" x:Name="AlertFleetReadColumn"/>
                                             <DataGridTextColumn Header="Ran for (no server)" Binding="{Binding FleetRanFor}" Width="Auto" x:Name="AlertFleetRanForColumn" ElementStyle="{StaticResource NumericCell}"/>
-                                            <DataGridTextColumn Header="Newest (no server)" Binding="{Binding FleetNewest}" Width="Auto" x:Name="AlertFleetNewestColumn"/>
+                                            <DataGridTextColumn Header="Newest (no server)" Binding="{Binding FleetNewest}" Width="Auto" SortMemberPath="FleetNewestUtc" x:Name="AlertFleetNewestColumn"/>
                                             <DataGridTextColumn Header="Which read (service)" Binding="{Binding ServiceRead}" Width="Auto" x:Name="AlertServiceReadColumn"/>
                                             <DataGridTextColumn Header="Ran for (service)" Binding="{Binding ServiceRanFor}" Width="Auto" x:Name="AlertServiceRanForColumn" ElementStyle="{StaticResource NumericCell}"/>
-                                            <DataGridTextColumn Header="Newest (service)" Binding="{Binding ServiceNewest}" Width="Auto" x:Name="AlertServiceNewestColumn"/>
+                                            <DataGridTextColumn Header="Newest (service)" Binding="{Binding ServiceNewest}" Width="Auto" SortMemberPath="ServiceNewestUtc" x:Name="AlertServiceNewestColumn"/>
                                             <DataGridTextColumn Header="Retried reads (server)" Binding="{Binding Retried}" Width="Auto" ElementStyle="{StaticResource NumericCell}"/>
                                             <DataGridTextColumn Header="Retried reads (service)" Binding="{Binding ServiceRetried}" Width="Auto" ElementStyle="{StaticResource NumericCell}"/>
-                                            <DataGridTextColumn Header="Counting since" Binding="{Binding CountingSince}" Width="Auto"/>
+                                            <DataGridTextColumn Header="Counting since" Binding="{Binding CountingSince}" Width="Auto" SortMemberPath="CountingSinceUtc"/>
                                     </DataGrid.Columns>
                                 </DataGrid>
                             </StackPanel>
