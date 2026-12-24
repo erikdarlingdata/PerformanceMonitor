@@ -269,7 +269,7 @@ public partial class InvestigationsWindow : Window
     }
 
     private static int IndexOfChoice(ComboBox box, string? choice) =>
-        Math.Max(0, box.Items.OfType<ComboBoxItem>().ToList().FindIndex(i => i.Content as string == choice));
+        Math.Max(0, box.Items.OfType<ComboBoxItem>().ToList().FindIndex(i => i.Tag as string == choice));
 
     private void KeepFeedbackInputPerReport(FeedbackReportItem? next)
     {
