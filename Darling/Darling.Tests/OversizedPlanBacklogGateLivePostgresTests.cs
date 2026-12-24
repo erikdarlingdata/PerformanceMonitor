@@ -20,8 +20,8 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/* #1776 own-store: every test here mints its own scratch database through ScratchPostgres and touches nothing
-   shared, so it needs no place in the live-postgres collection. */
+/* #1776 own-store: the cases share one scratch database of this class, emptied before each, and touch nothing
+   else, so the class needs no place in the live-postgres collection. */
 
 /// <summary>
 /// #8789: <see cref="OversizedPlanBacklog.RecordSightingsSql"/> skips the ranking of the server's whole pending set when no new row
@@ -29,7 +29,7 @@ namespace Darling.Tests;
 /// number left out and the same return value as the statement that always ranks. The ungated statement is the product's own text with
 /// the gate's second test made the same as its first.
 /// </summary>
-public sealed class OversizedPlanBacklogGateLivePostgresTests
+public sealed class OversizedPlanBacklogGateLivePostgresTests(SharedScratchStore shared) : IClassFixture<SharedScratchStore>
 {
     private const int GatedServer = 4701;
     private const int UngatedServer = 4702;
@@ -99,10 +99,10 @@ public sealed class OversizedPlanBacklogGateLivePostgresTests
 
         var shape = ShapeList.Single(s => s.Name == shapeName);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
-        await MigrateAsync(scratch, ct);
+        var store = await shared.ResetAsync(baseConnectionString!, ct);
+        await RegisterServersAsync(store, ct);
         await using var postgres = NpgsqlDataSource.Create(
-            new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString);
+            new NpgsqlConnectionStringBuilder(store) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString);
 
         var now = new DateTime(2026, 11, 14, 12, 0, 0, DateTimeKind.Unspecified);
         var seenAt = now.AddMinutes(-1);
@@ -262,15 +262,13 @@ ORDER BY 1;");
         return rows;
     }
 
-    private static async Task MigrateAsync(ScratchPostgres scratch, CancellationToken ct)
+    private static async Task RegisterServersAsync(string store, CancellationToken ct)
     {
-        await using var migrate = new NpgsqlConnection(scratch.ConnectionString);
-        await migrate.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(migrate, null, ct);
-
+        await using var connection = new NpgsqlConnection(store);
+        await connection.OpenAsync(ct);
         await using var registry = new NpgsqlCommand(@"
 INSERT INTO collect.servers (server_id, server_name, is_enabled)
-VALUES (4701, 'gate-gated-server', TRUE), (4702, 'gate-ungated-server', TRUE);", migrate);
+VALUES (4701, 'gate-gated-server', TRUE), (4702, 'gate-ungated-server', TRUE);", connection);
         await registry.ExecuteNonQueryAsync(ct);
     }
 }
