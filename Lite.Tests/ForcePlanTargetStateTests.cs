@@ -1203,19 +1203,22 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
     /// <summary>
     /// #8542: a target the state read found no row for keeps its statement, and the line above that
     /// statement says its state is unknown and to check before forcing, as structured_remediation's
-    /// state_note does. The reader's all-null row and a missing key read the same. A target whose state
-    /// was read and holds nothing against it carries no such line.
+    /// state_note does. The reader's all-null row and a missing key read the same, and so does a forced-plan
+    /// capture with nothing else (#13012). A target whose state was read and holds nothing against it carries no such line.
     /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ATargetTheStateReadFoundNoRowFor_KeepsItsStatement_UnderALineSayingItsStateIsUnknown(bool allNullRow)
+    [InlineData("all-null row")]
+    [InlineData("missing key")]
+    [InlineData("capture only")]
+    public void ATargetTheStateReadFoundNoRowFor_KeepsItsStatement_UnderALineSayingItsStateIsUnknown(string state)
     {
         var unknown = Target(201, 11);
         var quiet = Target(202, 12);
         var states = For(quiet, State(planForced: false, forcingType: "NONE", failures: 0));
-        if (allNullRow)
+        if (state == "all-null row")
             states[ForcePlanTargetKey.Of(unknown)] = Empty();
+        else if (state == "capture only")
+            states[ForcePlanTargetKey.Of(unknown)] = Empty() with { PlanIsForced = false, PlanObservedAtUtc = Snap, ForcedPlansCapturedAtUtc = Snap };
 
         var note = FactRemediation.BuildStructuredRemediation(Action(unknown, quiet), states)!.ForcePlanTargets[0].StateNote;
         Assert.StartsWith("unknown:", note, StringComparison.Ordinal);

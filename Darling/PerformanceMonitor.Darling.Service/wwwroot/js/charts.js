@@ -19,7 +19,7 @@
 import { storeHash, el, mount, parseUtc, axisTime, emptyStrip, setQueryWaitFilter, waitIsLinked, xStartMs, chartDataStart, sizeAxisPer, ticksCarryUnit } from "./util.js";
 /* #7578: the rule lives in util.js, where the page code that words a heading reaches it without the chart module; charts.js keeps exporting it. */
 export { ticksCarryUnit };
-import { gapThresholdMs, splitAtGaps, bucketMsOf } from "./chart-gaps.js";
+import { gapThresholdMs, splitAtGaps, bucketMsOf, labelsPx, xTickIntervals, X_LABEL_GAP_PX } from "./chart-gaps.js";
 import { focusSnapshotAt } from "./snapshot-pick.js";
 
 /* Re-exported so every existing import of the gap rule from charts.js keeps working (it moved to chart-gaps.js, #6291). */
@@ -86,11 +86,6 @@ export function unitCaption(text, x, anchor, W, attrs, rightPx = UNIT_CAPTION_ED
   return cap;
 }
 
-/* x-axis label room (#5586). An axis label is 11px tabular text, about 6.6px per character; two neighbours want a gap
-   between them. The tick count is how many labels fit across the plot, so none overlap at 360 px and a wide panel gets
-   more ticks, not wider ones. */
-const X_LABEL_CHAR_PX = 6.6;
-const X_LABEL_GAP_PX = 32;
 /* A unit caption is 10px text (app.css .axis-unit), about 6px per character. Its width is estimated, as the tick labels' is. */
 const UNIT_CAPTION_CHAR_PX = 6;
 const UNIT_CAPTION_EDGE_PX = 2;
@@ -100,7 +95,6 @@ const MENU_BTN_RIGHT_PX = 4;
 const MENU_BTN_W_PX = 24;
 const MENU_BTN_GAP_PX = 4;
 const MENU_BTN_CLEAR_PX = MENU_BTN_RIGHT_PX + MENU_BTN_W_PX + MENU_BTN_GAP_PX;
-const X_MAX_INTERVALS = 10;
 
 /* The last width each chart was measured at, by chart key (#5586): a line chart's menuKey (zoomableLineChart sets one) or the
    widthKey a caller passes (the composed panels pass their panel id, and the scatter has no menuKey). Panels re-render on
@@ -120,25 +114,6 @@ function rememberPlotW(key, w) {
   plotWidths.delete(key);
   plotWidths.set(key, w);
   if (plotWidths.size > PLOT_WIDTH_KEYS) plotWidths.delete(plotWidths.keys().next().value);
-}
-
-/** The estimated width in px of the widest of these axis labels. */
-function labelsPx(labels) {
-  let chars = 0;
-  for (const l of labels) chars = Math.max(chars, String(l).length);
-  return chars * X_LABEL_CHAR_PX;
-}
-
-/**
- * How many evenly spaced intervals a time axis `plotW` px wide can carry (one more label than that): 0 when not even two
- * labels fit (the axis then keeps one), at most X_MAX_INTERVALS.
- */
-function xTickIntervals(plotW, labels) {
-  const px = labelsPx(labels);
-  if (plotW < 2 * px + 8) return 0;
-  /* The first and last labels are anchored inward (start and end), so the pair next to each edge needs half a label more than
-     a middle pair does: 1.5 labels and a gap per interval holds for every pair. */
-  return Math.max(1, Math.min(X_MAX_INTERVALS, Math.floor(plotW / (1.5 * px + X_LABEL_GAP_PX))));
 }
 
 /**
@@ -350,6 +325,8 @@ export function renderLineChart(spec) {
       : xStartMs(windowStart, windowEnd, Math.min(chartDataStart(), dataTMin)))
     : dataTMin;
   const tMax = hasWindow ? windowEnd : dataTMax;
+  /* #13022: set when the axis starts after the picked start, so a caller can say the picture leaves the early part out. */
+  const trimmedWindow = hasWindow && tMin > windowStart ? { windowStart, windowEnd, firstPoint: dataTMin } : null;
   const spanMs = tMax - tMin;
   const rowTimes = rows.map((p) => p.t.getTime());
   const gapMs = gapThresholdMs(rowTimes, gapSeamMs, bucketMs);
@@ -523,7 +500,11 @@ export function renderLineChart(spec) {
 
     root.appendChild(axis);
 
-    const xs = rows.map((p) => scaleX(p.t.getTime()));
+    /* #13035: the newest row before the axis is a bucket that reaches into the window, so it is drawn at the axis start; its tooltip keeps its own
+       time. A zoomed chart (windowExact) leaves its neighbour point outside the plot. */
+    const firstInside = rowTimes.findIndex((t) => t >= tMin);
+    const reachesIn = spec.windowExact === true ? -1 : (firstInside < 0 ? rows.length : firstInside) - 1;
+    const xs = rowTimes.map((t) => scaleX(reachesIn >= 0 && t === rowTimes[reachesIn] ? tMin : t));
 
     if (stackedBar) {
       /* Time-series stacked BAR: one vertical bar per bucket, segmented bottom-up by series using the same cumulative
@@ -536,8 +517,9 @@ export function renderLineChart(spec) {
       let barW;
       if (hasWindow && xs.length > 1) {
         let minGap = Infinity;
-        for (let i = 1; i < xs.length; i++) {
-          const g = xs[i] - xs[i - 1];
+        /* From the rows' own times: the bucket drawn at the axis start is closer to its neighbour than one bucket (#13035). */
+        for (let i = 1; i < rowTimes.length; i++) {
+          const g = ((rowTimes[i] - rowTimes[i - 1]) / spanMs) * plotW;
           if (g > 0 && g < minGap) minGap = g;
         }
         barW = Math.max(1, (isFinite(minGap) ? minGap : plotW / rows.length) * 0.7);
@@ -556,15 +538,20 @@ export function renderLineChart(spec) {
         const bucketPx = typeof bucketMs === "number" && Number.isFinite(bucketMs) && bucketMs > 0 && spanMs > 0 ? (bucketMs / spanMs) * plotW : 0;
         barW = Math.min(STACKED_BAR_MAX_PX, Math.max(STACKED_BAR_MIN_PX, bucketPx));
       }
+      const barX = (i) => Math.max(M.l, Math.min(M.l + plotW - barW, xs[i] - barW / 2));
+      /* #13035: the bucket drawn at the axis start takes the room before the next bar, and at least half a bar of the next one's place, so
+         neither covers the other. */
+      const edgeW = reachesIn >= 0 && reachesIn + 1 < rows.length ? Math.min(barW, Math.max(xs[reachesIn + 1] - barW / 2 - M.l, barW / 2)) : barW;
       for (let i = 0; i < rows.length; i++) {
-        const bx = Math.max(M.l, Math.min(M.l + plotW - barW, xs[i] - barW / 2));
+        const bx = reachesIn >= 0 && i === reachesIn + 1 ? Math.max(barX(i), M.l + edgeW) : barX(i);
+        const width = i === reachesIn ? edgeW : barX(i) + barW - bx;
         for (let k = 0; k < series.length; k++) {
           const yTop = plotY(stackTops[i][k]);
           const yBot = plotY(k === 0 ? 0 : stackTops[i][k - 1]);
           const h = yBot - yTop;
           if (h < 0.5) continue;
           root.appendChild(
-            svg("rect", { class: "series-bar", x: bx, y: yTop, width: barW, height: h, fill: normalizeColor(series[k].color) })
+            svg("rect", { class: "series-bar", x: bx, y: yTop, width, height: h, fill: normalizeColor(series[k].color) })
           );
         }
       }
@@ -862,6 +849,7 @@ export function renderLineChart(spec) {
   const seedW = seedPlotW(widthKey);
   const plotHost = el("div", { class: "chart-plot", style: `height:${H}px` }, [buildPlot(seedW)]);
   const chart = el("div", { class: "chart" }, [plotHost]);
+  chart.trimmedWindow = trimmedWindow;
   chart.appendChild(tooltip);
   chart.appendChild(buildLegend((series2Spec ? allSeries.concat([{ key: series2Spec.key, label: series2Spec.label, color: series2Spec.color }]) : allSeries).map((s) => (swatchDash(s.key) ? { ...s, dash: swatchDash(s.key) } : s)), onSelect, legendHidden, onLegend));
   if (annotationKey.length) chart.appendChild(buildAnnotationLegend(annotationKey));
@@ -1974,7 +1962,10 @@ export function zoomableLineChart(spec, id, scope) {
           draw();
         })
       : null;
+    host.trimmedWindow = chart.trimmedWindow || null;
     mount(host, [chip, chart]);
+    /* #13022: a panel whose note depends on the axis sets this, so a zoom and a reset reach the note too. */
+    if (host.onRedraw) host.onRedraw();
   };
   draw();
   return host;

@@ -28,10 +28,11 @@
    it reaches a row. */
 
 import { VIZ } from "../panels.js";
-import { routeHash, el, mount, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, captionStrip, adminListOnlyNote, ADMIN_WRITES_OFF_NOTE, readTool, apiGet, apiGetFleet, apiWrite, onSessionExpired, localizeIsoText, storeHash } from "../util.js";
+import { keepScroll } from "../refresh-in-place.js";
+import { routeHash, el, mount, showRefusal, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, captionStrip, adminListOnlyNote, ADMIN_WRITES_OFF_NOTE, readTool, apiGet, apiGetFleet, apiWrite, onSessionExpired, localizeIsoText, storeHash } from "../util.js";
 import { getSession } from "../views-api.js";
 import { severityLabel } from "./analysis-findings.js";
-import { writeNote, startPractice, writeAccess, SIGN_IN_SENTENCE, NOTE_MAX_LENGTH, NOTE_MAX_DAYS, NOTE_DEFAULT_DAYS } from "../investigation-writes.js";
+import { writeNote, startPractice, writeAccess, overLimit, limitLine, SIGN_IN_SENTENCE, FEEDBACK_MAX_LENGTH, NOTE_MAX_LENGTH, NOTE_MAX_DAYS, NOTE_DEFAULT_DAYS } from "../investigation-writes.js";
 import { dailyReportEditor, dailyReportPreviewOnly, clearDailyReportDraft } from "./admin-daily-report.js";
 import { databaseProtectionEditor, clearDatabaseProtectionDraft } from "./admin-database-protection.js";
 import { buildAgentChanges, resetAgentChangesStatus } from "./admin-agent-changes.js";
@@ -585,7 +586,7 @@ export function validateEdit(original, values, password, externalId) {
     }
   }
   if (next.auth === "SQL" && !next.username) return "Username is required for SQL Server authentication.";
-  if (next.auth === "ServicePrincipal" && !next.username) return "The Application (client) ID is required for service-principal authentication.";
+  if (next.auth === "ServicePrincipal" && !next.username) return "Client (Application) ID is required for service principal authentication.";
   if (!password && passwordRequired(original, values)) {
     if (was.auth !== next.auth) {
       return next.auth === "ServicePrincipal"
@@ -1273,6 +1274,7 @@ async function submitEdit() {
     f.passwordInput.value = "";
     f.externalIdInput.value = "";
     showBanner(f, withheldIfSecretRepeated(problem, "The message", password, externalId));
+    showRefusal(f.bannerBox);
     return;
   }
   const body = buildEditBody(f.original, f.values, f.token, password, externalId);
@@ -1294,6 +1296,7 @@ async function submitEdit() {
     if (editForm === f) showStatus(f, "");
     setBusy(false);
   }
+  if (editForm === f) showRefusal(f.bannerBox);
   if (out.reread || (late && out.kind === "unchanged")) await reloadServers();
 }
 
@@ -1321,7 +1324,7 @@ export function signingStatusLines(data) {
   return lines;
 }
 
-async function buildRoutes(body, generation) {
+async function buildRoutes(body, generation, keepPlace) {
   const [res, signing, session, approvers] = await Promise.all([readTool("get_notification_routes", {}), apiGet("/api/webhook-signing"), getSession(),
     apiGet("/api/notification-routes/nobody-can-approve")]);
   if (generation !== renderGeneration) return;
@@ -1340,11 +1343,12 @@ async function buildRoutes(body, generation) {
     servers: scopes.servers,
     tags: scopes.tags,
     scopesComplete: scopes.complete,
-    repaint: () => (shownTab === "routes" && shownBody ? startBuilder("routes", shownBody, ++renderGeneration) : undefined),
+    /* `keep` is true after a refused write: the page stays where the person was reading (#13014). */
+    repaint: (keep) => (shownTab === "routes" && shownBody ? startBuilder("routes", shownBody, ++renderGeneration, keep === true) : undefined),
   };
   /* A failed signing read leaves the strip out; the routes below are the page. */
   const signingNodes = signing && signing.kind === "data" ? signingStatusLines(signing.data).map((t) => noticeStrip(t)) : [];
-  mount(body, [
+  const nodes = [
     ...(access.routes ? routeEditorNodes(options) : routeListOnlyNodes(access.message, access.managed, access.adminWritesOff)),
     /* #7656: the Slack bot's tokens, for the same seat that edits routes. */
     ...(access.routes ? slackBotTokenNodes(options) : []),
@@ -1356,7 +1360,9 @@ async function buildRoutes(body, generation) {
       columns: routeColumns(ROUTE_COLUMNS, options),
       emptyText: "No routes. Every alert goes to every channel configured in Settings.",
     }),
-  ]);
+  ];
+  if (keepPlace) keepScroll(() => mount(body, nodes));
+  else mount(body, nodes);
 }
 
 /** The servers and tags the scope pickers offer: [{id, name, disabled}] and [{id, name}]. #7949: the servers come from the Servers tab's read, which
@@ -1519,24 +1525,44 @@ function selectField(requestId, field, options, draft) {
   const select = el("select", { "data-fb-field": field, "data-request-id": requestId },
     options.map((o) => el("option", { value: o.value, text: o.label })));
   select.value = draft[field] != null ? draft[field] : options[0].value;
-  select.addEventListener("change", () => { draft[field] = select.value; });
+  select.addEventListener("change", () => { draft[field] = select.value; draft.touched = true; });
   return select;
 }
 
 function textField(requestId, field, label, draft) {
-  const input = el("textarea", { "data-fb-field": field, "data-request-id": requestId, rows: "2", maxlength: "4000", "aria-label": label });
+  const input = el("textarea", { "data-fb-field": field, "data-request-id": requestId, rows: "2", "aria-label": label });
   input.value = draft[field] != null ? draft[field] : "";
-  input.addEventListener("input", () => { draft[field] = input.value; });
-  return input;
+  const limit = limitLine(input, FEEDBACK_MAX_LENGTH);
+  input.addEventListener("input", () => { draft[field] = input.value; draft.touched = true; limit.sync(); });
+  return [input, limit.node];
+}
+
+/* #12974: the form opens on this person's own earlier answer (the read marks it `mine`), because saving replaces it. */
+function feedbackStart(r) {
+  const own = (r.feedback || []).find((f) => f.mine === true);
+  if (!own) return { verdict: "right" };
+  return { verdict: own.verdict, corrected_verdict: own.corrected_verdict || "", missed_step: own.missed_step || "", comment: own.comment || "" };
+}
+
+/* What is wrong with the form's text before the service is asked, or null. */
+function feedbackOverLimit(draft) {
+  return overLimit("What the agent missed", draft.missed_step, FEEDBACK_MAX_LENGTH) || overLimit("Comment", draft.comment, FEEDBACK_MAX_LENGTH);
 }
 
 function feedbackForm(r, rerender) {
   const id = r.request_id;
-  if (!feedbackDrafts.has(id)) feedbackDrafts.set(id, { verdict: "right" });
+  /* A form nobody has changed follows the stored answer at each redraw. */
+  if (!feedbackDrafts.has(id) || feedbackDrafts.get(id).touched !== true) feedbackDrafts.set(id, feedbackStart(r));
   const draft = feedbackDrafts.get(id);
   const status = el("div", { class: "tag-status", "data-fb-status": id, role: "status", text: feedbackStatus.get(id) || "" });
   const save = el("button", { type: "button", class: "btn", "data-fb-save": id, text: "Record feedback" });
   save.addEventListener("click", async () => {
+    const over = feedbackOverLimit(draft);
+    if (over) {
+      feedbackStatus.set(id, "The feedback was not recorded. " + over);
+      status.textContent = feedbackStatus.get(id);
+      return;
+    }
     save.disabled = true;
     const out = await apiWrite("PUT", "/api/investigation-feedback/" + encodeURIComponent(id), buildFeedbackBody(draft));
     save.disabled = false;
@@ -1550,8 +1576,8 @@ function feedbackForm(r, rerender) {
   return el("div", { class: "feedback-form", "data-fb-form": id }, [
     el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "The report was" }), selectField(id, "verdict", FEEDBACK_VERDICTS, draft)]),
     el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "The verdict should be" }), selectField(id, "corrected_verdict", FEEDBACK_CORRECTIONS, draft)]),
-    el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "What the agent missed" }), textField(id, "missed_step", "What the agent missed", draft)]),
-    el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Comment" }), textField(id, "comment", "Comment", draft)]),
+    el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "What the agent missed" }), ...textField(id, "missed_step", "What the agent missed", draft)]),
+    el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Comment" }), ...textField(id, "comment", "Comment", draft)]),
     save,
     status,
   ]);
@@ -1792,6 +1818,8 @@ export function noteDecisionOutcome(verb, noteId, res) {
 
 /* The last decision's one-line answer, kept in module scope so the 60 s repaint and the re-read after a decision show it. */
 let notesStatus = null;
+/* The strip it was last drawn in. The Approve and Reject buttons sit in the rows below it, so a refusal is brought into view (#13014). */
+let noteStatusShown = null;
 let notesBusy = false;
 
 function noteButtons(row) {
@@ -1841,6 +1869,7 @@ async function decideNote(verb, noteId) {
     setNoteButtons(false);
     drawNoteStatus(shownBody);
   }
+  if (out.isError) showRefusal(noteStatusShown);
 }
 
 function noteStatusNode() {
@@ -1856,43 +1885,65 @@ function drawNoteStatus(body) {
   if (old && node) old.replaceWith(node);
   else if (old) old.remove();
   else if (node) body.insertBefore(node, body.firstChild);
+  noteStatusShown = node;
 }
 
 /* #6265: write a note as a person, the twin of the desktop Viewer's Write note. A note a person writes is approved as written (no
    second person decides it) and goes into the briefs for its scope: a server, or the whole fleet. An agent's proposed note keeps its
    Approve and Reject above. The form is drawn only for a seat that can make changes; the service checks every value again, and a
    store login without the admin role answers with the sentence that says what to do. */
-const noteDraft = { server_id: "", metric_name: "", note_text: "", days: String(NOTE_DEFAULT_DAYS) };
+const noteDraft = { server_id: "", metric_name: "", note_text: "", days: String(NOTE_DEFAULT_DAYS), days_bad: false };
+/* #12974: true while a note write is out, so a form the poll redraws has its button off. noteNodes is the newest form, which gets the answer. */
+let noteWriteBusy = false;
+let noteNodes = null;
 
 function noteWriteForm(servers) {
-  const field = (label, control) => el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: label }), control]);
+  const field = (label, control) => el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: label }), ...[].concat(control)]);
+  const listed = servers.filter((s) => Number.isInteger(s.server_id));
+  const known = new Set(listed.map((s) => String(s.server_id)));
+  const missing = (id) => id !== "" && !known.has(id);
   const server = el("select", { class: "tag-input", "data-note-field": "server_id", "aria-label": "Server the note is about" },
     [el("option", { value: "", text: "Fleet (every server)" })].concat(
-      servers.filter((s) => Number.isInteger(s.server_id)).map((s) => el("option", { value: String(s.server_id), text: s.display_name || s.server_name || "server " + s.server_id }))));
+      listed.map((s) => el("option", { value: String(s.server_id), text: s.display_name || s.server_name || "server " + s.server_id })),
+      /* #12974: a picked server the list no longer has stays the choice, because a blank box means every server. */
+      missing(noteDraft.server_id) ? [el("option", { value: noteDraft.server_id, text: "Server " + noteDraft.server_id + ", not in the list" })] : []));
   const metric = el("input", { type: "text", class: "tag-input", "data-note-field": "metric_name", placeholder: "optional, such as Blocking", "aria-label": "Metric the note is about" });
-  const text = el("textarea", { class: "tag-input", "data-note-field": "note_text", rows: "3", maxlength: String(NOTE_MAX_LENGTH), "aria-label": "Note text" });
+  const text = el("textarea", { class: "tag-input", "data-note-field": "note_text", rows: "3", "aria-label": "Note text" });
   const days = el("input", { type: "number", class: "tag-input", "data-note-field": "days", min: "1", max: String(NOTE_MAX_DAYS), "aria-label": "Keep for days" });
   server.value = noteDraft.server_id;
   metric.value = noteDraft.metric_name;
   text.value = noteDraft.note_text;
   days.value = noteDraft.days;
   const sync = () => { noteDraft.server_id = server.value; noteDraft.metric_name = metric.value; noteDraft.note_text = text.value; noteDraft.days = days.value; };
-  for (const c of [server, metric, text, days]) c.addEventListener("input", sync);
+  const limit = limitLine(text, NOTE_MAX_LENGTH);
+  for (const c of [server, metric, text, days]) c.addEventListener("input", () => { sync(); limit.sync(); });
+  days.addEventListener("input", () => { noteDraft.days_bad = !!days.validity && days.validity.badInput === true; });
   const status = el("div", { class: "tag-status", role: "status", "data-note-write-status": "1", text: noteWriteMessage || "" });
   const save = el("button", { class: "btn primary", type: "button", text: "Write note", "data-action": "write-note" });
+  save.disabled = noteWriteBusy;
+  noteNodes = { text, metric, status, save };
   save.addEventListener("click", async () => {
+    if (noteWriteBusy) return;
     sync();
+    const sent = { ...noteDraft, server_missing: missing(noteDraft.server_id) };
+    noteWriteBusy = true;
     save.disabled = true;
-    const out = await writeNote(noteDraft);
-    save.disabled = false;
+    let out;
+    try {
+      out = await writeNote(sent);
+    } finally {
+      noteWriteBusy = false;
+      noteNodes.save.disabled = false;
+    }
     if (out.message === null) return;
     noteWriteMessage = out.message;
-    status.textContent = out.message;
-    if (out.ok) {
+    noteNodes.status.textContent = out.message;
+    /* Text typed into a redrawn form while the write was out is a new note and stays. */
+    if (out.ok && noteDraft.note_text === sent.note_text && noteDraft.metric_name === sent.metric_name) {
       noteDraft.note_text = "";
       noteDraft.metric_name = "";
-      text.value = "";
-      metric.value = "";
+      noteNodes.text.value = "";
+      noteNodes.metric.value = "";
     }
   });
   return el("section", { class: "feedback-card", "data-note-write": "1" }, [
@@ -1900,7 +1951,7 @@ function noteWriteForm(servers) {
     el("p", { class: "mute-label", text: "Tell agents something about a server or the fleet. It is approved as written and goes into their briefs until it expires." }),
     field("About", server),
     field("Metric", metric),
-    field("Note (" + NOTE_MAX_LENGTH + " characters at most)", text),
+    field("Note (" + NOTE_MAX_LENGTH + " characters at most)", [text, limit.node]),
     field("Keep for days (1 to " + NOTE_MAX_DAYS + ")", days),
     save,
     status,
@@ -1914,6 +1965,7 @@ async function buildPending(body, generation) {
   if (generation !== renderGeneration) return;
   const nodes = [];
   const status = noteStatusNode();
+  noteStatusShown = status;
   if (status) {
     status.setAttribute("data-note-status", "1");
     nodes.push(status);
@@ -2037,6 +2089,8 @@ export function overrideOutcome(verb, res) {
 const EMPTY_OVERRIDE_FORM = { server: "", tag: "", key: "", database: "", value: "" };
 let overrideEntries = { ...EMPTY_OVERRIDE_FORM };
 let overrideStatus = null;
+/* The strip it was last drawn in, so a refusal can be brought into view (#13014). */
+let overrideStatusShown = null;
 let overrideBusy = false;
 
 const overrideStatusNode = () => (overrideStatus ? (overrideStatus.isError ? errorStrip(overrideStatus.message) : noticeStrip(overrideStatus.message)) : null);
@@ -2063,6 +2117,7 @@ async function changeOverride(verb, entry) {
   if (out.message) overrideStatus = { message: out.message, isError: out.isError };
   if (out.isError === false && verb !== "clear") overrideEntries = { ...EMPTY_OVERRIDE_FORM };
   await redrawOverrides();
+  if (out.isError) showRefusal(overrideStatusShown);
 }
 
 function overrideFormNode(servers, keys, tags) {
@@ -2089,6 +2144,7 @@ function overrideFormNode(servers, keys, tags) {
       if (bad) {
         overrideStatus = { message: bad, isError: true };
         await redrawOverrides();
+        showRefusal(overrideStatusShown);
         return;
       }
       await changeOverride("set", overrideEntries);
@@ -2129,6 +2185,7 @@ async function buildOverrides(body, generation) {
   if (generation !== renderGeneration) return;
   const nodes = [];
   const status = overrideStatusNode();
+  overrideStatusShown = status;
   if (status) nodes.push(status);
   const bad = failure(res);
   if (bad) return mount(body, nodes.concat([bad]));
@@ -2184,8 +2241,8 @@ const BUILDERS = { servers: buildServers, routes: buildRoutes, settings: buildSe
 
 /* Run a tab's builder. A builder that throws leaves an error strip: in the Servers tab's table area when its boxes are on the
    page (the form above it is never replaced), else in the body. */
-function startBuilder(tabId, body, generation) {
-  return BUILDERS[tabId](body, generation).catch((e) => {
+function startBuilder(tabId, body, generation, keepPlace) {
+  return BUILDERS[tabId](body, generation, keepPlace).catch((e) => {
     if (generation !== renderGeneration) return;
     const strip = errorStrip("Could not render this tab: " + (e && e.message ? e.message : String(e)));
     mount(tabId === "servers" && layout && layout.body === body ? layout.tableBox : body, strip);

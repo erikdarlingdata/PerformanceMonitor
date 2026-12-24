@@ -312,16 +312,8 @@ internal static class DarlingQueryStoreRegressionReader
         DatabaseFilter databases, int limit, DateTime baselineStartUtc, DateTime? dataStartUtc, CancellationToken cancellationToken)
         => (await TryReadFromTableAsync(postgres, serverId, startUtc, endUtc, databases, limit, baselineStartUtc, dataStartUtc, cancellationToken))?.Rows;
 
-    /// <summary>
-    /// #11358: where the read's edge-margin lookup starts: the lowest start the plan can choose for any arm, the lower of the two arm starts and
-    /// <see cref="QueryStoreRegressionBaseline.ArmSpans.BaselineDay"/> (the Regular start moves down to it when the built first day serves the baseline).
-    /// The lookup's trust test is relative to its start, so a later start could trust a measured margin the plan's own start would not.
-    /// </summary>
-    internal static DateTime EdgeMarginLookupStart(QueryStoreRegressionBaseline.ArmSpans spans)
-    {
-        var start = spans.RegularStart < spans.FailureStart ? spans.RegularStart : spans.FailureStart;
-        return spans.BaselineDay is DateTime baselineDay && baselineDay < start ? baselineDay : start;
-    }
+    /// <summary>#11358: see <see cref="QueryStoreRegressionBaseline.EdgeMarginLookupStart"/>.</summary>
+    internal static DateTime EdgeMarginLookupStart(QueryStoreRegressionBaseline.ArmSpans spans) => QueryStoreRegressionBaseline.EdgeMarginLookupStart(spans);
 
     private static async Task<RegressionRead?> TryReadFromTableAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
@@ -345,8 +337,9 @@ internal static class DarlingQueryStoreRegressionReader
                 splitAtLiteralEnd: true, inTransaction: true);
             if (!wide.UseTable)
             {
-                if (wide.DecisionFailed)
+                if (wide.DecisionError is { } decisionError)
                 {
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, postgres, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
                     ReadScope.Note(ReadFallback.GateFailed);
                 }
                 else
@@ -383,7 +376,7 @@ internal static class DarlingQueryStoreRegressionReader
             plan = QueryStoreRegressionBaseline.WithArmStarts(plan, spans, wide.ClampedStart, dataStartUtc);
             var wideSql = await WithSelfKeysWhenReadyAsync(connection, transaction, TableSqlFor(plan, wide.SplitAtEnd), cancellationToken);
 
-            wideSql = WithMeasuredMargin(wideSql, edgeMargin);
+            wideSql = QueryStoreRegressionBaseline.WithMeasuredMargin(wideSql, edgeMargin);
 
             /* #11220: the live arms keep a row by its last execution and floor its first execution below the edge, and the two lie inside one
                interval, so the floor is the longest interval and not the margin above, which adds the collector's catch-up for reads placed by
@@ -418,7 +411,8 @@ internal static class DarlingQueryStoreRegressionReader
                intervals that stand on a later table row is not a clean all-clear). Only that case runs the count as a statement of its own, the
                one the read used to run every time. */
             var afterEnd = countedAfterEnd
-                ?? (wide.SplitAtEnd ? await CountAsOfAfterEndAsync(connection, transaction, serverId, endUtc, databases, edgeMargin, cancellationToken) : 0);
+                ?? (wide.SplitAtEnd ? await QueryStoreRegressionBaseline.CountAsOfAfterEndAsync(
+                    connection, transaction, serverId, endUtc, databases.Parameter(), edgeMargin, McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, cancellationToken) : 0);
             ReadScope.NoteSource(ReadScope.SourceIntervalTable);
             var clamp = DateTime.SpecifyKind(wide.ClampedStart, DateTimeKind.Unspecified);
             var belowRawFloor = spans.RegularStart < clamp || spans.FailureStart < clamp;
@@ -427,42 +421,10 @@ internal static class DarlingQueryStoreRegressionReader
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, postgres, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             ReadScope.Note(gateDecided ? ReadFallback.FallbackRaw : ReadFallback.GateFailed);
             LogTableFault(ReadScope.Current?.Logger, ex);
             return null;
-        }
-    }
-
-    /// <summary>#5882, #11340: <paramref name="sql"/> with the measured edge margin written in, when it is shorter than
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>. The read's statement and the as-of count both go through here, so the margin in
-    /// the read's <c>asof_late</c> (its coverage probe and its first_execution_time floor) is the margin in the count.</summary>
-    private static string WithMeasuredMargin(string sql, TimeSpan edgeMargin) =>
-        edgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin
-            ? QueryStoreIntervalWide.WithEdgeMargin(sql, QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin))
-            : sql;
-
-    /// <summary>#11340: the intervals an as-of read served from a table row collected after the end (<see cref="QueryStoreRegressionBaseline.AsOfAfterEndCountSql"/>),
-    /// in the read's own snapshot. A fault in the count costs the count, never the rows.</summary>
-    private static async Task<int> CountAsOfAfterEndAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime endUtc, DatabaseFilter databases,
-        TimeSpan edgeMargin, CancellationToken cancellationToken)
-    {
-        const string savepoint = "qs_regression_asof_count";
-        await transaction.SaveAsync(savepoint, cancellationToken);
-        try
-        {
-            var countSql = WithMeasuredMargin(QueryStoreRegressionBaseline.AsOfAfterEndCountSql, edgeMargin);
-            await using var command = new NpgsqlCommand(countSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
-            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
-            command.Parameters.Add(databases.Parameter());
-            return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            await transaction.RollbackAsync(savepoint, CancellationToken.None);
-            ReadScope.Current?.Logger?.LogDebug(ex, "#11340 the count of as-of intervals served from a later snapshot failed");
-            return 0;
         }
     }
 

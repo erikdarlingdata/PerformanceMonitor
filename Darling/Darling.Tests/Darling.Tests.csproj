@@ -335,4 +335,8 @@
       <Analyzer Remove="@(UnusedGenerator)" />
     </ItemGroup>
   </Target>
+  <ItemGroup>
+    <!-- #12948: one planted log holds the DuckDB and the PostgreSQL read to one answer. -->
+    <Compile Include="..\..\Lite.Tests\WatchedRangePlantedLog.cs" Link="WatchedRangePlantedLog.cs" />
+  </ItemGroup>
 </Project>

@@ -254,6 +254,160 @@ public sealed class LiteMcpResponseBudget8568Tests : IDisposable
     }
 
     /// <summary>
+    /// #12909: Lite's procedures page is held to the response budget, heaviest first, and following the note's offset, top and as_of reads
+    /// exactly the rows left off.
+    /// </summary>
+    [Fact]
+    public async Task TopProceduresByCpu_HundredLongNames_FitsTheBudget_AndTheNoteReadsTheRowsLeftOff()
+    {
+        const int procedures = 100;
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            for (var i = 0; i < procedures; i++)
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText =
+                    "INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_type, sql_handle, plan_handle, last_execution_time, delta_execution_count, delta_worker_time, delta_elapsed_time) "
+                    + "VALUES ($1, $2, $3, 'x', 'Sales', 'dbo', $4, 'SQL_STORED_PROCEDURE', $5, $6, $2, 10, $7, $7)";
+                foreach (var value in new object[] { (long)(i + 1), _now.AddMinutes(-60), _serverId, ProcedureName(i), $"0xSQLH{i:D40}", $"0xPLANH{i:D40}", (procedures - i) * 1_000_000L })
+                {
+                    cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = value });
+                }
+
+                await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            }
+        }
+
+        var expected = Enumerable.Range(0, procedures).Select(i => "dbo." + ProcedureName(i)).ToList();
+        var page = AssertWithinBudget("get_top_procedures_by_cpu top=100", await McpQueryTools.GetTopProceduresByCpu(_service, _serverManager, ServerName, top: procedures));
+        var seen = page.GetProperty("procedures").EnumerateArray().Select(r => r.GetProperty("full_name").GetString()!).ToList();
+        Assert.InRange(seen.Count, 1, procedures - 1);
+        Assert.Equal(expected.Take(seen.Count), seen);
+        Assert.True(page.GetProperty("truncated").GetBoolean());
+
+        for (var calls = 0; calls < 20 && page.TryGetProperty("budget_truncated", out var budgetCut) && budgetCut.GetBoolean(); calls++)
+        {
+            var next = System.Text.RegularExpressions.Regex.Match(page.GetProperty("budget_note").GetString()!, @"offset (\d+), top (\d+), as_of (\S+Z)");
+            Assert.True(next.Success, page.GetProperty("budget_note").GetString());
+            var supplied = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["dataService"] = _service,
+                ["serverManager"] = _serverManager,
+                ["server_name"] = ServerName,
+                ["offset"] = int.Parse(next.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture),
+                ["top"] = int.Parse(next.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture),
+                ["as_of"] = next.Groups[3].Value,
+            };
+            var method = typeof(McpQueryTools).GetMethod(nameof(McpQueryTools.GetTopProceduresByCpu))!;
+            var args = method.GetParameters()
+                .Select(p => supplied.TryGetValue(p.Name!, out var value) ? value : p.HasDefaultValue ? p.DefaultValue : null)
+                .ToArray();
+            page = AssertWithinBudget("get_top_procedures_by_cpu next", await (Task<string>)method.Invoke(null, args)!);
+            seen.AddRange(page.GetProperty("procedures").EnumerateArray().Select(r => r.GetProperty("full_name").GetString()!));
+        }
+
+        Assert.Equal(expected, seen);
+
+        /* #12927: a page that starts past the top and is cut again names the offset of what is still left. */
+        var offsetMethod = typeof(McpQueryTools).GetMethod(nameof(McpQueryTools.GetTopProceduresByCpu))!;
+        var offsetSupplied = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["dataService"] = _service,
+            ["serverManager"] = _serverManager,
+            ["server_name"] = ServerName,
+            ["offset"] = 5,
+            ["top"] = procedures - 5,
+        };
+        var offsetArgs = offsetMethod.GetParameters()
+            .Select(p => offsetSupplied.TryGetValue(p.Name!, out var value) ? value : p.HasDefaultValue ? p.DefaultValue : null)
+            .ToArray();
+        var later = AssertWithinBudget("get_top_procedures_by_cpu offset=5", await (Task<string>)offsetMethod.Invoke(null, offsetArgs)!);
+        var kept = later.GetProperty("procedures").GetArrayLength();
+        Assert.Equal(expected.Skip(5).Take(kept), later.GetProperty("procedures").EnumerateArray().Select(r => r.GetProperty("full_name").GetString()!));
+        Assert.Contains($"offset {5 + kept}, top {procedures - 5 - kept},", later.GetProperty("budget_note").GetString()!, StringComparison.Ordinal);
+
+        /* A page that fits carries no budget keys. */
+        var small = AssertWithinBudget("get_top_procedures_by_cpu top=3", await McpQueryTools.GetTopProceduresByCpu(_service, _serverManager, ServerName, top: 3));
+        Assert.False(small.TryGetProperty("budget_truncated", out _));
+        Assert.False(small.TryGetProperty("budget_note", out _));
+    }
+
+    /// <summary>#12927: Lite's waiting tasks page is held to the budget, and its notes read every row once, in order.</summary>
+    [Fact]
+    public async Task WaitingTasks_APageOverTheBudget_IsReadWholeThroughItsNotes_InOrder()
+    {
+        const int tasks = 200;
+        var at = _now.AddMinutes(-10);
+
+        async Task InsertTaskAsync(long id, DateTime time, int session)
+        {
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText =
+                "INSERT INTO waiting_tasks (collection_id, collection_time, server_id, server_name, session_id, wait_type, wait_duration_ms, blocking_session_id, resource_description, database_name) "
+                + "VALUES ($1, $2, $3, 'x', $4, 'PAGEIOLATCH_SH', 500, 0, $5, 'db')";
+            foreach (var value in new object[] { id, DateTime.SpecifyKind(time, DateTimeKind.Unspecified), _serverId, session, new string('r', 200) })
+            {
+                cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = value });
+            }
+
+            await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        }
+
+        /* Two captures of rows that tie on the wait, so only the session id orders them. */
+        for (var i = 0; i < tasks; i++)
+        {
+            await InsertTaskAsync(i + 1, at.AddSeconds(i < 100 ? 0 : -60), 100 + i);
+        }
+
+        var method = typeof(McpWaitTools).GetMethod(nameof(McpWaitTools.GetWaitingTasks))!;
+        var supplied = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["dataService"] = _service,
+            ["serverManager"] = _serverManager,
+            ["server_name"] = ServerName,
+            ["limit"] = tasks,
+        };
+
+        async Task<JsonElement> CallAsync()
+        {
+            var args = method.GetParameters()
+                .Select(p => supplied.TryGetValue(p.Name!, out var value) ? value : p.HasDefaultValue ? p.DefaultValue : null)
+                .ToArray();
+            return AssertWithinBudget("get_waiting_tasks", await (Task<string>)method.Invoke(null, args)!);
+        }
+
+        var page = await CallAsync();
+        var seen = page.GetProperty("tasks").EnumerateArray().Select(r => r.GetProperty("session_id").GetInt32()).ToList();
+        Assert.True(page.GetProperty("budget_truncated").GetBoolean());
+
+        for (var calls = 0; calls < 20 && page.TryGetProperty("budget_truncated", out var cut) && cut.GetBoolean(); calls++)
+        {
+            var next = System.Text.RegularExpressions.Regex.Match(page.GetProperty("budget_note").GetString()!, @"offset (\d+), limit (\d+), as_of (\S+Z)");
+            Assert.True(next.Success, page.GetProperty("budget_note").GetString());
+            Assert.Equal(seen.Count, int.Parse(next.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
+            if (calls == 0)
+            {
+                /* A row stored past the first call's end must not move the next page. */
+                var end = DateTime.Parse(next.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal);
+                await InsertTaskAsync(9999, end.AddMilliseconds(1), 9999);
+            }
+
+            supplied["offset"] = seen.Count;
+            supplied["limit"] = int.Parse(next.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+            supplied["as_of"] = next.Groups[3].Value;
+            page = await CallAsync();
+            seen.AddRange(page.GetProperty("tasks").EnumerateArray().Select(r => r.GetProperty("session_id").GetInt32()));
+        }
+
+        Assert.Equal(Enumerable.Range(100, tasks), seen);
+    }
+
+    private static string ProcedureName(int i) => $"usp_{i:D3}_" + new string('n', 110);
+
+    /// <summary>
     /// #8655: Lite's <c>get_table_index_sizes</c> answers the same 100-table page as the service's, which is over the
     /// budget on a server whose rows carry a growth note. A default call over 130 tables fits the budget and says what
     /// it left out, and following <c>next_offset</c> reads every table exactly once, largest first.

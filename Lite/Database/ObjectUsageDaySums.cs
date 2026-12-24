@@ -50,8 +50,12 @@ internal static class ObjectUsageDaySums
         return DateTime.SpecifyKind(cutoff == cutoff.Date ? cutoff : cutoff.Date.AddDays(1), DateTimeKind.Unspecified);
     }
 
-    /// <summary>A window with more raw-read days than this reads every row instead.</summary>
-    internal const int MaxResidualDays = 14;
+    /// <summary>A window whose raw-read days form more ranges than this reads every row instead: each range is one more test per scanned
+    /// row. Raw days beside each other are one range (#12496), so their number does not count (#12913).</summary>
+    internal const int MaxRawRanges = 14;
+
+    /// <summary>The newest whole days before today of an asked server that may take the last of the build target (#12496).</summary>
+    internal const int NeededDays = 17;
 
     /// <summary>Days back from today the builder re-fingerprints every pass. Older days are re-fingerprinted only when their row count or newest
     /// collection id moved since the last pass, so an idle store is not rescanned.</summary>
@@ -288,26 +292,36 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     internal static ObjectUsageDayPlan BuildPlan(IReadOnlyList<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)> days)
     {
         var summed = days.Where(d => d.Summed).Select(d => DateOnly.FromDateTime(d.Day)).ToList();
-        var raw = days.Where(d => !d.Summed).OrderBy(d => d.MinCt).ToList();
-        if (summed.Count == 0 || raw.Count > MaxResidualDays)
+        if (summed.Count == 0)
         {
             return ObjectUsageDayPlan.None;
         }
 
         var ranges = new List<(DateTime From, DateTime To)>();
-        foreach (var d in raw)
+        /* Raw days with no summed day between them share one range, so the scan tests fewer of them (#12496). */
+        var joins = false;
+        foreach (var d in days.OrderBy(d => d.Day))
         {
-            if (ranges.Count > 0 && d.MinCt <= ranges[^1].To)
+            if (d.Summed)
             {
-                ranges[^1] = (ranges[^1].From, d.MaxCt > ranges[^1].To ? d.MaxCt : ranges[^1].To);
+                joins = false;
+                continue;
+            }
+
+            if (ranges.Count > 0 && (joins || d.MinCt <= ranges[^1].To))
+            {
+                var (from, to) = ranges[^1];
+                ranges[^1] = (d.MinCt < from ? d.MinCt : from, d.MaxCt > to ? d.MaxCt : to);
             }
             else
             {
                 ranges.Add((d.MinCt, d.MaxCt));
             }
+
+            joins = true;
         }
 
-        return new ObjectUsageDayPlan(summed, ranges);
+        return ranges.Count > MaxRawRanges ? ObjectUsageDayPlan.None : new ObjectUsageDayPlan(summed, ranges);
     }
 
     /// <summary>Builds the days with no equal fingerprint in the catalog and returns how many it built (#12495, #12771).
@@ -349,8 +363,8 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// <summary>The share of the build target that servers nobody asked about may fill, so a server asked about later has room (#12771).</summary>
     internal const double UnaskedShare = 0.5;
 
-    /// <summary>The share of the build target an asked server's days may fill when no read needs them. Only a needed day (one of the newest a
-    /// read takes from sums) fills the rest. Making room comes down to this share, so removals stay rare (#12496, #12815).</summary>
+    /// <summary>The share of the build target an asked server's days may fill when no read needs them. Only a needed day (one of its newest
+    /// <see cref="NeededDays"/>) fills the rest. Making room comes down to this share, so removals stay rare (#12496, #12815).</summary>
     internal const double SpareShare = 0.85;
 
     /* The rows of collector_state that keep the asked servers over a restart (#12815). */
@@ -714,8 +728,7 @@ AND   c.day < CAST($3 AS DATE)";
         /* The last 30 days go first, and asked servers go first within them and within the older days. Recent days of asked servers go
            one server at a time, so a read of the server asked last is served soonest; all other days go newest first (#12771). */
         var recentDaysFrom = DateTime.SpecifyKind(today.AddDays(-AskedDays), DateTimeKind.Unspecified);
-        /* A read of AskedDays takes the sums only with at most MaxResidualDays days read from rows, today one of them. */
-        var neededFrom = today.AddDays(-(AskedDays + 1 - MaxResidualDays));
+        var neededFrom = today.AddDays(-NeededDays);
         var asked = AskedServers(duckDb, nowUtc);
         var ordered = due.OrderByDescending(d => d.Day >= recentDaysFrom)
             .ThenByDescending(d => asked.ContainsKey(d.ServerId))
@@ -937,7 +950,7 @@ AND   c.day < CAST($3 AS DATE)";
 
             if (removed > 0)
             {
-                logger?.LogInformation("Object usage day sums: removed the sums of {Days} days, because a server that was read needs the room for its last {Window} days", removed, AskedDays);
+                logger?.LogInformation("Object usage day sums: removed the sums of {Days} days, because a server that was read needs the room for its last {Window} days", removed, NeededDays);
             }
         }
 

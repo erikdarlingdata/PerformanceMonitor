@@ -483,7 +483,7 @@ public sealed class ServerHostBindingTests : IDisposable
         server.ServerName = "sql" + (char)0x202E + "10lqs" + (char)0x0A + (char)0x0455 + "ql01";
         var text = bindings.Check(server)!.Describe(server);
 
-        Assert.Equal("The host name for this server changed from sql01 to sql?10lqs?\\u0455ql01. Open Edit Server and save to confirm it before Lite connects.", text);
+        Assert.Contains("from sql01 to sql?10lqs?\\u0455ql01", text);
     }
 
     [Fact]

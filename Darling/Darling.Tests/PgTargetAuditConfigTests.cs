@@ -29,9 +29,9 @@ namespace Darling.Tests;
 /// <para><b>What this file proves that a source pin cannot.</b> The projection is a payload SHAPE promise made in
 /// the tool's description: one row per <c>CONFIG_PG_*</c> fact, <c>setting</c> naming the <c>pg_settings</c> row an
 /// operator would go set, <c>current_value</c> a STRING carrying its unit, <c>engine</c> where <c>edition</c> sits
-/// on the SQL Server arm, and NO <c>suggested_value</c> key at all. Every one of those is a property of the
+/// on the SQL Server arm, and <c>suggested_value</c> null unless a value can be sized. Every one of those is a property of the
 /// serialized JSON — a shape that compiles and string-pins perfectly while emitting <c>"current_value": 4</c> or
-/// a <c>suggested_value: null</c> the discipline forbids. So the pass runs, the tool runs, and the JSON is read.
+/// a <c>suggested_value</c> no stored fact supports. So the pass runs, the tool runs, and the JSON is read.
 /// <see cref="PgTargetMcpSurfaceTests.AuditConfig_ProjectsConfigPgFacts_ForAPostgresTarget"/> holds the arm's
 /// structure; this holds what a caller receives.</para>
 ///

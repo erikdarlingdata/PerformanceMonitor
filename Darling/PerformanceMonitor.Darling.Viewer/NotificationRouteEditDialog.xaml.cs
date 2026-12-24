@@ -57,7 +57,12 @@ public partial class NotificationRouteEditDialog : Window
 
     private readonly bool _built;
 
-    /// <summary>The route as edited — the caller persists it.</summary>
+    /// <summary>The store write, run while the dialog is open (#12961): null when it saved, else the text to show. Unset, Save only closes.</summary>
+    internal Func<Task<string?>>? Save { get; set; }
+
+    private readonly DialogSave _saver;
+
+    /// <summary>The route as edited — <see cref="Save"/> persists it.</summary>
     public NotificationRouteRow Route { get; private set; }
 
     /// <summary>The route as stored, for the sealed values a blank box keeps (#5366).</summary>
@@ -106,6 +111,7 @@ public partial class NotificationRouteEditDialog : Window
         System.Collections.Generic.IEnumerable<NotificationRouteRow>? allRoutes = null)
     {
         InitializeComponent();
+        _saver = new DialogSave(this, SaveButton, ValidationText);
         /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
@@ -231,10 +237,10 @@ public partial class NotificationRouteEditDialog : Window
             NotificationRoute.WildcardMatch => "Every alert for this scope that no more specific route of the same scope matches. Offered only with a server or a tag.",
             NotificationRoute.AnalysisAllMatch => NotificationRouteKinds.AnalysisAllChoiceDescription,
             AlertFamily.SelfMonitor => "Alerts about the monitoring tool itself: its store, collectors, jobs and certificates (Compression Job Stuck, Collection Stopped, Store Disk Pressure, Retention Held, …).",
-            AlertFamily.Reports => "Scheduled prose: the Collector Cost Digest, the Fleet Sweep Rollup, the Daily Digest (metric Analysis Singles Digest) and the Daily Health Report. Reports to read, not pages.",
+            AlertFamily.Reports => "Scheduled reports: the Collector Cost Digest, the Fleet Sweep Rollup, the Daily Digest (metric Analysis Singles Digest) and the Daily Health Report.",
             AlertFamily.AgentJobs => "SQL Server Agent: Failed Agent Job, Long-Running Job, Agent Not Running, Agent Alert Gaps.",
-            AlertFamily.Performance => "A monitored server's health: blocking, deadlocks, CPU, long-running queries, space, availability groups, connection loss, custom rules and analysis findings, and any alert the taxonomy does not name.",
-            _ => "One alert by its exact metric_name (as shown in Alert History). Wins over the family route; a recovery (Server Restored, AG Replica Reconnected) routes as the alert it clears.",
+            AlertFamily.Performance => "A monitored server's health: blocking, deadlocks, CPU, long-running queries, space, availability groups, connection loss, custom rules and analysis findings, and any other alert.",
+            _ => "One alert by its exact metric name (as shown in Alert History). Wins over the family route; a recovery (Server Restored, AG Replica Reconnected) routes as the alert it clears.",
         };
     }
 
@@ -318,7 +324,7 @@ public partial class NotificationRouteEditDialog : Window
            "Analysis: *" to its canonical text (#7999), so the grid and the resolver agree about what kind of route this is. */
         Route.MetricMatch = NotificationRouteKinds.MatchToSave(SelectedMatch(), Route.MetricMatch);
 
-        DialogResult = true;
+        _saver.Run(Save);
     }
 
     // ── The route's own generic URL signing key (#5998) ──

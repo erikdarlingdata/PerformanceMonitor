@@ -621,8 +621,9 @@ public sealed class DarlingMcpQueryTagRuleTools
             return new Refused(UnknownServer(server));
         }
 
-        /* #12363: a comment rule reads a tag parsed from a PostgreSQL statement comment, so a SQL Server server never sees the field. */
-        if (field == QueryTagRuleField.Comment && serverId is int sqlServer && !MonitoredEngineKind.IsPostgres(await store.ReadEngineKindAsync(sqlServer, ct)))
+        /* #12363: a comment rule reads a tag parsed from a PostgreSQL statement comment, so a SQL Server server never sees the field.
+           An edit that leaves the server alone is not checked: a removed server has no engine to read (#12968). */
+        if (checkServer && field == QueryTagRuleField.Comment && serverId is int sqlServer && !MonitoredEngineKind.IsPostgres(await store.ReadEngineKindAsync(sqlServer, ct)))
         {
             return new Refused(CommentIsPostgresOnly());
         }

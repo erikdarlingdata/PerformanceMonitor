@@ -132,7 +132,7 @@ public partial class ServerTab : UserControl
     /// which for a covered window is the window's own start.
     /// </summary>
     private void ApplyDataStart() =>
-        RangePicker.DataStartUtc = LiteTimeRange.DataStartFor(OldestRetainedUtc, DateTime.UtcNow);
+        RangePicker.DataStartUtc = _nothingCollected ? null : LiteTimeRange.DataStartFor(OldestRetainedUtc, DateTime.UtcNow);
 
     /// <summary>Redraws the picker's resolved text and its sample-interval note (a live range slides; the schedule can be edited).</summary>
     private void RefreshRangeNotes()

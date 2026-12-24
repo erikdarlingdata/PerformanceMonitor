@@ -254,4 +254,42 @@ public sealed class KnownPatternsPageBehaviourTests
 
         Assert.Equal(-1714925380, body.GetProperty("server_id").GetInt32());
     }
+
+    /// <summary>#12950: a half-typed time or expiry has no value in the browser. It is refused, on a second Save too, not saved as any
+    /// time or never.</summary>
+    [Theory]
+    [InlineData("halfTypedExpiry", "Expires must be a complete date and time, or blank.")]
+    [InlineData("halfTypedTime", "Time of day must be a complete time, or blank.")]
+    public void AHalfTypedTimeOrExpiry_IsRefused_AndASecondSaveSendsNothingEither(string scenario, string message)
+    {
+        var r = Run(scenario);
+
+        Assert.Equal(0, r.GetProperty("writes").GetInt32());
+        Assert.Equal(message, r.GetProperty("message").GetString());
+    }
+
+    /// <summary>#12950: the box holds minutes, so an expiry nobody changed is sent with the stored seconds.</summary>
+    [Fact]
+    public void AnUntouchedExpiry_IsSentAsStored()
+    {
+        Assert.Equal("2030-01-02T03:04:47.000Z", Run("untouchedExpiry").GetProperty("expires").GetString());
+    }
+
+    /// <summary>#12950: a window that is not a whole number from 0 to 720 is refused on the page and nothing is sent. Blank is still
+    /// sent as none. The box is a text box, so half-typed text is not read as blank.</summary>
+    [Fact]
+    public void AWindowThatIsNotAWholeNumberInRange_IsRefused_AndNothingIsSent()
+    {
+        var r = Run("badWindow");
+
+        foreach (var (refused, typed) in r.GetProperty("refused").EnumerateArray().Zip(new[] { "-5", "1.5", "721" }))
+        {
+            Assert.Equal("Window, minutes either side must be a whole number from 0 to 720, or blank for 30.", refused.GetProperty("message").GetString());
+            Assert.Equal(typed, refused.GetProperty("kept").GetString());
+        }
+
+        Assert.Equal(0, r.GetProperty("writesWhileBad").GetInt32());
+        Assert.Equal("text", r.GetProperty("boxType").GetString());
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("blankBody").GetProperty("window_minutes").ValueKind);
+    }
 }

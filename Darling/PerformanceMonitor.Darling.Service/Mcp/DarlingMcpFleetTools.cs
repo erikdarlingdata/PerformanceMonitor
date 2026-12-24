@@ -87,12 +87,15 @@ public sealed class DarlingMcpFleetTools
         "and get_pg_deadlocks has the parsed deadlock reports themselves. total_deadlocks sums deadlock_count, so " +
         "its PostgreSQL part comes from that engine counter, not from the get_pg_deadlocks log reader. A PostgreSQL card's blocking is " +
         "read from its pg_blocking captures: blocking_captures is how many ran in the window, blocking_count is how many of " +
-        "those saw any blocking, and blocking_measured is false (blocking_severity Unknown, blocking_count left out of " +
-        "the fleet total) when none ran. blocking_severity bands the share of the captures actually taken, scaled to " +
+        "those saw any blocking. blocking_severity bands the share of the captures actually taken, scaled to " +
         "the default one-a-minute cadence (blocking_count / blocking_captures * 60, shown as blocking_rate_per_hour), " +
         "against the same per-hour tiers as SQL Server's, so a slower schedule or a young target does not read quieter. " +
         "Fewer than 3 captures in the window is Unknown, and blocking_detail says so. total_blocking_events adds SQL Server " +
         "blocked waits and PostgreSQL blocking captures into one number. " +
+        "A card's blocking_count or deadlock_count of 0 is a measurement only when blocking_measured or " +
+        "deadlock_measured is true: false means its collector did not watch the window to its end, so the severity is " +
+        "Unknown and the rate is null. total_blocking_measured or total_deadlocks_measured false: no card measured it. " +
+        "blocking_servers_measured and deadlock_servers_measured count the cards that did, of total_servers. " +
         "collection_health_age_seconds says how old the COLLECTOR-HEALTH half of the payload is: the per-card " +
         "healthy/failed/collector_count, collector_severity, deadlock_collector_band and deadlock_source, and the " +
         "fleet's servers_with_collection_failures and deadlock_coverage, come from one 7-day scan of the collection " +

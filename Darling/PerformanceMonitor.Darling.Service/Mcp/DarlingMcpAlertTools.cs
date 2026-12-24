@@ -613,6 +613,11 @@ public sealed partial class DarlingMcpAlertTools
                 Action = MuteRuleActions.Normalize(action)
             };
 
+            if (PatternRefusal(rule) is { } scopeProblem)
+            {
+                return Outcome("invalid", scopeProblem);
+            }
+
             if (!rule.TryNormalizeRecurrence(out var recurrenceProblem))
             {
                 return Outcome("invalid", recurrenceProblem + " Nothing was written.");

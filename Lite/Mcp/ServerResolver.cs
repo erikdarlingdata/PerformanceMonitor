@@ -281,6 +281,7 @@ internal static class ServerResolver
     internal static void WireOfflineLookups(LocalDataService dataService, ServerManager serverManager)
     {
         dataService.RegisteredAtUtcLookup = serverId => RegisteredAtUtc(serverManager, serverId);
+        dataService.EngineGatedLookup = (serverId, collector) => McpEngineCapability.IsEngineGated(serverManager, serverId, collector);
         dataService.ServerDisplayNameLookup = serverId => DisplayNameByStorageId(serverManager, serverId);
     }
 

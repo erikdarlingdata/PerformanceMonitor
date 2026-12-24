@@ -6,8 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
-import { renderPanel, panelEmptyStrip, emptyHeadline, setPanelSignal, getPanelSignal, loadingBodyClass, loadingClass, holdBodyClass, filledBodyClass, isEmptyLine, VIZ } from "../../panels.js";
+import { el, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, chartStartNotes, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, dataClaimStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
+import { renderPanel, panelEmptyStrip, emptyHeadline, emptyHeadlineStrip, saysClaim, setPanelSignal, getPanelSignal, loadingBodyClass, loadingClass, holdBodyClass, filledBodyClass, isEmptyLine, VIZ } from "../../panels.js";
 import { estimatedPlotPx } from "../../trend-points.js";
 import { SNAPSHOT_LIST_CAP, snapshotTruncatedNote } from "../active-snapshots.js";
 import { skippedCycleCause, skippedCyclesNote } from "./skipped-cycles.js";
@@ -163,6 +163,21 @@ export function fanout(read, params, specs, intro = null) {
        claims it nor gets the pointer. */
     let saidEmpty = false;
     let saidBy = "";
+    /* #12933: one all-clear window note per read; a second panel beside it does not repeat it. */
+    let notedAllClear = false;
+    /* #13022: the first trimmed chart over one read says where its data starts for all of them. */
+    const chartNotes = chartStartNotes();
+    const floorOf = (spec, drawn) => {
+      const allClear = !!res.data && res.data.status === "empty";
+      if (allClear && notedAllClear) return null;
+      /* #12948: a panel whose own line is the window sentence has said it. */
+      const said = saysClaim(drawn);
+      const build = () => (said ? null : windowFloorStrip(res.data, spec, drawn));
+      const chartStart = spec.viz === "line" && !!res.data && res.data.window_truncated === true && typeof res.data.oldest_shown_utc !== "string";
+      const note = chartStart ? chartNotes(drawn, build) : build();
+      notedAllClear = notedAllClear || (allClear && (said || !!note));
+      return note;
+    };
     specs.forEach((spec, i) => {
       const body = shells[i].body;
       if (hidesPanel(spec, res, shells[i], keys[i])) return;
@@ -177,7 +192,8 @@ export function fanout(read, params, specs, intro = null) {
         if (!saidEmpty && emptyHeadline(spec, res) === res.message) saidBy = spec.title;
         saidEmpty = saidEmpty || emptyHeadline(spec, res) === res.message;
         /* #7552: the pointer names the panel that says why. */
-        return mount(body, [keptWindowStrip(res), windowFloorStrip(res.data, spec), leftOutStrip(res.data, spec), repeats ? emptyStrip("Empty for the same reason as " + (saidBy || "the panel that says why") + ".") : panelEmptyStrip(spec, res)]);
+        const strip = repeats ? emptyStrip("Empty for the same reason as " + (saidBy || "the panel that says why") + ".") : panelEmptyStrip(spec, res);
+        return mount(body, [keptWindowStrip(res), floorOf(spec, strip), leftOutStrip(res.data, spec), strip]);
       }
       try {
         /* #2802: a fanout spec carries no `params` of its own (the window lives on the shared fetch above), so
@@ -196,7 +212,7 @@ export function fanout(read, params, specs, intro = null) {
         /* #7593: `dropWhenNote` names the series and columns the note says are not shown, so the legend and the grid agree with the sentence above them. */
         const drawn = typeof note === "string" && note.trim() && Array.isArray(spec.dropWhenNote) ? withoutKeys(spec, spec.dropWhenNote) : spec;
         /* #12770: `rowsFrom` builds the rows from a nested answer, under the spec's own rowsKey. */
-        const rendered = VIZ[spec.viz](spec.rowsFrom ? { [spec.rowsKey]: spec.rowsFrom(res.data) } : res.data, { ...drawn, read, windowHours: res.keptHours || (params && params.hours), atTime: spec.atTime === false || !params || !params.server ? null : { server: params.server, item: spec.atTimeItem || "queries" } });
+        const rendered = VIZ[spec.viz](spec.rowsFrom ? { ...res.data, [spec.rowsKey]: spec.rowsFrom(res.data) } : res.data, { ...drawn, read, windowHours: res.keptHours || (params && params.hours), atTime: spec.atTime === false || !params || !params.server ? null : { server: params.server, item: spec.atTimeItem || "queries" } });
 
         applyDataSubtitle(shells[i].panel, res.data, spec);
         markPartialSubtitle(shells[i].panel, res.data, spec);
@@ -206,7 +222,7 @@ export function fanout(read, params, specs, intro = null) {
         const below = typeof spec.noteBelowFrom === "function" ? spec.noteBelowFrom(res.data) : null;
         if (isEmptyLine(rendered)) body.className = holdBodyClass(spec);
         else if (loadingClass(spec) === "loading-grid") body.className = filledBodyClass(spec);
-        mount(body, [keptWindowStrip(res), windowFloorStrip(res.data, spec), typeof note === "string" && note.trim() ? noteStrip(spec, note, res.data) : null, leftOutStrip(res.data, spec), rendered, typeof below === "string" && below.trim() ? noteStrip(null, below) : null]);
+        mount(body, [keptWindowStrip(res), floorOf(spec, rendered), typeof note === "string" && note.trim() ? noteStrip(spec, note, res.data) : null, leftOutStrip(res.data, spec), rendered, typeof below === "string" && below.trim() ? noteStrip(null, below) : null]);
       } catch (e) {
         mount(body, errorStrip("Could not render this panel: " + (e && e.message ? e.message : String(e))));
       }
@@ -1229,9 +1245,9 @@ export function serverTrendPanel(server, ctx, kind) {
     const res = await readToolWithinKeptHistory("get_server_trend", { server, metric: spec.metric, hours: ctx.hours }, ctx && ctx.signal, { plotPx: estimatedPlotPx() });
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyStrip(emptyHeadline(spec, res) || spec.emptyText)]);
+    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyHeadlineStrip(spec, res)]);
     const points = res.data.trend || [];
-    if (!points.length) return mount(body, [keptWindowStrip(res), emptyStrip(spec.emptyText)]);
+    if (!points.length) return mount(body, [keptWindowStrip(res), dataClaimStrip(res.data, spec) || emptyStrip(spec.emptyText)]);
     /* #7416: these trends are levels (scheduler tasks, plan cache, tempdb allocated size), so a restart is no step in them and draws no restart strip. */
     mount(body, [
       keptWindowStrip(res),
@@ -1314,9 +1330,9 @@ export function seriesTrendPanel(server, ctx, kind) {
     const res = await readToolWithinKeptHistory("get_server_trend", { server, metric: kind, hours: ctx.hours }, ctx && ctx.signal, { plotPx: estimatedPlotPx() });
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyStrip(emptyHeadline(spec, res) || spec.emptyText)]);
+    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyHeadlineStrip(spec, res)]);
     const series = (res.data.series || []).filter((s) => s && s[spec.seriesKey] != null);
-    if (!series.length) return mount(body, [keptWindowStrip(res), emptyStrip(spec.emptyText)]);
+    if (!series.length) return mount(body, [keptWindowStrip(res), dataClaimStrip(res.data, spec) || emptyStrip(spec.emptyText)]);
     /* #3653 A5: the payload's baseline discontinuities as a notice above the charts. */
     const draw = (chart) => {
       /* A file or collector keeps its colour in every chart of the panel: the palette index is its place in the read, not in the
@@ -1345,7 +1361,7 @@ export function seriesTrendPanel(server, ctx, kind) {
               ...windowFromHours(res.keptHours || ctx.hours),
             }, "series-trend|" + server + "|" + kind + "|" + chart.unit, chartZoomScope(ctx.hours)),
           ]
-        : [el("h4", { text: chart.title }), emptyStrip(chart.empty)];
+        : [el("h4", { text: chart.title }), dataClaimStrip(res.data, spec) || emptyStrip(chart.empty)];
     };
     mount(body, [
       keptWindowStrip(res),

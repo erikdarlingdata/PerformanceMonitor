@@ -94,7 +94,7 @@ VALUES ($1, $2, $3, $4, 5, 500, 'appdb', 'u', 'app', NULL,
             (c, ds, end) => body(c, ds, end, Name(t.Read, window)));
 
     private static Task SeedServerAsync(NpgsqlConnection c, Tool t, string name, DateTime created, DateTime? runsFrom, DateTime end) =>
-        WindowFloorLiveHarness.SeedServerAsync(c, name, created, t.Collector, runsFrom, 30, end, [t.Table], TestContext.Current.CancellationToken);
+        WindowFloorLiveHarness.SeedServerAsync(c, name, created, t.Collector, runsFrom, 10, end, [t.Table], TestContext.Current.CancellationToken);
 
     /// <summary>
     /// #7878, #7910: stores the row, then makes the run that wrote it the collector's newest, because the four state reads call a row
@@ -226,21 +226,106 @@ VALUES ($1, $2, $3, $4, 5, 500, 'appdb', 'u', 'app', NULL,
             await SeedServerAsync(c, t, name, began, began, end);
             var cut = WindowFloorLiveHarness.Parse(await t.Call(ds, name, 3, end));
             Assert.True(cut.GetProperty("hints").GetProperty("window_truncated").GetBoolean(), cut.ToString());
-            Assert.Contains(". " + McpHelpers.CutWindowNothingMessage, Text(cut), StringComparison.Ordinal);
+            Assert.Contains(" was watched, and nothing was found in it.", Text(cut), StringComparison.Ordinal);
             Assert.DoesNotContain(coveredClaim, Text(cut), StringComparison.Ordinal);
             if (read == "get_pg_xmin_horizon")
             {
                 /* The cut factual part claims only the captures the store holds, never the whole window. */
                 Assert.Contains("in the captures the store holds", Text(cut), StringComparison.Ordinal);
                 Assert.DoesNotContain("in this window", Text(cut), StringComparison.Ordinal);
-                Assert.EndsWith(". " + McpHelpers.CutWindowNothingMessage, Text(cut), StringComparison.Ordinal);
+                Assert.EndsWith(" was watched, and nothing was found in it.", Text(cut), StringComparison.Ordinal);
             }
 
             await SeedServerAsync(c, t, name, end.AddDays(-30), end.AddDays(-30), end);
             var covered = WindowFloorLiveHarness.Parse(await t.Call(ds, name, 3, end));
             Assert.False(covered.GetProperty("hints").GetProperty("window_truncated").GetBoolean(), covered.ToString());
             Assert.Contains(coveredClaim, Text(covered), StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain(McpHelpers.CutWindowNothingMessage, Text(covered), StringComparison.Ordinal);
+            Assert.DoesNotContain(" was watched, and nothing was found in it.", Text(covered), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#12948: the all-clear stands only over a range watched to its end. Session states and xmin answer a range with no successful capture before this. These reads take coverage from the logged runs, so a purge does not show here.</summary>
+    [Theory]
+    [InlineData("get_pg_replication_stats", "that is the expected answer", "held stopped failed")]
+    [InlineData("get_pg_autovacuum_health", "the healthy case rather than missing data", "held stopped failed")]
+    [InlineData("get_pg_replication_slots", "so it is not itself retaining WAL", "held stopped failed")]
+    [InlineData("get_pg_session_states", "a real all-clear rather than missing data", "held stopped")]
+    [InlineData("get_pg_xmin_horizon", "Vacuum is free to reclaim dead rows", "held stopped")]
+    public async Task AnAllClear_SaysWhatWasWatched_AgainstDevPostgres(string read, string coveredClaim, string states)
+    {
+        var t = Of(read);
+        await RunAsync(t, "watch", async (c, ds, end, name) =>
+        {
+            foreach (var state in states.Split(' '))
+            {
+                await WindowFloorLiveHarness.SeedWatchStateAsync(c, name, t.Collector, state, end, [t.Table], TestContext.Current.CancellationToken);
+                var root = WindowFloorLiveHarness.Parse(await t.Call(ds, name, 24, end));
+
+                Assert.Equal(state is "held" or "stopped" ? "empty" : "unavailable", root.GetProperty("status").GetString());
+                WindowFloorLiveHarness.AssertWatchState(
+                    root, root.GetProperty(root.TryGetProperty("finding", out _) ? "finding" : "message").GetString()!, state, coveredClaim);
+            }
+        });
+    }
+
+    /// <summary>#12948: the log and event reads call an empty range healthy only where their collector watched it. Instance events answer a failed run before this.</summary>
+    [Theory]
+    [InlineData("pg_deadlocks", "the server had no deadlocks, which is the healthy answer", "held stopped none failed")]
+    [InlineData("pg_log_events", "the server wrote none, which is the healthy answer", "held stopped none failed")]
+    [InlineData("pg_instance_events", "AWS recorded none, which is the healthy answer", "held stopped")]
+    public Task AnEmptyEventRead_SaysWhatWasWatched_AgainstDevPostgres(string collector, string coveredClaim, string states)
+    {
+        var name = "pgwin-event-" + collector.Replace('_', '-');
+        return WindowFloorLiveHarness.RunAsync(ConnectionString, [collector], [name], [collector], async (c, ds, end) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            foreach (var state in states.Split(' '))
+            {
+                await WindowFloorLiveHarness.SeedWatchStateAsync(c, name, collector, state == "none" ? "stopped" : state, end, [collector], ct);
+                if (state == "none")
+                {
+                    await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collection_log WHERE server_name = $1 AND collector_name = $2", name, collector);
+                }
+
+                var root = WindowFloorLiveHarness.Parse(collector switch
+                {
+                    "pg_deadlocks" => await DarlingMcpPgDeadlockTools.GetPgDeadlocks(ds, name, 24, as_of: AsOf(end)),
+                    "pg_log_events" => await DarlingMcpPgLogEventTools.GetPgLogEvents(ds, name, 24, as_of: AsOf(end)),
+                    _ => await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(ds, name, 24, as_of: AsOf(end)),
+                });
+                Assert.True(root.GetProperty("status").GetString() == (state is "held" or "stopped" ? "empty" : "unavailable"), root.ToString());
+                var text = root.GetProperty("message").GetString()!;
+                if (state == "none")
+                {
+                    Assert.Contains("did not run in this range, so nothing was watched.", text, StringComparison.Ordinal);
+                    Assert.DoesNotContain(coveredClaim, text, StringComparison.Ordinal);
+                }
+                else
+                {
+                    WindowFloorLiveHarness.AssertWatchState(root, text, state, coveredClaim);
+                }
+            }
+        });
+    }
+
+    /// <summary>#12948: the index usage and table bloat answers with no snapshot carry the watched-range state under hints.</summary>
+    [Theory]
+    [InlineData("pg_index_usage_stats")]
+    [InlineData("pg_table_bloat_stats")]
+    public Task ANoSnapshotAnswer_CarriesTheWatchState_AgainstDevPostgres(string collector)
+    {
+        var name = "pgwin-nosnap-" + collector.Replace('_', '-');
+        return WindowFloorLiveHarness.RunAsync(ConnectionString, [collector], [name], [collector], async (c, ds, end) =>
+        {
+            await WindowFloorLiveHarness.SeedWatchStateAsync(c, name, collector, "failed", end, [collector], TestContext.Current.CancellationToken);
+            var root = WindowFloorLiveHarness.Parse(collector == "pg_index_usage_stats"
+                ? await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(ds, name, 24, as_of: AsOf(end))
+                : await DarlingMcpPgTableBloatTools.GetPgTableBloat(ds, name, 24, as_of: AsOf(end)));
+
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            var hints = root.GetProperty("hints");
+            Assert.Equal("every_run_failed", hints.GetProperty("window_state").GetString());
+            Assert.Contains("and no run succeeded", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
         });
     }
 
@@ -318,6 +403,38 @@ VALUES ($1, $2, $3, $4, 5, 500, 'appdb', 'u', 'app', NULL,
             Assert.Equal(aurora, cutMessage.StartsWith("No standby was streaming", StringComparison.Ordinal));
             Assert.Equal(!aurora, cutMessage.StartsWith("No replica was connected", StringComparison.Ordinal));
             Assert.DoesNotContain("expected answer", cutMessage, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData("get_pg_session_states")]
+    [InlineData("get_pg_xmin_horizon")]
+    public async Task RowsInAPartlyKeptWindow_AreCountedAgainstTheCapturesFromWhereTheRowsStart_AgainstDevPostgres(string read)
+    {
+        var t = Of(read);
+        await RunAsync(t, "kept-part", async (c, ds, end, name) =>
+        {
+            /* #12933: a week that ends 25 days ago; the rows are kept 30 days, the runs longer. */
+            var until = end.AddDays(-25);
+            await SeedServerAsync(c, t, name, end.AddDays(-50), null, end);
+            foreach (var at in new[] { end.AddDays(-31.5), end.AddDays(-31), end.AddDays(-28) })
+            {
+                await WindowFloorLiveHarness.SeedRunAsync(c, name, t.Collector, "SUCCESS", at, TestContext.Current.CancellationToken);
+            }
+
+            await SeedRowAsync(t, c, name, until.AddMinutes(-5));
+            if (read == "get_pg_session_states")
+            {
+                await WindowFloorLiveHarness.SeedRunAsync(c, name, t.Collector, "SUCCESS", until.AddMinutes(-5), TestContext.Current.CancellationToken);
+            }
+
+            var root = WindowFloorLiveHarness.Parse(await t.Call(ds, name, 168, until));
+
+            Assert.Equal(2, root.GetProperty("captures_in_window").GetInt64());
+            if (read == "get_pg_xmin_horizon")
+            {
+                Assert.Equal(50, root.GetProperty("holders")[0].GetProperty("pct_of_window_winning").GetDouble());
+            }
         });
     }
 }

@@ -121,7 +121,8 @@ public sealed class CollectionLogToolTests : IClassFixture<SharedDuckDbFixture>,
 
         var quiet = await McpHealthTools.GetCollectionLog(service, _serverManager, ServerName, 1, 200);
         var quietRoot = JsonDocument.Parse(quiet).RootElement;
-        Assert.Equal("empty", quietRoot.GetProperty("status").GetString());
+        Assert.Equal("unavailable", quietRoot.GetProperty("status").GetString());
+        Assert.Equal("not_held", quietRoot.GetProperty("hints").GetProperty("window_state").GetString());
         var quietText = quietRoot.GetProperty("message").GetString()!;
         Assert.DoesNotContain("EVER", quietText, StringComparison.Ordinal);
         Assert.Equal($"No collector runs recorded for {ServerName} in the last 1 hour. {McpHelpers.CutWindowNothingReadMessage}", quietText);

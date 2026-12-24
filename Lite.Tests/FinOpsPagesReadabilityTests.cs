@@ -369,7 +369,8 @@ public sealed class FinOpsPagesReadabilityTests
             }
         }
 
-        if (!Descendants(card).OfType<TextBlock>().Any(t => t.Text.Contains("last 24 hours", StringComparison.Ordinal) && t.Text.Contains("whole day", StringComparison.Ordinal)))
+        if (!Descendants(card).OfType<TextBlock>().Select(System.Windows.Automation.AutomationProperties.GetHelpText)
+                .Any(t => t.Contains("last 24 hours", StringComparison.Ordinal) && t.Contains("whole day", StringComparison.Ordinal)))
         {
             found.Add("the card does not say that the badge covers the last 24 hours and each row a whole day");
         }
@@ -387,7 +388,7 @@ public sealed class FinOpsPagesReadabilityTests
     {
         var host = (Panel)VisualTreeHelper.GetParent(grid);
         var sentences = Descendants(host).OfType<TextBlock>()
-            .Where(t => t.IsVisible && t.ActualWidth > 0 && t.Text.StartsWith("No ", StringComparison.Ordinal) && !Descendants(grid).Contains(t))
+            .Where(t => t.IsVisible && t.ActualWidth > 0 && (t.Name.EndsWith("NoDataMessage", StringComparison.Ordinal) || t.Text.StartsWith("No ", StringComparison.Ordinal)) && !Descendants(grid).Contains(t))
             .ToList();
         if (sentences.Count != 1)
         {

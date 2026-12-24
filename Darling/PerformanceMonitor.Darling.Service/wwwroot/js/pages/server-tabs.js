@@ -41,7 +41,7 @@
 
 import { el, makeActivatable, captionStrip, daysText, activeRangeEnd } from "../util.js";
 import { worstFirst, emptyShare, VIZ } from "../panels.js";
-import { PG_INDEX_CANDIDATE_COLUMNS, candidateRows, sourceNotesText, indexCandidatesRender } from "./pg-index-candidates.js";
+import { PG_INDEX_CANDIDATE_COLUMNS, candidateRows, sourceNotesText, noCandidateText, indexCandidatesRender } from "./pg-index-candidates.js";
 import { lazyPanel, lazyPanels } from "../lazy-panels.js";
 import { memoryGrantChartPanels } from "./memory-grant-charts.js";
 import { statsHistoryColumn } from "./stats-history.js";
@@ -55,7 +55,7 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs/pg-activity.js";
 import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
 import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_AUDIT_COLUMNS } from "./server-tabs/pg-config.js";
@@ -468,6 +468,7 @@ export const SERVER_TABS = [
           atTimeItem: "blocking",
           sourceKey: "source",
           rowsKey: "blocking_duration",
+          windowKey: "windows.blocking",
           xKey: "time",
           series: BLOCKING_SEVERITY_SERIES,
           emptyText:
@@ -480,6 +481,7 @@ export const SERVER_TABS = [
           viz: "line",
           atTimeItem: "deadlocks",
           rowsKey: "deadlock_severity",
+          windowKey: "windows.deadlocks",
           xKey: "time",
           series: DEADLOCK_SEVERITY_SERIES,
           emptyText: DEADLOCKS_EMPTY_TEXT,
@@ -788,6 +790,7 @@ export const SERVER_TABS = [
           dbScope: "server",
           viz: "table",
           rowsKey: "qs_overhead.wait_stats.included",
+          windowKey: "qs_overhead.wait_stats.window",
           floorKey: "window",
           armSpan: { key: "wait_effective_hours_back", subject: "The QDS wait table" },
           columns: QS_OVERHEAD_WAIT_COLUMNS,
@@ -1597,6 +1600,7 @@ export const POSTGRES_TABS = [
           viz: "table",
           rowsKey: "databases",
           columns: PG_SESSION_ENDING_COLUMNS,
+          noteBelowFrom: pgSessionEndingNote,
           emptyText: "No databases to list.",
         },
       ]),
@@ -1876,9 +1880,11 @@ export const POSTGRES_TABS = [
           title: "Recommendations",
           subtitle: ctx.label + ", advice only: nothing here is run by the product",
           viz: "table",
-          /* The advice is built from the newest snapshot, not a window aggregate, so the data-start note does not apply (#12374). */
+          /* The advice is built from the newest snapshot, not a window aggregate, so the data-start note draws only over an empty answer (#12374). */
           windowNote: false,
           rowsKey: "recommendations.items",
+          /* #13021: no advice over a range that was not watched shows the read's sentence. */
+          windowKey: "recommendations.window",
           columns: PG_VACUUM_ADVICE_COLUMNS,
           noteFrom: pgVacuumAdviceBasis,
           noteQuiet: true,
@@ -2283,7 +2289,7 @@ export const POSTGRES_TABS = [
         "No index candidate in this window. The sources are the pg_qualstats predicate samples and the daily foreign key capture.",
         2,
         null, null, null, null, null, null, false, null,
-        false, { orderRows: candidateRows, noteFrom: sourceNotesText, render: indexCandidatesRender(VIZ.table), loadingViz: "table" }
+        false, { orderRows: candidateRows, noteFrom: sourceNotesText, emptyFrom: noCandidateText, render: indexCandidatesRender(VIZ.table), loadingViz: "table" }
       ),
       ];
     },
@@ -2347,7 +2353,7 @@ export const POSTGRES_TABS = [
         deadlocks: "get_pg_deadlocks",
         config: "get_pg_server_config_changes",
         logs: "get_pg_log_events",
-        vacuum: "get_pg_autovacuum_health",
+        vacuum: "get_pg_log_events",
         events: "get_pg_instance_events",
         alerts: "get_alert_history",
         top: "get_pg_top_queries",

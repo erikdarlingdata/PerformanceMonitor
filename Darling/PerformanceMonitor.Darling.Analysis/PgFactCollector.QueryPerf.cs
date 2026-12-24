@@ -1506,9 +1506,16 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 context.TimeRangeStart.AddDays(-(PlanRegressionWindowDays + PlanRegressionSkewMarginDays)));
 
             /* #3953: the latest-snapshot interval table where its coverage holds everything this read would read,
-               raw otherwise. Decided once here and recorded, so the drill-down reads the same source. */
-            var readsTable = await QueryStoreIntervalLatest.ReadsTableAsync(
+               raw otherwise. Decided once here and recorded, so the drill-down reads the same source. A failed decision throws when raw holds
+               none of the window, and the catch below records it (#13010). */
+            var (readsTable, decisionError) = await QueryStoreIntervalLatest.ResolveSourceAsync(
                 connection, context.ServerId, collectionBound, FactCommandTimeoutSeconds, _logger, context.CancellationToken);
+            if (decisionError is not null)
+            {
+                await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(
+                    decisionError, _postgres, [context.ServerId], AsNaive(context.TimeRangeEnd), FactCommandTimeoutSeconds, context.CancellationToken);
+            }
+
             context.PlanRegressionReadsIntervalTable = readsTable;
 
             /* #5448: the closed days that are fully built, only when the table is the source. Any failure is an empty set and the read below

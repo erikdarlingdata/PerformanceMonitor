@@ -12,6 +12,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 
@@ -25,11 +26,30 @@ public partial class CollectorScheduleEditorWindow : Window
     private List<CollectorSchedule> _editingSchedules = new();
     private bool _suppressPresetChange;
     private bool _isEditingDefault;
+    private (CollectorSchedule Item, DataGridColumn Column)? _badCell;   // a number cell whose text is not a number (#12969)
+    private string _shownCells = "";   // the cells as last shown, to tell whether there are unsaved edits (#12969)
+    private bool _restoringUseDefault;
+    private bool _allowClose;
 
     /// <summary>
     /// True if the user saved changes.
     /// </summary>
     public bool Saved { get; private set; }
+
+    /// <summary>How "Reset to Defaults" and "Apply Default to All Servers" ask to go on (text, caption, icon), a Yes/No message box unless a test sets it.</summary>
+    internal Func<string, string, MessageBoxImage, MessageBoxResult> AskYesNo { get; set; } =
+        static (text, caption, image) => MessageBox.Show(text, caption, MessageBoxButton.YesNo, image);
+
+    /// <summary>How unsaved changes are asked about before they are left (#12969), a Yes/No/Cancel message box unless a test sets it.</summary>
+    internal Func<MessageBoxResult> AskLeave { get; set; }
+
+    /// <summary>How the Save shows a refusal, a message box unless a test sets it.</summary>
+    internal Action<string> ShowSaveMessage { get; set; } =
+        static text => MessageBox.Show(text, "Collector Schedules", MessageBoxButton.OK, MessageBoxImage.Warning);
+
+    private MessageBoxResult AskLeaveInABox() => MessageBox.Show(this,
+            "There are unsaved changes. Yes saves them, No discards them, and Cancel keeps editing.",
+            "Save changes?", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
 
     /// <summary>
     /// Opens the editor for a specific server's schedule.
@@ -40,15 +60,16 @@ public partial class CollectorScheduleEditorWindow : Window
         string serverId,
         string serverDisplayName)
     {
+        AskLeave = AskLeaveInABox;
         InitializeComponent();
         _scheduleManager = scheduleManager;
         _serverManager = serverManager;
         _serverId = serverId;
         _isEditingDefault = false;
 
-        Title = $"Collector Schedules - {serverDisplayName}";
-        HeaderText.Text = $"Collector Schedules - {serverDisplayName}";
-        SubHeaderText.Text = $"Server: {serverDisplayName}";
+        Title = $"Collector Schedules: {serverDisplayName}";
+        HeaderText.Text = $"Collector Schedules: {serverDisplayName}";
+        SubHeaderText.Text = "This server's custom schedule.";
 
         SetupCopyFromServerCombo();
         LoadServerSchedule();
@@ -63,6 +84,7 @@ public partial class CollectorScheduleEditorWindow : Window
         ScheduleManager scheduleManager,
         ServerManager serverManager)
     {
+        AskLeave = AskLeaveInABox;
         InitializeComponent();
         _scheduleManager = scheduleManager;
         _serverManager = serverManager;
@@ -70,19 +92,105 @@ public partial class CollectorScheduleEditorWindow : Window
 
         Title = "Default Collector Schedule";
         HeaderText.Text = "Default Collector Schedule";
-        SubHeaderText.Text = "This schedule applies to all servers without a custom override.";
+        SubHeaderText.Text = "The schedule for every server without its own override.";
 
         /* Hide server-specific controls */
         UseDefaultCheckBox.Visibility = Visibility.Collapsed;
         CopyFromDefaultButton.Visibility = Visibility.Collapsed;
 
-        _editingSchedules = CloneScheduleList(_scheduleManager.GetDefaultSchedule());
-        ScheduleGrid.ItemsSource = _editingSchedules;
-        DetectActivePreset();
+        LoadDefaultSchedule();
         SetDeltaBoundHint();
         SetLookBackHint();
         SetRunAtHint();
         RefreshNextRunText();
+    }
+
+    private void LoadDefaultSchedule()
+    {
+        _editingSchedules = CloneScheduleList(_scheduleManager.GetDefaultSchedule());
+        _shownCells = CellsAsText();
+        BindGrid();
+        DetectActivePreset();
+    }
+
+    /* A new ItemsSource is filtered again, so every bind goes through here. */
+    private void BindGrid()
+    {
+        ScheduleGrid.ItemsSource = null;
+        ScheduleGrid.ItemsSource = _editingSchedules;
+        _badCell = null;
+        ApplyFilter();
+    }
+
+    private void ApplyFilter() =>
+        CollectorScheduleFilter.Apply(ScheduleGrid, _editingSchedules, s => s.Name, s => s.Enabled,
+            FilterBox.Text, DisabledOnlyCheckBox.IsChecked == true, NoMatchText);
+
+    private void Filter_Changed(object sender, RoutedEventArgs e) => ApplyFilter();
+
+    private void FilterBox_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Escape && FilterBox.Text.Length > 0)
+        {
+            FilterBox.Clear();
+            e.Handled = true;   /* clears the text instead of closing the window; Escape in an empty box still cancels */
+        }
+    }
+
+    private void ResetDefaults_Click(object sender, RoutedEventArgs e)
+    {
+        var result = AskYesNo(
+            "Replace the current values with the built-in default frequencies and retention, and clear every run time?",
+            "Reset to Defaults", MessageBoxImage.Question);
+
+        if (result != MessageBoxResult.Yes) return;
+
+        _editingSchedules = ScheduleManager.GetDefaultSchedules();
+        BindGrid();
+        DetectActivePreset();
+        RefreshNextRunText();
+    }
+
+    /* Written at once, apart from Save, and the window re-reads so it shows what is stored. */
+    private void ApplyDefaultToAll_Click(object sender, RoutedEventArgs e)
+    {
+        var result = AskYesNo(
+            "Reset every server to the default schedule?\n\n" +
+            "This removes all per-server schedule overrides and run times; the default schedule and run times are not changed. " +
+            "This can't be undone.",
+            "Apply Default to All Servers", MessageBoxImage.Warning);
+
+        if (result != MessageBoxResult.Yes) return;
+
+        /* The re-read below drops what is typed and not saved. */
+        if (CellsChanged() && !ConfirmLeave()) return;
+
+        int removed;
+        try
+        {
+            removed = _scheduleManager.RemoveAllServerOverrides();
+        }
+        catch (Exception ex)
+        {
+            ShowSaveMessage($"Could not save the collector schedules: {ex.Message}");
+            return;
+        }
+
+        Saved = true;
+
+        if (_isEditingDefault)
+        {
+            LoadDefaultSchedule();
+            RefreshNextRunText();
+        }
+        else
+        {
+            LoadServerSchedule();
+        }
+
+        StatusText.Text = removed == 0
+            ? "No server had its own schedule."
+            : $"Removed {removed} server schedule override(s). Every server now follows the default schedule.";
     }
 
     private void SetupCopyFromServerCombo()
@@ -108,7 +216,8 @@ public partial class CollectorScheduleEditorWindow : Window
         UseDefaultCheckBox.IsChecked = usesDefault;
 
         _editingSchedules = CloneScheduleList(_scheduleManager.GetSchedulesForServer(_serverId!));
-        ScheduleGrid.ItemsSource = _editingSchedules;
+        _shownCells = CellsAsText();
+        BindGrid();
         UpdateEditableState(usesDefault);
         DetectActivePreset();
         SetRunAtHint();
@@ -124,6 +233,7 @@ public partial class CollectorScheduleEditorWindow : Window
         CopyFromDefaultButton.IsEnabled = editable;
         CopyFromServerButton.IsEnabled = editable;
         CopyFromServerCombo.IsEnabled = editable;
+        ResetDefaultsButton.IsEnabled = editable;
 
         StatusText.Text = usesDefault
             ? "Using default schedule (read-only). Uncheck 'Use default schedule' to customize this server."
@@ -132,17 +242,32 @@ public partial class CollectorScheduleEditorWindow : Window
 
     private void UseDefaultCheckBox_Changed(object sender, RoutedEventArgs e)
     {
-        if (_isEditingDefault) return;
+        if (_isEditingDefault || _restoringUseDefault) return;
 
         bool usesDefault = UseDefaultCheckBox.IsChecked == true;
+        if (CellsChanged())
+        {
+            /* A Save writes by this box, so it shows its old state while the question is open. */
+            SetUseDefault(!usesDefault);
+            if (!ConfirmLeave()) return;
+            SetUseDefault(usesDefault);
+        }
 
         /* Reset to a fresh copy of the default schedule; UpdateEditableState makes it read-only when 'use default' is checked. */
         _editingSchedules = CloneScheduleList(_scheduleManager.GetDefaultSchedule());
-        ScheduleGrid.ItemsSource = _editingSchedules;
+        _shownCells = CellsAsText();
+        BindGrid();
 
         UpdateEditableState(usesDefault);
         DetectActivePreset();
         RefreshNextRunText();
+    }
+
+    private void SetUseDefault(bool value)
+    {
+        _restoringUseDefault = true;
+        UseDefaultCheckBox.IsChecked = value;
+        _restoringUseDefault = false;
     }
 
     private void DetectActivePreset()
@@ -192,8 +317,7 @@ public partial class CollectorScheduleEditorWindow : Window
         }
 
         ScheduleManager.ApplyPreset(_editingSchedules, presetName);
-        ScheduleGrid.ItemsSource = null;
-        ScheduleGrid.ItemsSource = _editingSchedules;
+        BindGrid();
         DetectActivePreset();
         RefreshNextRunText();
     }
@@ -209,7 +333,7 @@ public partial class CollectorScheduleEditorWindow : Window
         if (result != MessageBoxResult.Yes) return;
 
         _editingSchedules = CloneScheduleList(_scheduleManager.GetDefaultSchedule());
-        ScheduleGrid.ItemsSource = _editingSchedules;
+        BindGrid();
         DetectActivePreset();
         RefreshNextRunText();
     }
@@ -228,15 +352,29 @@ public partial class CollectorScheduleEditorWindow : Window
         if (result != MessageBoxResult.Yes) return;
 
         _editingSchedules = CloneScheduleList(_scheduleManager.GetSchedulesForServer(sourceServerId));
-        ScheduleGrid.ItemsSource = _editingSchedules;
+        BindGrid();
         DetectActivePreset();
         RefreshNextRunText();
     }
 
     private void SaveButton_Click(object sender, RoutedEventArgs e)
     {
-        /* Flush any in-progress cell edit into the bound items before we read them. */
-        ScheduleGrid.CommitEdit(DataGridEditingUnit.Row, true);
+        if (Save())
+        {
+            _allowClose = true;
+            Close();
+        }
+    }
+
+    /// <summary>Saves what is on screen. False when it was refused, which the person has then been told.</summary>
+    private bool Save()
+    {
+        if (!CommitCells() && _badCell is { } bad)
+        {
+            ShowSaveMessage(BadCellRefusal(bad.Item, bad.Column));
+            FocusCell(bad.Item, bad.Column);
+            return false;
+        }
 
         /* #4938: a blank Run at cell is no run time, and the file carries run_at only where one is set. */
         foreach (var row in _editingSchedules)
@@ -245,38 +383,53 @@ public partial class CollectorScheduleEditorWindow : Window
         }
 
         bool revertingToDefault = !_isEditingDefault && UseDefaultCheckBox.IsChecked == true;
-        if (!revertingToDefault && !ValidateSchedule(out var error))
+        if (!revertingToDefault && !ValidateSchedule(out var error, out var badRunAt))
         {
-            MessageBox.Show(error, "Collector Schedules", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
+            /* The refused row may be hidden by the filter. */
+            var refused = ScheduleGrid.SelectedItem;
+            FilterBox.Clear();
+            DisabledOnlyCheckBox.IsChecked = false;
+            if (refused != null)
+            {
+                ScheduleGrid.SelectedItem = refused;
+                ScheduleGrid.ScrollIntoView(refused);
+            }
+
+            ShowSaveMessage(error);
+            if (badRunAt is not null)
+            {
+                FocusCell(badRunAt, RunAtColumn);
+            }
+
+            return false;
         }
 
-        if (_isEditingDefault)
+        try
         {
-            /* Save to default schedule */
-            foreach (var edited in _editingSchedules)
+            if (_isEditingDefault)
             {
-                _scheduleManager.UpdateSchedule(edited.Name,
-                    enabled: edited.Enabled,
-                    frequencyMinutes: edited.FrequencyMinutes,
-                    retentionDays: edited.RetentionDays,
-                    runAt: edited.RunAt,
-                    changeRunAt: true);
+                /* Save to default schedule */
+                _scheduleManager.UpdateDefaultSchedule(_editingSchedules);
+            }
+            else if (UseDefaultCheckBox.IsChecked == true)
+            {
+                /* Revert to default — remove override */
+                _scheduleManager.RemoveServerOverride(_serverId!);
+            }
+            else
+            {
+                /* Save per-server override */
+                _scheduleManager.SetScheduleForServer(_serverId!, _editingSchedules);
             }
         }
-        else if (UseDefaultCheckBox.IsChecked == true)
+        catch (Exception ex)
         {
-            /* Revert to default — remove override */
-            _scheduleManager.RemoveServerOverride(_serverId!);
-        }
-        else
-        {
-            /* Save per-server override */
-            _scheduleManager.SetScheduleForServer(_serverId!, _editingSchedules);
+            ShowSaveMessage($"Could not save the collector schedules: {ex.Message}");
+            return false;
         }
 
         Saved = true;
-        Close();
+        return true;
     }
 
     private void CancelButton_Click(object sender, RoutedEventArgs e)
@@ -291,8 +444,9 @@ public partial class CollectorScheduleEditorWindow : Window
     /// <summary>Refuses a schedule the pipeline can't honor before it is saved (mirrors the Darling
     /// viewer's editor): negative frequency, a Look back under a day, or a delta-family cadence past the
     /// gap-policy cap (#3532) — the message names the policy so the refusal isn't mysterious.</summary>
-    private bool ValidateSchedule(out string error)
+    private bool ValidateSchedule(out string error, out CollectorSchedule? badRunAt)
     {
+        badRunAt = null;
         foreach (var item in _editingSchedules)
         {
             if (ScheduleManager.FrequencyError(item.Name, item.FrequencyMinutes) is string frequencyError)
@@ -307,12 +461,12 @@ public partial class CollectorScheduleEditorWindow : Window
                 return false;
             }
 
-            /* #4938: the run time's own texts (a bad time, or a collector that runs more often than once a day). They
-               do not name the row, so the row is selected. */
+            /* #4938: the run time's own texts (a bad time, or a collector that runs more often than once a day). A bad time's
+               text does not name the row. */
             if (ScheduleManager.RunAtError(item.Name, item.FrequencyMinutes, item.RunAt) is string runAtError)
             {
-                ScheduleGrid.SelectedItem = item;
-                error = runAtError;
+                badRunAt = item;
+                error = runAtError == CollectorRunTime.InvalidRunAtMessage ? $"'{item.Name}': {runAtError}" : runAtError;
                 return false;
             }
         }
@@ -324,10 +478,10 @@ public partial class CollectorScheduleEditorWindow : Window
     /// <summary>#4938: what the Run at column means, and the sentence that says Lite runs a collector only while it is open.</summary>
     private void SetRunAtHint()
     {
-        RunAtHintText.Text =
-            "Run at is an optional 24-hour time (HH:MM) on the monitored server's clock, for a collector that runs once a day " +
-            "or less often (a frequency of 1440 minutes or a multiple of it, or an on-load collector). Each server runs within " +
-            $"the hour after that time, at its own minute. {ScheduleManager.RunAtLiteClosedNote}";
+        RunAtHintText.Text = $"Run at: server time, for collectors that run daily or less often. {ScheduleManager.RunAtLiteClosedNote}";
+        RunAtHintText.ToolTip =
+            "An optional 24-hour time (HH:MM) on the monitored server's clock, for a collector with a frequency of 1440 minutes " +
+            "or a multiple of it, or an on-load collector. Each server runs within the hour after that time, at its own minute.";
     }
 
     /// <summary>#4938: lists when each collector that has a run time runs next, so a collector that waits for its time shows when.
@@ -343,6 +497,96 @@ public partial class CollectorScheduleEditorWindow : Window
     private void ScheduleGrid_RowEditEnding(object? sender, DataGridRowEditEndingEventArgs e)
     {
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(RefreshNextRunText));
+    }
+
+    private void ScheduleGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e) => TrackBadCell(e);
+
+    /// <summary>Notes a number cell whose text its column cannot store (#12969), by the same source update and error check the grid's
+    /// own commit runs. The grid then leaves the cell in edit with the old number behind it, whichever cell the person goes to next.</summary>
+    private void TrackBadCell(DataGridCellEditEndingEventArgs e)
+    {
+        if (e.EditingElement is not TextBox box || e.Row.Item is not CollectorSchedule item)
+        {
+            return;
+        }
+
+        var bad = false;
+        if (e.EditAction == DataGridEditAction.Commit)
+        {
+            box.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+            bad = Validation.GetHasError(box);
+        }
+
+        if (bad)
+        {
+            _badCell = (item, e.Column);
+        }
+        else if (_badCell is { } known && ReferenceEquals(known.Item, item) && known.Column == e.Column)
+        {
+            _badCell = null;
+        }
+    }
+
+    /// <summary>Commits the cell being edited, and a bad cell the person left earlier. False when a cell still holds no number.</summary>
+    private bool CommitCells()
+    {
+        ScheduleGrid.CommitEdit(DataGridEditingUnit.Row, true);
+        if (_badCell is { } bad)
+        {
+            ScheduleGrid.CurrentCell = new DataGridCellInfo(bad.Item, bad.Column);
+            ScheduleGrid.CommitEdit(DataGridEditingUnit.Row, true);
+        }
+
+        return _badCell is null;
+    }
+
+    /// <summary>Puts the keyboard in one cell, in edit.</summary>
+    private void FocusCell(CollectorSchedule item, DataGridColumn column)
+    {
+        ScheduleGrid.SelectedItem = item;
+        ScheduleGrid.ScrollIntoView(item, column);
+        ScheduleGrid.CurrentCell = new DataGridCellInfo(item, column);
+        if (column.GetCellContent(item) is TextBox editor)
+        {
+            editor.Focus();
+            return;
+        }
+
+        ScheduleGrid.Focus();
+        ScheduleGrid.BeginEdit();
+    }
+
+    private string BadCellRefusal(CollectorSchedule item, DataGridColumn column)
+    {
+        var range = column == LookBackColumn ? "of 1 or more"
+            : CollectorDeltaCalculator.IsDeltaFamily(item.Name) ? $"from 0 to {CollectorDeltaCalculator.MaxDeltaFrequencyMinutes}"
+            : "of 0 or more";
+        return $"{column.Header} for {item.Name} must be a whole number {range}.";
+    }
+
+    /// <summary>The grid's cells as text, to tell whether anything was changed since they were shown.</summary>
+    private string CellsAsText() => string.Join('\n', _editingSchedules.Select(s =>
+        $"{s.Name}|{s.Enabled}|{s.FrequencyMinutes}|{s.RetentionDays}|{ScheduleManager.NormalizeRunAt(s.RunAt)}"));
+
+    private bool CellsChanged() => !CommitCells() || CellsAsText() != _shownCells;
+
+    private bool HasUnsavedChanges() =>
+        CellsChanged() || (!_isEditingDefault && UseDefaultCheckBox.IsChecked == _scheduleManager.HasServerOverride(_serverId!));
+
+    /// <summary>Asks what to do with unsaved changes (#12969). True when they were saved or discarded, false to stay.</summary>
+    private bool ConfirmLeave() => AskLeave() switch
+    {
+        MessageBoxResult.No => true,
+        MessageBoxResult.Yes => Save(),
+        _ => false,
+    };
+
+    private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (!_allowClose && HasUnsavedChanges() && !ConfirmLeave())
+        {
+            e.Cancel = true;
+        }
     }
 
     /// <summary>The always-visible cadence-cap note under the grid, built from the shared constants so
@@ -369,9 +613,9 @@ public partial class CollectorScheduleEditorWindow : Window
     private void SetLookBackHint()
     {
         LookBackHintText.Text =
-            "Look back (days) deletes nothing. The query_store collector reads it as how far back its Query Store backfill goes. " +
-            $"Lite keeps rows for {ArchiveService.HotDataDays} days, then moves them to archive files, " +
-            $"and deletes an archive file after about {RetentionService.ArchiveRetentionMonths} months, whatever this column says.";
+            "Look back (days) deletes nothing. It sets how far back Query Store backfill goes. " +
+            $"Lite archives rows after {ArchiveService.HotDataDays} days " +
+            $"and deletes archives after about {RetentionService.ArchiveRetentionMonths} months, whatever this column says.";
     }
 
     private static List<CollectorSchedule> CloneScheduleList(IReadOnlyList<CollectorSchedule> source)

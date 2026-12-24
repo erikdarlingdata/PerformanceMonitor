@@ -132,7 +132,7 @@ public sealed class OfflineServerCardTests
         var found = Shown(Card(isOnline: false, ServerFreshness.Offline), card =>
         {
             var visible = Descendants<TextBlock>(card).Where(t => t.IsVisible).Select(t => t.Text).ToList();
-            return (Offline: visible.Count(t => t == "Offline"), Cross: visible.Count(t => t == "✗"));
+            return (Offline: visible.Count(t => t.StartsWith("Offline", StringComparison.Ordinal)), Cross: visible.Count(t => t == "✗"));
         });
 
         Assert.Equal(1, found.Offline);

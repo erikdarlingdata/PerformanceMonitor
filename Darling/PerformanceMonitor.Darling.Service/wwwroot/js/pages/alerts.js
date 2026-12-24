@@ -24,7 +24,7 @@
  */
 
 import { countWord } from "../plain-text.js";
-import { el, mount, readTool, apiSend, buildQuery, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, disclosure,
+import { el, mount, readTool, apiSend, buildQuery, loadingStrip, errorStrip, emptyStrip, dataClaimStrip, plainEmptyStrip, noticeStrip, disclosure,
          ALERT_STATE_LABELS, applyFormat, alertDeliveryState, parseUtc, localizeAlertDetail, rowsUnder, storeHash, NO_MESSAGE_TEXT_PREFIX, isStateZero } from "../util.js";
 import { VIZ, reapplyGridSort, gridRowOf, gridRowShown } from "../panels.js";
 import { copyText } from "../grid-tools.js";
@@ -967,6 +967,7 @@ async function refreshAlerts(state) {
     mount(state.tableBox, res.kind === "error" ? errorStrip(res.message) : emptyAlertsStrip(res));
     return;
   }
+  state.answer = res.data;
   state.alerts = trimAlertsToStart(res.data.alerts || [], req.startMs);
   state.drawnParams = JSON.stringify(req.params);
   state.truncated = res.data.truncated === true;
@@ -990,7 +991,7 @@ function drawAlerts(state) {
   if (!rows.length) {
     state.tbody = null;
     state.rowMap = null;
-    mount(state.tableBox, emptyStrip(q ? 'No alerts match "' + state.filter.value + '".' : "No alerts in this window."));
+    mount(state.tableBox, q ? emptyStrip('No alerts match "' + state.filter.value + '".') : dataClaimStrip(state.answer) || emptyStrip("No alerts in this window."));
     return;
   }
 

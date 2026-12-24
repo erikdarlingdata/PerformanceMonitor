@@ -21,7 +21,7 @@ public static class BlockingChainViewerProjection
 {
     /// <summary>What the Block Chain window shows when no reconstructed chain holds the clicked session.</summary>
     public const string EmptyStateDetail =
-        "No blocking was captured for this session in the selected time range, from either the " +
+        "No blocking was captured for this session in this window, from either the " +
         "blocked-process-report Extended Event or the always-on DMV blocking snapshot. Its wait may not " +
         "have overlapped a collection in this window.";
 

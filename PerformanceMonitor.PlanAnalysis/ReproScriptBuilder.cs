@@ -142,8 +142,20 @@ public static partial class ReproScriptBuilder
             warnings.Add("Query has parameter declarations but no parameters found in plan. This typically indicates local variables without sniffed values.");
         }
 
+        /* The first statement of a cached module plan carries the module's header (#12920). SQL Server refuses it in this
+           script: a header must open its batch, and sp_executesql takes none beside a parameter list. */
+        var headerNames = VariableReferenceScanner.HeaderDeclaredNames(cleanedQuery);
+        if (VariableReferenceScanner.OpensWithHeader(cleanedQuery))
+        {
+            var undeclared = headerNames.Except(safeParameters.Select(p => p.Name), StringComparer.OrdinalIgnoreCase).ToList();
+            var declare = undeclared.Count > 0 ? $" and declare {string.Join(", ", undeclared)} with values" : "";
+            warnings.Add($"Query text starts with a procedure or function header, so this script does not run as it is. Remove the header{declare} before executing.");
+        }
+
         /* Check for @variables in query text that aren't in the extracted parameters */
-        var unresolvedVars = FindUnresolvedVariables(cleanedQuery, parameters);
+        var unresolvedVars = FindUnresolvedVariables(cleanedQuery, parameters)
+            .Except(headerNames, StringComparer.OrdinalIgnoreCase)
+            .ToList();
         if (unresolvedVars.Count > 0)
         {
             warnings.Add($"Variables in query without values: {string.Join(", ", unresolvedVars)}. These may be local variables: fill in values before executing.");

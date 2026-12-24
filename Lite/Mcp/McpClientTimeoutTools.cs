@@ -60,7 +60,7 @@ public sealed class McpClientTimeoutTools
                         ?? (window.Counts.Count == 0
                             && ClientTimeoutsRead.NewestRunIsFresh(window, windowEnd)
                             && await McpRuntimePrecondition.HealthyEmptyMessageAsync(
-                                dataService, resolved.ServerId, resolved.DisplayName, Collector, "client timeout counts") is { } healthyEmpty
+                                dataService, resolved.ServerId, resolved.DisplayName, Collector, "client timeout counts", (windowStart, windowEnd)) is { } healthyEmpty
                                 ? McpHelpers.Status("empty", healthyEmpty)
                                 : null)
                         ?? McpHelpers.Status("unavailable", ClientTimeoutsRead.UnavailableMessage(resolved.DisplayName, window, windowEnd, hours_back)),

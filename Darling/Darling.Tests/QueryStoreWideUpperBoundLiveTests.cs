@@ -67,13 +67,13 @@ public sealed class QueryStoreWideUpperBoundLiveTests
     private static readonly (int Q, DateTime? Start, DateTime F, DateTime C)[] TrendRows =
     {
         (21, W0, W0, W0.AddMinutes(30)),                                        // starts at the window start
-        (22, W0.AddMinutes(10), W0.AddMinutes(-59), W0.AddHours(1)),            // first execution 59 minutes below the window start: inside the 1 h floor
+        (22, W0.AddMinutes(10), W0.AddMinutes(-59), W0.AddHours(1)),            // first execution 59 minutes below the window start: inside the floor
         (23, W1.AddMinutes(-1), W1.AddHours(24).AddMinutes(-1), W1.AddHours(25)),  // starts a minute before the end, spans the whole day
         (24, W1.AddMinutes(-10), W1.AddHours(23).AddMinutes(50), W1.AddHours(24)),
         (25, W0.AddMinutes(-1), W0.AddMinutes(-1), W0.AddMinutes(10)),          // starts just before the window
         (26, W1.AddMinutes(1), W1.AddMinutes(1), W1.AddMinutes(5)),             // starts just after the window
         (27, W0.AddHours(1), W0.AddHours(1), W0.AddHours(1)),
-        (30, W0.AddMinutes(20), W0.AddMinutes(-61), W0.AddHours(1)),            // first execution 61 minutes below the window start: past the floor, dropped
+        (30, W0.AddMinutes(20), W0.AddDays(-1).AddMinutes(-61), W0.AddHours(1)), // first execution a day and 61 minutes below the window start: past the floor, dropped
         (28, null, W0.AddHours(1), W0.AddHours(2)),                             // legacy rows
         (29, null, W1.AddHours(12).AddMinutes(-1), W1.AddMinutes(-5)),
         (31, null, W1.AddHours(12).AddMinutes(1), W1.AddMinutes(-3)),           // legacy, one minute past the slack: dropped
@@ -165,7 +165,7 @@ public sealed class QueryStoreWideUpperBoundLiveTests
         /* ---- The duration trend's table read: both arms. ---- */
         var trendNew = ViewerDataService.QueryStoreDurationTrendTableSql;
         var trendOld = trendNew
-            .Replace($"first_execution_time >= $2 - {QueryStoreIntervalWide.IntervalStartSlackSql}", $"first_execution_time >= $2 - {QueryStoreIntervalWide.PurgeEdgeMarginSql}", StringComparison.Ordinal);
+            .Replace($"first_execution_time >= $2 - interval '1 day' - {QueryStoreIntervalWide.IntervalStartSlackSql}", $"first_execution_time >= $2 - {QueryStoreIntervalWide.PurgeEdgeMarginSql}", StringComparison.Ordinal);
         trendOld = Cut(Cut(trendOld, @"\s*AND\s+first_execution_time <= \$3 \+ interval '\d+ minutes'"),
             @"\s*AND\s+first_execution_time <= \$4 \+ interval '\d+ minutes'");
         Assert.NotEqual(trendNew, trendOld);

@@ -324,7 +324,7 @@ VALUES ($1, $2, $3, $4, $5, 'rpc_completed', 'Db', 'SELECT 1', 5000000)",
         var root = Root(await CallAsync(tool));
 
         Assert.Equal("empty", root.GetProperty("status").GetString());
-        AssertTruncatedAt(root.GetProperty("hints"), Anchor.AddDays(-2), TableOf(tool));
+        AssertWatchedFrom(root.GetProperty("hints"), Anchor.AddDays(-2));
     }
 
     [Theory]
@@ -337,12 +337,11 @@ VALUES ($1, $2, $3, $4, $5, 'rpc_completed', 'Db', 'SELECT 1', 5000000)",
     {
         await _duckDb.InitializeFromTemplateAsync();
 
-        /* #10250: a deadlock or blocked-process-XML collector with a logged run answers `empty` over a window the store holds nothing in, and the
-           hints say nothing was read. The window probe counts only runs inside the window, so the one run sits an hour AFTER its end (the calls
-           are anchored at as_of): the collector has run, which keeps the answer out of `unavailable`, and the server is not offline at the
-           window's end, which keeps the empty answer out of the offline one. ACollectorThatNeverRan_IsUnavailable_NotAnEmptyAnswer holds the other side. */
+        /* #12948: one run long BEFORE the window, so the run history covers it, and one an hour AFTER its end, so the server is not offline.
+           Nobody watched the window itself, and the hints say so. ACollectorThatNeverRan_IsUnavailable_NotAnEmptyAnswer holds the bare answer. */
         if (tool is EventTool.Deadlocks or EventTool.DeadlockDetail or EventTool.BlockedProcessXml)
         {
+            await SeedLogRunsAsync(CollectorOf(tool), WindowStart.AddDays(-30), WindowStart.AddDays(-30), everyMinutes: 30);
             await SeedLogRunsAsync(CollectorOf(tool), Anchor.AddHours(1), Anchor.AddHours(1), everyMinutes: 30);
         }
 
@@ -357,8 +356,8 @@ VALUES ($1, $2, $3, $4, $5, 'rpc_completed', 'Db', 'SELECT 1', 5000000)",
             return;
         }
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
-        AssertNothingHeld(root.GetProperty("hints"), TableOf(tool));
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        AssertNothingWatched(root.GetProperty("hints"));
     }
 
     /// <summary>#10250: a deadlock or blocked-process-XML collector with no logged run at all has collected nothing, so the answer is `unavailable` and bare, never an empty answer with hints.</summary>
@@ -410,15 +409,25 @@ VALUES ($1, $2, $3, $4, $5, 'rpc_completed', 'Db', 'SELECT 1', 5000000)",
         AssertNoReachKey(root);
     }
 
-    /// <summary>An empty answer over a window the store holds no collection in: not covered, and no start to name.</summary>
-    private static void AssertNothingHeld(JsonElement root, string table)
+    /// <summary>#12948: an empty answer over a window watched only from <paramref name="floor"/> on names the watched part.</summary>
+    private static void AssertWatchedFrom(JsonElement hints, DateTime floor)
     {
-        Assert.True(root.GetProperty("window_truncated").GetBoolean());
-        Assert.Equal(JsonValueKind.Null, root.GetProperty("effective_start").ValueKind);
-        var note = root.GetProperty("truncation_note").GetString();
-        Assert.NotNull(note);
-        Assert.Contains($"holds no collection of {table}", note, StringComparison.Ordinal);
-        AssertNoReachKey(root);
+        Assert.True(hints.GetProperty("window_truncated").GetBoolean());
+        Assert.Equal("partly_watched", hints.GetProperty("window_state").GetString());
+        var text = hints.GetProperty("effective_start").GetString()!;
+        Assert.EndsWith("Z", text, StringComparison.Ordinal);
+        Assert.Equal(McpHelpers.FormatEffectiveStart(floor), text);
+        Assert.Contains("known to have been watched, and nothing was found in it", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+        AssertNoReachKey(hints);
+    }
+
+    /// <summary>#12948: a window no run of the collector read: no start to name, and the note says nothing was watched.</summary>
+    private static void AssertNothingWatched(JsonElement hints)
+    {
+        Assert.True(hints.GetProperty("window_truncated").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
+        Assert.Contains("nothing was watched", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+        AssertNoReachKey(hints);
     }
 
     /// <summary>Data inside the slack: covered, and <c>effective_start</c> is where the data starts.</summary>

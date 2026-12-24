@@ -125,6 +125,14 @@ LIMIT $4";
         return items;
     }
 
+    /// <summary>#13036: whether the server has any stored row, hot or archived, which tells a purged or quiet range from a server that never stored a cycle.</summary>
+    public async Task<bool> HasPlanCorrectionRowsAsync(int serverId)
+    {
+        using var connection = await OpenConnectionAsync();
+        return await HotTableHasServerAsync(connection, "plan_correction", serverId)
+            || await HotTableHasServerAsync(connection, "v_plan_correction", serverId);
+    }
+
     /// <summary>
     /// The latest FORCE_LAST_GOOD_PLAN enablement snapshot per database (#1952), for the Automatic Tuning grid. The enablement
     /// columns repeat on every recommendation row, so this takes the server's newest capture and DISTINCTs it to one row per

@@ -154,6 +154,15 @@ try {
   const boxed = labelsFor({ product_version: "16.0", engine_edition: 3, cpu_count: 8, service_objective: null });
   const azure = labelsFor({ product_version: "12.0", engine_edition: 5, cpu_count: 2, service_objective: "GP_Gen5_2", vcore_count: 2 });
 
+  /* The Overview tab's tiles for a server whose blocking or deadlock count nothing watched. */
+  const summaryTiles = (await imp("read-fields.js")).READ_FIELDS.get_server_summary.stat;
+  const summaryValues = (measured) => {
+    const drawn = panels.VIZ.stat({ cpu_percent: 5, memory_mb: 100, blocking_count: 0, blocking_measured: measured, deadlock_count: 0, deadlocks_measured: measured }, summaryTiles);
+    return findAll(drawn, (n) => hasClass(n, "value")).slice(2, 4).map((n) => n.textContent);
+  };
+  const summaryUnwatched = summaryValues(false);
+  const summaryWatched = summaryValues(true);
+
   /* Health Checks and Alert Setup Gaps. */
   const health = panels.VIZ.stat(
     { summary: { text: "11 of 13 judged databases overdue. Full backup: a, b. CHECKDB: c." }, captured_at: "2026-11-01T10:00:00" },
@@ -205,11 +214,15 @@ try {
      Blocking, and a SQL Server card with the same zero keeps printing it. */
   const unmeasuredChips = (card) => Object.fromEntries(
     findAll(fleet.metricBands(card, null), (n) => hasClass(n, "metric-chip"))
-      .filter((x) => /^(Memory|Blocking)/.test(x.textContent))
-      .map((x) => [x.textContent.replace(/(Memory|Blocking).*$/, "$1"), x.textContent]));
+      .filter((x) => /^(Memory|Blocking|Deadlocks)/.test(x.textContent))
+      .map((x) => [x.textContent.replace(/(Memory|Blocking|Deadlocks).*$/, "$1"), x.textContent]));
   const engineChips = {
+    /* #12948: a 0 no collector watched, on both engines. */
+    sqlNotWatched: unmeasuredChips({ server_name: "sn", display_name: "sn", is_online: true, is_postgres: false, window_hours: 1, has_memory_pressure: false, memory_severity: "Healthy", blocking_count: 0, blocking_measured: false, blocking_severity: "Unknown", deadlock_count: 0, deadlock_measured: false, deadlock_severity: "Unknown" }),
+    postgresNotWatched: unmeasuredChips({ server_name: "pn", display_name: "pn", is_online: true, is_postgres: true, window_hours: 1, has_memory_pressure: null, memory_severity: "Unknown", blocking_count: 0, blocking_captures: 0, blocking_measured: false, blocking_severity: "Unknown", deadlock_count: 0, deadlock_measured: false, deadlock_severity: "Unknown" }),
+    postgresStopped: unmeasuredChips({ server_name: "ps", display_name: "ps", is_online: true, is_postgres: true, window_hours: 1, blocking_count: 0, blocking_captures: 14, blocking_measured: false, blocking_severity: "Unknown" }),
     postgres: unmeasuredChips({ server_name: "pg", display_name: "pg", is_online: true, is_postgres: true, has_memory_pressure: null, memory_severity: "Unknown", blocking_count: 0, blocking_severity: "Unknown" }),
-    sqlServer: unmeasuredChips({ server_name: "sq", display_name: "sq", is_online: true, is_postgres: false, has_memory_pressure: false, memory_severity: "Healthy", blocking_count: 0, blocking_severity: "Healthy" }),
+    sqlServer: unmeasuredChips({ server_name: "sq", display_name: "sq", is_online: true, is_postgres: false, has_memory_pressure: false, memory_severity: "Healthy", blocking_count: 0, blocking_severity: "Healthy", deadlock_count: 0, deadlock_severity: "Healthy" }),
     /* #7616 / #7654: a PostgreSQL card with captures prints the count of captures that saw blocking, a measured 0 prints 0, and only a target
        with no capture in the window prints n/a with a plain sentence. */
     postgresBlocking: unmeasuredChips({ server_name: "pgb", display_name: "pgb", is_online: true, is_postgres: true, has_memory_pressure: null, memory_severity: "Unknown", blocking_count: 2, blocking_captures: 60, blocking_measured: true, blocking_severity: "Healthy" }),
@@ -227,6 +240,11 @@ try {
   const blockingTile = {
     both: blockingTileTitle("SQL Server blocked waits plus PostgreSQL blocking captures, in one number"),
     none: blockingTileTitle(null),
+    /* #12948: the two event totals by whether any card measured them: value, class, hover. */
+    totals: Object.fromEntries([["measured", true, 2], ["partly", true, 1], ["unmeasured", false, 0]].map(([key, measured, servers]) => [key,
+      findAll(fleet.rollup({ total_servers: 2, total_blocking_events: 0, blocking_servers_measured: servers, deadlock_servers_measured: servers, total_blocking_measured: measured, total_blocking_severity: "Unknown", total_deadlocks: 0, total_deadlocks_measured: measured, total_deadlock_severity: "Unknown", deadlock_coverage: { servers_total: 2, servers_read: 1, note: "NOTE" } }), (n) => hasClass(n, "tile"))
+        .filter((n) => /\(recent\)/.test(n.textContent))
+        .map((n) => [n.children[0].textContent, hasClass(n, "warning") ? "warning" : "", n.getAttribute("title")].join("|"))])),
   };
   const quietChips = Object.fromEntries(findAll(quietCard, (n) => hasClass(n, "metric-chip")).map((n) => [n.textContent, true]));
   /* #7507: the Blocking and Deadlocks tiles name the window the reply covered. The reply is read through the shipped apiGetFleet, so the
@@ -909,6 +927,8 @@ try {
     legacyIdentityChip: legacyChip ? legacyChip.textContent : null,
     boxedLabels: boxed,
     azureLabels: azure,
+    summaryUnwatched,
+    summaryWatched,
     healthSentenceClasses: findAll(health, (n) => hasClass(n, "stat-sentence")).map((n) => n.textContent),
     healthTiles: findAll(health, (n) => hasClass(n, "stat")).map((n) => n.textContent),
     gapHeadersWithoutAlerts: headersOf(gapsMissing),

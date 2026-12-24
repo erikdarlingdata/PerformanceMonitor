@@ -51,6 +51,9 @@ public sealed class TopQueriesSnapshotOnlyWindowLiveTests
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-2);
 
+            /* #12948: the collector ran through the window, so its idle snapshots are the whole answer. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_stats", now.AddHours(-4), now, ct);
+
             /* Sparse raw rows inside a four-hour window: first sightings (interval 0, zero deltas) and unmoved repeats (a real
                interval, zero deltas). Nothing here can produce a CPU figure. */
             await PlantAsync(connection, ct, now.AddHours(-3), "0xFIRST1", interval: 0, executions: 0, cpu: 0, elapsed: 0);
@@ -134,7 +137,7 @@ public sealed class TopQueriesSnapshotOnlyWindowLiveTests
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        using var cleanup = new NpgsqlCommand($"DELETE FROM query_stats WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};", connection);
+        using var cleanup = new NpgsqlCommand($"DELETE FROM query_stats WHERE server_id = {ServerId}; DELETE FROM collection_log WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 }

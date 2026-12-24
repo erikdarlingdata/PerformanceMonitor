@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Media;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
@@ -30,6 +31,39 @@ public partial class LocalDataService
     /// <param name="registeredAtUtc">When the server was added (<see cref="Models.ServerConnection.RegisteredAtUtc"/>), or null when
     /// the caller has none. Required (#3967): it tells a server whose history has aged out of the archive from one that never collected.</param>
     public async Task<ServerSummaryItem?> GetServerSummaryAsync(int serverId, string displayName, DateTime? registeredAtUtc)
+    {
+        var summary = await ReadServerSummaryAsync(serverId, displayName, registeredAtUtc);
+        if (summary is null)
+        {
+            return null;
+        }
+
+        /* #12948: a count of 0 is an all-clear only when a collector watched the hour. Asked after the read above has closed its
+           connection. A judge read that fails logs one line and counts as not watched. */
+        var end = DateTime.UtcNow;
+        var start = end.AddHours(-1);
+        /* A server added within the hour is judged from the moment it was added. */
+        if (registeredAtUtc is { } added && added > start && added < end)
+        {
+            start = added;
+        }
+
+        if (summary.BlockingCount == 0)
+        {
+            summary.BlockingWatched = (await JudgeWatchedRangeAsync(serverId, "blocked_process_report", start, end)).IsAllClear
+                || (await JudgeWatchedRangeAsync(serverId, "dmv_blocking_snapshot", start, end)).IsAllClear;
+        }
+
+        if (summary.DeadlockCount == 0)
+        {
+            summary.DeadlocksWatched = (await JudgeWatchedRangeAsync(serverId, "deadlocks", start, end)).IsAllClear;
+        }
+
+        return summary;
+    }
+
+    /// <summary>The stored figures of <see cref="GetServerSummaryAsync"/>, before it asks whether the hour was watched.</summary>
+    private async Task<ServerSummaryItem?> ReadServerSummaryAsync(int serverId, string displayName, DateTime? registeredAtUtc)
     {
         /* #10946: the 1-hour blocking and deadlock counts read a table's hot rows alone when its Parquet archive holds nothing in
            that hour, and the archive view otherwise. Archival moves only rows older than its cutoff (7 days,
@@ -220,8 +254,21 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
            server at all. One with failed rows and no SUCCESS row is Offline; one with no row is awaiting its first collection. */
         var attempted = lastCollection.HasValue || await HasAnyCollectorRowAsync(connection, serverId);
 
+        /* #12805: the Database state row. A failed read says so on the row and leaves the rest of the card. */
+        DatabaseStateCardRead databaseStates;
+        try
+        {
+            databaseStates = await ReadCardDatabaseStatesAsync(connection, serverId, DateTime.UtcNow);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn(nameof(GetServerSummaryAsync), $"database states for server {serverId} could not be read: {ex.Message}");
+            databaseStates = new DatabaseStateCardRead(false, [], ex.Message);
+        }
+
         var summary = new ServerSummaryItem
         {
+            DatabaseStates = databaseStates,
             DisplayName = displayName,
             ServerId = serverId,
             CpuPercent = cpuPercent,
@@ -288,6 +335,9 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
     /// every no-success server on the never-collected reading.
     /// </summary>
     internal Func<int, DateTime?>? RegisteredAtUtcLookup { get; set; }
+
+    /// <summary>#13018: whether the engine of the server with this storage id does not run the named collector. Null claims nothing.</summary>
+    internal Func<int, string, bool>? EngineGatedLookup { get; set; }
 
     /// <summary>
     /// #7167: what the server with this storage id is called (its display name), or null for an unknown one. Wired with
@@ -479,8 +529,42 @@ public static class ServerCardStatusRules
     };
 }
 
+/// <summary>#12805: what the card's database-state read found. <see cref="Collected"/> false is unknown, not "none deviates".
+/// <see cref="Error"/> is set when the read failed.</summary>
+public sealed record DatabaseStateCardRead(bool Collected, IReadOnlyList<DatabaseStateInfo> Deviations, string? Error = null);
+
 public class ServerSummaryItem
 {
+    /// <summary>#12805: null on a hand-built item, which shows no row.</summary>
+    public DatabaseStateCardRead? DatabaseStates { get; set; }
+
+    private IReadOnlyList<DatabaseStateInfo> Deviating => DatabaseStates is { Collected: true } read ? read.Deviations : [];
+
+    private bool DatabaseStateIsCritical => DatabaseStateCardRules.Critical(Deviating, d => d.StateDesc).Count > 0;
+
+    private string DatabaseStateReason => Deviating.Count > 0 ? DatabaseStateCardRules.Reason(Deviating, d => d.DatabaseName, d => d.StateDesc) : "";
+
+    /// <summary>The row shows for a deviation, a state that is not collected and a failed read. Never on an offline or disabled card.</summary>
+    public bool ShowsDatabaseState => !ShowsNoLiveFigures && DatabaseStates is { } read && (!read.Collected || read.Deviations.Count > 0);
+
+    public string DatabaseStateDisplay => DatabaseStates switch
+    {
+        { Error: not null } => "--",
+        { Collected: false } => "n/a",
+        _ => Deviating.Count > 0 ? DatabaseStateCardRules.CountText(Deviating.Count) : "",
+    };
+
+    public string DatabaseStateDetail => DatabaseStates switch
+    {
+        { Error: not null } => "read failed",
+        { Collected: false } => DatabaseStateCardRules.NotCollected,
+        _ => DatabaseStateReason,
+    };
+
+    public string DatabaseStateTooltip => DatabaseStates is { Error: { } error } ? "The database state could not be read: " + error : DatabaseStateDetail;
+
+    public SolidColorBrush DatabaseStateBrush => MakeBrush(Deviating.Count == 0 ? "#888888" : DatabaseStateIsCritical ? "#E57373" : "#FFD54F");
+
     public string DisplayName { get; set; } = "";
 
     /// <summary>What a screen reader announces for an Overview card item: the server's name, not the type name.</summary>
@@ -592,6 +676,12 @@ public class ServerSummaryItem
     public double? MemoryMb { get; set; }
     public int BlockingCount { get; set; }
     public int DeadlockCount { get; set; }
+
+    /// <summary>#12948: false when no collector watched the counted hour, so a count of 0 says nothing.</summary>
+    public bool BlockingWatched { get; set; } = true;
+    public bool DeadlocksWatched { get; set; } = true;
+    internal bool BlockingIsMeasured => BlockingCount > 0 || BlockingWatched;
+    internal bool DeadlocksAreMeasured => DeadlockCount > 0 || DeadlocksWatched;
     public DateTime? LastCollectionTime { get; set; }
 
     /// <summary>
@@ -634,8 +724,8 @@ public class ServerSummaryItem
     /* #8304: an offline card has no hour counts to show. Its stored counts are from before the server went dark, and a green
        "0" under a red Offline reads as a healthy server, so Blocking and Deadlocks read "--" in the card's unknown grey, as
        CPU does for a reading it cannot show. The counts themselves stay on the item: the alert engine reads them. */
-    public string BlockingDisplay => ShowsNoLiveFigures ? "--" : BlockingCount > 0 ? BlockingCount.ToString() : "0";
-    public string DeadlockDisplay => ShowsNoLiveFigures ? "--" : DeadlockCount > 0 ? DeadlockCount.ToString() : "0";
+    public string BlockingDisplay => ShowsNoLiveFigures || !BlockingIsMeasured ? "--" : BlockingCount > 0 ? BlockingCount.ToString() : "0";
+    public string DeadlockDisplay => ShowsNoLiveFigures || !DeadlocksAreMeasured ? "--" : DeadlockCount > 0 ? DeadlockCount.ToString() : "0";
 
     /// <summary>
     /// How old the newest collection_log row for this server is, banded by the shared <see cref="ServerHealthClassifier.ClassifyFreshness"/>
@@ -774,6 +864,25 @@ public class ServerSummaryItem
     public bool IsEnabled { get; set; } = true;
 
     public string StatusDisplay => CardStatus.Word();
+
+    /// <summary>#12805: the card's status line, the word plus how many of its own metric rows have a reading when some do not,
+    /// as the Viewer's and the web card's say it. The rows are CPU, Memory, Blocking and Deadlocks, so the total is this card's.</summary>
+    public string StatusLine
+    {
+        get
+        {
+            /* #12805: a server that has never collected has no count to give, as on the Viewer's card. */
+            if (CollectionFreshness == ServerFreshness.NeverCollected)
+            {
+                return StatusDisplay;
+            }
+
+            string[] rows = [CpuDisplay, MemoryDisplay, BlockingDisplay, DeadlockDisplay];
+            var measured = rows.Count(r => !r.StartsWith("--", StringComparison.Ordinal));
+            return measured < rows.Length ? $"{StatusDisplay}, {measured} of {rows.Length} measured" : StatusDisplay;
+        }
+    }
+
     public SolidColorBrush StatusBrush => MakeBrush(CardStatus switch
     {
         ServerCardStatus.CollectorErrors => "#FFD54F",  // amber — connected but collectors failing
@@ -818,8 +927,16 @@ public class ServerSummaryItem
     public SolidColorBrush CpuBrush => ShowsNoLiveFigures ? MakeBrush("#888888") : MakeBrush(CpuIsCritical ? "#E57373" : CpuIsElevated ? "#FFB74D" : ShownCpuPercentForAlert is null ? "#888888" : "#81C784");
     /* #8304: on a dark server the Blocking and Deadlocks rows read "--", so their dots take the same unknown grey as a CPU row
        with no shown figure; the gates below are read only for a reachable server, by the brush and the reason alike. */
-    public SolidColorBrush BlockingBrush => ShowsNoLiveFigures ? MakeBrush("#888888") : MakeBrush(BlockingIsElevated ? "#FFB74D" : "#81C784");
-    public SolidColorBrush DeadlockBrush => ShowsNoLiveFigures ? MakeBrush("#888888") : MakeBrush(DeadlocksAreElevated ? "#E57373" : "#81C784");
+    public SolidColorBrush BlockingBrush => ShowsNoLiveFigures || !BlockingIsMeasured ? MakeBrush("#888888") : MakeBrush(BlockingIsElevated ? "#FFB74D" : "#81C784");
+    public SolidColorBrush DeadlockBrush => ShowsNoLiveFigures || !DeadlocksAreMeasured ? MakeBrush("#888888") : MakeBrush(DeadlocksAreElevated ? "#E57373" : "#81C784");
+    /// <summary>Severity sort rank, 0 = worst: offline, critical (red border), warning (amber border), else healthy.</summary>
+    public int SeverityRank =>
+        CardStatus == ServerCardStatus.Offline ? 0 :
+        CardStatus == ServerCardStatus.Disabled ? 3 :
+        DeadlocksAreElevated || DatabaseStateIsCritical ? 1 :
+        BlockingIsElevated || CpuIsCritical || CardStatus == ServerCardStatus.CollectorErrors || CollectionIsNotFresh ? 2 :
+        3;
+
     /* The border ranks the same states the status word names, so it reads the SAME discriminant rather than
        the flags behind it — see ServerCardStatus for the pair the raw reads disagreed on. The precedence is
        unchanged: a dark server first, then the metric rows worst-first, then failing collectors. */
@@ -832,7 +949,7 @@ public class ServerSummaryItem
             var band =
         CardStatus == ServerCardStatus.Disabled ? null :
         CardStatus == ServerCardStatus.Offline ? "#E57373" :
-        DeadlocksAreElevated ? "#E57373" :
+        DeadlocksAreElevated || DatabaseStateIsCritical ? "#E57373" :
         BlockingIsElevated ? "#FFB74D" :
         CpuIsCritical ? "#FFB74D" :
         CardStatus == ServerCardStatus.CollectorErrors ? "#FFD54F" :   // amber border when collectors are failing
@@ -923,6 +1040,11 @@ public class ServerSummaryItem
                 {
                     parts.Add("Deadlocks " + DeadlockDisplay);
                 }
+
+                if (Deviating.Count > 0)
+                {
+                    parts.Add(DatabaseStateReason);
+                }
             }
 
             return string.Join(", ", parts);
@@ -950,7 +1072,9 @@ public class ServerSummaryItem
                 var reason = StatusReason;
                 lines.Add(reason.Length > 0
                     ? "Needs attention: " + reason
-                    : "Every metric on this card is inside its threshold");
+                    : BlockingIsMeasured && DeadlocksAreMeasured
+                        ? "Every metric on this card is inside its threshold"
+                        : "Every metric with a reading on this card is inside its threshold");
             }
 
             lines.Add(CardTooltipAction);

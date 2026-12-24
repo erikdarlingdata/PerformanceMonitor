@@ -209,6 +209,12 @@ public static class ViewerWebhookSealing
             throw new ViewerPasswordRefusedException(shapeRefusal);
         }
 
+        /* #12974: a token without its Slack prefix is refused, except one the store already holds as it is, so saving another setting still works. */
+        if (!string.Equals(text, stored, StringComparison.Ordinal) && NotificationRouteWriter.SlackTokenRefusal(slot, text, label) is { } prefixRefusal)
+        {
+            throw new ViewerPasswordRefusedException(prefixRefusal);
+        }
+
         if (sealer is null)
         {
             throw new ViewerPasswordRefusedException(refusal ?? ViewerPasswordKey.NoKeyText);

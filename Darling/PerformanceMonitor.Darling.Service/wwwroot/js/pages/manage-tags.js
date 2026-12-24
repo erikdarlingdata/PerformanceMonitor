@@ -27,7 +27,7 @@
  */
 
 import { countWord } from "../plain-text.js";
-import { el, mount, apiGetFleet, apiWrite, loadingStrip, errorStrip, emptyStrip } from "../util.js";
+import { el, mount, showRefusal, apiGetFleet, apiWrite, loadingStrip, errorStrip, emptyStrip } from "../util.js";
 import { getSession } from "../views-api.js";
 
 /** The swatches offered next to the #RRGGBB box. The server accepts any #RRGGBB; these are only shortcuts. */
@@ -530,9 +530,10 @@ function formNode() {
   parentSelect.value = form.values.parent_id;
   parentSelect.addEventListener("change", () => { form.values.parent_id = parentSelect.value; });
   form.parentSelect = parentSelect;
+  form.bannerNode = form.banner ? el("div", { class: "strip error", role: "alert", text: form.banner }) : null;
   return el("div", { class: "card tag-form" }, [
     el("h3", { text: form.mode === "create" ? "New tag" : "Edit tag" }),
-    form.banner ? el("div", { class: "strip error", role: "alert", text: form.banner }) : null,
+    form.bannerNode,
     el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Name" }), nameInput]),
     el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Colour" }), colourInput, el("span", {}, swatches)]),
     el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Parent" }), parentSelect]),
@@ -541,6 +542,12 @@ function formNode() {
       lockButton({ class: "btn", type: "button", text: "Cancel", onClick: closeForm }),
     ]),
   ]);
+}
+
+/** Redraws the form after a refused save and brings the refusal into view (#13014). */
+function drawRefused() {
+  mount(live.formBox, formNode());
+  showRefusal(form.bannerNode);
 }
 
 async function submit() {
@@ -564,7 +571,7 @@ async function submit() {
       f.banner = res.message;
       notice = null;
       await refresh(live);
-      return mount(live.formBox, formNode());
+      return drawRefused();
     }
     if (res.kind === "notfound") {
       /* The tag was deleted elsewhere: close the form and re-read, as a delete does. */
@@ -577,7 +584,7 @@ async function submit() {
     }
     if (res.kind !== "ok") {
       f.banner = res.message;
-      return mount(live.formBox, formNode());
+      return drawRefused();
     }
     const made = res.body.tag && res.body.tag.tag_id;
     if (f.mode === "create" && made != null) selectedId = made;

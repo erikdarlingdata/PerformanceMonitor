@@ -307,7 +307,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
             Assert.Equal(2, web.GetProperty("trend").GetArrayLength());
             var earlier = end.AddDays(-2).ToString("o", System.Globalization.CultureInfo.InvariantCulture);
             var before = await WebTrendAsync(postgres, "&hours=1&as_of=" + Uri.EscapeDataString(earlier), ct);
-            Assert.Equal("empty", before.GetProperty("status").GetString());
+            /* #12948: no run of the collector is logged for the range, so nothing was watched. */
+            Assert.Equal("unavailable", before.GetProperty("status").GetString());
 
             // cpu_scheduler: runnable 4 then 6, blocked 6, queued 3.
             var cpu = JsonDocument.Parse(await DarlingMcpServerTrendTools.GetServerTrend(postgres, "cpu_scheduler", ServerName, 1, asOf)).RootElement;
@@ -345,9 +346,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
             Assert.All(pps, pp => Assert.Equal(550.0, pp.GetProperty("multi_use_mb").GetDouble(), 2));
             Assert.All(pps, pp => Assert.EndsWith("Z", pp.GetProperty("time").GetString(), StringComparison.Ordinal));
 
-            // A window with nothing in it, on a server that HAS collected, says empty.
+            // A window with nothing in it and no logged run says that nobody watched it (#12948).
             var quiet = await DarlingMcpServerTrendTools.GetServerTrend(postgres, "plan_cache", ServerName, 1, end.AddDays(-3).ToString("o", System.Globalization.CultureInfo.InvariantCulture));
-            Assert.Equal("empty", DarlingMcpTestData.StatusOf(quiet));
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(quiet));
 
             // A null column is omitted, not written as null.
             await DarlingMcpTestData.ExecAsync(connection, ct, $"UPDATE plan_cache_stats SET single_use_size_mb = NULL, multi_use_size_mb = NULL WHERE server_id = {ServerId}");
@@ -509,11 +510,11 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "INSERT INTO tempdb_stats (collection_id, collection_time, server_id, server_name, user_object_reserved_mb, internal_object_reserved_mb, version_store_reserved_mb, total_reserved_mb, unallocated_mb) VALUES ($1,$2,$3,$4,1,1,1,10,5)",
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddDays(-20)), ServerId, ServerName);
-            // A quiet window on a server that HAS collected says empty.
+            // A quiet window on a server that HAS collected says that nothing was watched there: no run is logged for it (#12948). The read of the log itself says empty.
             var quiet = end.AddDays(-3).ToString("o", System.Globalization.CultureInfo.InvariantCulture);
             foreach (var metric in later)
             {
-                Assert.Equal("empty", DarlingMcpTestData.StatusOf(await DarlingMcpServerTrendTools.GetServerTrend(postgres, metric, ServerName, 1, quiet)));
+                Assert.Equal(metric == "collector_duration" ? "empty" : "unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpServerTrendTools.GetServerTrend(postgres, metric, ServerName, 1, quiet)));
             }
 
             // A week of one-minute collections: the default answer stays under the 32 KB target; the widest is measured.

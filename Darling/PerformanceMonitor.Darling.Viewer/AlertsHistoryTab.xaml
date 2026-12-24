@@ -232,7 +232,7 @@
 
             <!-- Empty State -->
             <TextBlock x:Name="NoAlertsMessage"
-                       Text="No alerts recorded in the selected time range"
+                       Text="No alerts recorded in this window"
                        FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
                        HorizontalAlignment="Center" VerticalAlignment="Center"
                        Visibility="Collapsed"/>

@@ -104,7 +104,7 @@ internal static class DarlingSessionReader
     /// hidden (#7573).
     /// </summary>
     private static string PopulationPredicate(string row, string head) => $$"""
-        ({{row}}.query_text NOT LIKE 'WAITFOR%' OR {{head}}.session_id IS NOT NULL)
+        ({{row}}.query_text IS NULL OR {{row}}.query_text NOT LIKE 'WAITFOR%' OR {{head}}.session_id IS NOT NULL)
             {{DatabaseFilter.All.Clause(row + ".database_name", 5)}}
             /*TAG:hash:{{row}}.query_hash*/
             AND   (NOT $6::boolean OR {{row}}.blocking_session_id > 0 OR {{head}}.session_id IS NOT NULL)
@@ -532,7 +532,7 @@ internal static class DarlingSessionReader
         /* #7573: the monitor's own waits, left out unless $6 asks. The rows stay stored; a row stored before program_name existed has NULL and is never hidden. */
         AND   ($6::boolean OR {{PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramPredicate("program_name")}})
         GROUP BY collection_time, session_id, rtrim(wait_type), database_name
-        ORDER BY collection_time DESC, MAX(wait_duration_ms) DESC
+        ORDER BY collection_time DESC, MAX(wait_duration_ms) DESC, session_id, rtrim(wait_type), database_name
         LIMIT $4
         """;
 

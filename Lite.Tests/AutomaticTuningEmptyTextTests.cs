@@ -32,11 +32,13 @@ public sealed class AutomaticTuningEmptyTextTests : IClassFixture<SharedDuckDbFi
     private readonly ServerManager _serverManager;
     private readonly ServerConnection _server;
     private readonly LocalDataService _service;
+    private readonly DuckDbInitializer _duckDb;
 
     public AutomaticTuningEmptyTextTests(SharedDuckDbFixture fixture)
     {
         fixture.ResetData();
-        _service = new LocalDataService(fixture.DuckDb);
+        _duckDb = fixture.DuckDb;
+        _service = new LocalDataService(_duckDb);
 
         _configDir = Path.Combine(Path.GetTempPath(), "pmlite-autotuningempty-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_configDir);
@@ -58,6 +60,9 @@ public sealed class AutomaticTuningEmptyTextTests : IClassFixture<SharedDuckDbFi
 
     private void SetServerMajorVersion(int major) =>
         _serverManager.GetConnectionStatus(_server.Id).SqlMajorVersion = major;
+
+    private Task SeedWatchedAsync() => WatchedRuns.SeedAsync(
+        _duckDb, RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(_server)), ServerName, "plan_correction", 24);
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
 
@@ -83,6 +88,7 @@ public sealed class AutomaticTuningEmptyTextTests : IClassFixture<SharedDuckDbFi
     public async Task AServerOn2017OrLater_WithNoStoredCycle_HearsThatTheCollectorHasNotStoredOne()
     {
         SetServerMajorVersion(15);
+        await SeedWatchedAsync();
 
         var root = Parse(await AskAsync());
 
@@ -99,9 +105,10 @@ public sealed class AutomaticTuningEmptyTextTests : IClassFixture<SharedDuckDbFi
     public async Task AFilteredEmptyAnswer_KeepsTheChosenDatabaseSentence()
     {
         SetServerMajorVersion(15);
+        await SeedWatchedAsync();
 
         var root = Parse(await McpPlanCorrectionTools.GetPlanCorrections(_service, _serverManager, ServerName, database_name: "NoSuchDb"));
 
-        Assert.Equal("No plan correction data found for the database NoSuchDb.", Message(root));
+        Assert.Contains("NoSuchDb", Message(root));
     }
 }

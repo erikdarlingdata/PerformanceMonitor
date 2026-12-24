@@ -391,7 +391,7 @@ public sealed class WebDataStartNoteConfigAndLogLiveTests : IClassFixture<Config
     [InlineData(ConfigAndLogNoteStore.ServerConfigRead, "empty")]
     [InlineData(ConfigAndLogNoteStore.DatabaseConfigRead, "empty")]
     [InlineData(ConfigAndLogNoteStore.TraceFlagRead, "empty")]
-    [InlineData(ConfigAndLogNoteStore.PgConfigRead, "empty")]
+    [InlineData(ConfigAndLogNoteStore.PgConfigRead, "unavailable")]
     public async Task AnEmptyAnswerOverANewServer_GetsTheNoteNamingTheCoverageStart_OnEachChangeRead_AgainstDevPostgres(string read, string status)
     {
         var answer = await AskAsync(read, "flat", hours: 168);

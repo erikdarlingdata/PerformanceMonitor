@@ -8,6 +8,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
@@ -126,15 +127,21 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0, $7)",
 
         var covered = await GetReportsAsync();
         Assert.Equal("empty", covered.GetProperty("status").GetString());
-        Assert.Equal(uncovered.GetProperty("message").GetString(), covered.GetProperty("message").GetString());
+        static string BeforeWatched(JsonElement root) => root.GetProperty("message").GetString()!.Split(" Only ")[0];
+        Assert.Equal(BeforeWatched(uncovered), BeforeWatched(covered));
         var hints = covered.GetProperty("hints");
         Assert.Equal(BlockedProcessThresholdOffNote.Hint, hints.GetProperty(BlockedProcessThresholdOffNote.HintKey).GetString());
 
-        /* Beside what the hints already carried, not instead of it: every key the uncovered answer had is still there with the same
-           value, the #8146 loss among them. */
+        /* Beside what the hints already carried, not instead of it: every key the uncovered answer had is still there, the #8146 loss
+           with the same value. The keys that say how much was watched follow the runs (#12948). */
+        string[] watchedKeys = ["effective_start", "effective_end", "truncation_note", "window_state", "window_truncated"];
         foreach (var before in uncovered.GetProperty("hints").EnumerateObject())
         {
-            Assert.Equal(before.Value.GetRawText(), hints.GetProperty(before.Name).GetRawText());
+            Assert.True(hints.TryGetProperty(before.Name, out var after), before.Name);
+            if (!watchedKeys.Contains(before.Name))
+            {
+                Assert.Equal(before.Value.GetRawText(), after.GetRawText());
+            }
         }
 
         Assert.Equal(12, hints.GetProperty("ring_buffer_loss").GetProperty("evicted_events").GetInt64());
@@ -177,7 +184,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0, $7)",
 
         var root = await GetReportsAsync();
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         Assert.False(HasThresholdNote(root));
     }
 

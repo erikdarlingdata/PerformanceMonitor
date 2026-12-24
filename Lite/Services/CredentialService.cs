@@ -111,6 +111,33 @@ public class CredentialService
         => _store.UpdateCredential(serverId, username, password);
 
     /// <summary>
+    /// Reads the entry and returns the action that puts it back after a failed save (#12972). An entry that could not be read is
+    /// left alone. The action never throws, so the save's own error reaches the caller.
+    /// </summary>
+    internal Action UndoFor(string serverId)
+    {
+        var outcome = TryReadCredential(serverId, out var earlier, out _);
+        return () =>
+        {
+            try
+            {
+                if (outcome == CredentialReadOutcome.NotFound)
+                {
+                    DeleteCredential(serverId);
+                }
+                else if (outcome == CredentialReadOutcome.Found && earlier is { } kept && GetCredential(serverId) != earlier)
+                {
+                    TrySaveCredential(serverId, kept.Username, kept.Password);
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                /* The store logs its own failures. */
+            }
+        };
+    }
+
+    /// <summary>
     /// Lists the keys of the stored credentials that start with <paramref name="keyPrefix"/>, without the
     /// <c>PerformanceMonitorLite_</c> prefix (#5775). Empty when nothing matches or the list cannot be read.
     /// </summary>

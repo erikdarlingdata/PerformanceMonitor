@@ -146,24 +146,29 @@ public sealed class McpIoTools
                 }
 
                 var everCollected = await dataService.HasAnyFileIoStatAsync(resolved.ServerId);
+                var emptyNotice = await McpQueryTools.EmptyWindowNoticeAsync(dataService, QueryWindowRelation.FileIoStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "file_io_stats");
 
                 /* A scoped read that found nothing is first a question about the NAME — Darling's twin's rule. */
                 if (scope is not null && everCollected)
                 {
                     /* #7005: the window notice rides every empty answer below. */
                     return await McpQueryTools.WithEmptyWindowNoticeAsync(
-                        McpHelpers.StatusForDatabase("empty", TrendPayloads.FileIoScopeEmptyMessage(resolved.DisplayName, scope, hours_back), scope),
-                        dataService, QueryWindowRelation.FileIoStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "file_io_stats");
+                        McpHelpers.StatusForDatabase(
+                            "empty",
+                            emptyNotice is { WindowTruncated: true, EffectiveStart: null }
+                                ? McpQueryTools.QuietWindowMessage(emptyNotice, $"No file I/O samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, for database '{scope}' or any other", "")
+                                : TrendPayloads.FileIoScopeEmptyMessage(resolved.DisplayName, scope, hours_back), scope),
+                        dataService, emptyNotice, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd);
                 }
 
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(everCollected
                     ? McpHelpers.StatusForDatabase(
                         "empty",
-                        await McpQueryTools.QuietWindowMessageAsync(dataService, QueryWindowRelation.FileIoStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "file_io_stats", $"No file I/O samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}", ". This server HAS collected file I/O stats before, so this window is genuinely quiet rather than broken: widen hours_back, or read it as no measurable read or write activity on any file in this window."), scope)
+                        McpQueryTools.QuietWindowMessage(emptyNotice, $"No file I/O samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}", ". This server HAS collected file I/O stats before, so this window is genuinely quiet rather than broken: widen hours_back, or read it as no measurable read or write activity on any file in this window."), scope)
                     : McpHelpers.StatusForDatabase(
                         "unavailable",
                         $"No file I/O stats have EVER been recorded for {resolved.DisplayName}. This is not an empty window: the file_io_stats collector has stored nothing at all for this server. Check that collection is running and that the server is enabled; get_file_io_stats will be equally empty until it does.", scope),
-                    dataService, QueryWindowRelation.FileIoStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "file_io_stats");
+                    dataService, emptyNotice, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd);
             }
 
             var budget = TrendBudget.Mcp(TrendBuckets.FileIoMcpAutoPoints, TrendBuckets.FileIoMaxPoints);

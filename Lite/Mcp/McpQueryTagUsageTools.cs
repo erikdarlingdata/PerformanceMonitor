@@ -21,7 +21,7 @@ public sealed class McpQueryTagUsageTools
     private const int DefaultLimit = 25;
     private const int MaxLimit = 200;
 
-    [McpServerTool(Name = "get_resource_use_by_tag"), Description("Rolls resource use up by query tag, one section per source: plan_cache, query_store, procedures, blocking_reports, blocking_snapshots, deadlocks. SECTIONS ARE NEVER SUMMED: the plan cache and Query Store count the same executions. Each section has tag rows (own figure and subtree figure), an untagged row and a total. Omit server_name for the fleet. tag limits the answer to that tag's subtree. <<GUIDE>> Rolls resource use up by query tag from the tag map (query_tag_map); nothing is evaluated at read time, so a rule change shows after the map's next pass. Sections: plan_cache (cpu_ms, duration_ms, logical_reads, logical_writes, executions), query_store (the same plus peak_memory_pages, a maximum not a sum), procedures (as plan_cache), blocking_reports and blocking_snapshots (blocked_ms is wait time on the blocked side's tag, caused_ms the same wait on the blocking side's tag; in blocking_reports each wait counts once at its longest report and the blocked_reports and caused_reports counts are waits, while the snapshot figures repeat a still-open wait once per sample), deadlocks (deadlocks and processes: a deadlock counts once for each tag among its processes, so the rows do not add up to the total). Within a section the tag rows' own figures plus untagged add up to total; a subtree figure is a tag plus its children, a parent's own figure leaves its children out. A key tagged on one server is untagged on another. The all-servers answer lists each server and gives fleet_total per section. With tag set there is no untagged row and total is that tag's subtree. truncated says a section held more tag rows than limit; scan_truncated says the deadlock graphs read hit their ceiling. A section status of empty means no rows in the window; unavailable means the section's source table does not exist in this store. A tag that exists but matches no row in the window gives a top-level empty with a message saying so. The sections answer independently: the top-level status is unavailable only when every section is, empty when every served section is empty, and a top-level message names any section not served. A store that defines no query tag answers empty with that reason and no sections: nothing is read, because every row would be untagged.")]
+    [McpServerTool(Name = "get_resource_use_by_tag"), Description("Rolls resource use up by query tag, one section per source: plan_cache, query_store, procedures, blocking_reports, blocking_snapshots, deadlocks. SECTIONS ARE NEVER SUMMED: the plan cache and Query Store count the same executions. Each section has tag rows (own figure and subtree figure), an untagged row and a total. Omit server_name for the fleet. tag limits the answer to that tag's subtree. <<GUIDE>> Rolls resource use up by query tag from the tag map (query_tag_map); nothing is evaluated at read time, so a rule change shows after the map's next pass. Sections: plan_cache (cpu_ms, duration_ms, logical_reads, logical_writes, executions), query_store (the same plus peak_memory_pages, a maximum not a sum), procedures (as plan_cache), blocking_reports and blocking_snapshots (blocked_ms is wait time on the blocked side's tag, caused_ms the same wait on the blocking side's tag; in blocking_reports each wait counts once at its longest report and the blocked_reports and caused_reports counts are waits, while the snapshot figures repeat a still-open wait once per sample), deadlocks (deadlocks and processes: a deadlock counts once for each tag among its processes, so the rows do not add up to the total). Within a section the tag rows' own figures plus untagged add up to total; a subtree figure is a tag plus its children, a parent's own figure leaves its children out. A key tagged on one server is untagged on another. The all-servers answer lists each server and gives fleet_total per section. With tag set there is no untagged row and total is that tag's subtree. truncated says a section held more tag rows than limit; scan_truncated says the deadlock graphs read hit their ceiling. A section status of empty means no rows in the window (window_state partly_watched: only the part its message names was watched); unavailable means the collector of a blocking or deadlock section did not watch the window (the message says why) or the section's source table does not exist in this store. A tag that exists but matches no row in the window gives a top-level empty with a message saying so. The sections answer independently: the top-level status is unavailable only when every section is, empty when every served section is empty, and a top-level message names any section not served. A store that defines no query tag answers empty with that reason and no sections: nothing is read, because every row would be untagged.")]
     public static async Task<string> GetResourceUseByTag(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -64,7 +64,11 @@ public sealed class McpQueryTagUsageTools
                 answer,
                 () => LatestSectionFloorAsync(relation => dataService.GetFleetWindowFloorAsync(relation, windowStart, windowEnd, ids)),
                 () => LatestSectionFloorAsync(relation => dataService.GetOldestFleetWindowRowAsync(relation, ids)),
-                windowStart, windowEnd, "query tag roll-up tables");
+                windowStart, windowEnd, "query tag roll-up tables",
+                /* An answer with no sections (no tag is defined, or nothing could be read) says nothing about the window. */
+                System.Text.Json.Nodes.JsonNode.Parse(answer) is System.Text.Json.Nodes.JsonObject node && node.ContainsKey("sections")
+                    ? () => SectionsWatchedAsync(dataService, serverManager, ids, windowStart, windowEnd)
+                    : null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -78,6 +82,36 @@ public sealed class McpQueryTagUsageTools
         QueryWindowRelation.QueryStats, QueryWindowRelation.QueryStoreStats, QueryWindowRelation.ProcedureStats,
         QueryWindowRelation.BlockedProcessReports, QueryWindowRelation.DmvBlockingSnapshots, QueryWindowRelation.Deadlocks,
     ];
+
+    /// <summary>
+    /// #12948: "no resource use" needs every section's collector on every server, so the worst verdict answers. Blocking has two
+    /// sources and either one shows it. With several servers the sentence names the server it is about.
+    /// </summary>
+    private static async Task<WatchVerdict> SectionsWatchedAsync(
+        LocalDataService dataService, ServerManager serverManager, List<int> ids, DateTime windowStart, DateTime windowEnd)
+    {
+        WatchVerdict? worst = null;
+        foreach (var id in ids)
+        {
+            Task<WatchVerdict> JudgeAsync(string collector) => dataService.JudgeWatchedRangeAsync(id, collector, windowStart, windowEnd);
+
+            var server = WatchVerdict.Either(await JudgeAsync("blocked_process_report"), await JudgeAsync("dmv_blocking_snapshot"));
+            foreach (var collector in new[] { "query_stats", "query_store", "procedure_stats", "deadlocks" })
+            {
+                server = WatchVerdict.Both(server, await JudgeAsync(collector));
+            }
+
+            if (ids.Count > 1 && !server.IsAllClear)
+            {
+                var name = serverManager.GetEnabledServers().First(s => RemoteCollectorService.GetServerId(s) == id).DisplayName;
+                server = server with { Sentence = $"{name}: {server.Sentence}" };
+            }
+
+            worst = worst is null ? server : WatchVerdict.Both(worst, server);
+        }
+
+        return worst ?? WatchVerdict.Unknown;
+    }
 
     /// <summary>The LATEST of the sections' answers: a section that answers null (nothing in the window) gives way to the others.</summary>
     private static async Task<DateTime?> LatestSectionFloorAsync(Func<QueryWindowRelation, Task<DateTime?>> perRelation)
@@ -194,12 +228,12 @@ public sealed class McpQueryTagUsageTools
                 anyData |= facts.Any(f => QueryTagRollup.IsUnderTag(f.TagId, data.Tags, tagFilter));
                 data.Unavailable.TryGetValue(section.Name, out var why);
                 if (why is not null) notServed.Add((section.Name, why));
-                sections.Add(QueryTagRollup.Section(section, facts, scope, allServers, data.Tags, tagFilter, limit, why));
+                sections.Add(QueryTagSectionWatch.Apply(QueryTagRollup.Section(section, facts, scope, allServers, data.Tags, tagFilter, limit, why), scope, allServers, data.Unwatched));
             }
 
             data.Unavailable.TryGetValue(QueryTagRollupSection.Deadlocks.Name, out var deadlockWhy);
             if (deadlockWhy is not null) notServed.Add((QueryTagRollupSection.Deadlocks.Name, deadlockWhy));
-            sections.Add(QueryTagRollup.DeadlockSection(data.Deadlocks, scope, allServers, data.Tags, tagFilter, limit, data.ScanTruncated, deadlockWhy));
+            sections.Add(QueryTagSectionWatch.Apply(QueryTagRollup.DeadlockSection(data.Deadlocks, scope, allServers, data.Tags, tagFilter, limit, data.ScanTruncated, deadlockWhy), scope, allServers, data.Unwatched));
 
             /* Six independent sections answer from the ones they could serve: "unavailable" only when none could be, else "empty" when the
                served ones held no rows, else data. The sections not served are named with why. Lite has no interval tier and no
