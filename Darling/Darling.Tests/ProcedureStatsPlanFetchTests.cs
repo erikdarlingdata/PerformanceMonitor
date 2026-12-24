@@ -22,8 +22,7 @@ namespace Darling.Tests;
 /// #5158: <c>procedure_stats</c> can leave the plan out of its main query
 /// (<see cref="CollectorContext.DeferPlanXmlFetch"/>), read a three-column identity fingerprint in its place,
 /// and render plans in a second target query. Nothing sets the switch yet, so these pin the collector's
-/// shapes and the writer seam, not a behavior change. The byte pins for the unchanged shapes are in
-/// <see cref="ProcedureStatsSqlGoldenTests"/>.
+/// shapes and the writer seam, not a behavior change.
 /// </summary>
 public sealed class ProcedureStatsPlanFetchTests
 {

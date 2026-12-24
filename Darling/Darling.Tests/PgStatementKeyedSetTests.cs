@@ -26,7 +26,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// The live proof for <see cref="PgStatementKeyedSetTests"/>, in the <c>live-postgres</c> collection so the shared store
+/// The live proof for the keyed statement set, in the <c>live-postgres</c> collection so the shared store
 /// is established before it runs and the residue check runs after it (#1862, #1873). Three questions, each on planted
 /// <c>pg_statement_stats</c> built to hit every rule the arms state: are the set arms' rows the per-statement arms' rows
 /// for every member; does the provider read a set once, compute only its misses and hand each key its own buckets;

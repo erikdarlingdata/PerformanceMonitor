@@ -27,7 +27,7 @@ namespace Darling.Tests;
 /// <para>Split the way V111's suite is, and for the same practical reason: the viewer's connect-time gate is
 /// the only part of this rung's suite that needs the WPF Viewer assembly, which is <c>net10.0-windows</c>.
 /// Keeping it here would make the whole file Windows-only, and everything else in it runs against
-/// <c>net10.0</c> projects — see <see cref="CollectorStallProbeViewerGateTests"/>.</para>
+/// <c>net10.0</c> projects.</para>
 ///
 /// <para>The probe's firing condition and its bounds are pinned separately in
 /// <c>Lite.Tests/StallWaitProbePolicyTests</c>, where they need no store, no target and no host.</para>

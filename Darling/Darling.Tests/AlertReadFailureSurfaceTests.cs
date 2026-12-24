@@ -2050,8 +2050,7 @@ public sealed class AlertReadFailureSurfaceTests
     [Fact]
     public void EveryAlertEvaluationPass_RecordsItselfInTheDenominator()
     {
-        /* (file, the member that IS the pass). Named rather than derived, like AlertPassCommandTimeoutTests'
-           own entry points: "is a pass" is a claim about dispatch that no pattern over source expresses. The
+        /* (file, the member that IS the pass). Named rather than derived: "is a pass" is a claim about dispatch that no pattern over source expresses. The
            count assertion below is what makes the list safe. */
         var passEntryPoints = new[]
         {

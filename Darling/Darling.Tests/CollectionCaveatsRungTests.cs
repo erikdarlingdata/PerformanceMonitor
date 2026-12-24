@@ -27,8 +27,7 @@ namespace Darling.Tests;
 /// is written by the analysis pass's own best-effort writer, not a collector definition).
 ///
 /// <para>This file takes over the "I am the top rung" claims that moved off
-/// <see cref="CheckpointsTimedRungTests"/> (V140) when this rung landed, and hands them on to
-/// <c>IndexObjectStatsServerTimeIndexRungTests</c> (V142, #4196) when that one did.</para>
+/// <see cref="CheckpointsTimedRungTests"/> (V140) when this rung landed, and handed them on to V142 (#4196) when that one did.</para>
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class CollectionCaveatsRungTests

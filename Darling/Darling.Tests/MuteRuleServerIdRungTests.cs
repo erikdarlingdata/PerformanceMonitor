@@ -21,7 +21,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>The live half of <see cref="MuteRuleServerIdRungTests"/>, split out so only this one test serializes
+/// <summary>The mute rule's store server id against a live store, split out so only this one test serializes
 /// with the other classes that write the shared store: the production mute-rule store round-trips the column.</summary>
 [Collection("live-postgres")]
 public sealed class MuteRuleServerIdLivePostgresTests

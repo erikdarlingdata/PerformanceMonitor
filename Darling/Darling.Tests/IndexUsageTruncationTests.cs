@@ -38,7 +38,7 @@ internal static class DarlingObjectStatsReaderSource
 }
 
 /// <summary>
-/// The behavioural half of <see cref="IndexUsageTruncationTests"/>, executed against a real PostgreSQL
+/// The index usage read, executed against a real PostgreSQL
 /// (#3217). Its two claims — that the database filter answers the question it exists for, and that a drop
 /// candidate outranks an active index — are properties of the ROWS the statement returns, and #3217's
 /// remedy for a pin whose doc comment promises a behaviour is to assert the behaviour where a store can be

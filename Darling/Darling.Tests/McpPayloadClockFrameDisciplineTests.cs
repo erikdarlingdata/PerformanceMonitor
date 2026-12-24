@@ -39,9 +39,7 @@ namespace Darling.Tests;
 /// is scoped to a (READ, COLUMN) pair, with the collector evidence for that pair named in
 /// <see cref="ServerLocalPayloadColumns"/>.</para>
 ///
-/// <para><b>What the three existing guards could not see.</b>
-/// <c>CreationTimeClockFrameDisciplineTests</c> has the right discriminator shape but its roots are only
-/// <c>Darling/PerformanceMonitor.Darling.Analysis</c> and <c>Lite/Analysis</c>.
+/// <para><b>What the two existing guards could not see.</b>
 /// <c>StoreSqlClockDisciplineTests</c> has the right roots — it includes <c>Service/Mcp/</c> — but hunts bare
 /// clock FUNCTIONS and explicitly disclaims projections: "a bare clock in a SET, a VALUES row or a
 /// projection is a different defect shape ... deliberately out of scope". <c>CollectorTimestampFrameTests</c>
