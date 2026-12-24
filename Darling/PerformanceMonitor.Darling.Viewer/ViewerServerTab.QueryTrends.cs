@@ -223,7 +223,8 @@ public partial class ViewerServerTab
     /// The Query Store duration chart's coverage title (#3653). It says what a point is on each route, because the grain changes
     /// mid-series (#2736): per hour before the raw start, per Query Store interval from it. "Data begins" appears on
     /// <see cref="QueryStoreTrendSeries.HeadUnserved"/>: the rollup has not MATERIALIZED the head, so the remedy is named (#3666). It also
-    /// appears where raw answered and starts inside the window (#13010).
+    /// appears where raw or the interval table answered and starts inside the window (#13010). A drawn rollup hour adds
+    /// <see cref="StraddlingIntervalNote"/>.
     /// </summary>
     internal static string DescribeQueryStoreTrendCoverage(QueryStoreTrendSeries series)
         => ComposeTrendCoverage(
@@ -233,7 +234,12 @@ public partial class ViewerServerTab
             series.HeadUnserved ? series.EffectiveStartUtc : series.RawStartUtc,
             series.HeadUnserved
                 ? "the corrected Query Store rollup has not materialized the rest of this window (--backfill-rollups reaches it)"
-                : "the store holds nothing earlier in this window at this tier");
+                : "the store holds nothing earlier in this window at this tier")
+            + (series.CountsStraddlingIntervalsTwice ? (series.HeadUnserved ? " " : ". ") + StraddlingIntervalNote : string.Empty);
+
+    /// <summary>#13062: what a drawn rollup hour can get wrong, on the Query Store chart's title and in its tooltip.</summary>
+    internal const string StraddlingIntervalNote =
+        "A Query Store interval that was collected across an hour boundary counts in both hours, so the hourly points can be too high.";
 
     /// <summary>
     /// The one composition every trend title goes through (#3653): <c>Source: {what served}</c>, and only when the head was not
@@ -273,9 +279,12 @@ public partial class ViewerServerTab
                 ? series.EffectiveStartUtc : null);
 
     internal static string ShortTrendCoverage(QueryStoreTrendSeries series, DateTime? serverDataStartUtc)
-        => ComposeShortTrendCoverage(
+    {
+        var words = ComposeShortTrendCoverage(
             series.Route.UseRollup ? "Hourly averages, then one point per Query Store interval" : "One point per Query Store interval",
             series.HeadUnserved && !NoteShows(serverDataStartUtc, series.EffectiveStartUtc) ? series.EffectiveStartUtc : null);
+        return series.CountsStraddlingIntervalsTwice ? words.TrimEnd('.') + ". " + StraddlingIntervalNote : words;
+    }
 
     /// <summary>The note names the server's data start, so it shows a series head within an hour of it.</summary>
     private static bool NoteShows(DateTime? serverDataStartUtc, DateTime? head)

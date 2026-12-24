@@ -55,12 +55,16 @@ public sealed record QueryTrendSeries(List<QueryTrendPoint> Points, RetentionTie
 /// The rollup's floor when above the requested start (<see cref="QueryStoreTrendRouting.UnservedBefore"/>), else null.
 /// The chart discloses on this, not <c>Truncated</c>, as a late first point can just mean a quiet server.
 /// </param>
-/// <param name="RawStartUtc">#13010: where raw starts when raw alone answered and holds only part of the window, else null.</param>
+/// <param name="RawStartUtc">#13010: where the served rows start when raw or the interval table answered and holds only part of the window, else null.</param>
+/// <param name="FromTable">#13062: the interval table answered. <c>Route</c> is raw-only then, because the points have raw's grain.</param>
 public sealed record QueryStoreTrendSeries(
-    List<QueryTrendPoint> Points, QueryStoreTrendRouting.QueryStoreTrendRoute Route, DateTime EffectiveStartUtc, DateTime? UnservedBeforeUtc, DateTime? RawStartUtc = null)
+    List<QueryTrendPoint> Points, QueryStoreTrendRouting.QueryStoreTrendRoute Route, DateTime EffectiveStartUtc, DateTime? UnservedBeforeUtc, DateTime? RawStartUtc = null, bool FromTable = false)
 {
-    /// <summary>The payload word for the route — <see cref="QueryStoreTrendRouting.SourceWord"/> (<c>rollup+raw</c> / <c>raw</c>), so the chart and the tool use one vocabulary.</summary>
-    public string Source => QueryStoreTrendRouting.SourceWord(Route);
+    /// <summary>What served the chart: <see cref="QueryStoreTrendRouting.SourceWord"/> (<c>rollup+raw</c> / <c>raw</c>), the tool's own words, or the interval table.</summary>
+    public string Source => FromTable ? "interval table" : QueryStoreTrendRouting.SourceWord(Route);
+
+    /// <summary>#13062: an hour of the rollup is drawn. It holds the running total of each interval collected in that hour, so an interval collected in two hours counts in both.</summary>
+    public bool CountsStraddlingIntervalsTwice => Route.UseRollup && Points.Count > 0 && Points[0].CollectionTime < Route.RawStartUtc;
 
     /// <summary>Whether the window's head went unserved — <see cref="UnservedBeforeUtc"/> is set. The chart's "data begins" clause hangs on this.</summary>
     public bool HeadUnserved => UnservedBeforeUtc is not null;
@@ -254,8 +258,8 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The table-routed twin of <see cref="QueryStoreDurationTrendSql"/> (#4310) over <c>query_store_interval_wide</c>.
-    /// The table keeps only the latest legacy snapshot per interval, so <see cref="QueryStoreIntervalWide.ReadsTableAsync"/>
-    /// refuses it when the window holds a legacy row. $1 server_id, $2 clamped start, $3/$4 unclamped end, $5 database.
+    /// The table keeps only the latest legacy snapshot per interval, so its points are wrong for a window with a legacy row:
+    /// <c>has_legacy</c> is true then, also below raw's floor (#13062), and the reader discards them. $1 server_id, $2 clamped start, $3/$4 unclamped end, $5 database.
     /// The <c>first_execution_time</c> bounds let the unique key filter rows without dropping any (#4605, #5523,
     /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>).
     /// </summary>
@@ -283,10 +287,8 @@ public sealed partial class ViewerDataService
             UNION ALL
 
             /* Arm 2 — legacy rows (no interval_start_time_utc). The table's upsert keeps only the LATEST
-               snapshot per identity, and a legacy identity carries no collection_time, so this arm can only
-               be trusted when the gate's clause 6 has already confirmed the window holds no such row — see
-               ReadsTableAsync and QueryStoreDurationTrendTableSql's own remarks. Byte-identical to
-               QueryStoreDurationTrendSql's own arm 2 apart from the source table. */
+               snapshot per identity, so any row here makes has_legacy true. One collected at or after $4 counts too:
+               an earlier snapshot of it may have been collected inside the window. */
             SELECT
                 collection_time AS point_time,
                 CAST(NULL AS timestamp) AS interval_end_time_utc,
@@ -296,7 +298,6 @@ public sealed partial class ViewerDataService
             FROM query_store_interval_wide
             WHERE server_id = $1
             AND   collection_time >= $2
-            AND   collection_time < $4
             AND   interval_start_time_utc IS NULL
             AND   first_execution_time >= $2 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
             AND   first_execution_time <= $4 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
@@ -323,6 +324,7 @@ public sealed partial class ViewerDataService
                      THEN extract(epoch FROM (date_trunc('second', MAX(snapshot_time)) - date_trunc('second', point_time)))
                 END AS open_covered_seconds
             FROM placed
+            WHERE point_time < $3
             GROUP BY point_time
         ),
         rated AS
@@ -344,7 +346,8 @@ public sealed partial class ViewerDataService
         SELECT
             point_time AS collection_time,
             CASE WHEN interval_seconds > 0 THEN total_duration_ms / interval_seconds END AS duration_ms_per_second,
-            CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second
+            CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second,
+            EXISTS (SELECT 1 FROM placed WHERE snapshot_time IS NULL) AS has_legacy
         FROM rated
         ORDER BY point_time
         """;
@@ -481,10 +484,10 @@ public sealed partial class ViewerDataService
     public static readonly TimeSpan QueryStoreDurationTrendMinWindow = TimeSpan.FromHours(48);
 
     /// <summary>
-    /// Query Store duration trend via the corrected rollup where present (#2736), returning the route and coverage so the
-    /// chart discloses an unbackfilled floor (#3653). At or above <see cref="QueryStoreDurationTrendMinWindow"/> on schema
-    /// V145+, the raw arm may read <see cref="QueryStoreDurationTrendTableSql"/> (#4310). <paramref name="literalEndUtc"/> is
-    /// null for an open end.
+    /// Query Store duration trend. On a store with the corrected rollup (#2736) the interval table answers when it holds the whole range,
+    /// because the rollup counts an interval collected in two hours twice (#13062), and the rollup answers otherwise. With no rollup, raw
+    /// answers, or the table for a window of <see cref="QueryStoreDurationTrendMinWindow"/> or one that starts before raw's retention (#4310).
+    /// <paramref name="literalEndUtc"/> is null for an open end.
     /// </summary>
     public async Task<QueryStoreTrendSeries> GetQueryStoreDurationTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null,
@@ -492,45 +495,52 @@ public sealed partial class ViewerDataService
     {
         var (_, coverage) = await GetRollupAvailabilityAsync(cancellationToken);
         var route = await QueryStoreTrendRouting.ResolveAsync(coverage, _dataSource, cancellationToken);
+
+        (List<QueryTrendPoint> Points, DateTime ReadStart)? fromTable = null;
+        var mayReadTable = route.UseRollup
+            ? startUtc >= DateTime.UtcNow.AddDays(-QueryStoreIntervalPartitions.WideHorizonDays)
+            : QueryStoreIntervalWide.MayReadTable(startUtc, endUtc, QueryStoreDurationTrendMinWindow);
+        if (mayReadTable)
+        {
+            var schemaVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
+            if (schemaVersion is int version && version >= QueryStoreIntervalWideMinSchemaVersion)
+            {
+                fromTable = await TryReadQueryStoreDurationTrendFromTableAsync(
+                    serverId, startUtc, endUtc, literalEndUtc, databaseNames, route.UseRollup, cancellationToken);
+            }
+        }
+
         List<QueryTrendPoint> points;
         DateTime? rawStart = null;
-        if (route.UseRollup)
+        if (fromTable is { } table)
+        {
+            points = table.Points;
+            route = QueryStoreTrendRouting.QueryStoreTrendRoute.RawOnly;
+            rawStart = RawWindowFloor.IsTruncated(table.ReadStart, startUtc) ? table.ReadStart : null;
+        }
+        else if (route.UseRollup)
         {
             points = await ReadQueryStoreRollupTrendAsync(route, serverId, startUtc, endUtc, databaseNames, cancellationToken);
         }
         else
         {
-            List<QueryTrendPoint>? fromTable = null;
-            if (endUtc - startUtc >= QueryStoreDurationTrendMinWindow)
-            {
-                var schemaVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-                if (schemaVersion is int version && version >= QueryStoreIntervalWideMinSchemaVersion)
-                {
-                    fromTable = await TryReadQueryStoreDurationTrendFromTableAsync(
-                        serverId, startUtc, endUtc, literalEndUtc, databaseNames, cancellationToken);
-                }
-            }
-
-            if (fromTable is null)
-            {
-                rawStart = await QueryStoreRawStartInsideAsync(serverId, startUtc, endUtc, cancellationToken);
-            }
-
-            points = fromTable ?? await ReadDurationTrendAsync(QueryStoreDurationTrendSql, serverId, startUtc, endUtc, databaseNames, cancellationToken);
+            rawStart = await QueryStoreRawStartInsideAsync(serverId, startUtc, endUtc, cancellationToken);
+            points = await ReadDurationTrendAsync(QueryStoreDurationTrendSql, serverId, startUtc, endUtc, databaseNames, cancellationToken);
         }
 
         /* Coverage the MCP tool's way: effective_start from the first served point (the shared rule, so the
            chart and the payload name the same instant), the unserved head from the route's measured floor. */
         var (effectiveStart, _) = DurationTrendRouting.DescribeCoverage(points.Count > 0 ? points[0].CollectionTime : null, startUtc);
-        return new QueryStoreTrendSeries(points, route, effectiveStart, QueryStoreTrendRouting.UnservedBefore(route, startUtc), rawStart);
+        return new QueryStoreTrendSeries(points, route, effectiveStart, QueryStoreTrendRouting.UnservedBefore(route, startUtc), rawStart, fromTable is not null);
     }
 
     /// <summary>
-    /// The gate and table read on one REPEATABLE READ transaction so both see one snapshot (#4310). Null means "read raw",
-    /// including on any fault but cancellation. Null is not an empty list. A fault over a window raw holds none of is thrown (#13010).
+    /// The gate and table read on one REPEATABLE READ transaction so both see one snapshot (#4310). Null means "read the other source": the
+    /// gate refused, the table gave no point, or a fault. With <paramref name="rollupAnswers"/> the other source is the rollup, so the table has
+    /// to hold the range from its start. Without it the other source is raw, and a fault over a window raw holds none of is thrown (#13010).
     /// </summary>
-    private async Task<List<QueryTrendPoint>?> TryReadQueryStoreDurationTrendFromTableAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, DateTime? literalEndUtc, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
+    private async Task<(List<QueryTrendPoint> Points, DateTime ReadStart)?> TryReadQueryStoreDurationTrendFromTableAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, DateTime? literalEndUtc, IReadOnlyList<string>? databaseNames, bool rollupAnswers, CancellationToken cancellationToken)
     {
         try
         {
@@ -542,15 +552,24 @@ public sealed partial class ViewerDataService
                 await readOnly.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            /* Stays on the clamp (ClampedStart, not ReadStart): _wide can hold legacy NULL
-               interval_start_time_utc rows (QueryStoreCollector.cs:805), which make the table differ from raw
-               for this read, and below raw's floor they can't be checked without a probe that walks every
-               server's rows. This is the one reader that passes LegacyRows.Refuse (clause 6): arm 2 places
-               a legacy row at every collection_time it was stored at, and the table keeps one snapshot of it. */
+            /* A literal end does not refuse the table: raw's answer takes each interval's newest snapshot too, also one collected after the end.
+               The raw probe for legacy rows runs only where raw is the other source. It can read many compressed rows, and the statement's
+               has_legacy covers the whole range. */
             var plan = await QueryStoreIntervalWide.ResolveReadAsync(
-                connection, serverId, startUtc, endUtc, literalEndUtc, QueryStoreDurationTrendMinWindow,
-                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Refuse,
-                cancellationToken, inTransaction: true);
+                connection, serverId, startUtc, endUtc, literalEndUtc, rollupAnswers ? TimeSpan.Zero : QueryStoreDurationTrendMinWindow,
+                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, logger: null,
+                legacyRows: rollupAnswers ? QueryStoreIntervalWide.LegacyRows.Allow : QueryStoreIntervalWide.LegacyRows.Refuse,
+                cancellationToken, splitAtLiteralEnd: true, inTransaction: true);
+            if (rollupAnswers && (!plan.UseTable || plan.ReadStart > startUtc))
+            {
+                if (plan.DecisionFault is { } fault)
+                {
+                    System.Diagnostics.Trace.TraceWarning($"#13062 Query Store duration trend table check failed, so the rollup answers: {fault}");
+                }
+
+                return null;
+            }
+
             if (!plan.UseTable)
             {
                 if (plan.DecisionError is { } decisionError)
@@ -564,13 +583,18 @@ public sealed partial class ViewerDataService
             var items = new List<QueryTrendPoint>();
             await using var command = new Npgsql.NpgsqlCommand(QueryStoreDurationTrendTableSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds };
             command.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = serverId });
-            command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(plan.ClampedStart, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(plan.ReadStart, DateTimeKind.Unspecified) });
             command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
             command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
             command.Parameters.Add(DatabaseFilterParameter(databaseNames));
             await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
             while (await reader.ReadAsync(cancellationToken))
             {
+                if (reader.GetBoolean(3))
+                {
+                    return null;
+                }
+
                 if (reader.IsDBNull(1))
                 {
                     continue;
@@ -584,10 +608,16 @@ public sealed partial class ViewerDataService
                 });
             }
 
-            return items;
+            return items.Count == 0 ? null : (items, plan.ReadStart);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            if (rollupAnswers)
+            {
+                System.Diagnostics.Trace.TraceWarning($"#13062 Query Store duration trend table read failed, so the rollup answers: {ex.GetType().Name}: {ex.Message}");
+                return null;
+            }
+
             await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
             System.Diagnostics.Trace.TraceWarning($"#4310 Query Store duration trend table read fell back to raw: {ex.GetType().Name}: {ex.Message}");
             return null;
