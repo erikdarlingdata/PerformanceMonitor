@@ -19,7 +19,7 @@ It picks the databases that per-database collectors skip on one server. The butt
 
 - The list is `DatabasesItemsControl`. Each row holds a check box. The row's Name is the database name, and the check box has no id. Use the Toggle pattern.
 - Viewer only: type a name in `ManualAddBox` and press the button named "Add".
-- Save has no id in Lite, so use the Name "Save". In the Viewer it is `SaveButton`.
+- Save is `SaveButton`.
 - Cancel has no id in either app. Its Name is "Cancel".
 
 ## What to check
@@ -33,7 +33,7 @@ It picks the databases that per-database collectors skip on one server. The butt
   - The Viewer refuses a save before the list has loaded: "The database list is still loading, so nothing was saved. Press Save again when it is shown."
   - The Viewer refuses when the stored list changed after the dialog read it: the message starts "Another person or tool changed or removed this server".
   - Lite checks no value. A failed file write shows a box titled "Save Failed".
-- Lite, a server it cannot reach: `StatusText` says the server "can't be reached". Press Cancel here. Save writes an empty list over the stored one.
+- Lite, a server it cannot reach: `StatusText` says the server "can't be reached", and `SaveButton` stays off. The stored list must not change (#13110).
 - Empty list:
   - Viewer: `StatusText` starts "No collected databases for this server yet."
   - Lite has no special text. It shows a count of 0.
@@ -42,5 +42,4 @@ It picks the databases that per-database collectors skip on one server. The butt
 ## Do not press
 
 - "Excluded Databases" or "Databases for XE Sessions" in Lite for a real server. Opening the dialog connects.
-- "Save" in Lite after a failed load, unless the stored list can be lost.
 - "Delete" in the server list. It removes the server.
