@@ -1334,6 +1334,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V401 (#12770): the daily capacity forecast table, no probe sentinel. The rewind drops the table.
         new(401, null,
             "DROP TABLE IF EXISTS collect.capacity_forecast;"),
+        // V402 (#12809): PostgreSQL schema change tracking, no probe sentinel. The rewind drops the three tables.
+        new(402, null,
+            "DROP TABLE IF EXISTS collect.pg_schema_changes; DROP TABLE IF EXISTS collect.pg_schema_object_state; DROP TABLE IF EXISTS collect.pg_schema_capture_state;"),
     ];
 
     /// <summary>

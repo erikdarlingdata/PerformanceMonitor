@@ -60,6 +60,21 @@ public partial class ViewerServerTab
             async () => await Answer(await data.GetPgBlockingChainsAsync(serverId, startUtc, endUtc, PgTimelineBlockingLimit), "pg_blocking"),
             async () => await Answer(await data.GetPgDeadlocksAsync(serverId, startUtc, endUtc, PgTimelineDeadlockLimit), "pg_deadlocks"),
             async () => await Answer(await data.GetPgServerConfigChangesAsync(serverId, startUtc, endUtc, ViewerDataService.PgConfigChangesRowCap), "pg_server_config"),
+            async () =>
+            {
+                var (rows, truncated) = Cap(
+                    await data.GetPgSchemaChangesAsync(serverId, startUtc, endUtc, PgTimelineModel.SchemaLimit + 1), PgTimelineModel.SchemaLimit);
+                if (rows.Count == 0 && !PgCollectorIsGatedOff("pg_schema_changes"))
+                {
+                    var coverage = await data.GetPgSchemaChangesCoverageAsync(serverId, startUtc);
+                    if (!coverage.Captured || coverage.Unread.Count > 0)
+                    {
+                        return new(rows, SchemaChangesEmptyText(coverage, _server.DisplayName).Text);
+                    }
+                }
+
+                return await Answer(rows, "pg_schema_changes", truncated: truncated);
+            },
             () => LogsAsync(null, errorRank, PgTimelineModel.LogsLimit, PgTimelineModel.NoneReported),
             () => LogsAsync(PgLogFamilies.Autovacuum, 0, PgTimelineModel.VacuumLimit, PgTimelineModel.NoneLogged),
             async () =>
