@@ -74,12 +74,14 @@ export const PG_AUTOVACUUM_COLUMNS = [
   { key: "last_autoanalyze", label: "Last Autoanalyze", format: "time" },
 ];
 
+const adviceTargetText = (r) => (r.target == null || r.target === "" ? (r.scope === "server" ? "whole server" : "—") : r.target);
+
 /* #12362 part C: the advice get_pg_autovacuum_health carries under `recommendations`, one row per item. The SQL is for a DBA to review and apply
    (advice only, nothing here runs it): a null sql is advice a managed engine takes through its parameter group, and prints as the dash. The grid's
    own Copy cell takes the statement. */
 export const PG_VACUUM_ADVICE_COLUMNS = [
   { key: "scope", label: "Scope" },
-  { key: "target", label: "Table or setting", display: (r) => (r.target == null || r.target === "" ? (r.scope === "server" ? "whole server" : "—") : r.target) },
+  { key: "target", label: "Table or setting", display: adviceTargetText, copyValue: adviceTargetText },
   { key: "database_name", label: "Database" },
   { key: "summary", label: "Advice", wrap: true, plain: true },
   { key: "sql", label: "SQL", mono: true, wrap: true, display: (r) => (r.sql == null || r.sql === "" ? "—" : r.sql) },

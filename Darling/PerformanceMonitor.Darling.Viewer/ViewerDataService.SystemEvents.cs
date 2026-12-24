@@ -78,7 +78,8 @@ public sealed class SystemHealthEntryRow(SystemHealthRecord record)
         records.OrderByDescending(r => r.EventTime).Select(r => new SystemHealthEntryRow(r)).ToList();
 }
 
-/// <summary>One scheduler-monitor utilization sample (Scheduler Issues sub-tab), flagged the way sp_HealthParser flags this section: SQL CPU pinned, other-process CPU high, or memory utilization low.</summary>
+/// <summary>One row of the Scheduler Issues sub-tab: a scheduler problem event, or a utilization sample with SQL CPU pinned,
+/// other-process CPU high, or memory utilization low.</summary>
 public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
 {
     public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
@@ -364,7 +365,7 @@ public sealed partial class ViewerDataService
 
     // ── Scheduler Issues ──
 
-    /// <summary>Significant scheduler-monitor warnings (WARNING status) for the window, newest first.</summary>
+    /// <summary>Scheduler problem events and the utilization samples <see cref="SystemEventSignificance"/> finds significant, for the window, newest first.</summary>
     public async Task<List<SchedulerIssueRow>> GetSchedulerIssuesAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {

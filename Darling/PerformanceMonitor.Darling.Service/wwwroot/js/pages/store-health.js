@@ -139,9 +139,11 @@ export function countedSinceText(r) {
   return r.stats_since_source === "postmaster_start" ? "before " + at : at;
 }
 
+const estimateCoversText = (r) => (Number(r.estimate_relations) > 1 ? r.estimate_relations_usable + " of " + r.estimate_relations + " parts" : "—");
+
 export const TABLE_COLUMNS = [
-  { key: "table_name", label: "Table", name: true, display: named, sortValue: named },
-  { key: "kind", label: "Kind", display: kindText, sortValue: kindText },
+  { key: "table_name", label: "Table", name: true, display: named, sortValue: named, copyValue: named },
+  { key: "kind", label: "Kind", display: kindText, sortValue: kindText, copyValue: kindText },
   { key: "behind_text", label: "Autovacuum behind", sevKey: "behind_sev", sortValue: (r) => r.behind_rank,
     hint: "Behind: a part of the table is past the point where autovacuum starts (its dead rows, or for a plain table its new rows) and no vacuum, automatic or manual, has finished on it in 24 hours. The time is since its last vacuum, or since the statistics began when it has had none. It crossed the point some time after that. A table with autovacuum off is never behind." },
   { key: "rewrite_text", label: "Rewrite", sevKey: "rewrite_sev", sortValue: (r) => r.rewrite_rank,
@@ -155,7 +157,7 @@ export const TABLE_COLUMNS = [
     hint: "The estimated share of the table that is empty space. When no estimate can be made, the cell says why." },
   { key: "estimated_empty_bytes", label: "Empty (est.)", format: "bytes", hint: "The estimated empty space in bytes. Blank when no estimate can be made." },
   { key: "estimate_relations_usable", label: "Estimate covers",
-    display: (r) => (Number(r.estimate_relations) > 1 ? r.estimate_relations_usable + " of " + r.estimate_relations + " parts" : "—"),
+    display: estimateCoversText, copyValue: estimateCoversText,
     sortValue: (r) => (Number(r.estimate_relations) > 1 ? Number(r.estimate_relations_usable) / Number(r.estimate_relations) : null),
     hint: "For a hypertable or a partitioned table: how many of its chunks or partitions had usable statistics." },
   { key: "shrink_text", label: "VACUUM can shrink it", wrap: true, display: (r) => dash(r.shrink_text),
@@ -244,7 +246,7 @@ export const INDEX_COLUMNS = [
   { key: "flags", label: "Flags", display: indexFlagText, sortValue: (r) => (r.valid === false ? 3 : r.larger_than_heap === true ? 2 : r.rarely_used === true ? 1 : 0),
     cellClass: (r) => (r.valid === false ? "sev-Critical" : indexFlags(r).length ? "sev-Warning" : null) },
   { key: "index_name", label: "Index", name: true },
-  { key: "table_name", label: "Table", display: named, sortValue: named },
+  { key: "table_name", label: "Table", display: named, sortValue: named, copyValue: named },
   { key: "kind", label: "Kind", group: "More", display: (r) => KIND_LABELS[r.kind] || String(r.kind ?? "") },
   { key: "bytes", label: "Size", format: "bytes" },
   { key: "heap_bytes", label: "Table size", group: "More", format: "bytes" },
@@ -275,7 +277,7 @@ function leafList(names, total) {
 }
 
 export const COVERAGE_COLUMNS = [
-  { key: "table_name", label: "Partitioned table", name: true, display: named, sortValue: named },
+  { key: "table_name", label: "Partitioned table", name: true, display: named, sortValue: named, copyValue: named },
   { key: "index_name", label: "Index" },
   { key: "parent_index_valid", label: "Index valid", format: "bool" },
   { key: "leaf_count", label: "Partitions", format: "int" },

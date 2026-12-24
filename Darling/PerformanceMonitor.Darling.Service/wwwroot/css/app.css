@@ -1108,6 +1108,7 @@ table.data td .disclosure { margin-top: 0; }
 .strip.source.plain-note:has(+ .tag-form) { margin-bottom: 0; }
 .strip.source.plain-note + .tag-form { padding-top: 0; }
 .tag-map-line { margin-bottom: 0.6rem; }
+.stats + .strip { margin-top: 0.75rem; }
 .grid > .strip, .panel-grid > .strip, .stats > .strip { margin-bottom: 0; }
 /* The Run now row (Queries Run live now, Collection Health Run all collectors now): the button, then its explanation in
    the page's small muted text, wrapping beside the button rather than under it. */
