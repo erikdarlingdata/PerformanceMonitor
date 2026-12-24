@@ -670,11 +670,12 @@ export function fillOverviewStrips(body, server, ctx) {
     };
     draw();
     mount(body, [keptWindowStrip(results.find((r) => r.keptHours || r.presetHours) || null), host]);
-    /* The baseline arrives after the strips: add the band and markers and draw again, with the held zoom. A read that failed adds its note and no band. */
+    /* The baseline arrives after the strips: add the band and markers and draw again, with the held zoom. A read that failed adds its
+       note and no band. The host can still be off the page, waiting for a refresh to swap it in, so it is drawn there too (#13120). */
     if (!baselineRes) {
       onBaseline = () => {
         onBaseline = null;
-        if (baselineRes.kind === "aborted" || host.isConnected === false) return;
+        if (baselineRes.kind === "aborted") return;
         applyBaselines(strips, baselineRes, window, applyOpts);
         draw();
       };
