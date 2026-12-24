@@ -1,15 +1,62 @@
 /* Runs the pure parts of the Compare picker on the Top Queries, Top Procedures and Query Store grids (#6300) under Node and prints one
    line of JSON: how each choice shifts the window, how rows match, the deltas, NEW and GONE, the sort, and what is drawn when the
-   earlier window has no data or a read fails.
+   earlier window has no data or a read fails. Then it draws three grids on a stand-in page, refreshes them the way a poll does, forces garbage
+   collections, and reports which grids are still in memory and which ones a Compare pick draws again (#13107).
        node top-compare-harness.mjs <path to wwwroot/js>
    The whole js tree is copied into a scratch folder beside a package.json that marks it as an ES module (#5279). */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import v8 from "node:v8";
+import vm from "node:vm";
 
 const jsDir = process.argv[2];
-globalThis.document = { createElement: () => ({}), createTextNode: () => ({}) };
+
+const observers = new Set();
+const changed = () => queueMicrotask(() => [...observers].forEach((o) => o.cb()));
+globalThis.MutationObserver = class {
+  constructor(cb) { this.cb = cb; }
+  observe() { observers.add(this); }
+  disconnect() { observers.delete(this); }
+};
+class FakeNode {
+  constructor(tag) {
+    this.tag = tag; this.children = []; this.attrs = {}; this.listeners = {}; this.dataset = {}; this.style = {}; this.parent = null;
+    this._text = ""; this.className = ""; this.hidden = false; this.isRoot = false;
+    this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
+  }
+  get parentNode() { return this.parent; }
+  get firstChild() { return this.children[0] || null; }
+  get isConnected() { let n = this; while (n.parent) n = n.parent; return n.isRoot; }
+  get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
+  set textContent(v) { this.children.forEach((c) => (c.parent = null)); this.children = []; this._text = String(v); changed(); }
+  closest(tag) { for (let n = this; n; n = n.parent) if (n.tag === tag) return n; return null; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  getBoundingClientRect() { return { left: 0, top: 0, width: 1000, height: 100 }; }
+  appendChild(c) { return this.insertBefore(c, null); }
+  insertBefore(c, ref) {
+    if (c.parent) c.parent.removeChild(c);
+    const i = ref ? this.children.indexOf(ref) : -1;
+    this.children.splice(i < 0 ? this.children.length : i, 0, c);
+    c.parent = this;
+    changed();
+    return c;
+  }
+  removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parent = null; changed(); }
+  addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); }
+  fire(t) { for (const fn of this.listeners[t] || []) fn({ target: this }); }
+}
+class FakeText extends FakeNode { constructor(t) { super("#text"); this._text = t; } }
+globalThis.Node = FakeNode;
+globalThis.document = {
+  body: new FakeNode("body"), createElement: (t) => new FakeNode(t), createElementNS: (ns, t) => new FakeNode(t),
+  createTextNode: (t) => new FakeText(t), querySelectorAll: () => [],
+};
+globalThis.location = { hash: "#/server/a/queries" };
+globalThis.fetch = async () => ({ status: 200, ok: true, text: async () => JSON.stringify({ status: "empty", message: "none" }) });
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "top-compare-"));
 try {
@@ -62,7 +109,83 @@ try {
     bothEmpty: plan({ kind: "empty", message: "x" }, { kind: "empty", message: "y" }),
   };
   out.formats = { up: tc.formatDelta(12.34), down: tc.formatDelta(-4), none: tc.formatDelta(null), zeroBase: tc.deltaPct(5, 0) };
+  out.page = await page(tc);
   console.log(JSON.stringify(out));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
+}
+
+/* Three grids on one page: `near` (a ranked card) and `store` (a tag card under a slicer) are read again on every refresh, `far` (a ranked card)
+   stays as first drawn, as a grid far down the page does. A card's label is its name, the refresh that built it and the Compare pick it shows. */
+async function page(tc) {
+  const load = (...rel) => import(pathToFileURL(path.join(scratch, ...rel)).href);
+  const { el, mount } = await load("util.js");
+  const { setPanelSignal } = await load("panels.js");
+  const { refreshUnit } = await load("refresh-in-place.js");
+  const { rankedCard } = await load("pages", "server-tabs", "shared.js");
+  const { slicedTagCard } = await load("pages", "server-tabs", "sql-queries.js");
+  v8.setFlagsFromString("--expose-gc");
+  const gc = vm.runInNewContext("gc");
+  const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
+
+  const live = new FakeNode("main");
+  live.isRoot = true;
+  const made = [];
+  const card = (name, refresh, picker) => {
+    const node = el("div", { class: "panel card" }, [picker]);
+    node.label = name + refresh + ":" + tc.comparePick.value;
+    made.push({ name: name + refresh, ref: new WeakRef(node) });
+    return node;
+  };
+  const end = Date.parse("2026-10-21T12:00:00Z");
+  const cmp = { server: "a", ctx: { hours: 24, label: "last 24 hours", startMs: end - 86400000, endMs: end, rangeKey: "preset:24" } };
+  const near = (n) => rankedCard("queries", (ranking, picker) => card("near", n, picker), cmp);
+  const far = (n) => rankedCard("procedures", (ranking, picker) => card("far", n, picker), cmp);
+  const store = (n) => slicedTagCard("querystore", cmp, (picker) => card("store", n, picker), true);
+
+  let batch = null;
+  const newBatch = () => { if (batch) batch.abort(); batch = new AbortController(); setPanelSignal(batch.signal); };
+  const refresh = async (n) => {
+    newBatch();
+    refreshUnit(live, live.children[0], near(n));
+    refreshUnit(live, live.children[2], store(n));
+    await flush();
+  };
+  const all = (n, acc = []) => { acc.push(n); n.children.forEach((c) => all(c, acc)); return acc; };
+  const shown = () => all(live).filter((n) => n.label).map((n) => n.label);
+  const pick = async (value) => {
+    const sel = all(live).find((n) => n.attrs["aria-label"] === "Compare");
+    sel.value = value;
+    sel.fire("change");
+    await flush();
+  };
+  const inMemory = async () => {
+    await flush();
+    gc();
+    await flush();
+    gc();
+    return made.filter((m) => m.ref.deref()).map((m) => m.name).sort();
+  };
+
+  const r = {};
+  newBatch();
+  mount(live, [near(0), far(0), store(0)]);
+  await flush();
+  for (let n = 1; n <= 4; n++) await refresh(n);
+  r.shownAfterRefreshes = shown();
+  r.keptAfterRefreshes = await inMemory();
+
+  const before = made.length;
+  await pick("yesterday");
+  r.shownAfterPick = shown();
+  r.drawnByPick = made.slice(before).map((m) => m.name).sort();
+
+  for (const v of ["lastweek", "off", "sameday", "off"]) await pick(v);
+  r.keptAfterPicks = await inMemory();
+
+  batch.abort();
+  setPanelSignal();
+  mount(live, []);
+  r.keptAfterLeaving = await inMemory();
+  return r;
 }

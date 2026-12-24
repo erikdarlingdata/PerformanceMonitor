@@ -208,7 +208,7 @@ export function tagFilteredCard(kind, build, cmp = null) {
     const mine = new AbortController();
     drawing = mine;
     const outer = getPanelSignal();
-    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true, signal: mine.signal });
     const picker = el("div", { class: "picker-row" }, [tagFilterPicker(kind, draw), ...(cmp ? [compareControl(draw, slot)] : [])]);
     setPanelSignal(mine.signal);
     const card = cmp && comparePick.value !== "off" ? compareDrawn(kind, cmp, null, "Query Store", picker, mine.signal, () => build(picker, draw)) : build(picker, draw);

@@ -150,4 +150,32 @@ public sealed class WebTopCompareBehaviourTests
         Assert.Equal("—", f.GetProperty("none").GetString());
         Assert.Equal(JsonValueKind.Null, f.GetProperty("zeroBase").ValueKind);
     }
+
+    private static string[] Names(JsonElement page, string name) =>
+        page.GetProperty(name).EnumerateArray().Select(x => x.GetString()!).ToArray();
+
+    [Fact]
+    public void RefreshingOrLeavingThePage_ReleasesTheGridsItDropped()
+    {
+        var page = Run().GetProperty("page");
+
+        Assert.Equal(new[] { "near4:off", "far0:off", "store4:off" }, Names(page, "shownAfterRefreshes"));
+        Assert.Equal(new[] { "far0", "near4", "store4" }, Names(page, "keptAfterRefreshes"));
+        Assert.Empty(Names(page, "keptAfterLeaving"));
+    }
+
+    [Fact]
+    public void APickAfterARefresh_RedrawsEveryGridStillOnThePage_AndOnlyThose()
+    {
+        var page = Run().GetProperty("page");
+
+        Assert.Equal(new[] { "near4:yesterday", "far0:yesterday", "store4:yesterday" }, Names(page, "shownAfterPick"));
+        Assert.Equal(new[] { "far0", "near4", "store4" }, Names(page, "drawnByPick"));
+    }
+
+    [Fact]
+    public void PicksOnAPageThatIsNotRefreshed_KeepOnlyTheLatestDrawOfEachGrid()
+    {
+        Assert.Equal(new[] { "far0", "near4", "store4" }, Names(Run().GetProperty("page"), "keptAfterPicks"));
+    }
 }

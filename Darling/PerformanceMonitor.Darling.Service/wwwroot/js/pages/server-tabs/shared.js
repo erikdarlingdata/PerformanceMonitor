@@ -468,7 +468,7 @@ export function rankedCard(kind, build, cmp) {
     const mine = new AbortController();
     drawing = mine;
     const outer = getPanelSignal();
-    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true, signal: mine.signal });
     const ranking = topRankingPick[kind];
     const w = effectiveContext(cmp.server, cmp.ctx);
     const picker = el("div", { class: "picker-row" }, [
@@ -482,7 +482,7 @@ export function rankedCard(kind, build, cmp) {
         ranking
       ),
       tagFilterPicker(kind, draw),
-      compareControl(draw, slot),
+      compareControl(draw, gridSlot),
     ]);
     setPanelSignal(mine.signal);
     const onRow = slicer ? slicer.onRow(ranking) : null;
@@ -532,7 +532,7 @@ export function slicedSlot(kind, cmp, strip, drawCard) {
     const mine = new AbortController();
     drawing = mine;
     const outer = getPanelSignal();
-    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true, signal: mine.signal });
     const w = effectiveContext(cmp.server, cmp.ctx);
     setPanelSignal(mine.signal);
     const card = drawCard(w, slicer);
